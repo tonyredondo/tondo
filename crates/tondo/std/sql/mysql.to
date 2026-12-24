@@ -712,10 +712,13 @@ fn Fetching.close(self): !SqlError {
     if self.halfway.load() {
         fail lost("the rows were left in the middle of a packet")
     }
+    // What is left may still fail, as a statement of a procedure after the
+    // rows that were read.
+    var failure = self.late.update(cleared)
     for self.phase.load() == Flowing or self.phase.load() == Fetched {
         match self.advance() {
             err(error) if error.kind == ErrorKind.Connection => fail error
-            // An error of rows that nobody reads.
+            err(error) if failure.isNone() => failure = error
             _ => {}
         }
     }
@@ -727,7 +730,15 @@ fn Fetching.close(self): !SqlError {
     }
     self.session.release(self.kept, self.text)
     if self.session.unsettled(self.alone) {
-        _ = self.session.rollback()?
+        let rollback = self.session.rollback()
+        match failure {
+            some(error) => fail error.undone(rollback)
+            none => _ = rollback?
+        }
+    }
+    match failure {
+        some(error) => fail error
+        none => {}
     }
 }
 

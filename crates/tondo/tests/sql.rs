@@ -459,7 +459,10 @@ fn main(): !sql.SqlError {
         for outcome in [
             db.execute(copy).map(_ => ()),
             db.query[Int](copy).map(_ => ()),
-            db.rows[Int](copy).map(_ => ()),
+            match db.rows[Int](copy) {
+                ok(read) => read.close()
+                err(error) => err(error)
+            },
             db.transaction((tx): !sql.SqlError { _ = tx.execute(copy)? }),
         ] {
             match outcome {
@@ -1030,6 +1033,13 @@ fn said(opened: sql.Rows[Int] ! sql.SqlError) {
     }
 }
 
+fn closed(rows: sql.Rows[Int]) {
+    match rows.close() {
+        ok(_) => console.println("closed")
+        err(error) => console.println("closed with {error.kind} {error.code ?? ""}")
+    }
+}
+
 fn slow(db: sql.Database, reading: Sender[Int]): !sql.SqlError {
     // The second row comes after an hour.
     for row in db.rows[Int](
@@ -1076,6 +1086,18 @@ fn main(): !sql.SqlError {
         break
     }
     console.println("{db.queryOne[Int]("SELECT count(*) FROM words")?} words")
+    // One that the server refuses only as it commits, once it gave the rows.
+    _ = db.execute("DROP TABLE IF EXISTS later")?
+    _ = db.execute("CREATE TABLE later (v INT UNIQUE DEFERRABLE INITIALLY DEFERRED)")?
+    _ = db.execute("INSERT INTO later VALUES (1)")?
+    let twice: sql.Query = "INSERT INTO later VALUES (1), (2), (3) RETURNING v"
+    said(db.rows[Int](twice))
+    closed(db.rows[Int](twice)?)
+    var some = db.rows[Int](twice)?
+    _ = some.next()
+    closed(some)
+    console.println("stored {db.query[Int]("SELECT v FROM later")?}")
+    _ = db.execute("DROP TABLE later")?
     db.transaction(
         (tx): !sql.SqlError {
             _ = tx.execute("DELETE FROM words WHERE id = 1")?
@@ -1126,6 +1148,13 @@ row 6
 then Other 22012
 wrote 4
 5 words
+row 1
+row 2
+row 3
+then Unique 23505
+closed with Unique 23505
+closed with Unique 23505
+stored [1]
 [1, 2] in a transaction
 the transaction still reads the rows of a query: read them to the end, or close them, before its next statement
 after it: transaction expired
@@ -1245,6 +1274,10 @@ fn main(): !sql.SqlError {
         console.println("first of its rows {row?}")
         break
     }
+    match db.rows[Int]("CALL halves()")?.close() {
+        ok(_) => console.println("closed")
+        err(error) => console.println("closed with {error.kind} {error.code ?? ""}")
+    }
     // A procedure that leaves its transaction open, whose rows are not read
     // to the end: it is rolled back, and said to who reads them all.
     _ =
@@ -1314,6 +1347,7 @@ row 7
 then Other 1644
 read
 first of its rows 7
+closed with Other 1644
 opened 1
 4 words
 row 1

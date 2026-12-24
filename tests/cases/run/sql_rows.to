@@ -213,6 +213,21 @@ fn writes(db: sql.Database): !sql.SqlError {
     console.println("again: {done.affected} row, {done.lastId}")
 }
 
+/// A constraint that SQLite checks only as the statement commits refuses it
+/// before its first row.
+fn refused(db: sql.Database): !sql.SqlError {
+    _ = db.execute("CREATE TABLE owners(id INTEGER PRIMARY KEY)")?
+    _ =
+        db.execute(
+            "CREATE TABLE owned(owner INTEGER REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED)",
+        )?
+    match db.rows[Int]("INSERT INTO owned VALUES (1), (2) RETURNING owner") {
+        ok(_) => console.println("rows of a write that was refused")
+        err(error) => console.println("refused: {error.kind}")
+    }
+    console.println("owned: {db.queryOne[Int]("SELECT count(*) FROM owned")?}")
+}
+
 fn main(): !sql.SqlError {
     let db = sql.open("sqlite::memory:")?
     defer db.close()
@@ -224,6 +239,7 @@ fn main(): !sql.SqlError {
     transacted(db)?
     leavesOpen(db)?
     writes(db)?
+    refused(db)?
     ahead()?
 }
 
@@ -254,4 +270,6 @@ fn main(): !sql.SqlError {
 // expect-stdout: `BEGIN` left a transaction open, which was rolled back
 // expect-stdout: wrote 6
 // expect-stdout: again: 1 row, some(7)
+// expect-stdout: refused: ForeignKey
+// expect-stdout: owned: 0
 // expect-stdout: read 20000, at most three ahead: true, closed 1

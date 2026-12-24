@@ -79,7 +79,9 @@ type ReadingState = {
 ///
 /// An error before the first row is this function's, and one after it is the
 /// last element. `break`, `return` or letting go of the rows closes the
-/// statement. To know that it closed well too, call `Rows.close`.
+/// statement, and the error of that is lost. Call `Rows.close` to have it,
+/// above all after a statement that writes: a server may refuse it only as it
+/// commits, once its rows were given.
 ///
 /// The rows hold a connection until the loop reaches their end, also when
 /// the last has already come. A statement on the same `Database` meanwhile
@@ -339,11 +341,13 @@ fn Reading.drained(self, session: Session, cursor: Cursor): !SqlError {
     let shut = __sync.Atomic(false)
     defer {
         if not shut.load() {
-            // The connection goes on only after a close that went well.
+            // The connection goes on after a close that ended, also one that
+            // gave the statement's own error.
             let closed = __sync.Atomic(Sent)
             _ = cleaned(
-                () => if (cursor.close)().isOk() {
-                    closed.store(Accepted)
+                () => match (cursor.close)() {
+                    err(error) if error.kind == ErrorKind.Connection => {}
+                    _ => closed.store(Accepted)
                 },
             )
             session.state.value.reply.store(closed.load())

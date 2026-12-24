@@ -17330,6 +17330,11 @@ the statement has closed.
 - **In a transaction** a read has it to itself, as a savepoint does, and
   another statement meanwhile is an error rather than a wait that never ends.
   The transaction's end closes a read left open instead of waiting for it.
+- **An error may come after the last row.** A server can refuse a statement
+  that writes only as it commits, by a constraint checked then or a later
+  statement of a procedure, once its rows were given. So the error is the last
+  element also there, and a loop left early has it from `Rows.close`. SQLite
+  runs such a statement to its end before the first row, and `rows` fails.
 - **The first row comes alone**, and the blocks after it grow while they come
   soon: a slow query is seen row by row, and a quick one pays the hand to the
   other task once for hundreds.

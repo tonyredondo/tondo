@@ -784,7 +784,9 @@ result that is large, slow to come, or read only in part.
 
 An error before the first row is this function's, and one after it is the
 last element. `break`, `return` or letting go of the rows closes the
-statement. To know that it closed well too, call `Rows.close`.
+statement, and the error of that is lost. Call `Rows.close` to have it,
+above all after a statement that writes: a server may refuse it only as it
+commits, once its rows were given.
 
 The rows hold a connection until the loop reaches their end, also when
 the last has already come. A statement on the same `Database` meanwhile

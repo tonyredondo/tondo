@@ -680,25 +680,28 @@ fn Portal.next(self): Array[Array[Value]] ! SqlError {
                 }
                 self.ask()?
             }
-            // The end, also of a text that holds no statement.
+            // The end, also of a text that holds no statement. `Sync` commits
+            // it, and the server may refuse that.
             _ if kind == 'C' or kind == 'I' => {
-                self.finish()?
+                match self.finish() {
+                    ok(_) => {}
+                    err(error) => self.ended(error, rows.isEmpty())?
+                }
                 break
             }
             // A COPY that waits for its rows.
             'G' => {
                 self.halfway.store(true)
                 self.session.wire.send(copyFail())?
-                self.finish()?
-                fail uncopied()
+                match self.finish() {
+                    err(error) if error.kind == ErrorKind.Connection => fail error
+                    _ => fail uncopied()
+                }
             }
             'E' => {
                 let error = postgresError(body, connecting: false)
                 self.finish()?
-                if rows.isEmpty() {
-                    fail error
-                }
-                self.late.set(error)
+                self.ended(error, rows.isEmpty())?
                 break
             }
             _ => {}
@@ -740,22 +743,36 @@ fn Portal.finish(self): !SqlError {
     self.settled()?
 }
 
-// Reads what is left up to `ReadyForQuery`. An error of rows that nobody
-// reads leaves the connection as sound as one that somebody does.
+// Reads what is left up to `ReadyForQuery`, and fails with the first error in
+// it, which leaves the connection sound unless it is the connection's.
 fn Portal.settled(self): !SqlError {
     self.halfway.store(true)
-    match self.session.settle() {
-        err(error) if error.kind == ErrorKind.Connection => fail error
-        _ => {}
+    let result = self.session.settle()
+    let gone = result.err().map(error => error.kind == ErrorKind.Connection) ?? false
+    self.halfway.store(gone)
+    if not gone {
+        self.phase.store(Closed)
     }
-    self.halfway.store(false)
-    self.phase.store(Closed)
+    result?
+}
+
+// The error that ended the query: now, or after the rows that came before.
+fn Portal.ended(self, error: SqlError, alone: Bool): !SqlError {
+    if alone or error.kind == ErrorKind.Connection {
+        fail error
+    }
+    self.late.set(error)
 }
 
 fn Portal.close(self): !SqlError {
     if self.halfway.load() {
         fail lost("the rows were left in the middle of a message")
     }
+    match self.late.update(cleared) {
+        some(error) => fail error
+        none => {}
+    }
+    // The statement ends here, and what it wrote is committed or refused.
     if self.phase.load() != Closed {
         self.session.wire.send(closing('P', ""))?
         self.settled()?

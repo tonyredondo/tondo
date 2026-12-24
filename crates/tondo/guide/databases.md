@@ -42,7 +42,9 @@ fn main(): !sql.SqlError {
   result: for one that is large, slow or read only in part.
   `for row in db.rows[User]("SELECT * FROM users")? { let user = row? }`:
   an error after the first row is the last element, and `break` or
-  `return` closes the query. The loop holds its connection to its end, and
+  `return` closes the query and loses the error of that. A server may refuse
+  a write only as it commits, after its rows: read them to the end, or call
+  `rows.close()?`. The loop holds its connection to its end, and
   a statement inside it takes a second one. With a pool of one, as
   `sqlite::memory:` or `connections: 1`, that statement waits for good: give
   the pool more, or loop over `query`, which holds none. Where nothing else
