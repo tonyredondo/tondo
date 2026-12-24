@@ -20,7 +20,10 @@
 // timer fired, a worker was seen in the network's wait while the moment's
 // timer waited, which it then began with, and no worker was added
 // meanwhile, as the monitor does when a stop holds `holds` past its bound:
-// the rounds go on until 20 did, and the case fails if none of 400 does.
+// the rounds go on until 20 did. One is enough to hold the rule, so on a
+// machine that seldom makes the shape they end at 40 once one has, and the
+// case fails if none of 200 does. It says its count every 10, which a run cut
+// short shows.
 // Which domain's worker waits for the network is not seen: in a round where
 // the watcher gave that wait to one of the first, both of the second sleep
 // with no end, the shape of workers_timer_domains.to. A process kept to the
@@ -189,13 +192,18 @@ fn main() {
         ran: sync.Atomic(false),
     }
     let serving = spawn serves(server, round)
-    let rounds = if cores.isEmpty() { 20 } else { 400 }
+    let bound = (shaped: Int): Int {
+        if cores.isEmpty() { 20 } else if shaped > 0 { 40 } else { 200 }
+    }
     var (count, shaped) = (0, 0)
-    for shaped < 20 and count < rounds {
+    for shaped < 20 and count < bound(shaped) {
         if (spawn holds(cores, client, round)).wait() {
             shaped += 1
         }
         count += 1
+        if count % 10 == 0 {
+            console.eprintln("{shaped} rounds of {count} made the shape so far")
+        }
     }
     if cores.isEmpty() {
         console.eprintln("the process runs on the cores of one domain: no round could make the shape")
