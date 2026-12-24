@@ -654,7 +654,9 @@ pub(crate) unsafe fn record(code: u32, message: *const Str, location: *const Str
 pub extern "C" fn tondo_rt_panic_held() -> u8 {
     let Some(task) = task() else { return 0 };
     let stops = !task.recovers.is_empty() || belongs(task) || !task.paused.is_empty();
-    if !crate::live::holds_panics() || stops || task.unwinding.is_none() {
+    // A deadline that passed is no panic to fix: its `within` stops it (11.17).
+    let panicked = task.unwinding.as_ref().is_some_and(|record| record.deadline.is_none());
+    if !crate::live::holds_panics() || stops || !panicked {
         return 0;
     }
     let fp = crate::trace::frame_pointer();

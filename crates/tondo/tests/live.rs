@@ -1849,6 +1849,32 @@ fn a_panic_waits_for_a_fix() {
     server.stop();
 }
 
+/// The deadline of a `within` that passes is no panic to fix: the task goes on
+/// to its `within`, and does not wait at the statement whose wait it ended.
+#[test]
+fn a_deadline_waits_for_no_fix() {
+    let dir = dir("live_late");
+    let late = r#"import std.console
+import std.time
+
+fn main() {
+    let (out, inbox) = channel[Int]()
+    let late = within time.milliseconds(1) {
+        select {
+            inbox.receive() => "received"
+        }
+    }
+    console.println("{late}")
+    out.close()
+}
+"#;
+    std::fs::write(dir.join("late.to"), late).unwrap();
+    let server = Running::with(&dir, &["run", "late.to", "--live"], &[("TONDO_LIVE_HOLD", "1")]);
+    assert_eq!(server.lines.recv_timeout(BUILDING).unwrap(), "err(timed out after 1ms)");
+    let said: Vec<String> = server.errors.iter().collect();
+    assert!(said.is_empty(), "{said:#?}");
+}
+
 /// A fix that panics again waits for a fix again: the call that starts the
 /// function anew holds its own panic, as the first did, and a good fix then
 /// goes on with the state the program had.
