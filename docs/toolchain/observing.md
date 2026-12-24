@@ -278,9 +278,10 @@ its place, while the machine runs it late; one that looks and does nothing
 breaks the rule at 500. It counts in looks of its own, a millisecond apart,
 so a machine that stops the whole process for a while breaks no rule. It has
 no effect under `tondo test --schedules` or in a recorded run and its
-replay, where one task runs at a time by design, and a program started
-without the variable pays nothing for it. A `P0020` is a defect of Tondo's
-to report, with the dump.
+replay, where one task runs at a time by design. A program started without
+the variable pays some 20 instructions each time a worker goes to sleep and
+comes back, under 1% of a wait that does nothing else. A `P0020` is a defect
+of Tondo's to report, with the dump.
 
 ## What a line holds: logpoint
 
