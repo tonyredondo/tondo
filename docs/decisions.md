@@ -17353,6 +17353,8 @@ the statement has closed.
   transaction. A statement for which it opens none, as `SHOW` or `CALL`, is
   read as it comes. A statement that ran with a cursor gives no row when it
   runs later without one, so a text has one prepared for each way.
+- **Leaving the loop has five seconds in all**, for the rows already asked for
+  and for the close, as a cleanup has. Then the connection is dropped.
 
 A million rows of a number and 100 bytes, read one at a time, hold about
 0.2 MiB of the heap at most, where `query` holds 139 MiB. The peak of the

@@ -7134,10 +7134,10 @@ Drivers:
   El driver de un paquete da `Connection.rows`, que abre un `Cursor`: `next`
   da las filas que hayan llegado, esperando al menos una, y ninguna al final;
   `close` termina la consulta donde esté y deja la conexión lista para la
-  siguiente sentencia. Si el programa deja de leer mientras `next` espera,
-  `next` tiene cinco segundos para terminar, y después la conexión se
-  descarta. Sin `Connection.rows`, `run` lee todas las filas antes de dar la
-  primera.
+  siguiente sentencia. Si el programa deja de leer antes del final, lo que
+  quede de `next` y `close` tienen cinco segundos entre los dos, y después la
+  conexión se descarta. Sin `Connection.rows`, `run` lee todas las filas antes
+  de dar la primera.
 
 ### 14.38 `std.image`
 

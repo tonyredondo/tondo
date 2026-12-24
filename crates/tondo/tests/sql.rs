@@ -969,6 +969,7 @@ import std.console
 import std.diagnostics
 import std.env
 import std.sql
+import std.time
 
 type Word = {
     id: Int
@@ -1131,6 +1132,18 @@ fn main(): !sql.SqlError {
     console.println("slow {read.receive() ?? 0}")
     job.cancel()
     console.println("{db.queryOne[Int]("SELECT count(*) FROM words")?} words")
+    // Left as the server makes a row that takes an hour, asked for with those
+    // before it: it has five seconds.
+    for text in db.rows[String](
+        "SELECT repeat('x', 40000) || n FROM generate_series(1, 5) n WHERE n < 5 OR pg_sleep(3600) IS NOT NULL",
+    )? {
+        // Time is what is under test: the reader gets as far as the rows it
+        // may keep, and then does not wait for the server.
+        time.sleep(time.milliseconds(500))
+        console.println("left at {text?.byteLength()}")
+        break
+    }
+    console.println("{db.queryOne[Int]("SELECT count(*) FROM words")?} words")
     _ = db.execute("DROP TABLE words")?
 }
 "#;
@@ -1161,6 +1174,8 @@ after it: transaction expired
 [3, 4, 5]
 the same connection: true
 slow 1
+3 words
+left at 40001
 3 words
 ";
 
