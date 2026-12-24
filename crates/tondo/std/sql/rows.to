@@ -354,28 +354,30 @@ fn Reading.drained(self, session: Session, cursor: Cursor): !SqlError {
         }
     }
     let job = spawn self.sent(cursor)
-    select {
+    // The job may have ended because nobody wants more, before its last row.
+    let going: Join[!SqlError]? = select {
         let ended = job.wait() => {
             ended?
-            shut.store(true)
-            (cursor.close)()?
-            return
+            none
         }
-        self.state.value.stopped.receive() => {}
+        self.state.value.stopped.receive() => job
     }
-    // Nobody wants more: what is left has the time of a cleanup, and then
-    // the connection is lost.
+    // What is left has the time of a cleanup, and then the connection is lost.
     let stops = session.state.value.connection.interrupted.isSome()
-    match within __time.seconds(5) { leaving(job, cursor, stops, shut)? } {
+    match within __time.seconds(5) { leaving(going, cursor, stops, shut)? } {
         ok(_) => {}
         err(_) => fail SqlError.of(ErrorKind.Connection, "the server did not end the query in time")
     }
 }
 
-// Ends a read before its last row. A driver that stops a statement at any
-// point does so at once, and another reads what it had asked for.
-fn leaving(job: Join[!SqlError], cursor: Cursor, stops: Bool, shut: __sync.Atomic[Bool]): !SqlError {
-    if stops { job.cancel() } else { job.wait()? }
+// Ends a read, whose job still goes on if the loop was left. A driver that
+// stops a statement at any point does so at once, and another reads what it
+// had asked for.
+fn leaving(job: Join[!SqlError]?, cursor: Cursor, stops: Bool, shut: __sync.Atomic[Bool]): !SqlError {
+    match job {
+        some(left) => if stops { left.cancel() } else { left.wait()? }
+        none => {}
+    }
     shut.store(true)
     (cursor.close)()?
 }
