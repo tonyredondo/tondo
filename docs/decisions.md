@@ -16064,3 +16064,36 @@ and what was gone before it may still be, as the block stops where a panic
 finds it. A `within` that catches its deadline is the same. It is `E1401`, as
 on any other way that joins, and the rule of 8.10 that asks for it is the one
 already written: a binding is there on every way that reaches its use.
+
+## A count goes only where nothing between it and its release could need it
+
+A release build dropped the count of what is copied out of an array or a
+parameter and only read (`borrowed`, since 2026-11-14), on the grounds that
+its array stays. To know that it stays is to know every name the array has
+and everything that may let go of it, and the pass missed five ways: a copy
+under another name that was changed or sent; a function that takes its
+argument; a context's value, which goes with the block that gave it; a `var`
+parameter, which is the caller's place; and a count taken under one name of a
+value and let go under another, as `some(given) ?? other` leaves. Each read
+freed memory or let go of a value twice, in ordinary programs, and one printed
+a text of another array in place of a name.
+
+That pass is gone. `pairs` drops a retain with its releases only where what
+runs between them, on every way, is on a short list: copies between locals,
+reads, arithmetic that counts nothing, and jumps. Nothing on it lets go of a
+value, writes one that others see, waits or calls, so whoever held the value
+at the retain holds it at the release, and the pass asks neither who that is
+nor under which name. What is not on the list keeps the count, a new
+operation of the MIR too.
+
+It gives the chains the first pass was written for all that it gave: `iter()`,
+`filter` and `sumBy` over records stay at 150.2 thousand instructions for ten
+thousand of them, where they take 335.1 with no pass at all, and the chain
+over numbers at 160.3 thousand, where they take 170.4.
+
+- Mending the first pass was tried: it was made to ask which statements only
+  read what holds the element, under each of its names, and the fifth way was
+  found in the mended one.
+- A check of the MIR, in a debug `tondo`, that what holds a copy with no count
+  outlives it was written beside that mend, and is not kept: it refused right
+  code, whose count is taken under one name and let go under another.

@@ -163,7 +163,7 @@ moved the benchmarks' report names the code that changed, the runtime's
 too, and beside a row the regions its runs set up and how many of them were
 used.
 
-A change to the passes that decide who holds a count of a value, `borrowed`,
+A change to the passes that decide who holds a count of a value, `pairs`,
 `moves`, `takes`, `split`, `lends`, `elide` and the regions, runs with the
 heap's own checks on before it lands: `.github/scripts/local.sh <out> heap`
 builds the runtime with `TONDO_RUNTIME_HEAP_CHECKS=1`, the allocator

@@ -1,0 +1,88 @@
+// A parameter wrapped in an option and taken out again keeps its count: the
+// count is taken under one name of the value and let go under another, and a
+// release build dropped the first alone, so that the function freed a record
+// its caller still held.
+//
+// expect-env: TONDO_HEAP_CHECK=1
+// expect-stdout: a text long enough to lie on the heap, 1
+// expect-stdout: a text long enough to lie on the heap, 2
+// expect-stdout: a text long enough to lie on the heap, 1
+// expect-stdout: a text long enough to lie on the heap, 1
+// expect-stdout: a text long enough to lie on the heap, 2
+// expect-stdout: a text long enough to lie on the heap, 3 a text long enough to lie on the heap, 1
+// expect-stdout: a text long enough to lie on the heap, 1 [a text long enough to lie on the heap, 2] a text long enough to lie on the heap, 3 [a text long enough to lie on the heap, 4]
+
+import std.console
+
+type Rec = {
+    name: String
+    tags: Array[String]
+}
+
+fn quiet() {}
+
+fn text(n: Int): String {
+    defer quiet()
+    "a text long enough to lie on the heap, {n}"
+}
+
+fn show(line: String) {
+    defer quiet()
+    console.println(line)
+}
+
+// Through a channel, as a value the program makes itself lives in a region.
+fn fresh(n: Int): Array[Rec] {
+    defer quiet()
+    let (out, inbox) = channel[Array[Rec]](capacity: 1)
+    out.send(
+        [Rec { name: text(n), tags: [text(n + 1)] }, Rec { name: text(n + 2), tags: [text(n + 3)] }],
+    )
+    inbox.receive() ?? []
+}
+
+fn whole(given: Rec) {
+    defer quiet()
+    let one = some(given) ?? Rec { name: text(90), tags: [] }
+    show(given.name)
+    show(one.tags[0])
+}
+
+fn unread(given: Rec) {
+    defer quiet()
+    let _one = some(given) ?? Rec { name: text(90), tags: [] }
+    show(given.name)
+}
+
+fn field(given: (Int, Rec)) {
+    defer quiet()
+    let _one = some(given.1) ?? Rec { name: text(90), tags: [] }
+    show(given.1.name)
+}
+
+fn turns(given: (Int, Rec)) {
+    defer quiet()
+    for tag in given.1.tags {
+        let _one = some(given.1) ?? Rec { name: text(90), tags: [] }
+        show(tag)
+    }
+}
+
+fn element(all: Array[Rec], n: Int) {
+    defer quiet()
+    let one = some(all[n]) ?? all[0]
+    let maybe: Rec? = if n > 5 { none } else { some(all[0]) }
+    let two = maybe ?? all[1]
+    show("{one.name} {two.name}")
+}
+
+fn main() {
+    let all = fresh(1)
+    let pair = (7, all[0])
+    whole(all[0])
+    unread(all[0])
+    field(pair)
+    turns(pair)
+    element(all, 1)
+    show("{all[0].name} {all[0].tags} {all[1].name} {all[1].tags}")
+}

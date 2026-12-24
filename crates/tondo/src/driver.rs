@@ -1813,8 +1813,6 @@ fn optimize(bodies: &mut Vec<crate::mir::Body>, program: &crate::hir::Program, s
     crate::takes::tell(bodies, sources);
     crate::split::split(bodies, types, sources);
     passed("split", bodies, types, sources);
-    crate::borrowed::borrowed(bodies, types);
-    passed("borrowed", bodies, types, sources);
     crate::reserve::reserve(bodies, types);
     passed("reserve", bodies, types, sources);
     crate::unroll::unroll(bodies, types);
@@ -1823,7 +1821,7 @@ fn optimize(bodies: &mut Vec<crate::mir::Body>, program: &crate::hir::Program, s
     lower::drop_dead_checks(bodies, types);
     passed("prove", bodies, types, sources);
     crate::split::split(bodies, types, sources);
-    crate::borrowed::borrowed(bodies, types);
+    crate::pairs::pairs(bodies, types);
     crate::elide::drop_dead_pure(bodies);
     passed("split again", bodies, types, sources);
     crate::stack::stack(bodies, types);

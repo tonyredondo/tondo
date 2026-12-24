@@ -1,0 +1,90 @@
+// An element put in a `var` parameter keeps a count of its own: the
+// parameter is a place of the caller, which outlives the call, and a release
+// build took it for a local that ends with the function, so that the text
+// was let go twice, by that place and by the array it came from.
+//
+// expect-env: TONDO_HEAP_CHECK=1
+// expect-stdout: [a text long enough to lie on the heap, 2, a text long enough to lie on the heap, 2]
+// expect-stdout: [a text long enough to lie on the heap, 2, a text long enough to lie on the heap, 2]
+// expect-stdout: a text long enough to lie on the heap, 5 [a text long enough to lie on the heap, 4, a text long enough to lie on the heap, 5]
+// expect-stdout: a text long enough to lie on the heap, 6 [a text long enough to lie on the heap, 6]
+// expect-stdout: [[a text long enough to lie on the heap, 9], [a text long enough to lie on the heap, 9]]
+// expect-stdout: a text long enough to lie on the heap, 6 a text long enough to lie on the heap, 6 [a text long enough to lie on the heap, 4, a text long enough to lie on the heap, 5]
+// expect-stdout: 40
+// expect-stdout: a text long enough to lie on the heap, 2
+
+import std.console
+
+fn quiet() {}
+
+fn long(n: Int): String {
+    defer quiet()
+    "a text long enough to lie on the heap, {n}"
+}
+
+type Bag = {
+    one: String
+    all: Array[String]
+}
+
+fn put(a1: var String, a3: Array[String]) {
+    a1 = a3[1]
+}
+
+fn field(a1: var String, bag: Bag) {
+    defer quiet()
+    a1 = bag.one
+}
+
+fn inner(a1: var Array[String], a3: Array[Array[String]]) {
+    defer quiet()
+    a1 = a3[1]
+}
+
+fn mid(a1: var Bag, a3: Array[Bag]) {
+    defer quiet()
+    a1.one = a3[1].one
+}
+
+fn whole(a1: var Bag, a3: Array[Bag], at: Int) {
+    defer quiet()
+    var other = a3[at]
+    a1 = other
+}
+
+fn mine(name: mut String, all: Array[String]): Int {
+    defer quiet()
+    name = all[0]
+    name.length()
+}
+
+fn loop(a1: var String, a3: Array[String]) {
+    defer quiet()
+    for x in a3 {
+        a1 = x
+    }
+}
+
+fn main() {
+    var p = [long(1), long(2)]
+    put(var p[0], p)
+    console.println("{p}")
+    loop(var p[0], p)
+    console.println("{p}")
+    var b = Bag { one: long(3), all: [long(4), long(5)] }
+    put(var b.one, b.all)
+    console.println("{b.one} {b.all}")
+    var c = Bag { one: long(6), all: [long(7)] }
+    field(var c.all[0], c)
+    console.println("{c.one} {c.all}")
+    var d = [[long(8)], [long(9)]]
+    inner(var d[0], d)
+    console.println("{d}")
+    var e = [b, c]
+    mid(var e[0], e)
+    whole(var e[1], e, 0)
+    console.println("{e[0].one} {e[1].one} {e[1].all}")
+    var f = long(10)
+    console.println("{mine(mut f, p)}")
+    console.println(f)
+}

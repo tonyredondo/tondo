@@ -1,0 +1,55 @@
+// A name read out of an array, whose copy then has that element changed,
+// is still the name: a release build let go of its text with the element,
+// and other texts of its length took its place, which this printed.
+//
+// expect-stdout: the player of the number 1, whose name is as long as others
+// expect-stdout: the player of the number 3, whose name is as long as others
+// expect-stdout: 3000
+
+import std.console
+
+type Player = {
+    name: String
+    points: Int
+}
+
+// A function with a `defer` stays a call.
+fn quiet() {}
+
+fn nameOf(n: Int): String {
+    defer quiet()
+    "the player of the number {n}, whose name is as long as others"
+}
+
+fn show(name: String) {
+    defer quiet()
+    console.println(name)
+}
+
+// What a `Ref` holds is in no region.
+fn others(): Ref[Array[String]] {
+    defer quiet()
+    var all: Array[String] = []
+    for i in 0..3000 {
+        all.push("another text of {i}, which is no name, but as long as one is")
+    }
+    Ref(all)
+}
+
+fn read(): Array[Player] {
+    defer quiet()
+    let (out, inbox) = channel[Array[Player]](capacity: 1)
+    out.send([Player { name: nameOf(1), points: 1 }, Player { name: nameOf(2), points: 2 }])
+    inbox.receive() ?? []
+}
+
+fn main() {
+    let players = read()
+    let first = players[0].name
+    var next = players
+    next[0] = Player { name: nameOf(3), points: 3 }
+    let texts = others()
+    show(first)
+    show(next[0].name)
+    console.println("{texts.value.length()}")
+}

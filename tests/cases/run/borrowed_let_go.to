@@ -1,0 +1,270 @@
+// A value read out of an array or a record keeps a count of its own where
+// what holds it may be let go before the value is last read. A release
+// build counts nothing for an element that is only read while its array
+// stays, and it took any array for one that stays: a copy that was changed,
+// a function or a task it was given to, or the end of a context's block freed
+// the element under its reader.
+// The values come through a channel, as those a function makes itself live
+// in a region, which hides it.
+//
+// expect-env: TONDO_HEAP_CHECK=1
+// expect-stdout: player 1
+// expect-stdout: player 9
+// expect-stdout: mark 3
+// expect-stdout: 1 left
+// expect-stdout: mark 3
+// expect-stdout: mark 90
+// expect-stdout: player 1
+// expect-stdout: player 91
+// expect-stdout: player 1
+// expect-stdout: 2 renamed
+// expect-stdout: mark 5
+// expect-stdout: mark 6
+// expect-stdout: 4 marked
+// expect-stdout: seat 1
+// expect-stdout: player 2
+// expect-stdout: seat 1
+// expect-stdout: seat 2
+// expect-stdout: at 4
+// expect-stdout: seat 1
+// expect-stdout: seat 2
+// expect-stdout: seat 1
+// expect-stdout: player 1
+
+import std.console
+
+type Player = {
+    name: String
+    marks: Array[String]
+}
+
+type Team = {
+    title: String
+    players: Array[Player]
+}
+
+context Work = {
+    players: Array[Player] = []
+}
+
+/// Not `Copy`: given away, it moves.
+type Seat = {
+    out: Sender[Int]
+    name: String
+    player: Player
+}
+
+type Row = {
+    seats: Array[Seat]
+    at: Int
+}
+
+// A function with a `defer` stays a call.
+fn quiet() {}
+
+fn text(what: String, n: Int): String {
+    defer quiet()
+    "{what} {n}, a text long enough to be in a block of its own"
+}
+
+fn show(name: String) {
+    defer quiet()
+    console.println(name.split(",")[0])
+}
+
+fn yes(n: Int): Bool {
+    defer quiet()
+    n > 0
+}
+
+fn player(n: Int): Player {
+    Player { name: text("player", n), marks: [text("mark", n), text("mark", n + 1)] }
+}
+
+fn through[T: ~Copy](value: T): T {
+    defer quiet()
+    let (out, inbox) = channel[T](capacity: 1)
+    out.send(value)
+    match inbox.receive() {
+        some(it) => it
+        none => panic("nothing came")
+    }
+}
+
+fn players(): Array[Player] {
+    through([player(1), player(2)])
+}
+
+fn seat(n: Int): Seat {
+    let (out, _inbox) = channel[Int]()
+    Seat { out, name: text("seat", n), player: player(n) }
+}
+
+fn seats(): Array[Seat] {
+    through([seat(1), seat(2)])
+}
+
+// The array copied, and the copy changed.
+fn changed() {
+    let all = players()
+    let first = all[0].name
+    var next = all
+    next[0] = player(9)
+    show(first)
+    show(next[0].name)
+}
+
+fn popped() {
+    let all = players()
+    let last = all[1]
+    var next = all
+    _ = next.pop()
+    show(last.marks[1])
+    console.println("{next.length()} left")
+}
+
+// A part of a part, and the array found in a record and in an option.
+fn inRecord() {
+    let team = through(Team { title: text("team", 1), players: [player(3)] })
+    let mark = team.players[0].marks[0]
+    var next = team
+    next.players[0].marks[0] = text("mark", 90)
+    show(mark)
+    show(next.players[0].marks[0])
+}
+
+fn inOption(found: Array[Player]?) {
+    match found {
+        some(all) => {
+            let first = all[0].name
+            var next = all
+            next[0].name = text("player", 91)
+            show(first)
+            show(next[0].name)
+        }
+        none => {}
+    }
+}
+
+// Given to a function that changes it, which takes it.
+fn renamed(all: Array[Player]): Int {
+    defer quiet()
+    var mine = all
+    mine[0].name = text("player", 92)
+    mine.length()
+}
+
+fn given() {
+    let all = players()
+    let first = all[0].name
+    let count = renamed(all)
+    show(first)
+    console.println("{count} renamed")
+}
+
+// The element itself given to one that takes it, while its array stays.
+fn marked(marks: Array[String]): Int {
+    defer quiet()
+    var mine = marks
+    mine[0] = text("mark", 93)
+    mine.length()
+}
+
+fn element() {
+    let rows = through([[text("mark", 5)], [text("mark", 6), text("mark", 7)]])
+    let row = rows[0]
+    let count = marked(row)
+    show(rows[0][0])
+    var all = count
+    for each in rows {
+        all += marked(each)
+    }
+    show(rows[1][0])
+    console.println("{all} marked")
+}
+
+// Moved away, as what is not `Copy` is: to a function, to one that gives it
+// back, to a channel, to a record, to a task, on one way only, to nothing.
+fn leave(all: Array[Seat]) {
+    defer quiet()
+    _ = all
+}
+
+fn same(all: Array[Seat], n: Int): Array[Seat] {
+    if yes(n) {
+        show("more")
+    }
+    all
+}
+
+fn leaveRow(row: Row): Int {
+    defer quiet()
+    let at = row.at
+    _ = row
+    at
+}
+
+fn moved() {
+    let toFunction = seats()
+    let one = toFunction[0].name
+    leave(toFunction)
+    show(one)
+
+    let toOther = seats()
+    let two = toOther[1].player
+    let back = same(toOther, 0)
+    leave(back)
+    show(two.name)
+
+    let (out, inbox) = channel[Array[Seat]](capacity: 1)
+    let toChannel = seats()
+    let three = toChannel[0].name
+    out.send(toChannel)
+    match inbox.receive() {
+        some(all) => leave(all)
+        none => {}
+    }
+    show(three)
+
+    let toRecord = seats()
+    let four = toRecord[1].name
+    let at = leaveRow(Row { seats: toRecord, at: 4 })
+    show(four)
+    console.println("at {at}")
+
+    let toTask = seats()
+    let five = toTask[0].name
+    let leaving = spawn leave(toTask)
+    leaving.wait()
+    show(five)
+
+    let oneWay = seats()
+    let six = oneWay[1].name
+    if yes(1) { leave(oneWay) } else { show("kept") }
+    show(six)
+
+    let toNothing = seats()
+    let seven = toNothing[0].name
+    _ = toNothing
+    show(seven)
+}
+
+// Held by a context, which lets it go as its block ends.
+fn inContext() {
+    let first = {
+        with Work { players: players() }
+        Work.players[0].name
+    }
+    show(first)
+}
+
+fn main() {
+    changed()
+    popped()
+    inRecord()
+    inOption(players())
+    given()
+    element()
+    moved()
+    inContext()
+}
