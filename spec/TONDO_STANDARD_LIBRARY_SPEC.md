@@ -7015,7 +7015,7 @@ Transacciones y migraciones:
   escriba después queda. La terminan, en SQLite, `OR ROLLBACK`,
   `RAISE(ROLLBACK)`, una escritura interrumpida, que deshace la transacción
   entera aunque haya un savepoint abierto, o un error grave por el que SQLite
-  la deshace, como el disco lleno o un fallo de lectura o escritura; en MySQL,
+  puede deshacerla, como el disco lleno o un fallo de lectura o escritura; en MySQL,
   un interbloqueo o una sentencia de definición, también una que falla, y el
   error dice entonces que las definiciones van fuera de una transacción; y en
   los tres, un `COMMIT` o un `ROLLBACK` que ejecute `work`, aunque el mismo
