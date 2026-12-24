@@ -3027,6 +3027,10 @@ fn what_grows_without_end_is_told_where_it_does() {
         ("N", "type N[T] = { a: Array[N[(T, T)]], b: N[Array[T]]?, c: N[T?]? }"),
         ("N", "enum N[T] { Leaf(T), Next(N[Map[Int, (T, T)]]) }"),
         ("A", "type A[T] = { b: Array[B[T]] }\n\nenum B[T] { Leaf(T), Up(A[(T, T)]) }"),
+        // What it holds passes the bound first, one of the library's too.
+        ("Nest", "type Box[T] = { v: T }\n\ntype Nest[T] = { value: T, next: Array[Nest[Box[(T, T)]]] }"),
+        ("Nest", "import std.sync\n\ntype Nest[T] = { next: Array[Nest[sync.CompareExchange[(T, T)]]] }"),
+        ("Nest", "import std.model\n\ntype Nest[T] = { next: Array[Nest[model.Bag[(T, T)]]] }"),
     ];
     // Of a type that nothing uses too.
     for (name, declared) in types {
@@ -3055,6 +3059,16 @@ fn what_grows_without_end_is_told_where_it_does() {
             "fn apply[F: Call[fn()]](g: F) {\n    g()\n}\n\nfn f[T](x: T, n: Int) {\n    \
              if n > 0 { apply(() => f([x], n - 1)) }\n}",
         ),
+        // Another function is given more than the one that grows.
+        (
+            "f([x], n - 1)",
+            "fn use[T](x: T) {\n    _ = x\n}\n\nfn f[T](x: T, n: Int) {\n    use((x, x))\n    \
+             if n > 0 { f([x], n - 1) }\n}",
+        ),
+        (
+            "f(all.map(v => (v, v))",
+            "fn f[T](x: T, n: Int) {\n    let all = [x]\n    if n > 0 { f(all.map(v => (v, v)), n - 1) }\n}",
+        ),
     ];
     for (call, declared) in functions {
         let source = format!("{declared}\n\nfn main() {{\n    f(1, 3)\n}}\n");
@@ -3064,5 +3078,40 @@ fn what_grows_without_end_is_told_where_it_does() {
         let errors = report["diagnostics"].as_array().unwrap();
         assert_eq!((errors.len(), &errors[0]["code"]), (1, &json!("E1112")), "{declared}: {report}");
         assert_eq!(errors[0]["range"]["start"]["byte"], source.find(call).unwrap(), "{declared}: {report}");
+    }
+    // Nothing grows here: the program writes an argument past the bound.
+    let deep = |levels: usize| format!("{}Int{}", "Array[".repeat(levels), "]".repeat(levels));
+    let doubled: String = (0..13).map(|at| format!("    let x{} = (x{at}, x{at})\n", at + 1)).collect();
+    let written = [
+        (
+            "W[Array",
+            "40 deep",
+            format!(
+                "type Box[T] = {{ v: T }}\n\ntype W[T] = {{ b: Box[Box[Box[T]]]? }}\n\ntype Use = {{ w: W[{}]? }}\n\nfn main() {{}}\n",
+                deep(38)
+            ),
+        ),
+        (
+            "Box { v: x }",
+            "40 deep",
+            format!(
+                "type Box[T] = {{ v: T }}\n\nfn main() {{\n    let x: {} = []\n    _ = Box {{ v: x }}\n}}\n",
+                deep(41)
+            ),
+        ),
+        (
+            "use(x13)",
+            "10000 parts",
+            format!("fn use[T](x: T) {{\n    _ = x\n}}\n\nfn main() {{\n    let x0 = 1\n{doubled}    use(x13)\n}}\n"),
+        ),
+    ];
+    for (place, bound, source) in written {
+        std::fs::write(dir.join("grows.to"), &source).unwrap();
+        let (report, status) = json(&dir, &["check", "--json", "grows.to"]);
+        assert_eq!(status, 1, "{source}: {report}");
+        let errors = report["diagnostics"].as_array().unwrap();
+        assert_eq!((errors.len(), &errors[0]["code"]), (1, &json!("E1112")), "{source}: {report}");
+        assert!(errors[0]["message"].as_str().unwrap().contains(bound), "{source}: {report}");
+        assert_eq!(errors[0]["range"]["start"]["byte"], source.find(place).unwrap(), "{source}: {report}");
     }
 }

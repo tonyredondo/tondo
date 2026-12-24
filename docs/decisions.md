@@ -18349,6 +18349,12 @@ at its declaration, and a generic function in use does not call itself so,
 before and after. Both say what to write instead: the same arguments, or an
 enum for what grows, `enum Tree[T] { Leaf(T), Pair(Array[Tree[T]]) }`.
 
+What passes the bound may not be what grows: `Nest[Box[(T, T)]]` passes it at
+`Box`, and `f` may give `(x, x)` to a function that ends. So the one told is
+the nearest, of those being made or calling, that is there twice with more
+parts the second time. When none is, nothing grows, and the argument is too
+large as the program writes it: `E1112` says so at that place.
+
 A type knows its depth and its parts from when it is made, so to ask costs
 nothing. The bound of a type argument is 40 levels and 10,000 parts, the same
 for types and functions. The largest type argument that a build of the

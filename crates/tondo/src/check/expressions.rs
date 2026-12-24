@@ -366,6 +366,9 @@ impl<'a> Checker<'a> {
         };
         let entries = cx.entry_values.len();
         let value = self.expr_kind(cx, e, expected);
+        if self.past_told < self.types.past_bound.len() {
+            self.tell_past_bound(Some(e.span));
+        }
         self.index_expr(e.span, value.ty);
         // A map's entry that this expression did not lend changes nothing.
         if !matches!(e.kind, ast::ExprKind::Entry { .. }) {

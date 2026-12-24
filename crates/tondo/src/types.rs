@@ -604,13 +604,12 @@ pub struct Types {
     closures: HashMap<TemplateId, ClosureInfo>,
     cursors: HashMap<TemplateId, CursorKind>,
     opaques: Vec<OpaqueDef>,
-    /// The generic types whose arguments passed the bound, as one whose
-    /// field is the same type applied to a larger argument.
-    pub runaway: Vec<TemplateId>,
-    /// How many definitions of instances are being made, one inside another,
+    /// The type arguments that passed the bound.
+    pub past_bound: Vec<PastBound>,
+    /// The instances whose definitions are being made, one inside another,
     /// and whether one of them passed the bound, which ends them all: a type
     /// that contains itself twice has twice as many at each level.
-    making: usize,
+    making: Vec<Ty>,
     stopped: bool,
     /// How many times the bound the arguments of a type may be: 1 but where
     /// generic code is copied, whose own arguments are held to it.
@@ -669,6 +668,19 @@ pub struct Measure {
     pub parts: u32,
 }
 
+/// A generic type given an argument past the bound.
+#[derive(Copy, Clone)]
+pub struct PastBound {
+    /// The type that grows, or the one given the argument if none does.
+    pub template: TemplateId,
+    /// Whether it contains itself with ever larger arguments.
+    pub grows: bool,
+    /// Whether the argument is too deep, or has too many parts.
+    pub deep: bool,
+    /// The type whose definition needed it, the outermost.
+    pub within: Option<Ty>,
+}
+
 impl Ty {
     pub const ERROR: Ty = Ty(0);
     pub const UNIT: Ty = Ty(1);
@@ -706,8 +718,8 @@ impl Default for Types {
             closures: HashMap::new(),
             cursors: HashMap::new(),
             opaques: Vec::new(),
-            runaway: Vec::new(),
-            making: 0,
+            past_bound: Vec::new(),
+            making: Vec::new(),
             stopped: false,
             slack: 1,
             reaches: RwLock::default(),
@@ -1291,10 +1303,11 @@ impl Types {
             return Ty::ERROR;
         }
         if args.iter().any(|&a| self.passes_bound(a, self.slack)) {
-            if !self.runaway.contains(&template) {
-                self.runaway.push(template);
+            let past = self.past_bound(template, &args);
+            if !(past.grows && self.past_bound.iter().any(|told| told.grows && told.template == past.template)) {
+                self.past_bound.push(past);
             }
-            self.stopped = self.making > 0;
+            self.stopped = !self.making.is_empty();
             return Ty::ERROR;
         }
         let shown: Vec<String> = args.iter().map(|&a| self.display(a)).collect();
@@ -1313,12 +1326,35 @@ impl Types {
         ty
     }
 
+    /// What passed the bound as `template` was given `args`: the innermost
+    /// type being made that is there twice, with more parts the second time,
+    /// grows. The one given them may be another that it holds.
+    fn past_bound(&self, template: TemplateId, args: &[Ty]) -> PastBound {
+        let mut made: Vec<(TemplateId, u32)> =
+            self.making.iter().filter_map(|&ty| Some((self.instance_of(ty)?.0, self.measure(ty).parts))).collect();
+        made.push((template, self.around(args).parts));
+        let twice = |&at: &usize| made[..at].iter().any(|&(before, parts)| before == made[at].0 && parts < made[at].1);
+        let grown = (0..made.len()).rev().find(twice);
+        PastBound {
+            template: grown.map_or(template, |at| made[at].0),
+            grows: grown.is_some(),
+            deep: self.too_deep(args),
+            within: self.making.first().copied(),
+        }
+    }
+
+    /// Whether what passes the bound in `args` is a depth.
+    pub fn too_deep(&self, args: &[Ty]) -> bool {
+        args.iter().any(|&arg| self.measure(arg).depth > MAX_DEPTH)
+    }
+
     fn define_instance(&mut self, id: AdtId) {
         let (template, args) = self.adts[id.0 as usize].instance.clone().unwrap();
         let template = &self.templates[template.0 as usize];
         let map: HashMap<Ty, Ty> = template.params.iter().copied().zip(args).collect();
         let kind = template.kind.clone().unwrap();
-        self.making += 1;
+        let ty = self.intern(TyKind::Adt(id));
+        self.making.push(ty);
         let kind = match kind {
             AdtKind::Newtype(inner) => AdtKind::Newtype(self.subst(inner, &map)),
             AdtKind::Record(fields) => AdtKind::Record(self.subst_fields(fields, &map)),
@@ -1338,8 +1374,8 @@ impl Types {
                     .collect(),
             ),
         };
-        self.making -= 1;
-        self.stopped &= self.making > 0;
+        self.making.pop();
+        self.stopped &= !self.making.is_empty();
         self.define_adt(id, kind);
     }
 

@@ -817,6 +817,7 @@ impl<'a> Checker<'a> {
             self.types.define_template(template, kind);
             // Productivity is checked on the instance with its own parameters.
             let ty = self.types.instantiate(template, params.clone());
+            self.tell_past_bound(None);
             if let ast::Item::Type(decl) = item
                 && has_field_defaults(decl)
             {
@@ -832,10 +833,10 @@ impl<'a> Checker<'a> {
         for (ty, span) in self.deferred_keys.take().unwrap_or_default() {
             self.require_key(ty, span);
         }
-        for grown in std::mem::take(&mut self.types.runaway) {
+        for past in self.types.past_bound.iter().copied().filter(|past| past.grows) {
             let (_, name, ..) =
-                templates.iter().find(|&&(_, _, template, ..)| template == grown).expect("declared here");
-            let generic = self.types.template(grown);
+                templates.iter().find(|&&(_, _, template, ..)| template == past.template).expect("the program's");
+            let generic = self.types.template(past.template);
             let params: Vec<String> = generic.params.iter().map(|&param| self.types.display(param)).collect();
             let message = format!(
                 "the generic type `{0}` contains itself with ever larger type arguments, which would take infinitely \

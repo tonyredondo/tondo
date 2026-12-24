@@ -119,6 +119,7 @@ fn check_with<'a>(
         opaque_decls: HashMap::new(),
         wrong_keys: HashSet::new(),
         written_types: Vec::new(),
+        past_told: 0,
         template_default: false,
         errors_counted: std::cell::Cell::new((0, 0)),
         bounds: HashMap::new(),
@@ -986,6 +987,8 @@ struct Checker<'a> {
     /// The generic types written with their arguments, and where: what they
     /// ask of them is checked once every implementation is known.
     written_types: Vec<(Ty, Span)>,
+    /// How many of `Types::past_bound` were told.
+    past_told: usize,
     /// Whether the default of a field of a generic record is being checked.
     template_default: bool,
     /// How many diagnostics were counted for `error_count`, and how many of

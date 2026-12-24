@@ -322,6 +322,21 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Tells of the type arguments past the bound that making a type met
+    /// since it was last called: at `span`, or where the program writes the
+    /// type that needed them. Of one that grows its declaration tells.
+    pub(super) fn tell_past_bound(&mut self, span: Option<Span>) {
+        let from = std::mem::replace(&mut self.past_told, self.types.past_bound.len());
+        for past in self.types.past_bound[from..].iter().copied().filter(|past| !past.grows) {
+            let message = crate::mono::nested(&self.types.template(past.template).name, past.deep);
+            let written = || self.written_types.iter().find(|&&(ty, _)| Some(ty) == past.within).map(|&(_, at)| at);
+            match span.or_else(written) {
+                Some(span) => self.diags.error("E1112", span, message),
+                None => self.diags.error_without_span("E1112", message),
+            }
+        }
+    }
+
     pub(super) fn resolve_type(&mut self, t: &ast::TypeExpr) -> Ty {
         if let ast::TypeKind::Path { segments, .. } = &t.kind
             && let [name] = segments.as_slice()
@@ -356,10 +371,12 @@ impl<'a> Checker<'a> {
                             return Ty::ERROR;
                         }
                         if args.iter().any(|&arg| self.types.passes_bound(arg, 1)) {
-                            self.diags.error("E1112", t.span, crate::mono::nested(&name.name));
+                            let message = crate::mono::nested(&name.name, self.types.too_deep(&args));
+                            self.diags.error("E1112", t.span, message);
                             return Ty::ERROR;
                         }
                         let ty = self.types.instantiate(template, args);
+                        self.tell_past_bound(Some(t.span));
                         if !self.left_out {
                             self.written_types.push((ty, t.span));
                         }

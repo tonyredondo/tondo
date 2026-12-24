@@ -48,7 +48,6 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
     // A program without `Vector[T]` has nothing to give a width.
     let vectors = types.widest;
     let (widths, clones) = if vectors { widths(&mut types) } else { Default::default() };
-    let written = std::mem::take(&mut types.runaway);
     // An argument within the bound is made larger once by the code it is
     // given to, and is held to the bound again where that code calls.
     types.slack = 8;
@@ -140,8 +139,8 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         }
         return None;
     }
-    if let Some(&template) = written.first().or(mono.types.runaway.first()) {
-        diags.error_without_span("E1112", nested(&mono.types.template(template).name));
+    if let Some(past) = mono.types.past_bound.first() {
+        diags.error_without_span("E1112", nested(&mono.types.template(past.template).name, past.deep));
         return None;
     }
     // `reflect.convert` between the types it is instantiated with (27.10).
@@ -321,11 +320,14 @@ struct Runaway {
 
 /// What `E1112` says of a type argument past the bound that nothing makes
 /// grow: the program writes it so.
-pub(crate) fn nested(name: &str) -> String {
+pub(crate) fn nested(name: &str, deep: bool) -> String {
+    let (much, bound) = match deep {
+        true => ("nested more than", format!("{} deep", crate::types::MAX_DEPTH)),
+        false => ("of more than", format!("{} parts", crate::types::MAX_PARTS)),
+    };
     format!(
-        "`{name}` is given a type argument nested more than {} deep: name its inner part with a `type` of its own, \
-         as `type Row = {{ cells: Array[Int] }}`",
-        crate::types::MAX_DEPTH
+        "`{name}` is given a type argument {much} {bound}: name its inner part with a `type` of its own, as \
+         `type Row = {{ cells: Array[Int] }}`"
     )
 }
 
@@ -1234,11 +1236,18 @@ impl<'a> Mono<'a> {
         chain.reverse();
         let parts = |args: &[Ty]| args.iter().map(|&arg| self.types.measure(arg).parts as u64).sum::<u64>();
         let name = |id: FnId| self.functions[id.0 as usize].name.as_str();
-        // The first turn of the function that passed the bound that gives it
-        // more than it had.
-        let turns: Vec<usize> = (0..chain.len()).filter(|&at| chain[at].0 == runaway.id).collect();
-        let Some(turn) = turns.windows(2).find(|turn| parts(chain[turn[0]].1) < parts(chain[turn[1]].1)) else {
-            return (chain[chain.len() - 1].2, nested(name(runaway.id)));
+        // The first turn that gives a function more than it had: of the one
+        // that passed the bound, or of the nearest that called it, as what
+        // grows may give still more to another.
+        let mut turns: HashMap<FnId, Vec<usize>> = HashMap::new();
+        for (at, call) in chain.iter().enumerate() {
+            turns.entry(call.0).or_default().push(at);
+        }
+        let grows = |turn: &&[usize]| parts(chain[turn[0]].1) < parts(chain[turn[1]].1);
+        let Some(turn) =
+            chain.iter().rev().find_map(|call| turns.remove(&call.0)?.windows(2).find(grows).map(<[usize]>::to_vec))
+        else {
+            return (chain[chain.len() - 1].2, nested(name(runaway.id), self.types.too_deep(&runaway.args)));
         };
         // In it, a call that takes a closure and the closure's own call add
         // to the arguments and take off again. The one that makes them grow
