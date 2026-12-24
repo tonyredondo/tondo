@@ -667,7 +667,7 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function], taken: &BTreeMap<Strin
                 continue;
             }
             let allowed = ALLOWED.iter().find(|(f, t, _)| name.contains(f) && thread_local.contains(t)).map(|e| e.2);
-            let path = path_to_switch(&call, &callees, &switching);
+            let path = path_to_switch(&call, &callees, &switching, &returning);
             stale.push(Stale { function: name.clone(), thread_local, at: vec![at], call_at, path, allowed });
         }
     }
@@ -709,7 +709,7 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function], taken: &BTreeMap<Strin
             continue;
         }
         let allowed = ALLOWED_TAKEN.iter().find(|(f, _)| name.contains(f)).map(|e| e.1);
-        let path = path_to_switch(function, &callees, &switching);
+        let path = path_to_switch(function, &callees, &switching, &returning);
         found.push(Taken { function: name, at: at.clone(), path, allowed });
     }
     // An entry is stale when no function of the runtime has the name it
@@ -1230,8 +1230,15 @@ fn may_switch(
 
 /// The shortest way from `call` to `stacks::switch` or to a call into the
 /// program's code, through functions that may switch, by their names as a
-/// person reads them.
-fn path_to_switch(call: &str, callees: &HashMap<&str, Vec<&str>>, switching: &HashSet<String>) -> Vec<String> {
+/// person reads them. Not through one that never returns, which makes none of
+/// its callers one that may (`may_switch`): the crash path is the shortest way
+/// from nearly everywhere, and hides the true one.
+fn path_to_switch(
+    call: &str,
+    callees: &HashMap<&str, Vec<&str>>,
+    switching: &HashSet<String>,
+    returning: &HashSet<String>,
+) -> Vec<String> {
     let mut before: HashMap<&str, &str> = HashMap::new();
     let mut work: VecDeque<&str> = VecDeque::from([call]);
     let mut seen: HashSet<&str> = HashSet::from([call]);
@@ -1247,7 +1254,7 @@ fn path_to_switch(call: &str, callees: &HashMap<&str, Vec<&str>>, switching: &Ha
             return path;
         }
         for &next in callees.get(function).into_iter().flatten() {
-            if switching.contains(next) && shown(next) != INTO && seen.insert(next) {
+            if switching.contains(next) && returning.contains(next) && shown(next) != INTO && seen.insert(next) {
                 before.insert(next, function);
                 work.push_back(next);
             }
@@ -1781,13 +1788,16 @@ mod tests {
         let runtime = crate::driver::runtime_archive().unwrap();
         let (isa, _, functions, _) = read(&runtime).unwrap();
         let mut callees = callees(isa, &functions);
-        // A panic may show the program's contexts, or end its tasks, and both
-        // wait; but a native that panics gives nothing.
-        for panics in ["tondo_runtime::panics::raise", "tondo_runtime::tasks::ending::end_all"] {
+        // A panic may show the program's contexts, stop in the debugger or end
+        // the program's tasks, and all wait; but a native that panics gives
+        // nothing. `record` and not `raise`, which calls it and is inlined in
+        // some of its callers on macOS.
+        for panics in ["tondo_runtime::panics::record", "tondo_runtime::tasks::ending::end_all"] {
             assert!(callees.keys().any(|f| shown(f) == panics), "the runtime has no `{panics}`");
             callees.retain(|f, _| shown(f) != panics);
         }
-        let switching = may_switch(&functions, &callees, &returning(isa, &functions));
+        let returning = returning(isa, &functions);
+        let switching = may_switch(&functions, &callees, &returning);
         let native = |name: &str| {
             let name = shown(name);
             crate::hir::NATIVES.iter().find(|n| n.symbol == name || n.symbol == name.trim_start_matches('_'))
@@ -1797,7 +1807,7 @@ mod tests {
         let mut found: Vec<String> = switching
             .iter()
             .filter(|f| native(f).is_some_and(|n| !n.may_wait()))
-            .map(|f| path_to_switch(f, &callees, &switching).join(" → "))
+            .map(|f| path_to_switch(f, &callees, &switching, &returning).join(" → "))
             .collect();
         found.sort();
         assert!(
@@ -1899,6 +1909,23 @@ mod tests {
             ],
         );
         assert_eq!(uses(Isa::X86, false, vec![fault, maybe, user]), [found("user", "FOO", &[0x14], 0x10)]);
+    }
+
+    /// The way to a switch that a report shows is one that makes the caller
+    /// switch, and not a shorter one through a function that never returns.
+    #[test]
+    fn a_way_to_a_switch_goes_through_no_function_that_never_returns() {
+        let functions = [
+            function(SWITCH, &["ret"]),
+            function("fault", &[&format!("call $+0x0 ; call {SWITCH}"), "ud2"]),
+            function("park", &[&format!("call $+0x0 ; call {SWITCH}"), "ret"]),
+            function("wait", &["call $+0x0 ; call park", "ret"]),
+            function("read", &["jz $+0x0 ; call fault", "call $+0x0 ; call wait", "ret"]),
+        ];
+        let (callees, returning) = (callees(Isa::X86, &functions), returning(Isa::X86, &functions));
+        let switching = may_switch(&functions, &callees, &returning);
+        assert_eq!(path_to_switch("read", &callees, &switching, &returning), ["read", "wait", "park", SWITCH]);
+        assert_eq!(path_to_switch("fault", &callees, &switching, &returning), ["fault", SWITCH]);
     }
 
     #[test]
