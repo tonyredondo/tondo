@@ -38,6 +38,7 @@ fn main() {
     console.println("released {not free(permits)}")
 }
 
+// expect-warning: W1017 in a cancelled task this `defer` ends here
 // expect-stdout: inside 0 old
 // expect-stdout: after 1 new
 // expect-stdout: some(5) none

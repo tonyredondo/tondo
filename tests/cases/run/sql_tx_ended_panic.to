@@ -2,9 +2,10 @@
 // its `recover` is around the statement, inside the callback, which then
 // writes again. The transaction knows that it is over, as the `defer` that
 // notes it holds that panic until it ends (language 11.15), and no row stays.
-// That `defer` is held where it asks SQLite, which leaves the file `ended`
-// there: the task panics once it sees it, and the hold ends once that panic is
-// in its `recover`, as the task has the only place of `limit` until then.
+// That `defer`, the transaction's second, is held where it asks SQLite, which
+// leaves the file `ended` there: the task panics once it sees it, and the hold
+// ends once that panic is in its `recover`, as the task has the only place of
+// `limit` until then.
 import std.fs
 import std.sql
 import std.tasks
@@ -54,7 +55,7 @@ fn main(): !sql.SqlError {
 }
 
 // expect-env: TONDO_CHECK_SCHEDULER=1
-// expect-env: TONDO_RT_STALLS_HOLD=ended 1
+// expect-env: TONDO_RT_STALLS_HOLD=ended 2
 // expect-env: TONDO_RT_STALLS_NOTE=.
 // expect-no-schedule: an order runs one worker, which the hold keeps from the others
 // expect-no-replay: a recorded run has one worker, which the hold keeps from the others
