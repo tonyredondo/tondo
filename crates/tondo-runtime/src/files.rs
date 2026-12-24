@@ -1266,10 +1266,15 @@ mod tests {
     /// rename is all that the system tells of its name, whether it was
     /// there before or not, and nothing comes after it that would make a
     /// batch of its own. A write that fails leaves what was there, and no
-    /// file beside it.
+    /// file beside it. Alone in a process, as another test's that forks
+    /// between the two has the file too until it runs its program, and the
+    /// system tells the last close.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_file_written_whole_changes_once() {
+        if !crate::passes_alone("files::tests::a_file_written_whole_changes_once", None) {
+            return;
+        }
         let dir = directory("whole", &["old.txt"]);
         let root = crate::confined::Root::open(&dir).unwrap();
         let whole = |name: &str| {
