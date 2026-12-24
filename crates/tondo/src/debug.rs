@@ -284,6 +284,31 @@ pub(crate) fn source_for_editor(root: &Path, file: &str, dumped: bool) -> Option
     }
 }
 
+/// Takes out of `dir`, where a run is about to be recorded, what an older
+/// recording left there of its run, which the new one's replay would take for
+/// its own: its calls, the list of the copies that held its end, its report
+/// and its children's recordings. Only by the names a recording gives, and
+/// only from a directory that holds one. Copies still waiting for a debugger
+/// end when their time does.
+pub fn forget_run(dir: &Path) -> std::io::Result<()> {
+    if !dir.join("run.json").is_file() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let segment =
+            name.strip_prefix("calls.").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty());
+        if segment || matches!(&*name, "calls" | "held" | "held.new" | "report.json" | "report.txt") {
+            std::fs::remove_file(entry.path())?;
+        } else if name == "children" {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Copies into `<recording>/sources` the program's source files, as the
 /// lines of its DWARF name them, so that a replay elsewhere shows them.
 pub fn keep_sources(executable: &Path, recording: &Path) {

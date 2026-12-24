@@ -283,6 +283,8 @@ fn worker(
         command.env("TONDO_RT_ORDER", choices).env("TONDO_RT_ORDER_OUT", out);
     }
     if let Some((recording, test)) = &recorded {
+        crate::debug::forget_run(recording)
+            .map_err(|e| format!("cannot write the recording in {}: {e}", recording.display()))?;
         command.env("TONDO_RT_RECORD", recording.join("calls"));
         // How it ran, for `tondo debug --replay`: the environment the
         // worker had, with the runner's variables.

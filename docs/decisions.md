@@ -16551,3 +16551,25 @@ The type parameters of a record are of any type, so the default of a field
 of `type Rule[T] = { value: T, check: fn(T): T = same }` is not refused
 because `same` asks `Copy`: each literal that leaves the field out is, when
 its type is not.
+
+## A new recording takes out what an older one left in its directory
+
+`tondo run --record rec` twice, the first with `--last`, left in `rec` the
+list of the copies that held the end of the first run and the files of their
+calls. When the second run ended before its first copy it wrote neither, and
+`tondo debug --replay rec` replayed the end of the first run as if it were
+that of the second. The report and the children's recordings of the older
+run stayed too.
+
+A recording now starts by taking out of its directory the files a recording
+writes there, `calls` and its numbered parts, `held`, `report.txt`,
+`report.json` and `children`, and `tondo test --record` does the same with
+that of each test.
+
+- **By those names and no others**, and only where a `run.json` says that a
+  recording lies there: the directory may be one of the user's, with files
+  of theirs in it.
+- Emptying the directory was refused for that reason, and refusing one that
+  is not empty would have broken who records again and again into the same.
+- **The copies of the older run are left to end by themselves**, at the time
+  that `--hold` gave them: a debugger may be on one of them.

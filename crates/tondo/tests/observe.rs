@@ -9376,6 +9376,44 @@ fn a_stop_does_not_wait_for_the_reader_of_the_output() {
     });
 }
 
+/// The start of a program that computes until the file `go` is there.
+const UNTIL_TOLD: &str = "import std.console
+import std.fs
+import std.time
+
+fn main() {
+    var round = 0
+    var told = false
+    for not told {
+        round = round + 1
+        if round % 2000 == 0 {
+            time.sleep(time.milliseconds(1))
+            told = fs.exists(\"go\")
+        }
+    }
+    console.println(\"rounds {round}\")
+";
+
+/// Records the end of a run of `file`, which starts with `UNTIL_TOLD`, in
+/// `name`, and has it end once the recording let its start go.
+fn record_its_end(dir: &Path, name: &str, file: &str) -> std::process::Output {
+    let _ = std::fs::remove_file(dir.join("go"));
+    let child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "--record", name, "--last", "200ms", "--hold", "2m", file])
+        .current_dir(dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let child = Started::new(child);
+    until("the start of the run let go", || {
+        let held = std::fs::read_to_string(dir.join(name).join("held")).ok()?;
+        (!held.starts_with("0 0\n") && !dir.join(name).join("calls").exists()).then_some(())
+    });
+    std::fs::write(dir.join("go"), "").unwrap();
+    common::ended(child.take(), "the recorded run")
+}
+
 /// A replay's debugger ended by a signal ends the copies it made, and
 /// leaves those the recording holds.
 #[test]
@@ -9386,15 +9424,10 @@ fn a_replay_ended_by_a_signal_ends_its_copies() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-replay-ended");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let program = "import std.console\nimport std.time\n\nfn main() {\n    let start = time.now()\n    var round = 0\n    for start.elapsed() < time.milliseconds(1000) {\n        round = round + 1\n        if round % 2000 == 0 {\n            time.sleep(time.milliseconds(1))\n        }\n    }\n    console.println(\"rounds {round}\")\n    panic(\"the end\")\n}\n";
-    std::fs::write(dir.join("crashes.to"), program).unwrap();
+    std::fs::write(dir.join("crashes.to"), format!("{UNTIL_TOLD}    panic(\"the end\")\n}}\n")).unwrap();
     let tondo = env!("CARGO_BIN_EXE_tondo");
-    let args = ["run", "--record", "crash", "--last", "200ms", "--hold", "2m", "crashes.to"];
-    // On a busy machine a run may not get as far as dropping its start.
-    let kept = (0..5)
-        .map(|_| common::command(tondo).args(args).current_dir(&dir).output().unwrap())
-        .find(|_| !dir.join("crash/calls").exists());
-    assert!(kept.is_some(), "a run that kept only its end");
+    let ran = record_its_end(&dir, "crash", "crashes.to");
+    assert!(!ran.status.success());
     let held: Vec<i32> = std::fs::read_to_string(dir.join("crash/held"))
         .unwrap()
         .lines()
@@ -9433,19 +9466,10 @@ fn a_recording_keeps_the_end_of_a_run() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-last");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let body = "import std.console\nimport std.time\n\nfn main() {\n    let start = time.now()\n    var round = 0\n    for start.elapsed() < time.milliseconds(1000) {\n        round = round + 1\n        if round % 2000 == 0 {\n            time.sleep(time.milliseconds(1))\n        }\n    }\n    console.println(\"rounds {round}\")\n";
-    std::fs::write(dir.join("crashes.to"), format!("{body}    panic(\"the end\")\n}}\n")).unwrap();
-    std::fs::write(dir.join("ends.to"), format!("{body}}}\n")).unwrap();
+    std::fs::write(dir.join("crashes.to"), format!("{UNTIL_TOLD}    panic(\"the end\")\n}}\n")).unwrap();
+    std::fs::write(dir.join("ends.to"), format!("{UNTIL_TOLD}}}\n")).unwrap();
     let tondo = env!("CARGO_BIN_EXE_tondo");
-    let run = |name: &str, file: &str| {
-        let args = ["run", "--record", name, "--last", "200ms", "--hold", "2m", file];
-        common::command(tondo).args(args).current_dir(&dir).output().unwrap()
-    };
-    // On a busy machine a run may not get as far as dropping its start.
-    let ran = (0..5)
-        .map(|_| run("crash", "crashes.to"))
-        .find(|_| !dir.join("crash/calls").exists())
-        .expect("a run that kept only its end");
+    let ran = record_its_end(&dir, "crash", "crashes.to");
     assert!(!ran.status.success());
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(said.contains("the end of the run is held in crash for 2m"), "{said}");
@@ -9453,7 +9477,7 @@ fn a_recording_keeps_the_end_of_a_run() {
     assert!(!dir.join("crash/calls").exists());
     // What it held is on disk, for after the copies.
     let report = std::fs::read_to_string(dir.join("crash/report.txt")).unwrap();
-    assert!(report.contains("the run ended in task 1, at crashes.to:14 in main"), "{report}");
+    assert!(report.contains("the run ended in task 1, at crashes.to:16 in main"), "{report}");
     assert!(report.contains("round = "), "{report}");
     let held = std::fs::read_to_string(dir.join("crash/held")).unwrap();
     let first: u64 = held.split(' ').next().unwrap().parse().unwrap();
@@ -9490,18 +9514,61 @@ fn a_recording_keeps_the_end_of_a_run() {
     for pid in held.lines().filter_map(|line| line.split_once(' ')?.1.parse::<i32>().ok()) {
         unsafe { libc::kill(pid, libc::SIGKILL) };
     }
-    // One that goes well leaves nothing behind, once it got as far as
-    // dropping its start, which on a busy machine it may not.
-    let ran = (0..5)
-        .map(|_| run("end", "ends.to"))
-        .find(|_| !dir.join("end/calls").exists())
-        .expect("a run that went well and dropped its start");
+    // One that goes well leaves nothing behind.
+    let ran = record_its_end(&dir, "end", "ends.to");
     assert!(ran.status.success());
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(said.contains("the run went well"), "{said}");
     assert_eq!(std::fs::read_to_string(dir.join("end/held")).unwrap(), "");
     let debugger = common::command(tondo).args(["debug", "--replay", "end"]).current_dir(&dir).output().unwrap();
     assert!(String::from_utf8_lossy(&debugger.stderr).contains("are gone"), "{debugger:?}");
+}
+
+/// A run recorded where an older one lies is the one that its replay runs:
+/// the older one left the copies of its end, and this one ended before its
+/// first. What the recording did not write stays.
+#[test]
+fn a_recording_takes_out_what_an_older_one_left() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-recorded-twice");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("long.to"), format!("{UNTIL_TOLD}    panic(\"the long end\")\n}}\n")).unwrap();
+    std::fs::write(dir.join("short.to"), "fn main() {\n    panic(\"the short end\")\n}\n").unwrap();
+    record_its_end(&dir, "rec", "long.to");
+    let rec = dir.join("rec");
+    let held = std::fs::read_to_string(rec.join("held")).unwrap();
+    std::fs::create_dir_all(rec.join("children/1")).unwrap();
+    for mine in ["notes", "calls.txt", "calls."] {
+        std::fs::write(rec.join(mine), "mine").unwrap();
+    }
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let args = ["run", "--record", "rec", "--last", "1h", "short.to"];
+    let ran = common::command(tondo).args(args).current_dir(&dir).output().unwrap();
+    assert!(!ran.status.success());
+    let mut debugger = common::command(tondo)
+        .args(["debug", "--replay", "rec"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut debugger.stdin.take().unwrap(), b"continue\nquit\n").unwrap();
+    let replayed = debugger.wait_with_output().unwrap();
+    for pid in held.lines().filter_map(|line| line.split_once(' ')?.1.parse::<i32>().ok()).filter(|&pid| pid != 0) {
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    let said = String::from_utf8_lossy(&replayed.stdout).into_owned() + &String::from_utf8_lossy(&replayed.stderr);
+    assert!(said.contains("the short end") && !said.contains("the long end"), "{said}");
+    let mut names: Vec<String> =
+        std::fs::read_dir(&rec).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    let segment = |name: &String| name.strip_prefix("calls.").is_some_and(|n| n.parse::<u32>().is_ok());
+    assert!(!names.iter().any(|name| name == "held" || name == "children" || segment(name)), "{names:?}");
+    assert!(["notes", "calls.txt", "calls."].iter().all(|mine| names.iter().any(|name| name == mine)), "{names:?}");
 }
 
 #[test]

@@ -1100,7 +1100,7 @@ what decided: a clock that differs in every run is listed apart. `tondo test
 A recording keeps the program's sources, so the
 directory replays the same on another machine of the same system, as one
 CI uploads; with `--static`, on Linux, it does not depend on that machine's
-C library either.
+C library either. Recording again into a directory replaces the recording there.
 
 For a program that runs for days, `tondo run --record rec --last 5m app.to`
 keeps only the end of the run: every half of that time the program leaves a

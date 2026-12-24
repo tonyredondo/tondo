@@ -3407,6 +3407,7 @@ fn record_run(
     let Some(executable) = cached_executable(path, &options)? else { return Ok(ExitCode::FAILURE) };
     let cannot = |e: std::io::Error| format!("cannot write the recording in {}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(cannot)?;
+    tondo::debug::forget_run(dir).map_err(cannot)?;
     let program = dir.join("program");
     let _ = std::fs::remove_file(&program);
     std::fs::copy(&executable, &program).map_err(cannot)?;
