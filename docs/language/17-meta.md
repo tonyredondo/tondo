@@ -189,7 +189,10 @@ literal, the compiler checks it too, and a wrong one does not compile:
 error[E2110]: `reflect.get` cannot reach `missing`: `User` has no field `missing`; its fields are `name`, `age` and `address`
 ```
 
-Reflection sees what is public.
+Reflection sees what is public. Any task may take a `reflect.Value`, so it
+holds only what is [`Send`](11-generics.md#what-a-type-can-do-by-nature): a
+part that is not, as a raw `Pointer`, is left out, and asking for it by its
+name says so.
 
 It is the tool for a program that handles types it was not written for: a
 template engine, a GraphQL server, an inspector, a form built from a record.
