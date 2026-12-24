@@ -17586,6 +17586,15 @@ message says to make it after the `match`. An arm that borrows nothing may
 change what was looked at, as an arm of a state that goes to the next one does.
 Giving it away while a `ref` binding observes it is `E1401` in the same way.
 
+So is giving away the collection of a `for` with `ref` bindings inside it, as
+13.3 has it lent for the whole loop. The checker let it by on a way that leaves
+the loop, `for ref p in all { gone(all); break }`, and the channel of what
+`all` held stayed open after `gone` returned, held by the loop's count. With
+both refused, what a `ref` observes outlives it, and nothing sees that count.
+The compiler's own check, that what is not `Copy` has one owner, took it for a
+second one, and a debug `tondo` stopped at any `ref` to such a value; it knows
+a loan now.
+
 The checker forgot what a guard gives away as well: every arm began with what
 was there before any guard ran. `1 if big(own)` and then `own.name`, or
 `1 if huge(own)`, compiled, and read or gave a value that was gone. An arm

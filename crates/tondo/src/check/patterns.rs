@@ -625,7 +625,7 @@ impl<'a> Checker<'a> {
                 }
                 let local = self.declare(cx, name, ty, *mode != ast::Mode::Ref);
                 cx.params[local.0 as usize] = Some(*mode);
-                cx.loan_bindings.insert(local);
+                cx.locals[local.0 as usize].lent = true;
                 hir::PatKind::Binding(local)
             }
             ast::PatternKind::Literal(expr) => {
@@ -824,7 +824,7 @@ impl<'a> Checker<'a> {
                     let local = self.declare(cx, name, ty, context.mutable && *mode == ast::Mode::Value);
                     if *mode == ast::Mode::Ref {
                         cx.params[local.0 as usize] = Some(ast::Mode::Ref);
-                        cx.loan_bindings.insert(local);
+                        cx.locals[local.0 as usize].lent = true;
                     }
                     bound = Some(local);
                 }

@@ -205,7 +205,8 @@ fn main() {
 
 A guard neither changes (`E1403`) nor gives away (`E1401`) the value its
 `match` looks at. Do it in the arm's body, or on a copy. An arm with a `ref`
-binding does neither until it ends: do it after the `match`.
+binding does neither until it ends, nor does a `for` with them to its
+collection: do it after the `match` or the `for`.
 
 ```tondo error E1403
 fn grow(items: var Array[Int]): Bool {

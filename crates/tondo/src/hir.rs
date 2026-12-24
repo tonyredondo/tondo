@@ -328,6 +328,9 @@ pub struct Local {
     pub ty: Ty,
     /// A `var`.
     pub mutable: bool,
+    /// A `ref`, `mut` or `var` binding of a pattern, as opposed to a
+    /// parameter: it is lent what it names.
+    pub lent: bool,
     /// Where it is declared, for diagnostics.
     pub span: Span,
 }

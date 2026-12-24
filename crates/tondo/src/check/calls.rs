@@ -4618,7 +4618,7 @@ impl<'a> Checker<'a> {
             None => cx.locals[local.0 as usize].name.clone(),
         };
         let ty = self.display(cx.locals[local.0 as usize].ty);
-        let binding = cx.loan_bindings.contains(&local);
+        let binding = cx.locals[local.0 as usize].lent;
         match cx.params[local.0 as usize] {
             Some(ast::Mode::Ref) if kept.is_some() => {
                 let message = format!(

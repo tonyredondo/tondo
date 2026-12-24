@@ -1,0 +1,109 @@
+// A `ref` binding to what is not `Copy`, of a loop or of an arm, is lent it:
+// the channel of what it observes closes when its owner lets go of it, once,
+// whichever way the loop is left.
+import std.console
+import std.time
+
+type Parcel = {
+    label: String
+    alive: Sender[Unit]
+}
+
+fn packed(n: Int): (Parcel, Receiver[Unit]) {
+    let (alive, ends) = channel[Unit](1)
+    (Parcel { label: "parcel {n}", alive }, ends)
+}
+
+fn plain(a: Sender[Unit]) {
+    var all = [a]
+    for ref p in all {
+        console.println("in a loop {p.isClosed()}")
+    }
+    let maybe: Sender[Unit]? = all.pop()
+    match maybe {
+        some(ref p) => console.println("in an arm {p.isClosed()}")
+        none => {}
+    }
+}
+
+fn insert(rows: var Array[Array[Parcel]], p: Parcel): Int {
+    rows.insert(0, [p])
+    0
+}
+
+fn left(how: Int, a: Parcel, b: Parcel, c: Parcel): String ! String {
+    var rows = [[a, b]]
+    var said = ""
+    for ref p in rows[insert(var rows, c)] {
+        said = "{said}{p.label}/{rows.length()} "
+        match how {
+            0 => {}
+            1 => break
+            2 => return "returned {said}"
+            3 => fail "failed {said}"
+            4 => panic("stopped")
+            _ => time.sleep(time.seconds(1000))
+        }
+    }
+    "ended {said}"
+}
+
+fn late(a: Parcel, b: Parcel, c: Parcel): String {
+    match within time.milliseconds(5) { left(5, a, b, c) } {
+        ok(_) => "in time"
+        err(_) => "too late"
+    }
+}
+
+fn way(n: Int, a: Parcel, b: Parcel, c: Parcel): String {
+    if n == 5 {
+        return late(a, b, c)
+    }
+    match recover { left(n, a, b, c) } {
+        ok(ok(text)) => text
+        ok(err(text)) => text
+        err(_) => "stopped"
+    }
+}
+
+fn entries(a: Parcel, b: Parcel) {
+    let by = ["x": a, "y": b]
+    for (ref k, ref p) in by {
+        for (ref j, ref q) in by {
+            console.println("{k} {p.label} {j} {q.label}")
+        }
+    }
+}
+
+fn main() {
+    let (a, ends) = channel[Unit](1)
+    plain(a)
+    console.println("{ends.isClosed()}")
+    for n in 0..6 {
+        let (one, first) = packed(1)
+        let (two, second) = packed(2)
+        let (three, third) = packed(3)
+        console.println(
+            "{way(n, one, two, three)}: {first.isClosed()} {second.isClosed()} {third.isClosed()}",
+        )
+    }
+    let (one, first) = packed(1)
+    let (two, second) = packed(2)
+    entries(one, two)
+    console.println("{first.isClosed()} {second.isClosed()}")
+}
+
+// expect-stdout: in a loop false
+// expect-stdout: in an arm false
+// expect-stdout: true
+// expect-stdout: ended parcel 1/2 parcel 2/2 : true true true
+// expect-stdout: ended parcel 1/2 : true true true
+// expect-stdout: returned parcel 1/2 : true true true
+// expect-stdout: failed parcel 1/2 : true true true
+// expect-stdout: stopped: true true true
+// expect-stdout: too late: true true true
+// expect-stdout: x parcel 1 x parcel 1
+// expect-stdout: x parcel 1 y parcel 2
+// expect-stdout: y parcel 2 x parcel 1
+// expect-stdout: y parcel 2 y parcel 2
+// expect-stdout: true true

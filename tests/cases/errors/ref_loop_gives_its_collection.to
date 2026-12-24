@@ -1,0 +1,120 @@
+// While a loop with `ref` bindings runs, its collection is lent to them, so its
+// body does not give it away, nor what holds it, on a way that leaves the loop
+// either. After the loop it may.
+type Parcel = {
+    n: Int
+    alive: Sender[Unit]
+}
+
+type Shelf = {
+    parcels: Array[Parcel]
+    n: Int
+}
+
+fn count(parcels: Array[Parcel]): Int {
+    parcels.length()
+}
+
+fn size(shelf: Shelf): Int {
+    shelf.n
+}
+
+fn given(all: Array[Parcel]): Int {
+    for ref p in all {
+        return count(all) + p.n
+    }
+    0
+}
+
+fn whole(shelf: Shelf): Int {
+    var total = 0
+    for ref p in shelf.parcels {
+        total += size(shelf) + p.n
+        break
+    }
+    total
+}
+
+fn entries(by: Map[String, Parcel]): Map[String, Parcel] {
+    for (_, ref p) in by {
+        if p.n == 1 {
+            return by
+        }
+    }
+    by
+}
+
+fn tried(all: Array[Parcel]): Int ! String {
+    if all.length() == 0 {
+        fail "none"
+    }
+    1
+}
+
+fn passed(all: Array[Parcel]): Int ! String {
+    for ref p in all {
+        let n = tried(all)?
+        return n + p.n
+    }
+    0
+}
+
+fn failed(all: Array[Parcel]): Int ! Array[Parcel] {
+    for ref p in all {
+        if p.n == 1 {
+            fail all
+        }
+    }
+    0
+}
+
+fn captured(all: Array[Parcel]): Int {
+    for ref p in all {
+        let f = () => count(all)
+        return f() + p.n
+    }
+    0
+}
+
+fn sent(all: Array[Parcel], out: Sender[Array[Parcel]]) {
+    for ref p in all {
+        if p.n == 1 {
+            out.send(all)
+            return
+        }
+    }
+}
+
+fn changing(start: Array[Parcel]): Int {
+    var all = start
+    for var p in all {
+        p.n += 1
+        return count(all)
+    }
+    for mut p in all {
+        p.n += 1
+        _ = count(all)
+        break
+    }
+    0
+}
+
+fn after(all: Array[Parcel]): Int {
+    var total = 0
+    for ref p in all {
+        total += p.n
+    }
+    total + count(all)
+}
+
+fn main() {}
+
+// expect-error: E1401 `all` is lent to the `ref` bindings of the loop until it ends, so it cannot be given away inside it: give it away after the `for`
+// expect-error: E1401 `all` is lent to the `ref` bindings of the loop until it ends, so it cannot be given away inside it: give it away after the `for`
+// expect-error: E1401 `shelf` is lent to the `ref` bindings of the loop until it ends, so it cannot be given away inside it: give it away after the `for`
+// expect-error: E1401 `by` is lent to the `ref` bindings of the loop until it ends, so it cannot be given away inside it: give it away after the `for`
+// expect-error: E1401 `all` is lent to the `ref` bindings of the loop until it ends, so it cannot be given away inside it: give it away after the `for`
+// expect-error: E1401 `all` is lent to the `ref` bindings of the loop until it ends, so it cannot be given away inside it: give it away after the `for`
+// expect-error: E1401 `all` is lent to the `ref` bindings of the loop until it ends, so it cannot be given away inside it: give it away after the `for`
+// expect-error: E1403 `all` is lent to the `mut` or `var` bindings of the loop until it ends; reach its elements through them
+// expect-error: E1403 `all` is lent to the `mut` or `var` bindings of the loop until it ends; reach its elements through them

@@ -18,7 +18,7 @@ enum Ending {
 impl<'a> Checker<'a> {
     /// A local that no name refers to, such as the value of `for _ in ...`.
     pub(super) fn hidden_local(&mut self, cx: &mut FnCx, ty: Ty) -> LocalId {
-        cx.locals.push(hir::Local { name: "_".into(), ty, mutable: false, span: Span::default() });
+        cx.locals.push(hir::Local { name: "_".into(), ty, mutable: false, lent: false, span: Span::default() });
         cx.mutable.push(false);
         cx.params.push(None);
         LocalId(cx.locals.len() as u32 - 1)
@@ -66,7 +66,7 @@ impl<'a> Checker<'a> {
         if let Some(def) = self.index_define(key, kind, name, name.span, Some(ty)) {
             cx.local_defs.insert(id.0, def);
         }
-        cx.locals.push(hir::Local { name: name.name.clone(), ty, mutable, span: name.span });
+        cx.locals.push(hir::Local { name: name.name.clone(), ty, mutable, lent: false, span: name.span });
         cx.mutable.push(mutable);
         cx.params.push(None);
         if !discard {
@@ -1337,7 +1337,7 @@ impl<'a> Checker<'a> {
                 if !cx.mutable[local.0 as usize] {
                     let ty = self.types.display(cx.locals[local.0 as usize].ty);
                     let message = match cx.params[local.0 as usize] {
-                        Some(ast::Mode::Ref) if cx.loan_bindings.contains(&local) => format!(
+                        Some(ast::Mode::Ref) if cx.locals[local.0 as usize].lent => format!(
                             "cannot assign to `{0}`: it is a `ref` binding that only observes its part; borrow it with `mut {0}` in a `for` header",
                             root.name
                         ),

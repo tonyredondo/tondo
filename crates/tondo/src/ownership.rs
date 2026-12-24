@@ -18,6 +18,17 @@ use crate::types::{Handle, Ty, TyKind, Types};
 use std::collections::HashMap as Map;
 use std::collections::{HashMap, HashSet};
 
+/// What observes a place while some code runs.
+#[derive(Copy, Clone)]
+enum Observer {
+    /// The `ref` bindings of a `for` (13.3), while its body does.
+    Loop,
+    /// A `match`, while its guards do (14.1).
+    Guard,
+    /// The `ref` bindings of a `match`'s arm, while its body does.
+    Arm,
+}
+
 #[derive(Copy, Clone, PartialEq)]
 enum Moved {
     /// On every path that reaches this point.
@@ -118,7 +129,7 @@ pub fn check(
         argument_roots: HashMap::new(),
         saved_moves: Vec::new(),
         caught: Vec::new(),
-        matched: Vec::new(),
+        observed: Vec::new(),
         moves: HashSet::new(),
         quiet: false,
         gives: false,
@@ -146,9 +157,8 @@ struct Checker<'a> {
     /// What each open block that a panic or a deadline may stop, and go on
     /// after, has given away so far.
     caught: Vec<HashSet<Origin>>,
-    /// What each `match` looks at where it is, while a guard of it is read or
-    /// an arm whose `ref` bindings observe it, and whether it is an arm.
-    matched: Vec<(Origin, bool)>,
+    /// What is observed where it is by the code that is read, and by what.
+    observed: Vec<(Origin, Observer)>,
     moves: HashSet<(LocalId, Span)>,
     /// Inside the operations of a `select`, which take their values only in
     /// the arm that wins: such moves are not recorded for lowering.
@@ -199,24 +209,27 @@ impl Checker<'_> {
 
     /// Notes that the value of `origin` moves at `span`.
     fn give_away(&mut self, flow: &mut Flow, origin: Origin, span: Span) {
-        // What a `match` looks at stays while its guards run, and while an
-        // arm observes a part of it (14.1).
-        if let Some(&(_, arm)) = self.matched.iter().find(|(looked_at, _)| *looked_at == origin) {
+        // What is observed stays until that ends (13.3, 14.1).
+        if let Some(&(_, observer)) = self.observed.iter().find(|(observed, _)| *observed == origin) {
             let name = self.name(origin);
-            if arm {
-                let message = format!(
-                    "`{name}` is lent to the `ref` bindings of the arm until it ends, so it cannot be given away inside it: give it away after the `match`"
-                );
-                self.error("E1401", span, message);
-                return;
-            }
-            let copy = match self.types.kind(self.origin_ty(origin)) {
-                TyKind::Handle(Handle::Sender, _) => format!("pass `{name}.copy()` here"),
-                _ => "give the guard a copy of what it needs".into(),
+            let lent = |to: &str, whole: &str| {
+                format!(
+                    "`{name}` is lent to the `ref` bindings of the {to} until it ends, so it cannot be given away inside it: give it away after the `{whole}`"
+                )
             };
-            let message = format!(
-                "the `match` looks at `{name}` until it chooses an arm, so a guard cannot give it away: give it away in the arm's body, or {copy}"
-            );
+            let message = match observer {
+                Observer::Loop => lent("loop", "for"),
+                Observer::Arm => lent("arm", "match"),
+                Observer::Guard => {
+                    let copy = match self.types.kind(self.origin_ty(origin)) {
+                        TyKind::Handle(Handle::Sender, _) => format!("pass `{name}.copy()` here"),
+                        _ => "give the guard a copy of what it needs".into(),
+                    };
+                    format!(
+                        "the `match` looks at `{name}` until it chooses an arm, so a guard cannot give it away: give it away in the arm's body, or {copy}"
+                    )
+                }
+            };
             self.error("E1401", span, message);
             return;
         }
@@ -316,12 +329,18 @@ impl Checker<'_> {
             }),
             Stmt::ForEach { pattern, source, body } => {
                 // `ref` bindings observe the collection; others take it.
-                let flow =
-                    if self.borrows(pattern) { self.observe(source, flow)? } else { self.consume(source, flow)? };
-                self.repeat(flow, true, |this, mut flow| {
+                let borrows = self.borrows(pattern);
+                let flow = if borrows { self.observe(source, flow)? } else { self.consume(source, flow)? };
+                let outer = self.observed.len();
+                if borrows {
+                    self.observed.extend(self.root(source).map(|origin| (origin, Observer::Loop)));
+                }
+                let end = self.repeat(flow, true, |this, mut flow| {
                     this.bind(pattern, &mut flow);
                     this.block(body, flow)
-                })
+                });
+                self.observed.truncate(outer);
+                end
             }
             Stmt::ForRange { start, end, body, .. } => {
                 let flow = self.consume(start, flow)?;
@@ -724,7 +743,7 @@ impl Checker<'_> {
                 let flow = if takes { self.consume(scrutinee, flow)? } else { self.observe(scrutinee, flow)? };
                 let mut out = None;
                 let mut flow = flow;
-                let outer = self.matched.len();
+                let outer = self.observed.len();
                 for arm in arms {
                     let mut arm_flow = flow.clone();
                     self.bind(&arm.pattern, &mut arm_flow);
@@ -732,19 +751,19 @@ impl Checker<'_> {
                         Some(guard) => {
                             // Of the arms after it, some may be tried once
                             // the guard ran, with what it gave away gone.
-                            self.matched.extend(looked_at.map(|origin| (origin, false)));
+                            self.observed.extend(looked_at.map(|origin| (origin, Observer::Guard)));
                             let ran = self.consume(guard, arm_flow);
-                            self.matched.truncate(outer);
+                            self.observed.truncate(outer);
                             flow = merge(Some(flow), ran.clone()).unwrap_or_default();
                             ran
                         }
                         None => Some(arm_flow),
                     };
                     if self.borrows(&arm.pattern) {
-                        self.matched.extend(looked_at.map(|origin| (origin, true)));
+                        self.observed.extend(looked_at.map(|origin| (origin, Observer::Arm)));
                     }
                     end = end.and_then(|f| self.consume(&arm.body, f));
-                    self.matched.truncate(outer);
+                    self.observed.truncate(outer);
                     out = merge(out, end);
                 }
                 out

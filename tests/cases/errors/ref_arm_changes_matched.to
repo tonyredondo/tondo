@@ -83,7 +83,7 @@ fn nested(start: Own, other: Own, next: Parcel): String {
 }
 
 // A match that takes what it looks at lets its arm change that, but not what
-// the loop around it observes.
+// the loop around it observes, which it may not take either.
 fn looped(start: Array[Parcel], next: Array[Parcel]): String {
     var all = start
     for ref x in all {
@@ -138,3 +138,4 @@ fn main() {}
 // expect-error: E1403 `own` is lent to the `ref` bindings of the arm until it ends, so it cannot change inside it: change it after the `match`
 // expect-error: E1403 `all` is lent to the `ref` bindings of the loop until it ends, so it cannot change inside it
 // expect-error: E1403 `own` is lent to the `ref` bindings of the arm until it ends, so it cannot change inside it: change it after the `match`
+// expect-error: E1401 `all` is lent to the `ref` bindings of the loop until it ends, so it cannot be given away inside it: give it away after the `for`

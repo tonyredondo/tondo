@@ -1267,9 +1267,6 @@ struct FnCx {
     unsafe_body: bool,
     /// Places lent around this one, and to what.
     lent: Vec<(hir::Place, LentTo)>,
-    /// The `ref`, `mut` and `var` bindings of patterns, as opposed to
-    /// parameters.
-    loan_bindings: HashSet<LocalId>,
     /// The closure that runs a test or a suite, which uses only the `let`
     /// bindings of `Copy` types of its suites (testing 4.3).
     test_member: bool,

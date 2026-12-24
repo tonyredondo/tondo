@@ -1742,6 +1742,19 @@ impl Builder<'_> {
         }
     }
 
+    /// Stores into `local` what `ref` bindings observe, which may not be
+    /// `Copy`. Where it is neither changes nor is given away until they end
+    /// (13.3, 14.1), so nothing sees the count that keeps it meanwhile.
+    fn lend(&mut self, local: Local, value: Operand, span: Span) {
+        if self.types.is_copy(self.locals[local.0 as usize])
+            || matches!(&value, Operand::Copy(place) if place.path.is_empty() && self.owned(place.local))
+        {
+            return self.store(Place::local(local), value, span);
+        }
+        self.assign(Place::local(local), Rvalue::Use(value), span);
+        self.count(Place::local(local));
+    }
+
     /// Counts the copy just made at `place`, a second owner of its value.
     fn retain(&mut self, place: Place) {
         self.shareable(self.place_ty(&place));
@@ -1944,6 +1957,9 @@ impl Builder<'_> {
                             self.push(Statement::Moved(place.clone()));
                             self.taken.push((local, place.clone()));
                         }
+                    }
+                    false if self.function.locals[id.0 as usize].lent => {
+                        self.lend(local, Operand::Copy(place.clone()), pattern.span)
                     }
                     false => self.store(Place::local(local), Operand::Copy(place.clone()), pattern.span),
                 }
@@ -3184,7 +3200,10 @@ impl Builder<'_> {
                 let takes = !self.types.is_copy(array.ty)
                     && matches!(&value, Operand::Copy(place) if place.path.is_empty() && self.owned(place.local));
                 let snapshot = self.new_local(array.ty);
-                self.store(Place::local(snapshot), value, array.span);
+                match pattern.binds(&|local| self.function.locals[local.0 as usize].lent) {
+                    true => self.lend(snapshot, value, array.span),
+                    false => self.store(Place::local(snapshot), value, array.span),
+                }
                 self.hold(snapshot);
                 // A string is walked by byte offsets, one scalar at a time.
                 let text = array.ty == Ty::STRING;
