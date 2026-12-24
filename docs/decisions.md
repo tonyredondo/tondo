@@ -15683,7 +15683,8 @@ A reload registers the contexts again, with the functions of the new code.
 An initial value that nobody has read yet is made by the new code, with its
 new shape, and one that was made stays, converted as any other. Refusing the
 reload was the other way out, but a context that nobody has read is no reason
-to start a program again.
+to start a program again. The specification says both things (toolchain 7.10,
+decision 512).
 
 The value of a context that a reload adds is made as a task first reads it,
 and not as the reload is applied: its code would stop at its first statement,

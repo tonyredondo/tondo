@@ -2216,6 +2216,9 @@ argumentos, se repite. Las demás esperas, como `updateWhen`, `Barrier.wait`,
 leer un archivo o esperar un proceso, siguen. En un build vivo un `Ref`
 guarda su valor aparte, donde cabe uno de otro tamaño.
 
+Los contextos y sus campos siguen siendo los mismos aunque cambien de orden,
+y el valor inicial de uno que nadie ha leído todavía lo hace el código nuevo.
+
 El código nuevo no se pone cuando una tarea sigue en una sentencia que,
 antes de la siguiente, puede usar con el código viejo lo que guarda uno de
 esos valores —pasarlo a una función del programa, que ejecuta la nueva, no
