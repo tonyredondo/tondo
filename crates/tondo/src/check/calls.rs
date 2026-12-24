@@ -2774,7 +2774,7 @@ impl<'a> Checker<'a> {
                 )),
             ) => {
                 // `checkpoint()`, which compiled code checks in place (11.15),
-                // and `cutCheckpoint()`, only a check.
+                // and `cutCheckpoint()`, after which its function's caller asks.
                 if module == StdModule::InternalTasks
                     && let Some(point) = match *member {
                         "checkpoint" => Some(StdFn::Checkpoint),
