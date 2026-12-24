@@ -1,0 +1,310 @@
+// An event of the network that comes while every worker is held (language
+// 16.14; crates/tondo-runtime/src/tasks: `claim`, `poll` and `watch` in
+// workers.rs, `tasks_wait` and the monitor in foreign.rs). One worker, whose
+// task waits for a socket: it waits for the network's events, or it is held
+// before it ever does, as by a call of C whose callback waits for them. A
+// task that computes for good may be made ready, which it takes: from there
+// no worker waits for the events, and none sleeps. The watcher, which looks
+// every ten milliseconds while no worker waits for them, says that events
+// came and tells the monitor, which finds them a worker as it does for a
+// task: in the place of one in C, or beside one that computes. The event is
+// taken on every run with what the code does.
+//
+// What it assumes of the code, read against it on 2026-12-24:
+// - The watcher's look is a step under the queue's lock. With a worker in
+//   the network's wait it says there that it sleeps (`WATCHER_ASLEEP`) and
+//   parks in another step, which an unpark since ends at once; the worker
+//   back from its wait unparks it, a step after it left the wait.
+// - Its look counts the waits (`polls`): one that began and ended since its
+//   last look leaves the network to the next look.
+// - It starts with the first socket, or with the first worker that waits for
+//   the events: here either, as `starts` says.
+// - The monitor's steps are timer_monitor.to's: it looks and records nothing
+//   waiting, says it sleeps, looks once more, and parks. `watch_busy` starts
+//   it, or unparks it if it says it sleeps.
+// - Awake with events nobody took, it finds a worker for them within its
+//   intervals, here a step, and that worker waits for the network's events,
+//   as one with nothing else to do does, and so takes them. A task that
+//   gives its worker away does it sooner: its worker looks at the network
+//   at its next pick.
+// - A look that finds what the last one found is no step: the code's watcher
+//   says it at each look until a worker listens, and tells the monitor
+//   again, which here has to go on from being told once. And with the task
+//   ready the monitor looks again in a moment, which the model leaves until
+//   the worker took it.
+// - The task that computes never ends, waits nor asks, and no timer waits.
+import std.model
+
+enum Event {
+    ToCome
+    Came
+    Taken
+}
+
+enum Worker {
+    /// It waits for the network's events.
+    Listens
+    /// Back from the wait, it has not told the watcher yet.
+    Back
+    /// It looks for what to do.
+    Looks
+    /// It computes, or is in C.
+    Held
+}
+
+/// A thread that looks now and then, and parks when it has nothing to.
+enum Look {
+    NotStarted
+    Looks
+    /// It said it sleeps.
+    Sleeps
+    /// It looked once more, and parks next.
+    Parking
+    Parked
+}
+
+type State = {
+    event: Event
+    worker: Worker
+    /// The worker was woken in its wait, by the task made ready.
+    woken: Bool
+    /// The task that computes was made ready, and is in the queue.
+    readied: Bool
+    ready: Bool
+    /// Waits for the network's events, and those the watcher's last look saw,
+    /// both up to 2.
+    polls: Int
+    seen: Int
+    watcher: Look
+    watcherToken: Bool
+    monitor: Look
+    monitorToken: Bool
+    /// `Queue::unheard`.
+    unheard: Bool
+}
+
+/// What the watcher does with every worker held.
+enum Tells {
+    /// Nothing, as before the mend: it only wakes a worker that sleeps.
+    Nobody
+    /// It says that events came, and leaves the monitor asleep if it is.
+    Queue
+    /// It tells the monitor too: the code.
+    Monitor
+}
+
+/// What starts the watcher.
+enum Starts {
+    FirstWait
+    /// The code.
+    Socket
+}
+
+/// `watch_busy`.
+fn watchBusy(state: State): State {
+    match state.monitor {
+        Look.NotStarted => state with { monitor: Look.Looks }
+        Look.Looks => state
+        Look.Parked => state with { monitor: Look.Looks }
+        _ => state with { monitorToken: true }
+    }
+}
+
+/// `claim`: the worker waits for the network's events.
+fn claims(state: State): State {
+    let watcher = if state.watcher == Look.NotStarted { Look.Looks } else { state.watcher }
+    let polls = if state.polls == 2 { 0 } else { state.polls + 1 }
+    state with { worker: Worker.Listens, polls: polls, watcher: watcher, unheard: false }
+}
+
+fn workerSteps(state: State): Array[model.Step[State]] {
+    match state.worker {
+        Worker.Listens => {
+            if state.event == Event.Came {
+                return [
+                    model.step(
+                        "take the event",
+                        state with { worker: Worker.Back, event: Event.Taken },
+                    ),
+                ]
+            }
+            if state.woken {
+                return [
+                    model.step(
+                        "back from the wait",
+                        state with { worker: Worker.Back, woken: false },
+                    ),
+                ]
+            }
+            []
+        }
+        Worker.Back => {
+            let looks = state with { worker: Worker.Looks }
+            let after = match state.watcher {
+                Look.Parked => looks with { watcher: Look.Looks }
+                Look.Sleeps => looks with { watcherToken: true }
+                _ => looks
+            }
+            [model.step("tell the watcher", after)]
+        }
+        Worker.Looks => {
+            if state.ready {
+                [model.step("take the task", state with { worker: Worker.Held, ready: false })]
+            } else {
+                [model.step("wait for the events", claims(state))]
+            }
+        }
+        Worker.Held => []
+    }
+}
+
+fn watcherSteps(state: State, tells: Tells): Array[model.Step[State]] {
+    match state.watcher {
+        Look.Looks => {
+            if state.worker == Worker.Listens {
+                let sleeps = state with { watcher: Look.Sleeps, seen: state.polls }
+                return [model.step("the watcher says it sleeps", sleeps)]
+            }
+            let looked = state with { seen: state.polls }
+            let held = state.worker == Worker.Held and state.seen == state.polls
+            if held and state.event == Event.Came and tells != Tells.Nobody and not state.unheard {
+                let said = looked with { unheard: true }
+                let told = if tells == Tells.Monitor { watchBusy(said) } else { said }
+                return [model.step("the watcher says that events came", told)]
+            }
+            if state.seen == state.polls { [] } else { [model.step("the watcher looks", looked)] }
+        }
+        Look.Sleeps => {
+            if state.watcherToken {
+                [
+                    model.step(
+                        "the watcher's park ends",
+                        state with { watcher: Look.Looks, watcherToken: false },
+                    ),
+                ]
+            } else {
+                [model.step("the watcher parks", state with { watcher: Look.Parked })]
+            }
+        }
+        _ => []
+    }
+}
+
+fn monitorSteps(state: State): Array[model.Step[State]] {
+    let waits = state.unheard and state.event == Event.Came
+    match state.monitor {
+        Look.Looks => {
+            if waits and state.worker == Worker.Held {
+                let taken = state with { event: Event.Taken, unheard: false }
+                [model.step("the monitor finds the events a worker", taken)]
+            } else if state.ready {
+                []
+            } else {
+                [model.step("the monitor says it sleeps", state with { monitor: Look.Sleeps })]
+            }
+        }
+        Look.Sleeps => {
+            if state.monitorToken or state.ready or waits {
+                [
+                    model.step(
+                        "the monitor looks again",
+                        state with { monitor: Look.Looks, monitorToken: false },
+                    ),
+                ]
+            } else {
+                [
+                    model.step(
+                        "the monitor looks before it parks",
+                        state with { monitor: Look.Parking },
+                    ),
+                ]
+            }
+        }
+        Look.Parking => {
+            if state.monitorToken {
+                [
+                    model.step(
+                        "the monitor's park ends",
+                        state with { monitor: Look.Looks, monitorToken: false },
+                    ),
+                ]
+            } else {
+                [model.step("the monitor parks", state with { monitor: Look.Parked })]
+            }
+        }
+        _ => []
+    }
+}
+
+fn steps(state: State, tells: Tells): Array[model.Step[State]] {
+    var next = workerSteps(state).concat(watcherSteps(state, tells)).concat(monitorSteps(state))
+    if state.event == Event.ToCome {
+        next.push(model.step("an event comes", state with { event: Event.Came }))
+    }
+    if not state.readied {
+        let ready = state with { readied: true, ready: true, woken: state.worker == Worker.Listens }
+        let told = if state.worker == Worker.Listens { ready } else { watchBusy(ready) }
+        next.push(model.step("make the task ready", told))
+    }
+    next
+}
+
+/// From a worker that listens, or one `held` before it ever did, with a
+/// socket there already.
+fn check(tells: Tells, starts: Starts, held: Bool): model.Checked ! model.Violation {
+    let first = State {
+        event: Event.ToCome
+        worker: if held { Worker.Held } else { Worker.Looks }
+        woken: false
+        readied: held
+        ready: false
+        polls: 0
+        seen: 2
+        watcher: if starts == Starts.Socket { Look.Looks } else { Look.NotStarted }
+        watcherToken: false
+        monitor: Look.NotStarted
+        monitorToken: false
+        unheard: false
+    }
+    let taken = model.eventually(
+        (now: State) { now.event == Event.Taken },
+        name: "the event is taken",
+    )
+    model.check(first, now => steps(now, tells), holds: [taken])
+}
+
+fn stands(tells: Tells, starts: Starts, held: Bool) {
+    match check(tells, starts, held) {
+        ok(_) => panic("the event was taken")
+        err(stopped) => assert(stopped.property == "the event is taken")
+    }
+}
+
+// What the code does: held before it waited for the network or after, the
+// event is taken.
+test anEventIsTakenWithEveryWorkerHeld {
+    assert(model.expect(check(Tells.Monitor, Starts.Socket, held: true)).states == 9)
+    assert(model.expect(check(Tells.Monitor, Starts.Socket, held: false)).states == 149)
+}
+
+// Before the mend, the watcher only woke a worker that sleeps: with none,
+// the event waited until the held one was let go.
+test withNobodyToldTheEventWaits {
+    stands(Tells.Nobody, Starts.Socket, held: true)
+    stands(Tells.Nobody, Starts.Socket, held: false)
+}
+
+// The monitor sleeps while nothing waits: saying it in the queue alone does
+// not wake it.
+test theMonitorIsTold {
+    stands(Tells.Queue, Starts.Socket, held: true)
+    stands(Tells.Queue, Starts.Socket, held: false)
+}
+
+// A watcher that starts with the first worker that waits for the events does
+// not start when none did before it was held, as by a callback of C that
+// waits for them.
+test theWatcherStartsWithTheSocket {
+    stands(Tells.Monitor, Starts.FirstWait, held: true)
+    stands(Tells.Monitor, Starts.FirstWait, held: false)
+}

@@ -119,6 +119,7 @@ pub(crate) fn stop_runtime() {
         queue.called_in = [[0; 2]; domains::MOST];
         (queue.polling, queue.poller_called) = (false, false);
         queue.poller_added = false;
+        queue.unheard = false;
         queue.ends.clear();
         queue.monitor_until = None;
         queue.timers.clear();

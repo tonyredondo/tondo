@@ -466,8 +466,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                         // poller has events already, which the runtime
                         // would not hear of again.
                         Some(runtime) => {
-                            let mut ready = libc::pollfd { fd: poller.fd(), events: libc::POLLIN, revents: 0 };
-                            if unsafe { libc::poll(&mut ready, 1, 0) } == 0 {
+                            if !poller.has_events() {
                                 crate::http::drive(runtime, true, next);
                             }
                             poll(poller, polled, Some(Instant::now()))

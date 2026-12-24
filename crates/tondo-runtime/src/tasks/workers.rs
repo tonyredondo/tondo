@@ -693,11 +693,8 @@ pub(super) fn claim(
     queue.polling = true;
     queue.poller_added = added;
     queue.polls += 1;
-    // One worker, exploring orders, waits for the events itself: nothing
-    // else wakes it.
-    if exploring().is_none() {
-        WATCHER.start_once(|| spawn_thread(Some(64 * 1024), watch));
-    }
+    queue.unheard = false;
+    watch_network();
     Some((poller, poll))
 }
 
@@ -761,10 +758,21 @@ pub(super) static WATCHER_ASLEEP: AtomicBool = AtomicBool::new(false);
 /// How long the network may go without a worker waiting for its events.
 pub(super) const WATCH_PERIOD: Duration = Duration::from_millis(10);
 
-/// Watches the network while workers sleep: when no worker waited for its
-/// events in a period, as when the one that did runs a long task since,
-/// one that sleeps wakes to wait for them (as Go's `sysmon` polls). Sleeps
-/// while a worker waits for them.
+/// The program has a socket, or a worker waits for the network's events: the
+/// watcher looks after them. One worker, exploring orders, waits for them
+/// itself: nothing else wakes it.
+pub(crate) fn watch_network() {
+    if exploring().is_none() {
+        WATCHER.start_once(|| spawn_thread(Some(64 * 1024), watch));
+    }
+}
+
+/// Watches the network when no worker waited for its events in a period, as
+/// when the one that did runs a long task since: one that sleeps wakes to
+/// wait for them (as Go's `sysmon` polls). With every worker held, computing
+/// or in C, events that came wait for one as a task does (`tasks_wait`): the
+/// monitor finds it one, which takes them. Here nothing takes them, as what
+/// they run is a worker's. Sleeps while a worker waits for them.
 pub(super) fn watch() {
     let mut seen = 0;
     loop {
@@ -773,7 +781,7 @@ pub(super) fn watch() {
             return;
         }
         let mut queue = queue();
-        let unattended = !queue.polling && queue.polls == seen && queue.idle > 0;
+        let unattended = !queue.polling && queue.polls == seen;
         seen = queue.polls;
         if queue.polling {
             WATCHER_ASLEEP.store(true, Ordering::SeqCst);
@@ -781,6 +789,14 @@ pub(super) fn watch() {
             if !stopping() {
                 WATCHER.park();
             }
+            continue;
+        }
+        if unattended && queue.idle == 0 && crate::poll::poller().is_some_and(|poller| poller.has_events()) {
+            queue.unheard = true;
+            // A worker that picks a task looks at the network at its next.
+            queue.picks = u32::MAX;
+            drop(queue);
+            watch_busy();
             continue;
         }
         let asleep = domain_asleep(&queue, 0).filter(|_| unattended).map(|domain| asleep_in(&mut queue, domain));

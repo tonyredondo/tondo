@@ -345,12 +345,17 @@ pub(super) fn monitor() {
     }
 }
 
-/// Whether tasks wait for a worker: in the queues, as timers due, or as the
-/// host's futures ready (`poll_soon`), which a worker held or in C leaves
-/// waiting as much as a task.
+/// Whether tasks wait for a worker: in the queues, as timers due, as events
+/// of the network that nobody took (`watch`), or as the host's futures ready
+/// (`poll_soon`), which a worker held or in C leaves waiting as much as a
+/// task.
 fn tasks_wait(queue: &Queue) -> bool {
     let due = queue.timers.peek().is_some_and(|timer| timer.at <= clock_now());
-    due || !queue.runnable.is_empty() || !waiting_next().is_empty() || !waiting_local().is_empty() || host_waits()
+    due || queue.unheard
+        || !queue.runnable.is_empty()
+        || !waiting_next().is_empty()
+        || !waiting_local().is_empty()
+        || host_waits()
 }
 
 /// Another worker, in the place of one in C or `beside` one a task holds.

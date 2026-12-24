@@ -69,6 +69,12 @@ impl Poller {
         self.fd
     }
 
+    /// Whether events wait to be taken, which it leaves there.
+    pub(crate) fn has_events(&self) -> bool {
+        let mut ready = libc::pollfd { fd: self.fd, events: libc::POLLIN, revents: 0 };
+        unsafe { libc::poll(&mut ready, 1, 0) > 0 }
+    }
+
     /// Ends the wait of the worker in `poll`, if any. The runtime's own
     /// write, never the program's, so a recorded run neither records it nor
     /// lets its baton go there, as a thread may make it with claims of waits
@@ -216,6 +222,7 @@ impl<S: mio::event::Source> Registered<S> {
             poller.remove(token);
             return Err(error);
         }
+        crate::tasks::watch_network();
         Ok(Registered { io, source, token })
     }
 

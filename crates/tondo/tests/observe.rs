@@ -3370,6 +3370,7 @@ fn piped(name: &str, source: &str, given: &[(&str, &Path)]) -> std::process::Chi
     common::command(dir.join("piped"))
         .current_dir(&dir)
         .envs(given.iter().copied())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -3668,6 +3669,110 @@ fn what_was_printed_comes_whoever_stops_last() {
         assert_eq!(line(&format!("{workers} workers, called by C")), "called");
         std::fs::write(&pipe, "go").unwrap();
         assert!(common::ended(child.take(), "a program that C called").status.success());
+    }
+}
+
+/// A server whose every worker is then held, as `HOLDS` says: by tasks that
+/// compute, that compute and ask, or in C until the input ends, each until the
+/// server has answered; or by a function that C calls, which is the server.
+const WITHHELD: &str = r#"import std.console
+import std.env
+import std.ffi
+import std.net
+import std.sync
+import std.tasks
+
+extern fn getchar(): ffi.CInt
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+fn answers(listener: net.Listener): !net.NetError {
+    let stream = listener.accept()?
+    stream.write("x")?
+    stream.close()?
+}
+
+fn serves(listener: net.Listener, heard: sync.Atomic[Bool]) {
+    _ = answers(listener)
+    _ = answers(listener)
+    heard.store(true)
+}
+
+unsafe fn called(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    let listener = net.listen("127.0.0.1", 0) ?? panic("no listener")
+    console.eprintln("{listener.address().port}")
+    console.eprintln("held")
+    _ = answers(listener)
+    _ = answers(listener)
+    0
+}
+
+fn holds(how: String, heard: sync.Atomic[Bool]) {
+    console.eprintln("held")
+    for not heard.load() {
+        match how {
+            "in C" =>
+                unsafe {
+                    getchar()
+                    return
+                }
+            "asks" => tasks.checkpoint()
+            _ => {}
+        }
+    }
+}
+
+fn main(): !net.NetError {
+    let how = env.get("HOLDS") ?? ""
+    if how == "called" {
+        unsafe {
+            let values = ffi.allocate[Int](2)
+            qsort(values.cast[ffi.Void](), 2u64, 8u64, called)
+            ffi.free(values)
+        }
+        return
+    }
+    let listener = net.listen("127.0.0.1", 0)?
+    let port = listener.address().port
+    let heard = sync.Atomic(false)
+    let server = spawn serves(listener, heard)
+    console.eprintln("{port}")
+    _ = net.connect("127.0.0.1", port)?.readText()
+    [1, 2].filter(n => n <= env.workers()).map(_ => spawn holds(how, heard)).wait()
+    server.wait()
+}
+"#;
+
+/// A client is answered while every worker is held, computing or in C, and
+/// while the server is a function that C called, whose worker waits with it.
+#[test]
+fn a_client_is_answered_with_every_worker_held() {
+    for workers in ["1", "2"] {
+        for how in ["computes", "asks", "in C", "called"] {
+            let what = format!("{workers} workers, {how}");
+            let mut child =
+                piped("net-held", WITHHELD, &[("TONDO_WORKERS", Path::new(workers)), ("HOLDS", Path::new(how))]);
+            let (input, errors) = (child.stdin.take(), child.stderr.take().unwrap());
+            let child = Started::new(child);
+            let mut lines = BufReader::new(errors).lines().map(Result::unwrap);
+            let port: u16 = lines.next().unwrap().parse().unwrap();
+            let (held, clients) = if how == "called" { (1, 2) } else { (workers.parse().unwrap(), 1) };
+            assert!(lines.by_ref().take(held).eq(vec!["held"; held]), "{what}");
+            for _ in 0..clients {
+                let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                client.set_read_timeout(Some(common::CAP)).unwrap();
+                let mut answer = String::new();
+                client.read_to_string(&mut answer).unwrap_or_else(|_| panic!("{what}: a client is not answered"));
+                assert_eq!(answer, "x", "{what}");
+            }
+            drop(input);
+            assert!(common::ended(child.take(), "a server that answered its clients").status.success(), "{what}");
+        }
     }
 }
 

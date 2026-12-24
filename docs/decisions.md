@@ -18303,3 +18303,32 @@ A recording made before has its own program, whose runtime reads it, so it
 replays as it did. The entry has another shape, and the calls another mark at
 their start: a program given those of the other kind says that they are no
 recording of its `tondo`.
+
+## Events of the network that find every worker held wait for one as a task does
+
+The program's own workers wait for the network's events, each when it has
+nothing else to do. With every one of them held, computing or in a call of C,
+nobody did: a server with a computation in each worker answered no new client
+until one of them ended, and a function that C called and that waited for a
+connection, with its worker kept by C's frames, waited for good. The watcher
+that looks after the network every 10 ms only woke a worker that slept, and it
+started with the first worker that waited, so a program whose only worker had
+gone into C had none.
+
+The watcher now starts with the first socket. When no worker has waited for the
+events in its period and none sleeps, it asks the system whether there are
+some, and if there are, they count as a task that waits: the monitor has the
+computation that asks give its worker away, or puts a worker beside the held
+one or in the place of the one in C, as 16.14 says for tasks, and that worker
+takes them. A worker that already picks tasks looks at the network at its next
+pick. The rest of a call of C has that worker listening, so only its first event
+waits for the watcher.
+
+- Go's `sysmon` takes the events itself. Taking them here was refused: an event
+  also sends what a connection held back until the socket could take more, under
+  the locks of that connection, which is a worker's work. The watcher only says
+  that they are there.
+- Putting a worker to listen in every long call of C was refused: most programs
+  that call C have no event to hear meanwhile, and would pay a thread for it.
+- A program with no socket has no watcher and pays nothing. One whose workers
+  rest has one that waits for the events, and the watcher sleeps.

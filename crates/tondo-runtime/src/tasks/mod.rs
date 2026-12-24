@@ -415,6 +415,9 @@ struct Queue {
     poller_called: bool,
     /// Waits for the network's events, which the watcher counts.
     polls: u64,
+    /// Events of the network came while every worker was held, and no worker
+    /// has looked at them since (`watch`).
+    unheard: bool,
     /// Tasks taken from the queue, to look at the network now and then.
     picks: u32,
     /// Workers started for others that were long in C, which retire once
@@ -461,6 +464,7 @@ impl Queue {
             called_in: [[0; 2]; domains::MOST],
             poller_called: false,
             polls: 0,
+            unheard: false,
             picks: 0,
             surplus: 0,
             resting_added: 0,
