@@ -99,10 +99,21 @@ fn started(): String {
 }
 
 fn watched(): String {
-    match fs.watch(["."]) {
+    match watch() {
         ok(_) => "a watch began"
         err(error) => "{error}"
     }
+}
+
+/// Watches a directory of its own. The one the program runs in holds what
+/// the cases before it left there, FIFOs among it, which the watch of macOS
+/// opens, and so waits for a writer that never comes.
+fn watch(): !fs.FsError {
+    let dir = fs.createTemporaryDirectory()?
+    defer {
+        _ = fs.remove(dir, recursive: true)
+    }
+    _ = fs.watch([dir])?
 }
 
 /// What `work` gives; nothing more when it is cut short.
