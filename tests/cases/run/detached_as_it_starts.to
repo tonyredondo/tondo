@@ -1,0 +1,26 @@
+// A worker whose `defer` starts the next one and detaches it at once, which may
+// have begun by then or not: the program ends either way (language 11.11). How
+// far each came is not said, so none prints.
+import std.console
+import std.time
+
+fn worker(turn: Int, started: Sender[Unit]) {
+    let sender = started.copy()
+    defer {
+        let next = spawn worker(turn + 1, sender)
+        next.detach()
+    }
+    if turn == 1 {
+        started.send(())
+    }
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (started, starts) = channel[Unit](1)
+    spawn detached worker(1, started)
+    _ = starts.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: main returns

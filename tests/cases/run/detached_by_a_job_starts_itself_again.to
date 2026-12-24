@@ -1,8 +1,8 @@
 // As in detached_starts_itself_again.to, where a job of the cleanup detaches
 // the next worker: that job runs, as the cleanup waits for it, and what it
 // detaches starts cancelled, or not at all if the cleanup is one of a worker
-// that did. A worker that starts its next one and detaches it then ends too:
-// how far that one came before is not said, so it prints nothing.
+// that did. No other chain runs beside it: once one that has begun may start
+// nothing more, neither may the jobs of this one's workers.
 import std.console
 import std.time
 
@@ -24,23 +24,9 @@ fn worker(turn: Int, started: Sender[Unit]) {
     time.sleep(time.hours(1))
 }
 
-fn letGo(turn: Int, started: Sender[Unit]) {
-    let sender = started.copy()
-    defer {
-        let next = spawn letGo(turn + 1, sender)
-        next.detach()
-    }
-    if turn == 1 {
-        started.send(())
-    }
-    time.sleep(time.hours(1))
-}
-
 fn main() {
-    let (started, starts) = channel[Unit](2)
-    spawn detached worker(1, started.copy())
-    spawn detached letGo(1, started)
-    _ = starts.receive()
+    let (started, starts) = channel[Unit](1)
+    spawn detached worker(1, started)
     _ = starts.receive()
     console.println("main returns")
 }
