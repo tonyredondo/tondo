@@ -952,7 +952,8 @@ test counts {
 /// start and one near its end, took 27 rounds one character at a time,
 /// and the 30 seconds ended first. Put in the corpus, the search fails at
 /// once with a variant of it; the case counts the workers that replay
-/// candidates, which `TONDO_FUZZ_REPLAY` marks, and no clock.
+/// candidates, which `TONDO_FUZZ_REPLAY` marks, and no clock: where the 30
+/// seconds end first, by what the rounds there were took out.
 #[test]
 fn a_reduction_takes_out_runs_in_few_rounds() {
     let dir = project("fuzz-runs", DEPTH_TESTS);
@@ -968,11 +969,21 @@ fn a_reduction_takes_out_runs_in_few_rounds() {
     let args = ["test", "--fuzz", "--fuzz-time", "60", "--exec", wrapper.to_str().unwrap()];
     let (stdout, _, status) = tondo(&dir, &args);
     assert_eq!(status, 1, "{stdout}");
+    let rounds = std::fs::read_to_string(&starts).unwrap().lines().count();
+    // Where the 30 seconds ended first: the first round replays the input as
+    // found, and one character a round takes out fewer bytes than there were
+    // rounds. A machine that ran that round alone shows nothing of the rest.
+    if let Some((before, _)) = stdout.split_once(" before its 30 seconds ended:\n") {
+        let sizes = before.rsplit_once(", reduced from ").and_then(|(_, sizes)| sizes.strip_suffix(" bytes"));
+        let sizes: Vec<usize> = sizes.map_or(Vec::new(), |s| s.split(" to ").map(|n| n.parse().unwrap()).collect());
+        let taken = if let [from, to] = sizes[..] { from - to } else { 0 };
+        assert!(taken > rounds || rounds < 2, "{taken} bytes in {rounds} rounds\n{stdout}");
+        return;
+    }
     assert!(stdout.contains(" to 6 bytes:\n  \"[[[[\"\n"), "{stdout}");
     // The search finds a variant of it, never the same twice; by runs, each
     // takes at most 11 rounds with the first, which replays it as found,
     // where one character a round took 28 for most of them.
-    let rounds = std::fs::read_to_string(&starts).unwrap().lines().count();
     assert!(rounds < 16, "{rounds} rounds\n{stdout}");
 }
 
