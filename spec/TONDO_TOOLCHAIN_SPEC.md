@@ -2221,7 +2221,10 @@ antes de la siguiente, puede usar con el código viejo lo que guarda uno de
 esos valores —pasarlo a una función del programa, que ejecuta la nueva, no
 cuenta—, como la que espera en una llamada de C o en una espera que sigue;
 cuando una tarea tiene tomado su lock; o cuando lo que guarda no se
-convierte. Tampoco cuando un frame puede guardar valores de un tipo que
+convierte. Tampoco cuando un frame, una clausura o un valor de función que
+se queda en el código viejo, o lo que ese código llama, puede usar después
+lo que guarda uno de esos valores. Tampoco cuando un frame puede guardar
+valores de un tipo que
 cambió de forma en una tarea o en una colección de `std.sync`, que no se
 convierten. Por lo mismo no se pone cuando la pila de una tarea no se conoce
 entera: la de una que está dentro de más de ocho llamadas de C anidadas, cada

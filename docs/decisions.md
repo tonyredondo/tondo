@@ -15633,7 +15633,8 @@ read it with the layout it had. The reload was refused only for the rest of
 the statement where a task waits. It is refused now for whatever may go on:
 a frame that stays, for any reason that the report gives, a closure or a
 function taken as a value that is nothing in the new code, and what these
-call. Each says its place and its reason.
+call. Each says its place and its reason. The maintainer approved the
+sentence of the specification that says so (toolchain 7.10, decision 501).
 
 What a frame may do is known by its value for some, as one whose variant
 is gone: that counts as old code too. The runtime could look at the values
