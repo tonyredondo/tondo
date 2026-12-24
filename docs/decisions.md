@@ -17129,12 +17129,15 @@ the exit status, and whether the output that was left was delivered. A replay
 ends there with that status: at the probe that would come next, at a call or
 at a wait, and, in a query of SQLite or in C, where no probe passes, by a
 thread a second later. With a debugger it stops there and says so, in C where
-the program called; in a query it has no line of the program to stop at, and
-says why it ends. In the run the program's thread passes no other probe from
-when that end begins, and the entry waits for the write to the standard output
-or error under way, so that the replay prints what the run did. It waits for a
-second at most: a write that nobody reads is not in the recording, though a
-part of it may have been taken.
+the program called, whether that C makes calls that the recording has or none.
+That C may come back while the debugger shows the program there: the program
+then stands at its next line, where the debugger shows it as it goes on. In a
+query it has no line of the program to stop at, and says why it ends. In the
+run the program's thread passes no other probe from when that end begins, and
+the entry waits for the write to the standard output or error under way, so
+that the replay prints what the run did. It waits for a second at most: a write
+that nobody reads is not in the recording, though a part of it may have been
+taken.
 
 - The entry is written by a thread that does not hold the turn of the
   program's, which the program may keep for as long as it runs. It waits for

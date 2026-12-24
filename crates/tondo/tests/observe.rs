@@ -6372,29 +6372,83 @@ fn a_run_cut_as_it_prints_replays_its_last_line() {
     }
 }
 
-/// Under a debugger the replay of a run that a signal ended in a call of C, or
-/// in a query, where the program passes no line, says where it ended: in C it
-/// stops there, with the program where it called.
+/// Under a debugger the replay of a run that a signal ended in a call of C
+/// stops there, with the program where it called, whether that C makes calls
+/// that the recording has or none.
 #[test]
 fn a_debugger_stops_where_a_run_ended_in_c() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return;
     }
-    let code = "long spins(void) {\n    volatile long turns = 0;\n    for (;;) {\n        turns++;\n    }\n    return turns;\n}\n";
     let program = "import std.console\n\nextern fn spins(): Int\n\nfn main() {\n    console.eprintln(\"ready\")\n    \
         let n = unsafe { spins() }\n    console.println(\"{n}\")\n}\n";
-    let Some(dir) = built_with_c("replay-ends-in-c", code, program, &["--debug"]) else { return };
-    let (tondo, _errors, pid) = recording_of(&dir, "spins", ".", "off", Stdio::piped());
+    for (name, call) in [("silent", ""), ("calls", "clock_gettime(CLOCK_MONOTONIC, &now);")] {
+        let code = format!(
+            "#include <time.h>\n\nlong spins(void) {{\n    volatile long turns = 0;\n    struct timespec now;\n    \
+             for (;;) {{\n        turns++;\n        if (turns % 100000 == 0) {{ {call} }}\n    }}\n    return turns;\n}}\n"
+        );
+        let Some(dir) = built_with_c(&format!("replay-ends-in-c-{name}"), &code, program, &["--debug"]) else { return };
+        let (tondo, _errors, pid) = recording_of(&dir, "spins", ".", "off", Stdio::piped());
+        soon("the end of the run", || ended(pid) || unsafe { libc::kill(pid, libc::SIGINT) } != 0);
+        assert_eq!(common::ended(tondo.take(), "tondo run --record").status.code(), Some(130));
+        let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"));
+        debugger.args(["debug", "--replay", "spins.rec"]).current_dir(&dir).env("TONDO_DUMP", "off");
+        let mut debugger =
+            debugger.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut debugger.stdin.take().unwrap(), b"continue\nstack\n").unwrap();
+        let ran = common::ended(debugger, "tondo debug --replay");
+        let shown = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+        assert!(shown.contains("ended the recorded run here, with exit status 130"), "{name}: {shown}");
+        assert!(shown.contains("src/main.to:7"), "{name}: {shown}");
+    }
+}
+
+/// The C where such a run ended may come back while the debugger shows the
+/// program there: the program then stands at its next line, and the debugger
+/// shows it there too, rather than lose it. The C waits for a byte of a file,
+/// mapped before the program starts so that it is in no recording.
+#[test]
+fn a_debugger_keeps_a_replay_whose_c_comes_back() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let code = "#include <fcntl.h>\n#include <sys/mman.h>\n\nstatic volatile char *told;\n\n\
+        __attribute__((constructor)) static void maps(void) {\n    int file = open(\"told\", O_RDWR);\n    \
+        told = mmap(0, 1, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);\n}\n\nlong waits(void) {\n    \
+        while (*told == 0) {\n    }\n    *told = 2;\n    return 1;\n}\n";
+    let program = "import std.console\n\nextern fn waits(): Int\n\nfn main() {\n    console.eprintln(\"ready\")\n    \
+        let n = unsafe { waits() }\n    console.println(\"{n}\")\n}\n";
+    let Some(dir) = built_with_c("replay-comes-back", code, program, &["--debug"]) else { return };
+    std::fs::write(dir.join("told"), [0]).unwrap();
+    let (tondo, _errors, pid) = recording_of(&dir, "waits", ".", "off", Stdio::piped());
     soon("the end of the run", || ended(pid) || unsafe { libc::kill(pid, libc::SIGINT) } != 0);
     assert_eq!(common::ended(tondo.take(), "tondo run --record").status.code(), Some(130));
     let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"));
-    debugger.args(["debug", "--replay", "spins.rec"]).current_dir(&dir).env("TONDO_DUMP", "off");
-    let mut debugger = debugger.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    std::io::Write::write_all(&mut debugger.stdin.take().unwrap(), b"continue\nstack\n").unwrap();
-    let ran = common::ended(debugger, "tondo debug --replay");
-    let shown = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
-    assert!(shown.contains("ended the recorded run here, with exit status 130"), "{shown}");
-    assert!(shown.contains("src/main.to:7"), "{shown}");
+    debugger.args(["debug", "--replay", "waits.rec"]).current_dir(&dir).env("TONDO_DUMP", "off");
+    let mut debugger =
+        Started::new(debugger.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+    let (mut asks, mut shows) = (debugger.stdin.take().unwrap(), BufReader::new(debugger.stdout.take().unwrap()));
+    let mut shown = String::new();
+    let mut until = |wanted: &str| {
+        while !shown.contains(wanted) {
+            assert!(shows.read_line(&mut shown).unwrap() > 0, "no `{wanted}`: {shown}");
+        }
+        shown.clear();
+    };
+    asks.write_all(b"continue\n").unwrap();
+    until("stopped at src/main.to:7");
+    // In place: the program has the file mapped.
+    let file = std::fs::OpenOptions::new().write(true).open(dir.join("told")).unwrap();
+    std::os::unix::fs::FileExt::write_all_at(&file, &[1], 0).unwrap();
+    soon("the C to come back", || std::fs::read(dir.join("told")).unwrap() == [2]);
+    asks.write_all(b"continue\n").unwrap();
+    until("stopped at src/main.to:8");
+    asks.write_all(b"print n\ncontinue\n").unwrap();
+    drop(asks);
+    let mut rest = String::new();
+    shows.read_to_string(&mut rest).unwrap();
+    let status = common::ended(debugger.take(), "tondo debug --replay").status;
+    assert!(status.code() == Some(130) && rest.contains("n: Int = 1"), "{status}: {rest}");
 }
 
 /// A stop in the middle of a line the program prints takes nothing from its

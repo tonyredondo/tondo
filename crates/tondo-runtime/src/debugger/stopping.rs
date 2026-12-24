@@ -2663,19 +2663,26 @@ pub(crate) fn stops_for_good(why: &str) {
     while attached() && stop_here(why.into()) {}
 }
 
-/// `stops_for_good` from a thread of the runtime's, with the program in a call
-/// of C: it stops where it called. With no such place, as in a query of SQLite,
-/// it says why the program ends.
+/// Stops the program in the call of C it is in, where it called, until the
+/// debugger goes on; gives whether it did. With no such place, as in a query
+/// of SQLite, it cannot.
 #[cfg_attr(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))), allow(dead_code))]
-pub(crate) fn stops_for_good_in_c(why: &str) {
-    while attached() {
-        let calling = crate::tasks::staying().into_iter().find(|&(.., called, _)| called != 0);
-        let (Some(table), Some((task, _, frame, pc, bounds))) = (table(), calling) else {
-            let message = format!("tondo: {why}\n");
-            unsafe { libc::write(2, message.as_ptr().cast(), message.len()) };
-            return;
-        };
-        stands(table, Stop { task, site: WAITING, frame, bounds, addresses: 0, alive: 0, pc, why: why.into() });
+pub(crate) fn stops_in_c(why: &str) -> bool {
+    if !attached() {
+        return false;
+    }
+    let calling = crate::tasks::staying().into_iter().find(|&(.., called, _)| called != 0);
+    let (Some(table), Some((task, _, frame, pc, bounds))) = (table(), calling) else { return false };
+    stands(table, Stop { task, site: WAITING, frame, bounds, addresses: 0, alive: 0, pc, why: why.into() });
+    true
+}
+
+/// Tells who debugs the program why it ends, when it cannot stop it there.
+#[cfg_attr(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))), allow(dead_code))]
+pub(crate) fn says(why: &str) {
+    if attached() {
+        let message = format!("tondo: {why}\n");
+        unsafe { libc::write(2, message.as_ptr().cast(), message.len()) };
     }
 }
 

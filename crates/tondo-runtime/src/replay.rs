@@ -533,25 +533,48 @@ fn end_comes(log: &Log) -> bool {
 fn watch_the_end() {
     let _outside = Outside::enter();
     let _ = crate::tasks::try_spawn_thread(Some(64 * 1024), || {
-        let mut looks = 0;
-        while looks < STAYS {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            looks = match crate::debugger::holding() || ticks() < END_AT.load(Ordering::Acquire) {
-                true => 0,
-                false => looks + 1,
-            };
+        loop {
+            let mut looks = 0;
+            while looks < STAYS {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                looks = match crate::debugger::holding() || ticks() < END_AT.load(Ordering::Acquire) {
+                    true => 0,
+                    false => looks + 1,
+                };
+            }
+            if STANDS.swap(true, Ordering::SeqCst) {
+                // The program's own thread came to the end, and ends it.
+                return;
+            }
+            // In a call of C the debugger stops the program where it called.
+            // C may come back meanwhile: then the program ends by itself.
+            if !crate::debugger::stops_in_c(&why_it_ends()) {
+                break;
+            }
+            STANDS.store(false, Ordering::SeqCst);
         }
-        // In a call of C the debugger stops the program where it called.
-        crate::debugger::stops_for_good_in_c(&why_it_ends());
+        crate::debugger::says(&why_it_ends());
         end_as_the_run()
     });
 }
+
+/// Whether a thread stands at the end of the recording, for the debugger to
+/// show it or to end the replay: the program's, or the one that watches.
+static STANDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A replay is where its run was as another thread ended it: with a debugger
 /// the program stops there, and otherwise it ends the same.
 fn ends_here() -> ! {
     set_inside(true);
+    while STANDS.swap(true, Ordering::SeqCst) {
+        // The debugger shows the call of C this thread came back from.
+        crate::tasks::stop_point();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     crate::debugger::stops_for_good(&why_it_ends());
+    // C that the program called made the call that has no more recording.
+    while crate::debugger::stops_in_c(&why_it_ends()) {}
+    crate::debugger::says(&why_it_ends());
     end_as_the_run()
 }
 
