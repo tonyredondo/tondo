@@ -17801,14 +17801,18 @@ The runtime's code has frame pointers and is not the program's, and was taken
 for C when a call of C was under way below it: a fault, or a sample of a
 profile, in the runtime called by the function that C had called back was
 given to the function that called C, and the one called back was missing.
-Whether C or the program runs is said by the calls themselves: a call back
-notes, for as long as it lasts, how many calls of C it is under, and with that
-many in progress it is the program's code that runs, or the runtime's for it.
+Whether C or the program runs is said by the thread itself: it already writes
+whether it is in the program's code, for the stops of the world, and says there
+now also that it left it for C, which only a call of C and the return to C from
+a function it called back do.
 A walk from the frame register to the program's code was the first form, and
 was wrong: C built without frame pointers keeps what it likes there, and the
 address of a buffer it had not written led to the frames of calls that had
-returned, which the report and the profile then gave as those that ran. The
-note costs a callback two writes in the memory of its own thread.
+returned, which the report and the profile then gave as those that ran. A note
+of its own, made by each call back, was the second, and cost it a tenth more
+instructions; what the thread says costs none. For the same reason the origin
+of a spawn, which every spawn walks its stack for, asks once whether a call of
+C is in progress, and walks as before when none is.
 
 Not mended: an allocation sampled inside Rust's standard library, whose own
 frames may have no pointers, is looked for on the stack by a record whose

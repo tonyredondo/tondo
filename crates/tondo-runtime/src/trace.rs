@@ -655,7 +655,7 @@ pub(crate) fn own(fp: usize, bounds: (usize, usize)) -> impl Iterator<Item = usi
 /// The call of C that the running task is inside at `pc`, as a signal finds
 /// it: the frame of the code that made it, and where in it. The runtime's own
 /// code, which a function that C called back may have called, is in none. The
-/// calls themselves say so (`InC::back`), and not the frames on the stack: a
+/// thread itself says so (`Runner::IN_C`), and not the frames on the stack: a
 /// register of C's that is no frame pointer may lead to those that the calls
 /// before this one left there.
 pub(crate) fn in_c(pc: usize) -> Option<(usize, usize)> {
@@ -755,11 +755,12 @@ type Kept = std::collections::HashMap<([usize; SPAWN_DEPTH], usize, usize, usize
 #[inline(always)]
 pub(crate) fn spawned(parent: Option<&'static Origin>) -> &'static Origin {
     let mut addresses = [0; SPAWN_DEPTH];
-    let mut count = 0;
-    for (slot, address) in addresses.iter_mut().zip(here()) {
-        *slot = address;
-        count += 1;
-    }
+    let (fp, bounds) = (frame_pointer(), crate::tasks::stack_bounds().unwrap_or((0, 0)));
+    // Each spawn pays for this walk, and almost none is under a call of C.
+    let count = match crate::tasks::under_c() {
+        false => fill(&mut addresses, walk(fp, bounds)),
+        true => spawned_under_c(&mut addresses, fp, bounds),
+    };
     let depth = match parent {
         Some(Origin::Spawned { depth, .. }) => depth + 1,
         _ => 1,
@@ -790,6 +791,23 @@ pub(crate) fn spawned(parent: Option<&'static Origin>) -> &'static Origin {
     recent[0] = Some(origin);
     LAST.set(recent);
     origin
+}
+
+#[cold]
+#[inline(never)]
+fn spawned_under_c(addresses: &mut [usize; SPAWN_DEPTH], fp: usize, bounds: (usize, usize)) -> usize {
+    fill(addresses, own(fp, bounds))
+}
+
+/// The first addresses of a walk, and how many there are.
+#[inline(always)]
+fn fill(addresses: &mut [usize; SPAWN_DEPTH], walk: impl Iterator<Item = usize>) -> usize {
+    let mut count = 0;
+    for (slot, address) in addresses.iter_mut().zip(walk) {
+        *slot = address;
+        count += 1;
+    }
+    count
 }
 
 /// The origins each thread keeps at hand.

@@ -14,10 +14,6 @@ pub(super) struct InC {
     /// it called from.
     pub(super) frames: [AtomicUsize; 8],
     pub(super) returns: [AtomicUsize; 8],
-    /// How many calls deep it was as C last called the program back, while
-    /// that call lasts, and 0 with none: in as many now, the program's code
-    /// runs under C, and in more, C does.
-    pub(super) back: AtomicUsize,
     /// When each call started, while a tool traces the program.
     pub(super) started: [AtomicU64; 8],
     /// Whether another worker took this one's place during the current call.
@@ -89,7 +85,6 @@ pub(super) fn in_c() -> &'static InC {
             calls: AtomicUsize::new(0),
             frames: Default::default(),
             returns: Default::default(),
-            back: AtomicUsize::new(0),
             started: Default::default(),
             replaced: AtomicBool::new(false),
             native: AtomicBool::new(false),
@@ -138,7 +133,7 @@ pub extern "C" fn tondo_rt_foreign_enter() {
     // C follows no references of Tondo values. Only now, with the call
     // written: whoever stopped the world finds a task out of Tondo code
     // either in its call or switched out.
-    leave_tondo();
+    leave_for_c();
     // One worker, exploring orders, starts no other in its place.
     if exploring().is_some() {
         crate::replay::calls_c();
@@ -157,16 +152,24 @@ pub(crate) fn own_calls(bounds: (usize, usize)) -> impl Iterator<Item = (usize, 
     unsafe { in_c_here().as_ref() }.into_iter().flat_map(move |state| state.calls_on(bounds))
 }
 
+/// Whether this thread is in a call of C, or in what one called back.
+#[inline(always)]
+pub(crate) fn under_c() -> bool {
+    unsafe { in_c_here().as_ref() }.is_some_and(|state| state.depth.load(Ordering::Relaxed) > 0)
+}
+
 /// Where a fault inside C goes back to: the frame of the code that made the
 /// running worker's innermost call of C, and the address it called from. None
-/// while a function that C called back runs, whose own calls of C are over.
+/// while a function that C called back runs, or the runtime for it, also
+/// where that waits: only a call of C, and the return to it from such a
+/// function, leave Tondo code for C (`leave_for_c`).
 pub(crate) fn c_frame() -> Option<(usize, usize)> {
-    let state = unsafe { in_c_here().as_ref()? };
-    let depth = state.depth.load(Ordering::Relaxed);
-    if state.back.load(Ordering::Relaxed) == depth {
+    let runner = worker(|w| w.runner.get())?;
+    if runner.running.load(Ordering::Relaxed) != Runner::IN_C {
         return None;
     }
-    let depth = depth.checked_sub(1)?;
+    let state = unsafe { in_c_here().as_ref()? };
+    let depth = state.depth.load(Ordering::Relaxed).checked_sub(1)?;
     let frame = state.frames.get(depth)?.load(Ordering::Relaxed);
     let address = state.returns.get(depth)?.load(Ordering::Relaxed);
     (frame != 0).then_some((frame, address))
@@ -558,16 +561,10 @@ pub unsafe extern "C" fn tondo_rt_callback(
 ) {
     if !current().is_null() {
         // A call back from C on a worker: Tondo code again until it returns.
-        // Said first, for a signal that finds it anywhere from here on.
-        let calls = unsafe { in_c_here().as_ref() };
-        let around = calls.map(|calls| calls.back.swap(calls.depth.load(Ordering::Relaxed), Ordering::Relaxed));
         let _held = crate::replay::held();
         enter_tondo();
         unsafe { inner.call(frame) };
-        leave_tondo();
-        if let (Some(calls), Some(around)) = (calls, around) {
-            calls.back.store(around, Ordering::Relaxed);
-        }
+        leave_for_c();
         return;
     }
     // A library's call is counted from before it reads whether the runtime

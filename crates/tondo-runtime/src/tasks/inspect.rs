@@ -86,9 +86,7 @@ pub(super) fn ask_where(runners: &[&'static Runner]) -> Vec<(*mut Task, Vec<usiz
     let asked: Vec<&&'static Runner> = runners
         .iter()
         .filter(|&&r| {
-            r.running.load(Ordering::SeqCst)
-                && present.iter().any(|&p| std::ptr::eq(p, r))
-                && !(cfg!(target_os = "macos") && of_c(r))
+            r.inside() && present.iter().any(|&p| std::ptr::eq(p, r)) && !(cfg!(target_os = "macos") && of_c(r))
         })
         .collect();
     for runner in &asked {
@@ -196,7 +194,7 @@ impl Places {
     /// The thread that stands still with `task`: in the middle of it, or as
     /// it was about to run it, on its own stack.
     fn runner(&self, task: *mut Task) -> Option<&'static Runner> {
-        let stands = |r: &&Runner| self.stopped || !r.running.load(Ordering::SeqCst);
+        let stands = |r: &&Runner| self.stopped || !r.inside();
         self.runners.iter().copied().find(|r| r.task.load(Ordering::SeqCst) == task && stands(r))
     }
 

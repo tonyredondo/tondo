@@ -492,13 +492,13 @@ mod tests {
             enter_tondo();
             entered.send(running_here()).unwrap();
             let index = waiting.delivered();
-            let inside = running_here().running.load(Ordering::SeqCst);
+            let inside = running_here().inside();
             leave_tondo();
             (index, inside)
         });
         let runner = runner.recv().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while runner.running.load(Ordering::SeqCst) {
+        while runner.inside() {
             assert!(Instant::now() < deadline, "a task that waits for a delivery stays in Tondo code");
             std::thread::yield_now();
         }
