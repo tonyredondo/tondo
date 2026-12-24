@@ -1,0 +1,25 @@
+// A newtype of itself, alone or through others, has no value and is told
+// where it is declared, also when a type declared after it holds one.
+
+type N = N
+
+type Held = {
+    n: N
+}
+
+type A = B
+
+type B = A
+
+enum Either {
+    First(A)
+    Second(Int)
+}
+
+fn main() {
+    let _held: Held? = none
+    let _either: Either? = none
+}
+
+// expect-error: E1107 type `N` contains itself and has no finite value
+// expect-error: E1107 type `A` contains itself and has no finite value

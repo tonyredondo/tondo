@@ -1521,15 +1521,18 @@ impl Types {
         self.adts.len()
     }
 
-    /// Strips newtypes: they share the representation of their value.
+    /// Strips newtypes: they share the representation of their value. One of
+    /// itself, as `type N = N`, has none: `E1107` tells it once every type is
+    /// declared, and it may be asked for before.
     pub fn repr(&self, mut ty: Ty) -> Ty {
-        while let TyKind::Adt(id) = self.kind(ty) {
+        for _ in 0..=self.adts.len() {
+            let TyKind::Adt(id) = self.kind(ty) else { return ty };
             match &self.adt(*id).kind {
                 AdtKind::Newtype(inner) => ty = *inner,
-                AdtKind::Record(_) | AdtKind::Enum(_) => break,
+                AdtKind::Record(_) | AdtKind::Enum(_) => return ty,
             }
         }
-        ty
+        Ty::ERROR
     }
 
     /// A type and the types it holds, each once, by what `parts` says a kind
