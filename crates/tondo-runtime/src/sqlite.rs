@@ -613,7 +613,7 @@ fn execute(
 }
 
 fn names(statement: &rusqlite::Statement<'_>) -> Vec<String> {
-    statement.column_names().into_iter().map(str::to_owned).collect()
+    statement.column_names().map(str::to_owned).collect()
 }
 
 fn bind(statement: &mut rusqlite::Statement<'_>, parameters: &[u8]) -> rusqlite::Result<()> {
