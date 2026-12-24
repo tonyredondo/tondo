@@ -16895,6 +16895,10 @@ seconds, in [what is pending](pending.md). A recorded run, its replay and an
 explored order wait for the end of a statement as before, and one with no end
 hangs them.
 
+The maintainer approved on 2026-12-23 the sentences of the library's 14.37 on
+what stops a statement and what ends a transaction in SQLite, and those of the
+toolchain's 7.17 on the stall point `ask`.
+
 This replaces "Cancellation cannot interrupt SQLite's own calls" of "A
 transaction lends its connection for one callback". sql_interrupt.to holds
 each case, and two tests of the runtime hold the request to its own run.

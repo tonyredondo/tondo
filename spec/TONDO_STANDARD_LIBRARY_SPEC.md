@@ -7012,11 +7012,14 @@ Transacciones y migraciones:
   o un pánico. Si la base de datos termina la transacción antes que
   `transaction`, las operaciones siguientes y la transacción dan
   `ErrorKind.Other` con la sentencia que la terminó, y nada de lo que `work`
-  escriba después queda. La terminan, en SQLite, `OR ROLLBACK` o
-  `RAISE(ROLLBACK)`; en MySQL, un interbloqueo o una sentencia de definición,
-  también una que falla, y el error dice entonces que las definiciones van fuera
-  de una transacción; y en los tres, un `COMMIT` o un `ROLLBACK` que ejecute
-  `work`, aunque el mismo texto abra después otra transacción, que se deshace.
+  escriba después queda. La terminan, en SQLite, `OR ROLLBACK`,
+  `RAISE(ROLLBACK)`, una escritura interrumpida, que deshace la transacción
+  entera aunque haya un savepoint abierto, o un error grave por el que SQLite
+  la deshace, como el disco lleno o un fallo de lectura o escritura; en MySQL,
+  un interbloqueo o una sentencia de definición, también una que falla, y el
+  error dice entonces que las definiciones van fuera de una transacción; y en
+  los tres, un `COMMIT` o un `ROLLBACK` que ejecute `work`, aunque el mismo
+  texto abra después otra transacción, que se deshace.
   El error de la sentencia que la terminó llega como es: un interbloqueo que
   `work` devuelve sigue siendo `ErrorKind.Conflict`. En un texto con varias
   sentencias, las que siguen a la que terminó la transacción ya se han
@@ -7058,8 +7061,14 @@ Transacciones y migraciones:
 Drivers:
 
 - SQLite está en el runtime y ejecuta en los hilos del host, con claves
-  ajenas activadas y una espera de cinco segundos a un bloqueo. Un programa
-  que no importa `std.sql` no lo enlaza.
+  ajenas activadas y una espera de cinco segundos a un bloqueo. Una
+  cancelación o un plazo que vence interrumpe la sentencia en curso, salvo
+  mientras espera un bloqueo, y la conexión sigue en uso. No interrumpe las
+  sentencias con las que `transaction` abre y termina una transacción o un
+  savepoint, ni la de un `defer`, que solo detiene el plazo de un `within` en
+  el que se entró durante un `defer`. En una ejecución grabada, en su
+  repetición y con `--schedules`, toda sentencia corre hasta su final. Un
+  programa que no importa `std.sql` no lo enlaza.
 - PostgreSQL (protocolo 3) y MySQL (protocolo 4.1, también MariaDB) están
   escritos en Tondo sobre `std.net`. Cada conexión prepara una sentencia la
   primera vez que la ve y la guarda, hasta 512; los parámetros van en texto
