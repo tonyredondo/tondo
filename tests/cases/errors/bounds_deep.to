@@ -1,0 +1,83 @@
+// What has a trait is known at any depth: the type that lacks it, found first
+// by the longest of two ways, or at the end of only one, is said, and a long
+// chain that has it is accepted.
+
+import std.console
+import std.sync
+
+type T0 = { a: T1?, z: T11? }
+
+type T1 = { a: Array[T2]? }
+
+type T2 = { a: Array[T3]? }
+
+type T3 = { a: Array[T4]? }
+
+type T4 = { a: Array[T5]? }
+
+type T5 = { a: Array[T6]? }
+
+type T6 = { a: Array[T7]? }
+
+type T7 = { a: Array[T8]? }
+
+type T8 = { a: Array[T9]? }
+
+type T9 = { a: Array[T10]? }
+
+type T10 = { a: Array[T11]? }
+
+type T11 = { lock: sync.Mutex[Int] }
+
+trait Named {
+    fn name(self): String
+}
+
+type Bad = { n: Int }
+
+impl Named for Int {
+    fn name(self): String {
+        "an integer"
+    }
+}
+
+impl[T: Named] Named for Array[T] {
+    fn name(self): String {
+        "an array"
+    }
+}
+
+impl[A: Named, B: Named] Named for (A, B) {
+    fn name(self): String {
+        "a pair"
+    }
+}
+
+fn show[T: Named](value: T): String {
+    value.name()
+}
+
+fn shown(all: T0) {
+    console.println("{all}")
+}
+
+fn long(value: Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Bad]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) {
+    console.println(show(value))
+}
+
+fn both(
+    short: Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Bad]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],
+    deep: Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Bad]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],
+) {
+    console.println(show((deep, short)))
+}
+
+fn right(value: Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Array[Int]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) {
+    console.println(show(value))
+}
+
+fn main() {}
+
+// expect-error: E1105
+// expect-error: E1105
+// expect-error: E1105

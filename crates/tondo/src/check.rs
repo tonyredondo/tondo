@@ -109,6 +109,7 @@ fn check_with<'a>(
         impls: Vec::new(),
         impl_heads: HashMap::new(),
         heads_indexed: 0,
+        endless: HashSet::new(),
         asked: Vec::new(),
         opened: Vec::new(),
         relied: None,
@@ -836,13 +837,8 @@ struct MethodVisibility {
     standard: bool,
 }
 
-/// What one question of whether a type has a trait has asked so far, and how
-/// deep it is.
-#[derive(Default)]
-struct Question {
-    asked: HashSet<(Ty, TraitId, Vec<Ty>)>,
-    depth: usize,
-}
+/// What one question of whether a type has a trait has asked so far.
+type Question = HashSet<(Ty, TraitId, Vec<Ty>)>;
 
 /// A call whose result nothing uses, told once its function is known.
 struct DroppedCall {
@@ -967,6 +963,8 @@ struct Checker<'a> {
     /// trait looks only at those that may match; and how many are there.
     impl_heads: HashMap<(TraitId, Option<Head>), Vec<usize>>,
     heads_indexed: usize,
+    /// The traits of the bounds that may never end (`E1112`).
+    endless: HashSet<TraitId>,
     /// The type parameters without `Send` or `Share` that `bound_holds`
     /// found where one is required, for `check_needs`, which clears it.
     asked: Vec<needs::Asked>,

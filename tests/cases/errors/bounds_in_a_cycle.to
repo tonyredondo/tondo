@@ -1,7 +1,7 @@
 // Three traits, each implemented for what has the other two, so that every
 // question of who has one comes back to itself by many ways, and one whose
-// arguments grow each time it is asked, by two ways. The check ends, and says
-// what is wrong.
+// arguments grow each time it is asked, by two ways, and one whose arguments
+// double. The check ends, and says what is wrong.
 
 trait A {
     fn a(self): Int
@@ -55,7 +55,22 @@ fn convert[T: Conv[Int]](value: T): Int {
     value.conv(1)
 }
 
+trait Twice[T] {
+    fn twice(self, value: T): Int
+}
+
+impl[U, T: Twice[(U, U)]] Twice[U] for T {
+    fn twice(self, _: U): Int {
+        1
+    }
+}
+
+fn doubled[T: Twice[Int]](value: T): Int {
+    value.twice(1)
+}
+
 fn main() {
+    _ = doubled(1)
     _ = use(() => 1)
     _ = convert(1)
 }
@@ -63,3 +78,4 @@ fn main() {
 // expect-error: E1112 resolving `B` -> `C` -> `B` may never end
 // expect-error: E1303 a value of type `T` is not used
 // expect-error: E1112 resolving `Conv` -> `Conv` may never end
+// expect-error: E1112 resolving `Twice` -> `Twice` may never end

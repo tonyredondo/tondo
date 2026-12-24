@@ -1,0 +1,71 @@
+// A question of whether a type has a trait looks once at what it asked
+// already, and what that answer needs of `Send` is told all the same: of a
+// part that a type holds twice or through another, of two parts given
+// different types, and of the next use that asks (16.13).
+import std.console
+import std.ffi
+import std.json
+import std.serialization
+
+type Wrap[T] = {
+    value: T
+}
+
+impl[T: serialization.Encode + Send] serialization.Encode for Wrap[T] {
+    fn encode[S: serialization.Sink](self, out: S) {
+        serialization.Encode.encode(self.value, out)
+    }
+}
+
+type Outer[T] = {
+    inner: Wrap[T]
+}
+
+type Twice[T] = {
+    first: Outer[T]
+    second: Outer[T]
+    held: Array[Outer[T]]
+}
+
+type Pair[A, B] = {
+    one: Outer[A]
+    other: Outer[B]
+}
+
+type Place = {
+    at: Pointer[Int]
+}
+
+impl serialization.Encode for Place {
+    fn encode[S: serialization.Sink](self, out: S) {
+        serialization.Encode.encode(1, out)
+    }
+}
+
+fn outer[T](value: T): Outer[T] {
+    Outer { inner: Wrap { value } }
+}
+
+fn twice[T](value: T): Twice[T] {
+    Twice { first: outer(value), second: outer(value), held: [outer(value)] }
+}
+
+fn written[T: serialization.Encode](value: T): String {
+    json.encode(twice(value)) ?? "no"
+}
+
+fn main() {
+    let place = Place { at: ffi.allocate[Int](1) }
+    console.println(json.encode(twice(1)) ?? "no")
+    console.println(json.encode(twice(place)) ?? "no")
+    console.println(json.encode(Pair { one: outer(1), other: outer(place) }) ?? "no")
+    console.println(json.encode(Pair { one: outer(place), other: outer(1) }) ?? "no")
+    console.println(json.encode(twice(place)) ?? "no")
+    console.println(written(place))
+}
+
+// expect-error: E1105 `Twice[Place]` does not implement `serialization.Encode`, which `json.encode` requires: its `Place` is not `Send`
+// expect-error: E1105 `Pair[Int, Place]` does not implement `serialization.Encode`, which `json.encode` requires: its `Place` is not `Send`
+// expect-error: E1105 `Pair[Place, Int]` does not implement `serialization.Encode`, which `json.encode` requires: its `Place` is not `Send`
+// expect-error: E1105 `Twice[Place]` does not implement `serialization.Encode`, which `json.encode` requires: its `Place` is not `Send`
+// expect-error: E1105 `Place` does not implement `Send`, which `written` requires of `T`

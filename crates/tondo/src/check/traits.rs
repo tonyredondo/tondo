@@ -827,6 +827,7 @@ impl<'a> Checker<'a> {
             })
             .map(|((_, _, matrix), (path, span))| (path, matrix, *span))
             .collect();
+        self.endless.extend(cycles.iter().flat_map(|(path, ..)| path.iter().copied()));
         cycles.sort_by_key(|(path, _, span)| (path.len(), path.iter().map(|t| t.0).collect::<Vec<_>>(), span.start));
         let mut reported = HashSet::new();
         for (path, matrix, span) in cycles {
@@ -963,19 +964,13 @@ impl<'a> Checker<'a> {
     /// one question asks must hold, so what it asked already is taken for
     /// granted: were it false, so would the whole be. A bound that comes back
     /// to itself ends so, and each is looked at once however many lead to it.
-    /// One whose arguments grow each time ends by how deep it is, or by how
-    /// many were asked.
+    /// Bounds whose arguments grow each time would not end: they are those of
+    /// `E1112`, told before this is asked, and nothing more is said of them.
     fn satisfies_asked(&mut self, ty: Ty, trait_id: TraitId, args: &[Ty], question: &mut Question) -> bool {
-        if question.depth > 32 || question.asked.len() > 10_000 || self.types.has_error(ty) || ty == Ty::NEVER {
+        if ty == Ty::NEVER || self.endless.contains(&trait_id) || self.types.has_error(ty) {
             return true;
         }
-        if question.depth > 0 && !question.asked.insert((ty, trait_id, args.to_vec())) {
-            return true;
-        }
-        question.depth += 1;
-        let holds = self.satisfies_first(ty, trait_id, args, question);
-        question.depth -= 1;
-        holds
+        !question.insert((ty, trait_id, args.to_vec())) || self.satisfies_first(ty, trait_id, args, question)
     }
 
     /// `satisfies_asked`, of what was not asked yet.
@@ -1170,7 +1165,13 @@ impl<'a> Checker<'a> {
         self.bound_missing(param, actual, map, &mut Question::default())
     }
 
-    fn bound_missing(&mut self, param: Ty, actual: Ty, map: &HashMap<Ty, Ty>, question: &mut Question) -> Option<String> {
+    fn bound_missing(
+        &mut self,
+        param: Ty,
+        actual: Ty,
+        map: &HashMap<Ty, Ty>,
+        question: &mut Question,
+    ) -> Option<String> {
         let def = self.types.param(param)?;
         let (equatable, key, copy, send, share) = (def.equatable, def.key, def.copy, def.send, def.share);
         if copy && !self.types.is_copy(actual) {

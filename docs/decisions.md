@@ -16711,7 +16711,10 @@ looked for the results that met a bound, and lost the failure of such a type.
 
 A newtype may hold itself, `type Tree = Array[Tree]`, and a bound may come
 back to itself by many ways, so what walks types or asks for a trait keeps
-what it has seen and looks at each once.
+what it has seen and looks at each once. That ends every question, however
+deep the type, but one of a bound whose arguments grow: `E1112` finds those
+before any is asked, and nothing asks for their traits after it. Stopping at
+a depth, as before, took for granted what was past it.
 
 In a generic body the unread `_job` and the arm of `select` follow the same
 reading: a `Join[T]` is a task that may fail, and a `T` a result that may.

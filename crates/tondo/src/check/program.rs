@@ -133,6 +133,9 @@ impl<'a> Checker<'a> {
                 self.implementation(decl, &mut bodies);
             }
         }
+        // Before anything asks whether a type has a trait of these: it would
+        // not end.
+        self.check_termination();
         self.index_functions(&bodies);
         // Closure bodies are numbered after every declared function, the
         // script's `main` and the root of a test build's tree.
@@ -142,7 +145,6 @@ impl<'a> Checker<'a> {
             self.defaults(f, FnId(index as u32));
         }
         self.check_required();
-        self.check_termination();
         // Every constant is checked, used or not.
         for id in 0..self.consts.len() {
             let span = self.consts[id].decl.span;
