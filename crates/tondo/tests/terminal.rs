@@ -24,6 +24,7 @@ fn main(): Unit ! (cli.TerminalError | fs.FsError) {
         "keys" => pressing()?
         "screen" => drawing()?
         "elsewhere" => elsewhere()?
+        "lost" => lost()?
         "secret" => console.println("got {cli.secret("Password")}")
         "raw" => raw()?
         "live" => living()
@@ -130,6 +131,14 @@ fn elsewhere(): Unit ! (cli.TerminalError | fs.FsError) {
         console.println("inside {n}")
         terminal.release()
     }
+}
+
+fn lost(): Unit ! (cli.TerminalError | fs.FsError) {
+    console.setOutput(fs.open("/dev/full", fs.OpenMode.Write)?.writer())
+    console.println("nowhere")
+    let terminal = cli.Terminal(screen: true)?
+    terminal.release()
+    console.eprintln("written {console.flush().isOk()}")
 }
 
 fn living() {
@@ -423,6 +432,15 @@ fn what_an_output_of_its_own_holds_goes_to_its_screen() {
     for n in 0..100 {
         terminal.expect(&format!("before {n}\n\x1b[?1049hinside {n}\n\x1b[?1049l"));
     }
+}
+
+/// The flush before the screen changes leaves the failure of the output for the
+/// program's own to say.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_terminal_leaves_the_failure_of_the_output_to_the_program() {
+    let mut terminal = Terminal::start("lost", false);
+    terminal.expect("written false\n");
 }
 
 #[test]

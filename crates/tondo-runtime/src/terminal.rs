@@ -155,9 +155,10 @@ impl Drop for Taken {
 /// What the program wrote goes to the screen it wrote it on, before a level
 /// changes the screen. Its output may be a stream that waits for the host, as
 /// a file is, and the task then switches out: so not in `Stack::apply`, but
-/// here, in Tondo code and with no lock held.
+/// here, in Tondo code and with no lock held. A failure is the program's to
+/// know, at its next `flush` or its end.
 fn written() {
-    super::io::tondo_rt_console_flush();
+    super::io::deliver_output();
 }
 
 /// Whether standard input is the process's own and a terminal.

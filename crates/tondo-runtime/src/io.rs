@@ -2161,6 +2161,18 @@ pub extern "C" fn tondo_rt_console_flush() -> i64 {
     status(result, |_| ())
 }
 
+/// `console.flush()` of the runtime's own, whose failure waits for the
+/// program's.
+pub(crate) fn deliver_output() {
+    let stream = console_stream(0);
+    run(stream, |s| {
+        if let Err(error) = s.flush() {
+            s.failed.get_or_insert(error.kind());
+        }
+    });
+    unsafe { tondo_rt_stream_release(stream) };
+}
+
 /// `console.readLine()`: invalid UTF-8 becomes U+FFFD and a failure ends
 /// the input.
 #[unsafe(no_mangle)]
