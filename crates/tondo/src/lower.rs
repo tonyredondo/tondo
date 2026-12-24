@@ -4142,12 +4142,13 @@ impl Builder<'_> {
             given.push(sent);
         }
         let outs: Vec<Local> = cases.iter().map(|c| c.out).collect();
-        // The statement could not send it again (`give`).
+        let won = self.temp(Ty::INT, Rvalue::Select(cases, otherwise.is_none(), span), span);
+        // A reload ends only a wait that nothing won, which sent nothing: the
+        // statement starts again. From here on it could not send it (`give`).
+        self.cancellation_point(span, true);
         if let Some(again) = &mut self.again {
             again.moved |= given.iter().any(Option::is_some);
         }
-        let won = self.temp(Ty::INT, Rvalue::Select(cases, otherwise.is_none(), span), span);
-        self.cancellation_point(span, true);
         let has_value = e.ty != Ty::UNIT && e.ty != Ty::NEVER;
         let result = has_value.then(|| self.new_local(e.ty));
         let join = self.new_block();

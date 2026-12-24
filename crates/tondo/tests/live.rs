@@ -1366,6 +1366,64 @@ fn main() {
     assert!(lines.iter().any(|l| l == "done false true"), "{lines:#?}{errors:#?}");
 }
 
+const OFFERS: &str = r#"import std.console
+
+type Own = {
+    name: String
+    out: Sender[Int]
+}
+
+fn feed(lines: Sender[String]) {
+    for {
+        match console.readLine() {
+            some(line) => lines.send(line)
+            none => return
+        }
+    }
+}
+
+fn offer(own: Own, full: Sender[Own], lines: Receiver[String]) {
+    for {
+        select {
+            full.send(own) => return
+            let read = lines.receive() => match read {
+                some(line) => console.println("v1 {line} {own.name}")
+                none => break
+            }
+        }
+    }
+    console.println("kept {own.name}")
+}
+
+fn main() {
+    let (full, _nobody) = channel[Own](capacity: 0)
+    let (lines, read) = channel[String]()
+    spawn detached feed(lines)
+    let (out, inbox) = channel[Int]()
+    offer(Own { name: "own", out }, full, read)
+    console.println("closed {inbox.isClosed()}")
+}
+"#;
+
+/// A `select` that offers a value which is not `Copy` ends its wait for a
+/// reload as any other: nothing was sent, so its statement starts again,
+/// with the value in the shape it has now.
+#[test]
+fn a_select_that_has_not_sent_a_value_starts_again() {
+    let dir = dir("live_select_offers");
+    let file = dir.join("offers.to");
+    std::fs::write(&file, OFFERS).unwrap();
+    let mut server = Running::start(&dir, &["run", "offers.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a own");
+    edit(&file, "    out: Sender[Int]\n}", "    out: Sender[Int]\n    tag: Int = 7\n}");
+    edit(&file, "v1 {line} {own.name}", "v2 {line} {own.name} {own.tag}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    assert_eq!(server.answer("b"), "v2 b own 7");
+    assert_eq!(server.answer("c"), "v2 c own 7");
+    assert_eq!(server.ended(), ["kept own", "closed true"]);
+}
+
 /// Nor does one that sent it in a `select`. A closure called once, whose
 /// frame never restarts, goes on past a reload with what it has left.
 #[test]
