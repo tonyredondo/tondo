@@ -1987,6 +1987,15 @@ impl Builder<'_> {
 
     fn match_expr(&mut self, e: &hir::Expr, scrutinee: &hir::Expr, arms: &[hir::Arm]) -> Operand {
         let value = self.expr(scrutinee);
+        let made = matches!(&value, Operand::Copy(place) if place.path.is_empty() && self.owned(place.local));
+        // A guard may change the binding matched on, or give it away: the
+        // arms after it look at the value the match began with, as those
+        // before it did. One that is not `Copy` has a guard name it only
+        // where no arm takes a part of it: the match is lent it, with a
+        // count, and what a guard let go of lives until the match ends.
+        let guards = arms.iter().filter_map(|arm| arm.guard.as_ref());
+        let changed: Vec<Changed> = guards.flat_map(|guard| self.changed_in(guard)).collect();
+        let value = self.kept(value, &changed, scrutinee);
         // The arms are lowered one after another, so a binding of the whole
         // value must not move it: the match holds it and releases it after
         // every arm.
@@ -2006,7 +2015,7 @@ impl Builder<'_> {
             self.test_pattern(&arm.pattern, &place, next);
             // A value that is not `Copy` has one owner, so its parts move
             // before a guard too, which cannot use them (14.1).
-            let moves = held && (arm.guard.is_none() || !self.types.is_copy(scrutinee.ty));
+            let moves = held && if self.types.is_copy(scrutinee.ty) { arm.guard.is_none() } else { made };
             self.moving = moves.then_some(place.local);
             self.taken.clear();
             self.bind_pattern(&arm.pattern, &place);

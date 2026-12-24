@@ -1,0 +1,110 @@
+// A `match` on a value that is not `Copy`, no arm of which takes a part of
+// it, looks at it where it is, and a guard may still change it or give it
+// away. The arms after that look at the value the match began with, which
+// lives until the match ends: the sender it held closes its channel then.
+import std.console
+
+enum Message {
+    Text(String)
+    Out(Sender[Int])
+    Many(Array[Int])
+}
+
+type Holder = {
+    message: Message
+    size: Int
+}
+
+fn become(message: var Message, other: Message): Bool {
+    message = other
+    false
+}
+
+fn drop(_: Holder): Bool {
+    false
+}
+
+fn look(message: var Message, other: Message): String {
+    match message {
+        Text(text) => "text {text}"
+        Many(_) if {
+            message = other
+            false
+        } =>
+            "guard"
+        Out(_) => "out"
+        Many(items) => "many {items.length()} {items}"
+    }
+}
+
+fn kind(message: ref Message): String {
+    match message {
+        Text(_) => "text"
+        Out(_) => "out"
+        Many(_) => "many"
+    }
+}
+
+fn given(holder: Holder): String {
+    match holder.message {
+        Many(_) if drop(holder) => "guard"
+        Text(text) => "text {text}"
+        Out(_) => "out"
+        Many(items) => "many {items}"
+    }
+}
+
+fn places() {
+    var holder = Holder { message: Message.Text("a text of {number()}"), size: 1 }
+    let field = match holder.message {
+        Text(_) if {
+            holder = Holder { message: Message.Many([1]), size: 2 }
+            false
+        } =>
+            "guard"
+        Many(_) => "many"
+        Out(_) => "out"
+        Text(text) => "text {text}"
+    }
+    console.println("{field}, now {kind(ref holder.message)} {holder.size}")
+    var all = [Message.Text("an element of {number()}"), Message.Many([1])]
+    let element = match all[0] {
+        Text(_) if {
+            all = [Message.Many([2])]
+            false
+        } =>
+            "guard"
+        Many(_) => "many"
+        Out(_) => "out"
+        Text(text) => "text {text}"
+    }
+    console.println("{element}, now {all.length()}")
+}
+
+fn number(): Int {
+    40 + 2
+}
+
+fn main() {
+    var message = Message.Many([4, 5, 6])
+    console.println(
+        "{look(var message, Message.Text("a text of {number()}"))}, now {kind(ref message)}",
+    )
+    places()
+    let (out, inbox) = channel[Int](1)
+    var sent = Message.Out(out)
+    let said = match sent {
+        Out(_) if become(var sent, Message.Many([])) => "guard"
+        Many(_) => "many"
+        Text(_) => "text"
+        Out(_) => "out, closed {inbox.isClosed()}"
+    }
+    console.println("{said}, then {inbox.isClosed()}, now {kind(ref sent)}")
+    console.println(given(Holder { message: Message.Many([7, 8]), size: 1 }))
+}
+
+// expect-stdout: many 3 [4, 5, 6], now text
+// expect-stdout: text a text of 42, now many 2
+// expect-stdout: text an element of 42, now 1
+// expect-stdout: out, closed false, then true, now many
+// expect-stdout: many [7, 8]

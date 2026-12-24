@@ -17466,6 +17466,24 @@ base of a `with` was kept only from a later value that takes it. With `n` at
 5, `for i in n..(next(var n) + 2)` began at 6, and `p with { a: n, b: next(var n) }`
 gave 6 to both. They are lowered in order too, as 5.12 and 9.3 say.
 
+## A `match` looks at one value, whatever a guard changes
+
+A `match` on a binding reads it where it is, at each arm. A guard that changed
+the binding left the next arms with another value: with `shape` an array,
+`Many(_) if become(var shape)`, which makes it a text, was followed by
+`Many(xs)`, the last arm, which has no test left to do and read the text as an
+array. A safe program ended with SIGILL, in Debug and in Release. The value is
+copied, a count for one on the heap, when a guard of the match changes the
+binding or gives it away, and only then.
+
+One that is not `Copy` is the match's own when an arm takes a part of it, and
+a guard that names it then is `E1401`. When no arm does, a guard may change
+it, and the match is lent the value it began with, with a count, as a call is
+an argument that a later one changes. So what a guard replaced is let go when
+the match ends: a `Sender` in it closes its channel then, and not at the
+guard's assignment. To refuse such a guard would be simpler to explain, and
+is a rule of the language, so it waits for the maintainer.
+
 ## A way out lets go of what was made last first
 
 A `return`, a `?`, a `fail`, a panic or a cancellation let go of every value
