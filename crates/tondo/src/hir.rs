@@ -1526,9 +1526,9 @@ impl Native {
 /// The internal modules whose natives compute from what they are given, and
 /// never wait. A module that is not here may wait: the code after a call of
 /// it lets go of what a wait cut short gives.
-pub const COMPUTING: [&str; 18] = [
+pub const COMPUTING: [&str; 16] = [
     "json", "memory", "model", "regex", "reflect", "text", "math", "meta", "codec", "toml", "yaml", "msgpack",
-    "protobuf", "cbor", "image", "library", "fuzz", "panic",
+    "protobuf", "cbor", "fuzz", "panic",
 ];
 
 /// The natives that give a text the runtime keeps for good, the same each
