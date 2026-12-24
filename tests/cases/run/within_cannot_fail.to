@@ -1,0 +1,87 @@
+// A `within` whose block ends in a result that cannot fail, `T ! Never`, gives
+// what the block gave, or that its time passed (language 11.17). What is not
+// `Copy` is moved out of the block's result, with one owner: a sender's channel
+// closes as the one that holds it goes, once, and a task is waited for.
+import std.console
+import std.time
+
+fn named(name: String): String ! Never {
+    "the text of {name}"
+}
+
+fn sure(): !Never {}
+
+fn slow(): String ! Never {
+    time.sleep(time.seconds(60))
+    "slept"
+}
+
+type Held = {
+    out: Sender[Int]
+}
+
+type Box = {
+    job: Join[Int]
+}
+
+fn held(out: Sender[Int]): Held ! Never {
+    Held { out }
+}
+
+fn heldLate(out: Sender[Int]): Held ! Never {
+    time.sleep(time.seconds(60))
+    Held { out }
+}
+
+fn seven(): Int {
+    7
+}
+
+fn boxed(): Box ! Never {
+    Box { job: spawn seven() }
+}
+
+fn main() {
+    let text = within time.seconds(60) { named("a block") }
+    console.println(text ?? "late")
+    let done = within time.seconds(60) { sure() }
+    console.println("{done.isOk()}")
+    let late = within time.milliseconds(1) { slow() }
+    console.println(late ?? "late")
+    // Turn after turn, now in time and now late.
+    for n in 0..4 {
+        let (out, inbox) = channel[Int](1)
+        {
+            let got = if n % 2 == 0 {
+                within time.seconds(60) { held(out) }
+            } else {
+                within time.milliseconds(1) { heldLate(out) }
+            }
+            match got {
+                ok(Held { out: given }) => {
+                    given.send(n)
+                    console.println("held {inbox.receive() ?? -1}: closed {inbox.isClosed()}")
+                }
+                err(_) => console.println("late: closed {inbox.isClosed()}")
+            }
+        }
+        console.println("after: closed {inbox.isClosed()}")
+    }
+    match within time.seconds(60) { boxed() } {
+        ok(Box { job }) => console.println("{job.wait()}")
+        err(_) => console.println("late")
+    }
+}
+
+// expect-stdout: the text of a block
+// expect-stdout: true
+// expect-stdout: late
+// expect-stdout: held 0: closed false
+// expect-stdout: after: closed true
+// expect-stdout: late: closed true
+// expect-stdout: after: closed true
+// expect-stdout: held 2: closed false
+// expect-stdout: after: closed true
+// expect-stdout: late: closed true
+// expect-stdout: after: closed true
+// expect-stdout: 7

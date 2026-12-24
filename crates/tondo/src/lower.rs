@@ -2546,6 +2546,11 @@ impl Builder<'_> {
             unreachable!("results")
         };
         let place = self.place_of(value, from);
+        // One that cannot fail has only its value to give.
+        if error == Ty::NEVER {
+            let success = self.payload(&place, OK, span);
+            return self.variant(to, OK, vec![success], span);
+        }
         let tag_ty = self.types.tag_ty(from);
         let tag = self.temp(tag_ty, Rvalue::Discriminant(place.clone()), span);
         let failed = Rvalue::Binary(BinOp::Eq, tag, Operand::Const(Const::Int(ERR as i128, tag_ty)));
