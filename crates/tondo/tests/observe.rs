@@ -1517,6 +1517,95 @@ fn a_profile_gives_a_callback_its_time_in_the_runtime() {
     }
 }
 
+/// A function of C whose frame register holds the address of a buffer of its
+/// stack that it has not written, where the frames of calls that returned
+/// before it lie: it looks for one of them, computes for `rounds` with its
+/// address there, and faults with none.
+const FINDS_FRAMES: &str = r#"
+#if defined(__x86_64__)
+#define FAULTS(at) __asm__ volatile("mov %0, %%rbp\n mov 16, %%rax" : : "r"(at) : "rax", "memory")
+#define COMPUTES(at, rounds) __asm__ volatile( \
+    "lea -128(%%rsp), %%rsp\n push %%rbp\n mov %0, %%rbp\n1: dec %1\n jnz 1b\n pop %%rbp\n lea 128(%%rsp), %%rsp" \
+    : : "r"(at), "r"(rounds) : "cc", "memory")
+#else
+#define FAULTS(at) __asm__ volatile("mov x29, %0\n mov x9, #16\n ldr x9, [x9]" : : "r"(at) : "x9", "memory")
+#define COMPUTES(at, rounds) __asm__ volatile( \
+    "mov x10, x29\n mov x9, %1\n mov x29, %0\n1: subs x9, x9, #1\n b.ne 1b\n mov x29, x10" \
+    : : "r"(at), "r"(rounds) : "x9", "x10", "cc", "memory")
+#endif
+long finds(long rounds) {
+    long left[1024];
+    __asm__ volatile("" : : "r"(left) : "memory");
+    for (long *at = left; at < left + 1022; at++) {
+        long *next = (long *)at[0];
+        if (next <= at || next >= left + 1022 || at[1] == 0 || (long *)next[0] <= next) continue;
+        if (rounds == 0) FAULTS(at);
+        COMPUTES(at, rounds);
+        return 1;
+    }
+    return 0;
+}
+"#;
+
+const LEFT_FRAMES: &str = r#"import std.console
+import std.env
+import std.ffi
+
+extern fn finds(rounds: ffi.CLong): ffi.CLong
+
+// Its frames stay on the stack when it returns, below those of what runs
+// next.
+fn returned(n: Int, seed: Int): Int {
+    if n == 0 {
+        return seed
+    }
+    (returned(n - 1, seed + n) * 3 + n) % 1_000_003
+}
+
+fn asks(rounds: Int): Int {
+    unsafe { finds(rounds) }
+}
+
+fn main() {
+    let rounds = Int.parse(env.args()[0]) ?? 0
+    let sum = returned(400, 1)
+    console.println("{sum > 0}")
+    console.println("found {asks(rounds)}")
+}
+"#;
+
+/// C is in C whatever its frame register holds: with the address of frames
+/// that calls before it left on the stack, a fault is inside a function of
+/// C, called where the program called it, and a profile gives its time to
+/// that, not to what had returned.
+#[test]
+fn frames_that_returned_are_not_taken_for_the_program_under_c() {
+    let Some(dir) = built_with_c("left-frames", FINDS_FRAMES, LEFT_FRAMES, &[]) else { return };
+    let mut command = common::command(dir.join("app"));
+    command.arg("0").env("TONDO_DUMP", "off").stdout(Stdio::piped()).stderr(Stdio::piped());
+    let output = common::ended(command.spawn().unwrap(), "left-frames");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true\n", "no frame was found: {stderr}");
+    assert!(stderr.contains("fatal: SIGSEGV: invalid memory access at 0x10, inside a function of C"), "{stderr}");
+    assert!(stderr.contains("\n  asks ") && !stderr.contains("returned"), "{stderr}");
+    let profile = dir.join("app.pprof");
+    let profile = profile.to_str().unwrap();
+    let tondo = |args: &[&str]| {
+        let output = common::command(env!("CARGO_BIN_EXE_tondo")).args(args).current_dir(&dir).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let ran = tondo(&["profile", "--cpu", "--output", profile, "--", "./app", "1000000000"]);
+    assert!(ran.contains("found 1"), "{ran}");
+    let shown: Value = serde_json::from_str(&tondo(&["profile", "show", profile, "--top", "1000", "--json"])).unwrap();
+    let time = |name: &str| {
+        let functions = shown["functions"].as_array().expect("the functions of the profile");
+        let function = functions.iter().find(|function| function["function"] == name);
+        function.and_then(|function| function["cum"].as_i64()).unwrap_or(0)
+    };
+    assert!(time("asks") > 0 && time("returned") * 10 < time("asks"), "{shown}");
+}
+
 /// A trap that C reaches to end the program on purpose, as `__builtin_trap`
 /// or `int3`, is reported as a trap, with the output written before it and
 /// the trap's own signal: the system's allocator ends so on a block freed

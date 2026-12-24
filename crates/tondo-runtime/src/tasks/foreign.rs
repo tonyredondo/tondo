@@ -14,6 +14,10 @@ pub(super) struct InC {
     /// it called from.
     pub(super) frames: [AtomicUsize; 8],
     pub(super) returns: [AtomicUsize; 8],
+    /// How many calls deep it was as C last called the program back, while
+    /// that call lasts, and 0 with none: in as many now, the program's code
+    /// runs under C, and in more, C does.
+    pub(super) back: AtomicUsize,
     /// When each call started, while a tool traces the program.
     pub(super) started: [AtomicU64; 8],
     /// Whether another worker took this one's place during the current call.
@@ -85,6 +89,7 @@ pub(super) fn in_c() -> &'static InC {
             calls: AtomicUsize::new(0),
             frames: Default::default(),
             returns: Default::default(),
+            back: AtomicUsize::new(0),
             started: Default::default(),
             replaced: AtomicBool::new(false),
             native: AtomicBool::new(false),
@@ -153,10 +158,15 @@ pub(crate) fn own_calls(bounds: (usize, usize)) -> impl Iterator<Item = (usize, 
 }
 
 /// Where a fault inside C goes back to: the frame of the code that made the
-/// running worker's innermost call of C, and the address it called from.
+/// running worker's innermost call of C, and the address it called from. None
+/// while a function that C called back runs, whose own calls of C are over.
 pub(crate) fn c_frame() -> Option<(usize, usize)> {
     let state = unsafe { in_c_here().as_ref()? };
-    let depth = state.depth.load(Ordering::Relaxed).checked_sub(1)?;
+    let depth = state.depth.load(Ordering::Relaxed);
+    if state.back.load(Ordering::Relaxed) == depth {
+        return None;
+    }
+    let depth = depth.checked_sub(1)?;
     let frame = state.frames.get(depth)?.load(Ordering::Relaxed);
     let address = state.returns.get(depth)?.load(Ordering::Relaxed);
     (frame != 0).then_some((frame, address))
@@ -548,10 +558,16 @@ pub unsafe extern "C" fn tondo_rt_callback(
 ) {
     if !current().is_null() {
         // A call back from C on a worker: Tondo code again until it returns.
+        // Said first, for a signal that finds it anywhere from here on.
+        let calls = unsafe { in_c_here().as_ref() };
+        let around = calls.map(|calls| calls.back.swap(calls.depth.load(Ordering::Relaxed), Ordering::Relaxed));
         let _held = crate::replay::held();
         enter_tondo();
         unsafe { inner.call(frame) };
         leave_tondo();
+        if let (Some(calls), Some(around)) = (calls, around) {
+            calls.back.store(around, Ordering::Relaxed);
+        }
         return;
     }
     // A library's call is counted from before it reads whether the runtime

@@ -652,21 +652,21 @@ pub(crate) fn own(fp: usize, bounds: (usize, usize)) -> impl Iterator<Item = usi
     own_callers(fp, bounds).map(|caller| caller.address)
 }
 
-/// The call of C that the running task is inside at `pc`, with the frame
-/// pointer `fp`, as a signal finds it: the frame of the code that made it,
-/// and where in it. The runtime's own code, which a function that C called
-/// back may have called, is in none: its frames lead to that function.
-pub(crate) fn in_c(pc: usize, fp: usize, bounds: (usize, usize)) -> Option<(usize, usize)> {
-    let call = crate::tasks::c_frame().filter(|_| !compiled(pc))?;
-    let below = callers(fp, bounds, std::iter::empty()).take_while(|caller| caller.fp != 0 && caller.fp < call.0);
-    (!below.map(|caller| caller.address).any(|address| find(address).is_some())).then_some(call)
+/// The call of C that the running task is inside at `pc`, as a signal finds
+/// it: the frame of the code that made it, and where in it. The runtime's own
+/// code, which a function that C called back may have called, is in none. The
+/// calls themselves say so (`InC::back`), and not the frames on the stack: a
+/// register of C's that is no frame pointer may lead to those that the calls
+/// before this one left there.
+pub(crate) fn in_c(pc: usize) -> Option<(usize, usize)> {
+    crate::tasks::c_frame().filter(|_| !compiled(pc))
 }
 
 /// The return addresses of the running task's stack where a signal stopped
 /// it, at `pc` with the frame pointer `fp`: in C, which may keep no frame
 /// pointers, from where the program called it.
 pub(crate) fn interrupted(pc: usize, fp: usize, bounds: (usize, usize)) -> impl Iterator<Item = usize> + Clone {
-    let (fp, from) = in_c(pc, fp, bounds).map_or((fp, None), |(called, from)| (called, Some(from)));
+    let (fp, from) = in_c(pc).map_or((fp, None), |(called, from)| (called, Some(from)));
     from.into_iter().chain(own(fp, bounds))
 }
 
@@ -1482,7 +1482,7 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
         let mut out = Stderr { buffer: [0; 512], len: 0 };
         let task = crate::tasks::current();
         let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
-        let called = in_c(pc, fp, bounds);
+        let called = in_c(pc);
         let in_c = called.is_some();
         let json = crate::panics::json_reports();
         let overflow = (bounds.0.saturating_sub(crate::tasks::GUARD)..bounds.0).contains(&address);

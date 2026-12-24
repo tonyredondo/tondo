@@ -17764,8 +17764,14 @@ The runtime's code has frame pointers and is not the program's, and was taken
 for C when a call of C was under way below it: a fault, or a sample of a
 profile, in the runtime called by the function that C had called back was
 given to the function that called C, and the one called back was missing.
-Where a walk from the runtime's frame reaches the program's code before that
-of the call, it is not in C.
+Whether C or the program runs is said by the calls themselves: a call back
+notes, for as long as it lasts, how many calls of C it is under, and with that
+many in progress it is the program's code that runs, or the runtime's for it.
+A walk from the frame register to the program's code was the first form, and
+was wrong: C built without frame pointers keeps what it likes there, and the
+address of a buffer it had not written led to the frames of calls that had
+returned, which the report and the profile then gave as those that ran. The
+note costs a callback two writes in the memory of its own thread.
 
 Not mended: an allocation sampled inside Rust's standard library, whose own
 frames may have no pointers, is looked for on the stack by a record whose
