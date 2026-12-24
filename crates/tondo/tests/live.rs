@@ -7,7 +7,7 @@ mod common;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Stdio};
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 const SERVER: &str = r#"import std.console
@@ -31,7 +31,14 @@ for {
 }
 "#;
 
+/// A directory for a test, whose name no other test takes: the tests run at
+/// once, and each would write over the other's program.
 fn dir(name: &str) -> PathBuf {
+    static TAKEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(!taken.iter().any(|other| other == name), "two tests write in `{name}`");
+    taken.push(name.to_string());
+    drop(taken);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1632,7 +1639,7 @@ for {
 /// it converts: that one goes too, and the reload ends.
 #[test]
 fn a_reload_lets_go_of_a_ref_inside_what_it_converts() {
-    let dir = dir("live_nested");
+    let dir = dir("live_refs_inside");
     let file = dir.join("nested.to");
     std::fs::write(&file, REFS_INSIDE).unwrap();
     let mut server = Running::start(&dir, &["run", "nested.to", "--live"]);
