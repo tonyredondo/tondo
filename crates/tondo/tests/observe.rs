@@ -7754,6 +7754,98 @@ fn a_dump_shows_a_task_where_a_breakpoint_holds_it() {
     adapter.ask("disconnect", json!({}));
 }
 
+/// An editor that attaches finds the program as it was once it said it set
+/// its breakpoints: running, if nothing stopped it; and at the stop it was
+/// told of meanwhile, a breakpoint's or its own `pause`, until it is asked to
+/// go on. So does one of a build without probes, whose breakpoints stop only
+/// their task, and tell of it once the editor is ready.
+#[test]
+fn configuration_done_leaves_a_program_it_attached_to_as_it_was() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("configured");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "import std.time\n\nfn main() {\n    var round = 0\n    for {\n        round += 1\n        \
+        time.sleep(time.milliseconds(1))\n    }\n}\n";
+    let source = dir.join("rounds.to");
+    std::fs::write(&source, program).unwrap();
+    // Only Linux lets a program without probes change its code.
+    let builds: &[&[&str]] = if cfg!(target_os = "linux") { &[&["--debug"], &[]] } else { &[&["--debug"]] };
+    for options in builds {
+        let probes = !options.is_empty();
+        let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["build", "rounds.to", "--output", "rounds"])
+            .args(*options)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let child = Started::new(
+            common::command(dir.join("rounds")).env("TONDO_DIAGNOSTICS", "1").current_dir(&dir).spawn().unwrap(),
+        );
+        until("the program's answer", || listed(child.id()).then_some(()));
+        let attached = || {
+            let mut adapter = Adapter::start();
+            adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+            adapter.ask("attach", json!({ "processId": child.id(), "cwd": dir }));
+            adapter
+        };
+        let breakpoint = |adapter: &mut Adapter| {
+            let lines = json!([{ "line": 7 }]);
+            let set = json!({ "source": { "path": source.to_str().unwrap() }, "breakpoints": lines });
+            let set = adapter.ask("setBreakpoints", set);
+            assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+        };
+        let round = |adapter: &mut Adapter, thread: &Value| {
+            let stack = adapter.ask("stackTrace", json!({ "threadId": thread }));
+            let frame = stack["stackFrames"][0]["id"].clone();
+            let round = adapter.ask("evaluate", json!({ "expression": "round", "frameId": frame }));
+            round["result"].as_str().unwrap().parse::<u64>().unwrap()
+        };
+
+        // Nothing stopped it: it runs, to a breakpoint set later.
+        let mut adapter = attached();
+        adapter.ask("configurationDone", json!({}));
+        breakpoint(&mut adapter);
+        assert_eq!(adapter.until("stopped")["reason"], "breakpoint");
+        adapter.ask("disconnect", json!({}));
+
+        // A breakpoint did, before the editor was ready.
+        let mut adapter = attached();
+        breakpoint(&mut adapter);
+        if probes {
+            let thread = adapter.until("stopped")["threadId"].clone();
+            let stopped = round(&mut adapter, &thread);
+            adapter.ask("configurationDone", json!({}));
+            assert_eq!(round(&mut adapter, &thread), stopped, "it went on from a stop the editor was told of");
+            adapter.ask("continue", json!({ "threadId": thread }));
+            adapter.until("stopped");
+            assert_eq!(round(&mut adapter, &thread), stopped + 1);
+        } else {
+            adapter.ask("configurationDone", json!({}));
+            let thread = adapter.until("stopped")["threadId"].clone();
+            round(&mut adapter, &thread);
+        }
+        adapter.ask("disconnect", json!({}));
+
+        // Its own `pause` did.
+        let mut adapter = attached();
+        adapter.ask("pause", json!({ "threadId": 1 }));
+        let paused = adapter.until("stopped");
+        assert_eq!(paused["reason"], "pause", "{paused}");
+        let stack = json!({ "threadId": paused["threadId"] });
+        let stood = adapter.ask("stackTrace", stack.clone());
+        adapter.ask("configurationDone", json!({}));
+        assert_eq!(adapter.ask("stackTrace", stack), stood, "probes: {probes}");
+        breakpoint(&mut adapter);
+        adapter.ask("continue", json!({ "threadId": paused["threadId"] }));
+        assert_eq!(adapter.until("stopped")["reason"], "breakpoint");
+        adapter.ask("disconnect", json!({}));
+    }
+}
+
 /// A step asked for before the task that stopped waits to be told, held
 /// there (`stalls::Point::Told`), finds it standing: the program does not
 /// stop for the step while the task is held, which the editor is told with

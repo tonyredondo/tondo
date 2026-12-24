@@ -156,6 +156,19 @@ enum Replies {
     UntilSources,
 }
 
+/// What the program does until `configurationDone`, which lets it go on.
+#[derive(Clone, Copy, PartialEq)]
+enum Until {
+    /// It waits for that: before `main`, or where a held recording starts.
+    Waits,
+    /// It runs, or stands at a stop the editor was told of, which is the
+    /// editor's to go on from: `configurationDone` leaves it as it is.
+    Told,
+    /// It runs, and what answers for a build without probes tells of a stop
+    /// only once it is asked to go on.
+    Untold,
+}
+
 /// The program being debugged: the connection, the answers to commands,
 /// and the program it started.
 struct Debuggee {
@@ -187,6 +200,7 @@ struct Debuggee {
     replaying: Option<crate::debug::Replaying>,
     kept: bool,
     after: Option<Value>,
+    until: Until,
     /// Where the program's files came from, and those given a reference.
     roots: Roots,
     sources: Vec<String>,
@@ -839,6 +853,8 @@ struct Pumped {
     /// debugger talks to, which a replay that takes over replaces; none
     /// once the editor ended it.
     current: Arc<std::sync::atomic::AtomicU64>,
+    /// Whether the program said that it waits before `main`.
+    waits: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Pumped {
@@ -847,7 +863,7 @@ impl Pumped {
     /// killed, ends the session all the same, as does a line it cannot
     /// read, which the editor is shown.
     fn pump(self, id: u64, values: impl Iterator<Item = Result<Value, String>>, answer: mpsc::Sender<Value>) {
-        let Pumped { events, entry, drained: read_out, streams, checkpointed, current } = self;
+        let Pumped { events, entry, drained: read_out, streams, checkpointed, current, waits } = self;
         let drain = || {
             let (count, ended) = &*read_out;
             let count = count.lock().unwrap_or_else(|e| e.into_inner());
@@ -867,8 +883,11 @@ impl Pumped {
                 }
             };
             if let Some(stop) = value.get("stopped") {
-                if stop["why"] == "start" && !entry {
-                    continue;
+                if stop["why"] == "start" {
+                    waits.store(true, std::sync::atomic::Ordering::SeqCst);
+                    if !entry {
+                        continue;
+                    }
                 }
                 let why = stop["why"].as_str().unwrap_or_default();
                 let reason = match why {
@@ -1167,7 +1186,8 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
     let checkpointed = Arc::new(Mutex::new(Vec::new()));
     let streams = Arc::new(std::sync::atomic::AtomicUsize::new(streams));
     let current = Arc::new(std::sync::atomic::AtomicU64::new(1));
-    let pumped = Pumped { events, entry, drained: read_out, streams, checkpointed, current };
+    let waits = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let pumped = Pumped { events, entry, drained: read_out, streams, checkpointed, current, waits };
     let values =
         reader.lines().map_while(Result::ok).map(|line| serde_json::from_str::<Value>(&line).map_err(|_| line));
     let pumping = pumped.clone();
@@ -1211,6 +1231,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
         replaying,
         kept,
         after,
+        until: Until::Waits,
         roots: Roots::default(),
         sources: Vec::new(),
     };
@@ -1220,6 +1241,11 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
     })?;
     if let Some(error) = attached["error"].as_str() {
         return Err(format!("{error}: a program is debugged in a build with --debug"));
+    }
+    // A program that waits before `main` said so before this answer; what
+    // answers for a build without probes has no lines.
+    if command == "attach" && !debuggee.pumped.waits.load(std::sync::atomic::Ordering::SeqCst) {
+        debuggee.until = if attached["lines"] == 0 { Until::Untold } else { Until::Told };
     }
     if let Ok(answer) = debuggee.ask("sources") {
         debuggee.roots = Roots::parse(answer["sources"].as_str().unwrap_or_default());
@@ -1568,6 +1594,7 @@ fn handle(
             }
             Ok(json!({ "breakpoints": set }))
         }
+        "configurationDone" if program.until == Until::Told => Ok(json!({})),
         "configurationDone" | "continue" => {
             program.forget();
             program.ask("continue").map(|_| json!({ "allThreadsContinued": true }))
@@ -1834,7 +1861,14 @@ fn handle(
             .for_each(drop);
             Ok(json!({ "instructions": instructions }))
         }
-        "pause" => program.ask("pause").map(|_| json!({})),
+        "pause" => {
+            let paused = program.ask("pause").map(|_| json!({}));
+            // The picture of a build without probes, told as a stop at once.
+            if paused.is_ok() && program.until == Until::Untold {
+                program.until = Until::Told;
+            }
+            paused
+        }
         "setExceptionBreakpoints" => {
             // Each filter, with the codes or types its condition names.
             let plain = arguments["filters"].as_array().into_iter().flatten().map(|f| (f.as_str(), None));
@@ -2309,6 +2343,7 @@ mod tests {
             streams: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             checkpointed: Arc::new(Mutex::new(Vec::new())),
             current: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            waits: Default::default(),
         };
         let glued = r#"{"exited":true}{"tasks":[]}"#.to_string();
         let said =
@@ -2336,6 +2371,7 @@ mod tests {
                 streams: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 checkpointed: Arc::new(Mutex::new(Vec::new())),
                 current: Arc::new(std::sync::atomic::AtomicU64::new(current)),
+                waits: Default::default(),
             };
             let (answer, _answers) = std::sync::mpsc::channel();
             pumped.pump(1, std::iter::empty(), answer);
@@ -2355,6 +2391,7 @@ mod tests {
             streams: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             checkpointed: Arc::new(Mutex::new(Vec::new())),
             current: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            waits: Default::default(),
         };
         let (writer, program) = std::os::unix::net::UnixStream::pair().unwrap();
         let (answer, answers) = std::sync::mpsc::channel();
@@ -2374,6 +2411,7 @@ mod tests {
             replaying: None,
             kept: false,
             after: None,
+            until: super::Until::Waits,
             roots: super::Roots::default(),
             sources: Vec::new(),
         };
