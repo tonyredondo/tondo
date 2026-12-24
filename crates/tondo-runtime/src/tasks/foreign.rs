@@ -723,7 +723,7 @@ unsafe fn run_here(inner: crate::compiled::Run, frame: *mut u8, kept: &Kept) {
     worker(|w| w.current.set(std::ptr::null_mut()));
     tools::stopped(task, traced);
     unsafe {
-        let in_domain = (*task).in_domain;
+        let clock = (*task).clock;
         for asked in [&(*task).cancelled, &(*task).again] {
             if asked.load(Ordering::SeqCst) {
                 attend(false);
@@ -734,7 +734,7 @@ unsafe fn run_here(inner: crate::compiled::Run, frame: *mut u8, kept: &Kept) {
         unregister(task);
         (*task).mark = 0;
         std::ptr::drop_in_place(task);
-        crate::clock::stopped(in_domain);
+        crate::clock::stopped(clock);
     }
     kept.calling.store(false, Ordering::Release);
     // What it printed waits for the last worker to stop, and all may have:

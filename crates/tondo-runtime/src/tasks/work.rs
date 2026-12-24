@@ -793,7 +793,7 @@ pub(super) fn run(task: *mut Task) {
         return;
     }
     unsafe {
-        let in_domain = (*task).in_domain;
+        let clock = (*task).clock;
         if (*task).finished {
             let (was_main, join) = ((*task).main, (*task).join);
             for asked in [&(*task).cancelled, &(*task).again] {
@@ -815,7 +815,7 @@ pub(super) fn run(task: *mut Task) {
                 std::ptr::drop_in_place(task);
                 let_go(join);
             }
-            crate::clock::stopped(in_domain);
+            crate::clock::stopped(clock);
             if was_main {
                 MAIN_DONE.store(true, Ordering::SeqCst);
                 wake_every_sleeper(queue());
@@ -824,7 +824,7 @@ pub(super) fn run(task: *mut Task) {
                 }
             }
         } else if (*task).state.compare_exchange(PARKING, PARKED, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            crate::clock::stopped(in_domain);
+            crate::clock::stopped(clock);
         } else {
             // Notified while switching out, taken with a write as `park`
             // takes it.

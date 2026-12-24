@@ -126,7 +126,7 @@ pub(super) fn say(task: &Task) {
     if let Some(word) = word(task, true) {
         let now = now();
         // The end of the program counts real time: what a virtual clock leaves.
-        let last = match crate::clock::instant() {
+        let last = match crate::clock::instant(task.clock) {
             Some(here) => last.map(|last| now + last.saturating_duration_since(here)),
             None => last,
         };

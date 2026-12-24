@@ -8,10 +8,13 @@
 //! target), or, with nothing left that could happen, is the panic `P2003`.
 //! A task waiting on the host keeps it where it is.
 //!
-//! A worker runs one test at a time, so there is at most one domain.
+//! A worker runs one test at a time, so there is at most one domain. Each has a
+//! number, which its tasks keep: one that was detached and goes on after its
+//! domain ended has the host's clock, and is no part of the next domain.
 
 use super::tasks::{CANCELLED, Claim, Task, Wait, current, deliver_all};
 use std::collections::BinaryHeap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -44,6 +47,7 @@ impl Ord for Timer {
 }
 
 struct Domain {
+    number: u32,
     now: u64,
     /// Where its zero lies among the instants of the host's clock, which
     /// deadlines are kept as.
@@ -65,98 +69,86 @@ struct Domain {
 }
 
 static DOMAIN: Mutex<Option<Domain>> = Mutex::new(None);
+/// How many domains there were, which numbers the next.
+static DOMAINS: AtomicU32 = AtomicU32::new(0);
 
 fn domain() -> std::sync::MutexGuard<'static, Option<Domain>> {
     DOMAIN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether the running task's clock is the domain's.
-fn virtual_task() -> bool {
-    let task = current();
-    !task.is_null() && unsafe { (*task).in_domain }
+/// What `run` gives for the domain with that number, while it is the one that
+/// runs; none for the host's clock.
+fn with<R>(number: u32, run: impl FnOnce(&mut Domain) -> R) -> Option<R> {
+    if number == 0 {
+        return None;
+    }
+    domain().as_mut().filter(|d| d.number == number).map(run)
+}
+
+/// The number of the running task's domain, or 0.
+fn own() -> u32 {
+    unsafe { current().as_ref() }.map_or(0, |task| task.clock)
 }
 
 /// The domain's instant, for `time.now()` in one of its tasks.
 pub(crate) fn now() -> Option<i64> {
-    if !virtual_task() {
-        return None;
-    }
-    domain().as_ref().map(|d| d.now as i64)
+    with(own(), |d| d.now as i64)
 }
 
-/// The domain's instant as one of the host's clock, for the deadlines of the
-/// `within`s of its tasks, which its clock alone moves; none when the task's
-/// clock is the host's.
-pub(crate) fn instant() -> Option<Instant> {
-    if !virtual_task() {
-        return None;
-    }
-    domain().as_ref().map(|d| d.zero + Duration::from_nanos(d.now))
+/// The instant of the domain with that number as one of the host's clock, for
+/// the deadlines of the `within`s of its tasks, which its clock alone moves;
+/// none when the task's clock is the host's.
+pub(crate) fn instant(number: u32) -> Option<Instant> {
+    with(number, |d| d.zero + Duration::from_nanos(d.now))
 }
 
 /// Sets a timer on the domain's clock; false when the task's clock is the
 /// host's.
 pub(crate) fn add_timer(nanos: u64, wait: &Arc<Wait>, index: usize) -> bool {
-    if !virtual_task() {
-        return false;
-    }
-    let mut guard = domain();
-    let Some(d) = guard.as_mut() else { return false };
-    d.sequence += 1;
-    let at = d.now.saturating_add(nanos);
-    d.timers.push(Timer { at, sequence: d.sequence, wait: wait.clone(), index });
-    true
+    let set = with(own(), |d| {
+        d.sequence += 1;
+        let at = d.now.saturating_add(nanos);
+        d.timers.push(Timer { at, sequence: d.sequence, wait: wait.clone(), index });
+    });
+    set.is_some()
 }
 
 /// A task of the domain started, or woke.
 pub(crate) fn woke(task: *mut Task) {
-    if unsafe { (*task).in_domain }
-        && let Some(d) = domain().as_mut()
-    {
-        d.active += 1;
+    with(unsafe { (*task).clock }, |d| d.active += 1);
+}
+
+/// A task of the domain with that number parked or ended: the domain may move
+/// on.
+pub(crate) fn stopped(number: u32) {
+    if with(number, |d| d.active -= 1).is_some() {
+        drive(number);
     }
 }
 
-/// A task of the domain parked or ended: the domain may move on.
-pub(crate) fn stopped(in_domain: bool) {
-    if !in_domain {
-        return;
-    }
-    if let Some(d) = domain().as_mut() {
-        d.active -= 1;
-    }
-    drive();
+/// The running task waits on the host, which keeps its domain where it is
+/// until `host_ended` is told the number given here, 0 without a domain.
+pub(crate) fn host_begins() -> u32 {
+    let number = own();
+    with(number, |d| d.external += 1);
+    number
 }
 
-/// A task of the domain waits on the host (`true`), or the host is done.
-pub(crate) fn external(start: bool) {
-    if !virtual_task() && start {
-        return;
-    }
-    if let Some(d) = domain().as_mut() {
-        if start {
-            d.external += 1;
-        } else {
-            d.external = d.external.saturating_sub(1);
-        }
-    }
-    if !start {
-        drive();
+/// The host is done with a wait of that domain.
+pub(crate) fn host_ended(number: u32) {
+    if with(number, |d| d.external -= 1).is_some() {
+        drive(number);
     }
 }
 
-/// Whether the running task waits on the host for the domain.
-pub(crate) fn in_domain() -> bool {
-    virtual_task()
-}
-
-/// Moves the domain on while none of its tasks can run.
-fn drive() {
+/// Moves the domain with that number on while none of its tasks can run. The
+/// task it wakes may end it, and start another, before this goes on.
+fn drive(number: u32) {
     loop {
         let mut wake: Vec<Claim> = Vec::new();
         {
             let mut guard = domain();
-            let Some(d) = guard.as_mut() else { return };
+            let Some(d) = guard.as_mut().filter(|d| d.number == number) else { return };
             if d.active > 0 || d.external > 0 || d.driving {
                 return;
             }
@@ -194,7 +186,7 @@ fn drive() {
         }
         deliver_all(wake);
         let mut guard = domain();
-        let Some(d) = guard.as_mut() else { return };
+        let Some(d) = guard.as_mut().filter(|d| d.number == number) else { return };
         d.driving = false;
         if d.active > 0 || d.external > 0 {
             return;
@@ -215,11 +207,12 @@ fn fail(code: u32, message: &str, location: *const super::Str) -> ! {
     super::panic_with(code, message, location)
 }
 
-/// The value a `VirtualTime` holds: a count of its copies, since its
-/// only state is the domain's.
+/// The value a `VirtualTime` holds: a count of its copies, and the number of
+/// its domain, which it moves while that one runs.
 #[repr(C)]
 pub struct ClockObject {
     rc: std::sync::atomic::AtomicUsize,
+    number: u32,
 }
 
 /// Starts a domain for the running task (`P2004` if one is running).
@@ -230,13 +223,16 @@ pub extern "C" fn tondo_rt_clock_begin(location: *const super::Str) -> *mut Cloc
     // this clock may lie next to its zero, however late it is set.
     super::contexts::base();
     let zero = super::tasks::clock_now();
+    let number;
     {
         let mut guard = domain();
         if guard.is_some() {
             drop(guard);
             fail(2004, "a virtual clock is already running; one closure of `withVirtualTime` at a time", location);
         }
+        number = DOMAINS.fetch_add(1, Ordering::Relaxed) + 1;
         *guard = Some(Domain {
+            number,
             now: 0,
             zero,
             timers: BinaryHeap::new(),
@@ -251,27 +247,33 @@ pub extern "C" fn tondo_rt_clock_begin(location: *const super::Str) -> *mut Cloc
         });
     }
     if !task.is_null() {
-        unsafe { (*task).in_domain = true };
+        unsafe { (*task).clock = number };
     }
     super::LIVE_OBJECTS.made();
-    Box::into_raw(Box::new(ClockObject { rc: std::sync::atomic::AtomicUsize::new(1) }))
+    Box::into_raw(Box::new(ClockObject { rc: std::sync::atomic::AtomicUsize::new(1), number }))
 }
 
-/// Ends the domain and reports what it did.
+/// Ends the domain and reports what it did. What a detached task still waits
+/// for has the time it had left, on the host's clock; its `settle` or `advance`
+/// is over, as nothing moves this one again.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_clock_end() {
     let task = current();
     if !task.is_null() {
-        unsafe { (*task).in_domain = false };
+        unsafe { (*task).clock = 0 };
     }
-    if let Some(d) = domain().take() {
+    let ended = domain().take();
+    if let Some(d) = ended {
         super::testing::virtual_time(d.now, d.automatic, d.explicit, d.settles);
+        for timer in d.timers.into_sorted_vec().into_iter().rev() {
+            super::tasks::goes_on(Duration::from_nanos(timer.at.saturating_sub(d.now)), timer.wait, timer.index);
+        }
+        deliver_all(d.waiter.and_then(|(wait, _)| wait.claim(0)));
     }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_clock_release(clock: *mut ClockObject) {
-    use std::sync::atomic::Ordering;
     if clock.is_null() || unsafe { (*clock).rc.fetch_sub(1, Ordering::Release) } != 1 {
         return;
     }
@@ -283,32 +285,30 @@ pub unsafe extern "C" fn tondo_rt_clock_release(clock: *mut ClockObject) {
 /// `clock.settle()`: the other tasks run until each ends or waits on the
 /// clock, which does not move.
 #[unsafe(no_mangle)]
-pub extern "C" fn tondo_rt_clock_settle(_clock: *mut ClockObject) {
-    wait_for(None);
+pub unsafe extern "C" fn tondo_rt_clock_settle(clock: *mut ClockObject) {
+    wait_for(unsafe { (*clock).number }, None);
 }
 
 /// `clock.advance(duration)`: the clock moves to `now + duration`, waking
 /// each deadline on the way; `P2005` for a negative duration or one past
 /// the clock's range.
 #[unsafe(no_mangle)]
-pub extern "C" fn tondo_rt_clock_advance(_clock: *mut ClockObject, nanos: i64, location: *const super::Str) {
-    let now = domain().as_ref().map_or(0, |d| d.now);
+pub unsafe extern "C" fn tondo_rt_clock_advance(clock: *mut ClockObject, nanos: i64, location: *const super::Str) {
+    let number = unsafe { (*clock).number };
+    let now = with(number, |d| d.now).unwrap_or(0);
     let Some(target) = u64::try_from(nanos).ok().and_then(|n| now.checked_add(n)).filter(|&t| t <= i64::MAX as u64)
     else {
         fail(2005, "the virtual clock cannot move back or past its range", location);
     };
-    wait_for(Some(target));
+    wait_for(number, Some(target));
 }
 
-fn wait_for(target: Option<u64>) {
+fn wait_for(number: u32, target: Option<u64>) {
     let wait = Wait::new();
-    match domain().as_mut() {
-        Some(d) => d.waiter = Some((wait.clone(), target)),
-        None => return,
+    if with(number, |d| d.waiter = Some((wait.clone(), target))).is_none() {
+        return;
     }
-    if wait.block() == CANCELLED
-        && let Some(d) = domain().as_mut()
-    {
-        d.waiter = None;
+    if wait.block() == CANCELLED {
+        with(number, |d| d.waiter = None);
     }
 }

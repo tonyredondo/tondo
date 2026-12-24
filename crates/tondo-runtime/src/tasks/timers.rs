@@ -74,6 +74,16 @@ pub(super) fn no_timers(queue: &mut Queue) {
     STALE.store(0, Ordering::Relaxed);
 }
 
+/// A timer of a virtual clock that ended, `left` before its time: the host's
+/// clock has it from here on, if its wait goes on. That wait was told that its
+/// timer is no queue's, so it notes none if it ends another way, and the count
+/// of the stale ones is short by one, which only delays a look at them.
+pub(crate) fn goes_on(left: Duration, wait: Arc<Wait>, index: usize) {
+    if wait.index() == NONE {
+        let _ = add_timer(left, wait, index);
+    }
+}
+
 /// Sets a timer that ends `wait` with operation `index` after `delay`. Says
 /// whether it is the queue's, which hears of it if the wait ends another way
 /// (`timers_ended`), and not a virtual clock's.

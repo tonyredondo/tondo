@@ -382,7 +382,7 @@ fn on_task<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) 
     struct Done {
         wait: Option<Arc<Wait>>,
         ended: Arc<(Mutex<bool>, Condvar)>,
-        virtual_clock: bool,
+        virtual_clock: u32,
     }
     impl Drop for Done {
         fn drop(&mut self) {
@@ -394,9 +394,7 @@ fn on_task<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) 
             }
             *self.ended.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
             self.ended.1.notify_all();
-            if self.virtual_clock {
-                super::clock::external(false);
-            }
+            super::clock::host_ended(self.virtual_clock);
             super::tasks::host_work_ended();
         }
     }
@@ -404,8 +402,7 @@ fn on_task<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) 
     let (waiting, ended) = (Wait::new(), Arc::new((Mutex::new(false), Condvar::new())));
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
     // A virtual clock does not move while its tasks wait on the host.
-    let virtual_clock = super::clock::in_domain();
-    super::clock::external(true);
+    let virtual_clock = super::clock::host_begins();
     let done = Done { wait: Some(waiting.clone()), ended: ended.clone(), virtual_clock };
     let out = slot.clone();
     let handle = runtime().spawn(async move {

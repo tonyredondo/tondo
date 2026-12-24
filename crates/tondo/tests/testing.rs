@@ -2552,6 +2552,97 @@ test aChildHasTheTimeLeft {
     assert_eq!(status, 0, "{stdout}{stderr}");
 }
 
+/// A task that was detached on a virtual clock goes on by the host's once that
+/// one ended: what it waited for comes, its `settle` or `advance` is over, and
+/// the next virtual clock, whose only task computes as this one starts to wait,
+/// does not count it.
+#[test]
+fn a_task_outlives_its_virtual_clock() {
+    let tests = "\
+import std.sync
+import std.tasks
+import std.testing
+import std.time
+
+fn sleeps(slept: Sender[Bool]) {
+    time.sleep(time.milliseconds(20))
+    slept.send(true)
+}
+
+fn waits(go: sync.Atomic[Bool], end: Receiver[Int], ended: Sender[Int]) {
+    for not go.load() {
+        tasks.checkpoint()
+    }
+    ended.send(end.receive() ?? 0)
+}
+
+test itsSleepEnds {
+    let (slept, sleeping) = channel[Bool](1)
+    testing.withVirtualTime((clock) {
+        let job = spawn sleeps(slept)
+        clock.settle()
+        job.detach()
+    })
+    assert(sleeping.receive() ?? false)
+}
+
+test theNextClockDoesNotCountIt {
+    let go = sync.Atomic(false)
+    let (end, ending) = channel[Int](1)
+    let (ended, last) = channel[Int](1)
+    testing.withVirtualTime((_) {
+        let job = spawn waits(go, ending, ended)
+        job.detach()
+    })
+    testing.withVirtualTime((clock) {
+        go.store(true)
+        // Time is what is under test: the other starts to wait meanwhile.
+        let started = time.unixTime()
+        for (time.unixTime() - started).isLessThan(time.milliseconds(50)) {
+            tasks.checkpoint()
+        }
+        let before = time.now()
+        clock.advance(time.seconds(1))
+        assert(before.elapsed() == time.seconds(1))
+    })
+    end.send(7)
+    assert(last.receive() == 7)
+}
+
+test itsSettleAndItsAdvanceEnd {
+    for advances in [false, true] {
+        let near = sync.Atomic(false)
+        let (over, ending) = channel[Bool](1)
+        testing.withVirtualTime((clock) {
+            let moves = () {
+                near.store(true)
+                if advances {
+                    clock.advance(time.seconds(1))
+                } else {
+                    clock.settle()
+                }
+                over.send(true)
+            }
+            let job = spawn moves()
+            job.detach()
+            for not near.load() {
+                tasks.checkpoint()
+            }
+            // Time is what is under test: the other starts to wait meanwhile.
+            let started = time.unixTime()
+            for (time.unixTime() - started).isLessThan(time.milliseconds(50)) {
+                tasks.checkpoint()
+            }
+        })
+        assert(ending.receive() ?? false)
+    }
+}
+";
+    let dir = project("testing-virtual-outlived", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--timeout", "60"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+}
+
 #[test]
 fn explores_orders_of_tasks() {
     let tests = "\

@@ -276,10 +276,10 @@ pub(super) fn monotonic(coarse: bool) -> u64 {
     time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
 }
 
-/// Now, by the clock that the running task's deadlines are of: a test's
-/// virtual one, whatever real time passes (testing 7.9), or the host's.
-pub(crate) fn deadline_now() -> Instant {
-    crate::clock::instant().unwrap_or_else(clock_now)
+/// Now, by the clock that a task's deadlines are of, whose number it keeps: a
+/// test's virtual one, whatever real time passes (testing 7.9), or the host's.
+pub(crate) fn deadline_now(clock: u32) -> Instant {
+    crate::clock::instant(clock).unwrap_or_else(clock_now)
 }
 
 /// Whether a deadline of the block the task runs has passed. The first
@@ -294,8 +294,8 @@ fn past_deadline(task: &mut Task) -> bool {
         return true;
     }
     let Some(entry) = task.withins.last_mut() else { return false };
-    if task.in_domain || ahead() != 0 {
-        return deadline_now() >= entry.at;
+    if task.clock != 0 || ahead() != 0 {
+        return deadline_now(task.clock) >= entry.at;
     }
     if entry.system == 0 {
         let now = Instant::now();

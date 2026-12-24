@@ -53,6 +53,7 @@ mod unload;
 pub(crate) use unload::*;
 
 mod timers;
+pub(crate) use timers::goes_on;
 use timers::*;
 
 mod stop;
@@ -226,11 +227,12 @@ pub(crate) struct Task {
     pub(super) native: bool,
     /// The shard of the registry it is in (`registry::register`).
     shard: u8,
-    /// Whether its clock is a test's virtual clock (testing 7.9).
-    pub(crate) in_domain: bool,
     /// A `defer` started it, or a task that one started did: all it runs is
     /// part of a cleanup.
     cleaning: bool,
+    /// The number of the test's virtual clock that is its own, or 0 for the
+    /// host's (testing 7.9).
+    pub(crate) clock: u32,
     /// Where it was started, for stack traces.
     origin: Option<&'static Origin>,
     /// The set of labels of `profile.withLabels` it carries, `0` for none,
@@ -945,7 +947,7 @@ fn new_task(
         native: native.is_some(),
         shard: 0,
         // A task started on a virtual clock keeps it, and its labels.
-        in_domain: unsafe { parent.as_ref() }.is_some_and(|parent| parent.in_domain),
+        clock: unsafe { parent.as_ref() }.map_or(0, |parent| parent.clock),
         origin: None,
         labels: std::sync::atomic::AtomicU32::new(labels),
         own_labels: std::sync::atomic::AtomicU32::new(own_labels),

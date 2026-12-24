@@ -537,10 +537,9 @@ pub(crate) fn base() -> Instant {
     *BASE.get_or_init(Instant::now)
 }
 
-/// The deadline of the running task: its innermost `within`'s, or the one
+/// The deadline of `task`, the running one: its innermost `within`'s, or the one
 /// of the block that spawned it (11.17).
-fn deadline() -> Option<Instant> {
-    let task = unsafe { crate::tasks::current().as_ref() }?;
+fn deadline(task: &crate::tasks::Task) -> Option<Instant> {
     if let Some(within) = task.withins.last() {
         return Some(within.at);
     }
@@ -552,7 +551,8 @@ fn deadline() -> Option<Instant> {
 
 /// The running task's deadline for a task it spawns, which reads it.
 pub(crate) fn deadline_nanos() -> u64 {
-    deadline().map_or(u64::MAX, |at| at.saturating_duration_since(base()).as_nanos() as u64)
+    let at = unsafe { crate::tasks::current().as_ref() }.and_then(deadline);
+    at.map_or(u64::MAX, |at| at.saturating_duration_since(base()).as_nanos() as u64)
 }
 
 /// `within limit { ... }` starts: its deadline is the nearer of `limit`
@@ -561,7 +561,7 @@ pub(crate) fn deadline_nanos() -> u64 {
 pub extern "C" fn tondo_rt_within_enter(limit: i64) {
     let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
     crate::tasks::deadline_entered();
-    let at = crate::tasks::deadline_now() + Duration::from_nanos(limit.max(0) as u64);
+    let at = crate::tasks::deadline_now(task.clock) + Duration::from_nanos(limit.max(0) as u64);
     let level = task.withins.len();
     let held = match task.withins.last() {
         Some(outer) if outer.at <= at => Within::new(outer.at, outer.setter, outer.system),
@@ -580,7 +580,7 @@ pub extern "C" fn tondo_rt_sql_cleanup_deadline(limit: i64) {
     let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
     let Some(level) = task.withins.len().checked_sub(1) else { return };
     crate::tasks::within_ends(task, level);
-    let at = crate::tasks::deadline_now() + Duration::from_nanos(limit.max(0) as u64);
+    let at = crate::tasks::deadline_now(task.clock) + Duration::from_nanos(limit.max(0) as u64);
     task.withins[level] = Within::new(at, level, 0);
     crate::tasks::within_starts(task, level);
 }
@@ -605,8 +605,11 @@ pub extern "C" fn tondo_rt_within_leave() {
 /// passed, -1 without one.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_deadline_remaining() -> i64 {
-    match deadline() {
-        Some(at) => at.saturating_duration_since(crate::tasks::deadline_now()).as_nanos().min(i64::MAX as u128) as i64,
+    let Some(task) = (unsafe { crate::tasks::current().as_ref() }) else { return -1 };
+    match deadline(task) {
+        Some(at) => {
+            at.saturating_duration_since(crate::tasks::deadline_now(task.clock)).as_nanos().min(i64::MAX as u128) as i64
+        }
         None => -1,
     }
 }

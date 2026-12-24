@@ -57,8 +57,7 @@ pub(crate) fn host<R: Send + 'static>(long: bool, job: impl FnOnce() -> R + Send
     let (slot, waiting) = (result.clone(), wait.clone());
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
     // A virtual clock does not move while its tasks wait on the host.
-    let virtual_clock = super::clock::in_domain();
-    super::clock::external(true);
+    let virtual_clock = super::clock::host_begins();
     let work: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
         // Calling `job` drops what it borrows, before the task goes on.
         let value = job();
@@ -66,9 +65,7 @@ pub(crate) fn host<R: Send + 'static>(long: bool, job: impl FnOnce() -> R + Send
         // The task is runnable before the work ends, so no worker can
         // see a moment with neither and report a deadlock.
         Wait::fire(waiting, 0);
-        if virtual_clock {
-            super::clock::external(false);
-        }
+        super::clock::host_ended(virtual_clock);
         super::tasks::host_work_ended();
     });
     // SAFETY: only the work claims `wait`, after `job` has run, and
@@ -108,8 +105,7 @@ pub(crate) fn host_cancellable<R: Send + 'static>(
     let wait = Wait::new();
     let (slot, waiting) = (result.clone(), wait.clone());
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
-    let virtual_clock = super::clock::in_domain();
-    super::clock::external(true);
+    let virtual_clock = super::clock::host_begins();
     submit(
         Box::new(move || {
             let value = job();
@@ -118,9 +114,7 @@ pub(crate) fn host_cancellable<R: Send + 'static>(
             if !Wait::fire(waiting, 0) {
                 drop(slot.lock().unwrap_or_else(|e| e.into_inner()).take());
             }
-            if virtual_clock {
-                super::clock::external(false);
-            }
+            super::clock::host_ended(virtual_clock);
             super::tasks::host_work_ended();
         }),
         true,
@@ -169,8 +163,7 @@ pub(crate) fn host_stopped<R: Send + 'static>(
     let wait = Wait::new();
     let (slot, waiting) = (ending.clone(), wait.clone());
     HOST_WORK.fetch_add(1, Ordering::SeqCst);
-    let virtual_clock = super::clock::in_domain();
-    super::clock::external(true);
+    let virtual_clock = super::clock::host_begins();
     submit(
         Box::new(move || {
             let value = job();
@@ -182,9 +175,7 @@ pub(crate) fn host_stopped<R: Send + 'static>(
                 ending.asked.take()
             };
             Wait::fire(asked.unwrap_or(waiting), 0);
-            if virtual_clock {
-                super::clock::external(false);
-            }
+            super::clock::host_ended(virtual_clock);
             super::tasks::host_work_ended();
         }),
         true,
@@ -238,12 +229,9 @@ fn wait_in<T>(context: bool, future: impl std::future::Future<Output = T>) -> Op
         }
         HOST_WORK.fetch_add(1, Ordering::SeqCst);
         // A virtual clock does not move while its tasks wait on the host.
-        let virtual_clock = super::clock::in_domain();
-        super::clock::external(true);
+        let virtual_clock = super::clock::host_begins();
         let woken = wait.block();
-        if virtual_clock {
-            super::clock::external(false);
-        }
+        super::clock::host_ended(virtual_clock);
         HOST_WORK.fetch_sub(1, Ordering::SeqCst);
         // A task cancelled since its wake stops too, before another poll or
         // try takes what came, a piece or a connection, which nobody would

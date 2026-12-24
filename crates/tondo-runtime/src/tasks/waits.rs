@@ -197,7 +197,7 @@ impl Wait {
         // second.
         let (mut timed, mut late) = (false, false);
         if let Some(&Within { at, .. }) = task.withins.last() {
-            let now = deadline_now();
+            let now = deadline_now(task.clock);
             match at.checked_duration_since(now).filter(|left| !left.is_zero()) {
                 Some(left) => {
                     // Every wait is made in an `Arc` by `Wait::new`.
