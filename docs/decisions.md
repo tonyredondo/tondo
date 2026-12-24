@@ -20622,3 +20622,13 @@ that changes from run to run, and so may the reason that is told.
 `a_skip_hides_no_panic_of_another_task`,
 `a_skip_tells_no_panic_that_somebody_had` and
 `a_panic_after_a_skip_is_told_as_any_other` hold it.
+
+## A trend says when its samples are too few
+
+`tondo dump trend` said that the memory went up and named no place, with no
+word of why: the places come from one sample in 512 KiB, and the program had
+grown by 776 KiB. On macOS a test found that one run in four. When what the heap
+and the regions grew by is worth fewer than four samples it says so now, with
+what grew, how far apart the samples are and the variable that takes more, and
+the JSON has it in `few_samples` (toolchain, 7.5). With four, chance leaves the
+only place that grows out of every sample less than 2 times in 100.

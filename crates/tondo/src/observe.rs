@@ -2143,6 +2143,10 @@ fn rising(series: &[f64]) -> bool {
     grew(series) > 0.0 && steps * 5 >= (series.len() - 1) * 4
 }
 
+/// The samples that what grew is worth below which `trends` says that they
+/// are few: with four, chance leaves a place out less than 2 times in 100.
+const FEW_SAMPLES: f64 = 4.0;
+
 fn trends(dumps: &[Value]) -> Value {
     let (first, last) = (&dumps[0], &dumps[dumps.len() - 1]);
     let seconds = (last["time_ms"].as_f64().unwrap_or(0.0) - first["time_ms"].as_f64().unwrap_or(0.0)) / 1000.0;
@@ -2189,6 +2193,18 @@ fn trends(dumps: &[Value]) -> Value {
     // own, when they held something in a dump.
     let in_regions = dumps.iter().any(|dump| counter(dump, "memory.regions").is_some_and(|held| held > 0.0));
     let regions = in_regions.then(|| level("memory.regions"));
+    // The places come from samples, and what grew by less than four of them
+    // may show at none by chance.
+    let rate = last["heap"]["rate"].as_f64().unwrap_or(524_288.0);
+    let of_memory = |name: &str| {
+        let series: Vec<f64> = dumps.iter().map(|dump| counter(dump, name).unwrap_or(0.0)).collect();
+        if rose(&series) { grown(&series) } else { 0.0 }
+    };
+    let grew = of_memory("memory.held") + of_memory("memory.regions");
+    let few_samples = (grew > 0.0 && grew < FEW_SAMPLES * rate).then(|| {
+        let closer = (rate / 32.0).max(1.0) as u64;
+        json!({ "bytes": grew, "rate": rate, "variable": format!("TONDO_HEAP_RATE={closer}") })
+    });
     let tasks: Vec<f64> = dumps.iter().map(|dump| dump["tasks"].as_array().map_or(0.0, |t| t.len() as f64)).collect();
     // The tasks by where they are: a leak of them is a place that fills up.
     let mut places: std::collections::BTreeMap<String, Vec<f64>> = Default::default();
@@ -2236,7 +2252,7 @@ fn trends(dumps: &[Value]) -> Value {
     json!({
         "program": program_name(&last["info"]), "pid": last["info"]["pid"], "dumps": dumps.len(), "seconds": seconds,
         "held": level("memory.held"), "regions": regions, "resident": level("os.resident"),
-        "memory": memory, "slowing": slowing,
+        "memory": memory, "few_samples": few_samples, "slowing": slowing,
         "tasks": {
             "first": task_count(tasks[0]), "last": task_count(tasks[tasks.len() - 1]), "rising": rose(&tasks),
             "piling": piling,
@@ -2287,6 +2303,15 @@ fn trend_text(found: &Value) -> String {
             bytes(place["bytes"].as_f64().unwrap_or(0.0)),
             bytes(place["per_minute"].as_f64().unwrap_or(0.0)),
             place["place"].as_str().unwrap_or_default()
+        ));
+    }
+    let few = &found["few_samples"];
+    if !few.is_null() {
+        out.push_str(&format!(
+            "the places come from one sample in {}, and the memory grew by {}: run it longer, or with {}\n",
+            bytes(few["rate"].as_f64().unwrap_or(0.0)),
+            bytes(few["bytes"].as_f64().unwrap_or(0.0)),
+            few["variable"].as_str().unwrap_or_default()
         ));
     }
     out

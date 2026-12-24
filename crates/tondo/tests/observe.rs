@@ -11807,9 +11807,46 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     assert_eq!((&trend["held"]["rising"], &trend["held"]["last"]), (&json!(true), &json!(0.0)), "{trend}");
     // Nothing of it lay in regions, and the trend says nothing of them.
     assert_eq!(trend["regions"], Value::Null, "{trend}");
+    // It grew by less than its samples can tell, and it says how to take more.
+    let few = &trend["few_samples"];
+    assert_eq!(
+        (&few["bytes"], &few["rate"], &few["variable"]),
+        (&json!(200.0), &json!(524288.0), &json!("TONDO_HEAP_RATE=16384")),
+        "{trend}"
+    );
     let text = trend_text("over");
+    assert!(
+        text.ends_with(
+            "the places come from one sample in 512.0 KiB, and the memory grew by 200 B: run it longer, or with \
+             TONDO_HEAP_RATE=16384\n"
+        ),
+        "{text}"
+    );
     assert!(text.contains("memory held: 0 B to 0 B, up ") && !text.contains("memory regions"), "{text}");
     assert_eq!(trend["tasks"]["rising"], false, "{trend}");
+    // Four samples or more are enough, on the heap or in the regions, and
+    // so is a memory that does not grow.
+    std::fs::create_dir_all(dir.join("enough_samples")).unwrap();
+    for (held, regions, few) in [(3, 0, true), (0, 3, true), (2, 1, true), (4, 0, false), (2, 2, false), (0, 0, false)]
+    {
+        for index in 0..3 {
+            let counter = |name: &str, samples: i64| {
+                let value = 1000 + samples * index * 1024 / 2;
+                json!({ "name": name, "kind": "gauge", "unit": "bytes", "value": value })
+            };
+            let dump = json!({
+                "dump": 1, "time_ms": 1000 * (index + 1), "info": { "pid": 1 }, "heap": { "rate": 1024 },
+                "tasks": [{ "id": 1, "main": true, "state": "waits", "stack": [], "spawned": [] }],
+                "counters": [counter("memory.held", held), counter("memory.regions", regions)],
+            });
+            std::fs::write(dir.join(format!("enough_samples/{index}.dump.json")), dump.to_string()).unwrap();
+        }
+        let trend = tondo(&["dump", "trend", dir.join("enough_samples").to_str().unwrap(), "--json"]);
+        assert_eq!(!trend["few_samples"].is_null(), few, "{held} and {regions}: {trend}");
+        if few {
+            assert_eq!(trend["few_samples"]["variable"], "TONDO_HEAP_RATE=32", "{trend}");
+        }
+    }
     // Fewer dumps than `keep` fit in the room they are given.
     std::fs::remove_file(dir.join("enough")).unwrap();
     let child = leaks("small", "every=200ms,size=1k");
