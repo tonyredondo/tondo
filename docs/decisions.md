@@ -16991,6 +16991,11 @@ a deadlock or a definition does, and the driver took the one of a `BEGIN`
 sent before for open still: a text that failed next was not undone. That is
 left only without `autocommit`.
 
+`transaction` gives its connection back by the same rule. The end of one
+transaction can begin another: in MySQL with `completion_type` set, and on
+both servers when a middleware writes `COMMIT AND CHAIN`. What was committed
+stays and `transaction` ends well, and the one begun after it is rolled back.
+
 A text inside `transaction` may end it and fail in another that it began, as
 `COMMIT; CALL p()` where `p` begins one. MySQL's error does not say so, and
 the next `BEGIN` committed those rows. The driver sends a `ROLLBACK` after any

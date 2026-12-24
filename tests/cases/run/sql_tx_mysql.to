@@ -82,6 +82,8 @@ fn serve(server: Server, stream: net.Stream, unanswered: sync.Mutex[Sender[Unit]
     var open = 0
     // Autocommit, which a result's status says too.
     var auto = 2
+    // 1 when the end of a transaction begins another.
+    var chained = 0
     var silent = false
     var stuck = false
     for {
@@ -108,9 +110,10 @@ fn serve(server: Server, stream: net.Stream, unanswered: sync.Mutex[Sender[Unit]
             var failure: Array[Byte]? = none
             match part {
                 "BEGIN" => open = 1
-                "COMMIT" => open = 0
+                "COMMIT" => open = chained
                 "ROLLBACK" if stuck => failure = refusal(1399, "not now")
-                "ROLLBACK" => open = 0
+                "ROLLBACK" => open = chained
+                "CHAINS" => chained = 1
                 "MANUAL" => auto = 0
                 "STICKS" => stuck = true
                 "CALL" => {
@@ -392,6 +395,21 @@ fn main(): !(net.NetError | sql.SqlError) {
     unended(db.execute("BEGIN"))
     _ = db.execute("AFTER")?
     expect(["STICKS", "BEGIN", "ROLLBACK", "open", "AFTER"], ["STICKS", "BEGIN", "AFTER"])
+
+    // A server may begin another as `transaction` ends its own. It is not
+    // for the next statement, and a ROLLBACK that begins one more ends the
+    // connection.
+    _ = db.execute("CHAINS")?
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT")?
+        },
+    )?
+    _ = db.execute("AFTER")?
+    expect(
+        ["CHAINS", "BEGIN", "INSERT", "COMMIT", "ROLLBACK", "open", "AFTER"],
+        ["CHAINS", "BEGIN", "INSERT", "COMMIT", "AFTER"],
+    )
 
     // Without autocommit every statement begins one, so none is refused for
     // it, and one that fails undoes nothing of those before it.

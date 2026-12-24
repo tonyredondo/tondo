@@ -217,7 +217,10 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
             let pool = self.pool
             defer {
                 if session.retire() {
-                    if session.state.value.broken.load() {
+                    // The end of a transaction begins another where the
+                    // server is set to, or a middleware asks for it.
+                    let broken = session.state.value.broken.load()
+                    if broken or (session.open() and not pool.value.emptied(session)) {
                         session.state.value.connection.discard()
                     } else {
                         pool.value.give(session.renewed())

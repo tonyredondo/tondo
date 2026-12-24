@@ -443,6 +443,16 @@ fn main(): !sql.SqlError {
         })
         let level = serial.transaction((tx): String ! sql.SqlError { tx.queryOne[String]("SHOW transaction_isolation")? })?
         assert(level == "serializable", level)
+        // The one that a middleware's COMMIT begins is not for the next.
+        var chained = db
+        chained.use((statement, next) {
+            let commits = statement.operation == sql.Operation.Commit
+            next(if commits { statement with { text: "COMMIT AND CHAIN" } } else { statement })?
+        })
+        chained.transaction((tx): !sql.SqlError { _ = tx.execute("INSERT INTO fails VALUES (1)")? })?
+        _ = db.execute("INSERT INTO fails VALUES (10)")?
+        assert(rows(other)? == [1, 10], "{rows(other)?}")
+        _ = db.execute("DELETE FROM fails")?
     } else {
         // Without autocommit every statement begins one, a query too.
         _ = db.execute("SET autocommit = 0")?
@@ -469,6 +479,11 @@ fn main(): !sql.SqlError {
         unended(db.execute("XA START 'fails'"))
         _ = db.execute("XA START 'fails'; INSERT INTO fails VALUES (1); XA END 'fails'; XA COMMIT 'fails' ONE PHASE")?
         assert(rows(other)? == [1])
+        // So does the end of a transaction that begins another.
+        _ = db.execute("SET completion_type = 1")?
+        db.transaction((tx): !sql.SqlError { _ = tx.execute("INSERT INTO fails VALUES (2)")? })?
+        _ = db.execute("INSERT INTO fails VALUES (3)")?
+        assert(rows(other)? == [1, 2, 3], "{rows(other)?}")
     }
     _ = db.execute("DROP TABLE fails")?
     if not postgres {
