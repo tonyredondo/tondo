@@ -837,8 +837,8 @@ struct MethodVisibility {
     standard: bool,
 }
 
-/// What one question of whether a type has a trait has asked so far.
-type Question = HashSet<(Ty, TraitId, Vec<Ty>)>;
+/// Whether a type has a trait, with its arguments.
+type Question = (Ty, TraitId, Vec<Ty>);
 
 /// A call whose result nothing uses, told once its function is known.
 struct DroppedCall {

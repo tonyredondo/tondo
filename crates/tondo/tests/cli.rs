@@ -2828,6 +2828,28 @@ fn an_arrow_with_a_comment_keeps_it() {
     }
 }
 
+/// Types a generator wrote may hold each other by the thousand, and what asks
+/// for a trait of the first goes through them all.
+#[test]
+fn a_long_chain_of_types_is_asked_whole() {
+    let dir = scratch("long-chain");
+    for (last, status) in [("Int", 0), ("sync.Mutex[Int]", 1)] {
+        let mut source = String::from("import std.console\nimport std.sync\n\n");
+        for n in 0..3000 {
+            source += &format!("type R{n} = {{ next: R{}? }}\n\n", n + 1);
+        }
+        source += &format!(
+            "type R3000 = {{ last: {last} }}\n\nfn show(value: R0) {{\n    console.println(\"{{value}}\")\n}}\n\n"
+        );
+        source += "fn main() {\n    show(R0 { next: none })\n    _ = sync.Mutex(1)\n}\n";
+        std::fs::write(dir.join("chain.to"), source).unwrap();
+        let (report, ended) = json(&dir, &["check", "--json", "chain.to"]);
+        assert_eq!(ended, status, "{report}");
+        let codes: Vec<&Value> = report["diagnostics"].as_array().unwrap().iter().map(|d| &d["code"]).collect();
+        assert_eq!(codes, vec!["E1105"; status as usize], "{report}");
+    }
+}
+
 /// A `?` does not parse after the `}` of a `select` or a `within` that is a
 /// statement, so passing its failure on is not a repair of one.
 #[test]

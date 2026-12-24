@@ -957,26 +957,33 @@ impl<'a> Checker<'a> {
     /// type parameter, intrinsically (`Display` of built-in values), or by an
     /// implementation whose bounds hold.
     pub(super) fn satisfies(&mut self, ty: Ty, trait_id: TraitId, args: &[Ty]) -> bool {
-        self.satisfies_asked(ty, trait_id, args, &mut Question::default())
-    }
-
-    /// `satisfies`, inside a question that has asked others before. All that
-    /// one question asks must hold, so what it asked already is taken for
-    /// granted: were it false, so would the whole be. A bound that comes back
-    /// to itself ends so, and each is looked at once however many lead to it.
-    /// Bounds whose arguments grow each time would not end: they are those of
-    /// `E1112`, told before this is asked, and nothing more is said of them.
-    fn satisfies_asked(&mut self, ty: Ty, trait_id: TraitId, args: &[Ty], question: &mut Question) -> bool {
-        if ty == Ty::NEVER || self.endless.contains(&trait_id) || self.types.has_error(ty) {
-            return true;
+        // All that the question leads to must hold, so it is asked by a list,
+        // each once: a bound that comes back to itself ends so, and a chain
+        // of types is as long as the program makes it. Bounds whose arguments
+        // grow each time would not end: they are those of `E1112`, told before
+        // this is asked, and nothing more is said of them.
+        let (mut asked, mut open) = (HashSet::new(), vec![(ty, trait_id, args.to_vec())]);
+        while let Some(question) = open.pop() {
+            let (ty, trait_id, _) = question;
+            if ty == Ty::NEVER || self.endless.contains(&trait_id) || self.types.has_error(ty) {
+                continue;
+            }
+            if asked.insert(question.clone()) {
+                let from = open.len();
+                if !self.satisfies_if(question, &mut open) {
+                    return false;
+                }
+                // The first of them is asked first.
+                open[from..].reverse();
+            }
         }
-        !question.insert((ty, trait_id, args.to_vec())) || self.satisfies_first(ty, trait_id, args, question)
+        true
     }
 
-    /// `satisfies_asked`, of what was not asked yet.
-    fn satisfies_first(&mut self, ty: Ty, trait_id: TraitId, args: &[Ty], question: &mut Question) -> bool {
+    /// Whether a type has a trait if all that it leaves in `open` holds.
+    fn satisfies_if(&mut self, (ty, trait_id, args): Question, open: &mut Vec<Question>) -> bool {
         if self.is_abstract(ty) {
-            return self.bounds_of(ty).iter().any(|(t, a)| *t == trait_id && a == args);
+            return self.bounds_of(ty).iter().any(|(t, a)| *t == trait_id && *a == args);
         }
         if let Some(holds) = self.arithmetic_impl(ty, trait_id) {
             return holds;
@@ -1000,7 +1007,8 @@ impl<'a> Checker<'a> {
                 _ => None,
             };
             if let Some(parts) = parts {
-                return parts.into_iter().all(|part| self.satisfies_asked(part, DISPLAY, &[], question));
+                open.extend(parts.into_iter().map(|part| (part, DISPLAY, Vec::new())));
+                return true;
             }
             // Standard library errors display a human description (7.4);
             // durations and dates their usual forms.
@@ -1024,15 +1032,15 @@ impl<'a> Checker<'a> {
         if let TyKind::Union(members) = self.types.kind(ty)
             && matches!(self.traits[trait_id.0 as usize].name.as_str(), "serialization.Encode" | "serialization.Decode")
         {
-            let members = members.clone();
-            return members.into_iter().all(|member| self.satisfies_asked(member, trait_id, args, question));
+            open.extend(members.iter().map(|&member| (member, trait_id, args.clone())));
+            return true;
         }
         for index in self.impl_candidates(trait_id, ty) {
             let (target, trait_args, generics) =
                 (self.impls[index].target, self.impls[index].trait_args.clone(), self.impls[index].generics.clone());
             let mut map = HashMap::new();
             let matched = self.types.matches(target, ty, &generics, &mut map)
-                && trait_args.iter().zip(args).all(|(&p, &a)| self.types.matches(p, a, &generics, &mut map));
+                && trait_args.iter().zip(&args).all(|(&p, &a)| self.types.matches(p, a, &generics, &mut map));
             if !matched {
                 continue;
             }
@@ -1044,7 +1052,8 @@ impl<'a> Checker<'a> {
             }
             return generics.iter().all(|g| {
                 let actual = map.get(g).copied().unwrap_or(Ty::ERROR);
-                self.bound_missing(*g, actual, &map, question).is_none()
+                open.extend(self.trait_bounds(*g, &map).into_iter().map(|(id, args)| (actual, id, args)));
+                self.bound_missing(*g, actual, &map).is_none()
             });
         }
         // A record or an enum without an `impl Display` shows itself when
@@ -1053,7 +1062,8 @@ impl<'a> Checker<'a> {
         if trait_id == DISPLAY
             && let Some(parts) = self.displayed_parts(ty)
         {
-            return parts.into_iter().all(|(_, part, _)| self.satisfies_asked(part, DISPLAY, &[], question));
+            open.extend(parts.into_iter().map(|(_, part, _)| (part, DISPLAY, Vec::new())));
+            return true;
         }
         false
     }
@@ -1162,16 +1172,30 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn bound_holds(&mut self, param: Ty, actual: Ty, map: &HashMap<Ty, Ty>) -> Option<String> {
-        self.bound_missing(param, actual, map, &mut Question::default())
+        if let Some(missing) = self.bound_missing(param, actual, map) {
+            return Some(missing);
+        }
+        let bounds = self.trait_bounds(param, map);
+        let (trait_id, args) = bounds.into_iter().find(|(id, args)| !self.satisfies(actual, *id, args))?;
+        let name = &self.traits[trait_id.0 as usize].name;
+        let args: Vec<String> = args.iter().map(|&arg| self.types.display(arg)).collect();
+        Some(match args.is_empty() {
+            true => format!("`{name}`"),
+            false => format!("`{name}[{}]`", args.join(", ")),
+        })
     }
 
-    fn bound_missing(
-        &mut self,
-        param: Ty,
-        actual: Ty,
-        map: &HashMap<Ty, Ty>,
-        question: &mut Question,
-    ) -> Option<String> {
+    /// The traits a type parameter is bounded by, for the types given.
+    fn trait_bounds(&mut self, param: Ty, map: &HashMap<Ty, Ty>) -> Vec<(TraitId, Vec<Ty>)> {
+        let mut bounds = self.bounds.get(&param).cloned().unwrap_or_default();
+        for arg in bounds.iter_mut().flat_map(|(_, args)| args) {
+            *arg = self.types.subst(*arg, map);
+        }
+        bounds
+    }
+
+    /// `bound_holds`, but for the traits.
+    fn bound_missing(&mut self, param: Ty, actual: Ty, map: &HashMap<Ty, Ty>) -> Option<String> {
         let def = self.types.param(param)?;
         let (equatable, key, copy, send, share) = (def.equatable, def.key, def.copy, def.send, def.share);
         if copy && !self.types.is_copy(actual) {
@@ -1196,19 +1220,6 @@ impl<'a> Checker<'a> {
             let signature = self.types.subst(signature, map);
             if let Some(problem) = self.callable_as(actual, protocol, signature) {
                 return Some(problem);
-            }
-        }
-        let bounds = self.bounds.get(&param).cloned().unwrap_or_default();
-        for (trait_id, args) in bounds {
-            let args: Vec<Ty> = args.iter().map(|&a| self.types.subst(a, map)).collect();
-            if !self.satisfies_asked(actual, trait_id, &args, question) {
-                let name = &self.traits[trait_id.0 as usize].name;
-                let args: Vec<String> = args.iter().map(|&arg| self.types.display(arg)).collect();
-                return Some(if args.is_empty() {
-                    format!("`{name}`")
-                } else {
-                    format!("`{name}[{}]`", args.join(", "))
-                });
             }
         }
         None

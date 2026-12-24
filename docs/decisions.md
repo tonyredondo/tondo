@@ -16715,6 +16715,9 @@ what it has seen and looks at each once. That ends every question, however
 deep the type, but one of a bound whose arguments grow: `E1112` finds those
 before any is asked, and nothing asks for their traits after it. Stopping at
 a depth, as before, took for granted what was past it.
+The question of a trait goes by a list, not by calls inside calls: types that a
+generator wrote may lead to each other by the thousand, past what the
+compiler's stack holds.
 
 In a generic body the unread `_job` and the arm of `select` follow the same
 reading: a `Join[T]` is a task that may fail, and a `T` a result that may.
