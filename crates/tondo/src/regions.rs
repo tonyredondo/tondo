@@ -157,13 +157,15 @@ pub fn regions(
     clones: &[(usize, usize)],
 ) -> (Vec<Verdict>, Vec<Taking>) {
     lasting(bodies, roots, main);
+    // What a call of each function may change: a pass here changes no loan.
+    let loans: Vec<Vec<bool>> = bodies.iter().map(|body| body.loans.clone()).collect();
     // What each function's statements pass on, and its places, on every
     // core: each function is read on its own.
     let read = |bodies: &[Body]| {
         let flows: Vec<(Flow, Vec<Site>)> =
-            crate::parallel::map(bodies, 16, |body| (Flow::of(body, types), sites(body, types)));
+            crate::parallel::map(bodies, 16, |body| (Flow::of(body, types, &loans), sites(body, types)));
         let (mut flows, all_sites): (Vec<Flow>, Vec<Vec<Site>>) = flows.into_iter().unzip();
-        let summaries = summaries(bodies, types, roots, &flows, &all_sites);
+        let summaries = summaries(bodies, types, roots, &flows, &all_sites, &loans);
         // What a call that may give back what it was given gives holds it,
         // for every reading of the flows from here on.
         for (flow, body) in flows.iter_mut().zip(bodies.iter()) {
@@ -177,7 +179,6 @@ pub fn regions(
     if copied_out(bodies, types, roots, &flows, &all_sites, &summaries) {
         (flows, all_sites, summaries) = read(bodies);
     }
-    let loans: Vec<Vec<bool>> = bodies.iter().map(|body| body.loans.clone()).collect();
     // Each function's places and their verdicts, on every core.
     let indices: Vec<usize> = (0..bodies.len()).collect();
     let all: &[Body] = bodies;
@@ -250,7 +251,8 @@ pub fn regions(
         // of it when the region goes.
         let fresh = |_: (u32, u32), callee: usize| summaries[callee].fresh();
         let mut region: Vec<bool> = verdicts.iter().map(|verdict| verdict.region).collect();
-        for (at, (why, by)) in holding(&flows[index], body, types, &loans, sites, &mut region, &fresh) {
+        let stores = stores(body, types, &loans);
+        for (at, (why, by)) in holding(&flows[index], body, types, &loans, &stores, sites, &mut region, &fresh) {
             let verdict = &mut verdicts[at];
             let what = sites[at].what;
             verdict.region = false;
@@ -264,7 +266,7 @@ pub fn regions(
     // What the placement changed of the verdicts: a region a loop empties
     // each turn, or the heap, where no region takes the value.
     let mut judged = judged;
-    let outcomes = place(bodies, types, &summaries, &all_sites, &judged, &flows, clones);
+    let outcomes = place(bodies, types, &loans, &summaries, &all_sites, &judged, &flows, clones);
     // The texts an append may grow, by the statements of each function,
     // its copies' as its own.
     let growable = growable(bodies, types, &flows);
@@ -606,9 +608,11 @@ fn every_turn_of(
 /// none changes. The calls that let a result go then call the copy, giving
 /// a region of theirs, and the copies' calls that return one, the region
 /// they were given.
+#[allow(clippy::too_many_arguments)]
 fn place(
     bodies: &mut Vec<Body>,
     types: &Types,
+    loans: &[Vec<bool>],
     summaries: &[Summary],
     all_sites: &[Vec<Site>],
     judged: &[Vec<Verdict>],
@@ -616,7 +620,9 @@ fn place(
     clones: &[(usize, usize)],
 ) -> Vec<Vec<Outcome>> {
     let count = bodies.len();
-    let loans: &[Vec<bool>] = &bodies.iter().map(|body| body.loans.clone()).collect::<Vec<_>>();
+    let indices: Vec<usize> = (0..count).collect();
+    let all: &[Body] = bodies;
+    let all_stores: Vec<Vec<Store>> = crate::parallel::map(&indices, 16, |&index| stores(&all[index], types, loans));
     // What each call does with its result, by caller and statement.
     let mut taking: crate::hash::FastMap<(usize, (u32, u32)), bool> = crate::hash::FastMap::default();
     for summary in summaries {
@@ -677,7 +683,6 @@ fn place(
     }
     // The lifetimes of the functions with something to put in a region;
     // where nothing of it is in a loop, everything goes in their own.
-    let indices: Vec<usize> = (0..count).collect();
     let lifetimes: Vec<Lifetimes> = crate::parallel::map(&indices, 16, |&index| {
         let mut blocks = all_sites[index]
             .iter()
@@ -712,10 +717,10 @@ fn place(
         })
         .collect();
     // The calls of a copy that a copy does not make after all, as its caller
-    // stores in the result what no region made (`stored_in_result`); and
-    // where the first of those of each function does.
+    // stores in the result what no region made (`not_proven`); and what the
+    // first of those of each function does, and where.
     let mut refused: std::collections::HashSet<(usize, (u32, u32))> = std::collections::HashSet::new();
-    let mut stored: Vec<Option<crate::mir::By>> = vec![None; count];
+    let mut stored: Vec<Option<(String, crate::mir::By)>> = vec![None; count];
     // Whether a copy's result is all its region's, from all and down.
     let mut whole = copied.clone();
     let mut own: Vec<Vec<((u32, u32), u32)>> = vec![Vec::new(); count];
@@ -728,7 +733,7 @@ fn place(
     let mut pending: Vec<usize> = (0..count).rev().collect();
     while let Some(index) = pending.pop() {
         queued[index] = false;
-        let (body, sites) = (&bodies[index], &all_sites[index]);
+        let (body, sites, stores) = (&bodies[index], &all_sites[index], &all_stores[index]);
         let verdicts = &judged[index];
         let regions: Vec<Option<u32>> = sites
             .iter()
@@ -779,7 +784,8 @@ fn place(
         let lets_go = |at: (u32, u32), callee: usize| whole[callee] && call_regions[index].contains_key(&at);
         let mut placed: Vec<bool> = regions.iter().map(Option::is_some).collect();
         let calls: Vec<(u32, u32)> = call_regions[index].keys().copied().collect();
-        let (held, mut out) = holding_results(&flows[index], body, types, loans, sites, &mut placed, calls, &lets_go);
+        let (held, mut out) =
+            holding_results(&flows[index], body, types, loans, stores, sites, &mut placed, calls, &lets_go);
         for (at, (why, by)) in held {
             outcome[at] = Outcome::Heap(why, Some(by));
         }
@@ -819,7 +825,8 @@ fn place(
                 taking.get(&(index, at)) == Some(&false) && copied[called(at)] && !refused.contains(&(index, at))
             });
             let calls = call_regions[index].keys().copied().chain(passed).collect();
-            let (held, more) = holding_results(&flows[index], body, types, loans, sites, &mut placed, calls, &gives);
+            let (held, more) =
+                holding_results(&flows[index], body, types, loans, stores, sites, &mut placed, calls, &gives);
             for (at, (why, by)) in held {
                 if !verdicts[at].own {
                     outcome[at] = Outcome::Heap(why, Some(by));
@@ -829,8 +836,8 @@ fn place(
         }
         // Without those calls, as what they give is no longer a region's.
         if !out.is_empty() {
-            for (at, by) in out {
-                stored[called(at)].get_or_insert(by);
+            for (at, why) in out {
+                stored[called(at)].get_or_insert(why);
                 call_regions[index].remove(&at);
                 refused.insert((index, at));
             }
@@ -854,7 +861,7 @@ fn place(
             .filter(|((_, verdict), placed)| **placed && !verdict.own)
             .map(|((site, _), _)| site.at)
             .collect();
-        let made = made(&flows[index], body, types, loans, sites, &placed, &gives);
+        let made = made(&flows[index], body, types, loans, sites, &placed, &gives, None);
         if whole[index] && !body.ret.is_some_and(|ret| made[ret.0 as usize]) {
             whole[index] = false;
             for call in &summaries[index].calls {
@@ -890,13 +897,13 @@ fn place(
             continue;
         }
         let name = &bodies[index].name;
-        let why = match stored[index] {
-            Some(_) => format!("what lets the result of `{name}` go stores in it a value that no region made"),
-            None => format!("no call of `{name}` that lets it go has a region for it"),
+        let (why, by) = match stored[index].take() {
+            Some((does, by)) => (format!("what lets the result of `{name}` go {does}"), Some(by)),
+            None => (format!("no call of `{name}` that lets it go has a region for it"), None),
         };
         for (outcome, verdict) in outcomes[index].iter_mut().zip(&judged[index]) {
             if verdict.region && !verdict.own && matches!(outcome, Outcome::Stands | Outcome::EveryTurn(_)) {
-                *outcome = Outcome::Heap(why.clone(), stored[index]);
+                *outcome = Outcome::Heap(why.clone(), by);
             }
         }
     }
@@ -1596,17 +1603,18 @@ fn only_pushed(body: &Body, types: &Types, inside: &[bool], local: Local) -> boo
         })
 }
 
-/// The arrays, maps and boxes a place goes through, by their types, from
-/// the outermost: what a write of the place changes inside.
-fn objects(body: &Body, types: &Types, place: &Place) -> Vec<Ty> {
+/// The arrays, maps, boxes and closures a place of `local` goes through, by
+/// their types, from the outermost: what a write of the place changes
+/// inside.
+fn objects(body: &Body, types: &Types, local: Local, path: &[Proj]) -> Vec<Ty> {
     let mut found = Vec::new();
-    let mut ty = body.locals[place.local.0 as usize];
-    for &projection in &place.path {
+    let mut ty = body.locals[local.0 as usize];
+    for &projection in path {
         let part = project(types, ty, projection);
         let within = match projection {
-            Proj::Index(..) | Proj::InBounds(_) => true,
+            Proj::Index(..) | Proj::InBounds(_) | Proj::Captures(_) => true,
             Proj::Field(_) | Proj::Variant(..) => types.is_boxed(ty, part),
-            Proj::Deref | Proj::Captures(_) => false,
+            Proj::Deref => false,
         };
         if within {
             found.push(types.repr(ty));
@@ -1616,82 +1624,479 @@ fn objects(body: &Body, types: &Types, place: &Place) -> Vec<Ty> {
     found
 }
 
-/// Whether a write of `place` may leave a value it made in an array, a map
-/// or a box that its local holds, or that hold its local, `around` of them
-/// when it is a loan: what is `written`, when it counts; and a change of an
-/// array inside another, which copies the one inside first when it is
-/// shared, and leaves the copy there.
-fn changes_inside(body: &Body, types: &Types, place: &Place, around: usize, written: bool) -> bool {
-    match around + objects(body, types, place).len() {
-        0 => false,
-        1 => written && types.needs_drop(body.place_ty(types, place)),
-        _ => true,
+/// What a statement writes in a place, and what of what it reads is in it:
+/// `writes` says so of every statement, for the flow of values, which asks
+/// what is read out and of whom, and for the regions, which ask what is
+/// stored and where.
+struct Write<'a> {
+    local: Local,
+    path: &'a [Proj],
+    /// Whether it changes the collection at the place inside, as a push
+    /// does, and not the place itself.
+    inside: bool,
+    what: What<'a>,
+}
+
+enum What<'a> {
+    /// The operand, or the part of a value it names, as it is.
+    Copy(&'a Operand),
+    /// A value that holds these; `new` when it takes memory of its own, as
+    /// an array, a box or a closure does.
+    Made { of: Vec<&'a Operand>, new: bool },
+    /// A new array of the elements of these.
+    Elements(Vec<&'a Operand>),
+    /// What a mutation takes out of the collection at the place, in a new
+    /// box when it is `boxed`.
+    Taken { from: &'a Place, boxed: bool },
+    /// The text of an interpolation, which may be one of these (`passed_on`).
+    Text(Vec<&'a Place>),
+    /// What a call of the program gives.
+    Call(usize),
+    /// A binding that borrows the place.
+    Lent(&'a Place),
+    /// A new value, which holds none of what the statement reads.
+    New,
+    /// What any other operation gives: a value it read, or one that holds
+    /// it, as its type can be or refer to it.
+    Other,
+    /// Nothing that counts.
+    Nothing,
+    /// Whatever a call, a task or C leaves there.
+    Anything,
+}
+
+/// Every place a statement writes, and with what. Each statement and each
+/// operation is named: what is not proven to be of a region keeps a value
+/// out of it, so that one that nobody read is never taken as safe.
+fn writes<'a>(
+    body: &'a Body,
+    types: &Types,
+    loans: &[Vec<bool>],
+    statement: &'a Statement,
+    mut visit: impl FnMut(Write<'a>),
+) {
+    use crate::hir::{ArrayOp, MapOp, Mutation, SharedOp, StdFn, StrOp, TaskOp};
+    use crate::simd::SimdOp;
+    let whole = |place: &'a Place, what| Write { local: place.local, path: &place.path, inside: false, what };
+    let inside = |place: &'a Place, what| Write { inside: true, ..whole(place, what) };
+    let bound = |local: Local, what| Write { local, path: &[], inside: false, what };
+    let (place, rvalue) = match statement {
+        Statement::Assign(place, rvalue, _) => (place, &**rvalue),
+        // What is around the place is made unique first.
+        Statement::Lend(alias, place) => {
+            visit(bound(*alias, What::Lent(place)));
+            return visit(whole(place, What::Nothing));
+        }
+        // Zeroed where it was, once what is around it is made unique.
+        Statement::Moved(place) => return visit(whole(place, What::Nothing)),
+        Statement::LendAt(alias, _) => return visit(bound(*alias, What::Anything)),
+        // The state of a point of a live build, into any local.
+        Statement::OsrLoad(_) => {
+            return (0..body.locals.len()).for_each(|local| visit(bound(Local(local as u32), What::Anything)));
+        }
+        Statement::Retain(_)
+        | Statement::Release(_)
+        | Statement::DeferPush(..)
+        | Statement::DeferPop
+        | Statement::Clear(_)
+        | Statement::Failing(..) => return,
+    };
+    let ty = body.place_ty(types, place);
+    let what = match rvalue {
+        Rvalue::Use(operand) => What::Copy(operand),
+        Rvalue::Aggregate(of) | Rvalue::Variant(_, of) => {
+            let boxed = |operand: &Operand| matches!(operand, Operand::Copy(part) if types.is_boxed(ty, body.place_ty(types, part)));
+            What::Made { new: of.iter().any(boxed), of: of.iter().collect() }
+        }
+        // An array of constants is the program's data.
+        Rvalue::Array(of, _) => What::Made {
+            new: of.iter().any(|operand| matches!(operand, Operand::Copy(_))),
+            of: of.iter().collect(),
+        },
+        Rvalue::Erase(captures, ..) => What::Made { of: vec![captures], new: true },
+        Rvalue::Concat(pieces) => What::Text(passed_on(pieces, types).collect()),
+        Rvalue::Slice(..) if matches!(types.kind(types.repr(ty)), TyKind::String) => What::New,
+        Rvalue::Slice(operand, ..) => What::Elements(vec![operand]),
+        Rvalue::ArrayOp(op, of, _) => match op {
+            // The program's empty array, which counts nothing.
+            ArrayOp::New => What::Nothing,
+            ArrayOp::WithCapacity
+            | ArrayOp::SliceChecked
+            | ArrayOp::Concat
+            | ArrayOp::Repeat
+            | ArrayOp::SortedNatively => What::Elements(of.iter().collect()),
+            ArrayOp::Join => What::New,
+            ArrayOp::Get | ArrayOp::Contains | ArrayOp::NativeOrder => What::Other,
+        },
+        Rvalue::StrOp(op, ..) => match op {
+            StrOp::Replace
+            | StrOp::LowerAscii
+            | StrOp::UpperAscii
+            | StrOp::SliceChecked
+            | StrOp::FromChars
+            | StrOp::CopyOut => What::New,
+            StrOp::At
+            | StrOp::Get
+            | StrOp::ByteLength
+            | StrOp::ByteAt
+            | StrOp::ByteWithin
+            | StrOp::Contains
+            | StrOp::StartsWith
+            | StrOp::EndsWith
+            | StrOp::Find
+            | StrOp::Decode
+            | StrOp::Next
+            | StrOp::InPlace
+            | StrOp::Bytes
+            | StrOp::FromBytes => What::Other,
+        },
+        Rvalue::MapOp(op, ..) => match op {
+            // The runtime's empty map, which counts nothing.
+            MapOp::New => What::Nothing,
+            MapOp::Get | MapOp::Contains | MapOp::Position => What::Other,
+        },
+        Rvalue::Call(callee, args) => {
+            // What a call takes as a loan it may change in any way: the
+            // runtime reads what it is given, and C may do anything.
+            let lent = |at: usize| match callee {
+                Callee::Fn(id) => loans[id.0 as usize].get(at).copied().unwrap_or(false),
+                Callee::Std(_) => false,
+                Callee::Trait(..) | Callee::Extern(_) => true,
+            };
+            for (at, arg) in args.iter().enumerate() {
+                if let (true, Operand::Copy(place)) = (lent(at), arg) {
+                    visit(whole(place, What::Anything));
+                }
+            }
+            match callee {
+                // The array it stores the lanes in, made unique first.
+                Callee::Std(StdFn::Simd(SimdOp::Store | SimdOp::StoreInBounds)) => {
+                    if let Some(Operand::Copy(target)) = args.get(1) {
+                        visit(inside(target, What::Nothing));
+                    }
+                    What::Nothing
+                }
+                Callee::Fn(id) => What::Call(id.0 as usize),
+                Callee::Std(function) if gives_new(function) => What::New,
+                Callee::Std(_) | Callee::Trait(..) | Callee::Extern(_) => What::Other,
+            }
+        }
+        // A function value may change what its type says it is lent.
+        Rvalue::CallIndirect(callee, args) => {
+            let modes = match types.kind(types.repr(body.operand_ty(types, callee))) {
+                TyKind::Fn(_, _, _, modes, _) => Some(modes.clone()),
+                _ => None,
+            };
+            for (at, arg) in args.iter().enumerate() {
+                let mode = modes.as_ref().and_then(|modes| modes.get(at));
+                let lent = mode.is_none_or(|mode| matches!(mode, crate::ast::Mode::Mut | crate::ast::Mode::Var));
+                if let (true, Operand::Copy(place)) = (lent, arg) {
+                    visit(whole(place, What::Anything));
+                }
+            }
+            What::Other
+        }
+        Rvalue::Mutate(kind, target, of, ..) => {
+            let of = || What::Made { of: of.iter().collect(), new: false };
+            let taken = || {
+                let boxed = matches!(types.kind(types.repr(ty)), TyKind::Option(part) if types.is_boxed(ty, *part));
+                What::Taken { from: target, boxed }
+            };
+            let collection = matches!(
+                types.kind(types.repr(body.place_ty(types, target))),
+                TyKind::Array(_) | TyKind::Deque(_) | TyKind::Map(..) | TyKind::Set(_)
+            );
+            let (put, gives) = match kind {
+                Mutation::Push | Mutation::PushFront | Mutation::InsertAt => (inside(target, of()), What::Nothing),
+                Mutation::Insert => (inside(target, of()), taken()),
+                Mutation::Pop | Mutation::PopFront | Mutation::RemoveAt | Mutation::Remove => {
+                    (inside(target, What::Nothing), taken())
+                }
+                Mutation::Reserve => (inside(target, What::Nothing), What::Nothing),
+                // A collection emptied is so in place, or becomes the
+                // constant empty one: it is not copied onto the heap, only
+                // what is around it is.
+                Mutation::Clear | Mutation::Empty if collection && body.lasting.is_none() => {
+                    (whole(target, What::Nothing), What::Nothing)
+                }
+                Mutation::Clear | Mutation::Empty => (inside(target, What::Nothing), What::Nothing),
+            };
+            visit(put);
+            gives
+        }
+        Rvalue::AssignSlice(target, _, operand, _) => {
+            let of = if elements_count(body, types, operand) { vec![operand] } else { Vec::new() };
+            visit(inside(target, What::Made { of, new: false }));
+            What::Nothing
+        }
+        // What an operation receives, which another task made.
+        Rvalue::Select(cases, ..) => {
+            for case in cases {
+                visit(bound(case.out, What::Anything));
+                // A value that is sent once it wins, zeroed where it was.
+                if let (true, Some(Operand::Copy(sent))) = (case.stays, case.operands.get(1)) {
+                    visit(whole(sent, What::Nothing));
+                }
+            }
+            What::Other
+        }
+        // It leaves the value it saw at its last operand.
+        Rvalue::TaskOp(TaskOp::Shared(SharedOp::Exchange), of, ..) => {
+            if let Some(Operand::Copy(seen)) = of.last() {
+                visit(whole(seen, What::Anything));
+            }
+            What::Other
+        }
+        Rvalue::Unary(..)
+        | Rvalue::Binary(..)
+        | Rvalue::Increment(_)
+        | Rvalue::Exact(..)
+        | Rvalue::FnValue(_)
+        | Rvalue::ExternFn(_)
+        | Rvalue::Callback(..)
+        | Rvalue::Layout(..)
+        | Rvalue::Reflect(..)
+        | Rvalue::Fixed(..)
+        | Rvalue::Spawn(..)
+        | Rvalue::Started(_)
+        | Rvalue::TestMembers(_)
+        | Rvalue::TaskOp(..)
+        | Rvalue::Cancelled
+        | Rvalue::Unwinding
+        | Rvalue::UnwindingOwn
+        | Rvalue::Restart(_)
+        | Rvalue::Transfer(_)
+        | Rvalue::CallOsr(..)
+        | Rvalue::OsrPoint
+        | Rvalue::Discriminant(_)
+        | Rvalue::Convert(_)
+        | Rvalue::CheckRegion(..)
+        | Rvalue::Length(_)
+        // Memory a raw pointer writes is no place of the function's.
+        | Rvalue::Pointer(..) => What::Other,
+    };
+    visit(whole(place, what));
+}
+
+/// Whether what an operation of the runtime gives holds none of what it is
+/// given.
+fn gives_new(function: &crate::hir::StdFn) -> bool {
+    use crate::hir::NativeTy::{BytePointer, Object, Owned, Regex};
+    match function {
+        function if function.makes_in_region() => true,
+        crate::hir::StdFn::Number(op) => numbers_text(*op),
+        // A native that reads what it is given gives a value the runtime
+        // made, which holds none of it: one that reads arrays says so of all
+        // it gives; one that reads only texts, of a value of the runtime, as
+        // a text it gives may be one it was given.
+        crate::hir::StdFn::Native(index) => crate::hir::NATIVES.get(*index as usize).is_some_and(|native| {
+            let texts_read = !takes_texts(native) || READING_TEXTS.contains(&native.symbol);
+            let made = matches!(native.result, Object | Owned | Regex | BytePointer);
+            native.makes_in_region()
+                || native.gives_kept()
+                || texts_read
+                    && (READING.contains(&native.symbol) || made && takes_texts(native) && !takes_from_regions(native))
+        }),
+        _ => false,
     }
 }
 
-/// What a statement changes inside what a local holds, as `r.names[0] = x`
-/// does in the array a record holds.
-struct Inside<'a> {
+/// A store inside an object that a local holds, or holds the local when it
+/// is a loan: in an array, a map, a box or a closure.
+struct Store<'a> {
     at: (u32, u32),
     by: Span,
     local: Local,
-    /// The types of the objects around the one it writes in, whose part it
-    /// may copy first; and of all of them for a loan, through which another
-    /// writes.
+    /// The types of the objects around the one it writes in, each made
+    /// unique first, which copies one that is shared onto the heap; and of
+    /// all of them when another writes there, at any depth.
     around: Vec<Ty>,
     /// The type of the object it writes in, and what it writes there.
     into: Option<Ty>,
-    written: Vec<&'a Operand>,
+    what: What<'a>,
 }
 
-impl<'a> Inside<'a> {
-    /// What `statement` changes so, for each place it changes or lends.
-    fn of(
-        at: (u32, u32),
-        statement: &'a Statement,
-        body: &Body,
-        types: &Types,
-        loans: &[Vec<bool>],
-        found: &mut Vec<Inside<'a>>,
-    ) {
-        let lent = |place: &Place, by: Span| {
-            changes_inside(body, types, place, 0, true).then(|| {
-                let around = objects(body, types, place);
-                Inside { at, by, local: place.local, around, into: None, written: Vec::new() }
-            })
-        };
-        let (place, rvalue, by) = match statement {
-            Statement::Lend(_, place) => return found.extend(lent(place, Span::default())),
-            Statement::Assign(place, rvalue, by) => (place, &**rvalue, *by),
-            _ => return,
-        };
-        // What grows, or has a slice written, is the object itself.
-        let mut grown = |target: &Place, written: Vec<&'a Operand>| {
-            let into = Some(types.repr(body.place_ty(types, target)));
-            found.push(Inside { at, by, local: target.local, around: objects(body, types, target), into, written });
-        };
-        let written: Vec<&Operand> = match rvalue {
-            Rvalue::Mutate(_, target, operands, ..) => return grown(target, operands.iter().collect()),
-            Rvalue::AssignSlice(target, _, operand, _) => {
-                return grown(target, if elements_count(body, types, operand) { vec![operand] } else { Vec::new() });
+/// The stores of a function inside what its locals hold, in order.
+fn stores<'a>(body: &'a Body, types: &Types, loans: &[Vec<bool>]) -> Vec<Store<'a>> {
+    let lent = lent_out_of(body, types);
+    let mut found = Vec::new();
+    for (at, statement) in positioned(body) {
+        writes(body, types, loans, statement, |write| {
+            let outer = &lent[write.local.0 as usize];
+            if outer.is_empty() && write.path.is_empty() && !write.inside || matches!(write.what, What::Lent(_)) {
+                return;
             }
-            Rvalue::Call(Callee::Fn(id), args) => {
-                return found.extend(args.iter().zip(&loans[id.0 as usize]).filter_map(|(arg, &loan)| match arg {
-                    Operand::Copy(place) if loan => lent(place, by),
-                    _ => None,
-                }));
+            let ty = write.path.iter().fold(body.locals[write.local.0 as usize], |ty, &proj| project(types, ty, proj));
+            let counts = write.inside || types.needs_drop(ty);
+            let mut around = outer.clone();
+            around.extend(objects(body, types, write.local, write.path));
+            let into = match write.inside {
+                true => Some(types.repr(ty)),
+                false if counts && matches!(write.what, What::Anything) => None,
+                false => around.pop(),
+            };
+            let what = if counts { write.what } else { What::Nothing };
+            if around.is_empty() && (into.is_none() || matches!(what, What::Nothing)) {
+                return;
             }
-            Rvalue::Use(operand) => vec![operand],
-            Rvalue::Aggregate(operands) | Rvalue::Variant(_, operands) | Rvalue::Array(operands, _) => {
-                operands.iter().collect()
+            let by = match statement {
+                Statement::Assign(_, _, by) => *by,
+                Statement::Lend(alias, _) => written_through(body, *alias),
+                _ => Span::default(),
+            };
+            found.push(Store { at, by, local: write.local, around, into, what });
+        });
+    }
+    found
+}
+
+/// The first statement that writes through a loan, which has no code of its
+/// own to show.
+fn written_through(body: &Body, alias: Local) -> Span {
+    positioned(body)
+        .find_map(|(_, statement)| match statement {
+            Statement::Assign(place, rvalue, span) => {
+                let grown = matches!(&**rvalue, Rvalue::Mutate(_, target, ..) | Rvalue::AssignSlice(target, ..)
+                    if target.local == alias);
+                (place.local == alias || grown).then_some(*span)
             }
-            _ => return,
-        };
-        let mut around = objects(body, types, place);
-        if let into @ Some(_) = around.pop() {
-            found.push(Inside { at, by, local: place.local, around, into, written });
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The objects around what each local borrows, from the outermost: none for
+/// a local that is no loan.
+fn lent_out_of(body: &Body, types: &Types) -> Vec<Vec<Ty>> {
+    let loans: Vec<(Local, &Place)> = positioned(body)
+        .filter_map(|(_, statement)| match statement {
+            Statement::Lend(alias, place) => Some((*alias, place)),
+            _ => None,
+        })
+        .collect();
+    let mut around: Vec<Option<Vec<Ty>>> = vec![Some(Vec::new()); body.locals.len()];
+    for (alias, _) in &loans {
+        around[alias.0 as usize] = None;
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (alias, place) in &loans {
+            if around[alias.0 as usize].is_none()
+                && let Some(outer) = &around[place.local.0 as usize]
+            {
+                let all = outer.iter().copied().chain(objects(body, types, place.local, &place.path)).collect();
+                around[alias.0 as usize] = Some(all);
+                changed = true;
+            }
         }
     }
+    around.into_iter().map(Option::unwrap_or_default).collect()
+}
+
+/// Whether what a statement writes is proven to be of a region, or counts
+/// nothing: a copy or a part of what the locals `made` hold, or a value made
+/// of these with no memory of its own.
+fn of_region(body: &Body, types: &Types, made: &[bool], what: &What) -> bool {
+    let one = |operand: &&Operand| match operand {
+        Operand::Copy(from) => made[from.local.0 as usize] || !types.needs_drop(body.place_ty(types, from)),
+        Operand::Const(_) => true,
+    };
+    match what {
+        What::Copy(operand) => one(operand),
+        What::Made { of, new } => !new && of.iter().all(one),
+        What::Taken { from, boxed } => !boxed && made[from.local.0 as usize],
+        What::Lent(place) => made[place.local.0 as usize],
+        What::Nothing => true,
+        What::Elements(_) | What::Text(_) | What::Call(_) | What::New | What::Other | What::Anything => false,
+    }
+}
+
+/// Why a value stays on the heap for what is stored in it.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    /// No region made it.
+    Elsewhere,
+    /// It is inside a part that is copied onto the heap first when it is
+    /// shared, and the copy left there.
+    Shared,
+    /// It holds an object of the runtime: the last reference must drop it
+    /// where it would on the heap, and a region lets go of a value at once.
+    Object,
+}
+
+impl Why {
+    /// As a place says it of its value.
+    fn text(self) -> String {
+        match self {
+            Why::Elsewhere | Why::Shared => "it holds a value that its region did not make",
+            Why::Object => "it holds an object of the runtime, which a region's value would never let go of",
+        }
+        .to_string()
+    }
+
+    /// As a call says it of what its caller does with the result.
+    fn does(self) -> String {
+        match self {
+            Why::Elsewhere | Why::Object => "stores in it a value that no region made",
+            Why::Shared => "changes a value inside it, copied to the heap first when it is shared",
+        }
+        .to_string()
+    }
+}
+
+/// Why the operands `of`, stored in a value, keep it on the heap.
+fn kept_by(body: &Body, types: &Types, made: &[bool], of: &[&Operand]) -> Option<Why> {
+    let holds =
+        |operand: &&Operand| matches!(operand, Operand::Copy(from) if holds_object(types, body.place_ty(types, from)));
+    match of.iter().all(|operand| of_region(body, types, made, &What::Copy(operand))) {
+        false => Some(Why::Elsewhere),
+        true => of.iter().any(holds).then_some(Why::Object),
+    }
+}
+
+/// The first store inside what may hold the value of `local`, by any of its
+/// names, that is not proven to be of a region, and why: what it writes, or
+/// the copy of a shared object it changes, left inside another. With `parts`,
+/// inside a part of the value too.
+#[allow(clippy::too_many_arguments)]
+fn not_proven<'b, 'a>(
+    flow: &Flow,
+    body: &Body,
+    types: &Types,
+    stores: &'b [Store<'a>],
+    made: &[bool],
+    local: Local,
+    parts: bool,
+) -> Option<(&'b Store<'a>, Why)> {
+    if stores.is_empty() {
+        return None;
+    }
+    let ty = body.locals[local.0 as usize];
+    let held: Vec<Ty> = match parts {
+        true => types.reach(ty).into_iter().map(|part| types.repr(part)).collect(),
+        false => vec![types.repr(ty)],
+    };
+    let why = |store: &'b Store<'a>| {
+        if store.around.iter().any(|ty| held.contains(ty)) {
+            return Some((store, Why::Shared));
+        }
+        if !store.into.is_some_and(|into| held.contains(&into)) {
+            return None;
+        }
+        let why = match &store.what {
+            What::Copy(operand) => kept_by(body, types, made, &[*operand]),
+            What::Made { of, new: false } => kept_by(body, types, made, of),
+            what if !of_region(body, types, made, what) => Some(Why::Elsewhere),
+            What::Taken { from, .. } if holds_object(types, body.place_ty(types, from)) => Some(Why::Object),
+            _ => None,
+        };
+        why.map(|why| (store, why))
+    };
+    let mut left = stores.iter().filter_map(why).peekable();
+    left.peek()?;
+    let holders = flow.holders(types, body, local, parts);
+    left.find(|(store, _)| holders[store.local.0 as usize])
 }
 
 /// Whether the elements of the array or deque an operand names count.
@@ -1701,69 +2106,23 @@ fn elements_count(body: &Body, types: &Types, operand: &Operand) -> bool {
             TyKind::Array(element) | TyKind::Deque(element) if types.needs_drop(*element)))
 }
 
-/// Where the function stores, in what the result of a call `local` holds, a
-/// value that no region made: in an array or a map the callee put in the
-/// region it was given, which lets go of nothing it holds. A record's own
-/// fields are not in the region, and the function lets go of them.
-fn stored_in_result(
-    flow: &Flow,
-    body: &Body,
-    types: &Types,
-    inner: &[Inside],
-    made: &[bool],
-    local: Local,
-) -> Option<crate::mir::By> {
-    let changes = changes_parts(body, types, inner, local, |from| {
-        let ty = body.place_ty(types, from);
-        types.needs_drop(ty) && !made[from.local.0 as usize] || holds_object(types, ty)
-    });
-    if changes.is_empty() {
-        return None;
-    }
-    let holders = flow.holders(types, body, local, true);
-    let inside = changes.into_iter().find(|inside| holders[inside.local.0 as usize])?;
-    Some((inside.by, body.scopes.get(inside.at.0 as usize).copied().flatten()))
-}
-
-/// The changes of `inner` that may leave, in an array or a map of the type
-/// of a part of `local`, a value that is `elsewhere`: what they write there,
-/// or the copy of a part that is shared.
-fn changes_parts<'a, 'b>(
-    body: &Body,
-    types: &Types,
-    inner: &'b [Inside<'a>],
-    local: Local,
-    elsewhere: impl Fn(&Place) -> bool,
-) -> Vec<&'b Inside<'a>> {
-    if inner.is_empty() {
-        return Vec::new();
-    }
-    let ty = body.locals[local.0 as usize];
-    let mut parts: Vec<Ty> = types.reach(ty).into_iter().map(|part| types.repr(part)).collect();
-    parts.push(types.repr(ty));
-    let leaves = |operand: &&Operand| matches!(operand, Operand::Copy(from) if elsewhere(from));
-    let changes = |inside: &&Inside| {
-        inside.around.iter().any(|ty| parts.contains(ty))
-            || inside.into.is_some_and(|into| parts.contains(&into)) && inside.written.iter().any(leaves)
-    };
-    inner.iter().filter(changes).collect()
-}
-
 /// As `holding`, with the results of `calls`, which a region takes too: the
-/// places it may not take, and the calls whose result it may not.
+/// places it may not take, and the calls whose result it may not, each with
+/// what the function does with it.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn holding_results(
     flow: &Flow,
     body: &Body,
     types: &Types,
     loans: &[Vec<bool>],
+    stores: &[Store],
     sites: &[Site],
     placed: &mut [bool],
     calls: Vec<(u32, u32)>,
     call_made: &dyn Fn((u32, u32), usize) -> bool,
-) -> (Vec<(usize, (String, crate::mir::By))>, Vec<((u32, u32), crate::mir::By)>) {
+) -> (Vec<(usize, (String, crate::mir::By))>, Vec<((u32, u32), (String, crate::mir::By))>) {
     if calls.is_empty() {
-        return (holding(flow, body, types, loans, sites, placed, call_made), Vec::new());
+        return (holding(flow, body, types, loans, stores, sites, placed, call_made), Vec::new());
     }
     let mut all: Vec<(Option<usize>, Site)> =
         sites.iter().cloned().enumerate().map(|(index, site)| (Some(index), site)).collect();
@@ -1775,13 +2134,13 @@ fn holding_results(
     let (of, sites): (Vec<Option<usize>>, Vec<Site>) = all.into_iter().unzip();
     let mut region: Vec<bool> = of.iter().map(|of| of.is_none_or(|of| placed[of])).collect();
     let (mut places, mut results) = (Vec::new(), Vec::new());
-    for (at, (why, by)) in holding(flow, body, types, loans, &sites, &mut region, call_made) {
+    for (at, (why, by)) in holding(flow, body, types, loans, stores, &sites, &mut region, call_made) {
         match of[at] {
             Some(of) => {
                 placed[of] = false;
                 places.push((of, (why, by)));
             }
-            None => results.push((sites[at].at, by)),
+            None => results.push((sites[at].at, (why, by))),
         }
     }
     (places, results)
@@ -1793,237 +2152,74 @@ fn holding_results(
 /// count nothing, as when the region goes it goes whole, letting go of
 /// nothing its values hold. A value the function was given, or that a call
 /// keeps a count of, would stay held, and leak.
+#[allow(clippy::too_many_arguments)]
 fn holding(
     flow: &Flow,
     body: &Body,
     types: &Types,
     loans: &[Vec<bool>],
+    stores: &[Store],
     sites: &[Site],
     region: &mut [bool],
     call_made: &dyn Fn((u32, u32), usize) -> bool,
 ) -> Vec<(usize, (String, crate::mir::By))> {
-    let counted = |place: &Place| match place.path.is_empty() {
-        true => flow.counted[place.local.0 as usize],
-        false => types.needs_drop(body.place_ty(types, place)),
-    };
     let mut found = Vec::new();
-    if !region.contains(&true) {
-        return found;
+    // Where the code that keeps it is, with its inlined scope.
+    let scope = |block: u32| body.scopes.get(block as usize).copied().flatten();
+    while region.contains(&true) {
+        let made = made(flow, body, types, loans, sites, region, call_made, None);
+        let before = found.len();
+        for (at, site) in sites.iter().enumerate().filter(|&(at, _)| region[at]) {
+            let local = site.local;
+            // The parts of what a call or the runtime made are its memory.
+            let parts = site.result() || flow.called[local.0 as usize];
+            let stored = || not_proven(flow, body, types, stores, &made, local, parts);
+            if site.result() {
+                found.extend(stored().map(|(store, why)| (at, (why.does(), (store.by, scope(store.at.0))))));
+                continue;
+            }
+            // An array that grows here holds what it held before, which a
+            // region must have made too.
+            let grows = site.what.starts_with("grows") || site.what.starts_with("changes");
+            let mixed = grows && !made[local.0 as usize];
+            let outside = mixed
+                .then(|| unchanged(body, types, local).map(|(why, by, block)| (why, (by, scope(block)))))
+                .flatten()
+                // What the statement that makes it puts in it.
+                .or_else(|| {
+                    let kept = put_in(body, types, loans, site).and_then(|of| kept_by(body, types, &made, &of));
+                    kept.map(|why| (why.text(), (site.span, scope(site.at.0))))
+                })
+                .or_else(|| stored().map(|(store, why)| (why.text(), (store.by, scope(store.at.0)))))
+                .or_else(|| mixed.then(|| (Why::Elsewhere.text(), (site.span, scope(site.at.0)))));
+            found.extend(outside.map(|outside| (at, outside)));
+        }
+        if found.len() == before {
+            break;
+        }
+        found[before..].iter().for_each(|&(at, _)| region[at] = false);
     }
-    let map = |local: Local| matches!(types.kind(types.repr(body.locals[local.0 as usize])), TyKind::Map(..));
-    // The copies of a local, whole, by the local copied.
-    let mut copies: Vec<(u32, u32)> = Vec::new();
-    // The statements that may store into a value or change it inside.
-    let mut storing: Vec<((u32, u32), &Statement)> = Vec::new();
-    for (at, statement) in positioned(body) {
-        match statement {
-            Statement::Assign(place, rvalue, _) => match &**rvalue {
-                Rvalue::Use(Operand::Copy(from)) if place.path.is_empty() && from.path.is_empty() => {
-                    copies.push((from.local.0, place.local.0))
-                }
-                Rvalue::Use(_) if !place.path.is_empty() => storing.push((at, statement)),
-                Rvalue::Mutate(..)
-                | Rvalue::AssignSlice(..)
-                | Rvalue::Call(Callee::Fn(_), _)
-                | Rvalue::Aggregate(..)
-                | Rvalue::Variant(..)
-                | Rvalue::Array(..)
-                | Rvalue::Erase(..)
-                | Rvalue::ArrayOp(..)
-                | Rvalue::Slice(..) => storing.push((at, statement)),
-                _ if place.path.len() > 1 => storing.push((at, statement)),
-                _ => {}
-            },
-            Statement::Lend(alias, place) if place.path.is_empty() => copies.push((place.local.0, alias.0)),
-            Statement::Lend(..) => storing.push((at, statement)),
+    found
+}
+
+/// What the statement of a place puts in the value it makes: the operands
+/// themselves, or the arrays whose elements it takes, when they count.
+fn put_in<'a>(body: &'a Body, types: &Types, loans: &[Vec<bool>], site: &Site) -> Option<Vec<&'a Operand>> {
+    let statement = &body.blocks[site.at.0 as usize].stmts[site.at.1 as usize];
+    let mut of = None;
+    writes(body, types, loans, statement, |write| {
+        if write.local != site.local || !write.path.is_empty() || write.inside {
+            return;
+        }
+        match write.what {
+            What::Made { of: made, .. } => of = Some(made),
+            What::Elements(from) => {
+                of = Some(from.into_iter().filter(|operand| elements_count(body, types, operand)).collect());
+            }
             _ => {}
         }
-    }
-    copies.sort_unstable();
-    let mut inner = Vec::new();
-    for &(at, statement) in &storing {
-        Inside::of(at, statement, body, types, loans, &mut inner);
-    }
-    loop {
-        if !region.contains(&true) {
-            return found;
-        }
-        let made = made(flow, body, types, loans, sites, region, call_made);
-        let mut changed = false;
-        for (at, site) in sites.iter().enumerate() {
-            let (local, span) = (site.local, site.span);
-            if !region[at] {
-                continue;
-            }
-            if site.result() {
-                if let Some(by) = stored_in_result(flow, body, types, &inner, &made, local) {
-                    region[at] = false;
-                    changed = true;
-                    found.push((at, (String::new(), by)));
-                }
-                continue;
-            }
-            // The locals that are the value: its copies, whole.
-            let mut is = vec![false; body.locals.len()];
-            is[local.0 as usize] = true;
-            let mut pending = vec![local.0];
-            while let Some(from) = pending.pop() {
-                let first = copies.partition_point(|&(copied, _)| copied < from);
-                for &(_, into) in copies[first..].iter().take_while(|&&(copied, _)| copied == from) {
-                    if !std::mem::replace(&mut is[into as usize], true) {
-                        pending.push(into);
-                    }
-                }
-            }
-            // What is stored in it: by the statement that makes it, an
-            // element or a field written, or what grows it; and an array
-            // that grows here holds what it held before, which a region
-            // must have made too.
-            // Where the code that keeps it is, with its inlined scope.
-            let scope = |block: u32| body.scopes.get(block as usize).copied().flatten();
-            let grows = site.what.starts_with("grows") || site.what.starts_with("changes");
-            let mut outside = (grows && !made[local.0 as usize]).then(|| match unchanged(body, types, local) {
-                Some((why, by, block)) => (by, scope(block), Some(why)),
-                None => (span, scope(site.at.0), None),
-            });
-            for &(at_statement, statement) in &storing {
-                if outside.is_some() {
-                    break;
-                }
-                // A loan of one of its parts makes that part unique first,
-                // which copies a shared one onto the heap, as a change does.
-                if let Statement::Lend(_, lent) = statement
-                    && is[lent.local.0 as usize]
-                    && !lent.path.is_empty()
-                {
-                    outside = Some((span, scope(site.at.0), None));
-                    break;
-                }
-                let Statement::Assign(place, rvalue, by) = statement else { continue };
-                // A change inside one of its elements or parts copies that
-                // element first when it is shared, as one of the program's
-                // data is, onto the heap, and leaves the copy in it.
-                let inside = |place: &Place| {
-                    is[place.local.0 as usize]
-                        && place.path.len() > 1
-                        && place.path.iter().any(|p| matches!(p, Proj::Index(..) | Proj::InBounds(_) | Proj::Field(_)))
-                        && !(entry_value(place) && map(place.local))
-                };
-                // As does a slice written back into a part, or a part a call
-                // takes as a loan, through which it writes.
-                let part = |operand: &Operand| matches!(operand, Operand::Copy(place) if is[place.local.0 as usize] && !place.path.is_empty());
-                let deep = inside(place)
-                    || match &**rvalue {
-                        Rvalue::Mutate(_, target, ..) | Rvalue::AssignSlice(target, ..) => {
-                            is[target.local.0 as usize] && !target.path.is_empty()
-                        }
-                        Rvalue::Call(Callee::Fn(id), args) => {
-                            args.iter().zip(&loans[id.0 as usize]).any(|(arg, &loan)| loan && part(arg))
-                        }
-                        _ => false,
-                    };
-                if deep {
-                    outside = Some((*by, scope(at_statement.0), None));
-                    break;
-                }
-                let stored: Vec<&Operand> = match &**rvalue {
-                    Rvalue::Mutate(_, target, operands, ..) if is[target.local.0 as usize] => operands.iter().collect(),
-                    // The elements of what it is given, which hold what a
-                    // region made when it did, when they count.
-                    Rvalue::AssignSlice(target, _, operand, _) if is[target.local.0 as usize] => {
-                        if elements_count(body, types, operand) { vec![operand] } else { Vec::new() }
-                    }
-                    Rvalue::Aggregate(operands) | Rvalue::Variant(_, operands) | Rvalue::Array(operands, _)
-                        if place.path.is_empty() && place.local == local && at_statement == site.at =>
-                    {
-                        operands.iter().collect()
-                    }
-                    // A closure's captures, which its region lets go of with
-                    // it: the region must have made them.
-                    Rvalue::Erase(captures, ..)
-                        if place.path.is_empty() && place.local == local && at_statement == site.at =>
-                    {
-                        vec![captures]
-                    }
-                    // The arrays whose elements an array the runtime makes
-                    // takes, when they count: the region must have made them.
-                    Rvalue::ArrayOp(op, operands, _)
-                        if op.makes_in_region() && place.local == local && at_statement == site.at =>
-                    {
-                        let counts = |operand: &&Operand| match operand {
-                            Operand::Copy(from) => match types.kind(types.repr(body.place_ty(types, from))) {
-                                TyKind::Array(element) | TyKind::Deque(element) => types.needs_drop(*element),
-                                _ => false,
-                            },
-                            Operand::Const(_) => false,
-                        };
-                        operands.iter().filter(counts).collect()
-                    }
-                    // So does a slice of an array: its elements are the
-                    // array's, which the region must have made when they
-                    // count.
-                    Rvalue::Slice(operand, ..) if place.local == local && at_statement == site.at => {
-                        let counts = matches!(operand, Operand::Copy(from)
-                            if matches!(types.kind(types.repr(body.place_ty(types, from))),
-                                TyKind::Array(element) if types.needs_drop(*element)));
-                        if counts { vec![operand] } else { Vec::new() }
-                    }
-                    Rvalue::Use(operand) if !place.path.is_empty() && is[place.local.0 as usize] => vec![operand],
-                    Rvalue::Aggregate(operands) | Rvalue::Variant(_, operands) | Rvalue::Array(operands, _)
-                        if !place.path.is_empty() && is[place.local.0 as usize] =>
-                    {
-                        operands.iter().collect()
-                    }
-                    _ => continue,
-                };
-                let elsewhere = stored.iter().find(
-                    |operand| matches!(operand, Operand::Copy(from) if counted(from) && !made[from.local.0 as usize]),
-                );
-                if elsewhere.is_some() {
-                    outside = Some((*by, scope(at_statement.0), None));
-                    break;
-                }
-                // An object of the runtime, whose last reference must
-                // drop it where it would on the heap: a region's value is
-                // let go of all at once, and would never drop it.
-                let object = stored.iter().find(
-                    |operand| matches!(operand, Operand::Copy(from) if holds_object(types, body.place_ty(types, from))),
-                );
-                if object.is_some() {
-                    let why = "it holds an object of the runtime, which a region's value would never let go of";
-                    outside = Some((*by, scope(at_statement.0), Some(why.to_string())));
-                    break;
-                }
-            }
-            // And what is written in it through what holds it, as an element
-            // of the array a record holds.
-            let ty = types.repr(body.locals[local.0 as usize]);
-            let reaches = |inside: &&Inside| {
-                inside.around.contains(&ty)
-                    || inside.into == Some(ty)
-                        && inside.written.iter().any(
-                            |operand| matches!(operand, Operand::Copy(from) if counted(from) && !made[from.local.0 as usize]),
-                        )
-            };
-            if outside.is_none() && inner.iter().any(|inside| reaches(&inside)) {
-                let holders = flow.holders(types, body, local, false);
-                outside = inner
-                    .iter()
-                    .filter(reaches)
-                    .find(|inside| holders[inside.local.0 as usize] && !is[inside.local.0 as usize])
-                    .map(|inside| (inside.by, scope(inside.at.0), None));
-            }
-            if let Some((by, scope, why)) = outside {
-                region[at] = false;
-                changed = true;
-                let why = why.unwrap_or_else(|| "it holds a value that its region did not make".to_string());
-                found.push((at, (why, (by, scope))));
-            }
-        }
-        if !changed {
-            return found;
-        }
-    }
+    });
+    of
 }
 
 /// Marks the functions whose region may last as long as the program or a
@@ -2123,10 +2319,13 @@ fn unchanged(body: &Body, types: &Types, local: Local) -> Option<(String, Span, 
     })
 }
 
-/// The locals whose values a region made, or that count nothing: each
-/// value written whole into them is a place a region takes, a result of a
-/// call `call_made` says a region makes, a constant, or a part or a copy of
-/// such a value.
+/// The locals whose values are proven to be of a region, or count nothing:
+/// everything written into them, whole, in a part or through what borrows
+/// them, is a place a region takes, a result of a call `call_made` says a
+/// region makes, a constant, or a part or a copy of such a value. What
+/// nothing here proves is not. With `given`, a parameter whose parts are its
+/// caller's region's (`own_parts`), those that hold only them.
+#[allow(clippy::too_many_arguments)]
 fn made(
     flow: &Flow,
     body: &Body,
@@ -2135,12 +2334,14 @@ fn made(
     sites: &[Site],
     region: &[bool],
     call_made: &dyn Fn((u32, u32), usize) -> bool,
+    given: Option<Local>,
 ) -> Vec<bool> {
     let counted = |local: Local| flow.counted[local.0 as usize];
     let mut made = vec![true; body.locals.len()];
     for &param in &body.params {
-        made[param.0 as usize] = !counted(param);
+        made[param.0 as usize] = !counted(param) || given == Some(param);
     }
+    let kind = |local: Local| types.repr(body.locals[local.0 as usize]);
     debug_assert!(sites.windows(2).all(|pair| pair[0].at < pair[1].at));
     let mut changed = true;
     while changed {
@@ -2152,130 +2353,48 @@ fn made(
                 next += 1;
             }
             let here = sites.get(next).filter(|site| site.at == at);
-            let taken = |local: Local| here.is_some_and(|site| !site.result() && site.local == local && region[next]);
-            // What may make a local hold an array of the heap: a change of
-            // it, which copies it first when it is shared and may grow it,
-            // unless a region grows it; and a write of one of its elements,
-            // which copies it first too.
-            let changed_here = match statement {
-                Statement::Assign(_, rvalue, _) => match &**rvalue {
-                    // The emptying of an array to fill again, which empties
-                    // it in place or gives it the constant empty array, as
-                    // `[]` does, and copies nothing onto the heap.
-                    Rvalue::Mutate(crate::hir::Mutation::Empty, ..) if body.lasting.is_none() => None,
-                    // So does `clear()`, which empties a collection in place,
-                    // keeping its room, or gives it the constant empty one.
-                    Rvalue::Mutate(crate::hir::Mutation::Clear, target, ..)
-                        if body.lasting.is_none()
-                            && matches!(
-                                types.kind(types.repr(body.locals[target.local.0 as usize])),
-                                TyKind::Array(_) | TyKind::Deque(_) | TyKind::Map(..) | TyKind::Set(_)
-                            ) =>
-                    {
-                        None
-                    }
-                    Rvalue::Mutate(_, target, ..) | Rvalue::AssignSlice(target, ..) => {
-                        Some((target.local, taken(target.local)))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            }
-            .or(match statement {
-                Statement::Assign(place, ..)
-                    if place
-                        .path
-                        .iter()
-                        .any(|projection| matches!(projection, Proj::Index(..) | Proj::InBounds(_))) =>
-                {
-                    Some((place.local, taken(place.local)))
+            writes(body, types, loans, statement, |write| {
+                let local = write.local;
+                if !counted(local) {
+                    return;
                 }
-                _ => None,
-            });
-            if let Some((target, kept)) = changed_here
-                && !kept
-                && made[target.0 as usize]
-                && counted(target)
-            {
-                made[target.0 as usize] = false;
-                changed = true;
-            }
-            // A call that takes a local as a loan may leave anything in it.
-            if let Statement::Assign(_, rvalue, _) = statement {
-                let mut lend = |arg: &Operand| {
-                    if let Operand::Copy(place) = arg
-                        && made[place.local.0 as usize]
-                        && counted(place.local)
-                    {
-                        made[place.local.0 as usize] = false;
-                        changed = true;
-                    }
-                };
-                match &**rvalue {
-                    Rvalue::Call(Callee::Fn(id), args) => {
-                        args.iter().zip(&loans[id.0 as usize]).filter(|&(_, &loan)| loan).for_each(|(arg, _)| lend(arg))
-                    }
-                    // The runtime reads what it is given; C may take anything
-                    // as a loan, and a function value what its type lends.
-                    Rvalue::Call(Callee::Std(_), _) => {}
-                    Rvalue::CallIndirect(callee, args) => {
-                        let modes = match callee {
-                            Operand::Copy(place) => match types.kind(types.repr(body.place_ty(types, place))) {
-                                TyKind::Fn(_, _, _, modes, _) => Some(modes.clone()),
-                                _ => None,
-                            },
-                            Operand::Const(_) => None,
-                        };
-                        for (at, arg) in args.iter().enumerate() {
-                            let lent = modes.as_ref().is_none_or(|modes| {
-                                modes
-                                    .get(at)
-                                    .is_none_or(|mode| matches!(mode, crate::ast::Mode::Mut | crate::ast::Mode::Var))
-                            });
-                            if lent {
-                                lend(arg);
-                            }
-                        }
-                    }
-                    Rvalue::Call(_, args) => args.iter().for_each(lend),
-                    _ => {}
+                // What borrows a local holds what it holds, and writes in it.
+                if let What::Lent(place) = write.what {
+                    let lender = place.local.0 as usize;
+                    let both = made[local.0 as usize] && made[lender];
+                    changed |= made[local.0 as usize] != both || made[lender] != both;
+                    (made[local.0 as usize], made[lender]) = (both, both);
+                    return;
                 }
-            }
-            let (into, from_region) = match statement {
-                Statement::Assign(place, rvalue, _) if place.path.is_empty() && counted(place.local) => {
-                    let from = |operand: &Operand| match operand {
-                        Operand::Copy(from) => made[from.local.0 as usize],
-                        Operand::Const(_) => true,
-                    };
+                if !made[local.0 as usize] {
+                    return;
+                }
+                let site = here.is_some_and(|site| !site.result() && site.local == local);
+                let taken = site && region[next];
+                let ty = write.path.iter().fold(body.locals[local.0 as usize], |ty, &proj| project(types, ty, proj));
+                // The objects it changes, each copied onto the heap first
+                // when it is shared, unless a region takes the copy: only
+                // what a parameter's own array holds is asked of it, and not
+                // where the array itself is.
+                let depth = objects(body, types, local, write.path).len() + write.inside as usize;
+                let copied =
+                    depth > 0 && !taken && !(depth == 1 && given.is_some_and(|param| kind(param) == kind(local)));
+                let proven = match &write.what {
+                    _ if copied => false,
+                    _ if !write.inside && !types.needs_drop(ty) => true,
+                    what if write.inside || !write.path.is_empty() => of_region(body, types, &made, what),
+                    _ if taken => true,
                     // A place that makes a value on the heap, unless a
                     // region takes it, whatever its parts are.
-                    let site = here.is_some_and(|site| !site.result() && site.local == place.local);
-                    let from_region = taken(place.local)
-                        || !site
-                            && match &**rvalue {
-                                Rvalue::Use(operand) => from(operand),
-                                Rvalue::Call(Callee::Fn(id), _) => {
-                                    call_made(at, id.0 as usize) && here.is_none_or(|_| region[next])
-                                }
-                                Rvalue::Aggregate(operands)
-                                | Rvalue::Variant(_, operands)
-                                | Rvalue::Array(operands, _) => operands.iter().all(from),
-                                // The runtime's empty map, and the program's empty
-                                // array or deque, which count nothing.
-                                Rvalue::MapOp(crate::hir::MapOp::New, ..)
-                                | Rvalue::ArrayOp(crate::hir::ArrayOp::New, ..) => true,
-                                _ => false,
-                            };
-                    (place.local, from_region)
+                    _ if site => false,
+                    What::Call(callee) => call_made(at, *callee) && here.is_none_or(|_| region[next]),
+                    what => of_region(body, types, &made, what),
+                };
+                if !proven {
+                    made[local.0 as usize] = false;
+                    changed = true;
                 }
-                Statement::Lend(alias, place) => (*alias, made[place.local.0 as usize]),
-                Statement::LendAt(alias, _) => (*alias, false),
-                _ => continue,
-            };
-            if !from_region && made[into.0 as usize] {
-                made[into.0 as usize] = false;
-                changed = true;
-            }
+            });
         }
     }
     made
@@ -2613,12 +2732,6 @@ pub(crate) struct Flow {
     users: Vec<Vec<u32>>,
     /// Each statement's block and position, by that index.
     at: Vec<(u32, u32)>,
-    /// The parameter each local is, or is lent out of, and how many arrays,
-    /// maps and boxes of it are around what it is.
-    lent_from: Vec<Option<(Local, usize)>>,
-    /// The parameters it changes inside an array or a map they hold
-    /// (`changes_inside`), and where.
-    changed: Vec<(Local, Span)>,
     /// The functions of the program it calls by name, and those it takes
     /// as a value, whose calls are not seen.
     callees: Vec<usize>,
@@ -2675,6 +2788,19 @@ enum How {
     Lent,
 }
 
+/// The variant an operation makes of the union at `place`, when it is one:
+/// the array the runtime makes is the success of its result, when it has
+/// one, and so is the text a slice copies.
+fn made_variant(body: &Body, types: &Types, place: &Place, rvalue: &Rvalue) -> Option<u32> {
+    let result = || matches!(types.kind(types.repr(body.place_ty(types, place))), TyKind::Result(..));
+    match rvalue {
+        Rvalue::Variant(variant, _) => Some(*variant),
+        Rvalue::ArrayOp(op, ..) if op.makes_in_region() && result() => Some(0),
+        Rvalue::StrOp(crate::hir::StrOp::SliceChecked, ..) => Some(0),
+        _ => None,
+    }
+}
+
 impl Flow {
     /// Carries what each call of the program's is given into what it gives,
     /// when `summaries` says the callee may give it back: the result may be
@@ -2706,217 +2832,87 @@ impl Flow {
         }
     }
 
-    pub(crate) fn of(body: &Body, types: &Types) -> Flow {
+    fn of(body: &Body, types: &Types, loans: &[Vec<bool>]) -> Flow {
         let mut reached: crate::hash::FastMap<Ty, (Ty, Vec<Ty>, bool)> = crate::hash::FastMap::default();
         let mut transfers = Vec::new();
-        let copies = |operands: &[Operand]| -> Vec<(Local, bool, Option<u32>)> {
+        let read = |place: &Place| (place.local, !place.path.is_empty(), variant_read(place));
+        let copies = |operands: &[&Operand]| -> Vec<(Local, bool, Option<u32>)> {
             operands
                 .iter()
                 .filter_map(|operand| match operand {
-                    Operand::Copy(place) => Some((place.local, !place.path.is_empty(), variant_read(place))),
+                    Operand::Copy(place) => Some(read(place)),
                     Operand::Const(_) => None,
                 })
                 .collect()
         };
         for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
-            match statement {
-                Statement::Assign(place, rvalue, _) => {
-                    let (into, part) = (place.local, !place.path.is_empty());
-                    let variant = match &**rvalue {
-                        Rvalue::Variant(variant, _) => Some(*variant),
-                        // The array the runtime makes is the success of its
-                        // result, when it has one, as a slice's does.
-                        Rvalue::ArrayOp(op, ..)
-                            if op.makes_in_region()
-                                && matches!(
-                                    types.kind(types.repr(body.place_ty(types, place))),
-                                    TyKind::Result(..)
-                                ) =>
-                        {
-                            Some(0)
-                        }
-                        Rvalue::StrOp(crate::hir::StrOp::SliceChecked, ..) => Some(0),
-                        _ => None,
-                    };
-                    let (how, from) = match &**rvalue {
-                        Rvalue::Use(operand) => (How::Whole, copies(std::slice::from_ref(operand))),
-                        Rvalue::Aggregate(operands) | Rvalue::Variant(_, operands) | Rvalue::Array(operands, _) => {
-                            (How::Made, copies(operands))
-                        }
-                        // What an interpolation passes on (`passed_on`).
-                        Rvalue::Concat(pieces) => {
-                            let passed = passed_on(pieces, types)
-                                .map(|place| (place.local, !place.path.is_empty(), variant_read(place)))
-                                .collect();
-                            (How::Whole, passed)
-                        }
-                        // What a collection takes in, and what it gives: the
-                        // element a `pop` takes out or a value replaced, a
-                        // part of it as one that is read.
-                        Rvalue::Mutate(_, target, operands, ..) => {
-                            transfers.push(Transfer {
-                                into: target.local,
-                                part: true,
-                                how: How::Grows,
-                                from: copies(operands),
-                                variant: None,
-                            });
-                            (How::Whole, vec![(target.local, true, None)])
-                        }
-                        // A slice written in place puts the elements of
-                        // what it is given in what it names, as growing does.
-                        Rvalue::AssignSlice(target, _, operand, _) => {
-                            transfers.push(Transfer {
-                                into: target.local,
-                                part: true,
-                                how: How::Grows,
-                                from: copies(std::slice::from_ref(operand)),
-                                variant: None,
-                            });
-                            continue;
-                        }
-                        // A call of the program's keeps what it returns of
-                        // what it is given, which `fate` sees.
-                        Rvalue::Call(Callee::Fn(_), _) => continue,
-                        // A text operation that makes a new text gives one
-                        // that holds none of what it is given, as a slice of
-                        // a text does.
-                        Rvalue::StrOp(op, ..) if makes_text(*op) || *op == crate::hir::StrOp::SliceChecked => continue,
-                        Rvalue::Slice(..)
-                            if matches!(types.kind(types.repr(body.place_ty(types, place))), TyKind::String) =>
-                        {
-                            continue;
-                        }
-                        // A slice of an array, a new array of its elements,
-                        // which holds none of it but what they hold.
-                        Rvalue::Slice(operand, ..) => {
-                            let elements = copies(std::slice::from_ref(operand))
-                                .into_iter()
-                                .map(|(local, _, variant)| (local, true, variant));
-                            (How::Made, elements.collect())
-                        }
-                        Rvalue::ArrayOp(crate::hir::ArrayOp::Join, ..) => continue,
-                        // A new array of the elements of those it is given,
-                        // which holds none of them but what they hold.
-                        Rvalue::ArrayOp(op, operands, _) if op.makes_in_region() => {
-                            let elements =
-                                copies(operands).into_iter().map(|(local, _, variant)| (local, true, variant));
-                            (How::Made, elements.collect())
-                        }
-                        Rvalue::Call(Callee::Std(function), _) if function.makes_in_region() => continue,
-                        Rvalue::Call(Callee::Std(crate::hir::StdFn::Number(op)), _) if numbers_text(*op) => continue,
-                        // A native that reads what it is given gives a value
-                        // the runtime made, which holds none of it: one that
-                        // reads arrays says so of all it gives; one that
-                        // reads only texts, of a value of the runtime, as
-                        // a text it gives may be one it was given.
-                        Rvalue::Call(Callee::Std(crate::hir::StdFn::Native(index)), _)
-                            if crate::hir::NATIVES.get(*index as usize).is_some_and(|native| {
-                                use crate::hir::NativeTy::{BytePointer, Object, Owned, Regex};
-                                let texts_read = !takes_texts(native) || READING_TEXTS.contains(&native.symbol);
-                                let made = matches!(native.result, Object | Owned | Regex | BytePointer);
-                                native.makes_in_region()
-                                    || native.gives_kept()
-                                    || texts_read
-                                        && (READING.contains(&native.symbol)
-                                            || made && takes_texts(native) && !takes_from_regions(native))
-                            }) =>
-                        {
-                            continue;
-                        }
-                        // What any other operation gives: the value, or what
-                        // holds it, as its type can be or refer to it.
-                        Rvalue::Unary(..)
-                        | Rvalue::Binary(..)
-                        | Rvalue::Increment(_)
-                        | Rvalue::Exact(..)
-                        | Rvalue::Call(..)
-                        | Rvalue::FnValue(_)
-                        | Rvalue::ExternFn(_)
-                        | Rvalue::Callback(..)
-                        | Rvalue::Layout(..)
-                        | Rvalue::Reflect(..)
-                        | Rvalue::Fixed(..)
-                        | Rvalue::CallIndirect(..)
-                        | Rvalue::Erase(..)
-                        | Rvalue::Spawn(..)
-                        | Rvalue::TestMembers(_)
-                        | Rvalue::TaskOp(..)
-                        | Rvalue::Select(..)
-                        | Rvalue::Cancelled
-                        | Rvalue::Unwinding
-                        | Rvalue::UnwindingOwn
-                        | Rvalue::Restart(_)
-                        | Rvalue::Transfer(_)
-                        | Rvalue::CallOsr(..)
-                        | Rvalue::OsrPoint
-                        | Rvalue::Discriminant(_)
-                        | Rvalue::Convert(_)
-                        | Rvalue::ArrayOp(..)
-                        | Rvalue::CheckRegion(..)
-                        | Rvalue::Length(_)
-                        | Rvalue::Started(_)
-                        | Rvalue::StrOp(..)
-                        | Rvalue::Pointer(..)
-                        | Rvalue::MapOp(..) => {
-                            let mut used = Vec::new();
-                            rvalue_uses(rvalue, &mut used);
-                            let ty = body.place_ty(types, place);
-                            let (same, reach, anything) = reached
-                                .entry(ty)
-                                .or_insert_with(|| {
-                                    let all = types.reach(ty);
-                                    // A function value, a reflected value or an
-                                    // object of the runtime may hold anything
-                                    // it was given.
-                                    let anything = all.iter().any(|&part| match types.kind(part) {
-                                        TyKind::Fn(..) | TyKind::Handle(Handle::ReflectBox, _) => true,
-                                        TyKind::Handle(handle, _) => runtime_object(*handle),
-                                        _ => false,
-                                    });
-                                    let reach = all.into_iter().skip(1).map(|part| types.repr(part)).collect();
-                                    (types.repr(ty), reach, anything)
-                                })
-                                .clone();
-                            let how = How::Other { same, reach, anything };
-                            (how, used.into_iter().map(|local| (local, false, None)).collect())
-                        }
-                    };
-                    if !from.is_empty() {
-                        transfers.push(Transfer { into, part, how, from, variant });
+            writes(body, types, loans, statement, |write| {
+                let (into, part) = (write.local, write.inside || !write.path.is_empty());
+                let mut variant = None;
+                let (how, from) = match write.what {
+                    What::Copy(operand) => (How::Whole, copies(&[operand])),
+                    What::Made { of, .. } => (How::Made, copies(&of)),
+                    // Of an array only its elements, not the array.
+                    What::Elements(of) => {
+                        let elements = copies(&of).into_iter().map(|(local, _, variant)| (local, true, variant));
+                        (How::Made, elements.collect())
                     }
+                    What::Taken { from, .. } => (How::Whole, vec![(from.local, true, None)]),
+                    What::Text(of) => (How::Whole, of.into_iter().map(read).collect()),
+                    What::Lent(place) => {
+                        // What is written through the loan is written into
+                        // what it lends: `row.values = [..]` in `for mut row
+                        // in rows` stores the array in `rows`.
+                        transfers.push(Transfer {
+                            into: place.local,
+                            part: !place.path.is_empty(),
+                            how: How::Whole,
+                            from: vec![(into, false, None)],
+                            variant: None,
+                        });
+                        (How::Lent, vec![read(place)])
+                    }
+                    // A call of the program's keeps what it returns of what
+                    // it is given, which `fate` sees; what another leaves in
+                    // a place is of values that were kept when it took them.
+                    What::Call(_) | What::New | What::Nothing | What::Anything => return,
+                    // The value, or what holds it, as its type can be or
+                    // refer to it.
+                    What::Other => {
+                        let Statement::Assign(place, rvalue, _) = statement else { return };
+                        let mut used = Vec::new();
+                        rvalue_uses(rvalue, &mut used);
+                        let ty = body.place_ty(types, place);
+                        let (same, reach, anything) = reached
+                            .entry(ty)
+                            .or_insert_with(|| {
+                                let all = types.reach(ty);
+                                // A function value, a reflected value or an
+                                // object of the runtime may hold anything
+                                // it was given.
+                                let anything = all.iter().any(|&part| match types.kind(part) {
+                                    TyKind::Fn(..) | TyKind::Handle(Handle::ReflectBox, _) => true,
+                                    TyKind::Handle(handle, _) => runtime_object(*handle),
+                                    _ => false,
+                                });
+                                let reach = all.into_iter().skip(1).map(|part| types.repr(part)).collect();
+                                (types.repr(ty), reach, anything)
+                            })
+                            .clone();
+                        let how = How::Other { same, reach, anything };
+                        (how, used.into_iter().map(|local| (local, false, None)).collect())
+                    }
+                };
+                if let Statement::Assign(place, rvalue, _) = statement
+                    && !write.inside
+                {
+                    variant = made_variant(body, types, place, rvalue);
                 }
-                Statement::Lend(alias, place) => {
-                    transfers.push(Transfer {
-                        into: *alias,
-                        part: false,
-                        how: How::Lent,
-                        from: vec![(place.local, !place.path.is_empty(), variant_read(place))],
-                        variant: None,
-                    });
-                    // What is written through the loan is written into what
-                    // it lends: `row.values = [..]` in `for mut row in rows`
-                    // stores the array in `rows`.
-                    transfers.push(Transfer {
-                        into: place.local,
-                        part: !place.path.is_empty(),
-                        how: How::Whole,
-                        from: vec![(*alias, false, None)],
-                        variant: None,
-                    });
+                let how = if write.inside { How::Grows } else { how };
+                if !from.is_empty() {
+                    transfers.push(Transfer { into, part, how, from, variant });
                 }
-                // Counts, cleanups, zeroings, and a lock's state, which
-                // `outside` follows: none passes a value on.
-                Statement::Retain(_)
-                | Statement::Release(_)
-                | Statement::DeferPush(..)
-                | Statement::DeferPop
-                | Statement::Clear(_)
-                | Statement::Moved(_)
-                | Statement::LendAt(..)
-                | Statement::OsrLoad(_)
-                | Statement::Failing(..) => {}
-            }
+            });
         }
         let mut readers = vec![Vec::new(); body.locals.len()];
         for (index, transfer) in transfers.iter().enumerate() {
@@ -2967,21 +2963,6 @@ impl Flow {
         for &param in &body.params {
             called[param.0 as usize] = true;
         }
-        let lent_from = lent_from(body, types);
-        let changed = positioned(body)
-            .filter_map(|(_, statement)| {
-                let (place, written, span) = match statement {
-                    Statement::Assign(place, rvalue, span) => {
-                        (place, !matches!(**rvalue, Rvalue::Use(Operand::Const(_))), *span)
-                    }
-                    // A loan of a part makes what is around it unique first.
-                    Statement::Lend(_, place) => (place, false, Span::default()),
-                    _ => return None,
-                };
-                let (param, around) = lent_from[place.local.0 as usize]?;
-                changes_inside(body, types, place, around, written).then_some((param, span))
-            })
-            .collect();
         let (mut users, mut at) = (vec![Vec::new(); body.locals.len()], Vec::new());
         let (mut callees, mut valued, mut results) = (Vec::new(), Vec::new(), Vec::new());
         let mut used = Vec::new();
@@ -3066,8 +3047,6 @@ impl Flow {
             succeeds,
             users,
             at,
-            lent_from,
-            changed,
             callees,
             valued,
             tasks,
@@ -3193,192 +3172,85 @@ fn fate(flow: &Flow, body: &Body, types: &Types, start: Local, summaries: &[Summ
 
 /// What becomes of the value a parameter was given: as `fate`, but a
 /// parameter changed in place, as `mut self` is, still holds what it was
-/// given, which stays where it was, unless what changes is inside one of
-/// the arrays or maps it was given (`changes_inside`). One the function owns
-/// it may move, and change inside from where it moved it, `inner`
-/// (`changed_when_owned`), with no copy first, as no one else counts it.
+/// given, which stays where it was, unless one of the stores `kept`
+/// (`kept_in`) is inside what may hold it, by any of its names.
+#[allow(clippy::too_many_arguments)]
 fn given_fate(
     flow: &Flow,
     body: &Body,
     types: &Types,
     param: Local,
-    inner: &[Inside],
+    kept: &[(Local, Span, Option<usize>)],
     summaries: &[Summary],
     bodies: &[Body],
 ) -> Fate {
-    let kept = |at: Span| Fate::Kept("it is stored in what the function was given".to_string(), at);
-    if let Some(&(_, at)) = flow.changed.iter().find(|&&(changed, _)| changed == param) {
-        return kept(at);
-    }
     let (held, variants) = held_from_start(flow, body, types, param, summaries);
-    let mut changes = changes_parts(body, types, inner, param, |_| true).into_iter();
-    if let Some(inside) = changes.find(|inside| held[inside.local.0 as usize]) {
-        return kept(inside.by);
+    if let Some(&(_, at, callee)) = kept.iter().find(|&&(local, ..)| held[local.0 as usize]) {
+        let why = match callee {
+            Some(callee) => format!("it is passed to `{}`, which keeps it", bodies[callee].name),
+            None => "it is stored in what the function was given".to_string(),
+        };
+        return Fate::Kept(why, at);
     }
     fate_of(flow, body, types, Some(param), &held, &variants, summaries, bodies)
 }
 
-/// For each parameter, when the function owns it, the changes that may leave
-/// in it what its caller's region did not make: a copy of a part that was
-/// shared, or a value that counts and did not come from it.
-fn changed_when_owned<'a>(body: &'a Body, types: &Types, loans: &[Vec<bool>]) -> Vec<Vec<Inside<'a>>> {
-    let owned = |at: usize| body.takes.get(at).copied().unwrap_or(false);
-    let mut inner = Vec::new();
-    if body.takes.contains(&true) {
-        for (at, statement) in positioned(body) {
-            Inside::of(at, statement, body, types, loans, &mut inner);
-        }
+/// For each parameter, the stores that may leave in it what its caller's
+/// region did not make: the local, where, and the function a call lends it
+/// to. What the caller goes on counting, neither lent nor taken, is copied
+/// before it changes.
+fn kept_in(flow: &Flow, body: &Body, types: &Types, loans: &[Vec<bool>]) -> Vec<Vec<(Local, Span, Option<usize>)>> {
+    let changes = |at: usize| [&body.loans, &body.takes].iter().any(|of| of.get(at).copied().unwrap_or(false));
+    if !(0..body.params.len()).any(changes) {
+        return vec![Vec::new(); body.params.len()];
     }
-    let changes = |(at, &param): (usize, &Local)| {
-        if inner.is_empty() || !owned(at) {
+    let stores = stores(body, types, loans);
+    let kept = |(at, &param): (usize, &Local)| {
+        if stores.is_empty() || !changes(at) {
             return Vec::new();
         }
-        let whole = moved_whole(body, loans, param);
-        let own = only_from(body, types, loans, param, &whole);
-        let mut left = Vec::new();
-        for inside in &inner {
-            // What it held may be put back in itself, and not in an array it
-            // held: it may be on the heap with that array in a region.
-            let itself = whole[inside.local.0 as usize];
-            let foreign = |operand: &&Operand| {
-                matches!(operand, Operand::Copy(from)
-                    if types.needs_drop(body.place_ty(types, from)) && !(itself && part_of(from, &own, &whole)))
-            };
-            let written: Vec<&Operand> = inside.written.iter().copied().filter(foreign).collect();
-            if !inside.around.is_empty() || !written.is_empty() {
-                left.push(Inside { around: inside.around.clone(), written, ..*inside });
-            }
+        let ty = types.repr(body.locals[param.0 as usize]);
+        let parts: Vec<Ty> = types.reach(ty).into_iter().map(|part| types.repr(part)).collect();
+        let inside = |store: &&Store| {
+            store.around.iter().any(|ty| parts.contains(ty)) || store.into.is_some_and(|into| parts.contains(&into))
+        };
+        let mut left: Vec<&Store> = stores.iter().filter(inside).collect();
+        if left.is_empty() {
+            return Vec::new();
         }
-        left
-    };
-    body.params.iter().enumerate().map(changes).collect()
-}
-
-/// The locals that are the parameter `param` whole, and nothing else: it, and
-/// those that only copies of these write whole.
-fn moved_whole(body: &Body, loans: &[Vec<bool>], param: Local) -> Vec<bool> {
-    let mut whole = only_assigned(body, loans, param);
-    loop {
-        let mut changed = false;
-        for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
-            if let Statement::Assign(place, rvalue, _) = statement
-                && place.path.is_empty()
-                && whole[place.local.0 as usize]
-                && !matches!(&**rvalue, Rvalue::Use(Operand::Copy(from))
-                    if from.path.is_empty() && whole[from.local.0 as usize])
-            {
-                whole[place.local.0 as usize] = false;
-                changed = true;
-            }
+        // What it held may be put back in the collection itself, as a sort
+        // moves its elements, and not in one it holds, which may be of a
+        // region with a text of the heap beside it.
+        if own_parts(types, ty) {
+            let made = made(flow, body, types, loans, &[], &[], &|_, _| false, Some(param));
+            left.retain(|store| {
+                !store.around.is_empty() || store.into != Some(ty) || !of_region(body, types, &made, &store.what)
+            });
         }
-        if !changed {
-            return whole;
-        }
-    }
-}
-
-/// The locals that hold only parts of what the parameter `param`, a
-/// collection, held, each copied out of it and never changed inside: what a
-/// sort moves within its array. A collection of a region holds only what the
-/// region made, where one field of a record may be of the heap and the array
-/// of another of a region. What was copied out of it is shared, so that a
-/// change of it copies it to the heap first. `whole` is the parameter, which
-/// is no part of itself.
-fn only_from(body: &Body, types: &Types, loans: &[Vec<bool>], param: Local, whole: &[bool]) -> Vec<bool> {
-    let collection = matches!(
-        types.kind(types.repr(body.locals[param.0 as usize])),
-        TyKind::Array(_) | TyKind::Deque(_) | TyKind::Map(..) | TyKind::Set(_)
-    );
-    if !collection {
-        return vec![false; body.locals.len()];
-    }
-    let mut own = only_assigned(body, loans, param);
-    for (own, &whole) in own.iter_mut().zip(whole) {
-        *own &= !whole;
-    }
-    loop {
-        let mut changed = false;
-        for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
-            let Statement::Assign(place, rvalue, _) = statement else { continue };
-            let part = |operand: &Operand| match operand {
-                Operand::Copy(place) => !types.needs_drop(body.place_ty(types, place)) || part_of(place, &own, whole),
-                Operand::Const(_) => true,
-            };
-            let ty = body.place_ty(types, place);
-            let copied = match &**rvalue {
-                Rvalue::Use(operand) => part(operand),
-                // A part that lives in a box is a new value of the heap.
-                Rvalue::Aggregate(operands) => operands.iter().all(|operand| {
-                    part(operand)
-                        && !matches!(operand, Operand::Copy(part) if types.is_boxed(ty, body.place_ty(types, part)))
-                }),
-                // What it takes out of the parameter.
-                Rvalue::Mutate(_, target, ..) => target.path.is_empty() && whole[target.local.0 as usize],
-                _ => false,
-            };
-            let changes = match &**rvalue {
-                Rvalue::Mutate(_, target, ..) | Rvalue::AssignSlice(target, ..) => Some(target.local),
+        let called = |store: &Store| match &body.blocks[store.at.0 as usize].stmts[store.at.1 as usize] {
+            Statement::Assign(_, rvalue, _) if matches!(store.what, What::Anything) => match &**rvalue {
+                Rvalue::Call(Callee::Fn(id), _) => Some(id.0 as usize),
                 _ => None,
-            };
-            let written = (!copied || !objects(body, types, place).is_empty()).then_some(place.local);
-            for local in written.into_iter().chain(changes) {
-                changed |= std::mem::replace(&mut own[local.0 as usize], false);
-            }
-        }
-        if !changed {
-            return own;
-        }
-    }
-}
-
-/// Whether what a place reads is a part of a parameter: of it `whole`, or of
-/// a local that holds only parts of it. What a `Ref` holds is not, whoever
-/// holds the `Ref`.
-fn part_of(place: &Place, own: &[bool], whole: &[bool]) -> bool {
-    let local = place.local.0 as usize;
-    (own[local] || whole[local] && !place.path.is_empty()) && !place.path.contains(&Proj::Deref)
-}
-
-/// The parameter `param` and the locals that assignments alone write: not
-/// one lent, which another writes through its loan, nor what a `select`
-/// receives, nor another parameter.
-fn only_assigned(body: &Body, loans: &[Vec<bool>], param: Local) -> Vec<bool> {
-    let mut only = vec![false; body.locals.len()];
-    let statements = || body.blocks.iter().flat_map(|block| &block.stmts);
-    for statement in statements() {
-        if let Statement::Assign(place, ..) = statement {
-            only[place.local.0 as usize] = true;
-        }
-    }
-    for &other in &body.params {
-        only[other.0 as usize] = other == param;
-    }
-    for statement in statements() {
-        match statement {
-            Statement::Assign(_, rvalue, _) => match &**rvalue {
-                Rvalue::Call(Callee::Fn(id), args) => {
-                    for (arg, _) in args.iter().zip(&loans[id.0 as usize]).filter(|&(_, &loan)| loan) {
-                        if let Operand::Copy(place) = arg {
-                            only[place.local.0 as usize] = false;
-                        }
-                    }
-                }
-                Rvalue::Select(cases, ..) => {
-                    cases.iter().for_each(|case| only[case.out.0 as usize] = false);
-                }
-                _ => {}
             },
-            Statement::Lend(alias, place) => {
-                only[alias.0 as usize] = false;
-                only[place.local.0 as usize] = false;
-            }
-            Statement::LendAt(alias, _) => only[alias.0 as usize] = false,
-            // It writes any local.
-            Statement::OsrLoad(_) => return vec![false; body.locals.len()],
-            _ => {}
-        }
-    }
-    only
+            _ => None,
+        };
+        left.into_iter().map(|store| (store.local, store.by, called(store))).collect()
+    };
+    body.params.iter().enumerate().map(kept).collect()
+}
+
+/// Whether all that a collection of the type holds is of the region the
+/// collection is in: where one field of a record may be of the heap and the
+/// array of another of a region. Not one whose elements may hold another of
+/// its type, nor a box, which is made anew as an element is taken out.
+fn own_parts(types: &Types, ty: Ty) -> bool {
+    let collection = matches!(types.kind(ty), TyKind::Array(_) | TyKind::Deque(_) | TyKind::Map(..) | TyKind::Set(_));
+    collection
+        && types.reach(ty).into_iter().skip(1).all(|part| {
+            !types.reaches(part, part)
+                && types.repr(part) != ty
+                && !types.reach(part).iter().any(|&of| types.repr(of) == ty)
+        })
 }
 
 /// The locals that may hold what `start` holds, through the calls that
@@ -3508,14 +3380,7 @@ fn fate_of(
                     Rvalue::Call(Callee::Fn(id), args) => {
                         let summary = &summaries[id.0 as usize];
                         for (at, arg) in args.iter().enumerate() {
-                            let lent = |place: &Place| {
-                                bodies[id.0 as usize].loans.get(at).copied().unwrap_or(true)
-                                    && matches!(flow.lent_from[place.local.0 as usize], Some((from, around))
-                                        if param == Some(from) && changes_inside(body, types, place, around, true))
-                            };
-                            if reads(arg) && summary.keeps.get(at).copied().unwrap_or(true)
-                                || matches!(arg, Operand::Copy(place) if lent(place))
-                            {
+                            if reads(arg) && summary.keeps.get(at).copied().unwrap_or(true) {
                                 let name = &bodies[id.0 as usize].name;
                                 return Fate::Kept(format!("it is passed to `{name}`, which keeps it"), *span);
                             }
@@ -3644,7 +3509,14 @@ fn fate_of(
 /// parameter is kept when its value may be, and a result is fresh when
 /// only what the function made reaches it; then what each call does with
 /// the result it takes.
-fn summaries(bodies: &[Body], types: &Types, roots: &[usize], flows: &[Flow], sites: &[Vec<Site>]) -> Vec<Summary> {
+fn summaries(
+    bodies: &[Body],
+    types: &Types,
+    roots: &[usize],
+    flows: &[Flow],
+    sites: &[Vec<Site>],
+    loans: &[Vec<bool>],
+) -> Vec<Summary> {
     // The functions that run: those code outside the program's calls, those
     // called through a value, whose calls are not seen, and what they call
     // by name in turn. A function inlined in every caller runs no more.
@@ -3698,9 +3570,9 @@ fn summaries(bodies: &[Body], types: &Types, roots: &[usize], flows: &[Flow], si
         }
     }
     let all_sites: Vec<Vec<Local>> = sites.iter().map(|sites| sites.iter().map(|site| site.local).collect()).collect();
-    // What each function changes inside the parameters it owns.
-    let loans: Vec<Vec<bool>> = bodies.iter().map(|body| body.loans.clone()).collect();
-    let inner: Vec<Vec<Vec<Inside>>> = bodies.iter().map(|body| changed_when_owned(body, types, &loans)).collect();
+    // What each function stores inside what its parameters hold.
+    let indices: Vec<usize> = (0..bodies.len()).collect();
+    let kept = crate::parallel::map(&indices, 16, |&index| kept_in(&flows[index], &bodies[index], types, loans));
     let mut queued = vec![true; bodies.len()];
     let mut pending: Vec<usize> = (0..bodies.len()).rev().collect();
     // As many looks as 16 rounds over all of them, should it not settle;
@@ -3727,7 +3599,7 @@ fn summaries(bodies: &[Body], types: &Types, roots: &[usize], flows: &[Flow], si
                 .iter()
                 .enumerate()
                 .map(|(at, &param)| match types.needs_drop(body.locals[param.0 as usize]) {
-                    true => given_fate(&flows[index], body, types, param, &inner[index][at], &summaries, bodies),
+                    true => given_fate(&flows[index], body, types, param, &kept[index][at], &summaries, bodies),
                     false => Fate::Here,
                 })
                 .collect();
@@ -4664,29 +4536,6 @@ const READING: &[&str] = &[
     "tondo_rt_zone_resolve",
     "tondo_rt_zstd",
 ];
-
-/// The parameter each local is, or is lent out of, and how many arrays,
-/// maps and boxes of it are around what it is (`objects`).
-fn lent_from(body: &Body, types: &Types) -> Vec<Option<(Local, usize)>> {
-    let mut from = vec![None; body.locals.len()];
-    for &param in &body.params {
-        from[param.0 as usize] = Some((param, 0));
-    }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
-            if let Statement::Lend(alias, place) = statement
-                && from[alias.0 as usize].is_none()
-                && let Some((param, around)) = from[place.local.0 as usize]
-            {
-                from[alias.0 as usize] = Some((param, around + objects(body, types, place).len()));
-                changed = true;
-            }
-        }
-    }
-    from
-}
 
 /// Whether a local is, or leads to, what outlives the call.
 #[derive(Clone, Copy, PartialEq)]

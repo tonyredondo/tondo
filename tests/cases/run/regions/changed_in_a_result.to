@@ -1,0 +1,46 @@
+// What a call gave stays on the heap when its caller changes an array inside
+// it, though what it writes is a number: that array is copied to the heap
+// first when it is shared. The reason says so, and names the change, of a
+// loan too: the first that is written through it.
+import std.console
+
+type Point = {
+    at: Int
+    seen: Array[Int]
+}
+
+fn quiet() {}
+
+fn grid(n: Int): Array[Array[Int]] {
+    defer quiet()
+    let row = [n, n + 1]
+    [row, row]
+}
+
+fn points(n: Int): Array[Array[Point]] {
+    defer quiet()
+    let row = [Point { at: n, seen: [n] }]
+    [row, row]
+}
+
+fn written(): Int {
+    var all = grid(3)
+    all[1][0] = 7
+    all[0][0] + all[1][0]
+}
+
+fn lent(): Int {
+    var all = points(3)
+    for mut row in all {
+        row[0].at += 1
+    }
+    all[0][0].at + all[1][0].at
+}
+
+fn main() {
+    console.println("{written()} {lent()}")
+}
+
+// expect-stdout: 10 8
+// expect-optimization: 17:5 region stays on the heap: what lets the result of `grid` go changes a value inside it, copied to the heap first when it is shared: `all[1][0] = 7` at 28:5
+// expect-optimization: 23:5 region stays on the heap: what lets the result of `points` go changes a value inside it, copied to the heap first when it is shared: `row[0].at += 1` at 35:9

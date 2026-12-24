@@ -1,0 +1,266 @@
+// A value that a region did not make, stored inside one of a region through
+// another name of it: the region lets go of nothing it holds, so that what
+// was stored was lost, one count at each call. A function that is lent an
+// array moves it to a local, puts another in its place and stores a text in
+// the local, which it gives back or lets go: an array, one of a record, a
+// record, an optional, through two locals, and in a loop that writes each
+// element. A record stores a text of its own in its own array, which may be
+// of a region where the text is not. And a record that holds an optional
+// one of its kind is taken out of an array, a deque or a map, in a new box,
+// and stored in it inside another. The texts are held by a `Ref`, so that no
+// region makes them.
+import std.console
+
+type Named = {
+    names: Array[String]
+    name: String
+    more: Array[String]
+}
+
+type Node = {
+    name: String
+    next: Node?
+}
+
+fn quiet() {}
+
+fn text(n: Int): String {
+    defer quiet()
+    "a text long enough to be on the heap, number {n}"
+}
+
+fn names(n: Int): Array[String] {
+    defer quiet()
+    [text(n), text(n + 1)]
+}
+
+fn named(n: Int): Named {
+    defer quiet()
+    Named { names: names(n), name: "a", more: [] }
+}
+
+fn maybe(n: Int): Array[String]? {
+    defer quiet()
+    if n < 0 {
+        return none
+    }
+    names(n)
+}
+
+fn node(n: Int): Node {
+    defer quiet()
+    Node { name: text(n), next: none }
+}
+
+fn nodes(n: Int): Array[Node] {
+    defer quiet()
+    [node(n), node(n + 1)]
+}
+
+fn queue(n: Int): Deque[Node] {
+    defer quiet()
+    var out = Deque[Node]()
+    out.push(node(n))
+    out.push(node(n + 1))
+    out
+}
+
+fn table(n: Int): Map[Int, Node] {
+    defer quiet()
+    [0: node(n), 1: node(n + 1)]
+}
+
+fn putBack(it: var Array[String], name: String) {
+    defer quiet()
+    var old = it
+    it = []
+    old[0] = name
+    it = old
+}
+
+fn letGo(it: var Array[String], name: String): Int {
+    defer quiet()
+    var old = it
+    it = []
+    old[0] = name
+    old.length()
+}
+
+fn replaced(it: var Array[String], name: String): Int {
+    defer quiet()
+    var old = it
+    it = names(7)
+    old[0] = name
+    old.length()
+}
+
+fn twoNames(it: var Array[String], name: String): Int {
+    defer quiet()
+    let one = it
+    it = []
+    var old = one
+    old[0] = name
+    old.length()
+}
+
+fn eachOne(it: var Array[String], name: String) {
+    defer quiet()
+    var old = it
+    it = []
+    for mut one in old {
+        one = name
+    }
+}
+
+fn field(it: var Named, name: String) {
+    defer quiet()
+    var old = it.names
+    it.names = []
+    old[0] = name
+    it.names = old
+}
+
+fn fieldLetGo(it: var Named, name: String): Int {
+    defer quiet()
+    var old = it.names
+    it.names = []
+    old[0] = name
+    old.length()
+}
+
+fn whole(it: var Named, name: String): Int {
+    defer quiet()
+    var old = it
+    it = Named { names: [], name: "", more: [] }
+    old.names[0] = name
+    old.names.length()
+}
+
+fn optional(it: var Array[String]?, name: String): Int {
+    defer quiet()
+    var old = it ?? []
+    it = none
+    old[0] = name
+    old.length()
+}
+
+fn size(it: Named): Int {
+    defer quiet()
+    it.names[0].length() + it.name.length() + it.more.length()
+}
+
+/// Its own text, given beside the array of a region.
+fn ownText(given: Named): Int {
+    defer quiet()
+    var mine = given
+    mine.names[0] = mine.name
+    size(mine)
+}
+
+fn ownElement(given: Named): Int {
+    defer quiet()
+    var mine = given
+    mine.names[0] = mine.more[0]
+    size(mine)
+}
+
+/// A text put in the record first.
+fn ownLater(given: Named, name: String): Int {
+    defer quiet()
+    var mine = given
+    mine.name = name
+    mine.names[0] = mine.name
+    size(mine)
+}
+
+fn popped(given: Array[Node]): Int {
+    defer quiet()
+    var mine = given
+    let last = mine.pop()
+    mine[0] = Node { name: "b", next: last }
+    mine.length()
+}
+
+fn removedAt(given: Array[Node]): Int {
+    defer quiet()
+    var mine = given
+    let one = mine.removeAt(1)
+    mine[0] = Node { name: "b", next: one }
+    mine.length()
+}
+
+fn first(given: Deque[Node]): Int {
+    defer quiet()
+    var mine = given
+    let one = mine.popFront()
+    mine.push(Node { name: "b", next: one })
+    mine.length()
+}
+
+fn removed(given: Map[Int, Node]): Int {
+    defer quiet()
+    var mine = given
+    let one = mine.remove(1)
+    mine[0] = Node { name: "b", next: one }
+    mine.length()
+}
+
+fn lent(n: Int, name: String): String {
+    defer quiet()
+    var a = names(n)
+    putBack(var a, name)
+    var b = names(n)
+    let left = letGo(var b, name)
+    var c = names(n)
+    let other = replaced(var c, name)
+    var d = names(n)
+    let one = twoNames(var d, name)
+    var e = names(n)
+    eachOne(var e, name)
+    "{a.length()} {b.length() + left} {c.length() + other} {d.length() + one} {e.length()}"
+}
+
+fn parts(n: Int, name: String): String {
+    defer quiet()
+    var a = named(n)
+    field(var a, name)
+    var b = named(n)
+    let left = fieldLetGo(var b, name)
+    var c = named(n)
+    let old = whole(var c, name)
+    var d = maybe(n)
+    let held = optional(var d, name)
+    "{a.names.length()} {b.names.length() + left} {c.names.length() + old} {d == none} {held}"
+}
+
+fn owned(n: Int, name: String, more: Array[String]): String {
+    defer quiet()
+    let a = ownText(Named { names: names(n), name, more: [] })
+    let b = ownElement(Named { names: names(n), name: "a", more })
+    let c = ownLater(named(n), name)
+    "{a} {b} {c}"
+}
+
+fn boxed(n: Int): String {
+    defer quiet()
+    "{popped(nodes(n))} {removedAt(nodes(n))} {first(queue(n))} {removed(table(n))}"
+}
+
+fn main() {
+    let held = Ref([text(8), text(9)])
+    for i in 0..2 {
+        console.println(lent(i, held.value[i]))
+        console.println(parts(i, held.value[i]))
+        console.println(owned(i, held.value[i], held.value))
+        console.println(boxed(i))
+    }
+}
+
+// expect-stdout: 2 2 4 2 0
+// expect-stdout: 2 2 2 true 2
+// expect-stdout: 92 49 92
+// expect-stdout: 1 1 2 1
+// expect-stdout: 2 2 4 2 0
+// expect-stdout: 2 2 2 true 2
+// expect-stdout: 92 49 92
+// expect-stdout: 1 1 2 1

@@ -18647,3 +18647,83 @@ before, which are those of `eb6a35103`, `7157f07a5` on its branch and
   taken some 90.
 - Every test ran once: the parts passed 25 and 1170, where the job before
   them passed 1187, and the 8 more are new.
+
+## A value stays in a region only when every store in it is proven
+
+A region lets go of nothing it holds, so what no region made is lost once it is
+stored there. Five ways of storing came to light one after another, each mended
+where it was found: four readings of the code, of a place, of a call's result,
+of an argument and of what a local holds, had each a list of the operations
+that store, and took any other for one that does not.
+
+There is one list now, `writes`: every place a statement writes and what of
+what it reads is there, for each statement and each operation by its name, so
+that a new one does not compile until it is said. The flow of values takes from
+it what an operation gives and of whom, and the regions what is stored and
+where. What a local holds is of a region only when everything written in it is
+proven to be: a constant, what a region makes there, or a copy or a part of
+such a value. And one rule serves the three: the value stays in the region when
+every store inside it, by any of its names, writes what is proven, and none
+changes a part that may be shared, which is copied to the heap first.
+
+So these go to the heap now, where a release build lost what was stored:
+
+- `var one = Row { name: "a" }`, `one.name = kept`, `[one]`: the field of a
+  record that goes in an array later; what a `select` receives; and the array
+  that `for mut` or a call's `mut` makes the record's own.
+- `var old = it`, `it = []`, `old[0] = name`, where `it` is an array the
+  function was lent: a second name of it.
+- `mine.names[0] = mine.name`, a text of a record in its own array, which may
+  be of a region where the text is not. A collection may take what it held.
+- A record that holds an optional one of its kind, taken out by `pop` or
+  `remove` and stored inside another: its box is new, and of the heap.
+
+What changes a value inside another makes each object on the way its own first,
+and what is shared is copied, onto the heap but where the statement is a place of
+a region: the copy stays inside the outer value. A box's copy is of the heap
+always, as `Rt::BoxUnique` is given no region. A place of the machine's code that
+does so asks for an address to write to (`pointer_to` with `write`, and `write`,
+`zero`, `array_slot`, `loan_address` and `make_unique`, which call it or do the
+same), and this is each of them, with what `writes` says of it:
+
+- An assignment to a part, by any operation, as `one.name = x`, `all[0] += 1`,
+  `all[0] = []` or a text that grows in a part: the place itself, by the path that
+  reaches it.
+- A part that a binding borrows (`Lend`): what is around it, and that the binding
+  is a second name of it, whose own writes are followed one by one.
+- A part that is lent to a function, a closure, a method of a trait or C: that
+  anything may be written there. The library's `sort`, `reverse` and `swap` are
+  Tondo, and come as these.
+- `push`, `insert`, `pop`, `remove`, room reserved and a slice assigned: inside
+  the collection, which is copied too when it is shared.
+- `clear`: what is around it. The collection itself is emptied in its place or
+  becomes the constant empty one, and is not copied; in a function whose region
+  lasts as long as the program or a task it is said as the others are, which keeps
+  it out of that region. `x = []` before `x` is filled again (`Empty`) is the same
+  of a whole local, with nothing around it.
+- A part whose value moves away and is zeroed where it was (`Moved`): what a
+  `match` or a `?` takes out, the elements a pattern with a rest leaves, what a
+  closure or a binding gives away, and any other part whose owner gives it up. So
+  is a value that a `select` sends. What is around it.
+- The lanes a vector stores in an array: inside the array, which is copied too
+  when it is shared or is the program's data.
+- What a `select` receives, a guard lends, or `compareExchange` of `std.sync` saw:
+  anything, in a place of its own.
+
+A `Release`, a `Retain` and a cleanup's `DeferPush` write in no part, and a call
+that goes on in optimized code (`CallOsr`) is of a live build, which has no
+regions. `clear`, `Moved` and the lanes were missing from the list as it was first
+written, where they passed for writing nothing. `held[0][1].clear()` with `held[0]`
+shared, and a vector stored in a shared array, lost one at each call; so did a text
+taken out of a shared box inside another. A list with no arm for the rest makes one
+say something of each operation, not say it right: to check it, match the callers
+of those functions to their statements.
+
+What a function is lent and writes nowhere, itself or by another name, has no
+store to prove, and could stay in its region where the function writes something
+else of its type. That was written and left out: it moves no place of
+`bench/tondo` nor of the examples.
+
+It is read with no order, as before: a store that comes after the array is made
+leaves the array on the heap too. The reason of a result tells a store from a
+change of a part inside it, which said the first of a number too.

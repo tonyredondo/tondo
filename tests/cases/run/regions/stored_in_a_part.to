@@ -1,0 +1,179 @@
+// A text stored in a part of a value, which a region did not make, before the
+// value goes into an array or a map of a region: the region lets go of
+// nothing it holds, so that the text was lost, one at each call. In a record,
+// a tuple and a record inside another; on one way of a branch and in a loop;
+// through what a method or a function borrows, whole or a part; in a value
+// that a call gave, and in one that a function gives. So is the array that
+// `for mut` or a call's `mut` makes the record's own, a copy of one of the
+// program's data, kept by an array, a deque, a map and a closure; and what a
+// `select` receives. The leak check counts what is kept, and the checks of
+// regions what is read once they end.
+import std.console
+
+type Row = {
+    name: String
+    at: Int
+}
+
+type Sheet = {
+    row: Row
+    names: Array[String]
+}
+
+context Kept = {
+    name: String = "a text that the program keeps, number {1 + 1}"
+}
+
+fn quiet() {}
+
+fn text(n: Int): String {
+    defer quiet()
+    "a text long enough to be on the heap, number {n}"
+}
+
+fn Row.rename(mut self) {
+    self.name = Kept.name
+}
+
+fn fill(name: mut String) {
+    name = Kept.name
+}
+
+fn record(): Int {
+    var one = Row { name: "a", at: 1 }
+    one.name = Kept.name
+    let all = [one, one]
+    all[0].name.length()
+}
+
+fn tuple(): Int {
+    var one = ("a", 1)
+    one.0 = Kept.name
+    let all = ["k": one]
+    all["k"]?.0.length() ?? 0
+}
+
+fn inside(): Int {
+    var one = Sheet { row: Row { name: text(1), at: 1 }, names: [] }
+    one.row.name = Kept.name
+    one.names = [Kept.name]
+    let all = [one]
+    all[0].row.name.length() + all[0].names.length()
+}
+
+fn branch(some: Bool): Int {
+    var one = Row { name: "a", at: 1 }
+    if some {
+        one.name = Kept.name
+    }
+    let all = [[one]]
+    all[0][0].name.length()
+}
+
+fn turns(): Int {
+    var total = 0
+    for i in 0..3 {
+        var one = Row { name: "a", at: i }
+        one.name = Kept.name
+        let all = [one]
+        total += all[0].at
+    }
+    total
+}
+
+fn borrowed(): Int {
+    var one = Row { name: "a", at: 1 }
+    one.rename()
+    let all = [one]
+    var other = Row { name: "a", at: 1 }
+    fill(mut other.name)
+    let more = [other]
+    all[0].name.length() + more[0].name.length()
+}
+
+fn row(): Row {
+    defer quiet()
+    Row { name: text(2), at: 2 }
+}
+
+fn given(): Int {
+    var one = row()
+    one.name = Kept.name
+    let all = [one]
+    all[0].name.length()
+}
+
+fn rows(): Array[Row] {
+    defer quiet()
+    var one = Row { name: "a", at: 1 }
+    one.name = Kept.name
+    [one, row()]
+}
+
+type Named = {
+    names: Array[String]
+}
+
+fn touch(name: mut String) {
+    name = "{name}"
+}
+
+/// The record's array is of the program's data until it is lent.
+fn lent(): Int {
+    var one = Named { names: ["137"] }
+    for mut _name in one.names {}
+    let all = [one]
+    var other = Named { names: ["137"] }
+    touch(mut other.names[0])
+    let more = ["k": other]
+    all[0].names.length() + more.length()
+}
+
+fn queued(): Int {
+    var one = Named { names: ["137", "138"] }
+    for mut _name in one.names {}
+    var all = Deque[Named]()
+    all.push(one)
+    all.length()
+}
+
+fn captured(): Int {
+    var one = Named { names: ["137"] }
+    for mut _name in one.names {}
+    let kept = one
+    [1, 2, 3].iter().filter(n => n > kept.names.length()).count()
+}
+
+fn received(): Int {
+    let (out, inbox) = channel[String](1)
+    _ = out.send(Kept.name)
+    select {
+        let got = inbox.receive() => {
+            let all = [got]
+            all.length()
+        }
+    }
+}
+
+/// What a region made goes in a part as before.
+fn own(): Int {
+    var one = Row { name: "a", at: 1 }
+    one.name = text(3)
+    let all = [one]
+    all[0].name.length()
+}
+
+fn main() {
+    for _ in 0..2 {
+        console.println("{record()} {tuple()} {inside()} {branch(true)} {branch(false)} {turns()}")
+        console.println("{borrowed()} {given()} {rows()[0].name.length()} {rows()[1].at} {own()}")
+        console.println("{lent()} {queued()} {captured()} {received()}")
+    }
+}
+
+// expect-stdout: 39 39 40 39 1 3
+// expect-stdout: 78 39 39 2 46
+// expect-stdout: 2 1 2 1
+// expect-stdout: 39 39 40 39 1 3
+// expect-stdout: 78 39 39 2 46
+// expect-stdout: 2 1 2 1

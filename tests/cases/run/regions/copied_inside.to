@@ -1,0 +1,125 @@
+// What changes a value inside another makes what is around it its own first,
+// and a shared one is copied to the heap: left inside a value of the function's
+// region, which lets go of nothing it holds, the copy was lost, one at each
+// call. It was so with `clear` on an array inside another, in the field of a
+// record and in each that `for mut` lends; with a `match` that takes a value
+// out of a shared box inside another; and with a vector that stores its lanes
+// in an array, which copies the array itself too when it is shared or is the
+// program's data. An array assigned inside another, and one emptied whole, lost
+// nothing.
+import std.console
+import std.simd
+
+type Row = {
+    names: Array[Int]
+    n: Int
+}
+
+type Tree = {
+    name: String
+    left: Tree?
+}
+
+fn quiet() {}
+
+fn text(n: Int): String {
+    defer quiet()
+    "a text that is long enough to count, number {n}"
+}
+
+fn nested(n: Int): Int {
+    defer quiet()
+    let inner = [[n, n + 1], [n]]
+    var held = [inner, inner]
+    held[0][1].clear()
+    held[0][1].length() + held[1][1].length() + held[0][0].length()
+}
+
+fn assigned(n: Int): Int {
+    defer quiet()
+    let inner = [[n, n + 1], [n]]
+    var held = [inner, inner]
+    held[0][1] = []
+    held[0][1].length() + held[1][1].length() + held[0][0].length()
+}
+
+fn field(n: Int): Int {
+    defer quiet()
+    let inner = [Row { names: [n], n: n }]
+    var held = [inner, inner]
+    held[0][0].names.clear()
+    held[0][0].names.length() + held[1][0].names.length()
+}
+
+fn each(n: Int): Int {
+    defer quiet()
+    let inner = [[n, n + 1], [n]]
+    var held = [inner, inner]
+    for mut rows in held {
+        rows[0].clear()
+    }
+    held[0][0].length() + held[1][1].length()
+}
+
+fn taken(n: Int): Int {
+    defer quiet()
+    let inner: Tree? = Tree { name: text(n), left: none }
+    let kept = [inner, inner]
+    match (Tree { name: "top", left: Tree { name: "mid", left: inner } }) {
+        Tree { name: _, left: some(Tree { name: _, left: some(Tree { name: name, left: _ }) }) } => {
+            name.length() + kept.length()
+        }
+        _ => 0
+    }
+}
+
+fn node(n: Int): Tree? {
+    defer quiet()
+    let inner: Tree? = Tree { name: text(n), left: none }
+    Tree { name: "mid", left: Tree { name: "low", left: inner } }
+}
+
+fn given(n: Int): Int {
+    defer quiet()
+    let all = node(n)
+    let kept = [all, all]
+    match all {
+        some(Tree { name: _, left: some(Tree { name: _, left: some(Tree { name: name, left: _ }) }) }) => {
+            name.length() + kept.length()
+        }
+        _ => 0
+    }
+}
+
+fn lanes(n: Int): Int {
+    defer quiet()
+    let seven = simd.Vector128[Int].all(7)
+    var data = [1, 2]
+    seven.store(mut data, at: 0)
+    let first = [n, n + 1]
+    var second = first
+    seven.store(mut second, at: 0)
+    var held = [first, first]
+    seven.store(mut held[0], at: 0)
+    let all = [data, first, second, held[0], held[1]]
+    all[0][0] + all[1][1] + all[2][0] + all[3][0] + all[4][1]
+}
+
+fn whole(n: Int): Int {
+    defer quiet()
+    var held = [n, n + 1]
+    let before = held.length()
+    held.clear()
+    before + held.length()
+}
+
+fn main() {
+    for n in 0..2 {
+        console.println(
+            "{nested(n)} {assigned(n)} {field(n)} {each(n)} {taken(n)} {given(n)} {lanes(n)} {whole(n)}",
+        )
+    }
+}
+
+// expect-stdout: 3 3 1 1 47 47 23 2
+// expect-stdout: 3 3 1 1 47 47 25 2
