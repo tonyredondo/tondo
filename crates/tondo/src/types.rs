@@ -1857,7 +1857,10 @@ impl Types {
 
     /// A `Vector[T]` or a `Mask[T]` that is this type or part of it.
     pub fn reaches_widest(&self, ty: Ty) -> Option<Ty> {
-        let (mut seen, mut pending) = (vec![ty], vec![ty]);
+        if !self.widest {
+            return None;
+        }
+        let (mut seen, mut pending) = (FastSet::from_iter([ty]), vec![ty]);
         while let Some(current) = pending.pop() {
             let repr = self.repr(current);
             let parts = match self.kind(repr) {
@@ -1876,8 +1879,7 @@ impl Types {
                 },
             };
             for part in parts {
-                if !seen.contains(&part) {
-                    seen.push(part);
+                if seen.insert(part) {
                     pending.push(part);
                 }
             }
@@ -1887,7 +1889,7 @@ impl Types {
 
     /// The types a value of this type can refer to, itself included.
     pub(crate) fn reach(&self, ty: Ty) -> Vec<Ty> {
-        let (mut seen, mut pending) = (vec![ty], vec![ty]);
+        let (mut known, mut seen, mut pending) = (FastSet::from_iter([ty]), vec![ty], vec![ty]);
         while let Some(current) = pending.pop() {
             let repr = self.repr(current);
             let parts = match self.kind(repr) {
@@ -1904,7 +1906,7 @@ impl Types {
                 },
             };
             for part in parts {
-                if !seen.contains(&part) {
+                if known.insert(part) {
                     seen.push(part);
                     pending.push(part);
                 }
