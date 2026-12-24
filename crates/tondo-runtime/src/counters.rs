@@ -1,7 +1,7 @@
 //! The processor's counts of what the program runs outside the kernel, on
-//! every thread it has, which `tondo test --bench` reads over the samples
-//! of a benchmark (testing 10.4): instructions and cycles, and the branches
-//! it mispredicts and the reads that miss the first caches of data and of
+//! every thread it has and starts, which `tondo test --bench` reads over the
+//! samples of a benchmark (testing 10.4): instructions and cycles, and the
+//! branches it mispredicts and the reads that miss the first caches of data and of
 //! instructions, which explain a time that moves while the instructions do
 //! not, as where the code lies moves it. Linux's `perf_event_open`, where
 //! the system lets a program count itself; none elsewhere.
@@ -14,10 +14,18 @@ pub(crate) const EVENTS: usize = 5;
 pub(crate) type Counted = [Option<f64>; EVENTS];
 
 /// The counters of each thread, by event.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct Counters {
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     files: [Vec<i32>; EVENTS],
+    /// The threads the program had as they opened.
+    threads: Vec<i32>,
+    /// Whether they count the threads that those start, too.
+    inherit: bool,
 }
+
+/// How many times at most the counters open, and a benchmark counts, when a
+/// thread that may be left out started meanwhile.
+pub(crate) const AGAIN: usize = 5;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -47,19 +55,22 @@ mod linux {
     /// The time the counter was on, and the time it counted, which a
     /// processor with more counters asked than it has shares.
     const TIMES: u64 = 1 | 2;
+    /// The threads that the thread starts count with it, once they end too,
+    /// and the processes it starts do not: Linux 5.13.
+    const INHERIT: u64 = 1 << 1 | 1 << 35;
     const EXCLUDE_KERNEL: u64 = 1 << 5;
     const EXCLUDE_HYPERVISOR: u64 = 1 << 6;
     const CLOSE_ON_EXEC: u64 = 8;
 
-    /// A counter of `event` on the thread `tid`, counting from now, or the
-    /// system's error.
-    pub(super) fn open(tid: i32, (kind, config): (u32, u64)) -> Result<i32, i32> {
+    /// A counter of `event` on the thread `tid`, and with `inherit` on those
+    /// it starts, counting from now, or the system's error.
+    pub(super) fn open(tid: i32, (kind, config): (u32, u64), inherit: bool) -> Result<i32, i32> {
         let attr = Attr {
             kind,
             size: size_of::<Attr>() as u32,
             config,
             read_format: TIMES,
-            flags: EXCLUDE_KERNEL | EXCLUDE_HYPERVISOR,
+            flags: EXCLUDE_KERNEL | EXCLUDE_HYPERVISOR | if inherit { INHERIT } else { 0 },
             ..Attr::default()
         };
         let file =
@@ -126,21 +137,49 @@ mod linux {
     }
 }
 
+/// The program's threads.
+#[cfg(target_os = "linux")]
+fn threads() -> Option<Vec<i32>> {
+    let tasks = std::fs::read_dir("/proc/self/task").ok()?;
+    Some(tasks.flatten().filter_map(|task| task.file_name().to_str()?.parse().ok()).collect())
+}
+
 impl Counters {
-    /// Counters of every thread the program has, counting from now; none
-    /// when the system does not let it count its instructions. An event
-    /// the processor does not count is left out.
+    /// Counters of every thread the program has and of those that these
+    /// start, counting from now; none when the system does not let it
+    /// count its instructions. An event the processor does not count is
+    /// left out. A kernel that does not give a thread's counters to those
+    /// it starts counts without them, which `missed` tells.
     #[cfg(target_os = "linux")]
     pub(crate) fn start() -> Option<Counters> {
-        let mut counters = Counters { files: Default::default() };
+        Self::opened(true).or_else(|| Self::opened(false))
+    }
+
+    /// `start`, with or without the threads started from now on. When a
+    /// thread started as they opened, which may be counted or not, it opens
+    /// them again, once those are closed: both at once are more than a
+    /// processor has, which then shares its time among them.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn opened(inherit: bool) -> Option<Counters> {
+        for _ in 1..AGAIN {
+            let counters = Self::open(inherit)?;
+            if !counters.others() {
+                return Some(counters);
+            }
+        }
+        Self::open(inherit)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open(inherit: bool) -> Option<Counters> {
+        let mut counters = Counters { files: Default::default(), threads: threads()?, inherit };
         let mut counts = [true; EVENTS];
-        for task in std::fs::read_dir("/proc/self/task").ok()?.flatten() {
-            let Some(tid) = task.file_name().to_str().and_then(|tid| tid.parse().ok()) else { continue };
+        for &tid in &counters.threads {
             for (at, &event) in linux::EVENTS.iter().enumerate() {
                 if !counts[at] {
                     continue;
                 }
-                match linux::open(tid, event) {
+                match linux::open(tid, event, inherit) {
                     Ok(file) => counters.files[at].push(file),
                     // A thread that ended meanwhile, or ends, counts nothing.
                     Err(libc::ESRCH) => {}
@@ -170,6 +209,24 @@ impl Counters {
         None
     }
 
+    /// Whether the program has a thread that it did not have as they opened.
+    #[cfg(target_os = "linux")]
+    fn others(&self) -> bool {
+        threads().is_some_and(|now| now.iter().any(|tid| !self.threads.contains(tid)))
+    }
+
+    /// Whether the program has a thread that started since and they do not
+    /// count.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn missed(&self) -> bool {
+        !self.inherit && self.others()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn missed(&self) -> bool {
+        false
+    }
+
     /// What each event counted since the start, on every thread.
     #[cfg(target_os = "linux")]
     pub(crate) fn read(&self) -> Counted {
@@ -195,9 +252,7 @@ static SAMPLERS: std::sync::Mutex<Vec<(i32, i32)>> = std::sync::Mutex::new(Vec::
 #[cfg(target_os = "linux")]
 pub(crate) fn sample_instructions(period: u64) -> bool {
     let mut samplers = SAMPLERS.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else { return !samplers.is_empty() };
-    for task in tasks.flatten() {
-        let Some(tid) = task.file_name().to_str().and_then(|tid| tid.parse::<i32>().ok()) else { continue };
+    for tid in threads().unwrap_or_default() {
         if samplers.iter().any(|&(sampled, _)| sampled == tid) {
             continue;
         }
@@ -243,7 +298,7 @@ mod tests {
     /// calls may refuse whatever `perf_event_paranoid` says.
     #[test]
     fn counts_the_instructions_of_work() {
-        let allowed = linux::open(0, linux::EVENTS[0]).map(|file| unsafe { libc::close(file) }).is_ok();
+        let allowed = linux::open(0, linux::EVENTS[0], false).map(|file| unsafe { libc::close(file) }).is_ok();
         let Some(counters) = Counters::start() else {
             assert!(!allowed, "the system lets the program count itself");
             return;
@@ -255,5 +310,36 @@ mod tests {
         let [instructions, cycles, branches, ..] = counters.read();
         assert!(instructions.unwrap() > 1_000_000.0 && cycles.unwrap() > 0.0, "{instructions:?} {cycles:?} {sum}");
         assert!(branches.is_none_or(|branches| branches < 1_000_000.0), "{branches:?}");
+    }
+
+    /// What this thread's counter counts of `work`, or nothing where the
+    /// system does not open it.
+    fn counted(inherit: bool, work: impl FnOnce()) -> Option<f64> {
+        let file = linux::open(0, linux::EVENTS[0], inherit).ok()?;
+        work();
+        let count = linux::read(file);
+        unsafe { libc::close(file) };
+        count
+    }
+
+    /// A counter that passes to the threads its thread starts counts one
+    /// that ended before it is read, and no process.
+    #[test]
+    fn counts_the_threads_a_thread_starts_and_no_process() {
+        let thread = || {
+            let work = || (0..1_000_000u64).fold(0, |sum: u64, i| std::hint::black_box(sum.wrapping_add(i)));
+            std::thread::spawn(work).join().unwrap();
+        };
+        let process = || {
+            let count = "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done";
+            assert!(std::process::Command::new("sh").args(["-c", count]).status().unwrap().success());
+        };
+        // Before Linux 5.13 there is no such counter.
+        let Some(with) = counted(true, thread) else { return };
+        assert!(with > 1_000_000.0, "{with}");
+        let without = counted(false, thread).unwrap();
+        assert!(without < 1_000_000.0, "{without}");
+        let started = counted(true, process).unwrap();
+        assert!(started < 1_000_000.0, "{started}");
     }
 }

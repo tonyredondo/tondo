@@ -33,13 +33,16 @@ and Tondo's `--bench` count allocations the same way, each in its own
 allocator. The goal is every row at or under 1.0×.
 
 Where `perf` counts on the machine, the table also has the instructions
-and cycles of a run on each side, outside the kernel and on every thread:
-Tondo's from `--bench`, Go's from its test program run under `perf stat`
-so many times and twice as many, whose difference leaves out the start of
-the program and Go's first run. The instructions do not move with where
-the code lies, as the time does: a row slower in time with fewer
+and cycles of a run on each side, outside the kernel and on every thread,
+those that start in the run too: Tondo's from `--bench`, Go's from its
+test program run under `perf stat` so many times and twice as many, whose
+difference leaves out the start of the program and Go's first run. Go's
+also hold what the processes a run starts do, which Tondo's leave out: of
+the rows, only `processes/` starts any. The instructions do not move with
+where the code lies, as the time does: a row slower in time with fewer
 instructions than Go is slower for its cache misses, branches or layout,
-and one with more instructions does more work. Neither side's time pays
+or for what the kernel does for it, which neither side counts, and one
+with more instructions does more work. Neither side's time pays
 for the counting, which slows every switch of a thread it counts: Tondo
 counts in a round of its own after its samples, as Go in runs of its own.
 
@@ -79,13 +82,13 @@ for the task left ready; then every call returns, and the round waits
 until the workers are back to their number, so that no retirement is left
 for the next. What the wake for a retirement owed costs, with every other
 worker asleep, shows in its instructions and cycles; its time is mostly
-the waits'. The counters count the threads there as their round starts,
-after the samples: the workers given among them, not those the runtime
-adds after. A `tondo` before "Only a worker the runtime added retires"
-cannot run it: it lost a retirement some hundreds of rounds in, and the
-round, whose workers never came back to their number, failed after its
-ten seconds, so `--compiler` with such a revision ends in that failure,
-which is that loss, not the tool's.
+the waits'. The counters count the workers that the runtime adds in their
+round too, where the kernel is Linux 5.13 or later. A `tondo` before
+"Only a worker the runtime added retires" cannot run it: it lost a
+retirement some hundreds of rounds in, and the round, whose workers never
+came back to their number, failed after its ten seconds, so `--compiler`
+with such a revision ends in that failure, which is that loss, not the
+tool's.
 
 `bench/baselines/table.json` holds what `bench/tondo` measured with the
 release tondo of this table's commit, on its machine and in its

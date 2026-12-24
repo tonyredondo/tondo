@@ -17818,3 +17818,33 @@ makes at the same place, had the same hole where another task's panic or a
 passed deadline came as a case won: it answers there for the task's own panic
 only, and leaves the other to the next check, when the arm owns the value, as
 it already did for a call that gives a value nothing owns yet.
+
+## A benchmark counts the threads that start in its counted runs
+
+`tondo test --bench` opened its counters on the threads the program had, and
+then made the runs that they count. A thread that started among those runs was
+not counted, which "A benchmark counts the instructions of a run" took for a
+rare thing, of benchmarks that start threads of their own. It is not: the
+runtime starts one for its I/O pool whenever none is idle. `todo-api`'s row,
+whose SQLite works on that pool, read 12.0 to 12.7 million instructions now and
+then where it runs 13.6 to 13.8, on either side of a comparison, so that a
+regression could hide behind a low count as well as show where there was none.
+Of 264 runs watched, a thread started among the counted ones in one, and only
+that one read low. A row that starts a thread in every run never counted its
+work: `ffi/from a C thread 1000` said 1.8 thousand instructions for a thousand
+calls.
+
+The counters now pass from a thread to those it starts, with the `inherit` and
+`inherit_thread` of `perf_event_open`, and count a thread that ended before
+they are read. They do not pass to a process: the row is of the program. A
+thread that starts while they open may be counted or not, by the thread that
+started it, so they are opened again.
+
+A kernel before Linux 5.13 refuses `inherit_thread`. There the runs are made
+again when a thread that was not there is there at their end, four times more
+at most, as a program may start one each time. A thread that both starts and
+ends among them is not seen, and is left out as before.
+
+The counts of the rows that start threads are higher than those of a `tondo`
+before this, and than the table's, for the work that was left out and not for
+new work.

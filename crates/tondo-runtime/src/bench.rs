@@ -29,8 +29,10 @@ enum Phase {
     Warming(Duration),
     /// Takes the samples, each a batch of the same size.
     Sampling(usize),
-    /// Runs `COUNTED` batches at once, counting the processor's events.
-    Events,
+    /// Runs `COUNTED` batches at once, counting the processor's events, and
+    /// again, so many times at most, when a thread that started meanwhile
+    /// was not counted.
+    Events(usize),
     /// One run that counts and is not counted, so that a loop's region
     /// that kept its chunk from the batches before counts from the next
     /// turn on; the size of the batch after it.
@@ -254,23 +256,29 @@ pub unsafe extern "C" fn tondo_rt_bench_start(name: *const Str, location: *const
         None => Phase::Once,
     };
     let started = Instant::now();
-    state.bench = Some(Bench {
-        name,
-        phase,
-        batch: 0,
-        started,
-        samples: Vec::new(),
-        allocations: 0.0,
-        bytes: 0.0,
-        region_allocations: 0.0,
-        regions_set_up: 0.0,
-        regions_used: 0.0,
-        region_bytes: 0.0,
-        counters: None,
-        counted: None,
-        cuts_before: [0; CUTS * CLASSES],
-        cuts: Vec::new(),
-    });
+    state.bench = Some(Bench::new(name, phase, started));
+}
+
+impl Bench {
+    fn new(name: String, phase: Phase, started: Instant) -> Bench {
+        Bench {
+            name,
+            phase,
+            batch: 0,
+            started,
+            samples: Vec::new(),
+            allocations: 0.0,
+            bytes: 0.0,
+            region_allocations: 0.0,
+            regions_set_up: 0.0,
+            regions_used: 0.0,
+            region_bytes: 0.0,
+            counters: None,
+            counted: None,
+            cuts_before: [0; CUTS * CLASSES],
+            cuts: Vec::new(),
+        }
+    }
 }
 
 /// How long a benchmark warms up for: a tenth of its time, within reason.
@@ -326,12 +334,18 @@ pub extern "C" fn tondo_rt_bench_next() -> i64 {
             match bench.counters.is_some() {
                 true => {
                     bench.batch *= COUNTED;
-                    Phase::Events
+                    Phase::Events(super::counters::AGAIN - 1)
                 }
                 false => count_allocations(bench),
             }
         }
-        Phase::Events => {
+        Phase::Events(left) if left > 0 && bench.counters.as_ref().is_some_and(|counters| counters.missed()) => {
+            // Closed before the others open (`Counters::opened`).
+            bench.counters = None;
+            bench.counters = super::counters::Counters::start();
+            Phase::Events(left - 1)
+        }
+        Phase::Events(_) => {
             let runs = bench.batch as f64;
             let counted = bench.counters.take().map(|counters| counters.read());
             bench.counted = counted.map(|counted| counted.map(|count| count.map(|count| count / runs)));
@@ -425,4 +439,33 @@ pub extern "C" fn tondo_rt_bench_end(completed: u8) {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_keep(value: i64) {
     std::hint::black_box(value);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    /// With counters that do not pass to a thread that starts, as on a
+    /// kernel before Linux 5.13, the runs among which one started are
+    /// counted again, with it.
+    #[test]
+    fn counts_again_the_runs_that_a_thread_started_in() {
+        let Some(counters) = crate::counters::Counters::opened(false) else { return };
+        let mut bench = Bench::new("row".to_owned(), Phase::Events(1), Instant::now());
+        (bench.batch, bench.counters) = (10, Some(counters));
+        STATE.lock().unwrap().bench = Some(bench);
+        let ((starts, started), (end, ended)) = (channel(), channel::<()>());
+        let thread = std::thread::spawn(move || {
+            starts.send(()).unwrap();
+            let _ = ended.recv();
+        });
+        started.recv().unwrap();
+        let runs = tondo_rt_bench_next();
+        let bench = STATE.lock().unwrap().bench.take().unwrap();
+        drop(end);
+        thread.join().unwrap();
+        assert_eq!(runs, 10);
+        assert!(matches!(bench.phase, Phase::Events(0)) && bench.counters.is_some() && bench.counted.is_none());
+    }
 }

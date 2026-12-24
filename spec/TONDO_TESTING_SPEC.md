@@ -2520,15 +2520,19 @@ medida falla, `bench` da su error sin hacer otra:
 3. Toma las muestras: el tiempo de cada tanda entre sus ejecuciones, sin
    nada que lo cuente.
 4. En Linux, si el sistema deja que un programa se cuente a sí mismo
-   (`kernel.perf_event_paranoid` de 2 o menos), ejecuta tantas ejecuciones
-   como cinco muestras contando lo que el procesador ejecuta del programa
-   fuera del kernel, en todos los hilos que tiene al empezarlas: las
-   instrucciones y los ciclos, los saltos que predice mal y las lecturas que
+   (`kernel.perf_event_paranoid` de 2 o menos), ejecuta tantas ejecuciones como
+   cinco muestras contando lo que el procesador ejecuta del programa fuera del
+   kernel, en todos los hilos que tiene al empezarlas y en los que empiecen
+   mientras tanto, aunque ya hayan acabado, y no en los procesos que arranque:
+   las instrucciones y los ciclos, los saltos que predice mal y las lecturas que
    fallan en la primera caché de datos y en la de instrucciones, las que el
    procesador cuenta. Las cuenta aparte de las muestras porque contarlas hace
    más lento cada cambio de hilo de los que cuenta: el tiempo es el del
    programa. Las instrucciones no cambian con dónde cae el código, como sí el
-   tiempo; los fallos dicen por qué cambió el tiempo cuando ellas no.
+   tiempo; los fallos dicen por qué cambió el tiempo cuando ellas no. Donde el
+   kernel no pasa los contadores a los hilos nuevos, como antes de Linux 5.13,
+   repite esas ejecuciones, cuatro veces como mucho, si al acabarlas hay un hilo
+   que no estaba.
 5. Ejecuta una tanda más, que cuenta las asignaciones de memoria y sus bytes:
    las del heap y, aparte, los valores que hacen las regiones (7.18 del
    toolchain). Antes ejecuta el cuerpo una vez contando, sin que cuente, para

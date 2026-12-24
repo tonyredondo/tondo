@@ -3467,6 +3467,18 @@ test plain {
 /// a container's filter of system calls may refuse whatever
 /// `perf_event_paranoid` says.
 fn counts_itself() -> bool {
+    opens_a_counter(0)
+}
+
+/// Whether it does with counters that pass to the threads a thread starts,
+/// and not to processes: `inherit` and `inherit_thread`, from Linux 5.13.
+fn counts_its_threads() -> bool {
+    opens_a_counter(1 << 1 | 1 << 35)
+}
+
+/// Whether the system opens a counter of the instructions the calling
+/// thread runs outside the kernel, with those flags too.
+fn opens_a_counter(flags: u64) -> bool {
     #[cfg(target_os = "linux")]
     {
         /// `perf_event_attr` as its first version lays it out.
@@ -3481,14 +3493,47 @@ fn counts_itself() -> bool {
             wakeup: [u32; 2],
             config1: u64,
         }
-        let attr = Attr { size: size_of::<Attr>() as u32, config: 1, flags: 1 << 5 | 1 << 6, ..Attr::default() };
+        let flags = flags | 1 << 5 | 1 << 6;
+        let attr = Attr { size: size_of::<Attr>() as u32, config: 1, flags, ..Attr::default() };
         let file = unsafe { libc::syscall(libc::SYS_perf_event_open, &attr as *const Attr, 0, -1i32, -1i32, 8u64) };
         if file >= 0 {
             unsafe { libc::close(file as i32) };
             return true;
         }
     }
+    let _ = flags;
     false
+}
+
+/// A benchmark counts what the threads that start in its counted runs do,
+/// ended before the count is read: here each run starts one from C, which
+/// takes a million steps.
+#[test]
+fn counts_the_instructions_of_threads_that_start_in_a_run() {
+    if !counts_its_threads() || common::command("cc").arg("--version").output().is_err() {
+        return;
+    }
+    let tests = "import std.ffi\nimport std.testing\n\nextern fn steps_of_a_thread(times: ffi.CLong): ffi.CLong\n\n\
+        test threads {\n    _ = testing.bench(\"a thread\", () => unsafe { steps_of_a_thread(1_000_000) })\n}\n";
+    let dir = project("benchmark-threads", tests);
+    let source = "#include <pthread.h>\n\nstatic void *run(void *argument) {\n    \
+        for (volatile long i = 0; i < *(long *)argument; i++) {}\n    return 0;\n}\n\n\
+        long steps_of_a_thread(long times) {\n    pthread_t thread;\n    \
+        if (pthread_create(&thread, 0, run, &times)) return 1;\n    return pthread_join(thread, 0);\n}\n";
+    std::fs::write(dir.join("steps.c"), source).unwrap();
+    let tools: [(&str, &[&str]); 2] =
+        [("cc", &["-c", "steps.c", "-o", "steps.o"]), ("ar", &["rc", "libsteps.a", "steps.o"])];
+    for (tool, args) in tools {
+        let made = common::command(tool).args(args).current_dir(&dir).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    }
+    let manifest = "[package]\nname = \"app\"\n\n[native]\nlibraries = [\"libsteps.a\"]\n";
+    std::fs::write(dir.join("tondo.toml"), manifest).unwrap();
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--bench", "--bench-time", "0.05", "--test-format", "json"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let row = &report["tests"][0]["attempts"][0]["benchmarks"][0];
+    assert!(row["instructions_per_op"].as_f64().unwrap() > 1_000_000.0, "{row}");
 }
 
 /// Where the system lets a program count itself, a benchmark counts the
