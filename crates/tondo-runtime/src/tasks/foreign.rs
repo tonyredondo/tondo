@@ -108,6 +108,8 @@ pub(super) fn in_c_ended(kept: &Kept) {
     // `calls` counts entries and exits, all made.
     ENDED_C_CALLS.fetch_add(state.calls.swap(0, Ordering::SeqCst) / 2, Ordering::SeqCst);
     state.replaced.store(false, Ordering::SeqCst);
+    // C may end its thread inside a call of its own.
+    state.depth.store(0, Ordering::SeqCst);
     SPARE_CALLERS.lock().unwrap_or_else(|e| e.into_inner()).push(state);
 }
 

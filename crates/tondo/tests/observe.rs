@@ -1421,9 +1421,11 @@ fn a_fault_that_was_sent_ends_the_first_process_of_a_container() {
 /// Functions of C that call the program back: one built without frame
 /// pointers that leaves the register as it is, so that a walk by them
 /// passes the function that called it, and on x86-64 Linux one that uses it
-/// for a value, where the walk ends.
+/// for a value, where the walk ends. The last one faults once the program
+/// has returned to it.
 const CALLS_BACK: &str = r#"
 __attribute__((optimize("omit-frame-pointer"))) int kept(int (*f)(int), int n) { return f(n) + 1; }
+int breaks(int (*f)(int), int n) { return f(n) + *(volatile int *)16; }
 #if defined(__x86_64__) && defined(__linux__)
 __asm__(".text\n.globl ended\nended:\n push %rbp\n mov %rdi, %rax\n mov %esi, %edi\n"
         " mov $1, %ebp\n call *%rax\n pop %rbp\n ret\n");
@@ -1440,7 +1442,12 @@ import std.profile
 
 extern fn kept(f: extern fn(ffi.CInt): ffi.CInt, n: ffi.CInt): ffi.CInt
 extern fn ended(f: extern fn(ffi.CInt): ffi.CInt, n: ffi.CInt): ffi.CInt
+extern fn breaks(f: extern fn(ffi.CInt): ffi.CInt, n: ffi.CInt): ffi.CInt
 extern fn nowhere(): ffi.CString
+
+fn broken() {
+    panic("spawned under C")
+}
 
 fn work(n: Int): Int {
     var text = ""
@@ -1459,6 +1466,11 @@ fn back(n: ffi.CInt): ffi.CInt {
                 _ = work(2_000 + i)
             }
         }
+        5 => {}
+        6 => {
+            _ = unsafe { breaks(back, 5) }
+        }
+        7 => (spawn broken()).wait()
         _ => console.println(unsafe { ffi.fromCString(nowhere()) })
     }
     0
@@ -1467,6 +1479,8 @@ fn back(n: ffi.CInt): ffi.CInt {
 fn outer(way: String, n: ffi.CInt) {
     if way == "ended" {
         _ = unsafe { ended(back, n) }
+    } else if way == "breaks" {
+        _ = unsafe { breaks(back, n) }
     } else {
         _ = unsafe { kept(back, n) }
     }
@@ -1482,7 +1496,8 @@ fn main() {
 /// The running task's own stack goes through C built without frame
 /// pointers: a profile it takes, the report and the dump of its panic, and
 /// those of a fault in the runtime, which the function that C called back
-/// called, name every function on both sides of the call of C.
+/// called, name every function on both sides of the call of C, as the origin
+/// of a task spawned there does.
 #[test]
 fn a_running_task_shows_its_stack_through_c() {
     let Some(dir) = built_with_c("through-c", CALLS_BACK, CALLED_BACK, &[]) else { return };
@@ -1491,7 +1506,7 @@ fn a_running_task_shows_its_stack_through_c() {
         frames.iter().all(|frame| rest.split_once(frame).map(|(_, after)| rest = after).is_some())
     };
     for way in ["kept", "ended"] {
-        for (n, what) in [("1", "profile"), ("2", "panic"), ("3", "fault")] {
+        for (n, what) in [("1", "profile"), ("2", "panic"), ("3", "fault"), ("7", "spawned")] {
             let dumps = dir.join(format!("dumps-{way}-{what}"));
             let mut command = common::command(dir.join("app"));
             command.args([way, n]).env("TONDO_DUMP", &dumps).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1502,7 +1517,11 @@ fn a_running_task_shows_its_stack_through_c() {
                 assert!(in_order(&stdout, ["main;", "outer;", "back;"]), "{way}: {stdout}{stderr}");
                 continue;
             }
-            assert!(in_order(&stderr, ["\n  back ", "\n  outer ", "\n  main "]), "{way}, {what}: {stderr}");
+            let shown = match what {
+                "spawned" => stderr.split_once("in a task spawned at:").expect("an origin").1,
+                _ => &stderr,
+            };
+            assert!(in_order(shown, ["\n  back ", "\n  outer ", "\n  main "]), "{way}, {what}: {stderr}");
             let dump = dumps_in(&dumps).pop().expect("a dump");
             let dump: Value = serde_json::from_slice(&std::fs::read(dump).unwrap()).unwrap();
             let task = dump["tasks"].as_array().unwrap().iter().find(|task| task["main"] == true).unwrap();
@@ -1516,6 +1535,27 @@ fn a_running_task_shows_its_stack_through_c() {
             }
             assert!(in_order(&functions, ["back;", "outer;", "main;"]), "{way}, {what}: {functions}");
         }
+    }
+}
+
+/// Once a function that it called back has returned, C is C again: a fault
+/// there says so, and names what called it, also where that is itself a
+/// function that C called back.
+#[test]
+fn a_fault_after_a_callback_returns_is_inside_c() {
+    let Some(dir) = built_with_c("after-callback", CALLS_BACK, CALLED_BACK, &[]) else { return };
+    for (n, frames) in [("5", "outer main"), ("6", "back outer main")] {
+        let mut command = common::command(dir.join("app"));
+        command.args(["breaks", n]).env("TONDO_DUMP", "off").stdout(Stdio::piped()).stderr(Stdio::piped());
+        let output = common::ended(command.spawn().unwrap(), "after-callback");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("fatal: SIGSEGV: invalid memory access at 0x10, inside a function of C"), "{stderr}");
+        let named: Vec<&str> = stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("  ")?.split(' ').next())
+            .filter(|name| ["back", "outer", "main"].contains(name))
+            .collect();
+        assert_eq!(named.join(" "), frames, "{stderr}");
     }
 }
 
