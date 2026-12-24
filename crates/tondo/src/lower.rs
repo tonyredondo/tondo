@@ -3766,15 +3766,16 @@ impl Builder<'_> {
             }
             hir::ExprKind::Index(base, index) => {
                 let array = self.expr(base);
-                let array = self.kept(array, &self.given_in(index), base);
+                // Read before its index runs (5.12), which may change it.
+                let array = self.kept(array, &self.changed_in(index), base);
                 let base = self.place_of(array, base.ty);
                 let index = self.index_local(index);
                 Operand::Copy(base.index(index, e.span))
             }
             hir::ExprKind::Slice(base, parts) => {
                 let array = self.expr(base);
-                let given: Vec<Changed> = parts.iter().flatten().flat_map(|part| self.given_in(part)).collect();
-                let base = self.kept(array, &given, base);
+                let changed: Vec<Changed> = parts.iter().flatten().flat_map(|part| self.changed_in(part)).collect();
+                let base = self.kept(array, &changed, base);
                 // Each bound is read at its turn: a later one may change it.
                 let mut bounds = self.in_order(parts.iter().flatten().map(|part| &**part)).into_iter();
                 let parts = parts.each_ref().map(|part| part.as_ref().and_then(|_| bounds.next()));

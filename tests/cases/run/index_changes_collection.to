@@ -1,0 +1,78 @@
+// A collection is read before its index, its key or the bounds of its slice
+// run, so one that changes it reads the element of the collection as it was.
+import std.console
+
+type Table = {
+    rows: Array[Array[Int]]
+    name: String
+}
+
+fn grow(items: var Array[Int]): Int {
+    items.insert(0, 9)
+    0
+}
+
+fn empty(items: var Array[Int]): Int {
+    items.clear()
+    1
+}
+
+fn more(m: var Map[Int, String]): Int {
+    m[1] = "new"
+    1
+}
+
+fn widen(table: var Table): Int {
+    table = Table { rows: [[0], [0]], name: "other" }
+    1
+}
+
+fn row(rows: var Array[Array[Int]]): Int {
+    rows.insert(0, [7, 8])
+    0
+}
+
+fn main() {
+    var items = [5, 2, 5]
+    console.println("{items[grow(var items)]} {items}")
+    console.println("{items.get(grow(var items))} {items}")
+    console.println("{items[grow(var items):]} {items}")
+    console.println("{items[:empty(var items)]} {items}")
+    items = [7, 8]
+    console.println("{items[empty(var items)]} {items}")
+    var names = [1: "old {items.length()}"]
+    console.println("{names[more(var names)]} {names}")
+    var table = Table { rows: [[1, 2], [3, 4 + items.length()]], name: "one" }
+    console.println("{table.rows[1][widen(var table)]} {table.name}")
+    table = Table { rows: [[1, 2], [3, 4]], name: "one" }
+    console.println("{table.rows[widen(var table)][1 - 1]} {table.name}")
+    let run = () {
+        var own = items
+        own.push(6)
+        own[grow(var own)]
+    }
+    console.println("{run()}")
+    // The row a loop goes over, lent or copied, is the one from before too.
+    var rows = [[1, 2]]
+    for ref x in rows[row(var rows)] {
+        console.println("lent {x}")
+    }
+    rows = [[3, 4]]
+    for x in rows[row(var rows)] {
+        console.println("copied {x} {rows.length()}")
+    }
+}
+
+// expect-stdout: 5 [9, 5, 2, 5]
+// expect-stdout: some(9) [9, 9, 5, 2, 5]
+// expect-stdout: [9, 9, 5, 2, 5] [9, 9, 9, 5, 2, 5]
+// expect-stdout: [9] []
+// expect-stdout: 8 []
+// expect-stdout: some(old 0) [1: new]
+// expect-stdout: 4 other
+// expect-stdout: 3 other
+// expect-stdout: 6
+// expect-stdout: lent 1
+// expect-stdout: lent 2
+// expect-stdout: copied 3 2
+// expect-stdout: copied 4 2

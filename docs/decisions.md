@@ -17587,6 +17587,28 @@ was there before any guard ran. `1 if big(own)` and then `own.name`, or
 begins now with what the guards before it may have left, as the code after an
 `if` whose condition gives it away does, so such a use is `E1401`.
 
+## A collection is read before its index runs
+
+`items[grow(var items)]` read the array that the index had changed, and
+`items[grow(var items):]` too, where `items.get(grow(var items))` and a map's
+`m[grow(var m)]` read the one before. The maintainer decided that the
+collection comes first, as everything goes from left to right, and 5.12 says
+so now. Only an index that may change its own collection has it copied, a
+count for an array; `items[i]` makes the code it made. Where the element is
+assigned, by `=`, by `+=` or lent with `var`, such an index is `E1403`, as it
+was with a map's key and with an array that is a field: there is no place left
+to write to that both read right. A `for` with `mut` or `var` bindings lends the
+elements so, and one with `ref` bindings reads them, from before the index.
+
+It is so for a collection that is not `Copy` too, by the maintainer's decision,
+as 16.3 says of a `ref` argument and of `self`, which a later argument may
+change without the call seeing it. What the index lets go of goes once the
+element is read. The limit is that an index which waits for that very thing to
+go, as for the channel of a `Sender` that it took out to close, waits for ever,
+as an argument does. Refusing it, E1403, for the index alone was written and
+left out: `all[f(var all)].n` would be refused where `g(ref all, f(var all))` is
+not.
+
 ## A way out lets go of what was made last first
 
 A `return`, a `?`, a `fail`, a panic or a cancellation let go of every value

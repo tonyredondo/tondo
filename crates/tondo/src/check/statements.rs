@@ -1558,11 +1558,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `E1403` when an index or key of a place changes what an earlier step
-    /// of it resolved, as `m[1, default: [:]][replace(var m), default: 0]`
-    /// does to the entry of `1` (16.3): the place is resolved left to right.
+    /// `E1403` when an index or key of a place changes the collection it is
+    /// of, as in `items[grow(var items)] = 1`, or what an earlier step of it
+    /// resolved, as `m[1, default: [:]][replace(var m), default: 0]` does to
+    /// the entry of `1` (5.12, 16.3): the place is resolved left to right.
     fn changes_itself(&mut self, place: &hir::Place, span: Span) -> bool {
-        let conflict = (1..place.path.len()).find_map(|at| {
+        let conflict = (0..place.path.len()).find_map(|at| {
             let resolved = [(hir::Place { local: place.local, path: place.path[..at].to_vec() }, None)];
             // The change that says most: of what they reached before one of a
             // part of it, and one that is sure before one that may be.
@@ -2115,17 +2116,20 @@ impl<'a> Checker<'a> {
             self.diags.error("E1206", span, message);
             return None;
         }
-        // The collection is evaluated once: a place with fixed indices.
-        let place = if exclusive {
-            self.loan_place(cx, source, "lending its elements as `mut` or `var`", false, false)?
-        } else {
-            let Some(place) = hir::Place::of(source) else {
+        if !exclusive {
+            let Some(place) = hir::Place::of(source.clone()) else {
                 let message = "a `for` with `ref` bindings borrows its collection, which must be a binding or part of one; bind it first";
                 self.diags.error("E1206", span, message);
                 return None;
             };
-            place
-        };
+            let (pattern, body) = self.borrowed_turn(cx, pattern, (element, ty), body, (place, LentTo::Loop));
+            return Some(hir::Stmt::ForEach { pattern, source, body });
+        }
+        // The collection is evaluated once: a place with fixed indices.
+        let place = self.loan_place(cx, source, "lending its elements as `mut` or `var`", false, false)?;
+        if self.changes_itself(&place, span) {
+            return None;
+        }
         let mut stmts = Vec::new();
         let mut path = Vec::new();
         for step in place.path {
@@ -2150,30 +2154,8 @@ impl<'a> Checker<'a> {
         }
         let place = hir::Place { local: place.local, path };
         let read = self.place_read(cx, &place, span);
-
-        cx.scopes.open();
-        let context = PatternContext { in_match: false, mutable: false, loans: Loans::Any };
-        let pattern = self.pattern(cx, pattern, element, context);
-        if let Some(missing) = crate::exhaust::refutation(&self.types, element, &pattern) {
-            let message = format!("this pattern can fail, for example on `{missing}`");
-            self.diags.error("E1201", pattern.span, message);
-        }
-        let map = matches!(self.types.kind(ty), TyKind::Map(..));
-        self.borrowed_bindings(cx, &pattern, map, false);
-        cx.lent.push((place.clone(), if exclusive { LentTo::LoopAlone } else { LentTo::Loop }));
-        cx.loops.push(false);
-        let mut body = self.turn_body(cx, body);
-        cx.loops.pop();
-        cx.lent.pop();
-        cx.scopes.close();
-        if !exclusive {
-            stmts.push(hir::Stmt::ForEach { pattern, source: read, body });
-            return Some(hir::Stmt::Expr(Self::mk(
-                hir::ExprKind::Block(hir::Block { stmts, tail: None, ty: Ty::UNIT }),
-                Ty::UNIT,
-                span,
-            )));
-        }
+        let lent = (place.clone(), LentTo::LoopAlone);
+        let (pattern, mut body) = self.borrowed_turn(cx, pattern, (element, ty), body, lent);
         // Each iteration binds the parts of the element at the next
         // position; the length cannot change while the loop runs.
         let (position, count) = (self.hidden_local(cx, Ty::INT), self.hidden_local(cx, Ty::INT));
@@ -2198,6 +2180,34 @@ impl<'a> Checker<'a> {
             Ty::UNIT,
             span,
         )))
+    }
+
+    /// The pattern and the body of a `for` that borrows the elements of a
+    /// collection of type `ty`, whose place is lent while the body runs.
+    fn borrowed_turn(
+        &mut self,
+        cx: &mut FnCx,
+        pattern: &ast::Pattern,
+        (element, ty): (Ty, Ty),
+        body: &ast::Block,
+        lent: (hir::Place, LentTo),
+    ) -> (hir::Pattern, hir::Block) {
+        cx.scopes.open();
+        let context = PatternContext { in_match: false, mutable: false, loans: Loans::Any };
+        let pattern = self.pattern(cx, pattern, element, context);
+        if let Some(missing) = crate::exhaust::refutation(&self.types, element, &pattern) {
+            let message = format!("this pattern can fail, for example on `{missing}`");
+            self.diags.error("E1201", pattern.span, message);
+        }
+        let map = matches!(self.types.kind(ty), TyKind::Map(..));
+        self.borrowed_bindings(cx, &pattern, map, false);
+        cx.lent.push(lent);
+        cx.loops.push(false);
+        let body = self.turn_body(cx, body);
+        cx.loops.pop();
+        cx.lent.pop();
+        cx.scopes.close();
+        (pattern, body)
     }
 
     /// Checks the bindings of a borrowed `for` header: one by value copies

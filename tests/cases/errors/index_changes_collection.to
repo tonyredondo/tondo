@@ -1,0 +1,59 @@
+// The place that is written is resolved from left to right: an index or a key
+// does not change the collection it is of.
+fn grow(items: var Array[Int]): Int {
+    items.insert(0, 9)
+    0
+}
+
+fn more(m: var Map[Int, Int]): Int {
+    m[1] = 1
+    1
+}
+
+fn take(n: var Int) {
+    n += 1
+}
+
+fn row(rows: var Array[Array[Int]]): Int {
+    rows.insert(0, [7, 8])
+    0
+}
+
+fn key(m: var Map[String, Array[Int]]): String {
+    m["a"] = [5]
+    "a"
+}
+
+fn main() {
+    var items = [5, 2, 5]
+    items[grow(var items)] = 1
+    items[grow(var items)] += 1
+    take(var items[grow(var items)])
+    var m = [1: 1]
+    m[more(var m), default: 0] += 1
+    var rows = [[1, 2]]
+    for var x in rows[row(var rows)] {
+        x += 1
+    }
+    for mut x in rows[row(var rows)] {
+        take(var x)
+    }
+    var lists = ["a": [1, 2]]
+    for var x in lists[key(var lists), default: []] {
+        x += 1
+    }
+    var i = 0
+    items[{
+        i += 1
+        i
+    }] =
+        i
+}
+
+// expect-error: E1403 an index or key of this place changes what the steps before it reached; evaluate it into a binding first
+// expect-error: E1403 an index or key of this place changes what the steps before it reached; evaluate it into a binding first
+// expect-error: E1403 an index or key of this place changes what the steps before it reached; evaluate it into a binding first
+// expect-error: E1403 an index or key of this place changes what the steps before it reached; evaluate it into a binding first
+// expect-error: E1403 an index or key of this place changes what the steps before it reached; evaluate it into a binding first
+// expect-error: E1403 an index or key of this place changes what the steps before it reached; evaluate it into a binding first
+// expect-error: E1403 an index or key of this place changes what the steps before it reached; evaluate it into a binding first

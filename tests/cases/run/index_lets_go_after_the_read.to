@@ -1,0 +1,51 @@
+// What an index lets go of, of the collection it is of, goes once the element
+// is read, and so does what an argument changes of one before it: each reads
+// what it had at its turn. So the channel of a parcel that is taken out closes
+// after the read, and a wait for that inside the index ends by its deadline.
+import std.console
+import std.time
+
+type Parcel = {
+    n: Int
+    alive: Sender[Unit]
+}
+
+fn packed(n: Int): (Parcel, Receiver[Unit]) {
+    let (alive, ends) = channel[Unit](1)
+    (Parcel { n, alive }, ends)
+}
+
+fn replaced(all: var Array[Parcel], ends: Receiver[Unit], next: Parcel): Int {
+    all.clear()
+    // Time is what is under test: the channel does not close meanwhile.
+    match within time.milliseconds(20) { ends.receive() } {
+        ok(_) => console.println("closed")
+        err(_) => console.println("held until the read")
+    }
+    all.push(next)
+    0
+}
+
+fn first(all: ref Array[Parcel], index: Int): Int {
+    all[index].n
+}
+
+fn main() {
+    let (one, ends) = packed(1)
+    let (two, _) = packed(2)
+    var all = [one]
+    console.println("{all[replaced(var all, ends, two)].n}")
+    console.println("{ends.isClosed()} {all[0].n}")
+    let (three, others) = packed(3)
+    let (four, _) = packed(4)
+    var more = [three]
+    console.println("{first(ref more, replaced(var more, others, four))}")
+    console.println("{others.isClosed()} {more[0].n}")
+}
+
+// expect-stdout: held until the read
+// expect-stdout: 1
+// expect-stdout: true 2
+// expect-stdout: held until the read
+// expect-stdout: 3
+// expect-stdout: true 4

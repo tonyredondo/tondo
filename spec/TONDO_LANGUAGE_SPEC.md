@@ -921,6 +921,11 @@ se escriben `sync.Queue[Job]()` o `sync.Map[String, Int]()`
 Toda evaluación es de izquierda a derecha:
 
 - Receptor antes que argumentos.
+- La colección antes que su índice, su clave o los límites de su slice, al leer
+  y al asignar: `items[grow(var items)]` lee el `items` de antes de `grow`, y
+  asignar ahí es `E1403`, porque el índice cambia la ubicación ya resuelta (13.8).
+  Lo que el índice suelta de esa colección se suelta cuando termina la lectura,
+  como lo que un argumento cambia del origen de otro anterior (16.3).
 - Argumentos en orden textual.
 - Los valores por defecto de los argumentos omitidos, después de todos los argumentos escritos y en el orden de sus parámetros (11.3).
 - Elementos de arrays, maps, records y literales `std.sync` en orden textual.
