@@ -206,6 +206,7 @@ impl<'a> Checker<'a> {
         if as_result && self.wait_as_result(&scrutinee) {
             return Self::error_expr(span);
         }
+        let looked_at = hir::Place::of(scrutinee.clone());
         let mut result = expected;
         let mut out = Vec::new();
         // An arm whose value is an empty literal, `[]`, before any other with
@@ -221,7 +222,11 @@ impl<'a> Checker<'a> {
                 PatternContext { in_match: true, mutable: false, loans: Loans::Shared },
             );
             let guard = arm.guard.as_ref().map(|guard| {
+                // The arms after it look at the same value (14.1).
+                let lent = cx.lent.len();
+                cx.lent.extend(looked_at.clone().map(|place| (place, LentTo::Match)));
                 let guard = self.expr(cx, guard, Some(Ty::BOOL));
+                cx.lent.truncate(lent);
                 self.coerce(guard, Ty::BOOL)
             });
             let body = match &arm.body {

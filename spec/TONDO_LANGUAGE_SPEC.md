@@ -5806,6 +5806,11 @@ records afines sin destruirlos. Durante un match de observación no se puede mov
 reasignar ni prestar con `mut` o `var` el origen por ninguna ruta; sí pueden
 invocarse operaciones `self`.
 
+En cualquiera de los tres modos, el guard de una rama no puede cambiar ni dar
+el valor que mira su `match`, tampoco una parte suya ni lo que lo contiene:
+cambiarlo es `E1403` y darlo, `E1401`. Se hace en el body de la rama, o el guard
+trabaja con una copia.
+
 Si el scrutinee se alcanza únicamente mediante un préstamo `ref`, `self`, `mut`
 o `var`, o mediante una proyección no propietaria como `Ref[T].value`, el modo
 consumo no está disponible porque esa ubicación no pertenece al `match`. Un

@@ -1257,9 +1257,8 @@ struct FnCx {
     /// The body of an `unsafe` function or closure, which may capture raw
     /// pointers.
     unsafe_body: bool,
-    /// Collections lent to the bindings of enclosing `for` loops (13.3),
-    /// and whether exclusively.
-    lent: Vec<(hir::Place, bool)>,
+    /// Places lent around this one, and to what.
+    lent: Vec<(hir::Place, LentTo)>,
     /// The `ref`, `mut` and `var` bindings of patterns, as opposed to
     /// parameters.
     loan_bindings: HashSet<LocalId>,
@@ -1502,9 +1501,19 @@ fn loan_kind(pattern: &ast::Pattern) -> Option<bool> {
     found
 }
 
-/// Whether a use of `place` overlaps a collection lent to the bindings of
-/// an enclosing `for`, and then whether that loan is exclusive.
-fn lent_conflict<'c>(cx: &'c FnCx, place: &hir::Place) -> Option<(&'c hir::Place, bool)> {
+/// What a place is lent to, the one that refuses most last.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum LentTo {
+    /// The `ref` bindings of a `for` (13.3), whose collection does not change.
+    Loop,
+    /// The `match` whose guard is checked, until it chooses an arm (14.1).
+    Match,
+    /// The `mut` or `var` bindings of a `for`: it is not read either.
+    LoopAlone,
+}
+
+/// Whether a use of `place` overlaps one that is lent, and to what.
+fn lent_conflict<'c>(cx: &'c FnCx, place: &hir::Place) -> Option<(&'c hir::Place, LentTo)> {
     let overlaps = |lent: &hir::Place| {
         lent.local == place.local
             && lent.path.iter().zip(&place.path).all(|steps| match steps {
@@ -1515,7 +1524,7 @@ fn lent_conflict<'c>(cx: &'c FnCx, place: &hir::Place) -> Option<(&'c hir::Place
                 _ => true,
             })
     };
-    cx.lent.iter().filter(|(lent, _)| overlaps(lent)).max_by_key(|(_, exclusive)| *exclusive).map(|(l, e)| (l, *e))
+    cx.lent.iter().filter(|(lent, _)| overlaps(lent)).max_by_key(|(_, to)| *to).map(|(lent, to)| (lent, *to))
 }
 
 /// `E1001` for an unknown type, pointing names of other languages at

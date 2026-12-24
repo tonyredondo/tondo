@@ -1,0 +1,133 @@
+// The arms after a guard look at the same value, so a guard does not change
+// it, nor a part of it or what holds it.
+enum Shape {
+    Text(String)
+    Many(Array[Int])
+}
+
+type Holder = {
+    shape: Shape
+    size: Int
+}
+
+fn become(shape: var Shape, other: Shape): Bool {
+    shape = other
+    false
+}
+
+fn next(n: var Int): Int {
+    n += 1
+    n
+}
+
+fn looked(start: Shape, other: Shape): String {
+    var shape = start
+    match shape {
+        Text(text) if become(var shape, other) => "guarded {text}"
+        Text(text) => "text {text}"
+        Many(items) => "many {items}"
+    }
+}
+
+fn assigned(start: Shape): String {
+    var shape = start
+    match shape {
+        Many(_) if {
+            shape = Shape.Text("")
+            false
+        } =>
+            "guarded"
+        Text(text) => "text {text}"
+        Many(items) => "many {items}"
+    }
+}
+
+fn number(start: Int): String {
+    var n = start
+    match n {
+        1 if next(var n) > 2 => "past"
+        2 => "two"
+        _ => "other"
+    }
+}
+
+fn whole(start: Holder): String {
+    var holder = start
+    match holder.shape {
+        Many(_) if {
+            holder = Holder { shape: Shape.Text(""), size: 0 }
+            false
+        } =>
+            "guarded"
+        Many(items) => "many {items}"
+        Text(text) => "text {text}"
+    }
+}
+
+fn part(start: Array[Int]): String {
+    var items = start
+    match items {
+        [1, ..] if {
+            items[0] = 2
+            false
+        } =>
+            "one"
+        [_, _] if next(var items[1]) > 2 => "two"
+        _ if {
+            items.push(4)
+            false
+        } =>
+            "more"
+        _ => "other"
+    }
+}
+
+fn element(start: Array[Shape], n: Int): String {
+    var all = start
+    match all[n] {
+        Many(_) if become(var all[0], Shape.Text("")) => "guarded"
+        Many(items) => "many {items}"
+        Text(text) => "text {text}"
+    }
+}
+
+// What the match does not look at may change, a field beside it too, and so
+// may what it looked at, once an arm is chosen.
+fn allowed(start: Holder): String {
+    var holder = start
+    var seen = 0
+    match holder.shape {
+        Many(_) if next(var seen) + next(var holder.size) > 9 => "guarded"
+        Many(items) => {
+            holder.shape = Shape.Text("was {items}")
+            "many {items} {seen}"
+        }
+        Text(text) => {
+            _ = become(var holder.shape, Shape.Many([]))
+            "text {text}"
+        }
+    }
+}
+
+fn copied(start: Shape): String {
+    var shape = start
+    match shape {
+        Many(_) if {
+            var copy = shape
+            become(var copy, Shape.Text(""))
+        } =>
+            "guarded"
+        _ => "other"
+    }
+}
+
+fn main() {}
+
+// expect-error: E1403 the `match` looks at `shape` until it chooses an arm, so a guard cannot change it: change it in the arm's body, or have the guard work on a copy
+// expect-error: E1403 the `match` looks at `shape` until it chooses an arm, so a guard cannot change it: change it in the arm's body, or have the guard work on a copy
+// expect-error: E1403 the `match` looks at `n` until it chooses an arm, so a guard cannot change it: change it in the arm's body, or have the guard work on a copy
+// expect-error: E1403 the `match` looks at `holder.shape` until it chooses an arm, so a guard cannot change it: change it in the arm's body, or have the guard work on a copy
+// expect-error: E1403 the `match` looks at `items` until it chooses an arm, so a guard cannot change it: change it in the arm's body, or have the guard work on a copy
+// expect-error: E1403 the `match` looks at `items` until it chooses an arm, so a guard cannot change it: change it in the arm's body, or have the guard work on a copy
+// expect-error: E1403 the `match` looks at `items` until it chooses an arm, so a guard cannot change it: change it in the arm's body, or have the guard work on a copy
+// expect-error: E1403 the `match` looks at `all[..]` until it chooses an arm, so a guard cannot change it: change it in the arm's body, or have the guard work on a copy

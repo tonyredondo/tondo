@@ -4582,9 +4582,11 @@ impl<'a> Checker<'a> {
         };
         steps.reverse();
         let place = hir::Place { local, path: steps };
-        if let Some((lent, false)) = lent_conflict(cx, &place) {
+        if let Some((lent, to)) = lent_conflict(cx, &place)
+            && to != LentTo::LoopAlone
+        {
             let lent = self.place_name(cx, lent);
-            self.lent_error(&lent, false, span);
+            self.lent_error(&lent, to, span);
         }
         let hir::Place { local, path: steps } = place;
         if Some(local) == cx.env

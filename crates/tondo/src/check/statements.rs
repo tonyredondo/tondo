@@ -2160,7 +2160,7 @@ impl<'a> Checker<'a> {
         }
         let map = matches!(self.types.kind(ty), TyKind::Map(..));
         self.borrowed_bindings(cx, &pattern, map, false);
-        cx.lent.push((place.clone(), exclusive));
+        cx.lent.push((place.clone(), if exclusive { LentTo::LoopAlone } else { LentTo::Loop }));
         cx.loops.push(false);
         let mut body = self.turn_body(cx, body);
         cx.loops.pop();
@@ -2257,13 +2257,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Reports a write to a place that overlaps a collection lent to the
-    /// bindings of an enclosing `for`.
+    /// Reports a write to a place that overlaps one that is lent.
     pub(super) fn check_lent_write(&mut self, cx: &FnCx, local: LocalId, path: &[hir::PlaceStep], span: Span) {
         let place = hir::Place { local, path: path.to_vec() };
-        if let Some((lent, exclusive)) = lent_conflict(cx, &place) {
+        if let Some((lent, to)) = lent_conflict(cx, &place) {
             let lent = self.place_name(cx, lent);
-            self.lent_error(&lent, exclusive, span);
+            self.lent_error(&lent, to, span);
         }
     }
 
@@ -2286,10 +2285,10 @@ impl<'a> Checker<'a> {
     /// `mut` or `var` bindings of an enclosing `for`.
     pub(super) fn check_lent_read(&mut self, cx: &FnCx, value: &hir::Expr, span: Span) {
         if let Some(place) = hir::Place::of(value.clone())
-            && let Some((lent, true)) = lent_conflict(cx, &place)
+            && let Some((lent, to @ LentTo::LoopAlone)) = lent_conflict(cx, &place)
         {
             let lent = self.place_name(cx, lent);
-            self.lent_error(&lent, true, span);
+            self.lent_error(&lent, to, span);
         }
     }
 
@@ -2329,16 +2328,22 @@ impl<'a> Checker<'a> {
         name
     }
 
-    /// Reports a use of a collection that the bindings of an enclosing
-    /// `for` borrow (13.3): any use while they borrow it exclusively, and a
-    /// change while they observe it.
-    pub(super) fn lent_error(&mut self, name: &str, exclusive: bool, span: Span) {
-        let message = if exclusive {
-            format!(
+    /// Reports a use of a place that is lent: any use of a collection that
+    /// the bindings of a `for` borrow exclusively (13.3), a change of one that
+    /// they observe, and a change of what a `match` looks at, in a guard.
+    pub(super) fn lent_error(&mut self, name: &str, to: LentTo, span: Span) {
+        let message = match to {
+            LentTo::LoopAlone => format!(
                 "`{name}` is lent to the `mut` or `var` bindings of the loop until it ends; reach its elements through them"
-            )
-        } else {
-            format!("`{name}` is lent to the `ref` bindings of the loop until it ends, so it cannot change inside it")
+            ),
+            LentTo::Loop => {
+                format!(
+                    "`{name}` is lent to the `ref` bindings of the loop until it ends, so it cannot change inside it"
+                )
+            }
+            LentTo::Match => format!(
+                "the `match` looks at `{name}` until it chooses an arm, so a guard cannot change it: change it in the arm's body, or have the guard work on a copy"
+            ),
         };
         self.diags.error("E1403", span, message);
     }

@@ -203,6 +203,25 @@ fn main() {
 }
 ```
 
+A guard neither changes (`E1403`) nor gives away (`E1401`) the value its
+`match` looks at. Do it in the arm's body, or on a copy:
+
+```tondo error E1403
+fn grow(items: var Array[Int]): Bool {
+    items.push(1)
+    items.length() > 3
+}
+
+fn main() {
+    var items = [1, 2]
+    match items {
+        [] => {}
+        _ if grow(var items) => {}
+        _ => {}
+    }
+}
+```
+
 A fallible call's result must be used: `?`, `match`, or `_ = call()`.
 
 ```tondo error E1303

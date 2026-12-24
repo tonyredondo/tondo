@@ -1,0 +1,112 @@
+// A `match` on a value that a block, an `if`, another `match`, a slice or a
+// tuple gives looks at that value, which no guard can reach: a guard may change
+// or give away what it was read from, and the arms after it still look at the
+// value the match began with.
+import std.console
+
+enum Kind {
+    Text(String)
+    Many(Array[Int])
+}
+
+type Own = {
+    name: String
+    kind: Kind
+    parts: Array[String]
+    out: Sender[Int]
+}
+
+fn lose(own: Own): Bool {
+    defer quiet()
+    own.parts.isEmpty()
+}
+
+fn become(name: var String, other: String): Bool {
+    name = other
+    false
+}
+
+fn quiet() {}
+
+fn block(own: Own): String {
+    match ({ own.name }) {
+        "no" => "no"
+        _ if lose(own) => "lost"
+        name => "block {name}"
+    }
+}
+
+fn nested(own: Own): String {
+    match match own.kind {
+        Text(text) => text
+        Many(_) => own.name
+    } {
+        "no" => "no"
+        _ if lose(own) => "lost"
+        name => "nested {name}"
+    }
+}
+
+fn chosen(own: Own): String {
+    match if own.name == "" { [] } else { own.parts } {
+        [] => "no"
+        [_, ..] if lose(own) => "lost"
+        [first, ..rest] => "chosen {first} {rest}"
+    }
+}
+
+fn variant(own: Own): String {
+    match ({ own.kind }) {
+        Many(_) if lose(own) => "lost"
+        Many(items) => "variant {items}"
+        Text(text) => "variant {text}"
+    }
+}
+
+fn sliced(own: Own): String {
+    match own.parts[1:] {
+        [_] if lose(own) => "lost"
+        [part] => "sliced {part}"
+        _ => "none"
+    }
+}
+
+fn tuple(own: Own): String {
+    match (own.name, own.parts) {
+        (_, _) if lose(own) => "lost"
+        (name, parts) => "tuple {name} {parts}"
+    }
+}
+
+fn changed(own: Own): String {
+    var name = own.name
+    let said = match ({ name }) {
+        "no" => "no"
+        _ if become(var name, "another of {own.parts.length()}") => "guarded"
+        first => "changed {first}"
+    }
+    "{said}, now {name}"
+}
+
+fn main() {
+    var n = 0
+    for look in [block, nested, chosen, variant, sliced, tuple, changed] {
+        n += 1
+        let (out, inbox) = channel[Int](1)
+        let own = Own {
+            name: "name {n}"
+            kind: Kind.Many([n, n + 1])
+            parts: ["a {n}", "b {n}"]
+            out
+        }
+        console.println("{look(own)}, closed {inbox.isClosed()}")
+    }
+}
+
+// expect-stdout: block name 1, closed true
+// expect-stdout: nested name 2, closed true
+// expect-stdout: chosen a 3 [b 3], closed true
+// expect-stdout: variant [4, 5], closed true
+// expect-stdout: sliced b 5, closed true
+// expect-stdout: tuple name 6 [a 6, b 6], closed true
+// expect-stdout: changed name 7, now another of 2, closed true

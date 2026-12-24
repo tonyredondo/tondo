@@ -2004,11 +2004,10 @@ impl Builder<'_> {
     fn match_expr(&mut self, e: &hir::Expr, scrutinee: &hir::Expr, arms: &[hir::Arm]) -> Operand {
         let value = self.expr(scrutinee);
         let made = matches!(&value, Operand::Copy(place) if place.path.is_empty() && self.owned(place.local));
-        // A guard may change the binding matched on, and not give it away:
-        // the arms after it look at the value the match began with, as those
-        // before it did. One that is not `Copy` has a guard name it only
-        // where no arm takes a part of it: the match is lent it, with a
-        // count, and what a guard replaced lives until the match ends.
+        // A guard neither changes nor gives away the place its match looks at
+        // (14.1). What a block or an `if` gives is no place, though it may be
+        // read in one: a guard may change that one, and the arms look at the
+        // value the match began with.
         let guards = arms.iter().filter_map(|arm| arm.guard.as_ref());
         let changed: Vec<Changed> = guards.flat_map(|guard| self.changed_in(guard)).collect();
         let value = self.kept(value, &changed, scrutinee);

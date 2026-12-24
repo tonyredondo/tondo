@@ -17549,31 +17549,29 @@ base of a `with` was kept only from a later value that takes it. With `n` at
 5, `for i in n..(next(var n) + 2)` began at 6, and `p with { a: n, b: next(var n) }`
 gave 6 to both. They are lowered in order too, as 5.12 and 9.3 say.
 
-## A `match` looks at one value, whatever a guard changes
+## A guard leaves what its `match` looks at as it is
 
-A `match` on a binding reads it where it is, at each arm. A guard that changed
-the binding left the next arms with another value: with `shape` an array,
-`Many(_) if become(var shape)`, which makes it a text, was followed by
-`Many(xs)`, the last arm, which has no test left to do and read the text as an
-array. A safe program ended with SIGILL, in Debug and in Release. The value is
-copied, a count for one on the heap, when a guard of the match changes the
-binding, and only then.
+A `match` on a place reads it where it is, at each arm. A guard that changed
+it left the next arms with another value: with `shape` an array, `Many(_) if
+become(var shape)`, which makes it a text, was followed by `Many(xs)`, the
+last arm, which has no test left to do and read the text as an array. A safe
+program ended with SIGILL, in Debug and in Release. One that gave it away left
+nothing there for the arms after it.
 
-One that is not `Copy` is the match's own when an arm takes a part of it, and
-a guard that names it then is `E1401`. When no arm does, a guard may change
-it, and the match is lent the value it began with, with a count, as a call is
-an argument that a later one changes. So what a guard replaced is let go when
-the match ends: a `Sender` in it closes its channel then, and not at the
-guard's assignment.
+The maintainer decided to refuse both, rather than to keep the value the match
+began with: a change is `E1403` and a gift `E1401`, whatever the type, also of
+a part or of what holds the place, and on a way that leaves the match as well.
+The message says to do it in the arm's body, or on a copy. Section 14.1 said
+that a match borrows a stable place while it looks at it, and now says it of a
+guard. A guard may change anything else, a field beside the one looked at too.
+Keeping the value was tried: it cost a count on the heap in such a match, and
+a `Sender` that a guard replaced closed its channel only at the match's end,
+so that a guard which waited for that waited for ever.
 
-A guard that gives that value away is `E1401`, whatever its type, also when
-the match looks at a part of it, and on a way that leaves the match as well.
-With the count of the match, `match own { Own { name, .. } if closes(own,
-inbox) => .. }`, whose function drops `own` and waits for its channel to
-close, waited for ever. The message says to give it away in the arm's body, or
-to give the guard a copy. The maintainer decided that a guard may neither give
-away nor change what its match looks at; the change is refused next, and the
-value kept for it goes then.
+A `match` may also look at a value with no place of its own, as `match { own.name
+}` or one that an `if` gives, which is read where it is. No guard can name that
+value, and one may change or give away what it was read from. So it is copied
+then, a count for one on the heap, and only then.
 
 The checker forgot what a guard gives away as well: every arm began with what
 was there before any guard ran. `1 if big(own)` and then `own.name`, or
