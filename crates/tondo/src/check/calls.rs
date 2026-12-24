@@ -1075,7 +1075,7 @@ impl<'a> Checker<'a> {
             let (generics, name) = (signature.generics.clone(), signature.name.clone());
             let map: HashMap<Ty, Ty> = generics.iter().copied().zip(types.iter().copied()).collect();
             for (&param, &actual) in generics.iter().zip(types) {
-                if let Some(missing) = self.bound_holds(param, actual, &map, 0) {
+                if let Some(missing) = self.bound_holds(param, actual, &map) {
                     let why = self.unpublished_bound(actual, &missing);
                     let (actual, param) = (self.display(actual), self.types.display(param));
                     let message =
@@ -4017,7 +4017,7 @@ impl<'a> Checker<'a> {
         // The arguments must meet the bounds of the parameters they replace.
         let asked = !self.left_out;
         for (&param, &actual) in signature.generics.iter().zip(&type_args).filter(|_| asked) {
-            if let Some(missing) = self.bound_holds(param, actual, &inference.map, 0) {
+            if let Some(missing) = self.bound_holds(param, actual, &inference.map) {
                 // The traits the compiler implements by itself say why it did not.
                 let automatic = matches!(
                     missing.as_str(),

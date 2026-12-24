@@ -1,0 +1,65 @@
+// Three traits, each implemented for what has the other two, so that every
+// question of who has one comes back to itself by many ways, and one whose
+// arguments grow each time it is asked, by two ways. The check ends, and says
+// what is wrong.
+
+trait A {
+    fn a(self): Int
+}
+
+trait B {
+    fn b(self): Int
+}
+
+trait C {
+    fn c(self): Int
+}
+
+impl[T: B + C] A for T {
+    fn a(self): Int {
+        1
+    }
+}
+
+impl[T: A + C] B for T {
+    fn b(self): Int {
+        1
+    }
+}
+
+impl[T: A + B] C for T {
+    fn c(self): Int {
+        1
+    }
+}
+
+fn drop[T: A](f: fn(): T) {
+    f()
+}
+
+fn use[T: A](f: fn(): T): Int {
+    f().a()
+}
+
+trait Conv[T] {
+    fn conv(self, value: T): Int
+}
+
+impl[U, T: Conv[Array[U]] + Conv[U?]] Conv[U] for T {
+    fn conv(self, _: U): Int {
+        1
+    }
+}
+
+fn convert[T: Conv[Int]](value: T): Int {
+    value.conv(1)
+}
+
+fn main() {
+    _ = use(() => 1)
+    _ = convert(1)
+}
+
+// expect-error: E1112 resolving `B` -> `C` -> `B` may never end
+// expect-error: E1303 a value of type `T` is not used
+// expect-error: E1112 resolving `Conv` -> `Conv` may never end

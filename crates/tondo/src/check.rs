@@ -109,7 +109,6 @@ fn check_with<'a>(
         impls: Vec::new(),
         impl_heads: HashMap::new(),
         heads_indexed: 0,
-        showing: HashSet::new(),
         asked: Vec::new(),
         opened: Vec::new(),
         relied: None,
@@ -837,6 +836,14 @@ struct MethodVisibility {
     standard: bool,
 }
 
+/// What one question of whether a type has a trait has asked so far, and how
+/// deep it is.
+#[derive(Default)]
+struct Question {
+    asked: HashSet<(Ty, TraitId, Vec<Ty>)>,
+    depth: usize,
+}
+
 /// A call whose result nothing uses, told once its function is known.
 struct DroppedCall {
     function: FnId,
@@ -960,9 +967,6 @@ struct Checker<'a> {
     /// trait looks only at those that may match; and how many are there.
     impl_heads: HashMap<(TraitId, Option<Head>), Vec<usize>>,
     heads_indexed: usize,
-    /// The records and enums whose parts are being asked for `Display`,
-    /// which a part that holds one of them again takes for granted.
-    showing: HashSet<Ty>,
     /// The type parameters without `Send` or `Share` that `bound_holds`
     /// found where one is required, for `check_needs`, which clears it.
     asked: Vec<needs::Asked>,

@@ -307,7 +307,7 @@ impl Checker<'_> {
     fn bounds_hold(&mut self, generics: &[Ty], types: &[Ty]) {
         let map: HashMap<Ty, Ty> = generics.iter().copied().zip(types.iter().copied()).collect();
         for (&param, &actual) in generics.iter().zip(types) {
-            self.bound_holds(param, actual, &map, 0);
+            self.bound_holds(param, actual, &map);
         }
     }
 
@@ -455,7 +455,7 @@ impl Checker<'_> {
         let map: HashMap<Ty, Ty> = params.iter().copied().zip(args.iter().copied()).collect();
         for (param, actual) in params.into_iter().zip(args) {
             self.ask();
-            let missing = self.bound_holds(param, actual, &map, 0);
+            let missing = self.bound_holds(param, actual, &map);
             let relied = self.relied.take().unwrap_or_default();
             if let Some(missing) = missing {
                 return Some(Unmet { ty, param, actual, missing });
@@ -649,7 +649,7 @@ impl Checker<'_> {
             // of a parameter inside is asked of it.
             if !held.is_empty() {
                 self.asked.clear();
-                self.bound_holds(param, actual, &map, 0);
+                self.bound_holds(param, actual, &map);
                 let name = self.types.display(param);
                 needs.add(std::mem::take(&mut self.asked), span, None, |(_, share)| {
                     format!("`{callee}` requires `{}` of its `{name}`", capability(share))

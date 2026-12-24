@@ -956,13 +956,30 @@ impl<'a> Checker<'a> {
     /// type parameter, intrinsically (`Display` of built-in values), or by an
     /// implementation whose bounds hold.
     pub(super) fn satisfies(&mut self, ty: Ty, trait_id: TraitId, args: &[Ty]) -> bool {
-        self.satisfies_depth(ty, trait_id, args, 0)
+        self.satisfies_asked(ty, trait_id, args, &mut Question::default())
     }
 
-    pub(super) fn satisfies_depth(&mut self, ty: Ty, trait_id: TraitId, args: &[Ty], depth: usize) -> bool {
-        if depth > 32 || self.types.has_error(ty) || ty == Ty::NEVER {
+    /// `satisfies`, inside a question that has asked others before. All that
+    /// one question asks must hold, so what it asked already is taken for
+    /// granted: were it false, so would the whole be. A bound that comes back
+    /// to itself ends so, and each is looked at once however many lead to it.
+    /// One whose arguments grow each time ends by how deep it is, or by how
+    /// many were asked.
+    fn satisfies_asked(&mut self, ty: Ty, trait_id: TraitId, args: &[Ty], question: &mut Question) -> bool {
+        if question.depth > 32 || question.asked.len() > 10_000 || self.types.has_error(ty) || ty == Ty::NEVER {
             return true;
         }
+        if question.depth > 0 && !question.asked.insert((ty, trait_id, args.to_vec())) {
+            return true;
+        }
+        question.depth += 1;
+        let holds = self.satisfies_first(ty, trait_id, args, question);
+        question.depth -= 1;
+        holds
+    }
+
+    /// `satisfies_asked`, of what was not asked yet.
+    fn satisfies_first(&mut self, ty: Ty, trait_id: TraitId, args: &[Ty], question: &mut Question) -> bool {
         if self.is_abstract(ty) {
             return self.bounds_of(ty).iter().any(|(t, a)| *t == trait_id && a == args);
         }
@@ -988,7 +1005,7 @@ impl<'a> Checker<'a> {
                 _ => None,
             };
             if let Some(parts) = parts {
-                return parts.into_iter().all(|part| self.satisfies_depth(part, DISPLAY, &[], depth + 1));
+                return parts.into_iter().all(|part| self.satisfies_asked(part, DISPLAY, &[], question));
             }
             // Standard library errors display a human description (7.4);
             // durations and dates their usual forms.
@@ -1013,7 +1030,7 @@ impl<'a> Checker<'a> {
             && matches!(self.traits[trait_id.0 as usize].name.as_str(), "serialization.Encode" | "serialization.Decode")
         {
             let members = members.clone();
-            return members.into_iter().all(|member| self.satisfies_depth(member, trait_id, args, depth + 1));
+            return members.into_iter().all(|member| self.satisfies_asked(member, trait_id, args, question));
         }
         for index in self.impl_candidates(trait_id, ty) {
             let (target, trait_args, generics) =
@@ -1032,7 +1049,7 @@ impl<'a> Checker<'a> {
             }
             return generics.iter().all(|g| {
                 let actual = map.get(g).copied().unwrap_or(Ty::ERROR);
-                self.bound_holds(*g, actual, &map, depth + 1).is_none()
+                self.bound_missing(*g, actual, &map, question).is_none()
             });
         }
         // A record or an enum without an `impl Display` shows itself when
@@ -1041,12 +1058,7 @@ impl<'a> Checker<'a> {
         if trait_id == DISPLAY
             && let Some(parts) = self.displayed_parts(ty)
         {
-            if !self.showing.insert(ty) {
-                return true;
-            }
-            let shown = parts.into_iter().all(|(_, part, _)| self.satisfies_depth(part, DISPLAY, &[], depth + 1));
-            self.showing.remove(&ty);
-            return shown;
+            return parts.into_iter().all(|(_, part, _)| self.satisfies_asked(part, DISPLAY, &[], question));
         }
         false
     }
@@ -1151,10 +1163,14 @@ impl<'a> Checker<'a> {
         let TyKind::Adt(id) = self.types.kind(record) else { return None };
         let AdtKind::Record(fields) = &self.types.adt(*id).kind else { return None };
         let fields: Vec<(String, Ty)> = fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
-        fields.into_iter().find(|&(_, ty)| self.bound_holds(param, ty, map, 0).is_some())
+        fields.into_iter().find(|&(_, ty)| self.bound_holds(param, ty, map).is_some())
     }
 
-    pub(super) fn bound_holds(&mut self, param: Ty, actual: Ty, map: &HashMap<Ty, Ty>, depth: usize) -> Option<String> {
+    pub(super) fn bound_holds(&mut self, param: Ty, actual: Ty, map: &HashMap<Ty, Ty>) -> Option<String> {
+        self.bound_missing(param, actual, map, &mut Question::default())
+    }
+
+    fn bound_missing(&mut self, param: Ty, actual: Ty, map: &HashMap<Ty, Ty>, question: &mut Question) -> Option<String> {
         let def = self.types.param(param)?;
         let (equatable, key, copy, send, share) = (def.equatable, def.key, def.copy, def.send, def.share);
         if copy && !self.types.is_copy(actual) {
@@ -1184,7 +1200,7 @@ impl<'a> Checker<'a> {
         let bounds = self.bounds.get(&param).cloned().unwrap_or_default();
         for (trait_id, args) in bounds {
             let args: Vec<Ty> = args.iter().map(|&a| self.types.subst(a, map)).collect();
-            if !self.satisfies_depth(actual, trait_id, &args, depth) {
+            if !self.satisfies_asked(actual, trait_id, &args, question) {
                 let name = &self.traits[trait_id.0 as usize].name;
                 let args: Vec<String> = args.iter().map(|&arg| self.types.display(arg)).collect();
                 return Some(if args.is_empty() {
@@ -1411,7 +1427,7 @@ impl<'a> Checker<'a> {
         self.ask();
         if !self.types.has_error(witness)
             && witness != Ty::NEVER
-            && let Some(missing) = self.bound_holds(carrier, witness, &HashMap::new(), 0)
+            && let Some(missing) = self.bound_holds(carrier, witness, &HashMap::new())
         {
             let message =
                 format!("{} does not implement {missing}, which the `impl` result publishes", self.display(witness));
