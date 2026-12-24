@@ -4019,7 +4019,8 @@ En una función genérica, un valor de un parámetro de tipo puede ser un result
 que falla. Abandonar como sentencia un `T`, o un `Join`, un array o una tupla que
 lo guarda, produce `E1303` donde está escrito, sea cual sea el tipo que le dé
 cada uso; `_ = f()` lo descarta expresamente. Un `T?` se abandona como cualquier
-opción, y un parámetro cuya cota no cumple ningún resultado queda fuera.
+opción, y un parámetro cuya cota no puede cumplir ningún resultado
+queda fuera.
 
 Si se tiene el `Join` de una tarea que puede fallar, `job.detach()` descarta su
 fallo a propósito. Guardarlo con un nombre como `_job` y no leerlo no lo hace:

@@ -828,9 +828,9 @@ impl<'a> Checker<'a> {
                 said.message = said.message.replace(&format!("`{discard}`"), &format!("`{head} {{ {discard} }}`"));
             }
             if let Some((start, rest)) = said.message.split_once("`let job = ")
-                && let Some((spawned, end)) = rest.split_once('`')
+                && let Some((spawned, end)) = rest.rsplit_once("` and later ")
             {
-                said.message = format!("{start}`{head} {{ let job = {spawned} ... }}`{end}");
+                said.message = format!("{start}`{head} {{ let job = {spawned} ... }}` and later {end}");
             }
             said.fixes.retain_mut(|fix| {
                 if !matches!(fix.edits.as_slice(), [(at, text)] if at.start == body.start && text == "_ = ") {
@@ -1299,7 +1299,7 @@ impl<'a> Checker<'a> {
         let message = match detached {
             // A `T` has no failure to pass on or to handle here.
             false if !unknown.is_empty() => format!(
-                "{task} may fail{unknown}, and nothing will read its failure: keep its `Join`, as `let job = spawn {text}`, and at the end return `job.wait()`, or discard the failure with `_ = job.wait()`"
+                "{task} may fail{unknown}, and nothing will read its failure: keep its `Join`, as `let job = spawn {text}` and later return `job.wait()`, or discard the failure with `_ = job.wait()`"
             ),
             true if !unknown.is_empty() => format!(
                 "{task} may fail{unknown}, and nothing will read its failure: discard it on purpose with `_ = spawn detached ...`"

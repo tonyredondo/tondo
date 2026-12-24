@@ -141,7 +141,7 @@ fn main() {}
 // expect-error: E1303 a value of type `T` is not used, and it may be a failure where `T` is a result: return it, or discard it with `_ = ...`
 // expect-error: E1303 a value of type `Array[T]` is not used, and it may hold failures where `T` is a result: return it, or discard it with `_ = ...`
 // expect-error: E1303 a value of type `(Int, T)` is not used, and it may hold failures where `T` is a result
-// expect-error: E1303 the task of `f` may fail where `T` is a result, and nothing will read its failure: keep its `Join`, as `let job = spawn f()`, and at the end return `job.wait()`, or discard the failure with `_ = job.wait()`
+// expect-error: E1303 the task of `f` may fail where `T` is a result, and nothing will read its failure: keep its `Join`, as `let job = spawn f()` and later return `job.wait()`, or discard the failure with `_ = job.wait()`
 // expect-error: E1303 the task of `f` may fail where `T` is a result, and nothing will read its failure: discard it on purpose with `_ = spawn detached ...`
 // expect-error: E1303 a value of type `T` is not used
 // expect-error: E1303 a value of type `Join[T]` is not used, and it may hold failures where `T` is a result
