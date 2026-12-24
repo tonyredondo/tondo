@@ -1,0 +1,641 @@
+// Each way a function returns a part of a collection it made, or what it made
+// of one: read by an index, a slice, a pattern, a loop, an iterator, a method,
+// taken out as the collection changes, through a channel, a closure, a task or
+// an error. Its region gives its memory back as it returns, so a part that was
+// not seen to leave with it is read after it is gone: `over` writes over that
+// memory between the call and the read.
+import std.console
+
+type Row = {
+    name: String
+    cells: Array[String]
+}
+
+fn quiet() {}
+
+fn text(n: Int): String {
+    defer quiet()
+    "{n} is a text long enough to be on the heap"
+}
+
+fn over(n: Int): Int {
+    let all = [text(n), text(n + 1), text(n + 2), text(n + 3)]
+    "{all}".length()
+}
+
+fn ofChan(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    let (to, from) = channel[String](2)
+    to.send(all[0])
+    from.receive() ?? ""
+}
+
+fn ofChanpop(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    let (to, from) = channel[String](2)
+    to.send(all.pop() ?? "")
+    from.receive() ?? ""
+}
+
+fn ofClopop(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    let one = all.pop() ?? ""
+    let use = () => one
+    use()
+}
+
+fn ofConcat(n: Int): Array[String] {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.concat(["{n} third text which is long enough"])
+}
+
+fn ofDeep(n: Int): String {
+    defer quiet()
+    var all = [
+        ["{n} and a text long enough to be on the heap"],
+        ["{n} and another text long enough"],
+    ]
+    all[1][0]
+}
+
+fn ofDfront(n: Int): String {
+    defer quiet()
+    var all = Deque[String]()
+    all.push("{n} and a text long enough to be on the heap")
+    all.push("{n} and another text long enough")
+    all.popFront() ?? ""
+}
+
+fn ofDindex(n: Int): String {
+    defer quiet()
+    var all = Deque[String]()
+    all.push("{n} and a text long enough to be on the heap")
+    all.push("{n} and another text long enough")
+    all[1]
+}
+
+fn ofDpop(n: Int): String {
+    defer quiet()
+    var all = Deque[String]()
+    all.push("{n} and a text long enough to be on the heap")
+    all.push("{n} and another text long enough")
+    all.pop() ?? ""
+}
+
+fn ofErra(n: Int): String ! String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    if n >= 0 {
+        fail all.pop() ?? ""
+    }
+    ""
+}
+
+fn ofFilter(n: Int): Array[String] {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.iter().filter(x => x.length() > 3).collect()
+}
+
+fn ofFirst(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.first() ?? ""
+}
+
+fn ofForone(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    var out = ""
+    for one in all {
+        out = one
+    }
+    out
+}
+
+fn ofForvar(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    var out = ""
+    for var one in all {
+        one = "{one}!"
+        out = one
+    }
+    out
+}
+
+fn ofGet(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.get(1) ?? ""
+}
+
+fn ofIndex(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all[1]
+}
+
+fn ofJoin1(n: Int): String {
+    defer quiet()
+    let all = ["{n} and a text long enough to be on the heap"]
+    all.join("")
+}
+
+fn ofLast(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.last() ?? ""
+}
+
+fn ofLower0(n: Int): String {
+    defer quiet()
+    let all = "{n} and a text long enough to be on the heap"
+    all.toLower()
+}
+
+fn ofMap(n: Int): Array[String] {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.iter().map(x => x).collect()
+}
+
+fn ofMax(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.iter().max() ?? ""
+}
+
+fn ofMfor(n: Int): Array[String] {
+    defer quiet()
+    var all = [
+        "a": ["{n} and a text long enough to be on the heap"],
+        "b": ["{n} other, which is long enough too"],
+    ]
+    var out: Array[String] = []
+    for (_, one) in all {
+        out = one
+    }
+    out
+}
+
+fn ofMget(n: Int): Array[String] {
+    defer quiet()
+    var all = [
+        "a": ["{n} and a text long enough to be on the heap"],
+        "b": ["{n} other, which is long enough too"],
+    ]
+    all["a"] ?? []
+}
+
+fn ofMinsert(n: Int): Array[String] {
+    defer quiet()
+    var all = [
+        "a": ["{n} and a text long enough to be on the heap"],
+        "b": ["{n} other, which is long enough too"],
+    ]
+    all.insert("a", []) ?? []
+}
+
+fn ofMremove(n: Int): Array[String] {
+    defer quiet()
+    var all = [
+        "a": ["{n} and a text long enough to be on the heap"],
+        "b": ["{n} other, which is long enough too"],
+    ]
+    all.remove("a") ?? []
+}
+
+fn ofMvalues(n: Int): Array[Array[String]] {
+    defer quiet()
+    var all = [
+        "a": ["{n} and a text long enough to be on the heap"],
+        "b": ["{n} other, which is long enough too"],
+    ]
+    all.values().collect()
+}
+
+fn ofNindex(n: Int): Array[String] {
+    defer quiet()
+    var all = [
+        ["{n} and a text long enough to be on the heap"],
+        ["{n} and another text long enough"],
+    ]
+    all[1]
+}
+
+fn ofNpop(n: Int): Array[String] {
+    defer quiet()
+    var all = [
+        ["{n} and a text long enough to be on the heap"],
+        ["{n} and another text long enough"],
+    ]
+    all.pop() ?? []
+}
+
+fn ofNpopin(n: Int): String {
+    defer quiet()
+    var all = [
+        ["{n} and a text long enough to be on the heap"],
+        ["{n} and another text long enough"],
+    ]
+    let one = all.pop() ?? []
+    one[0]
+}
+
+fn ofNslice(n: Int): Array[Array[String]] {
+    defer quiet()
+    var all = [
+        ["{n} and a text long enough to be on the heap"],
+        ["{n} and another text long enough"],
+    ]
+    all[1:]
+}
+
+fn ofOptpop(n: Int): String? {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.pop()
+}
+
+fn ofPattern(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    match all {
+        [_, second] => second
+        _ => ""
+    }
+}
+
+fn ofPop(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.pop() ?? ""
+}
+
+fn ofRcells(n: Int): Array[String] {
+    defer quiet()
+    var all = [
+        Row {
+            name: "{n} is a name long enough to be there"
+            cells: ["{n} is a cell long enough to be there"]
+        },
+    ]
+    let Row { cells, .. } = all.pop() ?? return []
+    cells
+}
+
+fn ofRemoveAt(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.removeAt(0) ?? ""
+}
+
+fn ofReplace0(n: Int): String {
+    defer quiet()
+    let all = "{n} and a text long enough to be on the heap"
+    all.replace("ZZ", "y")
+}
+
+fn ofRest(n: Int): Array[String] {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    match all {
+        [_, ..rest] => rest
+        _ => []
+    }
+}
+
+fn ofReversed(n: Int): Array[String] {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.reversed()
+}
+
+fn ofRpop(n: Int): String {
+    defer quiet()
+    var all = [
+        Row {
+            name: "{n} is a name long enough to be there"
+            cells: ["{n} is a cell long enough to be there"]
+        },
+    ]
+    let one = all.pop() ?? return ""
+    one.name
+}
+
+fn ofSlice(n: Int): Array[String] {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all[1:]
+}
+
+fn ofSorted(n: Int): Array[String] {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.sorted()
+}
+
+fn ofSpawned(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    let job = spawn text(n)
+    let got = job.wait()
+    all.push(got)
+    all.pop() ?? ""
+}
+
+fn ofSplit(n: Int): String {
+    defer quiet()
+    let all = "{n} and a text long enough to be on the heap, and more"
+    all.split(", ")[0]
+}
+
+fn ofSwap(n: Int): Array[String] {
+    defer quiet()
+    var all = [
+        ["{n} and a text long enough to be on the heap"],
+        ["{n} and another text long enough"],
+    ]
+    var given = [["{n} one of them, long enough to be there"]]
+    (all[0], given[0]) = (given[0], all[0])
+    given[0]
+}
+
+fn ofTrim0(n: Int): String {
+    defer quiet()
+    let all = "{n} and a text long enough to be on the heap"
+    all.trim()
+}
+
+fn main() {
+    for n in 0..2 {
+        let got = ofChan(n)
+        console.println("chan {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofChanpop(n)
+        console.println("chanpop {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofClopop(n)
+        console.println("clopop {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofConcat(n)
+        console.println("concat {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofDeep(n)
+        console.println("deep {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofDfront(n)
+        console.println("dfront {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofDindex(n)
+        console.println("dindex {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofDpop(n)
+        console.println("dpop {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofErra(n)
+        console.println("erra {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofFilter(n)
+        console.println("filter {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofFirst(n)
+        console.println("first {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofForone(n)
+        console.println("forone {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofForvar(n)
+        console.println("forvar {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofGet(n)
+        console.println("get {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofIndex(n)
+        console.println("index {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofJoin1(n)
+        console.println("join1 {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofLast(n)
+        console.println("last {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofLower0(n)
+        console.println("lower0 {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofMap(n)
+        console.println("map {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofMax(n)
+        console.println("max {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofMfor(n)
+        console.println("mfor {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofMget(n)
+        console.println("mget {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofMinsert(n)
+        console.println("minsert {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofMremove(n)
+        console.println("mremove {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofMvalues(n)
+        console.println("mvalues {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofNindex(n)
+        console.println("nindex {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofNpop(n)
+        console.println("npop {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofNpopin(n)
+        console.println("npopin {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofNslice(n)
+        console.println("nslice {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofOptpop(n)
+        console.println("optpop {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofPattern(n)
+        console.println("pattern {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofPop(n)
+        console.println("pop {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofRcells(n)
+        console.println("rcells {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofRemoveAt(n)
+        console.println("removeAt {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofReplace0(n)
+        console.println("replace0 {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofRest(n)
+        console.println("rest {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofReversed(n)
+        console.println("reversed {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofRpop(n)
+        console.println("rpop {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofSlice(n)
+        console.println("slice {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofSorted(n)
+        console.println("sorted {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofSpawned(n)
+        console.println("spawned {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofSplit(n)
+        console.println("split {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofSwap(n)
+        console.println("swap {over(n)} {got}")
+    }
+    for n in 0..2 {
+        let got = ofTrim0(n)
+        console.println("trim0 {over(n)} {got}")
+    }
+}
+
+// expect-stdout: chan 172 0 and a text long enough to be on the heap
+// expect-stdout: chan 172 1 and a text long enough to be on the heap
+// expect-stdout: chanpop 172 0 and another text long enough
+// expect-stdout: chanpop 172 1 and another text long enough
+// expect-stdout: clopop 172 0 and another text long enough
+// expect-stdout: clopop 172 1 and another text long enough
+// expect-stdout: concat 172 [0 and a text long enough to be on the heap, 0 and another text long enough, 0 third text which is long enough]
+// expect-stdout: concat 172 [1 and a text long enough to be on the heap, 1 and another text long enough, 1 third text which is long enough]
+// expect-stdout: deep 172 0 and another text long enough
+// expect-stdout: deep 172 1 and another text long enough
+// expect-stdout: dfront 172 0 and a text long enough to be on the heap
+// expect-stdout: dfront 172 1 and a text long enough to be on the heap
+// expect-stdout: dindex 172 0 and another text long enough
+// expect-stdout: dindex 172 1 and another text long enough
+// expect-stdout: dpop 172 0 and another text long enough
+// expect-stdout: dpop 172 1 and another text long enough
+// expect-stdout: erra 172 err(0 and another text long enough)
+// expect-stdout: erra 172 err(1 and another text long enough)
+// expect-stdout: filter 172 [0 and a text long enough to be on the heap, 0 and another text long enough]
+// expect-stdout: filter 172 [1 and a text long enough to be on the heap, 1 and another text long enough]
+// expect-stdout: first 172 0 and a text long enough to be on the heap
+// expect-stdout: first 172 1 and a text long enough to be on the heap
+// expect-stdout: forone 172 0 and another text long enough
+// expect-stdout: forone 172 1 and another text long enough
+// expect-stdout: forvar 172 0 and another text long enough!
+// expect-stdout: forvar 172 1 and another text long enough!
+// expect-stdout: get 172 0 and another text long enough
+// expect-stdout: get 172 1 and another text long enough
+// expect-stdout: index 172 0 and another text long enough
+// expect-stdout: index 172 1 and another text long enough
+// expect-stdout: join1 172 0 and a text long enough to be on the heap
+// expect-stdout: join1 172 1 and a text long enough to be on the heap
+// expect-stdout: last 172 0 and another text long enough
+// expect-stdout: last 172 1 and another text long enough
+// expect-stdout: lower0 172 0 and a text long enough to be on the heap
+// expect-stdout: lower0 172 1 and a text long enough to be on the heap
+// expect-stdout: map 172 [0 and a text long enough to be on the heap, 0 and another text long enough]
+// expect-stdout: map 172 [1 and a text long enough to be on the heap, 1 and another text long enough]
+// expect-stdout: max 172 0 and another text long enough
+// expect-stdout: max 172 1 and another text long enough
+// expect-stdout: mfor 172 [0 other, which is long enough too]
+// expect-stdout: mfor 172 [1 other, which is long enough too]
+// expect-stdout: mget 172 [0 and a text long enough to be on the heap]
+// expect-stdout: mget 172 [1 and a text long enough to be on the heap]
+// expect-stdout: minsert 172 [0 and a text long enough to be on the heap]
+// expect-stdout: minsert 172 [1 and a text long enough to be on the heap]
+// expect-stdout: mremove 172 [0 and a text long enough to be on the heap]
+// expect-stdout: mremove 172 [1 and a text long enough to be on the heap]
+// expect-stdout: mvalues 172 [[0 and a text long enough to be on the heap], [0 other, which is long enough too]]
+// expect-stdout: mvalues 172 [[1 and a text long enough to be on the heap], [1 other, which is long enough too]]
+// expect-stdout: nindex 172 [0 and another text long enough]
+// expect-stdout: nindex 172 [1 and another text long enough]
+// expect-stdout: npop 172 [0 and another text long enough]
+// expect-stdout: npop 172 [1 and another text long enough]
+// expect-stdout: npopin 172 0 and another text long enough
+// expect-stdout: npopin 172 1 and another text long enough
+// expect-stdout: nslice 172 [[0 and another text long enough]]
+// expect-stdout: nslice 172 [[1 and another text long enough]]
+// expect-stdout: optpop 172 some(0 and another text long enough)
+// expect-stdout: optpop 172 some(1 and another text long enough)
+// expect-stdout: pattern 172 0 and another text long enough
+// expect-stdout: pattern 172 1 and another text long enough
+// expect-stdout: pop 172 0 and another text long enough
+// expect-stdout: pop 172 1 and another text long enough
+// expect-stdout: rcells 172 [0 is a cell long enough to be there]
+// expect-stdout: rcells 172 [1 is a cell long enough to be there]
+// expect-stdout: removeAt 172 0 and a text long enough to be on the heap
+// expect-stdout: removeAt 172 1 and a text long enough to be on the heap
+// expect-stdout: replace0 172 0 and a text long enough to be on the heap
+// expect-stdout: replace0 172 1 and a text long enough to be on the heap
+// expect-stdout: rest 172 [0 and another text long enough]
+// expect-stdout: rest 172 [1 and another text long enough]
+// expect-stdout: reversed 172 [0 and another text long enough, 0 and a text long enough to be on the heap]
+// expect-stdout: reversed 172 [1 and another text long enough, 1 and a text long enough to be on the heap]
+// expect-stdout: rpop 172 0 is a name long enough to be there
+// expect-stdout: rpop 172 1 is a name long enough to be there
+// expect-stdout: slice 172 [0 and another text long enough]
+// expect-stdout: slice 172 [1 and another text long enough]
+// expect-stdout: sorted 172 [0 and a text long enough to be on the heap, 0 and another text long enough]
+// expect-stdout: sorted 172 [1 and a text long enough to be on the heap, 1 and another text long enough]
+// expect-stdout: spawned 172 0 is a text long enough to be on the heap
+// expect-stdout: spawned 172 1 is a text long enough to be on the heap
+// expect-stdout: split 172 0 and a text long enough to be on the heap
+// expect-stdout: split 172 1 and a text long enough to be on the heap
+// expect-stdout: swap 172 [0 and a text long enough to be on the heap]
+// expect-stdout: swap 172 [1 and a text long enough to be on the heap]
+// expect-stdout: trim0 172 0 and a text long enough to be on the heap
+// expect-stdout: trim0 172 1 and a text long enough to be on the heap
