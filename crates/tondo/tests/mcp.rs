@@ -281,9 +281,9 @@ fn a_run_times_the_program_and_not_its_build() {
     // Text of its own, so that no build of it is in the cache.
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let program = format!("import std.console\n\nfn main() {{\n    console.println(\"built {nonce}\")\n}}\n");
+    let dir = project("mcp_run_built", &[("built.to", &program)]);
     let linker = "#!/bin/sh\nsleep 2\ncc \"$@\" && echo > \"${0%/*}/linked\"\n";
-    let dir = project("mcp_run_built", &[("built.to", &program), ("slow-cc", linker)]);
-    std::fs::set_permissions(dir.join("slow-cc"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::script(&dir.join("slow-cc"), linker);
     // Time is what is under test: a linker that takes two seconds, longer
     // than the program's time, and gets to its end. The program itself may
     // not in that time, as macOS looks at one just built before it starts.
@@ -577,9 +577,7 @@ fn setup_readies_the_agents() {
         if *command == "gh" {
             script += "case $2 in\nlist) echo 42 ;;\ndownload) for a; do [ \"$p\" = -D ] && : > \"$a/tondo-0.1.0.vsix\"; p=$a; done ;;\nesac\n";
         }
-        std::fs::write(commands.join(command), script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(commands.join(command), std::fs::Permissions::from_mode(0o755)).unwrap();
+        common::script(&commands.join(command), &script);
     }
     let path = commands.clone();
     let setup = || {

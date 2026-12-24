@@ -989,8 +989,7 @@ fn a_reduction_takes_out_runs_in_few_rounds() {
     let starts = dir.join("starts");
     let wrapper = dir.join("wrapper");
     let script = format!("#!/bin/sh\n[ -n \"$TONDO_FUZZ_REPLAY\" ] && echo >> {}\nexec \"$@\"\n", starts.display());
-    std::fs::write(&wrapper, script).unwrap();
-    std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::script(&wrapper, &script);
     let args = ["test", "--fuzz", "--fuzz-time", "60", "--exec", wrapper.to_str().unwrap()];
     let (stdout, _, status) = tondo(&dir, &args);
     assert_eq!(status, 1, "{stdout}");
@@ -1544,8 +1543,7 @@ fn a_benchmark_checks_its_answer() {
     // no row of the test that failed there, and the run fails.
     let other = dir.join("other");
     let script = format!("#!/bin/sh\nTONDO_TEST_SHIFT=1 exec {} \"$@\"\n", env!("CARGO_BIN_EXE_tondo"));
-    std::fs::write(&other, script).unwrap();
-    std::fs::set_permissions(&other, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::script(&other, &script);
     let args = [&["test", "--bench", "--bench-time", "0.05", "--compiler", other.to_str().unwrap()], &measured[..]];
     let (stdout, stderr, status) = tondo(&dir, &args.concat());
     assert_eq!(status, 1, "{stdout}{stderr}");
@@ -1570,8 +1568,7 @@ fn both_sides_of_a_comparison_run_in_one_environment() {
     std::fs::create_dir(&names).unwrap();
     let wrapper = dir.join("wrapper");
     let script = format!("#!/bin/sh\nenv | cut -d= -f1 | sort > {}/$PPID-$$\nexec \"$@\"\n", names.display());
-    std::fs::write(&wrapper, script).unwrap();
-    std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::script(&wrapper, &script);
     let other = env!("CARGO_BIN_EXE_tondo");
     let wrapper = wrapper.to_str().unwrap();
     let args = ["test", "--bench", "--bench-time", "0.05", "--compiler", other, "--same", "--exec", wrapper];
@@ -1607,8 +1604,7 @@ fn names_the_code_that_changed_under_a_row_that_moved() {
         "#!/bin/sh\ncase \"$1 $2\" in\n  \"asm --runtime\"*) exec {tondo} \"$@\" ;;\n  test*|asm*) exec {tondo} \"$@\" --no-lifetimes ;;\n  *) exec {tondo} \"$@\" ;;\nesac\n",
         tondo = env!("CARGO_BIN_EXE_tondo")
     );
-    std::fs::write(&other, script).unwrap();
-    std::fs::set_permissions(&other, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::script(&other, &script);
     let other = other.to_str().unwrap();
     let args = ["test", "--bench", "--bench-time", "0.05", "--compiler", other, "--test-format", "json"];
     let (stdout, stderr, status) = tondo(&dir, &args);
@@ -1673,8 +1669,7 @@ esac
 "#;
     let write = |name: &str, script: &str| {
         let path = dir.join(name);
-        std::fs::write(&path, script.replace("TONDO", env!("CARGO_BIN_EXE_tondo"))).unwrap();
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        common::script(&path, &script.replace("TONDO", env!("CARGO_BIN_EXE_tondo")));
         path.to_str().unwrap().to_string()
     };
     let other = write("other-tondo", script);
@@ -1762,8 +1757,7 @@ fn holds_rows_to_a_second_baseline() {
         return;
     }
     let other = dir.join("other-tondo");
-    std::fs::write(&other, format!("#!/bin/sh\nexec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_tondo"))).unwrap();
-    std::fs::set_permissions(&other, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::script(&other, &format!("#!/bin/sh\nexec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_tondo")));
     let judged = [
         "test",
         "--bench",
@@ -1823,8 +1817,7 @@ fn layouts_beside_another_compiler(uncounted: bool) {
     let other = dir.join("other-tondo");
     let script =
         format!("#!/bin/sh\necho \"$@\" >> '{}'\nexec '{}' \"$@\"\n", asked.display(), env!("CARGO_BIN_EXE_tondo"));
-    std::fs::write(&other, script).unwrap();
-    std::fs::set_permissions(&other, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::script(&other, &script);
     let args = [
         "test",
         "--bench",
@@ -5636,8 +5629,7 @@ fn models(name: &str, args: &[&str], lifetimes: bool) -> String {
     let wrapper = scratch.join("wrapper");
     let script =
         format!("#!/bin/sh\necho \"${{TONDO_CHECK_LIFETIMES:-unchecked}}\" >> '{}'\nexec \"$@\"\n", ran.display());
-    std::fs::write(&wrapper, script).unwrap();
-    std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::script(&wrapper, &script);
     let args = [&["test", "--models", "--timeout", "600", "--exec", wrapper.to_str().unwrap()], args].concat();
     let (stdout, stderr, status) = if lifetimes {
         tondo(&dir, &args)
@@ -5746,10 +5738,7 @@ fn runs_the_tests_under_a_command() {
     std::fs::create_dir_all(&scratch).unwrap();
     let marker = scratch.join("ran");
     let wrapper = scratch.join("wrap.sh");
-    std::fs::write(&wrapper, format!("#!/bin/sh\necho \"$1 $2\" >> {}\nshift\nexec \"$@\"\n", marker.display()))
-        .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::script(&wrapper, &format!("#!/bin/sh\necho \"$1 $2\" >> {}\nshift\nexec \"$@\"\n", marker.display()));
     let command = format!("{} given", wrapper.display());
     let (stdout, stderr, status) =
         tondo(&sample(), &["test", "--exec", &command, "--exact", "sample::unit::sample::logsAndTags"]);

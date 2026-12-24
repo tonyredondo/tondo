@@ -59,17 +59,17 @@ impl Place {
             tool(&repository, "git", args);
         }
         let commit = tool(&repository, "git", &["rev-parse", "HEAD"]);
+        std::fs::create_dir(root.join("programs")).unwrap();
         for program in PROGRAMS {
             let path = root.join("programs").join(program);
             let real = tool(&root, "sh", &["-c", "command -v \"$0\" || echo /nowhere", program]);
             // Each argument on a line, and a line with nothing else after them.
-            write(
-                path.clone(),
+            common::script(
+                &path,
                 &format!(
                     "#!/bin/sh\n{{ printf '%s\\n' {program} \"$@\"; echo ---; }} >> \"$STARTED\"\nexec {real} \"$@\"\n"
                 ),
             );
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         }
         Place { repository: format!("file://{}", repository.display()), commit, root }
     }
