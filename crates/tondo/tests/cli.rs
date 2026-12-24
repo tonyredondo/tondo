@@ -1944,6 +1944,69 @@ fn compares_with_another_compiler() {
     assert_eq!(status, 2, "{stderr}");
 }
 
+/// A comparison of two compilers says which of them refuses the code, and
+/// why: this one, the other, or both for a library with no `main`, whose
+/// tests are what there is to read. A benchmark's is told before anything
+/// is measured with this one.
+#[test]
+fn says_which_compiler_refuses_the_code() {
+    let program =
+        |body: &str| format!("fn twice(n: Int): Int {{\n    {body}\n}}\n\nfn main() {{\n    _ = twice(2)\n}}\n");
+    let (good, bad) = (program("n * 2"), program("n * \"2\""));
+    let manifest = b"[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+    let library = "pub fn half(n: Int): Int {\n    n / 2\n}\n";
+    let test = "import std.testing\n\ntest halves {\n    testing.bench(\"half\", () => half(4))\n}\n";
+    let files: [(&str, &[u8]); 9] = [
+        ("good.to", good.as_bytes()),
+        ("bad.to", bad.as_bytes()),
+        ("half.to", library.as_bytes()),
+        ("goodlib/tondo.toml", manifest),
+        ("goodlib/src/app.to", library.as_bytes()),
+        ("goodlib/src/app_test.to", test.as_bytes()),
+        ("badlib/tondo.toml", manifest),
+        ("badlib/src/app.to", library.as_bytes()),
+        ("badlib/src/app_test.to", b"test halves {\n    assert(half(4) == \"2\")\n}\n"),
+    ];
+    let dir = project_at("refusing-compiler", &files);
+    // Another tondo, which refuses what this one compiles, and the other way
+    // round: it is given the other of the two programs.
+    let other = dir.join("other-tondo");
+    let swapped = format!(
+        "#!/bin/bash\nfor given in \"$@\"; do\n    case $given in\n    good*) given=bad${{given#good}} ;;\n    \
+         bad*) given=good${{given#bad}} ;;\n    esac\n    args+=(\"$given\")\ndone\nexec '{}' \"${{args[@]}}\"\n",
+        env!("CARGO_BIN_EXE_tondo")
+    );
+    common::script(&other, &swapped);
+    let other = other.to_str().unwrap();
+    let this = "the code does not compile with this tondo, so there is nothing to compare:\nerror[";
+    let theirs =
+        format!("the code does not compile with the tondo at {}", Path::new(other).canonicalize().unwrap().display());
+    let theirs = format!("{theirs}, so there is nothing to compare:\nerror[");
+    let asm = ["asm", "--all"];
+    for command in [&asm[..], &["optimizations"]] {
+        for (file, refused, wrong) in [("bad.to", this, "bad.to:2:"), ("good.to", &theirs, "bad.to:2:")] {
+            let args = [command, &[file, "--compiler", other]].concat();
+            let (_, stderr, status) = tondo(&dir, &args);
+            assert_eq!(status, 3, "{stderr}");
+            assert!(stderr.contains(refused) && stderr.contains(wrong), "{args:?}: {stderr}");
+            let (told, _) = json(&dir, &[&args[..], &["--json"]].concat());
+            assert!(told["message"].as_str().unwrap().contains(refused), "{told}");
+        }
+        // A library on its own, compared or not.
+        let help = "a library has no `main`: for a project, --tests reads the code its tests run";
+        let (_, stderr, status) = tondo(&dir, &[command, &["half.to", "--compiler", other]].concat());
+        assert!(status == 3 && stderr.contains("error[E1806]") && stderr.contains(help), "{stderr}");
+        let (_, stderr, status) = tondo(&dir, &[command, &["half.to"]].concat());
+        assert!(status == 1 && stderr.contains("error[E1806]") && stderr.contains(help), "{stderr}");
+    }
+    for (project, refused, asked) in [("badlib", this, false), ("goodlib", &theirs, true)] {
+        let (_, stderr, status) = tondo(&dir, &["test", project, "--bench", "--compiler", other]);
+        assert_eq!(status, 3, "{stderr}");
+        assert!(stderr.contains(refused) && stderr.contains("badlib/src/app_test.to:2:"), "{stderr}");
+        assert_eq!(stderr.contains("measuring the benchmarks"), asked, "{stderr}");
+    }
+}
+
 /// A call of the library that stays a call says what the places in the
 /// function it calls make, as words and as data, and `--into` opens that
 /// function: its own places, told as the program's are, and no other.
@@ -2390,8 +2453,7 @@ fn the_machine_code_of_a_function() {
         "{said}"
     );
     let other = dir.join("other-tondo");
-    std::fs::write(&other, format!("#!/bin/sh\n'{this}' \"$@\" | sed 's/\"ret\"/\"nop\"/'\n")).unwrap();
-    common::command("chmod").arg("+x").arg(&other).status().unwrap();
+    common::script(&other, &format!("#!/bin/sh\n'{this}' \"$@\" | sed 's/\"ret\"/\"nop\"/'\n"));
     let (found, status) = json(&dir, &["asm", "main.to", "--all", "--compiler", other.to_str().unwrap(), "--json"]);
     assert_eq!(status, 0, "{found}");
     // The first `ret` of its listing, which has what the program reaches too.

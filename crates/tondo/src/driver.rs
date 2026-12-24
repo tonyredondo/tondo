@@ -2207,16 +2207,10 @@ pub fn optimizations_against(
     kind: Option<&str>,
     tests: bool,
 ) -> Result<(String, Vec<Optimization>, Vec<Optimization>), String> {
-    let now = analyzed(path, tests)?;
-    if now.program.is_none() {
-        return Err(format!("{} does not compile: `tondo check` says why", path.display()));
-    }
+    let now = side(analyzed(path, tests)?, "the code as it is does not compile")?;
     let now = optimizations(&now, function, kind, None)?;
     let (commit, dir) = revision(path, reference)?;
-    let then = analyzed(&dir, tests)?;
-    if then.program.is_none() {
-        return Err(format!("the code of {reference} does not compile, so there is nothing to compare with"));
-    }
+    let then = side(analyzed(&dir, tests)?, &format!("the code of {reference} does not compile"))?;
     // A file on its own is named as given, the revision's in the cache.
     let (cached, given) = (dir.display().to_string(), path.display().to_string());
     let mut then = optimizations(&then, function, kind, None)?;
@@ -2252,6 +2246,69 @@ fn optimization_changes(then: Vec<Optimization>, now: Vec<Optimization>) -> (Vec
     (gone, new)
 }
 
+/// What a comparison of two compilers says of code this one refuses.
+const NOT_WITH_THIS: &str = "the code does not compile with this tondo";
+
+/// One side of a comparison, which must compile: `refused` says which side
+/// it is when it does not, and its diagnostics why.
+fn side(analysis: Analysis, refused: &str) -> Result<Analysis, String> {
+    match analysis.program.is_some() {
+        true => Ok(analysis),
+        false => Err(nothing_to_compare(refused, &analysis.diags.render(&analysis.sources))),
+    }
+}
+
+fn nothing_to_compare(refused: &str, said: &str) -> String {
+    format!("{refused}, so there is nothing to compare:\n{said}{}", tests_help(said)).trim_end().to_string()
+}
+
+/// What `asm` and `optimizations` add to diagnostics that ask for a `main`,
+/// which a library has not.
+pub fn tests_help(said: &str) -> &'static str {
+    match said.contains("[E1806]") {
+        true => "a library has no `main`: for a project, --tests reads the code its tests run\n",
+        false => "",
+    }
+}
+
+/// Whether the tests of the code at `path` compile, before another `tondo`
+/// is asked to measure them.
+pub fn tests_compile(path: &Path, library: bool) -> Result<(), String> {
+    side(analyze_tests(path, library)?, NOT_WITH_THIS).map(|_| ())
+}
+
+/// Why the tests of the code at `path` do not compile with the `tondo` at
+/// `compiler`, or None when that is not what stopped it.
+pub fn tests_refused(path: &Path, compiler: &Path) -> Option<String> {
+    let mut command = std::process::Command::new(compiler);
+    command.arg("optimizations").arg(path).arg("--tests");
+    told(command, compiler).err().filter(|why| why.starts_with("the code does not compile"))
+}
+
+/// What the `tondo` at `compiler` answers to `command`, an `asm` or an
+/// `optimizations`, with `--json`. When the code does not compile with it,
+/// its diagnostics are asked for again as it shows them to people.
+fn told(mut command: std::process::Command, compiler: &Path) -> Result<serde_json::Value, String> {
+    let run = |command: &mut std::process::Command| {
+        command.output().map_err(|e| format!("cannot run {}: {e}", compiler.display()))
+    };
+    let mut shown = std::process::Command::new(compiler);
+    shown.args(command.get_args());
+    let ran = run(command.arg("--json"))?;
+    let told: serde_json::Value = serde_json::from_slice(&ran.stdout).map_err(|_| {
+        format!("{} said nothing of the code: {}", compiler.display(), String::from_utf8_lossy(&ran.stderr).trim())
+    })?;
+    if told["ok"] == true {
+        return Ok(told);
+    }
+    if told["diagnostics"].is_array() {
+        let refused = format!("the code does not compile with the tondo at {}", compiler.display());
+        return Err(nothing_to_compare(&refused, &String::from_utf8_lossy(&run(&mut shown)?.stderr)));
+    }
+    let why = told["message"].as_str().unwrap_or("it does not say why");
+    Err(format!("{} could not build the code: {why}", compiler.display()))
+}
+
 /// What another `tondo` makes of the code and this one does not, and the
 /// other way round (toolchain 7.18): it says what it made with `--json`.
 pub fn optimizations_compiler(
@@ -2261,25 +2318,15 @@ pub fn optimizations_compiler(
     kind: Option<&str>,
     tests: bool,
 ) -> Result<(Vec<Optimization>, Vec<Optimization>), String> {
-    let now = analyzed(path, tests)?;
-    if now.program.is_none() {
-        return Err(format!("{} does not compile: `tondo check` says why", path.display()));
-    }
-    let now = optimizations(&now, function, kind, None)?;
+    let now = optimizations(&side(analyzed(path, tests)?, NOT_WITH_THIS)?, function, kind, None)?;
     let mut command = std::process::Command::new(compiler);
-    command.arg("optimizations").arg(path).arg("--json");
+    command.arg("optimizations").arg(path);
     if tests {
         command.arg("--tests");
     }
     function.map(|name| command.args(["--function", name]));
     kind.map(|kind| command.args(["--kind", kind]));
-    let ran = command.output().map_err(|e| format!("cannot run {}: {e}", compiler.display()))?;
-    let told: serde_json::Value = serde_json::from_slice(&ran.stdout).map_err(|_| {
-        format!("{} said nothing of the code: {}", compiler.display(), String::from_utf8_lossy(&ran.stderr).trim())
-    })?;
-    if told["ok"] != true {
-        return Err(format!("{} could not build the code: its diagnostics say why", compiler.display()));
-    }
+    let told = told(command, compiler)?;
     let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
     let then = told["optimizations"]
         .as_array()
@@ -2862,20 +2909,16 @@ pub fn assembly_against(
     function: Option<&str>,
     tests: bool,
 ) -> Result<(String, Comparison), String> {
-    let now = compiled_assembly(path, function, "the code", tests)?;
+    let now = compiled_assembly(path, function, "the code as it is does not compile", tests)?;
     let (commit, dir) = revision(path, reference)?;
-    let then = compiled_assembly(&dir, function, &format!("the code of {reference}"), tests)?;
+    let then = compiled_assembly(&dir, function, &format!("the code of {reference} does not compile"), tests)?;
     Ok((commit, compared(&then, &now, function.is_none(), None)))
 }
 
 /// The machine code of the functions named, or of all the program's own
-/// and all it reaches, of the code at `path`, which must compile.
-fn compiled_assembly(path: &Path, function: Option<&str>, what: &str, tests: bool) -> Result<Vec<Assembly>, String> {
-    let analysis = analyzed(path, tests)?;
-    if analysis.program.is_none() {
-        return Err(format!("{what} does not compile, so there is nothing to compare"));
-    }
-    assembly(&analysis, function, false, function.is_none())
+/// and all it reaches, of the code at `path`, one side of a comparison.
+fn compiled_assembly(path: &Path, function: Option<&str>, refused: &str, tests: bool) -> Result<Vec<Assembly>, String> {
+    assembly(&side(analyzed(path, tests)?, refused)?, function, false, function.is_none())
 }
 
 /// What changed in machine code from one build to another (toolchain
@@ -2969,7 +3012,7 @@ pub fn assembly_compiler(
     function: Option<&str>,
     tests: bool,
 ) -> Result<Comparison, String> {
-    let now = compiled_assembly(path, function, "the code", tests)?;
+    let now = compiled_assembly(path, function, NOT_WITH_THIS, tests)?;
     let (then, unlisted) = other_assembly(path, compiler, function, tests, &now)?;
     Ok(compared(&then, &now, function.is_none(), unlisted))
 }
@@ -3029,7 +3072,7 @@ pub struct ChangedCode {
 /// the runtime's entries it calls. What `test --bench --compiler` names
 /// beside a row whose instructions moved.
 pub fn changed_by_test(path: &Path, compiler: &Path) -> Result<Vec<(String, Vec<ChangedCode>)>, String> {
-    let now = compiled_assembly(path, None, "the code", true)?;
+    let now = compiled_assembly(path, None, NOT_WITH_THIS, true)?;
     let (then, unlisted) = other_assembly(path, compiler, None, true, &now)?;
     // What an older tondo did not list is not compared.
     let compared: Vec<&Assembly> = now.iter().filter(|a| unlisted.is_none() || a.origin == Origin::Own).collect();
@@ -3137,19 +3180,8 @@ fn runtime_archive_of(compiler: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 /// The machine code another `tondo` says it makes, with `asm --json`.
-fn told_assembly(mut command: std::process::Command, compiler: &Path) -> Result<Vec<Assembly>, String> {
-    let ran = command.arg("--json").output().map_err(|e| format!("cannot run {}: {e}", compiler.display()))?;
-    let told: serde_json::Value = serde_json::from_slice(&ran.stdout).map_err(|_| {
-        let said = String::from_utf8_lossy(&ran.stderr);
-        format!("{} gave no machine code: {}", compiler.display(), said.trim())
-    })?;
-    if told["ok"] != true {
-        return Err(format!(
-            "{} could not build the code: {}",
-            compiler.display(),
-            told["message"].as_str().unwrap_or("its diagnostics say why")
-        ));
-    }
+fn told_assembly(command: std::process::Command, compiler: &Path) -> Result<Vec<Assembly>, String> {
+    let told = told(command, compiler)?;
     Ok(told["functions"]
         .as_array()
         .into_iter()

@@ -919,7 +919,7 @@ fn test_command(args: &[OsString]) -> Result<ExitCode, String> {
         options.baseline = Some(runner::Baseline::Revision(revision_tests(&path, &reference, &build)?));
     }
     if let Some(reference) = compiler {
-        options.baseline = Some(compiler_baseline(&reference, &path, args, same)?);
+        options.baseline = Some(compiler_baseline(&reference, &path, args, same, library)?);
     }
     // The same tests counting the regions their functions set up, which
     // the build that measures does not pay for; not for another tondo's
@@ -1028,8 +1028,10 @@ fn compiler_baseline(
     path: &Path,
     args: &[OsString],
     same: bool,
+    library: bool,
 ) -> Result<tondo::runner::Baseline, String> {
     let compared = driver::against_compiler(reference, path, same)?;
+    driver::tests_compile(path, library)?;
     let (name, executable) = (compared.revision.clone(), compared.executable.clone());
     let saved = driver::cache_dir().join(format!("compiler-baseline-{}.json", std::process::id()));
     // The same tests and measures, but what compares, reports or writes.
@@ -1064,6 +1066,9 @@ fn compiler_baseline(
         .status()
         .map_err(|e| format!("cannot run {}: {e}", executable.display()))?;
     if !saved.is_file() {
+        if let Some(why) = driver::tests_refused(path, &executable) {
+            return Err(why);
+        }
         return Err(format!("the tondo of {reference} measured nothing (it ended with {ran}): run it to see why"));
     }
     let commit = if Path::new(reference).is_file() { String::new() } else { name };
@@ -2439,7 +2444,8 @@ fn optimizations_command(args: &[OsString]) -> Result<ExitCode, String> {
             let diagnostics = analysis.diags.json(&analysis.sources, &analysis.source_id);
             print_json("optimizations", false, serde_json::json!({ "diagnostics": diagnostics }));
         } else {
-            show(&analysis, Shown::Human);
+            let said = shown_text(&analysis, Shown::Human);
+            eprint!("{said}{}", driver::tests_help(&said));
         }
         return Ok(ExitCode::FAILURE);
     }
@@ -2706,7 +2712,8 @@ fn asm_command(args: &[OsString]) -> Result<ExitCode, String> {
             let diagnostics = analysis.diags.json(&analysis.sources, &analysis.source_id);
             print_json("asm", false, serde_json::json!({ "diagnostics": diagnostics }));
         } else {
-            show(&analysis, Shown::Human);
+            let said = shown_text(&analysis, Shown::Human);
+            eprint!("{said}{}", driver::tests_help(&said));
         }
         return Ok(ExitCode::FAILURE);
     }

@@ -41,6 +41,22 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     command
 }
 
+/// Writes at `path` a script that a test then runs. A child writes it, so that
+/// this process never has it open: one that another thread starts meanwhile
+/// would hold that descriptor until it runs its own program, and the script
+/// would not start, as its file is busy.
+pub fn script(path: &Path, text: &str) {
+    use std::io::Write;
+    let mut writer = command("sh")
+        .args(["-c", "cat > \"$0\" && chmod +x \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(writer.wait().unwrap().success(), "cannot write {}", path.display());
+}
+
 /// How long `until` asks, or a test waits for a program to end, before it
 /// gives up: it only bounds a hang, as a run that passes never comes near
 /// it, under an emulator either, where a check of a small program, one of
