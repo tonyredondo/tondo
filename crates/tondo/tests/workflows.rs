@@ -4,7 +4,8 @@
 //! The version stands beside the commit in a comment, for whoever updates
 //! it. The keys that sign `tondo` go to the signing alone, not to a build,
 //! which runs the code of every dependency, and the token of every job reads
-//! the tree and no more. And which jobs a push to main leaves out.
+//! the tree and no more. And which jobs a push to main leaves out, and the
+//! caches it writes for them.
 
 mod common;
 
@@ -459,10 +460,25 @@ fn only_the_jobs_that_tested_names_are_left_out() {
             left_out.push(job);
             continue;
         }
+        // It runs no test: it builds the caches that `tested` names.
+        if job == "caches" {
+            assert_eq!(condition, Some(&"    if: ${{ !cancelled() && needs.tested.outputs.caches != '' }}"));
+            for line in [
+                "    needs: tested",
+                "    continue-on-error: true",
+                "        include: ${{ fromJSON(needs.tested.outputs.caches || '[]') }}",
+                "    runs-on: ${{ matrix.os }}",
+                "          shared-key: ${{ matrix.key }}",
+                "      - run: .github/scripts/caches.sh ${{ matrix.key }}",
+            ] {
+                assert!(has(line), "`caches`: write `{line}`");
+            }
+            continue;
+        }
         assert!(condition.is_none() && !has("    needs: tested"), "{job}: write `needs: tested` and `{given}`");
         if job == "tested" {
             assert!(has("    continue-on-error: true"), "a failure of `tested` is not one of the run");
-            for job in &named {
+            for job in named.iter().chain(&["caches"]) {
                 let output = format!("      {job}: ${{{{ steps.tested.outputs.{job} }}}}");
                 assert!(has(&output), "the outputs of `tested`: write `{output}`");
             }
@@ -473,9 +489,131 @@ fn only_the_jobs_that_tested_names_are_left_out() {
     assert_eq!(left_out, named, "the jobs of ci.yml that ask `tested`, and those that tested.sh names");
 }
 
+/// The caches main keeps, as `caches.sh` lists them: each key and the system
+/// it is built on.
+fn kept() -> Vec<(String, String)> {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts/caches.sh");
+    let output = common::command("sh").arg(script).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let row = |line: &str| line.split_once(' ').map(|(key, os)| (key.to_string(), os.to_string())).unwrap();
+    String::from_utf8(output.stdout).unwrap().lines().map(row).collect()
+}
+
+/// What each step that runs rust-cache is given: `shared-key` and `save-if`.
+fn cached<'a>(lines: &[&'a str]) -> Vec<(Option<&'a str>, Option<&'a str>)> {
+    let runs = |line: &&str| line.trim_start().starts_with("- uses: Swatinem/rust-cache@");
+    let step = |at: usize| {
+        let given = lines[at + 1..].iter().take_while(|line| !line.trim_start().starts_with("- "));
+        let get = |key: &str| given.clone().find_map(|line| line.trim().strip_prefix(key));
+        (get("shared-key: "), get("save-if: "))
+    };
+    lines.iter().enumerate().filter(|(_, line)| runs(line)).map(|(at, _)| step(at)).collect()
+}
+
+/// The caches `tested.sh` may name are those the jobs it leaves out keep, on
+/// the same systems, and the job `caches` builds for each what its job does.
+/// Any other job reads one of them and keeps none, as what a run keeps
+/// pushes main's out of GitHub's 10 GB.
+#[test]
+fn the_caches_of_the_jobs_left_out_are_built_without_them() {
+    let github = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github");
+    let read = |file: &str| std::fs::read_to_string(github.join(file)).unwrap();
+    let (ci, nightly) = (read("workflows/ci.yml"), read("workflows/nightly.yml"));
+    let (listed, mut keeps) = (kept(), Vec::new());
+    let mut clippy = Vec::new();
+    for (job, lines) in jobs(&ci).into_iter().chain(jobs(&nightly)) {
+        for (key, save) in cached(&lines) {
+            let key = key.unwrap_or_else(|| panic!("`{job}`: write the `shared-key` of rust-cache, one of {listed:?}"));
+            match (job, save) {
+                ("test" | "musl", Some(save)) => {
+                    assert_eq!(key, format!("{job}-${{{{ matrix.target }}}}"));
+                    let last = " && matrix.part != '1/2'";
+                    let last = if job == "test" { last } else { "" };
+                    assert_eq!(save, format!("${{{{ contains(matrix.run, 'workspace'){last} }}}}"), "`{job}`");
+                    for row in rows(&lines) {
+                        let get = |key: &str| row.iter().find(|pair| pair.0 == key).map(|pair| pair.1);
+                        let (target, run) = (get("target").unwrap(), get("run").unwrap());
+                        let key = format!("{job}-{target}");
+                        if run.contains("clippy") {
+                            clippy.push(key.clone());
+                        }
+                        if run.contains("workspace") && get("part") != Some("1/2") {
+                            keeps.push((key, get("os").unwrap().to_string()));
+                        }
+                    }
+                }
+                ("one-core", None) => {
+                    let os = lines.iter().find_map(|line| line.strip_prefix("    runs-on: ")).unwrap();
+                    keeps.push((key.to_string(), os.to_string()));
+                }
+                ("caches", None) => assert_eq!(key, "${{ matrix.key }}"),
+                (_, Some("false")) => {
+                    let key = key.replace("${{ matrix.arch }}", "x86_64");
+                    assert!(listed.iter().any(|(kept, _)| *kept == key), "`{job}` reads `{key}`, which no job keeps");
+                }
+                _ => panic!("`{job}`: write `save-if: false`, or name its cache in caches.sh"),
+            }
+        }
+    }
+    let sorted = |mut rows: Vec<(String, String)>| {
+        rows.sort();
+        rows
+    };
+    assert_eq!(sorted(keeps), sorted(listed.clone()), "what the jobs keep, and what .github/scripts/caches.sh lists");
+
+    // What it runs for each, with a cargo and a docker that only say so.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("caches");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["cargo", "docker", "sudo"] {
+        common::script(&dir.join(name), "#!/bin/sh\necho \"${0##*/} $*\" >> \"$RAN\"\n");
+    }
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let build = |key: &str| {
+        let ran = dir.join("ran");
+        std::fs::write(&ran, "").unwrap();
+        let output = common::command("sh")
+            .arg(github.join("scripts/caches.sh"))
+            .arg(key)
+            .current_dir(&dir)
+            .env("PATH", &path)
+            .env("HOME", &dir)
+            .env("RAN", &ran)
+            .output()
+            .unwrap();
+        (output.status.success(), std::fs::read_to_string(&ran).unwrap())
+    };
+    let ci = jobs(&ci);
+    let job = |name: &str| ci.iter().find(|(job, _)| *job == name).unwrap().1.join("\n");
+    let whole = "cargo test --workspace --no-run";
+    let lint = "cargo clippy --workspace --all-targets -- -D warnings";
+    for (key, _) in &listed {
+        let (built, ran) = build(key);
+        assert!(built, "{key}: {ran}");
+        let (runs, needs) = match key.split('-').next().unwrap() {
+            "test" => (job("test"), if clippy.contains(key) { vec![lint, whole] } else { vec![whole] }),
+            "musl" => {
+                let image = "rust:alpine sh -c";
+                assert!(ran.contains(image) && ran.contains(whole) && ran.contains("\nsudo chown -R "), "{ran}");
+                // What the job runs there, by tests.sh, and the packages it has.
+                assert!(job("musl").contains(image) && read("scripts/tests.sh").contains(whole));
+                let packages = "apk add --no-cache musl-dev zlib-dev zlib-static git curl tar ";
+                assert!(ran.contains(packages) && job("musl").contains(packages), "{ran}");
+                continue;
+            }
+            _ => (job(key), vec!["cargo test -p tondo --test observe --test mcp --test live --test runbooks --no-run"]),
+        };
+        assert_eq!(ran.lines().collect::<Vec<_>>(), needs, "{key}");
+        for command in needs {
+            assert!(runs.contains(&format!(" {command}")), "{key}: its job builds by `{command}`");
+        }
+    }
+    assert_eq!(build("vscode"), (false, String::new()), "a cache nobody keeps");
+}
+
 /// `tested.sh` against a `gh` that gives what the API would: a job is left
 /// out only when the last run of the commit on its branch passed whole at its
-/// first attempt, and main holds the caches the job wrote there.
+/// first attempt, and then the caches main lacks are named.
 #[test]
 fn a_push_leaves_out_only_what_passed_on_its_branch() {
     // Where the tests run in a container it may be missing; CI's have it.
@@ -491,9 +629,8 @@ fn a_push_leaves_out_only_what_passed_on_its_branch() {
         "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 1\ncase \"$*\" in\n\
          *workflows/ci.yml/runs*event=workflow_dispatch*head_sha=abc*) cat runs ;;\n\
          *runs/7/attempts/1/jobs*) cat jobs ;;\n\
-         *caches*ref=refs/heads/main*key=v0-rust-musl-*) cat main ;;\n\
-         *caches*ref=refs/heads/stab/x*key=v0-rust-musl-*) cat branch ;;\n\
-         *caches*) echo '{\"total_count\":0,\"actions_caches\":[]}' ;;\n\
+         *caches*ref=refs/heads/main*key=v0-rust-*) cat main ;;\n\
+         *caches*ref=refs/heads/stab/x*key=v0-rust-*) cat branch ;;\n\
          *) exit 1 ;;\nesac\n",
     );
     let run = |id: u32, conclusion: &str, attempt: u32| {
@@ -504,11 +641,12 @@ fn a_push_leaves_out_only_what_passed_on_its_branch() {
         )
     };
     let runs = |runs: &[String]| format!("{{\"workflow_runs\":[{}]}}", runs.join(","));
-    let jobs = |total: usize, conclusions: &[&str]| {
-        let each: Vec<String> = conclusions.iter().map(|c| format!("{{\"conclusion\":\"{c}\"}}")).collect();
+    let jobs = |total: usize, jobs: &[(&str, &str)]| {
+        let each: Vec<String> =
+            jobs.iter().map(|(name, c)| format!("{{\"name\":\"{name}\",\"conclusion\":\"{c}\"}}")).collect();
         format!("{{\"total_count\":{total},\"jobs\":[{}]}}", each.join(","))
     };
-    let caches = |keys: &[&str]| {
+    let caches = |keys: &[String]| {
         let each: Vec<String> = keys.iter().map(|key| format!("{{\"key\":\"{key}\"}}")).collect();
         format!("{{\"total_count\":{},\"actions_caches\":[{}]}}", keys.len(), each.join(","))
     };
@@ -537,15 +675,38 @@ fn a_push_leaves_out_only_what_passed_on_its_branch() {
         assert!(output.status.success(), "{output:?}");
         std::fs::read_to_string(dir.join("output")).unwrap()
     };
-    let all = "test=passed\nmusl=passed\none-core=passed\n";
-    let (green, whole) = (runs(&[run(7, "success", 1)]), jobs(2, &["success", "success"]));
-    let (none, one) = (caches(&[]), caches(&["v0-rust-musl-a"]));
-    assert_eq!(left_out("push", [&green, &whole, &none, &none]), all);
-    // The cache the branch wrote is main's too by now, or main has another.
-    assert_eq!(left_out("push", [&green, &whole, &one, &one]), all);
-    let but_musl = "test=passed\none-core=passed\n";
-    assert_eq!(left_out("push", [&green, &whole, &one, &caches(&["v0-rust-musl-b"])]), but_musl);
-    assert_eq!(left_out("push", [&green, &whole, &none, ""]), but_musl);
+    let passed = "test=passed\nmusl=passed\none-core=passed\n";
+    let rows = kept();
+    let named = |keys: &[&str]| {
+        let row = |(key, os): &(String, String)| format!("{{\"key\":\"{key}\",\"os\":\"{os}\"}}");
+        let rows: Vec<String> = rows.iter().filter(|(key, _)| keys.contains(&key.as_str())).map(row).collect();
+        format!("{passed}caches=[{}]\n", rows.join(","))
+    };
+    let every: Vec<&str> = rows.iter().map(|(key, _)| key.as_str()).collect();
+    let (test, passes) = (("test (x86_64-linux-gnu, workspace)", "success"), ("vscode", "success"));
+    let (green, whole) = (runs(&[run(7, "success", 1)]), jobs(2, &[test, passes]));
+    let none = caches(&[]);
+    let full: Vec<String> = every.iter().map(|key| format!("v0-rust-{key}-Linux-x64-a-b")).collect();
+    let main = caches(&full);
+    // The branch read main's caches, or wrote what main has too by now.
+    assert_eq!(left_out("push", [&green, &whole, &none, &main]), passed);
+    assert_eq!(left_out("push", [&green, &whole, &main, &main]), passed);
+    // The branch had to write one, as main's is of another `Cargo.lock`.
+    let wrote = caches(&["v0-rust-musl-x86_64-linux-musl-Linux-x64-a-c".into()]);
+    assert_eq!(left_out("push", [&green, &whole, &wrote, &main]), named(&["musl-x86_64-linux-musl"]));
+    // GitHub let go of one that the branch had read, and of all.
+    let but_last = caches(&full[..full.len() - 1]);
+    assert_eq!(left_out("push", [&green, &whole, &none, &but_last]), named(&every[every.len() - 1..]));
+    assert_eq!(left_out("push", [&green, &whole, &main, &none]), named(&every));
+    // The tests passed whatever is known of the caches, and all are built.
+    for unknown in ["", "<html>", &main.replace(&format!(":{},", full.len()), ":101,")] {
+        assert_eq!(left_out("push", [&green, &whole, &none, unknown]), named(&every), "{unknown}");
+        assert_eq!(left_out("push", [&green, &whole, unknown, &main]), named(&every), "{unknown}");
+    }
+    // `caches` is skipped in every run of a branch, by either name.
+    for name in ["caches", "caches (${{ matrix.key }})"] {
+        assert_eq!(left_out("push", [&green, &jobs(2, &[test, (name, "skipped")]), &none, &main]), passed, "{name}");
+    }
     for (why, event, given, listed) in [
         ("a pull request", "pull_request", green.clone(), whole.clone()),
         ("no run", "push", runs(&[]), whole.clone()),
@@ -555,13 +716,21 @@ fn a_push_leaves_out_only_what_passed_on_its_branch() {
         ("another commit", "push", green.replace("abc", "abd"), whole.clone()),
         ("another repository", "push", green.replace("o/r", "p/r"), whole.clone()),
         ("a run that goes on", "push", green.replace("completed", "in_progress"), whole.clone()),
-        ("a job skipped", "push", green.clone(), jobs(2, &["success", "skipped"])),
-        ("a list that is not whole", "push", green.clone(), jobs(3, &["success", "success"])),
+        ("a job skipped", "push", green.clone(), jobs(2, &[passes, (test.0, "skipped")])),
+        (
+            "a job skipped that only begins as `caches`",
+            "push",
+            green.clone(),
+            jobs(2, &[test, ("caches-x", "skipped")]),
+        ),
+        ("a job that failed", "push", green.clone(), jobs(2, &[test, ("caches (one-core)", "failure")])),
+        ("a list that is not whole", "push", green.clone(), jobs(3, &[test, passes])),
         ("no job", "push", green.clone(), jobs(0, &[])),
         ("no answer on the runs", "push", String::new(), whole.clone()),
         ("no answer on the jobs", "push", green.clone(), String::new()),
         ("an answer that is not JSON", "push", "<html>".into(), whole.clone()),
     ] {
-        assert_eq!(left_out(event, [&given, &listed, &none, &none]), "", "{why}: every job runs");
+        assert_eq!(left_out(event, [&given, &listed, &none, &main]), "", "{why}: every job runs");
+        assert_eq!(left_out(event, [&given, &listed, &none, ""]), "", "{why}, and no answer on the caches");
     }
 }

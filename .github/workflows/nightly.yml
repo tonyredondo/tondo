@@ -14,6 +14,13 @@ on:
 permissions:
   contents: read
 
+# As rust-cache sets it where it runs, for the jobs without it: what cargo
+# keeps to build a crate again in parts is time and disk for nothing here.
+env:
+  CARGO_INCREMENTAL: 0
+
+# A cache of cargo's builds that a night kept would push out of GitHub's 10 GB
+# those that CI keeps on main: these jobs read them, or build from nothing.
 jobs:
   # The tests built across for the other architecture, with zig as the C
   # compiler and linker, once for every share of `emulated`.
@@ -37,7 +44,6 @@ jobs:
         with:
           version: 0.17.0
           use-cache: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/runtime
         with:
           label: emulated-${{ matrix.os }}-${{ matrix.arch }}
@@ -192,6 +198,9 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: one-core
+          save-if: false
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-latest-x86_64-linux-gnu
@@ -238,7 +247,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-latest-x86_64-linux-gnu
@@ -271,6 +279,9 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: one-core
+          save-if: false
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-latest-x86_64-linux-gnu-heap-checks
@@ -319,7 +330,6 @@ jobs:
           fetch-depth: 200
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-latest-x86_64-linux-gnu
@@ -352,7 +362,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-latest-x86_64-linux-gnu
@@ -382,7 +391,6 @@ jobs:
       - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo install cargo-mutants --locked --version 27.1.0
       - run: .github/scripts/mutants.sh "$((GITHUB_RUN_NUMBER % 40 + 1))/40" 3600 | tee "$RUNNER_TEMP/mutants.txt"
       - if: always()
@@ -396,6 +404,9 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test-x86_64-macos
+          save-if: false
       - uses: ./.github/actions/runtime
         with:
           label: macos-15-intel-x86_64-macos

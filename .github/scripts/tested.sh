@@ -1,8 +1,10 @@
 #!/bin/sh
 # Which jobs a push to main need not run, as they passed on this very commit
 # on its branch: tested.sh, in the job `tested` of ci.yml. For each of `test`,
-# `musl` and `one-core` it writes `<job>=passed` to GITHUB_OUTPUT. It writes
-# nothing in any doubt, and the job runs: it ends well whatever the API says.
+# `musl` and `one-core` it writes `<job>=passed` to GITHUB_OUTPUT, and as
+# `caches` those that main lacks and these jobs would have kept (caches.sh).
+# It writes nothing in any doubt, and every job runs: it ends well whatever
+# the API says.
 #
 # The last run of ci.yml that somebody started on the commit, by
 # `gh workflow run CI --ref <branch>`, must have passed at its first attempt,
@@ -29,27 +31,37 @@ run=$(printf %s "$found" | jq -er --arg sha "$GITHUB_SHA" --arg repository "$GIT
     | "\(.id) \(.head_branch)"') || runs "no run of $GITHUB_SHA on a branch passed at its first attempt"
 id=${run%% *} branch=${run#* }
 
+# The job `caches` is skipped where main lacks none, as in every run of a branch.
 jobs=$(api "runs/$id/attempts/1/jobs") || runs "the jobs of the run $id cannot be read"
 printf %s "$jobs" | jq -e '
-    (.jobs | length) > 0 and .total_count == (.jobs | length) and all(.jobs[]; .conclusion == "success")' \
+    (.jobs | length) > 0 and .total_count == (.jobs | length) and all(.jobs[]; .conclusion == "success"
+        or .conclusion == "skipped" and (.name == "caches" or (.name | startswith("caches ("))))' \
     > /dev/null || runs "not every job of the run $id passed"
 
-# The caches of cargo's builds that this job wrote on the branch are those
-# main had not, as after a change to Cargo.lock, or once GitHub let go of
-# them for others. A branch reads its own and main's alone, so without them
-# on main every new branch would build from nothing: the job runs, and writes
-# them. The runtime's caches are kept by jobs that always run.
+for job in test musl one-core; do
+    echo "$job=passed" >> "$GITHUB_OUTPUT"
+    echo "\`$job\` passed on this commit in [the run of $branch]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id)" |
+        tee -a "$summary"
+done
+
+# Those jobs keep the caches of cargo's builds, and a branch reads its own and
+# main's alone. Main lacks the ones the branch had to write, as after a change
+# to Cargo.lock, and those GitHub let go of for others: the job `caches`
+# builds them, without a test, or every new branch would build from nothing.
+# With no answer it builds them all. The jobs that always run keep the
+# runtime's caches.
 kept() {
-    api caches -f "ref=refs/heads/$2" -f "key=v0-rust-$1-" |
+    api caches -f "ref=refs/heads/$1" -f key=v0-rust- |
         jq -ce 'select(.total_count == (.actions_caches | length)) | [.actions_caches[].key]'
 }
-for job in test musl one-core; do
-    if wrote=$(kept "$job" "$branch") && main=$(kept "$job" main) &&
-        jq -en --argjson wrote "$wrote" --argjson main "$main" '$wrote - $main == []' > /dev/null; then
-        echo "$job=passed" >> "$GITHUB_OUTPUT"
-        echo "\`$job\` passed on this commit in [the run of $branch]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id)" |
-            tee -a "$summary"
-    else
-        echo "\`$job\` runs: main has not the caches it wrote on $branch, or they cannot be read" | tee -a "$summary"
-    fi
-done
+wrote=$(kept "$branch") && main=$(kept main) || wrote='' main=''
+lacks=$("$(dirname "$0")/caches.sh" | while read -r key os; do
+    jq -en --arg key "v0-rust-$key-" --argjson wrote "${wrote:-null}" --argjson main "${main:-null}" '
+        def of: map(select(startswith($key)));
+        $main != null and ($main | of) != [] and ($wrote | of) - $main == []' > /dev/null ||
+        printf '{"key":"%s","os":"%s"},' "$key" "$os"
+done)
+if [ -n "$lacks" ]; then
+    echo "caches=[${lacks%,}]" >> "$GITHUB_OUTPUT"
+    echo "main lacks these caches, or they cannot be read, and \`caches\` builds them: ${lacks%,}" | tee -a "$summary"
+fi

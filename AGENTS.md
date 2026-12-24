@@ -209,8 +209,9 @@ superseded, not failed. A change to the workflows is tried on a branch of
 its own, with `gh workflow run CI --ref <branch>`.
 Push to main the very commit whose run on its branch passed: main's run then
 leaves out the tests that passed there, and runs what only main can give, as
-the signed packs (`.github/scripts/tested.sh`). After a rebase, a merge or a
-second attempt of that run, every job runs again.
+the signed packs (`.github/scripts/tested.sh`), and the builds whose caches
+main lacks, with no test (`.github/scripts/caches.sh`). After a rebase, a
+merge or a second attempt of that run, every job runs again.
 The workflows run another repository's action by its 40-digit commit, with
 its version in a comment beside it, as a tag may be moved to other code:
 `cargo test -p tondo --test workflows` holds `.github` to it and says how to

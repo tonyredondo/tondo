@@ -17,6 +17,11 @@ concurrency:
 permissions:
   contents: read
 
+# As rust-cache sets it where it runs, for the jobs without it: what cargo
+# keeps to build a crate again in parts is time and disk for nothing here.
+env:
+  CARGO_INCREMENTAL: 0
+
 # The tests of each platform, and beside them the `tondo` built for each,
 # packed as an artifact: dist/tondo-<target>.tar.gz. dist/install.sh takes
 # a pack only from a run of main where every job passed, those that `tested`
@@ -40,12 +45,40 @@ jobs:
       test: ${{ steps.tested.outputs.test }}
       musl: ${{ steps.tested.outputs.musl }}
       one-core: ${{ steps.tested.outputs.one-core }}
+      caches: ${{ steps.tested.outputs.caches }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: tested
         run: .github/scripts/tested.sh
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # The caches of cargo's builds that main lacks, for every branch to read,
+  # when the jobs that keep them passed on their branch and do not run:
+  # tested.sh names them, and caches.sh builds what those jobs build, with no
+  # test. A failure here leaves the next branch to build from nothing, and
+  # says nothing of the commit.
+  caches:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.caches != '' }}
+    name: caches (${{ matrix.key }})
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.tested.outputs.caches || '[]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - if: runner.os == 'Linux'
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ${{ matrix.key }}
+      - run: .github/scripts/caches.sh ${{ matrix.key }}
 
   test:
     needs: tested
@@ -201,9 +234,6 @@ jobs:
           echo "commit=$base" >> "$GITHUB_OUTPUT"
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: build-times
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-22.04-x86_64-linux-gnu-release
@@ -260,7 +290,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/runtime
         with:
           label: ${{ matrix.os }}-${{ matrix.target }}
@@ -322,7 +351,6 @@ jobs:
           version: 0.17.0
           use-cache: false
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/runtime
         with:
           label: across-${{ matrix.os }}-${{ matrix.arch }}
@@ -437,7 +465,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/runtime
         with:
           label: alpine-${{ matrix.target }}
@@ -494,6 +521,8 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: one-core
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-latest-x86_64-linux-gnu
@@ -526,7 +555,11 @@ jobs:
       # The extension in a real VS Code, with a `tondo` of this commit.
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
+      # The dependencies are those `one-core` builds, on the same system.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: one-core
+          save-if: false
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-latest-x86_64-linux-gnu

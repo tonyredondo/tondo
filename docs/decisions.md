@@ -18784,3 +18784,45 @@ left it under what it took before.
 - An entry of the library's own that makes a `Value` without asking, for what
   only looks at it, as `cli.table`, was not taken: it would keep four
   signatures for one more way in that nothing checks.
+
+## Main writes the caches it lacks without testing again
+
+A job of main ran again, on a commit its branch had passed, when main lacked
+the cache of cargo's builds that the job had written there. That was most of
+the time: GitHub keeps 10 GB for the repository and one run wrote 9.8, so a
+branch's run or a night pushed main's out, with the same `Cargo.lock`. The
+run of main on `7157f07a5` tested 14 jobs over, 807 minutes of runners and 97
+on the clock.
+
+Now `tested.sh` leaves those jobs out whenever the branch passed, by the same
+rule as before, and names the caches main lacks: the ones the branch had to
+write, and the ones main has no more. A job of its own, `caches`, builds
+those and keeps them, one runner for each, with no test: some 120 minutes of
+runners when main lacks all seven, and nothing when it lacks none.
+
+- `caches.sh` lists the keys with the system of each and builds what the job
+  that keeps it builds. A test holds the list to the jobs of `ci.yml`, and
+  what is built for each key to what its job builds, as a cache that lacked
+  clippy's half would be found whole and never written again.
+- The tests need no answer about the caches: without one all seven are
+  built. Without one about the branch's run every job runs.
+- `caches` may fail and the run still pass: it says nothing of the commit,
+  and the next branch builds from nothing. It is skipped in every run of a
+  branch, and `tested.sh` takes that one job skipped for a whole run.
+- Fewer caches are kept, 4.9 GB for a branch or main, so that main's and
+  those of one branch with another `Cargo.lock` fit in the 10: those of
+  `test`, `musl` and `one-core`, and the runtime's. The Nightly wrote 4.2 GB a
+  night, and `targets`, the packs and the builds' times 4.6 a run: they keep
+  none now. On Linux a pack took 2.8 minutes without cargo's cache and with
+  the runtime's, and 12.7 with neither. Intel's pack may take some 8 minutes
+  more, by what its tests' build gained from the cache, which nothing has
+  measured.
+- Two branches at once that each change what makes the key do not fit. The
+  key is made of `Cargo.lock`, each crate's `Cargo.toml`, the toolchain and
+  the Rust of the runner's image.
+
+Refused: no cache of cargo's builds at all, which would need none of this and
+costs each job of the tests 3 to 8 minutes in every run, the most on the
+Macs, of which an account runs five at once. And leaving the tests out
+without writing the caches, which leaves every later branch to build from
+nothing.
