@@ -397,6 +397,18 @@ fn main(): !sql.SqlError {
         db.transaction((tx): !sql.SqlError { _ = tx.execute("DELETE FROM fails")? })?
         assert(rows(other)? == [], "{index}: {rows(other)?}")
     }
+    if not postgres {
+        // A text that ends the transaction it is in, and fails in another
+        // that a procedure began: the next BEGIN does not commit that one.
+        let ending: Array[sql.Query] = ["COMMIT; CALL opens(1)", "CREATE TABLE made (v INT); CALL opens(1)"]
+        for text in ending {
+            assert(db.transaction((tx): !sql.SqlError { _ = tx.execute(text)? }).isErr())
+            db.transaction((tx): !sql.SqlError { _ = tx.execute("INSERT INTO fails VALUES (10)")? })?
+            assert(rows(other)? == [10], "{rows(other)?}")
+            _ = db.execute("DELETE FROM fails")?
+        }
+        _ = db.execute("DROP TABLE made")?
+    }
     // One left open by a text that did all it was asked is undone too, also
     // when it was a procedure, and the text is refused.
     var leaves: Array[sql.Query] = [

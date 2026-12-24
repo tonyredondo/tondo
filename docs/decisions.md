@@ -16991,6 +16991,12 @@ a deadlock or a definition does, and the driver took the one of a `BEGIN`
 sent before for open still: a text that failed next was not undone. That is
 left only without `autocommit`.
 
+A text inside `transaction` may end it and fail in another that it began, as
+`COMMIT; CALL p()` where `p` begins one. MySQL's error does not say so, and
+the next `BEGIN` committed those rows. The driver sends a `ROLLBACK` after any
+text that ended its transaction and then failed: it costs a round trip only
+there.
+
 This replaces what the decision "A text that fails leaves no transaction in
 the pool" and decision 481 say of a text that ends well and leaves one open.
 sql_text_fails.to holds SQLite's, sql_tx_mysql.to MySQL's, with what the

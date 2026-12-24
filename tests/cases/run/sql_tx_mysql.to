@@ -230,7 +230,23 @@ fn main(): !(net.NetError | sql.SqlError) {
             },
         )
         over(result, text, true)
-        expect(["BEGIN", text], ["BEGIN", text, "INSERT"])
+        // The error at its end does not say what it left open.
+        let undone = if text == "CREATE; TWICE" { ["ROLLBACK"] } else { [] }
+        expect(["BEGIN", text].concat(undone), ["BEGIN", text, "INSERT"])
+    }
+
+    // One begun in place of ours by a text that then fails is undone, or
+    // the next BEGIN would commit it.
+    for text in ["COMMIT; CALL", "CREATE; CALL"] {
+        match db.transaction(
+            (tx): !sql.SqlError {
+                _ = tx.execute(sql.raw(text))?
+            },
+        ) {
+            ok(_) => panic("{text} was done")
+            err(error) => assert(error.kind == sql.ErrorKind.Unique, "{error}")
+        }
+        expect(["BEGIN", text, "ROLLBACK"], ["BEGIN", text])
     }
 
     // One left open in place of ours is undone.

@@ -374,8 +374,10 @@ fn MySql.run(self, statement: Statement): Outcome ! SqlError {
         err(error) => {
             // A text that began a transaction may have failed in it, and so
             // may the one statement that calls a procedure. The server says
-            // neither: undoing nothing costs the same as asking.
-            if alone and self.said.get() & SaidError != 0 {
+            // neither: undoing nothing costs the same as asking. The same
+            // goes for one that ended the transaction it was in.
+            let said = self.said.get()
+            if said & SaidError != 0 and (alone or said & SaidEnded != 0) {
                 fail error.undone(self.rollback())
             }
             fail error
