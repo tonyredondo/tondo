@@ -249,12 +249,6 @@ pub(crate) fn replay_from(segment: u32, debugger: i32) {
     }
 }
 
-/// Writes what the recording holds so far, where a crash may have left
-/// anything held: as it is.
-pub(crate) fn flush() {
-    store(false);
-}
-
 /// Writes what the recording holds so far as a block, compressed if asked.
 pub(super) fn store(compressed: bool) {
     store_in(&mut log(), compressed);
