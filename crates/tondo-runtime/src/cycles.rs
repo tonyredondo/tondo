@@ -461,7 +461,6 @@ thread_local! {
 
 /// Whether this thread collects, which may then go past a memory budget
 /// to free memory.
-#[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(crate) fn collecting_here() -> bool {
     BUSY.with(|busy| busy.get())
 }

@@ -1489,17 +1489,11 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
         // would hold the report back until somebody reads it. Only for that
         // is the output held until the end, as another task may print and would
         // go first.
-        let left = crate::try_stdout().and_then(|mut stdout| {
-            let waits = crate::console::errors_come_after();
-            let write = if waits { write_all } else { crate::console::write_asking };
-            let taken = write(1, &stdout.late);
-            stdout.late.drain(..taken);
-            if stdout.late.is_empty() {
-                let taken = write(1, &stdout.buffer);
-                stdout.buffer.drain(..taken);
-            }
-            (!waits && !stdout.is_empty()).then_some(stdout)
-        });
+        let waits = crate::console::errors_come_after();
+        let turn = if waits { crate::console::turn_at_crash() } else { crate::console::free_turn() };
+        let write = if waits { write_all } else { crate::console::write_asking };
+        let left = turn.as_ref().is_none_or(|turn| crate::console::deliver_at_crash(turn, write)) && !waits;
+        let turn = turn.filter(|_| left);
         let mut out = Stderr { buffer: [0; 512], len: 0 };
         let task = crate::tasks::current();
         let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
@@ -1649,11 +1643,13 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
             let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
         }
         crate::debugger::crashed();
-        if let Some(stdout) = left {
+        if left {
             TOLD.store(true, Ordering::Relaxed);
             libc::alarm(WATCH);
-            write_all(1, &stdout.late);
-            write_all(1, &stdout.buffer);
+            // After what another thread is writing, if one was.
+            if let Some(turn) = turn.or_else(crate::console::turn_at_crash) {
+                crate::console::deliver_at_crash(&turn, write_all);
+            }
         }
         // A recorded run ends here, its recording as it was.
         crate::replay::ending();

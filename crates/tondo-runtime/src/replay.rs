@@ -973,12 +973,12 @@ mod tests {
         MODE.store(RECORD, Ordering::Relaxed);
         log().cut = true;
         std::thread::spawn(|| {
-            let _kept = crate::console::stdout();
+            let _kept = crate::console::turn();
             Printing::begin(1);
         });
         while !keeps_the_output() {
             std::thread::yield_now();
         }
-        crate::console::flush_by_parts(|| {});
+        crate::console::flush_by_parts();
     }
 }

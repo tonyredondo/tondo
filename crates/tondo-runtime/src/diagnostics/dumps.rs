@@ -1002,7 +1002,8 @@ pub(crate) fn tasks_to_stderr() {
     }
     report.push('\n');
     let written = report.clone();
-    let writes = move |steps: &std::sync::atomic::AtomicUsize| {
+    static STEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let writes = move || {
         for mut part in written.as_bytes().chunks(4096) {
             while !part.is_empty() {
                 // Straight to the descriptor, without the lock.
@@ -1012,10 +1013,10 @@ pub(crate) fn tasks_to_stderr() {
                     _ => return,
                 }
             }
-            steps.fetch_add(1, Ordering::SeqCst);
+            STEPS.fetch_add(1, Ordering::SeqCst);
         }
     };
-    if !crate::tasks::while_it_goes(writes) {
+    if !crate::tasks::while_it_goes(|| STEPS.load(Ordering::SeqCst), writes) {
         crate::console::write_asking(2, report.as_bytes());
     }
 }

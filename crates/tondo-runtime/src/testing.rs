@@ -82,7 +82,7 @@ impl Runner {
     fn frame(&mut self, kind: &str, node: u32, payload: &[u8]) {
         // Not out of Tondo code, as the runner's lock is held: `tondo test`
         // reads all the while.
-        crate::console::stdout().deliver();
+        let _turn = crate::console::delivered();
         self.sequence += 1;
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "\x1e{} {}", self.nonce, self.sequence);

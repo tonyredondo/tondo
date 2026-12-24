@@ -18203,3 +18203,54 @@ nothing from the others.
   holds.
 - A home that cannot be written shares nothing, and says nothing: the build
   is that of before.
+
+## Who prints does not wait for who delivers
+
+One lock guarded the output's buffer and was held across the write that
+delivers it. With a reader that takes nothing, the thread that writes for a
+program at rest held it, and all the rest waited for that reader too: a server
+stopped at the next line of its log with 64 KiB of room for it, a crash and the
+end of a program left out what they could not reach, and the last text of a
+live region was lost.
+
+There are two now, taken in one order. The turn is of who delivers, and is
+held while it writes. The output's lock guards the buffer, and nothing that may
+wait is done with it. Bytes leave the buffer only in a turn, so they go out in
+the order they came in.
+
+- **A print with room in the buffer does not wait for what the runtime
+  delivers**, at rest, before a read of the input or as the program ends. One
+  that finds it full waits for the turn, out of Tondo code, and adds its bytes
+  then: what waits stays within the buffer and the write under way, however
+  many tasks print.
+- **A task that delivers, as with `console.flush()`, holds the console's stream
+  as it did**, so another that prints meanwhile waits for it, and for the
+  reader. The stream may be one of the program's, whose operations are one at a
+  time.
+- **A crash, whose report comes first where the errors go elsewhere, then waits
+  for the turn** and writes what is left, under its second alarm. It asks at a
+  pace, as a signal's handler waits for no lock, and nobody else takes the turn
+  while it asks. It gives up where its own thread has the output or the turn.
+- **The last text of a live region goes as a line printed**, in its place in
+  the buffer, and waits for whoever delivers only where that line would. Let go
+  as garbage it waits for nobody, as a dump and every collection would wait for
+  that one: only such texts may take the buffer past its bound.
+- **The thread that writes for a program at rest** delivers again only if the
+  program rested again meanwhile. One that prints without a pause fills the
+  buffer, and is not written for in small parts.
+- **What a thread of the runtime writes goes in parts of 4,096 bytes**, each
+  counted, so `kill -QUIT` and the end of a recorded run tell a slow reader
+  from one that takes nothing. The write of a task that found the buffer full
+  is one still, as it is on the way of all that is printed.
+- **A recorded run and its replay hold the output across the write**, as they
+  did: each delivery is to have the same bytes in both.
+- **A test's frames wait for the turn in Tondo code**, as before: `tondo test`
+  reads all the while.
+- A queue of buffers, with a thread that writes them, was not taken: it needs
+  a bound of its own, and a program that prints and ends would pay a thread.
+
+`what_is_printed_while_the_output_waits_comes_after_it` and
+`tasks_that_print_while_nobody_reads_wait_with_the_buffer_full` hold it over a
+full pipe, and `a_region_let_go_as_garbage_holds_up_no_quit` the garbage;
+`a_crash_has_the_next_turn` and `what_is_written_at_rest_tells_its_parts` are in
+the runtime.

@@ -1,6 +1,14 @@
 //! The console (docs/refactor.md, phase 5): standard output, an ordered buffer
 //! delivered when it fills, at a line when it is a terminal, and as the
 //! program ends.
+//!
+//! Two locks, taken in this order. `Turn` is of who delivers, and is held
+//! while it writes, which may wait for the output's reader. `STDOUT` guards
+//! the buffer and the live region, and is never held across a write that may
+//! wait, but in a recorded run and by the report of a crash, which ends the
+//! program: a print with room in the buffer does not wait for what delivers.
+//! Bytes leave the buffer only in a turn, so they go out in order. A task that
+//! delivers has the console's stream too (`io`), as another's print waits for.
 
 use super::tasks::out_of_tondo;
 use super::*;
@@ -48,12 +56,12 @@ impl Output {
         }
     }
 
-    pub(crate) fn deliver(&mut self) {
-        if self.has_region() {
-            return self.redraw();
+    /// What waits, as it is to be written, with the region drawn below it.
+    fn taken(&mut self) -> Vec<u8> {
+        match self.has_region() {
+            true => self.redrawn(),
+            false => std::mem::take(&mut self.buffer),
         }
-        let bytes = std::mem::take(&mut self.buffer);
-        self.write(bytes);
     }
 
     /// Whether nothing is left to deliver.
@@ -74,7 +82,7 @@ impl Output {
         if self.failed.is_some() || self.is_empty() {
             return;
         }
-        let mut bytes = if self.has_region() { self.redrawn() } else { std::mem::take(&mut self.buffer) };
+        let mut bytes = self.taken();
         bytes.drain(..write_ready(fd, &bytes, asking));
         if !bytes.is_empty() {
             say_it_waits();
@@ -85,26 +93,9 @@ impl Output {
         }
     }
 
-    fn write(&mut self, bytes: Vec<u8>) {
-        if self.failed.is_none() && !bytes.is_empty() {
-            let mut stdout = std::io::stdout().lock();
-            if let Err(error) = stdout.write_all(&bytes).and_then(|()| stdout.flush()) {
-                self.failed = Some(error.kind());
-            }
-        }
-    }
-
-    /// Delivers what waits and draws the region below it, in one write so
-    /// that nothing flickers: the region drawn before goes first, and comes
-    /// back only below a whole line, not after a prompt. Apart from the
-    /// deliveries of a program with no region, which would save registers
-    /// for it.
-    #[inline(never)]
-    fn redraw(&mut self) {
-        let bytes = self.redrawn();
-        self.write(bytes);
-    }
-
+    /// What waits, and the region below it, in one write so that nothing
+    /// flickers: the region drawn before goes first, and comes back only below
+    /// a whole line, not after a prompt.
     fn redrawn(&mut self) -> Vec<u8> {
         let mut bytes = self.cleared();
         if !self.buffer.is_empty() {
@@ -184,14 +175,16 @@ pub unsafe extern "C" fn tondo_rt_region_show(part: *mut super::native::NativeOb
     let Some(&RegionPart(id)) = super::native::get::<RegionPart>(part) else { return };
     let text = String::from_utf8_lossy(unsafe { str_bytes(&text) }).into_owned();
     out_of_tondo(|| {
+        // Elsewhere it writes nothing, and waits for nobody who does.
+        let terminal = stdout().on_terminal();
+        let turn = terminal.then(turn);
         let mut out = stdout();
-        out.on_terminal();
         match out.region.iter_mut().find(|(known, _)| *known == id) {
             Some((_, shown)) => *shown = text,
             None => out.region.push((id, text)),
         }
-        if out.terminal == Some(true) {
-            out.redraw();
+        if let Some(turn) = turn {
+            deliver(&turn, out, usize::MAX);
         }
     })
 }
@@ -201,23 +194,42 @@ pub unsafe extern "C" fn tondo_rt_region_show(part: *mut super::native::NativeOb
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_region_end(part: *mut super::native::NativeObject) {
     if let Some(&RegionPart(id)) = super::native::get::<RegionPart>(part) {
-        out_of_tondo(|| end_part(&mut stdout(), id));
+        out_of_tondo(|| end_part(id, true));
     }
 }
 
-fn end_part(out: &mut Output, id: u64) {
+/// Ends the part, whose last text takes its place in the output as a line
+/// printed: it waits for whoever delivers only where that line would, and if
+/// it `waits` at all.
+fn end_part(id: u64, waits: bool) {
+    let mut out = stdout();
+    let Some(text) = out.region.iter().find(|(known, _)| *known == id).map(|(_, text)| text.clone()) else { return };
+    let mut turn = None;
+    if waits && out.goes_out(text.as_bytes(), true) {
+        drop(out);
+        turn = Some(self::turn());
+        out = stdout();
+    }
+    // Another may have ended it meanwhile, as the program's end does, or shown
+    // another text.
     let Some(at) = out.region.iter().position(|(known, _)| *known == id) else { return };
     let (_, text) = out.region.remove(at);
     out.last_text(&text);
-    out.deliver();
+    match turn {
+        Some(turn) => deliver(&turn, out, usize::MAX),
+        None => say_it_waits(),
+    }
 }
 
 impl Drop for RegionPart {
     fn drop(&mut self) {
-        // As the program ends the region may be another's to finish.
+        // Not where it is garbage: a dump and every other collection wait for
+        // the one that lets it go. Nor on a thread with no task.
+        let waits = !super::tasks::current().is_null() && !super::cycles::collecting_here();
         out_of_tondo(|| {
-            if let Some(mut out) = try_stdout() {
-                end_part(&mut out, self.0);
+            // A recorded run that ended may keep the output for good.
+            if !super::replay::on() || try_stdout().is_some() {
+                end_part(self.0, waits);
             }
         })
     }
@@ -226,9 +238,14 @@ impl Drop for RegionPart {
 /// Draws the region again, as at a new size of the terminal.
 pub(crate) fn region_redraw() {
     out_of_tondo(|| {
-        let mut out = stdout();
-        if !out.region.is_empty() && out.terminal == Some(true) {
-            out.redraw();
+        let draws = |out: &Output| !out.region.is_empty() && out.terminal == Some(true);
+        if !draws(&stdout()) {
+            return;
+        }
+        let turn = turn();
+        let out = stdout();
+        if draws(&out) {
+            deliver(&turn, out, usize::MAX);
         }
     })
 }
@@ -237,10 +254,15 @@ pub(crate) fn region_redraw() {
 /// comes back below the line typed once it is read.
 pub(crate) fn region_read() {
     out_of_tondo(|| {
+        let draws = |out: &Output| out.open && !out.region.is_empty();
+        if !draws(&stdout()) {
+            return;
+        }
+        let turn = turn();
         let mut out = stdout();
-        if out.open && !out.region.is_empty() {
+        if draws(&out) {
             out.open = false;
-            out.redraw();
+            deliver(&turn, out, usize::MAX);
         }
     })
 }
@@ -248,32 +270,36 @@ pub(crate) fn region_read() {
 /// Writes what a part of the region last showed as the program ends, a
 /// panic too, with the cursor below it: no screen is left half drawn. The
 /// report of a crash may come after it, so it waits for the output's reader
-/// only as `flush_before_errors` does, and the rest goes as the program ends.
+/// only as `flush_before_errors` does, and the rest goes as the program ends:
+/// all of it while another delivers, in its place after what that one took.
 pub(crate) fn region_finish() {
-    let Some(mut out) = try_stdout() else { return };
+    let turn = free_turn();
+    let Some(mut out) = soon_stdout() else { return };
     let parts = std::mem::take(&mut out.region);
     if parts.is_empty() {
         return;
     }
     parts.iter().for_each(|(_, text)| out.last_text(text));
-    match errors_come_after() {
-        true => out.deliver(),
-        false => out.deliver_ready(libc::STDOUT_FILENO, true),
+    match turn {
+        None => say_it_waits(),
+        Some(turn) if errors_come_after() => deliver(&turn, out, usize::MAX),
+        Some(_turn) => out.deliver_ready(libc::STDOUT_FILENO, true),
     }
 }
 
 /// Before standard error writes on a terminal: the region leaves the
 /// screen, and comes back below what it wrote.
 pub(crate) fn region_around(write: impl FnOnce()) {
-    let Some(mut out) = try_stdout() else { return write() };
+    let Some(turn) = free_turn() else { return write() };
+    let Some(mut out) = soon_stdout() else { return write() };
     if out.drawn == 0 {
-        drop(out);
+        drop((out, turn));
         return write();
     }
     let cleared = out.cleared();
-    out.write(cleared);
+    let kept = send(&turn, out, &cleared, usize::MAX);
     write();
-    out.redraw();
+    deliver(&turn, kept.unwrap_or_else(stdout), usize::MAX);
 }
 
 pub(crate) fn stdout() -> std::sync::MutexGuard<'static, Output> {
@@ -287,6 +313,161 @@ pub(crate) fn try_stdout() -> Option<std::sync::MutexGuard<'static, Output>> {
         Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
         Err(std::sync::TryLockError::WouldBlock) => None,
     }
+}
+
+/// The standard output in a moment, as nothing that waits holds it; not where
+/// a recorded run writes with it, nor where this thread has it, as in the
+/// handler of a crash.
+fn soon_stdout() -> Option<Held> {
+    match super::replay::on() {
+        true => try_stdout(),
+        false => super::tasks::soon(&STDOUT),
+    }
+}
+
+/// The turn to deliver the output, of one thread at a time.
+static DELIVERS: Mutex<()> = Mutex::new(());
+/// The thread that has it, or 0: a signal's handler on that thread does not
+/// wait for it.
+static DELIVERER: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) struct Turn {
+    _held: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Turn {
+    fn of(held: std::sync::MutexGuard<'static, ()>) -> Turn {
+        DELIVERER.store(super::tasks::this_thread(), Ordering::SeqCst);
+        Turn { _held: held }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        DELIVERER.store(0, Ordering::SeqCst);
+    }
+}
+
+/// The thread whose crash asks for the turn, or 0: the others leave it to that
+/// one, which takes no place among those that wait for the lock.
+static CRASHING: AtomicUsize = AtomicUsize::new(0);
+
+fn a_crash_asks() -> bool {
+    let crashing = CRASHING.load(Ordering::SeqCst);
+    crashing != 0 && crashing != super::tasks::this_thread()
+}
+
+/// The turn to deliver, once whoever has it has written what it took, which
+/// may wait for the output's reader: out of Tondo code.
+pub(crate) fn turn() -> Turn {
+    loop {
+        let turn = Turn::of(DELIVERS.lock().unwrap_or_else(|e| e.into_inner()));
+        if !a_crash_asks() {
+            return turn;
+        }
+        drop(turn);
+        // Until the crash has it, or its report ends the program.
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// The turn to deliver, unless another has it or a crash asks for it.
+pub(crate) fn free_turn() -> Option<Turn> {
+    if a_crash_asks() {
+        return None;
+    }
+    match DELIVERS.try_lock() {
+        Ok(held) => Some(Turn::of(held)),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(Turn::of(e.into_inner())),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+/// The turn to deliver, for the report of a crash in its signal's handler,
+/// which waits for no lock: it asks at a pace while another thread writes to a
+/// slow reader, after which nobody else takes the turn, and the report's alarm
+/// bounds that. None where the crash is of
+/// the thread that has the turn; nor where the output's own lock does not come
+/// in a moment, as this thread has it, whom the one with the turn may wait for,
+/// or a recorded run writes with it.
+pub(crate) fn turn_at_crash() -> Option<Turn> {
+    drop(super::tasks::soon(&STDOUT)?);
+    let me = super::tasks::this_thread();
+    if DELIVERER.load(Ordering::SeqCst) == me {
+        return None;
+    }
+    CRASHING.store(me, Ordering::SeqCst);
+    loop {
+        if let Some(turn) = free_turn() {
+            CRASHING.store(0, Ordering::SeqCst);
+            return Some(turn);
+        }
+        let pace = libc::timespec { tv_sec: 0, tv_nsec: 1_000_000 };
+        unsafe { libc::nanosleep(&pace, std::ptr::null_mut()) };
+    }
+}
+
+/// Writes what waits with `write`, for the report of a crash, and says whether
+/// some is left. The output's own lock is not waited for longer than a moment:
+/// the crash may be of the thread that has it.
+pub(crate) fn deliver_at_crash(_turn: &Turn, write: fn(i32, &[u8]) -> usize) -> bool {
+    let Some(mut out) = super::tasks::soon(&STDOUT) else { return false };
+    let taken = write(libc::STDOUT_FILENO, &out.late);
+    out.late.drain(..taken);
+    if out.late.is_empty() {
+        let taken = write(libc::STDOUT_FILENO, &out.buffer);
+        out.buffer.drain(..taken);
+    }
+    !out.is_empty()
+}
+
+/// The bytes of a part, where who waits for the output counts them.
+const PART: usize = 4096;
+/// The writes to the output that ended: whoever waits for the output to go
+/// knows a slow reader from one that takes nothing.
+static WRITES: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn writes() -> usize {
+    WRITES.load(Ordering::SeqCst)
+}
+
+type Held = std::sync::MutexGuard<'static, Output>;
+
+/// Delivers what waits in `out`, in writes of up to `part` bytes.
+fn deliver(turn: &Turn, mut out: Held, part: usize) {
+    let bytes = out.taken();
+    drop(send(turn, out, &bytes, part));
+}
+
+/// Writes `bytes`, taken from `out` in this turn, with `out` let go of. A
+/// recorded run keeps it, so that what prints meanwhile waits, as in its
+/// replay, and each delivery has the same bytes in both: it gives it back.
+fn send(_turn: &Turn, out: Held, bytes: &[u8], part: usize) -> Option<Held> {
+    let failed = out.failed.is_some();
+    let mut kept = super::replay::on().then_some(out);
+    if failed {
+        return kept;
+    }
+    for part in bytes.chunks(part) {
+        let written = {
+            let mut to = std::io::stdout().lock();
+            to.write_all(part).and_then(|()| to.flush())
+        };
+        if let Err(error) = written {
+            kept.get_or_insert_with(stdout).failed = Some(error.kind());
+            break;
+        }
+        WRITES.fetch_add(1, Ordering::SeqCst);
+    }
+    kept
+}
+
+/// Delivers what waits and keeps the turn, for a frame of a test's written
+/// after it.
+pub(crate) fn delivered() -> Turn {
+    let turn = turn();
+    deliver(&turn, stdout(), usize::MAX);
+    turn
 }
 
 impl Output {
@@ -321,13 +502,22 @@ impl Output {
 }
 
 /// Prints `bytes`, out of Tondo code, as it may wait for the output's reader.
+/// One that finds the buffer full waits for its turn and adds them then, if
+/// nobody made room meanwhile: however many wait, each adds its own to a
+/// buffer just delivered.
 pub(crate) fn console_append(bytes: &[u8]) {
     let mut out = stdout();
+    let mut turn = None;
+    if out.goes_out(bytes, false) {
+        drop(out);
+        turn = Some(self::turn());
+        out = stdout();
+    }
     let goes_out = out.goes_out(bytes, false);
     out.append(bytes, false);
-    match goes_out {
-        true => out.deliver(),
-        false => say_it_waits(),
+    match turn {
+        Some(turn) if goes_out => deliver(&turn, out, usize::MAX),
+        _ => say_it_waits(),
     }
 }
 
@@ -359,7 +549,7 @@ pub(crate) fn stdout_waits() -> bool {
 
 /// Delivers pending output, waiting for its reader out of Tondo code.
 pub fn flush_stdout() {
-    out_of_tondo(|| stdout().deliver());
+    out_of_tondo(|| drop(delivered()));
 }
 
 /// Delivers what the program wrote before something goes to standard error,
@@ -369,14 +559,18 @@ pub fn flush_stdout() {
 /// for a reader of the output's, nor for who holds it: it delivers what the
 /// output takes at once, and the rest goes later.
 pub(crate) fn flush_before_errors() -> bool {
-    if try_stdout().is_some_and(|out| out.is_empty() && out.drawn == 0) {
+    let turn = free_turn();
+    if turn.is_some() && try_stdout().is_some_and(|out| out.is_empty() && out.drawn == 0) {
         return false;
     }
     if errors_come_after() {
+        drop(turn);
         flush_stdout();
         return true;
     }
-    if let Some(mut out) = try_stdout() {
+    if turn.is_some()
+        && let Some(mut out) = try_stdout()
+    {
         out.deliver_ready(libc::STDOUT_FILENO, true);
     }
     false
@@ -400,66 +594,76 @@ pub(crate) fn errors_come_after() -> bool {
 
 /// Delivers what the program wrote as its last worker stops, which goes on:
 /// what the output takes without waiting for its reader goes at once, and a
-/// thread of the runtime, one at a time, waits with the rest. That one gets
-/// to all there is once it has the output's lock, and says that it is done
-/// before it lets the lock go: what is written later is told again. A run
+/// thread of the runtime, one at a time, waits with the rest. It delivers again
+/// only if the program rested again meanwhile: one that goes on printing fills
+/// the buffer, and its next rest is told of what is left (`stdout_waits`). A run
 /// that is recorded or replayed has its worker wait, for the same bytes at
 /// each delivery in both.
 pub(crate) fn flush_stdout_idle() {
-    static HANDED: AtomicBool = AtomicBool::new(false);
+    /// No thread has the rest; one has; or one has, and the program rested
+    /// again since it began a delivery.
+    const NOBODY: usize = 0;
+    const HANDED: usize = 1;
+    const AGAIN: usize = 2;
+    static REST: AtomicUsize = AtomicUsize::new(NOBODY);
     if super::replay::on() {
         return flush_stdout();
     }
-    if HANDED.load(Ordering::SeqCst) {
+    let told = |rest: usize| (rest != NOBODY).then_some(AGAIN);
+    if REST.fetch_update(Ordering::SeqCst, Ordering::SeqCst, told).is_ok() {
         return;
     }
     // None behind a write that waits for the reader: the thread waits for it.
-    if let Some(mut out) = stdout_unless_full(libc::STDOUT_FILENO) {
+    if let Some(turn) = turn_unless_full(libc::STDOUT_FILENO) {
+        let mut out = stdout();
         match out.failed {
-            Some(_) => out.deliver(),
+            // Nobody reads it: it goes nowhere.
+            Some(_) => _ = out.taken(),
             None => out.deliver_ready(libc::STDOUT_FILENO, true),
         }
         STDOUT_WAITS.store(false, Ordering::SeqCst);
         if out.is_empty() {
             return;
         }
+        drop(out);
+        drop(turn);
     }
-    if HANDED.swap(true, Ordering::SeqCst) {
+    let hands = |rest: usize| Some(if rest == NOBODY { HANDED } else { AGAIN });
+    if REST.fetch_update(Ordering::SeqCst, Ordering::SeqCst, hands) != Ok(NOBODY) {
         return;
     }
     let rest = || {
-        let mut out = stdout();
-        out.deliver();
-        HANDED.store(false, Ordering::SeqCst);
+        loop {
+            flush_by_parts();
+            if REST.compare_exchange(HANDED, NOBODY, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                return;
+            }
+            REST.store(HANDED, Ordering::SeqCst);
+        }
     };
     if super::tasks::try_spawn_thread(Some(64 * 1024), rest).is_err() {
-        HANDED.store(false, Ordering::SeqCst);
+        REST.store(NOBODY, Ordering::SeqCst);
         flush_stdout();
     }
 }
 
-/// `flush_stdout` in parts, with `taken` called after each: whoever waits for
-/// this knows a slow reader from one that takes nothing. A recorded run whose
-/// end keeps the output for good (`replay::keeps_the_output`) has nothing here
+/// `flush_stdout` in parts, which `writes` counts. A recorded run whose end
+/// keeps the output for good (`replay::keeps_the_output`) has nothing here
 /// that its recording has.
-pub(crate) fn flush_by_parts(taken: impl Fn()) {
-    let mut out = loop {
+pub(crate) fn flush_by_parts() {
+    let turn = loop {
         if !super::replay::on() {
-            break stdout();
+            break turn();
         }
-        if let Some(out) = try_stdout() {
-            break out;
+        if let Some(turn) = free_turn() {
+            break turn;
         }
         if super::replay::keeps_the_output() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     };
-    let bytes = if out.has_region() { out.redrawn() } else { std::mem::take(&mut out.buffer) };
-    for part in bytes.chunks(4096) {
-        out.write(part.to_vec());
-        taken();
-    }
+    deliver(&turn, stdout(), PART);
 }
 
 /// Delivers what the program printed before a task of it stops at a
@@ -471,22 +675,22 @@ pub(crate) fn flush_stdout_ready() {
     if super::replay::on() {
         return;
     }
-    if let Some(mut out) = stdout_unless_full(libc::STDOUT_FILENO) {
-        out.deliver_ready(libc::STDOUT_FILENO, false);
+    if let Some(_turn) = turn_unless_full(libc::STDOUT_FILENO) {
+        stdout().deliver_ready(libc::STDOUT_FILENO, false);
     }
 }
 
-/// The standard output, `fd`, once whoever holds it lets it go: a thread that
-/// appends or writes does in a moment, unless its write waits for a reader,
-/// when the output takes no more. What it holds then goes before the rest,
-/// and the rest with the next delivery. Nothing wakes this wait, so it asks
-/// at a pace; its cap bounds a holder that waits for something else.
-fn stdout_unless_full(fd: i32) -> Option<std::sync::MutexGuard<'static, Output>> {
+/// The turn to deliver to the standard output, `fd`, once whoever has it lets
+/// it go: a thread that writes does in a moment, unless its write waits for a
+/// reader, when the output takes no more. What it took then goes before the
+/// rest, and the rest with the next delivery. Nothing wakes this wait, so it
+/// asks at a pace; its cap bounds a holder that waits for something else.
+fn turn_unless_full(fd: i32) -> Option<Turn> {
     const CAP: std::time::Duration = std::time::Duration::from_secs(1);
     let asked = std::time::Instant::now();
     loop {
-        if let Some(out) = try_stdout() {
-            return Some(out);
+        if let Some(turn) = free_turn() {
+            return Some(turn);
         }
         let mut takes = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
         if unsafe { libc::poll(&mut takes, 1, 0) } == 0 || asked.elapsed() > CAP {
@@ -624,9 +828,8 @@ pub(crate) fn stdout_failure() -> std::io::Result<()> {
 pub fn finish_stdout() -> Option<i32> {
     let failed = io::finish();
     let late = out_of_tondo(|| {
-        let mut out = stdout();
-        out.deliver();
-        out.failed.take()
+        let _turn = delivered();
+        stdout().failed.take()
     });
     let kind = failed.or(late)?;
     let variant = match kind {
@@ -774,8 +977,8 @@ mod tests {
         assert!(read == drawn(false), "the same bytes, read late or at once");
     }
 
-    /// A thread that writes what nobody reads holds the output: a stop does
-    /// not wait for it, and one that holds it for a moment it waits for.
+    /// A thread that writes what nobody reads has the turn: a stop does not
+    /// wait for it, and one that has it for a moment it waits for.
     #[test]
     fn an_output_held_by_a_write_that_waits_is_left() {
         let (_, mut reader, writer) = outputs().remove(2);
@@ -783,21 +986,142 @@ mod tests {
         let (held, holds) = std::sync::mpsc::channel();
         let (go, goes) = std::sync::mpsc::channel::<()>();
         let holder = std::thread::spawn(move || {
-            let out = stdout();
+            let turn = turn();
             held.send(()).unwrap();
             goes.recv().unwrap();
-            drop(out);
+            drop(turn);
         });
         holds.recv().unwrap();
         // Full, by a flag that the wait does not look at.
         unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) };
         while unsafe { libc::write(fd, [b'x'; 4096].as_ptr().cast(), 4096) } > 0 {}
-        assert!(stdout_unless_full(fd).is_none(), "a full output is not waited for");
+        assert!(turn_unless_full(fd).is_none(), "a full output is not waited for");
         there(&mut reader);
         go.send(()).unwrap();
         // One that takes more is, for as long as the holder may need.
-        while stdout_unless_full(fd).is_none() {}
+        while turn_unless_full(fd).is_none() {}
         holder.join().unwrap();
+    }
+
+    /// A part let go by a thread with no task, as the collector's, waits for
+    /// nobody who delivers, and its text is in its place for the next delivery.
+    #[test]
+    fn a_part_let_go_with_no_task_waits_for_nobody() {
+        const PATH: &str = "console::tests::a_part_let_go_with_no_task_waits_for_nobody";
+        if !alone_in_process(PATH, |ended, out, errors| assert!(ended.success(), "{out}{errors}")) {
+            return;
+        }
+        // Each line is delivered as it comes.
+        testing::ACTIVE.store(true, Ordering::SeqCst);
+        stdout().region.push((7, "its last text".into()));
+        let held = turn();
+        let (gone, goes) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(RegionPart(7));
+            let _ = gone.send(());
+        });
+        // The time only bounds a hang.
+        let went = goes.recv_timeout(std::time::Duration::from_secs(600));
+        let buffer = std::mem::take(&mut stdout().buffer);
+        drop(held);
+        assert!(went.is_ok(), "it waited for the turn");
+        assert_eq!(String::from_utf8_lossy(&buffer), "its last text\n");
+    }
+
+    /// Two that end one part, as a task and the end of the program, write its
+    /// last text once. A race, tried many times.
+    #[test]
+    fn a_part_that_two_end_is_written_once() {
+        const PATH: &str = "console::tests::a_part_that_two_end_is_written_once";
+        if !alone_in_process(PATH, |ended, out, errors| assert!(ended.success(), "{out}{errors}")) {
+            return;
+        }
+        const ROUNDS: usize = 200;
+        testing::ACTIVE.store(true, Ordering::SeqCst);
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let writer = OwnedFd::from(writer);
+        let own = unsafe { OwnedFd::from_raw_fd(libc::dup(1)) };
+        assert_eq!(unsafe { libc::dup2(writer.as_raw_fd(), 1) }, 1);
+        for round in 0..ROUNDS {
+            stdout().region.push((7, format!("text {round}")));
+            let held = turn();
+            let begin = std::sync::Barrier::new(3);
+            std::thread::scope(|scope| {
+                for _ in 0..2 {
+                    scope.spawn(|| {
+                        begin.wait();
+                        end_part(7, true);
+                    });
+                }
+                begin.wait();
+                // Room for both to come to the turn; it proves the same without.
+                (0..100).for_each(|_| std::thread::yield_now());
+                drop(held);
+            });
+        }
+        assert_eq!(unsafe { libc::dup2(own.as_raw_fd(), 1) }, 1);
+        drop(writer);
+        let mut read = String::new();
+        reader.read_to_string(&mut read).unwrap();
+        assert_eq!(read, (0..ROUNDS).map(|round| format!("text {round}\n")).collect::<String>());
+    }
+
+    /// Whoever delivers without a pause leaves the turn to the report of a
+    /// crash that asks for it.
+    #[test]
+    fn a_crash_has_the_next_turn() {
+        const PATH: &str = "console::tests::a_crash_has_the_next_turn";
+        if !alone_in_process(PATH, |ended, out, errors| assert!(ended.success(), "{out}{errors}")) {
+            return;
+        }
+        static HAD: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+        let had = |who| HAD.lock().unwrap().push(who);
+        let first = turn();
+        let crash = std::thread::spawn(move || {
+            let turn = turn_at_crash();
+            had("the crash");
+            drop(turn);
+        });
+        while CRASHING.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        drop(first);
+        let next = turn();
+        had("who delivers");
+        drop(next);
+        crash.join().unwrap();
+        assert_eq!(*HAD.lock().unwrap(), ["the crash", "who delivers"]);
+    }
+
+    /// What is written for a program at rest tells each part that was read,
+    /// by which its end knows a slow reader.
+    #[test]
+    fn what_is_written_at_rest_tells_its_parts() {
+        const PATH: &str = "console::tests::what_is_written_at_rest_tells_its_parts";
+        if !alone_in_process(PATH, |ended, out, errors| assert!(ended.success(), "{out}{errors}")) {
+            return;
+        }
+        let (_, mut reader, writer) = outputs().remove(0);
+        let own = unsafe { OwnedFd::from_raw_fd(libc::dup(1)) };
+        let put = |file: &OwnedFd| assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), 1) }, 1);
+        let waits = |flags: i32| unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, flags) };
+        waits(libc::O_NONBLOCK);
+        let mut held = 0;
+        while let count @ 1.. = unsafe { libc::write(writer.as_raw_fd(), [b'x'; PART].as_ptr().cast(), PART) } {
+            held += count as usize;
+        }
+        waits(0);
+        put(&writer);
+        let (before, text) = (writes(), b"y".repeat(5 * PART));
+        stdout().buffer.extend_from_slice(&text);
+        flush_stdout_idle();
+        let mut read = vec![0; held + text.len()];
+        reader.read_exact(&mut read).unwrap();
+        // Whoever wrote it is done.
+        drop(turn());
+        put(&own);
+        assert!(read[held..] == text);
+        assert_eq!(writes() - before, 5);
     }
 
     /// The errors wait for the output where the two meet now, whatever they

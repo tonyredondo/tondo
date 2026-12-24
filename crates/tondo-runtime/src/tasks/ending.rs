@@ -324,38 +324,31 @@ pub(crate) fn ends_untaken(status: i32, taken: impl Fn() -> bool + Send + 'stati
 /// (`while_it_goes`): a cleanup may hold it as it writes where nobody reads,
 /// which a write here would wait for too.
 pub(crate) fn flush_what_goes() {
-    while_it_goes(|steps| {
-        crate::console::flush_by_parts(|| {
-            steps.fetch_add(1, Ordering::SeqCst);
-        })
-    });
+    // What another thread writes is a step too, as this one waits for it.
+    while_it_goes(crate::console::writes, crate::console::flush_by_parts);
 }
 
-/// Has a thread do `work`, which counts the steps it does, and waits for it
-/// until it is done or has done no other step for `LEAST`: it may wait for a
-/// reader that never comes. Says whether there was a thread to be had.
-pub(crate) fn while_it_goes(work: impl FnOnce(&AtomicUsize) + Send + 'static) -> bool {
-    const DONE: usize = usize::MAX;
-    let steps = std::sync::Arc::new(AtomicUsize::new(0));
-    let counted = steps.clone();
+/// Has a thread do `work`, whose `steps` are counted, and waits for it until it
+/// is done or `LEAST` goes by without another step: it may wait for a reader
+/// that never comes. Says whether there was a thread to be had.
+pub(crate) fn while_it_goes(steps: impl Fn() -> usize, work: impl FnOnce() + Send + 'static) -> bool {
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let says = done.clone();
     let works = move || {
-        work(&counted);
-        counted.store(DONE, Ordering::SeqCst);
+        work();
+        says.store(true, Ordering::SeqCst);
     };
     if try_spawn_thread(Some(64 * 1024), works).is_err() {
         return false;
     }
-    let mut seen = 0;
-    while seen != DONE {
-        let by = Instant::now() + LEAST;
-        let goes = || steps.load(Ordering::SeqCst) != seen;
+    loop {
+        let (seen, by) = (steps(), Instant::now() + LEAST);
+        let goes = || done.load(Ordering::SeqCst) || steps() != seen;
         wait_until(&mut Duration::default(), Duration::from_millis(1), || by, goes);
-        match steps.load(Ordering::SeqCst) {
-            same if same == seen => break,
-            now => seen = now,
+        if done.load(Ordering::SeqCst) || steps() == seen {
+            return true;
         }
     }
-    true
 }
 
 /// The program cancels its tasks now, if it had not.

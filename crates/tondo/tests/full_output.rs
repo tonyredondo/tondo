@@ -357,3 +357,245 @@ fn a_recorded_run_that_prints_is_dumped_and_collects() {
         again.stdout.len()
     );
 }
+
+/// Programs that rest with output to deliver, which a thread of the runtime
+/// writes then, and go on while it waits for the reader.
+const RESTS: &str = r#"import std.cli
+import std.console
+import std.env
+import std.process
+import std.time
+
+extern fn abort()
+
+fn rests() {
+    for _ in 0..200 {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn shows(exits: Bool) {
+    let live = cli.Live()
+    live.show("its last text")
+    console.println("a line")
+    rests()
+    console.eprintln("it ends")
+    if exits {
+        process.exit(0)
+    }
+}
+
+fn prints(name: Int) {
+    let rest = "-".repeat(1000)
+    for n in 0..100 {
+        console.println("{name} {n} {rest}")
+        console.eprintln("{name} {n}")
+    }
+}
+
+fn main() {
+    match env.args().last() ?? "" {
+        "lines" => {
+            for n in 0..200 {
+                console.println("line {n}")
+                console.eprintln("{n}")
+                time.sleep(time.milliseconds(1))
+            }
+        }
+        "live" => {
+            shows(false)
+            console.println("after it")
+        }
+        "exit" => shows(true)
+        "end" => {
+            let live = cli.Live()
+            live.show("its last text")
+            console.println("a line")
+            rests()
+            live.end()
+            console.eprintln("it ends")
+        }
+        "crash" => {
+            for n in 0..40 {
+                console.println("{n} {"-".repeat(1000)}")
+            }
+            rests()
+            unsafe { abort() }
+        }
+        "abort" => {
+            console.println("a line")
+            rests()
+            console.println("another")
+            unsafe { abort() }
+        }
+        "many" => {
+            let others = [spawn prints(1), spawn prints(2), spawn prints(3)]
+            prints(0)
+            for other in others {
+                other.wait()
+            }
+        }
+        _ => {}
+    }
+}
+"#;
+
+/// What a thread of the runtime writes for a program at rest holds up neither
+/// the program's next lines, nor its end, nor its crash; and all of it is
+/// there for a late reader, in order.
+#[test]
+fn what_is_printed_while_the_output_waits_comes_after_it() {
+    let dir = &built("full-output-rests", RESTS, &[]);
+    let lines = (0..200).map(|n| format!("line {n}\n")).collect::<String>();
+    let pages = (0..40).map(|n| format!("{n} {}\n", "-".repeat(1000))).collect::<String>();
+    std::thread::scope(|scope| {
+        for (how, says, text, status) in [
+            ("lines", "199", lines.as_str(), Some(0)),
+            ("live", "it ends", "a line\nits last text\nafter it\n", Some(0)),
+            ("exit", "it ends", "a line\nits last text\n", Some(0)),
+            ("end", "it ends", "a line\nits last text\n", Some(0)),
+            ("crash", "SIGABRT", pages.as_str(), None),
+            ("abort", "SIGABRT", "a line\nanother\n", None),
+        ] {
+            scope.spawn(move || {
+                let (mut reader, writer, held) = full();
+                let mut child = common::command(dir.join("full"))
+                    .arg(how)
+                    .env("TONDO_DUMP", "off")
+                    .stdout(writer)
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let errors = errors(&mut child);
+                let program = Started::new(child);
+                let mut told = Vec::new();
+                while !told.last().is_some_and(|line: &String| line.contains(says)) {
+                    match errors.recv_timeout(common::CAP) {
+                        Ok(line) => told.push(line),
+                        Err(_) => panic!("{how}: it stood still while nobody read the output, after {told:?}"),
+                    }
+                }
+                let (mut read, mut page) = (Vec::new(), [0; 4096]);
+                loop {
+                    // Time is what is under test: a program that does not
+                    // wait for its reader ends before this one has it all.
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    match reader.read(&mut page).unwrap() {
+                        0 => break,
+                        count => read.extend_from_slice(&page[..count]),
+                    }
+                }
+                assert_eq!(String::from_utf8_lossy(&read[held..]), text, "{how}");
+                let ended = common::ended(program.take(), "a program that rested");
+                assert_eq!(ended.status.code(), status, "{how}: {told:?}");
+            });
+        }
+    });
+}
+
+/// However many tasks print while nobody reads, what waits stays within the
+/// buffer and the write under way, and each task's lines are in order.
+#[test]
+fn tasks_that_print_while_nobody_reads_wait_with_the_buffer_full() {
+    let dir = built("full-output-many", RESTS, &[]);
+    let (mut reader, writer, held) = full();
+    let mut child =
+        common::command(dir.join("full")).arg("many").stdout(writer).stderr(Stdio::piped()).spawn().unwrap();
+    let errors = errors(&mut child);
+    let program = Started::new(child);
+    // At least a buffer of 64 KiB, of lines of 1,005 bytes; and at most
+    // another one, in the write under way, which may have begun with less.
+    let mut printed = 0;
+    while printed < 60 {
+        errors.recv_timeout(common::CAP).expect("a buffer of lines while nobody reads");
+        printed += 1;
+    }
+    // Time is what is under test: that no more is printed meanwhile.
+    while errors.recv_timeout(std::time::Duration::from_millis(300)).is_ok() {
+        printed += 1;
+    }
+    assert!(printed <= 2 * 66, "{printed} lines were printed with nobody to read them");
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).unwrap();
+    let read = String::from_utf8_lossy(&read[held..]).into_owned();
+    assert_eq!(read.lines().count(), 400);
+    for name in 0..4 {
+        let own = read.lines().filter_map(|line| line.strip_prefix(&format!("{name} ")));
+        let own: Vec<&str> = own.filter_map(|line| line.split(' ').next()).collect();
+        assert_eq!(own, (0..100).map(|n| n.to_string()).collect::<Vec<_>>(), "task {name}");
+    }
+    assert!(common::ended(program.take(), "a program of four tasks").status.success());
+}
+
+/// A live region that nobody holds any more but itself, with a last text that
+/// finds no room, while a thread of the runtime writes to the full pipe.
+const GARBAGE: &str = r#"import std.cli
+import std.console
+import std.sync
+import std.time
+
+type Node = { next: sync.Mutex[Ref[Node]?], live: cli.Live? }
+
+fn circle(live: cli.Live?) {
+    let node = Ref(Node { next: sync.Mutex(none), live })
+    node.value.next.set(node)
+}
+
+fn shown() {
+    let live = cli.Live()
+    live.show("its last text {"=".repeat(2000)}")
+    circle(some(live))
+}
+
+fn main() {
+    console.println("a line")
+    for _ in 0..200 {
+        time.sleep(time.milliseconds(1))
+    }
+    // Less than 1,000 bytes short of a full buffer.
+    for n in 100..165 {
+        console.println("{n} {"-".repeat(994)}")
+    }
+    shown()
+    for _ in 0..20 {
+        for _ in 0..1000 {
+            circle(none)
+        }
+        time.sleep(time.milliseconds(1))
+    }
+    console.eprintln("it made its garbage")
+    time.sleep(time.hours(1))
+}
+"#;
+
+/// The collector lets a live region go and waits for no reader: `kill -QUIT`,
+/// which waits for a collection to end, tells where the tasks are all the
+/// same. With a thread of the collector's, and in an order of a seed, where
+/// the task collects.
+#[test]
+fn a_region_let_go_as_garbage_holds_up_no_quit() {
+    let dir = &built("full-output-garbage", GARBAGE, &[]);
+    std::thread::scope(|scope| {
+        for seed in [None, Some("7")] {
+            scope.spawn(move || {
+                let (_reader, writer, _) = full();
+                let mut command = common::command(dir.join("full"));
+                command.envs(seed.map(|seed| ("TONDO_RT_SCHEDULE", seed))).env("TONDO_DUMP", "off");
+                let mut child = command.stdout(writer).stderr(Stdio::piped()).spawn().unwrap();
+                let errors = errors(&mut child);
+                let program = Started::new(child);
+                // Told late, or never where the task that collects waits: the
+                // signal then goes all the same, and is to be answered.
+                let made = errors.recv_timeout(std::time::Duration::from_secs(10));
+                unsafe { libc::kill(program.id() as i32, libc::SIGQUIT) };
+                loop {
+                    match errors.recv_timeout(common::CAP) {
+                        Ok(line) if line.contains("SIGQUIT: where the tasks are") => break,
+                        Ok(_) => {}
+                        Err(_) => panic!("seed {seed:?}: no answer to the signal; before it, {made:?}"),
+                    }
+                }
+            });
+        }
+    });
+}
