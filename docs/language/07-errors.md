@@ -418,8 +418,9 @@ computing the fallback
 
 An error type is for callers that tell the cases apart. Much of a program
 only needs to report what went wrong, and what it was doing at the time.
-`.context("...")` turns any error, or a missing value, into the prelude's
-`Failure`, which keeps the cause:
+`.context("...")` turns an error, or a missing value, into the prelude's
+`Failure`, which keeps the cause. The error has to be `Send`, as nearly all
+are: one that holds a raw pointer is not.
 
 ```tondo
 import std.console
@@ -459,7 +460,7 @@ from the outside in. `failure.find[E]()` gives the nearest cause of that
 type through the chain, for the caller that does want to tell.
 `Failure { message: "..." }` is one with no cause.
 
-A function that returns `T ! Failure` accepts any error through `context`,
+A function that returns `T ! Failure` accepts any `Send` error through `context`,
 which makes it the easy signature for the inside of an application. A
 library's public functions are better off with their own error types, below.
 

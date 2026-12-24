@@ -6555,16 +6555,16 @@ pub type Failure = {
     // la causa, privada, con valor por defecto
 }
 impl Display for Failure        // "mensaje: causa", o el mensaje sin causa
-pub fn Result[T, E].context(self, message: String): T ! Failure
+pub fn Result[T, E: Send].context(self, message: String): T ! Failure
 pub fn Option[T].context(self, message: String): T ! Failure
 pub fn Failure.find[E](self): E?
 ~~~
 
 - `result.context(message)` da el valor de `ok`, o un `Failure` con el
-  mensaje y el error como causa. El error puede ser de cualquier tipo; se
-  muestra con su `Display` o, si no lo tiene, como lo describe un pánico. Un
-  `Failure` como causa encadena: cada uno muestra el suyo detrás de su
-  mensaje.
+  mensaje y el error como causa. El error puede ser de cualquier tipo que sea
+  `Send`, porque un `Failure` lo es siempre; se muestra con su `Display` o, si
+  no lo tiene, como lo describe un pánico. Un `Failure` como causa encadena:
+  cada uno muestra el suyo detrás de su mensaje.
 - `option.context(message)` da el valor, o un `Failure` sin causa que dice lo
   que falta.
 - `Failure { message: "..." }` construye uno sin causa, en cualquier módulo,

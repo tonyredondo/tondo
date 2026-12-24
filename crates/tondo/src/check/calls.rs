@@ -4098,6 +4098,17 @@ impl<'a> Checker<'a> {
                     {
                         ": an average is of floats; give `value` as a float, as in `averageBy(item => Float(item.count))`".into()
                     }
+                    // The type of a `Failure` does not name its cause (15.10).
+                    None if signature.name == "Result.context" && missing == "`Send`" => {
+                        let told = match self.satisfies(actual, DISPLAY, &[]) {
+                            true => r#"error => "{error}""#,
+                            false => r#"_ => "what went wrong""#,
+                        };
+                        format!(
+                            ": any task may take a `Failure` with its cause; give it a text of the error instead, \
+                             `.mapErr({told}).context(\"...\")`"
+                        )
+                    }
                     None => self.unpublished_bound(actual, &missing),
                 };
                 let message = format!(

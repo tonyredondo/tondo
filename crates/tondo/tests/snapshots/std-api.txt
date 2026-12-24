@@ -142,8 +142,8 @@ pub fn Range[T: Ordered].isEmpty(self): Bool
 pub fn Range[T].end(self): T
 pub fn Range[T].isInclusive(self): Bool
 pub fn Range[T].start(self): T
+pub fn Result[T, E: Send].context(self, message: String): T ! Failure
 pub fn Result[T, E].andThen[U](self, next: fn(T): U ! E): U ! E
-pub fn Result[T, E].context(self, message: String): T ! Failure
 pub fn Result[T, E].err(self): E?
 pub fn Result[T, E].expect(self, message: String): T
 pub fn Result[T, E].isErr(self): Bool

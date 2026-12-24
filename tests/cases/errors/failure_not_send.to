@@ -1,0 +1,36 @@
+// The cause of a `Failure`, which any task may take, is always an error that
+// can go to another task (language 15.10).
+import std.console
+import std.ffi
+
+type Slot = {
+    at: Pointer[Int]
+}
+
+type Full = {
+    at: Pointer[Int]
+}
+
+impl Display for Full {
+    fn display(self): String {
+        "no room"
+    }
+}
+
+fn caused[E](error: E): Int ! Failure {
+    let result: Int ! E = err(error)
+    result.context("why")?
+}
+
+fn main() {
+    let at = ffi.allocate[Int](1)
+    let failed: Int ! Slot = err(Slot { at })
+    console.println("{failed.context("reading").isErr()}")
+    let full: Int ! Full = err(Full { at })
+    console.println("{full.context("reading").isErr()}")
+    _ = caused(Slot { at })
+}
+
+// expect-error: E1105 `Slot` does not implement `Send`, which `Result.context` requires of `E`: any task may take a `Failure` with its cause; give it a text of the error instead, `.mapErr(_ => "what went wrong").context("...")`
+// expect-error: E1105 `Full` does not implement `Send`, which `Result.context` requires of `E`: any task may take a `Failure` with its cause; give it a text of the error instead, `.mapErr(error => "{error}").context("...")`
+// expect-error: E1105 `Slot` does not implement `Send`, which `caused` requires of `E`

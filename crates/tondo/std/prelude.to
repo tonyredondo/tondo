@@ -741,8 +741,9 @@ pub fn Result[T, E].expect(self, message: String): T {
 }
 
 /// The value, or a `Failure` that says what the program was doing, with the
-/// error as its cause: `fs.readText(path).context("reading {path}")?`.
-pub fn Result[T, E].context(self, message: String): T ! Failure {
+/// error as its cause: `fs.readText(path).context("reading {path}")?`. Any
+/// task may take a `Failure`, so the error has to be `Send`.
+pub fn Result[T, E: Send].context(self, message: String): T ! Failure {
     match self {
         ok(value) => value
         err(error) => fail Failure {

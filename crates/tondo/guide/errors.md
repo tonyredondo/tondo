@@ -69,8 +69,9 @@ fn main() {
 ## What the program was doing: `Failure`
 
 Typed errors are for callers that tell them apart. Inside a program, it is
-often enough to say what failed and keep the cause: `.context("...")` turns
-any error, or a missing value, into the prelude's `Failure`.
+often enough to say what failed and keep the cause: `.context("...")` turns an
+error, or a missing value, into the prelude's `Failure`. The error has to be
+`Send`, as nearly all are: one that holds a raw pointer is not.
 
 ```tondo
 import std.console

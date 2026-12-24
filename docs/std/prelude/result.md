@@ -81,11 +81,12 @@ The value; an error panics with the message and the error.
 #### Result.context
 
 ```tondo
-pub fn Result[T, E].context(self, message: String): T ! Failure
+pub fn Result[T, E: Send].context(self, message: String): T ! Failure
 ```
 
 The value, or a `Failure` that says what the program was doing, with the
-error as its cause: `fs.readText(path).context("reading {path}")?`.
+error as its cause: `fs.readText(path).context("reading {path}")?`. Any
+task may take a `Failure`, so the error has to be `Send`.
 
 ### Failure
 

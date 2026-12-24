@@ -105,7 +105,7 @@ fn main() {
         "{told(Run { run: () => "text" })}; {told(Run { run: (x: Int) { x } })}; {told(Run { run: counts })}",
     )
     console.println("{told(Plain { count: 1 })}; {told(Place { at: place })}")
-    console.println("{caused(Shown { value: 2 })}; {caused(Sent { value: place })}")
+    console.println("{caused(Shown { value: 2 })}; {caused(Titled { value: 1 })}")
     for first in [true, false] {
         match recover { either(first).expect("no") } {
             ok(_) => console.println("ok")
@@ -121,6 +121,6 @@ fn main() {
 // expect-stdout: no: runs 3; no: Run[Int]
 // expect-stdout: no: Run[closure fn(): String]; no: Run[closure fn(Int): Int]; no: Run[closure fn(): Int]
 // expect-stdout: no: Plain { count: 1 }; no: Place
-// expect-stdout: why: shown 2; why: Sent[Pointer[Int]]
+// expect-stdout: why: shown 2; why: Titled[Int]
 // expect-stdout: no: Sent[Pointer[Int]]
 // expect-stdout: no: shown 4
