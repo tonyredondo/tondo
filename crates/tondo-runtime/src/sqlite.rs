@@ -222,6 +222,11 @@ impl Connection {
         self.evidence.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether it reads the database it was opened for.
+    fn reads(&self) -> bool {
+        self.db.query_row("SELECT count(*) FROM main.sqlite_master", [], |_| Ok(())).is_ok()
+    }
+
     fn batch(&self, sql: &str) -> rusqlite::Result<(u64, Option<i64>)> {
         let mut batch = rusqlite::Batch::new(&self.db, sql);
         let mut last = (0, None);
@@ -318,7 +323,14 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
             _ = connection.db.execute_batch("ROLLBACK");
         }
         connection.answer.1 = Some(done.is_ok());
-        done.unwrap_or_else(|error| refused(&error, &sql))
+        done.unwrap_or_else(|error| match refused(&error, &sql) {
+            // Of a file that an ATTACH names: the connection is as it was.
+            mut said if said[1] == CONNECTION && connection.reads() => {
+                said[1] = OTHER;
+                said
+            }
+            said => said,
+        })
     };
     let out = match whole != 0 {
         true => Some(crate::io::host(true, run)),

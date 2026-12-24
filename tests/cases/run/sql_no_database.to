@@ -1,0 +1,22 @@
+// SQLite opens a file without reading it, so one that is no database is an
+// error of the connection at its first statement, and not of the statement.
+import std.fs
+import std.sql
+
+fn main(): !sql.SqlError {
+    let dir = fs.createTemporaryDirectory() ?? panic("temporary directory")
+    defer {
+        _ = fs.remove(dir, recursive: true)
+    }
+    let text = "No database, and longer than the header of one. ".repeat(4)
+    fs.writeText("{dir}/notes.txt", text) ?? panic("notes")
+    // It only reads
+    let db = sql.open("sqlite:{dir}/notes.txt")?
+    match db.queryOne[Int]("SELECT count(*) FROM sqlite_schema") {
+        ok(_) => panic("read a text as a database")
+        err(error) => assert(error.kind == sql.ErrorKind.Connection, "{error.kind}: {error}")
+    }
+    db.close()
+}
+
+// expect-exit: 0

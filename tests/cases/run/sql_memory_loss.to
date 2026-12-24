@@ -11,6 +11,12 @@ fn main(): !sql.SqlError {
         let db = sql.open(url)?
         let copy = db
         _ = db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)")?
+        // A file that an ATTACH cannot open is not the connection's end.
+        match db.execute("ATTACH '/no/such/directory/x.db' AS other") {
+            ok(_) => panic("attached what is not there")
+            err(error) => assert(error.kind == sql.ErrorKind.Other, "{error.kind}: {error}")
+        }
+        assert(db.queryOne[Int]("SELECT count(*) FROM t")? == 0)
         db.close()
         for _ in 0..2 {
             match copy.queryOne[Int]("SELECT count(*) FROM t") {

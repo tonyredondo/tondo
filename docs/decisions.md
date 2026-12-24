@@ -17007,6 +17007,17 @@ the pool" and decision 481 say of a text that ends well and leaves one open.
 sql_text_fails.to holds SQLite's, sql_tx_mysql.to MySQL's, with what the
 server receives, and `tests/sql.rs` both servers'.
 
+## A file that an ATTACH cannot open leaves the connection
+
+SQLite says "unable to open database" and "not a database" of the file of an
+`ATTACH` as of its own, and both were `ErrorKind.Connection`, so the pool
+closed a connection that was well: with a database in memory, the database
+itself. After such an error the runtime now reads the schema of the database
+the connection was opened for. If it can, the error is `ErrorKind.Other`. A
+file that is no database is still `ErrorKind.Connection` at its first
+statement, as SQLite opens it without reading it. sql_memory_loss.to holds the
+first, and sql_no_database.to the second.
+
 ## A connection that comes back to a closed pool closes
 
 `Database.close` closed the connections that were idle, and one in use then
