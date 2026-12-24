@@ -487,7 +487,9 @@ impl Output {
     /// Whether `bytes`, once printed, are delivered at once. A test's output
     /// must survive a crash, so a test build delivers it as it comes; a debug
     /// or live build's goes at every line, as to a terminal, for the tool
-    /// that reads it.
+    /// that reads it. Within each print, as a call costs it a tenth of its
+    /// instructions.
+    #[inline]
     fn goes_out(&mut self, bytes: &[u8], newline: bool) -> bool {
         let lines = self.on_terminal() || debugger::built() || live::on();
         self.buffer.len() + bytes.len() + newline as usize >= STDOUT_FLUSH_THRESHOLD
