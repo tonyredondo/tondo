@@ -4033,7 +4033,9 @@ impl Builder<'_> {
                     self.scopes.last_mut().unwrap().push(Exit::Release(out));
                 }
                 if let Some(pattern) = pattern {
-                    self.bind_pattern(pattern, &Place::local(out));
+                    // What the operation gave is the arm's alone.
+                    let takes = !self.types.is_copy(self.locals[out.0 as usize]);
+                    self.bind_moving(pattern, &Place::local(out), takes);
                 }
             }
             self.in_frame(|b| {
