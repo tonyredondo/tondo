@@ -113,7 +113,10 @@ fn tries(turn: Int, name: String, work: fn(): String) {
     }
 }
 
-fn worker(turn: Int, began: Sender[Unit]) {
+fn worker(turn: Int, began: Sender[Unit], goes: Receiver[Unit]) {
+    // The end cancels tasks in the order that they are listed as detached:
+    // this one is before it starts a server.
+    _ = goes.receive()
     let server = appOf().start().expect("a server")
     let url = server.url()
     // Each has a connection by the last round, which the server goes on with.
@@ -123,7 +126,9 @@ fn worker(turn: Int, began: Sender[Unit]) {
     defer {
         if turn < 3 {
             let (begun, begins) = channel[Unit](1)
-            spawn detached worker(turn + 1, begun)
+            let (go, going) = channel[Unit](1)
+            spawn detached worker(turn + 1, begun, going)
+            go.send(())
             _ = within time.minutes(10) { begins.receive() }
         }
     }
@@ -141,7 +146,9 @@ fn worker(turn: Int, began: Sender[Unit]) {
 
 fn main() {
     let (began, begins) = channel[Unit](1)
-    spawn detached worker(1, began)
+    let (go, going) = channel[Unit](1)
+    spawn detached worker(1, began, going)
+    go.send(())
     _ = begins.receive()
     console.println("main returns")
 }
