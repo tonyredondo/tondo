@@ -324,10 +324,11 @@ impl<'a> Checker<'a> {
 
     /// Tells of the type arguments past the bound that making a type met
     /// since it was last called: at `span`, or where the program writes the
-    /// type that needed them. Of one that grows its declaration tells.
+    /// type that needed them. Of a declared type that grows its declaration
+    /// tells.
     pub(super) fn tell_past_bound(&mut self, span: Option<Span>) {
         let from = std::mem::replace(&mut self.past_told, self.types.past_bound.len());
-        for past in self.types.past_bound[from..].iter().copied().filter(|past| !past.grows) {
+        for past in self.types.past_bound[from..].iter().copied().filter(|past| !past.grows || self.growth_told) {
             let message = crate::mono::nested(&self.types.template(past.template).name, past.deep);
             let written = || self.written_types.iter().find(|&&(ty, _)| Some(ty) == past.within).map(|&(_, at)| at);
             match span.or_else(written) {

@@ -847,6 +847,7 @@ impl<'a> Checker<'a> {
             );
             self.diags.error("E1107", name.span, message);
         }
+        self.growth_told = true;
         self.check_productivity(&declared);
     }
 

@@ -599,8 +599,9 @@ pub struct Types {
     params: Vec<ParamDef>,
     templates: Vec<Template>,
     instances: HashMap<(TemplateId, Vec<Ty>), Ty>,
-    /// Instances created before their template was defined.
-    pending: Vec<AdtId>,
+    /// Instances created before their template was defined, and the type
+    /// whose definition needed each, the outermost.
+    pending: Vec<(AdtId, Option<Ty>)>,
     closures: HashMap<TemplateId, ClosureInfo>,
     cursors: HashMap<TemplateId, CursorKind>,
     opaques: Vec<OpaqueDef>,
@@ -972,11 +973,15 @@ impl Types {
     /// Defines a template and every instance already created from it.
     pub fn define_template(&mut self, id: TemplateId, kind: AdtKind) {
         self.templates[id.0 as usize].kind = Some(kind);
-        let pending: Vec<AdtId> = std::mem::take(&mut self.pending);
-        for adt in pending {
+        for (adt, within) in std::mem::take(&mut self.pending) {
             match self.adts[adt.0 as usize].instance {
-                Some((template, _)) if template == id => self.define_instance(adt),
-                _ => self.pending.push(adt),
+                Some((template, _)) if template == id => {
+                    self.making.extend(within);
+                    self.define_instance(adt);
+                    self.making.clear();
+                    self.stopped = false;
+                }
+                _ => self.pending.push((adt, within)),
             }
         }
     }
@@ -1321,7 +1326,7 @@ impl Types {
         if self.templates[template.0 as usize].kind.is_some() {
             self.define_instance(id);
         } else {
-            self.pending.push(id);
+            self.pending.push((id, self.making.first().copied()));
         }
         ty
     }

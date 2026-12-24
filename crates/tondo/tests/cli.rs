@@ -3143,6 +3143,25 @@ fn what_grows_without_end_is_told_where_it_does() {
             ),
         ),
         (
+            "Mid[Array",
+            "40 deep",
+            format!(
+                "type Use = {{ w: Mid[{}]? }}\n\ntype Mid[T] = {{ w: W[Array[T]]? }}\n\n\
+                 type W[T] = {{ b: Box[Box[Box[T]]]? }}\n\ntype Box[T] = {{ v: T }}\n\nfn main() {{}}\n",
+                deep(37)
+            ),
+        ),
+        (
+            "get(d)",
+            "40 deep",
+            format!(
+                "type Box[T] = {{ v: T }}\n\ntype S[A, B] = {{ a: A, n: S[B, B]?, x: Box[Box[Box[B]]]? }}\n\n\
+                 fn get[B](b: B): S[Int, B]? {{\n    _ = b\n    none\n}}\n\nfn main() {{\n    let d: {} = []\n    \
+                 _ = get(d)\n}}\n",
+                deep(38)
+            ),
+        ),
+        (
             "use(x13)",
             "10000 parts",
             format!("fn use[T](x: T) {{\n    _ = x\n}}\n\nfn main() {{\n    let x0 = 1\n{doubled}    use(x13)\n}}\n"),
