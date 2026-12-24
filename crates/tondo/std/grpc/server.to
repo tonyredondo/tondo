@@ -5,6 +5,7 @@ import std.encoding as __encoding
 import std.gzip as __gzip
 import std.http as __http
 import std.internal.grpc as grpcNative
+import std.internal.tasks as tasksNative
 import std.io as __io
 import std.json as __json
 import std.protobuf as __protobuf
@@ -418,6 +419,8 @@ fn serve(
     let (done, outcome) = channel[Status](capacity: 1, discardWhenAbandoned: true)
     with Incoming { call: incoming, headers: headers, trailers: trailers }
     spawn detached run(server, handler, layers, timeout, trailers, done)
+    tasksNative.needsDetached()
+    tasksNative.checkpoint()
     if wire == Wire.Connect {
         let body = reader.readBytes() ?? []
         let status =

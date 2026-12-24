@@ -2012,6 +2012,7 @@ pub const NATIVES: &[Native] = {
         // `std.internal.tasks`: the runtime's limits, for `std.tasks`.
         tasks("limit", &[Int], Object, "tondo_rt_tasks_limit"),
         tasks("cancelled", &[], Bool, "tondo_rt_tasks_cancelled"),
+        tasks("needsDetached", &[], Unit, "tondo_rt_tasks_needs_detached"),
         env("cores", &[], Int, "tondo_rt_env_cores"),
         env("user", &[], Strings, "tondo_rt_env_user"),
         env("system", &[], Strings, "tondo_rt_env_system"),
@@ -2135,6 +2136,7 @@ pub const NATIVES: &[Native] = {
         fs("terminalRelease", &[Owned], Unit, "tondo_rt_terminal_release"),
         fs("terminalKeys", &[Owned], Object, "tondo_rt_terminal_keys"),
         fs("terminalKey", &[Object], Int, "tondo_rt_terminal_key"),
+        fs("terminalEnded", &[Owned], Unit, "tondo_rt_terminal_ended"),
         fs("regionNew", &[], Object, "tondo_rt_region_new"),
         fs("regionShow", &[Object, String], Unit, "tondo_rt_region_show"),
         fs("regionEnd", &[Object], Unit, "tondo_rt_region_end"),

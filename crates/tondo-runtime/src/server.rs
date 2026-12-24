@@ -1313,7 +1313,9 @@ pub extern "C" fn tondo_rt_http_accept(server: *mut NativeObject) -> *mut Native
                 server.tls.clone(),
                 server.limits,
                 stopping,
-                exchange.clone(),
+                // Weak: the exchange holds this future, which would keep it
+                // alive, and the connection open, though no task polls it.
+                Arc::downgrade(&exchange),
             ));
             return Some(exchange);
         }
@@ -1368,7 +1370,7 @@ async fn serving(
     tls: Option<tokio_rustls::TlsAcceptor>,
     limits: Limits,
     mut stopping: watch::Receiver<Phase>,
-    exchange: Arc<Exchange>,
+    exchange: std::sync::Weak<Exchange>,
 ) {
     use hyper_util::rt::{TokioIo, TokioTimer};
     let life = counted.0.clone();
@@ -1386,8 +1388,6 @@ async fn serving(
     };
     let client = Arc::new(client);
     let remote: Arc<str> = Arc::from(remote);
-    // Weak: the exchange holds this future, which would keep it alive.
-    let exchange = Arc::downgrade(&exchange);
     let streams = Streams(exchange.clone());
     let serve = hyper::service::service_fn(move |mut request| {
         // Here, not in `handle`: hyper reads again before it polls that.

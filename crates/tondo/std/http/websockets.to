@@ -3,6 +3,7 @@
 
 import std.encoding as __encoding
 import std.internal.http as httpNative
+import std.internal.tasks as tasksNative
 import std.sync as __sync
 import std.time as __time
 
@@ -291,6 +292,8 @@ pub fn App.websocket(mut self, path: String, handler: fn(Request, WebSocket): !H
             // and talks once the connection is upgraded.
             let (talks, upgraded) = channel[WebSocket](1)
             spawn detached talk(request, upgraded, handler)
+            tasksNative.needsDetached()
+            tasksNative.checkpoint()
             let handoff = __sync.Mutex(Handoff { talks })
             Reply { code: 101, headerList: [], payload: Payload.Socket(handoff) }
         },

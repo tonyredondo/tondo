@@ -6,6 +6,7 @@ import std.fs as __fs
 import std.gzip as __gzip
 import std.hash as __hash
 import std.internal.http as httpNative
+import std.internal.tasks as tasksNative
 import std.internal.text as textNative
 import std.io as __io
 import std.net as __net
@@ -594,6 +595,8 @@ fn compressed(reply: Reply, accepted: String, minimum: Int): Reply {
                 input,
                 if encoding == "zstd" { __zstd.writer(writer) } else { __gzip.writer(writer) },
             )
+            tasksNative.needsDetached()
+            tasksNative.checkpoint()
             Payload.Stream(reader)
         }
         _ => return reply
@@ -646,6 +649,8 @@ pub fn App.client(self): Client {
         err(error) => panic("`App.client` could not serve the app: {error}")
     }
     spawn detached serveClient(listening, self.pipeline(), self.requestLog)
+    tasksNative.needsDetached()
+    tasksNative.checkpoint()
     Client(baseUrl: "http://app", socket: socket)
 }
 

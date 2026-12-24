@@ -5,6 +5,7 @@ import std.console as __console
 import std.encoding as __encoding
 import std.internal.codec as codecNative
 import std.internal.http as httpNative
+import std.internal.tasks as tasksNative
 import std.io as __io
 import std.net as __net
 import std.panics as __panics
@@ -77,6 +78,8 @@ pub fn App.start(
     let listening = bound(host, port, tls, socket, limits)?
     let (finished, ended) = channel[Unit](1)
     spawn detached serveThenSignal(listening, self.pipeline(), self.requestLog, finished)
+    tasksNative.needsDetached()
+    tasksNative.checkpoint()
     Server { native: listening, secure: tls.isSome(), ended }
 }
 

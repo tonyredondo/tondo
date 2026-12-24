@@ -336,10 +336,12 @@ wait for it. A second signal ends the program at once.
 What starts while a program cleans up, once `main` returned or after a panic
 or a signal, works as any other task: a cleanup can make a request, or
 `spawn detached` what it needs. Once the tasks that there were have ended,
-those are cancelled and waited for in turn, and so once more; a task detached
-in that last round does not start. So a worker that starts itself again in its
-`defer` ends with the program. Do not have a cleanup wait for such a chain to
-end: it goes on while the cleanup does.
+those are cancelled and waited for in turn, and so once more; a task
+detached in that last round does not start, and a call of the library that
+needs one, as `App.start` or `fs.watch`, ends the `defer` it is in there. So
+a worker that starts itself again in its `defer` ends with the program. Do
+not have a cleanup wait for such a chain to end: it goes on while the
+cleanup does.
 
 The end of the program cancels every task, also one that a cleanup waits
 for. A task cut short so has no value to give, and a wait for it ends that

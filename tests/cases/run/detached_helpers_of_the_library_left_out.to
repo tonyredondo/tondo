@@ -1,0 +1,170 @@
+// In the last round of the end a detached task does not start (language 11.11),
+// nor those that the library detaches for itself: the one that serves a server,
+// that forwards the changes of a watch, that runs the method of a call of
+// gRPC-Web, or that compresses a stream. What needs one ends the cleanup it is
+// in, as a wait that is cut short, rather than wait for good or go on as if it
+// had been done; and a client whose server was left with no such task sees its
+// request fail.
+import std.console
+import std.fs
+import std.grpc
+import std.http
+import std.io
+import std.protobuf
+import std.time
+
+pub type Line = {
+    @protobuf.Field(1)
+    text: String = ""
+}
+
+fn greet(_: Line, replies: Sender[Line]): !grpc.Status {
+    replies.send(Line { text: "hello" })
+}
+
+fn appOf(): http.App {
+    var app = http.App()
+    app.compress(minimum: 1)
+    app.get("/hello", _ => http.Reply.text("hello"))
+    app.get(
+        "/stream",
+        (_) {
+            let (writer, reader) = io.pipe()
+            _ = writer.write("a line of the stream")
+            _ = writer.close()
+            http.Reply.stream(reader, contentType: "text/plain")
+        },
+    )
+    app.websocket("/talk", (_, socket) => socket.sendText("welcome")?)
+    app.grpc(
+        grpc.Service {
+            name: "demo.Log"
+            methods: [
+                grpc.Method { name: "Follow", handler: call => grpc.serverStream(call, greet)? },
+            ]
+        },
+    )
+    app
+}
+
+fn hello(client: http.Client, url: String): String {
+    match client.get("{url}/hello") {
+        ok(reply) => "{reply.status()}"
+        err(_) => "failed"
+    }
+}
+
+fn stream(client: http.Client, url: String): String {
+    match client.get("{url}/stream") {
+        ok(reply) => match reply.text() {
+            ok(text) => "[{text}]"
+            err(_) => "failed"
+        }
+        err(_) => "failed"
+    }
+}
+
+/// How many bytes answer a call of gRPC-Web.
+fn web(client: http.Client, url: String): String {
+    let asked = http.Body.bytes([0, 0, 0, 0, 0], contentType: "application/grpc-web+proto")
+    match client.post("{url}/demo.Log/Follow", body: asked) {
+        ok(reply) => match reply.bytes() {
+            ok(bytes) => "answered: {bytes.length() > 0}"
+            err(_) => "failed"
+        }
+        err(_) => "failed"
+    }
+}
+
+fn talk(url: String): String {
+    match http.WebSocket.connect("{url.replace("http:", "ws:")}/talk") {
+        ok(socket) => match socket.receive() {
+            ok(some(_)) => "welcome"
+            ok(none) => "failed"
+            err(_) => "failed"
+        }
+        err(_) => "failed"
+    }
+}
+
+fn started(): String {
+    match appOf().start() {
+        ok(server) => {
+            let said = hello(http.Client(), server.url())
+            server.stop()
+            said
+        }
+        err(error) => "{error}"
+    }
+}
+
+fn watched(): String {
+    match fs.watch(["."]) {
+        ok(_) => "a watch began"
+        err(error) => "{error}"
+    }
+}
+
+/// What `work` gives; nothing more when it is cut short.
+fn tries(turn: Int, name: String, work: fn(): String) {
+    match within time.minutes(10) { work() } {
+        ok(said) => console.println("{turn}, {name}: {said}")
+        err(_) => console.println("{turn}, {name}: nothing came")
+    }
+}
+
+fn worker(turn: Int, began: Sender[Unit]) {
+    let server = appOf().start().expect("a server")
+    let url = server.url()
+    // Each has a connection by the last round, which the server goes on with.
+    let (plain, other) = (http.Client(), http.Client())
+    _ = hello(plain, url)
+    _ = hello(other, url)
+    defer {
+        if turn < 3 {
+            let (begun, begins) = channel[Unit](1)
+            spawn detached worker(turn + 1, begun)
+            _ = within time.minutes(10) { begins.receive() }
+        }
+    }
+    defer tries(turn, "a client of an app", () => hello(appOf().client(), ""))
+    defer tries(turn, "a watch", watched)
+    defer tries(turn, "a server", started)
+    defer tries(turn, "a socket", () => talk(url))
+    defer tries(turn, "another client", () => hello(http.Client(), url))
+    defer tries(turn, "a stream", () => stream(plain, url))
+    defer tries(turn, "gRPC-Web", () => web(other, url))
+    defer console.println("the cleanups of {turn}")
+    began.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (began, begins) = channel[Unit](1)
+    spawn detached worker(1, began)
+    _ = begins.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: main returns
+// expect-stdout: the cleanups of 1
+// expect-stdout: 1, gRPC-Web: answered: true
+// expect-stdout: 1, a stream: [a line of the stream]
+// expect-stdout: 1, another client: 200
+// expect-stdout: 1, a socket: welcome
+// expect-stdout: 1, a server: 200
+// expect-stdout: 1, a watch: a watch began
+// expect-stdout: 1, a client of an app: 200
+// expect-stdout: the cleanups of 2
+// expect-stdout: 2, gRPC-Web: answered: true
+// expect-stdout: 2, a stream: [a line of the stream]
+// expect-stdout: 2, another client: 200
+// expect-stdout: 2, a socket: welcome
+// expect-stdout: 2, a server: 200
+// expect-stdout: 2, a watch: a watch began
+// expect-stdout: 2, a client of an app: 200
+// expect-stdout: the cleanups of 3
+// expect-stdout: 3, gRPC-Web: failed
+// expect-stdout: 3, a stream: failed
+// expect-stdout: 3, another client: failed
+// expect-stdout: 3, a socket: failed

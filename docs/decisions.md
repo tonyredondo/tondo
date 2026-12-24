@@ -17110,6 +17110,16 @@ does, as a cleanup may wait for it.
 - What a task that the last round leaves out was to feed closes: a channel, as
   its sender goes with it; the calls of a plugin, and the slot of a gRPC call,
   which now do too.
+- What the library detaches for itself, and then needs, is left out as well: the
+  task that serves a server, that forwards the changes of a watch or the keys of
+  a terminal, that runs the method of a call of gRPC, that talks to a socket or
+  that compresses a stream. The function that needs it ends there as a wait that
+  is cut short (`tondo_rt_tasks_needs_detached`). Otherwise a request to a server
+  that nobody served waited for good, a stream arrived empty and whole, and
+  `cli.choose` gave its first option with nothing typed, as if the input had
+  ended. A question asks also why its keys ended, as a signal cancels the task
+  that forwards them. And a connection whose task does not start closes, which
+  held itself until its first turn.
 - A job of the last round may have begun when it is detached, and it starts the
   next as well. It is cancelled and waited for, and from there on nothing starts,
   a job neither. Nobody can wait for a task that was detached, as its `Join`
@@ -17132,6 +17142,21 @@ What was refused:
   with nothing said while `main` waits for one slow cleanup.
 - Starting none at all once the end began was refused: a `defer` that detaches a
   last message works, and would lose it.
+
+What a program loses by the rule, as it is meant:
+
+- When the panic of `main` itself ends the program, a message that a cleanup of
+  another task detaches, and nobody waits for, is cancelled at its first wait,
+  300 ms of work for example: the end goes at once from round to round. To have it
+  sent, the cleanup starts it as a job, and waits for it in a `within`.
+- After a signal, a task that a cleanup detaches, and that starts a helper of its
+  own, loses that helper as the round cancels both: its `defer` that asks the
+  helper finds the channel closed. So did, before the rounds, that of a task
+  started before the signal, which cancelled both.
+- A cleanup of the last round that detaches a task and asks an `Atomic` in a loop
+  whether it is done, rather than wait for it, waits as long as its own `within`
+  says: no wait there tells the runtime that nobody will. A job, or a channel
+  that the task sends to, ends that wait.
 
 What is left: a cleanup that itself waits for a chain that has no end, or starts
 jobs without end, keeps the program once `main` returned, as one that waits for

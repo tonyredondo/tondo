@@ -36,6 +36,11 @@ fn main(): !cli.TerminalError {
             spawn detached asksAsItEnds(ready)
             _ = readies.receive()
         }
+        "last" => {
+            let (ready, readies) = channel[Unit](1)
+            spawn detached asksAtTheLast(1, ready)
+            _ = readies.receive()
+        }
         "sizes" => {
             // Only a change of size can wake it: no deadlock. It says when
             // it listens for one, which the test then makes.
@@ -92,6 +97,22 @@ fn asksAsItEnds(ready: Sender[Unit]) {
             ok(kept) => console.println("kept {kept}")
             err(_) => console.println("nobody answered")
         }
+    }
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+/// The third asks in the last round of the end.
+fn asksAtTheLast(turn: Int, ready: Sender[Unit]) {
+    defer console.println("cleaned {turn}")
+    defer {
+        if turn == 3 {
+            console.println("asking")
+            console.println("kept {cli.choose("Keep", ["all", "some", "none"])}")
+        }
+        let (begun, begins) = channel[Unit](1)
+        spawn detached asksAtTheLast(turn + 1, begun)
+        _ = within time.minutes(10) { begins.receive() }
     }
     ready.send(())
     time.sleep(time.hours(1))
@@ -518,4 +539,25 @@ fn a_choice_as_the_program_ends_waits_for_the_keys() {
     terminal.send("\r");
     terminal.expect("Keep: some\nkept 1\n");
     assert_eq!(terminal.status(), 0);
+}
+
+/// The task that reads the keys does not start in the last round of the end,
+/// and a signal cancels it: no answer came, so none is given, and what would
+/// have used it does not run.
+#[test]
+fn a_choice_whose_keys_nobody_reads_has_no_answer() {
+    let mut terminal = Terminal::start("last", false);
+    terminal.expect("asking\n");
+    terminal.expect("cleaned 3\n");
+    assert_eq!(terminal.status(), 0);
+    assert_eq!(terminal.mode(), (true, true));
+    assert!(!terminal.text().contains("kept"), "{}", terminal.text());
+
+    let mut terminal = Terminal::start("leaving", false);
+    terminal.expect("❯ all");
+    terminal.expect_mode(false, false);
+    assert_eq!(unsafe { libc::kill(terminal.child.id() as i32, libc::SIGTERM) }, 0);
+    assert_eq!(terminal.status(), 143);
+    assert_eq!(terminal.mode(), (true, true));
+    assert!(!terminal.text().contains("kept"), "{}", terminal.text());
 }

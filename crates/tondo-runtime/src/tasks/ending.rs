@@ -88,9 +88,14 @@ fn starts_late(task: &Task, detached: bool, end: u8) {
 /// `task`, which started before, is detached now: in the last round it does not
 /// run either, unless it had begun.
 pub(super) fn detaches(task: &Task) {
-    if END.load(Ordering::SeqCst) & ROUND >= LAST {
+    if leaves_out() {
         task.late.fetch_or(NEVER, Ordering::SeqCst);
     }
+}
+
+/// Whether a task that is detached now does not run: the last round began.
+pub(super) fn leaves_out() -> bool {
+    END.load(Ordering::SeqCst) & ROUND >= LAST
 }
 
 /// `main` returned, or its panic ends the program: the first round begins, if a

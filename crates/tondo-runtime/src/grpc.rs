@@ -973,8 +973,7 @@ pub unsafe extern "C" fn tondo_rt_grpc_open(
     message: *mut ArrayHeader,
     single: u8,
 ) -> *mut NativeObject {
-    let (Some(slot), Some(call)) = (self::slot(slot), begin(channel, path, headers, message, single != 0))
-    else {
+    let (Some(slot), Some(call)) = (self::slot(slot), begin(channel, path, headers, message, single != 0)) else {
         return std::ptr::null_mut();
     };
     let ended = call.ended.clone();

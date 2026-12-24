@@ -24,6 +24,7 @@
 import std.console as __console
 import std.env as __env
 import std.internal.fs as fsNative
+import std.internal.tasks as tasksNative
 import std.internal.text as textNative
 import std.json as __json
 import std.math as __math
@@ -1212,6 +1213,8 @@ pub enum Key {
 fn keysOf(reader: fsNative.Native): Receiver[Key] {
     let (sender, receiver) = channel[Key](discardWhenAbandoned: true)
     spawn detached forwardKeys(reader, sender)
+    tasksNative.needsDetached()
+    tasksNative.checkpoint()
     receiver
 }
 
@@ -3327,7 +3330,11 @@ fn selected(
                 choice.narrow(query)
             }
             some(Key.Enter) if many or not choice.shown.isEmpty() => break
-            none => break
+            none => {
+                fsNative.terminalEnded(ref mode)
+                tasksNative.checkpoint()
+                break
+            }
             _ => {}
         }
         choice.marked = if many { marks } else { none }

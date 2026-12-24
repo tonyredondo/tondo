@@ -176,12 +176,24 @@ pub extern "C" fn tondo_rt_cancel_return() {
 /// cancelled by its number, is cancelled here: the code after the wait has
 /// no value to go on with.
 #[cold]
-pub(super) fn given_nothing() {
+pub(crate) fn given_nothing() {
     let Some(task) = (unsafe { current().as_mut() }) else { return };
     if !task.cancelled.load(Ordering::Acquire) {
         unsafe { cancel_always(task) };
     }
     task.cut |= u64::from(task.deferring > 0);
+}
+
+/// The standard library has detached a task that what the caller does next
+/// depends on, as the one that serves a server's connections. In the last round
+/// of the end, which leaves it out (11.11), the caller ends at its next
+/// checkpoint as a wait cut short does, rather than wait for what nobody does
+/// or take what did not happen for done.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_tasks_needs_detached() {
+    if ending::leaves_out() {
+        given_nothing();
+    }
 }
 
 /// Checked by compiled code after every call that may wait: a cancelled

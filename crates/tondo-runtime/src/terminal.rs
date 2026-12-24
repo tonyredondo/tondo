@@ -423,6 +423,16 @@ pub extern "C" fn tondo_rt_terminal_keys(object: *mut NativeObject) -> *mut Nati
     native::new(KeysOf(keys))
 }
 
+/// The keys of a question ended: that the level did is an answer, and that the
+/// task that forwards them did not run, or was cancelled first, is none. The
+/// question ends then at its next checkpoint as a wait cut short does.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_terminal_ended(object: *mut NativeObject) {
+    if native::get::<Taken>(object).is_some_and(|taken| !taken.keys.state().ended) {
+        crate::tasks::given_nothing();
+    }
+}
+
 /// `terminalKey`: the next key, as `key_code` gives it, or -1 once the
 /// level ended or the task is cancelled.
 #[unsafe(no_mangle)]
