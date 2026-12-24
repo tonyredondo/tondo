@@ -1,0 +1,90 @@
+// A parameter written `_` lets go of its argument as the call is entered,
+// before the body, however the function is called; one with a name holds it
+// until the function ends.
+import std.console
+
+fn drops(_: Sender[Int], inbox: Receiver[Int]): Bool {
+    inbox.isClosed()
+}
+
+fn holds(_out: Sender[Int], inbox: Receiver[Int]): Bool {
+    inbox.isClosed()
+}
+
+fn pair(_: Sender[Int], _: Sender[Int], first: Receiver[Int], second: Receiver[Int]): Bool {
+    first.isClosed() and second.isClosed()
+}
+
+fn generic[T: ~Copy](_: T, inbox: Receiver[Int]): Bool {
+    inbox.isClosed()
+}
+
+trait Sink {
+    fn sink(self, _: Sender[Int], inbox: Receiver[Int]): Bool
+}
+
+type Drain = {
+    name: String
+}
+
+impl Sink for Drain {
+    fn sink(self, _: Sender[Int], inbox: Receiver[Int]): Bool {
+        inbox.isClosed()
+    }
+}
+
+fn through[S: Sink](sink: S, out: Sender[Int], inbox: Receiver[Int]): Bool {
+    sink.sink(out, inbox)
+}
+
+fn crash(go: Receiver[Int]): Int {
+    _ = go.receive()
+    panic("oops")
+}
+
+// The task's panic comes out before the body, and the other argument goes.
+fn waits(_: Join[Int], _out: Sender[Int]) {
+    defer console.println("unexpected defer")
+    console.println("unexpected body")
+}
+
+fn main() {
+    let (a, b) = channel[Int]()
+    console.println("drops {drops(a, b)}")
+    let (c, d) = channel[Int]()
+    console.println("holds {holds(c, d)} {d.isClosed()}")
+    let (e, f) = channel[Int]()
+    let (g, h) = channel[Int]()
+    console.println("pair {pair(e, g, f, h)}")
+    let (i, j) = channel[Int]()
+    console.println("generic {generic(i, j)}")
+    let (k, l) = channel[Int]()
+    let calls = [drops, holds]
+    console.println("value {calls[0](k, l)}")
+    let (m, n) = channel[Int]()
+    let closure = (_: Sender[Int]): Bool { n.isClosed() }
+    console.println("closure {closure(m)}")
+    let (o, p) = channel[Int]()
+    console.println("trait {through(Drain { name: "d" }, o, p)}")
+    let (q, r) = channel[Int]()
+    let task = spawn drops(q, r)
+    console.println("spawn {task.wait()}")
+
+    let (go, start) = channel[Int](capacity: 1)
+    let (s, t) = channel[Int]()
+    go.send(1)
+    match recover { waits(spawn crash(start), s) } {
+        ok(_) => console.println("unexpected success")
+        err(caught) => console.println("{caught.message} {t.isClosed()}")
+    }
+}
+
+// expect-stdout: drops true
+// expect-stdout: holds false true
+// expect-stdout: pair true
+// expect-stdout: generic true
+// expect-stdout: value true
+// expect-stdout: closure true
+// expect-stdout: trait true
+// expect-stdout: spawn true
+// expect-stdout: oops true

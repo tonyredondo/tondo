@@ -1330,6 +1330,32 @@ fn a_frame_that_gave_its_parameter_away_does_not_restart() {
     assert!(lines.iter().any(|l| l == "closed true"), "{lines:#?}{errors:#?}");
 }
 
+/// One that moves to new code whose parameter is written `_` still holds it,
+/// and lets go of it as it ends.
+#[test]
+fn a_frame_lets_go_of_a_parameter_that_the_new_code_discards() {
+    let program = "\
+import std.console
+
+fn work(_out: Sender[Int], inbox: Receiver[Int]): Bool {
+    console.println(\"start {inbox.isClosed()}\")
+    let first = inbox.isClosed()
+    console.println(\"then {inbox.isClosed()}\")
+    first
+}
+
+fn main() {
+    let (out, inbox) = channel[Int]()
+    let inside = work(out, inbox)
+    console.println(\"done {inside} {inbox.isClosed()}\")
+}
+";
+    let edited = ("work(_out: Sender[Int]", "work(_: Sender[Int]");
+    let (lines, errors) = changed_at("live_move_discarded", program, 6, edited, None);
+    assert!(lines.iter().any(|l| l == "then false"), "{lines:#?}{errors:#?}");
+    assert!(lines.iter().any(|l| l == "done false true"), "{lines:#?}{errors:#?}");
+}
+
 /// Nor does one that sent it in a `select`. A closure called once, whose
 /// frame never restarts, goes on past a reload with what it has left.
 #[test]

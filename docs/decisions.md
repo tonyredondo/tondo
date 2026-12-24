@@ -17414,3 +17414,21 @@ loan, and what is `Copy`, are passed as they were.
   can tell from inside.
 - A frame of a live build that gave a parameter away cannot restart, and does
   not move to new code that reads it there: the debugger says so.
+
+## A parameter written `_` lets go as the call is entered
+
+The specification says that a parameter written `_` drops its argument (11.3),
+and not when. With the function its owner, the plain reading of 8.10 gave the
+end of the function: a `Sender` given to a `_` stayed open while the body ran,
+though nothing there could name it. It goes before the body now, after every
+argument is evaluated, in the order they are written in. That is what `_ =`
+and `let _ =` do, and what tells `_` from `_name`, which holds its value to
+the end.
+
+- The parameters with a name are let go of as a panic of one of these leaves
+  the function: a `Join` whose task panicked gives its panic there, before the
+  body and its `defer`s.
+- A frame of a live build has no such argument to start again with, so one of
+  a function with it cannot restart, as one that gave a parameter away.
+- One lent with `ref`, `mut` or `var` stays its caller's, and one that is
+  `Copy` goes where nobody can tell.

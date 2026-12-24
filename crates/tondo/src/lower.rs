@@ -3,7 +3,8 @@
 //! Ownership of reference-counted values follows three rules:
 //! - parameters are borrowed: the caller keeps them alive during the call,
 //!   but for one by value whose type is not `Copy`, which the function owns
-//!   from its entry and releases as its outermost scope ends (`takes`);
+//!   from its entry and releases as its outermost scope ends (`takes`), or
+//!   before its body when it is written `_`;
 //! - results of calls, string construction and aggregates are owned
 //!   temporaries, released when the enclosing statement ends unless moved
 //!   into a binding or another aggregate;
@@ -856,6 +857,20 @@ fn lower_function(
     b.switch_to(start);
     if function.result != Ty::UNIT && function.result != Ty::NEVER {
         b.ret = Some(b.new_local(function.result));
+    }
+    // One written `_` goes before the body, as `_ = value` lets go at once.
+    // It stays in the scope, empty by then, for a live frame that comes from
+    // code that named it and still holds it.
+    for ((&param, id), &own) in params.iter().zip(&function.params).zip(&takes) {
+        let written = &function.locals[id.0 as usize];
+        if own && written.name == "_" {
+            b.in_frame(|b| {
+                let given = b.new_local(written.ty);
+                b.assign(Place::local(given), Rvalue::Use(Operand::local(param)), written.span);
+                b.own(given);
+                b.push(Statement::Clear(param));
+            });
+        }
     }
     let value = b.block(&function.body);
     if function.body.ty != Ty::NEVER {
