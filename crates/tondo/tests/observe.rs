@@ -6654,16 +6654,18 @@ fn threads_of_c_that_print_record_and_replay_whole() {
 #include <unistd.h>
 
 static void (*called)(void *);
+static void *context;
 
 static void *calls(void *given) {
     for (int turn = 0;; turn++) {
         usleep(50 * (1 + ((long)given + turn) % 5));
-        called(0);
+        called(context);
     }
 }
 
-void start(void (*call)(void *)) {
+void start(void (*call)(void *), void *argument) {
     called = call;
+    context = argument;
     for (long each = 0; each < 4; each++) {
         pthread_t thread;
         pthread_create(&thread, 0, calls, (void *)each);
@@ -6673,19 +6675,28 @@ void start(void (*call)(void *)) {
 ";
     const PROGRAM: &str = "import std.console
 import std.ffi
+import std.sync
 import std.time
 
-extern fn start(call: extern fn(Pointer[ffi.Void]?))
+extern fn start(call: extern fn(Pointer[ffi.Void]?), context: Pointer[ffi.Void]?)
 
-unsafe fn called(_: Pointer[ffi.Void]?) {
+unsafe fn called(context: Pointer[ffi.Void]?) {
     console.println(\"called\")
+    match context {
+        some(data) => ffi.fromContext[sync.Atomic[Bool]](data).store(true)
+        none => {}
+    }
 }
 
 fn main() {
-    unsafe { start(called) }
-    for turn in 0..200 {
+    let printed = sync.Atomic(false)
+    unsafe { start(called, ffi.context(printed)) }
+    // On until a thread of C has printed, which a busy machine starts late.
+    var turn = 0
+    for turn < 200 or not printed.load() {
         console.println(\"main {turn}\")
         time.sleep(time.microseconds(100))
+        turn += 1
     }
     console.println(\"ends\")
 }
