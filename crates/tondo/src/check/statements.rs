@@ -186,6 +186,21 @@ impl<'a> Checker<'a> {
         ending: Ending,
         ends_closure: bool,
     ) -> hir::Block {
+        let (block, reached) = self.block_parts(cx, b, expected, ending, ends_closure);
+        hir::Block { tail: block.tail.filter(|_| reached), ..block }
+    }
+
+    /// As `block_with`, with whether its last expression is reached: one that
+    /// is not names what the statements before it bind, which are left out,
+    /// so it is left out too once its type is read.
+    fn block_parts(
+        &mut self,
+        cx: &mut FnCx,
+        b: &ast::Block,
+        expected: Option<Ty>,
+        ending: Ending,
+        ends_closure: bool,
+    ) -> (hir::Block, bool) {
         let body = std::mem::take(&mut cx.body);
         cx.scopes.open();
         let withs = cx.withs.len();
@@ -207,6 +222,7 @@ impl<'a> Checker<'a> {
             cx.end_for = Some(looped.span);
         }
         let stmts = self.statements(cx, last_for.map_or(&b.stmts[..], |(.., before)| before));
+        let reached = !cx.diverged;
         let turn = ending == Ending::Turn;
         // What the place of its last expression asks of it when its type is
         // not known: a value if this block must give one.
@@ -310,7 +326,7 @@ impl<'a> Checker<'a> {
         cx.diverged = outer;
         cx.scopes.close();
         cx.withs.truncate(withs);
-        hir::Block { stmts, tail, ty }
+        (hir::Block { stmts, tail, ty }, reached)
     }
 
     /// E1623: the body of a `for` used as a value ends without the value of
@@ -415,16 +431,14 @@ impl<'a> Checker<'a> {
             cx.turn_body = outer;
             return block;
         };
-        let mut block = match lenient {
+        let (mut block, reached) = match lenient {
             // Whether it is a value is known once its body is, by a `break`:
             // until then, its body is a statement's.
-            true => self.block_with(cx, body, None, Ending::Plain, false),
-            false => self.block_with(cx, body, element, Ending::Turn, false),
+            true => self.block_parts(cx, body, None, Ending::Plain, false),
+            false => self.block_parts(cx, body, element, Ending::Turn, false),
         };
         if lenient && !cx.loops.last().copied().unwrap_or(true) {
-            if let Some(tail) = block.tail.take() {
-                block.stmts.push(hir::Stmt::Expr(*tail));
-            }
+            block.stmts.extend(block.tail.take().filter(|_| reached).map(|tail| hir::Stmt::Expr(*tail)));
             if let Some(collect) = cx.collecting.last_mut() {
                 collect.statement = true;
             }
@@ -460,7 +474,9 @@ impl<'a> Checker<'a> {
             Ty::NEVER => *tail,
             _ => Self::mk(hir::ExprKind::Mutate(hir::Mutation::Push, place, vec![*tail]), Ty::UNIT, span),
         };
-        block.stmts.push(hir::Stmt::Expr(push));
+        if reached {
+            block.stmts.push(hir::Stmt::Expr(push));
+        }
         if block.ty != Ty::NEVER {
             block.ty = Ty::UNIT;
         }

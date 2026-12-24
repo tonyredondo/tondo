@@ -1,0 +1,76 @@
+// The last expression of a block that nothing reaches may name what the
+// statements before it bind, which nothing reaches either.
+import std.console
+
+fn chosen(values: Array[Int]): Array[Int] {
+    if values.length() > 1 {
+        return values
+    } else {
+        return [0]
+    }
+    let count: Int = values.length()
+    [count]
+}
+
+fn inner(values: Array[String], wanted: Bool): String {
+    let first = if wanted {
+        return values[0]
+        let (left, right) = (values[0], values[1])
+        "{left}{right}"
+    } else {
+        "not wanted"
+    }
+    "{first}, {values.length()}"
+}
+
+fn turns(values: Array[Int]): Array[Int] {
+    for value in values {
+        if value > 0 {
+            continue
+        } else {
+            break
+        }
+        let double = value * 2
+        double
+    }
+}
+
+fn forever(values: Array[Int], wanted: Bool): Array[Int] {
+    for {
+        if wanted {
+            return values
+        } else {
+            break
+        }
+        let first = values[0]
+        first
+    }
+}
+
+fn never(values: Array[Int]): Array[Int] {
+    for {
+        return values
+        let first = values[0]
+        first
+    }
+}
+
+fn main() {
+    console.println("{chosen([1, 2])} {chosen([1])}")
+    console.println("{inner(["a", "b"], true)} {inner(["a", "b"], false)}")
+    console.println("{turns([1, 2]).length()}")
+    console.println("{forever([1, 2], true)} {forever([1, 2], false)} {never([3])}")
+    let length = (text: String): Int {
+        return text.length()
+        let twice = text.length() * 2
+        twice
+    }
+    console.println("{length("four")}")
+}
+
+// expect-warning: W1006
+// expect-stdout: [1, 2] [0]
+// expect-stdout: a not wanted, 2
+// expect-stdout: 0
+// expect-stdout: [1, 2] [] [3]
+// expect-stdout: 4
