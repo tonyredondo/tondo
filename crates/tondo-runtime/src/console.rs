@@ -438,6 +438,17 @@ pub(crate) fn flush_stdout_idle() {
     }
 }
 
+/// `flush_stdout` in parts, with `taken` called after each: whoever waits for
+/// this knows a slow reader from one that takes nothing.
+pub(crate) fn flush_by_parts(taken: impl Fn()) {
+    let mut out = stdout();
+    let bytes = if out.has_region() { out.redrawn() } else { std::mem::take(&mut out.buffer) };
+    for part in bytes.chunks(4096) {
+        out.write(part.to_vec());
+        taken();
+    }
+}
+
 /// Delivers what the program printed before a task of it stops at a
 /// breakpoint, as far as the output takes it without waiting for its reader:
 /// that may be the tool that waits for the stop. Nothing in a run that is

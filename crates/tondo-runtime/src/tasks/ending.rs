@@ -350,11 +350,15 @@ pub(crate) fn ends_untaken(status: i32, taken: impl Fn() -> bool + Send + 'stati
     });
 }
 
-/// Delivers the output that is left, unless that waits (`while_it_goes`): a
-/// cleanup may hold it as it writes where nobody reads, which a write here
-/// would wait for too.
+/// Delivers the output that is left, for as long as a reader takes it
+/// (`while_it_goes`): a cleanup may hold it as it writes where nobody reads,
+/// which a write here would wait for too.
 pub(crate) fn flush_what_goes() {
-    while_it_goes(|_| flush_stdout());
+    while_it_goes(|steps| {
+        crate::console::flush_by_parts(|| {
+            steps.fetch_add(1, Ordering::SeqCst);
+        })
+    });
 }
 
 /// Has a thread do `work`, which counts the steps it does, and waits for it

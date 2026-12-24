@@ -17188,6 +17188,10 @@ others, which the recording has at the worker's turn.
   output that is left nor for its own lines, which go straight to the error
   output, for longer than a second in which nothing is taken. The thread that
   writes it is the one that reads the signals, and none would be read after.
+  What is left goes in parts of 4,096 bytes, each a step, so a reader that is
+  slow has it all. A write under way of the program's own, as a worker makes of
+  what is printed before it sleeps, tells no step, as the system does not say
+  how much of it was taken: if it takes over a second, the rest of it is lost.
 
 ## A replay gives the metrics of its run
 

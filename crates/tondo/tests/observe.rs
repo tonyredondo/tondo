@@ -6060,6 +6060,56 @@ fn a_quit_ends_a_program_whose_output_nobody_reads() {
     }
 }
 
+/// A reader that is slow but reads has all that the program left to print as
+/// `kill -QUIT` ends it: only one that takes nothing is not waited for.
+#[test]
+fn a_quit_gives_a_slow_reader_what_was_left_to_print() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("quit-slow");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // It says that it printed them by closing its input, a call that does not
+    // wait: a worker with nothing else to do delivers what is printed itself.
+    let source = "import std.console\nimport std.ffi\n\nextern fn close(file: ffi.CInt): ffi.CInt\n\nfn main() {\n    \
+        for n in 0..5900 {\n        console.println(\"line {n}\")\n    }\n    _ = unsafe { close(0) }\n    var x = 1\n    \
+        for {\n        x = (x * 31 + 7) % 1000003\n        if x == -1 {\n            break\n        }\n    }\n}\n";
+    std::fs::write(dir.join("left.to"), source).unwrap();
+    // In a release build the lines wait in the program's buffer.
+    let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let built = build.args(["build", "left.to", "--output", "left"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let (mut reader, mut writer) = std::io::pipe().unwrap();
+    // The pipe is full: all that is left waits for the reader.
+    let pipe = std::os::fd::AsRawFd::as_raw_fd(&writer);
+    assert_eq!(unsafe { libc::fcntl(pipe, libc::F_SETFL, libc::O_NONBLOCK) }, 0);
+    while writer.write(&[b'x'; 1024]).is_ok() {}
+    assert_eq!(unsafe { libc::fcntl(pipe, libc::F_SETFL, 0) }, 0);
+    let mut command = common::command(dir.join("left"));
+    command.env("TONDO_DUMP", "off").stdin(Stdio::piped()).stdout(writer).stderr(Stdio::piped());
+    let mut program = Started::new(command.spawn().unwrap());
+    drop(command);
+    let mut input = program.stdin.take().unwrap();
+    common::until("the end of its input", || input.write_all(b".").is_err().then_some(()));
+    let program = program.take();
+    assert_eq!(unsafe { libc::kill(program.id() as i32, libc::SIGQUIT) }, 0);
+    let (mut printed, mut part) = (Vec::new(), [0; 4096]);
+    loop {
+        match reader.read(&mut part).unwrap() {
+            0 => break,
+            count => printed.extend_from_slice(&part[..count]),
+        }
+        // Time is what is under test: over two seconds in all, and far less
+        // than one between two reads.
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    common::ended(program, "the program");
+    let lines: String = (0..5900).map(|n| format!("line {n}\n")).collect();
+    let printed = String::from_utf8(printed).unwrap();
+    assert!(printed.trim_start_matches('x') == lines, "it ends at {:?}", printed.lines().last());
+}
+
 /// Threads of C that print and a program that prints too do not wait for each
 /// other in a recorded run, one with the output and the other with the turn,
 /// and its replay prints the same until `main` ends: from there the threads go
