@@ -16576,3 +16576,21 @@ that of each test.
   is not empty would have broken who records again and again into the same.
 - **The copies of the older run are left to end by themselves**, at the time
   that `--hold` gave them: a debugger may be on one of them.
+
+## A payload whose count its variant took is read through the variant
+
+A known variant's payload is read from where it came from, which saves the
+load and often the variant. When the variant had taken over the count of the
+local it was made of, the read named a local that held nothing: what it read
+lived by the count of the variant alone, and nothing after `thread` said so.
+`moves` then saw no use of the variant past a copy of it, as the argument of a
+task, and handed the copy its count instead of taking one; the task let the
+text go, and the `match` after it read freed memory.
+
+A fact keeps a component only if its type has no count, or if a `retain`
+right after the variant counts it again, as the local's own count is then
+apart from the variant's. The others are read through the variant, which every
+pass that weighs counts goes by already.
+
+- A read that counts as a use of the variant in `moves` was not taken: every
+  pass after `thread` would have to know, of a local, what else it lives by.

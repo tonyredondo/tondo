@@ -2006,7 +2006,7 @@ fn trials(
     if !caller.blocks.iter().flat_map(|block| &block.stmts).any(calls) {
         return (Vec::new(), Vec::new());
     }
-    let known = crate::thread::known_arguments(caller, calls);
+    let known = crate::thread::known_arguments(caller, types, calls);
     let mut sites: Vec<(usize, usize)> = known.keys().copied().collect();
     sites.sort_unstable();
     let depth = depths(caller);

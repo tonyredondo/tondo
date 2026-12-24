@@ -55,7 +55,7 @@ pub(crate) fn thread_one(body: &mut Body, types: &Types) {
         let followed: Vec<bool> = changing.iter().zip(&wanted).map(|(c, w)| !*c && *w).collect();
         for _ in 0..3 {
             let copied = duplicate(body);
-            let folded = fold(body, &changing, &followed);
+            let folded = fold(body, types, &changing, &followed);
             if !copied && !folded {
                 break;
             }
@@ -107,6 +107,7 @@ pub(crate) enum Fact {
 /// keeps its body.
 pub(crate) fn known_arguments(
     body: &Body,
+    types: &Types,
     pick: impl Fn(&Statement) -> bool,
 ) -> HashMap<(usize, usize), Vec<Option<Fact>>> {
     let (_, changing) = changing(body);
@@ -124,11 +125,13 @@ pub(crate) fn known_arguments(
             }
         }
     }
-    let (blocks, entry) = entries(body, &changing, &followed);
+    let about = About { types, locals: &body.locals, changing: &changing, followed: &followed };
+    let (blocks, entry) = entries(body, &about);
     let mut found = HashMap::new();
     for block in blocks {
         let Some(mut known) = entry[block].clone() else { continue };
-        for (at, statement) in body.blocks[block].stmts.iter().enumerate() {
+        let statements = &body.blocks[block].stmts;
+        for (at, statement) in statements.iter().enumerate() {
             if pick(statement)
                 && let Statement::Assign(_, value, _) = statement
                 && let Rvalue::Call(_, operands) = &**value
@@ -146,7 +149,7 @@ pub(crate) fn known_arguments(
                     .collect();
                 found.insert((block, at), facts);
             }
-            learn(statement, &mut known, &changing, &followed);
+            learn(&statements[at..], &mut known, &about);
         }
     }
     found
@@ -156,11 +159,21 @@ pub(crate) fn known_arguments(
 #[derive(Clone, PartialEq, Debug)]
 enum Known {
     /// An enum's variant and its payload's components, shared by the
-    /// facts of every block that knows them.
-    Variant(u32, std::rc::Rc<[Operand]>),
+    /// facts of every block that knows them; none for one whose count the
+    /// enum took over (`handed_over`).
+    Variant(u32, std::rc::Rc<[Option<Operand>]>),
     Const(Const),
     /// The same value as another local.
     Copy(Local),
+}
+
+/// What `learn` goes by in a body: the locals that change with no statement
+/// that names them, and those facts are kept about.
+struct About<'a> {
+    types: &'a Types,
+    locals: &'a [crate::types::Ty],
+    changing: &'a [bool],
+    followed: &'a [bool],
 }
 
 fn successors(terminator: &Terminator) -> Vec<usize> {
@@ -365,11 +378,7 @@ fn duplicate(body: &mut Body) -> bool {
 /// The reachable blocks in the order `fold` walks them, and what each
 /// knows at its start: the same on every way into it.
 #[allow(clippy::type_complexity)]
-fn entries(
-    body: &Body,
-    changing: &[bool],
-    followed: &[bool],
-) -> (Vec<usize>, Vec<Option<crate::hash::FastMap<Local, Known>>>) {
+fn entries(body: &Body, about: &About) -> (Vec<usize>, Vec<Option<crate::hash::FastMap<Local, Known>>>) {
     let count = body.blocks.len();
     let number = order(body);
     let mut blocks: Vec<usize> = (0..count).filter(|&b| number[b] != usize::MAX).collect();
@@ -383,8 +392,9 @@ fn entries(
         rounds += 1;
         for &block in &blocks {
             let Some(mut known) = entry[block].clone() else { continue };
-            for statement in &body.blocks[block].stmts {
-                learn(statement, &mut known, changing, followed);
+            let statements = &body.blocks[block].stmts;
+            for at in 0..statements.len() {
+                learn(&statements[at..], &mut known, about);
             }
             for to in successors(&body.blocks[block].terminator) {
                 let merged = match &entry[to] {
@@ -406,15 +416,17 @@ fn entries(
 }
 
 /// Folds what each way knows into the tests and reads it reaches.
-fn fold(body: &mut Body, changing: &[bool], followed: &[bool]) -> bool {
-    let (blocks, entry) = entries(body, changing, followed);
+fn fold(body: &mut Body, types: &Types, changing: &[bool], followed: &[bool]) -> bool {
+    let locals = body.locals.clone();
+    let about = About { types, locals: &locals, changing, followed };
+    let (blocks, entry) = entries(body, &about);
     let mut folded = false;
     for &block in &blocks {
         let Some(mut known) = entry[block].clone() else { continue };
         let mut statements = std::mem::take(&mut body.blocks[block].stmts);
-        for statement in &mut statements {
-            folded |= rewrite(statement, &known, &body.locals);
-            learn(statement, &mut known, changing, followed);
+        for at in 0..statements.len() {
+            folded |= rewrite(&mut statements[at], &known, &locals);
+            learn(&statements[at..], &mut known, &about);
         }
         body.blocks[block].stmts = statements;
         let terminator = &mut body.blocks[block].terminator;
@@ -441,9 +453,39 @@ fn fold(body: &mut Body, changing: &[bool], followed: &[bool]) -> bool {
     folded
 }
 
-/// What a statement teaches of the locals followed, and what it makes
-/// stale; a fact never rests on what may change unseen.
-fn learn(statement: &Statement, known: &mut crate::hash::FastMap<Local, Known>, changing: &[bool], followed: &[bool]) {
+/// The components of the variant that the first of `statements` gives
+/// `local`, but those whose count it took over, which no `retain` right after
+/// it counts again. Such a one lives from then on by the count of `local`,
+/// and is read through it: read as the local it came from, nothing would say
+/// that `local` still holds it, and `moves` would hand its count to a copy
+/// of it that lets go of the value before the read.
+fn kept_apart(
+    statements: &[Statement],
+    local: Local,
+    variant: u32,
+    components: &[Operand],
+    about: &About,
+) -> std::rc::Rc<[Option<Operand>]> {
+    let counted = about.types.variants(about.locals[local.0 as usize]);
+    let counted = counted.as_ref().and_then(|variants| variants.get(variant as usize));
+    let again = |index: usize| {
+        let part = [Proj::Variant(variant, index as u32)];
+        let mut after = statements[1..].iter().map_while(|statement| match statement {
+            Statement::Retain(place) if place.local == local => Some(place),
+            _ => None,
+        });
+        after.any(|place| place.path == part)
+    };
+    let kept = |index: usize| {
+        counted.is_some_and(|fields| fields.get(index).is_some_and(|&ty| !about.types.needs_drop(ty))) || again(index)
+    };
+    components.iter().enumerate().map(|(index, component)| kept(index).then(|| component.clone())).collect()
+}
+
+/// What the first of `statements` teaches of the locals followed, and what it
+/// makes stale; a fact never rests on what may change unseen.
+fn learn(statements: &[Statement], known: &mut crate::hash::FastMap<Local, Known>, about: &About) {
+    let (statement, changing) = (&statements[0], about.changing);
     let (mut used, mut defined) = (Vec::new(), Vec::new());
     statement_locals(statement, &mut used, &mut defined);
     // A loan of a local may change it, as a call it is passed to.
@@ -480,11 +522,13 @@ fn learn(statement: &Statement, known: &mut crate::hash::FastMap<Local, Known>, 
     }
     let Statement::Assign(place, value, _) = statement else { return };
     let Some(local) = whole(place) else { return };
-    if !followed[local.0 as usize] {
+    if !about.followed[local.0 as usize] {
         return;
     }
     let fact = match &**value {
-        Rvalue::Variant(variant, components) => Some(Known::Variant(*variant, components.as_slice().into())),
+        Rvalue::Variant(variant, components) => {
+            Some(Known::Variant(*variant, kept_apart(statements, local, *variant, components, about)))
+        }
         Rvalue::Use(Operand::Const(constant)) => Some(Known::Const(constant.clone())),
         Rvalue::Use(Operand::Copy(source)) => {
             whole(source).filter(|&s| s != local && !changing[s.0 as usize]).map(Known::Copy)
@@ -492,7 +536,7 @@ fn learn(statement: &Statement, known: &mut crate::hash::FastMap<Local, Known>, 
         _ => None,
     };
     let stale = |fact: &Known| match fact {
-        Known::Variant(_, components) => components.iter().any(|operand| {
+        Known::Variant(_, components) => components.iter().flatten().any(|operand| {
             let mut used = Vec::new();
             operand_uses(operand, &mut used);
             used.iter().any(|local| changing[local.0 as usize])
@@ -507,7 +551,7 @@ fn learn(statement: &Statement, known: &mut crate::hash::FastMap<Local, Known>, 
 
 fn mentions(fact: &Known, local: Local) -> bool {
     match fact {
-        Known::Variant(_, components) => components.iter().any(|operand| {
+        Known::Variant(_, components) => components.iter().flatten().any(|operand| {
             let mut used = Vec::new();
             operand_uses(operand, &mut used);
             used.contains(&local)
@@ -552,7 +596,7 @@ fn rewrite(statement: &mut Statement, known: &crate::hash::FastMap<Local, Known>
         if let [Proj::Variant(variant, index), rest @ ..] = &place.path[..]
             && let Some(Known::Variant(known_variant, components)) = known.get(&place.local)
             && known_variant == variant
-            && let Some(Operand::Copy(source)) = components.get(*index as usize)
+            && let Some(Some(Operand::Copy(source))) = components.get(*index as usize)
         {
             let mut path = source.path.clone();
             path.extend_from_slice(rest);

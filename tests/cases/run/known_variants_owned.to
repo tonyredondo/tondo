@@ -1,0 +1,159 @@
+import std.console
+
+// What a variant was made of gave it its count, so a match on it, whose
+// variant is known, reads the payload through the variant: read as the local
+// it came from, nothing says that the variant still holds it, and the task or
+// the `recover` that is given a copy of it takes its count and lets the text
+// go before the match. The functions called defer, so that no caller opens
+// them.
+
+enum Choice {
+    None
+    Text(String)
+    Two(String, String)
+}
+
+type Line = {
+    text: String
+    number: Int
+}
+
+enum Read {
+    End
+    Line(Line)
+}
+
+fn quiet() {}
+
+fn long(n: Int): String {
+    var text = "a text long enough for the heap"
+    for i in 0..n {
+        text = "{text} {i}"
+    }
+    text
+}
+
+fn chosen(value: Choice): Int {
+    defer quiet()
+    match value {
+        Choice.None => 0
+        Choice.Text(text) => text.length()
+        Choice.Two(a, b) => a.length() + b.length()
+    }
+}
+
+fn given(value: String?): Int {
+    defer quiet()
+    (value ?? "").length()
+}
+
+fn ended(value: String ! String): Int {
+    defer quiet()
+    match value {
+        ok(text) => text.length()
+        err(why) => -why.length()
+    }
+}
+
+fn number(value: Read): Int {
+    defer quiet()
+    match value {
+        Read.End => 0
+        Read.Line(line) => line.number
+    }
+}
+
+fn spawned() {
+    let value = Choice.Text(long(1))
+    let length = (spawn chosen(value)).wait()
+    match value {
+        Choice.None => {}
+        Choice.Text(text) => console.println("{length} {text}")
+        Choice.Two(_, _) => {}
+    }
+}
+
+fn recovered() {
+    let value = Choice.Text(long(1))
+    let length = chosen(recover { value } ?? Choice.None)
+    match value {
+        Choice.None => {}
+        Choice.Text(text) => console.println("{length} {text}")
+        Choice.Two(_, _) => {}
+    }
+}
+
+fn options() {
+    let value: String? = long(2)
+    let length = (spawn given(value)).wait()
+    console.println("{length} {value ?? "none"}")
+    let other: String? = long(3)
+    let again = given(recover { other } ?? none)
+    match other {
+        some(text) => console.println("{again} {text}")
+        none => {}
+    }
+}
+
+fn results() {
+    let value: String ! String = ok(long(1))
+    let length = (spawn ended(value)).wait()
+    match value {
+        ok(text) => console.println("{length} {text}")
+        err(why) => console.println(why)
+    }
+    let failed: String ! String = err(long(2))
+    let less = (spawn ended(failed)).wait()
+    match failed {
+        ok(text) => console.println(text)
+        err(why) => console.println("{less} {why}")
+    }
+}
+
+fn records() {
+    let value = Read.Line(Line { text: long(1), number: 7 })
+    let at = (spawn number(value)).wait()
+    match value {
+        Read.End => {}
+        Read.Line(line) => console.println("{at} {line.text} {line.number}")
+    }
+}
+
+fn loops() {
+    for i in 0..3 {
+        let value = Choice.Two(long(i), long(i + 1))
+        let length = (spawn chosen(value)).wait()
+        match value {
+            Choice.Two(a, b) => console.println("{length} {a}, {b}")
+            _ => {}
+        }
+        let after = (spawn chosen(value)).wait()
+        match value {
+            Choice.Two(_, b) => console.println("{after} {b}")
+            _ => {}
+        }
+    }
+}
+
+fn main() {
+    spawned()
+    recovered()
+    options()
+    results()
+    records()
+    loops()
+}
+
+// expect-stdout: 33 a text long enough for the heap 0
+// expect-stdout: 33 a text long enough for the heap 0
+// expect-stdout: 35 a text long enough for the heap 0 1
+// expect-stdout: 37 a text long enough for the heap 0 1 2
+// expect-stdout: 33 a text long enough for the heap 0
+// expect-stdout: -35 a text long enough for the heap 0 1
+// expect-stdout: 7 a text long enough for the heap 0 7
+// expect-stdout: 64 a text long enough for the heap, a text long enough for the heap 0
+// expect-stdout: 64 a text long enough for the heap 0
+// expect-stdout: 68 a text long enough for the heap 0, a text long enough for the heap 0 1
+// expect-stdout: 68 a text long enough for the heap 0 1
+// expect-stdout: 72 a text long enough for the heap 0 1, a text long enough for the heap 0 1 2
+// expect-stdout: 72 a text long enough for the heap 0 1 2
