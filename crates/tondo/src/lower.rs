@@ -689,8 +689,11 @@ struct Builder<'a> {
     /// What leaving each lexical scope does, in reverse order: release
     /// owned bindings and run `defer` cleanups.
     scopes: Vec<Vec<Exit>>,
-    /// Owned temporaries per statement or conditional region.
-    frames: Vec<Vec<Local>>,
+    /// Owned temporaries per statement or conditional region, each with how
+    /// many scopes are open around it: a way out of several lets go of it
+    /// after those opened since, as one out of a `for` does with the
+    /// elements left.
+    frames: Vec<Vec<(Local, usize)>>,
     loops: Vec<LoopCx>,
     ret: Option<Local>,
     /// Which functions may wait, once known; `None` lowers without
@@ -1203,7 +1206,7 @@ impl Builder<'_> {
             return false;
         }
         let (scope_depth, frame_depth) = self.recovers.last().map_or((0, 0), |&(scopes, frames, _)| (scopes, frames));
-        let released = self.frames[frame_depth..].iter().any(|frame| frame.contains(&result))
+        let released = self.frames[frame_depth..].iter().flatten().any(|&(local, _)| local == result)
             || self.scopes[scope_depth..]
                 .iter()
                 .flatten()
@@ -1252,9 +1255,9 @@ impl Builder<'_> {
     /// Each value it made is let go and zeroed: the statement run again may
     /// take a way that makes it no more, and releases it all the same.
     fn start_again(&mut self, again: Again) {
-        let mut temps: Vec<Local> = self.frames[again.frames][again.temps..].to_vec();
+        let mut temps = self.frames[again.frames][again.temps..].to_vec();
         temps.extend(self.frames[again.frames + 1..].iter().flatten());
-        for local in temps.into_iter().rev() {
+        for (local, _) in temps.into_iter().rev() {
             self.push(Statement::Release(Place::local(local)));
             self.push(Statement::Clear(local));
         }
@@ -1290,7 +1293,7 @@ impl Builder<'_> {
             key.push(u64::MAX);
         }
         for frame in &self.frames[frame_depth..] {
-            key.extend(frame.iter().map(|local| u64::from(local.0) | 1 << 62));
+            key.extend(frame.iter().flat_map(|&(local, scopes)| [u64::from(local.0) | 1 << 62, scopes as u64]));
             key.push(u64::MAX);
         }
         key.push(catch.map_or(u64::MAX, |c| u64::from(c.0)));
@@ -1520,8 +1523,14 @@ impl Builder<'_> {
 
     fn own(&mut self, local: Local) {
         if self.needs_drop(self.locals[local.0 as usize]) {
-            self.frames.last_mut().unwrap().push(local);
+            self.hold(local);
         }
+    }
+
+    /// Gives a local to the current frame.
+    fn hold(&mut self, local: Local) {
+        let scopes = self.scopes.len();
+        self.frames.last_mut().unwrap().push((local, scopes));
     }
 
     /// Evaluates `rvalue` into a new temporary; owned results join the frame.
@@ -1563,7 +1572,7 @@ impl Builder<'_> {
 
     /// Whether a local is a temporary the current frame owns.
     fn owned(&self, local: Local) -> bool {
-        self.frames.last().unwrap().contains(&local)
+        self.frames.last().unwrap().iter().any(|&(held, _)| held == local)
     }
 
     /// Moves the value at `place`, inside a temporary of the frame, into a
@@ -1595,7 +1604,7 @@ impl Builder<'_> {
             return false;
         }
         let frame = self.frames.last_mut().unwrap();
-        let index = frame.iter().position(|l| l == local);
+        let index = frame.iter().position(|(held, _)| held == local);
         index.map(|i| frame.remove(i)).is_some()
     }
 
@@ -1991,6 +2000,9 @@ impl Builder<'_> {
             self.exit_action(exit);
         }
         self.scopes.pop();
+        // What was made inside it and stays is now in the one around it.
+        let scopes = self.scopes.len();
+        self.frames.last_mut().unwrap().iter_mut().for_each(|(_, within)| *within = scopes.min(*within));
     }
 
     fn exit_action(&mut self, exit: Exit) {
@@ -2048,22 +2060,23 @@ impl Builder<'_> {
     }
 
     /// Lets go of the frames and runs the scopes' exits down to the given
-    /// depths, innermost first, each taken off before it goes.
+    /// depths, the last made first, each taken off before it goes.
     fn release_to(&mut self, scopes: usize, frames: usize) {
-        while self.frames.len() > frames {
-            match self.frames.last_mut().and_then(Vec::pop) {
-                Some(local) => self.push(Statement::Release(Place::local(local))),
-                None => {
-                    self.frames.pop();
-                }
+        loop {
+            while self.frames.len() > frames && self.frames.last().is_some_and(Vec::is_empty) {
+                self.frames.pop();
             }
-        }
-        while self.scopes.len() > scopes {
-            match self.scopes.last_mut().and_then(Vec::pop) {
-                Some(exit) => self.exit_action(exit),
-                None => {
-                    self.scopes.pop();
-                }
+            let open = self.scopes.len() > scopes;
+            let made = self.frames[frames..].last().and_then(|frame| frame.last()).copied();
+            if let Some((local, _)) = made.filter(|&(_, within)| !open || within >= self.scopes.len()) {
+                self.frames.last_mut().unwrap().pop();
+                self.push(Statement::Release(Place::local(local)));
+            } else if !open {
+                break;
+            } else if let Some(exit) = self.scopes.last_mut().and_then(Vec::pop) {
+                self.exit_action(exit);
+            } else {
+                self.scopes.pop();
             }
         }
     }
@@ -2752,7 +2765,7 @@ impl Builder<'_> {
             self.assign(Place::local(copy), Rvalue::Use(value), Span::default());
             if self.needs_drop(block.ty) {
                 self.retain(Place::local(copy));
-                self.frames.last_mut().unwrap().push(copy);
+                self.hold(copy);
             }
             value = Operand::local(copy);
         }
@@ -3008,7 +3021,7 @@ impl Builder<'_> {
                     && matches!(&value, Operand::Copy(place) if place.path.is_empty() && self.owned(place.local));
                 let snapshot = self.new_local(array.ty);
                 self.store(Place::local(snapshot), value, array.span);
-                self.frames.last_mut().unwrap().push(snapshot);
+                self.hold(snapshot);
                 // A string is walked by byte offsets, one scalar at a time.
                 let text = array.ty == Ty::STRING;
                 let length = if text {

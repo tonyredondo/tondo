@@ -17451,3 +17451,13 @@ A copy is not possible when what is read is not `Copy`, as the array of
 
 `verify` refuses a read of a local that some way to it cleared, which tells
 of both.
+
+## A way out lets go of what was made last first
+
+A `return`, a `?`, a `fail`, a panic or a cancellation let go of every value
+the statements around it had made before it ended any block. So the elements
+that a `for` had left went before the `defer`s of its body ran and before the
+binding of the element, where a `break` ended the body first: a `Sender` left
+in the array closed earlier by one way out than by the other. Each value made
+now keeps how many blocks were open around it, and a way out ends the blocks
+opened since before it lets go of that value, as code that goes on does.

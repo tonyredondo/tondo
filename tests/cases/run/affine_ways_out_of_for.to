@@ -1,0 +1,111 @@
+// Whatever way leaves a `for`, the bindings and the `defer`s of its body end
+// before the elements that are left (8.10, 13.7): a `break`, a `return`, a
+// `fail`, a `?`, a panic and a cancellation.
+import std.console
+
+fn show(at: String, inboxes: Array[Receiver[Int]]) {
+    console.println("{at} {inboxes.map((inbox) { inbox.isClosed() })}")
+}
+
+fn fails(): Int ! String {
+    fail "failed"
+}
+
+fn leave(way: Int, outs: Array[Sender[Int]], inboxes: Array[Receiver[Int]]): Int ! String {
+    let ways = ["break", "return", "fail", "?", "panic"]
+    for out in outs {
+        defer show(ways[way], inboxes)
+        _ = out
+        if way == 0 {
+            break
+        }
+        if way == 1 {
+            return 1
+        }
+        if way == 2 {
+            fail "out"
+        }
+        if way == 3 {
+            return fails()?
+        }
+        panic("oops")
+    }
+    0
+}
+
+fn wait(
+    outs: Array[Sender[Int]],
+    inboxes: Array[Receiver[Int]],
+    go: Receiver[Int],
+    ready: Sender[Int],
+) {
+    for out in outs {
+        defer show("cancelled", inboxes)
+        _ = out
+        ready.send(1)
+        _ = go.receive()
+    }
+}
+
+// A value made before the block that leaves goes after what the block holds.
+fn made(outs: Array[Sender[Int]], inboxes: Array[Receiver[Int]]): Int {
+    var given = 0
+    for out in outs {
+        let first = out
+        given += take(
+            first,
+            match given {
+                0 => {
+                    defer show("made", inboxes)
+                    return 1
+                }
+                _ => 2
+            },
+        )
+    }
+    given
+}
+
+fn take(_out: Sender[Int], n: Int): Int {
+    n
+}
+
+fn pair(): (Array[Sender[Int]], Array[Receiver[Int]]) {
+    let (a, b) = channel[Int]()
+    let (c, d) = channel[Int]()
+    ([a, c], [b, d])
+}
+
+fn main() {
+    for way in 0..5 {
+        let (outs, inboxes) = pair()
+        match recover { leave(way, outs, inboxes) } {
+            _ => show("after", inboxes)
+        }
+    }
+    let (outs, inboxes) = pair()
+    let (ready, started) = channel[Int]()
+    let (_go, waits) = channel[Int]()
+    let job = spawn wait(outs, inboxes, waits, ready)
+    _ = started.receive()
+    job.cancel()
+    show("after", inboxes)
+    let (more, others) = pair()
+    _ = made(more, others)
+    show("after", others)
+}
+
+// expect-stdout: break [true, false]
+// expect-stdout: after [true, true]
+// expect-stdout: return [true, false]
+// expect-stdout: after [true, true]
+// expect-stdout: fail [true, false]
+// expect-stdout: after [true, true]
+// expect-stdout: ? [true, false]
+// expect-stdout: after [true, true]
+// expect-stdout: panic [true, false]
+// expect-stdout: after [true, true]
+// expect-stdout: cancelled [true, false]
+// expect-stdout: after [true, true]
+// expect-stdout: made [false, false]
+// expect-stdout: after [true, true]
