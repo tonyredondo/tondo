@@ -4264,7 +4264,7 @@ pub type Outcome = {
 pub type Query = {
     // private fields
 }
-pub type Rows[T: serialization.Decode] = {
+pub type Rows[T] = {
     // private fields
 }
 pub type SqlError = {

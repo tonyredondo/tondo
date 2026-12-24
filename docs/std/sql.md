@@ -838,7 +838,7 @@ console.println("{firstOver(db, 70)?}")
 ### Rows
 
 ```tondo
-pub type Rows[T: serialization.Decode] = {
+pub type Rows[T] = {
     // private fields
 }
 ```

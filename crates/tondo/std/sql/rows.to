@@ -39,7 +39,7 @@ import std.time as __time
 /// _ = db.execute("INSERT INTO cities VALUES ('Lugo'), ('Valencia'), ('Cuenca')")?
 /// console.println(longest(db.rows("SELECT name FROM cities")?)?)
 /// ```
-pub type Rows[T: __serialization.Decode] = {
+pub type Rows[T] = {
     // In this order, as the fields of a value are let go: the reader sees
     // that nobody holds the first, and the last waits until it has closed.
     priv held: Sender[Unit]
