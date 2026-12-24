@@ -1304,6 +1304,30 @@ mod tests {
         assert!(!text.contains("\"scheduler\":null") && !text.contains("\"counters\":[]"), "{text}");
     }
 
+    /// A lock that only the values need, which another thread lets go of after
+    /// the time a copy's locks have, costs a fault's dump none of them.
+    #[test]
+    fn a_faults_values_wait_for_a_lock_that_others_let_go() {
+        let _one = crate::tasks::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _table = crate::debugger::with_a_table();
+        let held = crate::strings::POSITIONS[0].lock().unwrap_or_else(|e| e.into_inner());
+        let (ask, asked) = std::sync::mpsc::channel();
+        let faulted = std::thread::spawn(move || {
+            let from = std::time::Instant::now();
+            crate::tasks::after_each_wait(move || {
+                if from.elapsed() > 2 * crate::debugger::COPY_LOCKS {
+                    let _ = ask.send(());
+                }
+            });
+            dump("fault", "", None, None)
+        });
+        // An error is a dump that ended with the lock held.
+        let waited = asked.recv().is_ok();
+        drop(held);
+        let text = faulted.join().unwrap();
+        assert!(waited && !text.contains("stayed held") && !text.contains("\"values_left_out\""), "{text}");
+    }
+
     /// What a dump says when a lock its copy takes stayed held, or the
     /// system made no copy; and, after a copy that one value broke gave the
     /// values before it, that those after it are what is missing.

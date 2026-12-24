@@ -1421,6 +1421,23 @@ pub unsafe extern "C" fn tondo_rt_dump_table(raw: *mut Raw) {
     DUMP_TABLE.store(raw, Ordering::Relaxed);
 }
 
+/// A program that has a table, of no function, until what this gives is let
+/// go: a dump then makes the copy that reads the values, with `COPY_TESTS`
+/// held.
+#[cfg(test)]
+pub(crate) fn with_a_table() -> impl Drop {
+    struct Given;
+    impl Drop for Given {
+        fn drop(&mut self) {
+            DUMP_TABLE.store(std::ptr::null_mut(), Ordering::Relaxed);
+        }
+    }
+    let text = crate::strings::str_new(b"");
+    let glues = std::ptr::NonNull::dangling().as_ptr();
+    DUMP_TABLE.store(Box::leak(Box::new(Raw { text, glues, count: 0 })), Ordering::Relaxed);
+    Given
+}
+
 /// The bindings of each function, by its number, as `tondo_rt_dump_table`
 /// has them, which only a dump reads.
 pub(super) fn dump_functions() -> std::collections::BTreeMap<usize, DumpFunction> {
