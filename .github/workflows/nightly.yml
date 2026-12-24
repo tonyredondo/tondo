@@ -277,9 +277,9 @@ jobs:
           save: true
       - name: The cases
         run: cargo test --locked --workspace --test cases cases
-      - name: The examples' tests
+      - name: The examples' tests and the terminal's
         if: ${{ !cancelled() }}
-        run: cargo test --locked -p tondo --test examples
+        run: cargo test --locked -p tondo --test examples --test terminal
       # Ten times: a count released twice that the compiler made broke
       # their heap in about half the runs (db420526), and ten catch it.
       - name: The models' tests
