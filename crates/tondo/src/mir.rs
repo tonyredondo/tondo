@@ -295,6 +295,9 @@ pub struct Point {
     pub unread: Vec<Local>,
     /// Of the same, the ones that some elements may have left by then.
     pub holed: Vec<Local>,
+    /// Those of a `Copy` type that a pattern may have moved a part out of by
+    /// then, as the temporary that a `match` looks at.
+    pub spent: Vec<Local>,
     /// What the function owns of what it was called with, which the state
     /// leaves out, that a frame may have given away by then, as no call can
     /// pass it again; and what the code from there on reads of it.

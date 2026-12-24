@@ -25,7 +25,8 @@ pub(super) struct Moves {
 
 /// A binding, a parameter or a capture, by its function's identity and its
 /// key, that a frame may hold given away where the code itself says that it
-/// has its value; or after a `~`, a value that some elements may have left.
+/// has its value; or after a `~`, a value that some elements may have left,
+/// and after a `-`, one that a pattern may have moved a part out of.
 type Gone = (String, String);
 
 /// Says so in the function's points, for the next reload: the frame may be
@@ -42,12 +43,14 @@ pub(super) fn mark_gone(points: &mut Value, gone: &[Gone]) {
                 }
                 continue;
             }
-            let (key, holed) = key.strip_prefix('~').map_or((key.as_str(), false), |key| (key, true));
+            let (key, how) = match (key.strip_prefix('~'), key.strip_prefix('-')) {
+                (Some(key), _) => (key, "holed"),
+                (_, Some(key)) => (key, "spent"),
+                _ => (key.as_str(), "gone"),
+            };
             for item in point["state"].as_array_mut().into_iter().flatten().filter(|item| item["key"] == key) {
-                if holed {
-                    item["holed"] = true.into();
-                } else if item["unread"] == true {
-                    item["gone"] = true.into();
+                if how != "gone" || item["unread"] == true {
+                    item[how] = true.into();
                 }
             }
         }
@@ -88,9 +91,13 @@ fn write_gone(bytes: &mut Vec<u8>, sites: &[(i64, String)]) {
 /// keys there, but for the bindings that run again.
 fn taken_gone(old: &Value, new: &Value, paths: &HashMap<&str, &str>, runs: &[&str]) -> Vec<String> {
     let mut gone = given_state(old, paths);
-    gone.retain(|(key, item)| (item["gone"] == true || item["holed"] == true) && !runs.contains(&bound_name(key)));
-    gone.retain(|(key, _)| list(new, "state").iter().any(|item| item["key"] == key.as_str()));
-    let held = gone.into_iter().map(|(key, item)| if item["gone"] == true { key } else { format!("~{key}") });
+    gone.retain(|(key, _)| {
+        !runs.contains(&bound_name(key)) && list(new, "state").iter().any(|item| item["key"] == key.as_str())
+    });
+    let held = gone.into_iter().filter_map(|(key, item)| {
+        let how = [("gone", ""), ("holed", "~"), ("spent", "-")].into_iter().find(|(how, _)| item[how] == true)?;
+        Some(format!("{}{key}", how.1))
+    });
     held.chain(list(old, "given").iter().filter_map(Value::as_str).map(String::from)).collect()
 }
 
@@ -361,8 +368,9 @@ pub(super) fn moves(
                 bytes.extend([from, to, size].into_iter().flat_map(u32::to_le_bytes));
             }
             bytes.extend((conversions.len() as u32).to_le_bytes());
-            for (from, to, index, name) in conversions {
-                bytes.extend([from, to, index, name.len() as u32].into_iter().flat_map(u32::to_le_bytes));
+            for (from, to, index, spent, name) in conversions {
+                let words = [from, to, index, u32::from(spent), name.len() as u32];
+                bytes.extend(words.into_iter().flat_map(u32::to_le_bytes));
                 bytes.extend(name.as_bytes());
             }
             bytes.extend((passed.params.len() as u32).to_le_bytes());
@@ -797,7 +805,7 @@ fn copies(
     migrations: &Migrations,
     running: &Entering,
     called: &Called,
-) -> Result<(Vec<(u32, u32, u32)>, Vec<(u32, u32, u32, String)>), String> {
+) -> Result<(Vec<(u32, u32, u32)>, Vec<(u32, u32, u32, bool, String)>), String> {
     if old["defers"].as_u64().unwrap_or(0) + running.defers != new["defers"].as_u64().unwrap_or(0) {
         return Err("the `defer`s registered there changed".into());
     }
@@ -866,11 +874,18 @@ fn copies(
             copies.push((word(from, "offset"), word(item, "offset"), word(item, "size")));
             continue;
         }
+        // What a pattern left of a temporary, zeros among it, is not
+        // converted: it is counted, so where the new code only lets go of
+        // it, it goes as the frame moves.
+        let spent = from["spent"] == true;
+        if spent && reads {
+            return Err(running.without("a value of the statement around it", "its type changed"));
+        }
         // A value of a type of another shape converts, if it can.
         match migrations.conversions.get(&(old_type.to_string(), new_type.to_string())) {
             Some(&index) => {
                 let shown = new_type.split(" @").next().unwrap_or(new_type).to_string();
-                conversions.push((word(from, "offset"), word(item, "offset"), index as u32, shown));
+                conversions.push((word(from, "offset"), word(item, "offset"), index as u32, spent, shown));
             }
             _ => {
                 return Err(match migrations.refused.get(old_type) {

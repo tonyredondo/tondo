@@ -2082,6 +2082,7 @@ mod tests {
                 gone: Vec::new(),
                 unread: Vec::new(),
                 holed: Vec::new(),
+                spent: Vec::new(),
                 kind: "test",
                 defers: 0,
                 binds: Vec::new(),

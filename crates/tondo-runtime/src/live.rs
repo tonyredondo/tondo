@@ -867,6 +867,9 @@ struct Converted {
     index: u32,
     name: String,
     conversion: Option<Conversion>,
+    /// Whether the new code gets nothing in its place, and the old value
+    /// goes: what a pattern left of a temporary.
+    spent: bool,
 }
 
 /// A conversion: what writes the value of the new type, given the old,
@@ -891,7 +894,8 @@ static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 
 /// The moves a patch ends with, after `OSR6`: their count, then each
 /// one's site, slot, point, size, count of copies and the copies, count of
-/// conversions and each one's place, conversion and type's name, and count
+/// conversions and each one's place, conversion, whether the new code gets
+/// nothing for it and the old goes, and type's name, and count
 /// of parameters and each one's place, whether it converts, whether it is
 /// in memory, whether the call owns it, its conversion, size and type's name,
 /// and whether it goes back, by which conversion, and its old size; whether
@@ -926,9 +930,10 @@ fn moves(bytes: &[u8]) -> Result<Moves, String> {
         }
         let mut conversions = Vec::new();
         for _ in 0..u32_of(take(4)?) {
-            let (from, to, index, length) = (u32_of(take(4)?), u32_of(take(4)?), u32_of(take(4)?), u32_of(take(4)?));
+            let (from, to, index) = (u32_of(take(4)?), u32_of(take(4)?), u32_of(take(4)?));
+            let (spent, length) = (u32_of(take(4)?) != 0, u32_of(take(4)?));
             let name = String::from_utf8_lossy(take(length as usize)?).into_owned();
-            conversions.push(Converted { from, to, index, name, conversion: None });
+            conversions.push(Converted { from, to, index, name, conversion: None, spent });
         }
         let mut params = Vec::new();
         for _ in 0..u32_of(take(4)?) {
@@ -942,16 +947,18 @@ fn moves(bytes: &[u8]) -> Result<Moves, String> {
                 index: conversion,
                 name: name.clone(),
                 conversion: None,
+                spent: false,
             });
             let (backs, back, old_size) = (u32_of(take(4)?), u32_of(take(4)?), u32_of(take(4)?));
-            let back = (backs != 0).then_some(Converted { from: 0, to: 0, index: back, name, conversion: None });
+            let back =
+                (backs != 0).then_some(Converted { from: 0, to: 0, index: back, name, conversion: None, spent: false });
             params.push(Param { index, converted, memory: memory != 0, own: own != 0, size, back, old_size });
         }
         let (returns, back, result_size, length) =
             (u32_of(take(4)?), u32_of(take(4)?), u32_of(take(4)?), u32_of(take(4)?));
         let name = String::from_utf8_lossy(take(length as usize)?).into_owned();
-        let result =
-            (returns != 0).then_some((Converted { from: 0, to: 0, index: back, name, conversion: None }, result_size));
+        let result = (returns != 0)
+            .then_some((Converted { from: 0, to: 0, index: back, name, conversion: None, spent: false }, result_size));
         moves.push((site, Move { slot, code: 0, point, size, copies: list, conversions, params, result }));
     }
     moves.sort_by_key(|(site, _)| *site);
@@ -1078,6 +1085,9 @@ unsafe fn transferred(site: i64, found: &Move, old: *const u8, params: *const u6
         // Every value converts, or the frame stays as it was.
         for (index, converted) in found.conversions.iter().enumerate() {
             let conversion = converted.conversion.expect("a conversion of the patch");
+            if converted.spent {
+                continue;
+            }
             if (conversion.convert)(old.add(converted.from as usize), state.add(24 + converted.to as usize)) == 0 {
                 for done in &found.conversions[..index] {
                     if let Some(release) = done.conversion.and_then(|c| c.to) {

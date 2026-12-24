@@ -928,10 +928,17 @@ fn lower_function(
                 .filter(|local| !params.contains(local) && Some(*local) != osr)
                 .collect();
         }
-        // A `Copy` value is never given away, and few functions hold another.
+        // A `Copy` value is never given away, but for the parts that a pattern
+        // takes out of a temporary, and few functions hold another.
         let moves = |ty: Ty| types.needs_drop(ty) && !types.is_copy(ty);
         let moves: Vec<bool> = b.locals.iter().map(|&ty| moves(ty)).collect();
-        if points.iter().flat_map(|point| &point.state).chain(&params).any(|local| moves[local.0 as usize]) {
+        let mut leaves = moves.clone();
+        for statement in blocks.iter().flat_map(|block| &block.stmts) {
+            if let Statement::Moved(place) = statement {
+                leaves[place.local.0 as usize] = true;
+            }
+        }
+        if points.iter().flat_map(|point| &point.state).chain(&params).any(|local| leaves[local.0 as usize]) {
             let named = b.origins.iter().map(|origin| !matches!(origin, Origin::Made(..))).collect();
             let read = crate::mir::needed_in(&blocks, b.locals.len(), Some(named));
             let gone = crate::mir::gone_in(&blocks, b.locals.len(), false);
@@ -939,8 +946,10 @@ fn lower_function(
             let has = |bits: &[u64], local: Local| bits[local.0 as usize / 64] & (1 << (local.0 % 64)) != 0;
             for point in &mut points {
                 let at = point.continues.0 as usize;
-                for &local in point.state.iter().filter(|local| moves[local.0 as usize]) {
-                    if has(&gone[at], local) {
+                for &local in point.state.iter().filter(|local| leaves[local.0 as usize]) {
+                    if !moves[local.0 as usize] {
+                        point.spent.extend(has(&holed[at], local).then_some(local));
+                    } else if has(&gone[at], local) {
                         point.gone.push(local);
                     } else if has(&holed[at], local) {
                         point.holed.push(local);
@@ -2336,6 +2345,7 @@ impl Builder<'_> {
             gone: Vec::new(),
             unread: Vec::new(),
             holed: Vec::new(),
+            spent: Vec::new(),
             given: Vec::new(),
             needs: Vec::new(),
             kind,

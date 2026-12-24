@@ -2845,6 +2845,59 @@ fn main() {
     }
 }
 
+/// What a pattern left of the temporary that a `match` looks at is not
+/// converted either: its payload went to the binding, which is. The new code
+/// only lets go of it, so the frame moves without it.
+#[test]
+fn a_frame_moves_in_an_arm_that_took_a_payload_of_a_changed_type() {
+    let source = r#"import std.console
+
+enum Tree {
+    Node(Tree, Int)
+    Leaf
+}
+
+fn find(n: Int): Tree? {
+    if n > 100 { none } else { some(Tree.Node(Tree.Leaf, n)) }
+}
+
+fn main() {
+    match find(1) {
+        some(tree) => {
+            for {
+                match console.readLine() {
+                    some(line) => console.println("v1 {line} {tree}")
+                    none => break
+                }
+            }
+        }
+        none => {}
+    }
+    console.println("end")
+}
+"#;
+    let pair = source
+        .replace("Int): Tree?", "Int): (Tree, Tree)?")
+        .replace("some(Tree.Node(Tree.Leaf, n))", "some((Tree.Node(Tree.Leaf, n), Tree.Leaf))")
+        .replace("some(tree)", "some((tree, _))");
+    assert_ne!(pair, source);
+    for (name, source) in [("live_spent", source), ("live_spent_pair", pair.as_str())] {
+        let dir = dir(name);
+        let file = dir.join("spent.to");
+        std::fs::write(&file, source).unwrap();
+        let variables = [("TONDO_HEAP_CHECK", "1"), ("TONDO_RT_CHECK_LEAKS", "1")];
+        let mut server = Running::with(&dir, &["run", "spent.to", "--live"], &variables);
+        assert_eq!(server.answer("a"), "v1 a Node(Leaf, 1)");
+        edit(&file, "    Leaf\n}", "    Leaf\n    More(Int, Int, Int)\n}");
+        edit(&file, "v1 {line}", "v2 {line}");
+        let (done, said) = reload(&dir, &server.pid());
+        assert!(done && !said.contains("frame of `main` stays"), "{said}");
+        server.answer("b");
+        assert_eq!(server.answer("c"), "v2 c Node(Leaf, 1)");
+        assert_eq!(server.ended(), ["end"]);
+    }
+}
+
 const PARAMETER: &str = r#"import std.console
 
 fn consume(out: Sender[Int]) {
