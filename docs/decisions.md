@@ -17484,6 +17484,12 @@ the match ends: a `Sender` in it closes its channel then, and not at the
 guard's assignment. To refuse such a guard would be simpler to explain, and
 is a rule of the language, so it waits for the maintainer.
 
+The checker forgot what a guard gives away as well: every arm began with what
+was there before any guard ran. `1 if big(own)` and then `own.name`, or
+`1 if huge(own)`, compiled, and read or gave a value that was gone. An arm
+begins now with what the guards before it may have left, as the code after an
+`if` whose condition gives it away does, so such a use is `E1401`.
+
 ## A way out lets go of what was made last first
 
 A `return`, a `?`, a `fail`, a panic or a cancellation let go of every value

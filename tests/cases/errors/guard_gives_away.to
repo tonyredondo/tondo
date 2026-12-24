@@ -1,0 +1,83 @@
+type Own = {
+    size: Int
+    name: String
+    out: Sender[Int]
+}
+
+fn big(own: Own): Bool {
+    own.size > 5
+}
+
+fn body(own: Own, n: Int): String {
+    match n {
+        1 if big(own) => "big"
+        2 => own.name
+        _ => "other"
+    }
+}
+
+fn guards(own: Own, n: Int): String {
+    match n {
+        1 if big(own) => "big"
+        1 if big(own) => "again"
+        _ => "other"
+    }
+}
+
+fn nested(own: Own, found: Int?): String {
+    match found {
+        some(n) if n > 2 and big(own) => "big"
+        some(_) => match found {
+            some(4) => "inner {own.size}"
+            _ => "none"
+        }
+        none => "none"
+    }
+}
+
+fn inClosure(own: Own): String {
+    let run = () => match own.size {
+        3 if big(own) => "big"
+        _ => own.name
+    }
+    run()
+}
+
+// An arm before the guard still has it, and so does one after a guard that
+// gives it away on no way back to the arms.
+fn kept(own: Own, n: Int): String {
+    match n {
+        1 => own.name
+        2 if {
+            if n > 1 {
+                return "{big(own)}"
+            }
+            false
+        } =>
+            "never"
+        3 => own.name
+        _ if big(own) => "big"
+        _ => "other"
+    }
+}
+
+// A guard that gives it a new value leaves it there.
+fn again(first: Own, second: Own, n: Int): String {
+    var own = first
+    match n {
+        1 if {
+            let was = big(own)
+            own = second
+            was
+        } =>
+            "big"
+        _ => own.name
+    }
+}
+
+fn main() {}
+
+// expect-error: E1401 `own` was moved on some paths before this use, since its type `Own` is not `Copy`; use it before passing it on
+// expect-error: E1401 `own` was moved on some paths before this use, since its type `Own` is not `Copy`; use it before passing it on
+// expect-error: E1401 `own` was moved on some paths before this use, since its type `Own` is not `Copy`; use it before passing it on
+// expect-error: E1401 the closure gave its capture `own` away on some paths before this use; use it before passing it on

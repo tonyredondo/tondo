@@ -714,11 +714,18 @@ impl Checker<'_> {
                 let takes = !place || arms.iter().any(|a| self.takes(&a.pattern));
                 let flow = if takes { self.consume(scrutinee, flow)? } else { self.observe(scrutinee, flow)? };
                 let mut out = None;
+                let mut flow = flow;
                 for arm in arms {
                     let mut arm_flow = flow.clone();
                     self.bind(&arm.pattern, &mut arm_flow);
                     let mut end = match &arm.guard {
-                        Some(guard) => self.consume(guard, arm_flow),
+                        Some(guard) => {
+                            // Of the arms after it, some may be tried once
+                            // the guard ran, with what it gave away gone.
+                            let ran = self.consume(guard, arm_flow);
+                            flow = merge(Some(flow), ran.clone()).unwrap_or_default();
+                            ran
+                        }
                         None => Some(arm_flow),
                     };
                     end = end.and_then(|f| self.consume(&arm.body, f));
