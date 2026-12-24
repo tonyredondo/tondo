@@ -17744,6 +17744,18 @@ signal come with the same code. So every one is raised again there; the
 report has what the fault was, and what the system's own report says of the
 second signal was not looked at.
 
+In a library a signal that was sent is its host's, wherever it finds the
+process: `kill` picks any of its threads, and which one is chance. It goes to
+the handler the host had, is ignored where the host ignored it, and ends the
+process where the host had none, with no report, as without the library. A
+real fault in the library's tasks and code is still reported. So is an abort,
+though it comes sent: the code that aborts sends it to itself, and what the
+library's C ends with is worth its report. On macOS a signal sent inside a
+task of the library's is reported as a fault, as nothing tells it from one.
+And a real fault of the host's ends it though the host ignores that signal,
+as the system does without the library; the instruction ran again and again
+before.
+
 ## A running task's own stack goes through C (2026-12-23)
 
 A task that another thread looks at was walked through the calls of C its

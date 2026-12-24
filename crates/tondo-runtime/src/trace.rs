@@ -1181,7 +1181,9 @@ pub(crate) fn give_back_handlers() {
     crate::signals::handlers_out();
 }
 
-/// Hands a fault to the handler there was before, as if it had come to it.
+/// Hands a fault to the handler there was before, as if it had come to it:
+/// with none, or with one that is ignored, which the system does not ignore
+/// of an instruction, it ends the process.
 unsafe fn forward(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
     let Some(index) = FAULTS.iter().position(|&s| s == signal) else { return };
     if !INSTALLED.load(Ordering::Acquire) {
@@ -1190,12 +1192,14 @@ unsafe fn forward(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c
     let previous = unsafe { (*PREVIOUS.0.get())[index] };
     unsafe {
         match previous.sa_sigaction {
-            libc::SIG_IGN => {}
-            // The instruction faults again, or the abort comes again, and
+            libc::SIG_IGN if comes_once(signal, info) => {}
+            // The instruction faults again, or the signal comes again, and
             // ends the process as it would have.
-            libc::SIG_DFL => {
-                libc::sigaction(signal, &previous, std::ptr::null_mut());
-                if signal == libc::SIGABRT || signal == libc::SIGTRAP {
+            libc::SIG_DFL | libc::SIG_IGN => {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = libc::SIG_DFL;
+                libc::sigaction(signal, &action, std::ptr::null_mut());
+                if comes_once(signal, info) {
                     libc::raise(signal);
                 }
             }
@@ -1393,6 +1397,24 @@ unsafe fn sent(info: *const libc::siginfo_t) -> bool {
     cfg!(target_os = "macos") || unsafe { (*info).si_code } <= 0
 }
 
+/// Whether no instruction brings the signal back when its handler returns:
+/// that of an abort, that of a trap past which `int3` leaves the program, and
+/// one that was sent.
+unsafe fn comes_once(signal: i32, info: *const libc::siginfo_t) -> bool {
+    signal == libc::SIGABRT || signal == libc::SIGTRAP || unsafe { sent(info) }
+}
+
+/// Whether a signal that came to a library is its host's: one that comes
+/// outside the library's tasks and code, and, wherever it comes, one that was
+/// sent, as `kill` picks any thread of the process. Not that of an abort,
+/// which is sent too, by the code that aborts; nor on macOS, which does not
+/// tell a signal sent from a fault.
+unsafe fn hosts(signal: i32, info: *const libc::siginfo_t, pc: usize) -> bool {
+    let outside = || crate::tasks::current().is_null() && find(pc).is_none();
+    let was_sent = !cfg!(target_os = "macos") && signal != libc::SIGABRT && unsafe { sent(info) };
+    crate::library() && (was_sent || outside())
+}
+
 /// Reports a fault with the trace of the code that made it, and ends the
 /// process as the signal does: the handler goes back to the default one,
 /// and the instruction faults again, or the signal comes again.
@@ -1415,9 +1437,8 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
     let _outside = crate::replay::Outside::enter();
     unsafe {
         let (address, pc, fp, link) = faulted(info, context);
-        // In a library, a fault outside its tasks and code is its host's:
-        // uncounted before its handler runs, which may not return.
-        if crate::library() && crate::tasks::current().is_null() && find(pc).is_none() {
+        // Uncounted before the host's handler runs, which may not return.
+        if hosts(signal, info, pc) {
             drop(handling);
             forward(signal, info, context);
             return;
@@ -1642,11 +1663,9 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = libc::SIG_DFL;
         libc::sigaction(signal, &action, std::ptr::null_mut());
-        // An abort is not an instruction that faults again when the handler
-        // returns, nor is a trap past which `int3` leaves the program: each
-        // is raised once more, and ends the process then. So is a signal that
-        // was sent, as by `kill`, which no instruction brings back.
-        if signal == libc::SIGABRT || signal == libc::SIGTRAP || sent(info) {
+        // What no instruction brings back is raised once more, and ends the
+        // process as the handler returns.
+        if comes_once(signal, info) {
             libc::raise(signal);
         }
     }

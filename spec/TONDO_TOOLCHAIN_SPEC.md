@@ -1853,6 +1853,9 @@ volver la llamada. Lo que la librería escribe en la salida estándar se entrega
 al terminar cada llamada, y al terminar el proceso. Un pánico termina el
 proceso, como en un programa; un fallo de memoria, una instrucción ilegal o un
 aborto fuera de sus tareas y de su código va al handler que el proceso tenía.
+Una señal de fallo enviada al proceso, como con `kill`, va también a ese
+handler, llegue donde llegue, salvo en macOS, que no la distingue de un fallo, y
+la de un aborto.
 Cada librería contiene el runtime. La compartida solo publica sus funciones y
 la entrada que termina su runtime, así que un proceso carga varias de Tondo,
 cada una con el suyo, también un programa de Tondo con `ffi.Library` (19.3 de

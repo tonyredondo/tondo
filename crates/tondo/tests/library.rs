@@ -258,6 +258,95 @@ fn a_library_publishes_functions_and_is_checked_and_tested_as_one() {
     assert!(tested.status.success(), "{}", String::from_utf8_lossy(&tested.stdout));
 }
 
+/// A library of a function that calls its host back, inside a task of its
+/// own, and of one that does nothing with it.
+const SENDS: &str = r#"import std.ffi
+
+/// Calls the host back.
+pub extern fn sends_inside(f: extern fn(ffi.CInt), n: ffi.CInt) {
+    unsafe { f(n) }
+}
+
+/// Twice `n`.
+pub extern fn sends_twice(n: ffi.CLong): ffi.CLong {
+    n * 2
+}
+"#;
+
+const SENDER: &str = r#"#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include "sends.h"
+
+static volatile sig_atomic_t heard;
+static void hears(int signal) { heard = signal; }
+static void sends(int signal) { raise(signal); }
+
+int main(int argc, char **argv) {
+    if (!strcmp(argv[1], "own")) signal(SIGSEGV, hears);
+    if (!strcmp(argv[1], "ignored")) signal(SIGSEGV, SIG_IGN);
+    if (sends_twice(21) != 42) return 1;
+    if (!strcmp(argv[2], "inside")) sends_inside(sends, SIGSEGV);
+    if (!strcmp(argv[2], "outside")) raise(SIGSEGV);
+    if (!strcmp(argv[2], "fault")) *(volatile int *)8 = 1;
+    printf("went on, heard %d\n", (int)heard);
+    return 0;
+}
+"#;
+
+/// A signal of a fault that was sent to a process with a library in it is
+/// its host's, in a task of the library too: its handler hears it, it is
+/// ignored where the host ignores it, and with neither it ends the process,
+/// as without the library. A real fault of the host's ends it though that
+/// signal is ignored, as the system does.
+#[test]
+fn a_signal_sent_to_the_host_of_a_library_is_the_hosts() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = project("sends", SENDS);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    let said = String::from_utf8_lossy(&built.stdout).into_owned();
+    assert!(built.status.success(), "{said}{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), SENDER).unwrap();
+    let line = said.lines().find_map(|line| line.strip_prefix("or the static one: cc app.c ")).unwrap();
+    let compiled = common::command("cc")
+        .args(["host.c", "-Iout", "-o", "host"])
+        .args(line.split(' '))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let (ended, went_on) = (Some(libc::SIGSEGV), None);
+    for (before, how, signal, heard) in [
+        ("own", "inside", went_on, libc::SIGSEGV),
+        ("own", "outside", went_on, libc::SIGSEGV),
+        ("ignored", "inside", went_on, 0),
+        ("ignored", "outside", went_on, 0),
+        ("ignored", "fault", ended, 0),
+        ("none", "inside", ended, 0),
+        ("none", "outside", ended, 0),
+        ("none", "fault", ended, 0),
+    ] {
+        // macOS does not say of a signal whether it was sent: one inside a
+        // task of the library's is reported as its fault, and a real one that
+        // the host ignores comes again and again.
+        if cfg!(target_os = "macos") && (how == "inside" || (before, how) == ("ignored", "fault")) {
+            continue;
+        }
+        let child = common::command(dir.join("host"))
+            .args([before, how])
+            .env("TONDO_DUMP", "off")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let run = common::ended(child, "sends");
+        let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert_eq!(run.status.signal(), signal, "{before}, {how}: {stdout}{stderr}");
+        let line = if signal.is_none() { format!("went on, heard {heard}\n") } else { String::new() };
+        assert_eq!((&*stdout, &*stderr), (&*line, ""), "{before}, {how}");
+    }
+}
+
 const ENDS: &str = r#"import std.console
 import std.net
 import std.time
