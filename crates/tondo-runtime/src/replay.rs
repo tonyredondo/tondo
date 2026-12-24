@@ -19,7 +19,7 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 const OFF: u8 = 0;
 const RECORD: u8 = 1;
@@ -87,7 +87,8 @@ struct Log {
     /// The program ended by itself, but for what the C library does last.
     finished: bool,
     /// The writes to the standard output or error made or being made that it
-    /// does not have yet (`Printing`).
+    /// does not have yet, and in a replay those that it gave and that do not
+    /// show yet (`Printing`).
     printing: u32,
     /// While replaying, the recording and where the next call is.
     recorded: Vec<u8>,
@@ -107,6 +108,11 @@ static LOG: Mutex<Log> = Mutex::new(Log {
     at: 0,
     turns: 0,
 });
+/// Those of `Log::printing`, to each of the two, that nothing but their output
+/// keeps from ending. Apart from the log, whose lock the thread that watches
+/// for the end of a replay does not take: a copy of the process, as a
+/// checkpoint is, may be made meanwhile, and would have it locked for good.
+static GOING: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 /// A write counted in `Log::printing` is in the recording.
 static PRINTED: std::sync::Condvar = std::sync::Condvar::new();
 
@@ -150,7 +156,8 @@ static C_CALLS: AtomicU64 = AtomicU64::new(0);
 /// Threads of C run in this replay, which a fork would lose.
 static THREADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// How long a replay waits with no thread running the program and nothing
-/// of the recording used: then it says so and ends, rather than hang.
+/// of the recording used: then it says so and ends, rather than hang. And how
+/// long the end of a run waits for a write that no reader holds (`cut`).
 const STUCK: std::time::Duration = std::time::Duration::from_secs(30);
 /// A move of the baton in a recording, among the calls: the program's calls
 /// of C in the place of a result, how it was let go in that of `errno`, and
@@ -558,10 +565,9 @@ fn watch_the_end() {
             let mut looks = 0;
             while looks < STAYS {
                 std::thread::sleep(std::time::Duration::from_millis(10));
-                looks = match crate::debugger::holding() || ticks() < END_AT.load(Ordering::Acquire) {
-                    true => 0,
-                    false => looks + 1,
-                };
+                // The last of what the run printed may not be out yet.
+                let goes = || ticks() < END_AT.load(Ordering::Acquire) || print_goes();
+                looks = if crate::debugger::holding() || goes() { 0 } else { looks + 1 };
             }
             if STANDS.swap(true, Ordering::SeqCst) {
                 // The program's own thread came to the end, and ends it.
@@ -685,7 +691,7 @@ pub(crate) fn cut(status: i32, delivers: bool) -> bool {
     // Whoever adds to it, or writes it, does in a moment; its end does not
     // wait for a disk that takes no more.
     let Some(mut log) = log_soon() else { return true };
-    let by = std::time::Instant::now() + SOON;
+    let from = std::time::Instant::now();
     if !log.cut {
         // The program goes no further than its next probe, and what it prints
         // now is in the recording first, unless nobody reads it. One that
@@ -693,8 +699,15 @@ pub(crate) fn cut(status: i32, delivers: bool) -> bool {
         END_AT.store(ticks(), Ordering::Relaxed);
     }
     while !log.cut && (log.printing > 0 || log.finished) {
-        let Some(left) = by.checked_duration_since(std::time::Instant::now()) else { break };
-        log = PRINTED.wait_timeout(log, left).unwrap_or_else(|e| e.into_inner()).0;
+        // Longer for a write that waits for no reader: it was made, or will
+        // be, by a thread that a busy machine does not run or a slow disk
+        // holds, and what it prints would be missing in the replay.
+        let most = if print_goes() { STUCK } else { SOON };
+        if from.elapsed() >= most {
+            break;
+        }
+        let pace = std::time::Duration::from_millis(10);
+        log = PRINTED.wait_timeout(log, pace).unwrap_or_else(|e| e.into_inner()).0;
     }
     if log.cut {
         return false;
@@ -723,10 +736,32 @@ fn log_soon() -> Option<std::sync::MutexGuard<'static, Log>> {
     crate::tasks::soon_until(&LOG, std::time::Instant::now() + SOON)
 }
 
+/// Whether one of `GOING` waits for no reader: its output takes more, or fails
+/// at once.
+fn print_goes() -> bool {
+    let takes = |fd| unsafe { libc::poll(&mut libc::pollfd { fd, events: libc::POLLOUT, revents: 0 }, 1, 0) > 0 };
+    (0..2).any(|at| GOING[at].load(Ordering::SeqCst) > 0 && takes(at as i32 + 1))
+}
+
+impl Log {
+    /// Counts a write to `fd`, which is `going` or may wait for more than its
+    /// output.
+    fn prints(&mut self, fd: i64, going: bool) -> Printing {
+        let at = usize::from(fd == 2);
+        self.printing += 1;
+        GOING[at].fetch_add(u32::from(going), Ordering::SeqCst);
+        Printing { at, going }
+    }
+}
+
 /// A write of the program's to its standard output or error, from before it is
 /// made until the recording has it: the end of the run waits for it, as its
-/// replay prints what the recording has, and none begins after that end.
-struct Printing;
+/// replay prints what the recording has, and none begins after that end. In a
+/// replay, from when the recording gives it until it is made.
+struct Printing {
+    at: usize,
+    going: bool,
+}
 
 /// The run ended as a thread was to write to the standard output, which it
 /// keeps for good.
@@ -747,14 +782,16 @@ impl Printing {
                 std::thread::park();
             }
         }
-        log.printing += 1;
-        Printing
+        // One without the baton, as C's own while the program calls it, is
+        // recorded once its thread has it, and whoever has it may keep it.
+        log.prints(fd, holds())
     }
 }
 
 impl Drop for Printing {
     fn drop(&mut self) {
         let _outside = Outside::enter();
+        GOING[self.at].fetch_sub(u32::from(self.going), Ordering::SeqCst);
         log().printing -= 1;
         PRINTED.notify_all();
     }

@@ -227,7 +227,11 @@ fn inside<T>(real: impl FnOnce() -> T) -> T {
 /// A write to the standard output or error (`Printing`), if a call of `name`
 /// whose first argument is `fd` is one.
 fn printing(name: &str, fd: i64) -> Option<Printing> {
-    (matches!(name, "write" | "writev") && (fd == 1 || fd == 2)).then(|| Printing::begin(fd))
+    prints(name, fd).then(|| Printing::begin(fd))
+}
+
+fn prints(name: &str, fd: i64) -> bool {
+    matches!(name, "write" | "writev") && (fd == 1 || fd == 2)
 }
 
 /// The first argument of a call, as `printing` takes it.
@@ -310,6 +314,17 @@ fn record(id: u32, result: i64, outs: &[(*mut u8, usize)]) {
 /// result, and the bytes it wrote copied to `outs`, which its result
 /// gives. Another call, or none, ends the replay.
 fn replay(id: u32, name: &str, outs: impl FnOnce(i64) -> Vec<(*mut u8, usize)>) -> i64 {
+    replay_first(id, name, 0, outs).0
+}
+
+/// `replay` for a call whose first argument is `first`: a write to the
+/// standard output or error is one still to show (`Printing`).
+fn replay_first(
+    id: u32,
+    name: &str,
+    first: i64,
+    outs: impl FnOnce(i64) -> Vec<(*mut u8, usize)>,
+) -> (i64, Option<Printing>) {
     let _held = held();
     let _outside = Outside::enter();
     let mut log = log();
@@ -351,13 +366,14 @@ fn replay(id: u32, name: &str, outs: impl FnOnce(i64) -> Vec<(*mut u8, usize)>) 
     }
     *at = next;
     log.turns = 0;
+    let printing = prints(name, first).then(|| log.prints(first, true));
     let ends = end_comes(&log);
     drop(log);
     if ends {
         watch_the_end();
     }
     unsafe { *errno() = error };
-    result
+    (result, printing)
 }
 
 /// The replay cannot go on: the program stops there for good, or ends
@@ -494,7 +510,7 @@ macro_rules! wrap {
                         result
                     }
                     Here::Replay => {
-                        let $replayed = replay(ID, stringify!($name), outs);
+                        let ($replayed, _printing) = replay_first(ID, stringify!($name), first!($($arg),*), outs);
                         $after;
                         $replayed as $ret
                     }

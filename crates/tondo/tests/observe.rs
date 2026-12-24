@@ -6903,6 +6903,193 @@ fn a_run_cut_as_it_prints_replays_its_last_line() {
     }
 }
 
+/// The write under way as a signal ends a run is in its recording however late
+/// the thread that made it comes back, as on a machine that runs none of its
+/// threads for a while, and its replay shows it however late it makes it.
+#[test]
+fn a_late_write_is_in_the_recording_and_in_the_replay() {
+    // Holds the write of the line "held" after it is made or before, and says
+    // so first. Time is what is under test: more than the second that the end
+    // of a run, or of a replay, gives a write that waits for a reader.
+    const HOLDS: &str = "#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef ssize_t writes(int, const void *, size_t);
+
+static ssize_t held(writes *real, int file, const void *bytes, size_t count) {
+    const char *when = getenv(\"HOLDS\");
+    if (!when || file != 1 || count != 5 || memcmp(bytes, \"held\\n\", 5)) return real(file, bytes, count);
+    ssize_t written = *when == 'a' ? real(file, bytes, count) : 0;
+    real(2, \"holds\\n\", 6);
+    // The signal comes meanwhile, and ends each sleep.
+    struct timespec left = {3, 0};
+    while (nanosleep(&left, &left)) {}
+    return *when == 'a' ? written : real(file, bytes, count);
+}
+
+#if defined(__APPLE__)
+static ssize_t late(int file, const void *bytes, size_t count) { return held(write, file, bytes, count); }
+__attribute__((used, section(\"__DATA,__interpose\"))) static const void *const instead[2] = {
+    (const void *)late, (const void *)write};
+#else
+ssize_t write(int file, const void *bytes, size_t count) {
+    return held((writes *)dlsym(RTLD_NEXT, \"write\"), file, bytes, count);
+}
+#endif
+";
+    const PROGRAM: &str = "import std.console
+
+fn main() {
+    console.println(\"held\")
+    var x = 1
+    for {
+        x = (x * 31 + 7) % 1000003
+        if x == -1 {
+            break
+        }
+    }
+}
+";
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let Some(dir) = built_with_c("late-write", "int nothing;\n", PROGRAM, &["--debug"]) else { return };
+    std::fs::write(dir.join("holds.c"), HOLDS).unwrap();
+    let mut compile = common::command("cc");
+    compile.args(["-shared", "-fPIC", "holds.c", "-o", "holds.so", "-ldl"]).current_dir(&dir);
+    let compiled = compile.output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let preload = if cfg!(target_os = "macos") { "DYLD_INSERT_LIBRARIES" } else { "LD_PRELOAD" };
+    let ran = |mode: &str, holds: &str| {
+        let mut program = common::command(dir.join("app"));
+        program.env(mode, dir.join("calls")).env("TONDO_RT_SCHEDULE", "7").env("TONDO_DUMP", "off");
+        program.env(preload, dir.join("holds.so")).env("HOLDS", holds);
+        let mut program = Started::new(program.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+        let mut said = String::new();
+        BufReader::new(program.stderr.as_mut().unwrap()).read_line(&mut said).unwrap();
+        assert_eq!(said, "holds\n", "{mode}: no write was held");
+        // The first waits for a turn, and the second ends the run.
+        until("the end", || {
+            if mode == "TONDO_RT_RECORD" {
+                unsafe { libc::kill(program.id() as i32, libc::SIGINT) };
+            }
+            program.try_wait().unwrap()
+        });
+        let ran = common::ended(program.take(), mode);
+        (ran.status.code(), String::from_utf8_lossy(&ran.stdout).into_owned())
+    };
+    let printed = (Some(130), "held\n".to_string());
+    assert_eq!(ran("TONDO_RT_RECORD", "after"), printed, "the run");
+    assert_eq!(ran("TONDO_RT_REPLAY", "before"), printed, "the replay");
+}
+
+/// A signal ends a recorded run soon though a write of C's own is under way
+/// that its recording may never have: one made, whose thread waits for the turn
+/// that another keeps for good, and one that waits for a reader while another
+/// thread writes where nothing waits. And its replay ends.
+#[test]
+fn a_write_of_c_that_is_never_recorded_holds_no_end() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    const CODE: &str = "#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+static void (*called)(void *);
+
+static void *calls(void *given) {
+    called(0);
+    return given;
+}
+
+void start(void (*call)(void *)) {
+    called = call;
+    pthread_t thread;
+    pthread_create(&thread, 0, calls, 0);
+}
+
+void chatters(void) {
+    while (write(1, \"from C\\n\", 7) > 0) {}
+}
+
+// A signal that this thread took would end its write.
+void floods(void) {
+    sigset_t all;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, 0);
+    char *bytes = calloc(1 << 20, 1);
+    while (write(1, bytes, 1 << 20) > 0) {}
+}
+";
+    let program = |module: &str, called: &str, calls: &str| {
+        format!(
+            "import std.console\nimport std.ffi\nimport std.{module}\n\n\
+             extern fn start(call: extern fn(Pointer[ffi.Void]?))\n\
+             extern fn {calls}()\n\n\
+             unsafe fn called(_: Pointer[ffi.Void]?) {{\n{called}}}\n\n\
+             fn main() {{\n    unsafe {{\n        start(called)\n        {calls}()\n    }}\n}}\n"
+        )
+    };
+    let computes = "    console.eprintln(\"ready\")\n    var x = 1\n    for {\n        x = (x * 31 + 7) % 1000003\n        \
+                    if x == -1 {\n            break\n        }\n    }\n";
+    let prints = "    for {\n        console.eprintln(\"on\")\n        time.sleep(time.milliseconds(1))\n    }\n";
+    // In SQLite no probe passes: a thread ends the replay.
+    let queries = "    console.eprintln(\"ready\")\n    match sql.open(\"sqlite::memory:\") {\n        \
+                   ok(db) => _ = db.queryOne[Int](\"WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq) \
+                   SELECT count(*) FROM seq\")\n        err(_) => {}\n    }\n";
+    let kinds = [
+        ("c-write-made", "time", computes, "chatters"),
+        ("c-write-waits", "time", prints, "floods"),
+        ("c-write-query", "sql", queries, "chatters"),
+    ];
+    for (name, module, called, calls) in kinds {
+        let Some(dir) = built_with_c(name, CODE, &program(module, called, calls), &["--debug"]) else { return };
+        let started = |mode: &str, output: Stdio, said: &str| {
+            let mut run = common::command(dir.join("app"));
+            run.env(mode, dir.join("calls")).env("TONDO_RT_SCHEDULE", "7").env("TONDO_DUMP", "off");
+            run.stdout(output).stderr(std::fs::File::create(dir.join(said)).unwrap());
+            Started::new(run.spawn().unwrap())
+        };
+        // Time is what is under test: a second for the run, and not the 30 that
+        // a write has which will be recorded, and an end for the replay.
+        let ends = |mut program: Started, signal: i32, most: Duration| {
+            let from = Instant::now();
+            until("the end", || {
+                unsafe { libc::kill(program.id() as i32, signal) };
+                assert!(from.elapsed() < most, "{name}: no end in {most:?} with signal {signal}");
+                program.try_wait().unwrap()
+            });
+            assert_eq!(common::ended(program.take(), name).status.code(), Some(130), "{name} with signal {signal}");
+        };
+        let (reader, writer) = std::io::pipe().unwrap();
+        let printed: Stdio = match calls {
+            "floods" => writer.into(),
+            _ => std::fs::File::create(dir.join("printed")).unwrap().into(),
+        };
+        let program = started("TONDO_RT_RECORD", printed, "said");
+        let said = || std::fs::metadata(dir.join("said")).unwrap().len();
+        soon("the other thread's output", || said() > 0);
+        if calls == "floods" {
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
+            let mut come = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            until("C's output", || (unsafe { libc::poll(&mut come, 1, 0) } == 1).then_some(()));
+            let before = said();
+            soon("the other thread's next output", || said() > before);
+        }
+        ends(program, libc::SIGINT, Duration::from_secs(15));
+        drop(reader);
+        let shown = std::fs::File::create(dir.join("shown")).unwrap();
+        // No signal: it asks only whether the replay is there.
+        ends(started("TONDO_RT_REPLAY", shown.into(), "said-again"), 0, Duration::from_secs(60));
+    }
+}
+
 /// Under a debugger the replay of a run that a signal ended in a call of C
 /// stops there, with the program where it called, whether that C makes calls
 /// that the recording has or none.

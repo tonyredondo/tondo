@@ -17337,9 +17337,16 @@ then stands at its next line, where the debugger shows it as it goes on. In a
 query it has no line of the program to stop at, and says why it ends. In the
 run the program's thread passes no other probe from when that end begins, and
 the entry waits for the write to the standard output or error under way, so
-that the replay prints what the run did. It waits for a second at most: a write
-that nobody reads is not in the recording, though a part of it may have been
-taken.
+that the replay prints what the run did. A write that waits for a reader has a
+second: one that nobody reads is not in the recording, though a part of it may
+have been taken. One whose output takes more, as a file does, has 30 when its
+thread has the turn: it was made already, or is by a thread that a busy
+machine does not run or a slow disk holds, and what it printed was missing in
+the replay when it came back later than a second. C that the program calls
+writes without the turn, and is recorded once it has it, which another thread
+may keep for good: it has a second too, and what it printed then may be
+missing. The thread that ends a replay a second after the end of its recording
+does not count while a write that the recording gave is still to be shown.
 
 - The entry is written by a thread that does not hold the turn of the
   program's, which the program may keep for as long as it runs. It waits for
