@@ -1,0 +1,98 @@
+// What is written first is read first, though what follows changes the
+// binding it reads or takes the value it is in (5.12): the start of a range
+// before its end, and the base of a `with` before its values, each of them
+// before the next (9.3).
+import std.console
+
+type Point = {
+    x: Int
+    y: Int
+    name: String
+}
+
+type Own = {
+    size: Int
+    name: String
+    out: Sender[Int]
+}
+
+fn next(n: var Int): Int {
+    n += 1
+    n
+}
+
+fn end(own: Own): Int {
+    own.size + 2
+}
+
+fn rename(point: var Point): Int {
+    point = Point { x: 100, y: 100, name: "changed {point.name}" }
+    7
+}
+
+fn empty(points: var Array[Point]): Int {
+    points = []
+    3
+}
+
+fn longer(text: var String): Int {
+    text = "{text}!"
+    text.length()
+}
+
+fn owned(size: Int): Own {
+    let (out, _inbox) = channel[Int](1)
+    Own { size, name: "own {size}", out }
+}
+
+fn ranges() {
+    var seen: Array[Int] = []
+    var n = 5
+    for i in n..(next(var n) + 2) {
+        seen.push(i)
+    }
+    var m = 1
+    for i in m..=next(var m) {
+        seen.push(i)
+    }
+    let own = owned(3)
+    for i in own.size..end(own) {
+        seen.push(i)
+    }
+    var starts = [4, 9]
+    for i in starts[0]..(starts.pop() ?? 0) {
+        seen.push(i)
+    }
+    console.println("{seen}")
+}
+
+fn updates() {
+    var n = 5
+    let origin = Point { x: 1, y: 2, name: "origin" }
+    let moved = origin with { x: n, y: next(var n) }
+    console.println("{moved.x} {moved.y} {moved.name}")
+    var point = Point { x: 1, y: 2, name: "point" }
+    let kept = point with { y: rename(var point) }
+    console.println("{kept.x} {kept.y} {kept.name}, {point.name}")
+    var text = "abc"
+    let named = origin with { name: text, x: longer(var text) }
+    console.println("{named.x} {named.name} {text}")
+    var points = [origin]
+    let first = points[0] with { x: empty(var points) }
+    console.println("{first.x} {first.y} {first.name} {points.length()}")
+    let own = owned(3)
+    let taken = origin with { x: own.size, name: own.name, y: end(own) }
+    console.println("{taken.x} {taken.y} {taken.name}")
+}
+
+fn main() {
+    ranges()
+    updates()
+}
+
+// expect-stdout: [5, 6, 7, 1, 2, 3, 4, 4, 5, 6, 7, 8]
+// expect-stdout: 5 6 origin
+// expect-stdout: 1 7 point, changed point
+// expect-stdout: 4 abc abc!
+// expect-stdout: 3 2 origin 0
+// expect-stdout: 3 5 own 3

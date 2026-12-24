@@ -3167,8 +3167,8 @@ impl Builder<'_> {
                 let ty = start.ty;
                 // The range's code, which the loop's test is of.
                 let range = start.span.to(end.span);
-                let start = self.expr(start);
-                let end = self.expr(end);
+                // The start is what it was before the end ran (5.12).
+                let [start, end]: [Operand; 2] = self.in_order([start, end]).try_into().expect("two bounds");
                 let cursor = self.new_local(ty);
                 self.assign(Place::local(cursor), Rvalue::Use(start), Span::default());
                 let last = self.new_local(ty);
@@ -3602,13 +3602,14 @@ impl Builder<'_> {
                 self.aggregate(e.ty, components, e.span)
             }
             hir::ExprKind::With(base, updates) => {
-                let record = self.expr(base);
-                let given: Vec<Changed> = updates.iter().flat_map(|(_, value)| self.given_in(value)).collect();
-                let Operand::Copy(base) = self.kept(record, &given, base) else { unreachable!("records are places") };
+                // The base first and then each value, as they are written (9.3).
+                let values = std::iter::once(&**base).chain(updates.iter().map(|(_, value)| value));
+                let mut values = self.in_order(values).into_iter();
+                let Some(Operand::Copy(base)) = values.next() else { unreachable!("records are places") };
                 let count = self.types.components(e.ty).expect("record").len() as u32;
                 let mut components: Vec<Operand> = (0..count).map(|i| Operand::Copy(base.field(i))).collect();
-                for (index, value) in updates {
-                    components[*index as usize] = self.expr(value);
+                for ((index, _), value) in updates.iter().zip(values) {
+                    components[*index as usize] = value;
                 }
                 // A base that is not `Copy` gives the rest of its fields up.
                 if !self.types.is_copy(e.ty) && base.path.is_empty() && self.owned(base.local) {

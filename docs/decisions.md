@@ -17461,6 +17461,11 @@ A copy is not possible when what is read is not `Copy`, as the array of
 `verify` refuses a read of a local that some way to it cleared, which tells
 of both.
 
+The start of a range and the values of a `with` had been left out, and the
+base of a `with` was kept only from a later value that takes it. With `n` at
+5, `for i in n..(next(var n) + 2)` began at 6, and `p with { a: n, b: next(var n) }`
+gave 6 to both. They are lowered in order too, as 5.12 and 9.3 say.
+
 ## A way out lets go of what was made last first
 
 A `return`, a `?`, a `fail`, a panic or a cancellation let go of every value
