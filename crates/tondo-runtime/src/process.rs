@@ -1509,7 +1509,7 @@ pub unsafe extern "C" fn tondo_rt_process_exec(plan: *mut PlanObject, _out: *mut
         return HOST;
     }
     // After the wait, in which other tasks may print.
-    let _ = super::finish_stdout();
+    let _ = super::console::told(super::io::flushed());
     // The program that takes the process's place finds the terminal as this
     // one did; when it cannot start, this one goes on with it taken again.
     error_status(&super::terminal::around(|| command.exec()))

@@ -1,0 +1,33 @@
+import std.console
+import std.io
+import std.process
+
+// A program that `exec` cannot start leaves this one as it was: the console's
+// streams that it set are still its own.
+fn main(): Unit ! io.IoError {
+    let output = io.Buffer()
+    let errors = io.Buffer()
+    let previous = console.stdout()
+    let previousErrors = console.stderr()
+    console.setOutput(output.writer())
+    console.setError(errors.writer())
+    console.setInput(io.reader("first\nsecond\n"))
+    let first = console.readLine()
+    console.println("before")
+    match process.command("/nonexistent/program").exec() {
+        err(error) => console.println("{error}")
+    }
+    console.println("after")
+    console.eprintln("an error")
+    let second = console.readLine()
+    console.setOutput(previous)
+    console.setError(previousErrors)
+    console.print("{output.text()?}{errors.text()?}")
+    console.println("{first} {second}")
+}
+
+// expect-stdout: before
+// expect-stdout: not found
+// expect-stdout: after
+// expect-stdout: an error
+// expect-stdout: some(first) some(second)

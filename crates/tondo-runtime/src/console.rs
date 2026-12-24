@@ -826,7 +826,12 @@ pub(crate) fn stdout_failure() -> std::io::Result<()> {
 /// Delivers pending output when the program ends. A failure nobody observed
 /// is reported on stderr and makes the process exit with status 1.
 pub fn finish_stdout() -> Option<i32> {
-    let failed = io::finish();
+    told(io::finish())
+}
+
+/// Delivers pending output, and reports on stderr the failure of that or the
+/// one that `failed` a stream over it.
+pub(crate) fn told(failed: Option<std::io::ErrorKind>) -> Option<i32> {
     let late = out_of_tondo(|| {
         let _turn = delivered();
         stdout().failed.take()

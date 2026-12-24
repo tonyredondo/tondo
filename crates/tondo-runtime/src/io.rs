@@ -2217,6 +2217,23 @@ pub(crate) fn replaced_console(index: usize) -> Option<*mut StreamObject> {
     console.1[index].then(|| retain(console.0[index]))
 }
 
+/// Before another program takes the process: delivers what the console's
+/// output and error hold, and gives the output's failure that nobody observed.
+/// They stay, as this one goes on if the other cannot start.
+pub(crate) fn flushed() -> Option<std::io::ErrorKind> {
+    let flushed = |index| {
+        let stream = console_stream(index);
+        let failed = run(stream, |s| {
+            let flushed = s.flush();
+            s.failed.take().or(flushed.err().map(|e| e.kind()))
+        });
+        unsafe { tondo_rt_stream_release(stream) };
+        failed
+    };
+    flushed(1);
+    flushed(0)
+}
+
 /// When the program ends: delivers what the console streams hold and lets
 /// them go. A failure of the output nobody observed is the exit status.
 pub(crate) fn finish() -> Option<std::io::ErrorKind> {
