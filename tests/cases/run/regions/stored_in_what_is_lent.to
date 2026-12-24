@@ -1,0 +1,203 @@
+// What a call stores inside what it was lent, or a function in what a record
+// holds: a text a region did not make, put in an array of a region, was let
+// go of by nothing when the region ended, one lost at each call. Through an
+// element, a field of a record, a slice of a row two others share, a loan of
+// a part, a loop that changes what it reads, a call that calls another, and
+// into an array that outlives the one it came from. The leak check counts
+// what is kept, and the checks of regions what is read once they end.
+import std.console
+
+type Row = {
+    names: Array[String]
+    other: Int
+}
+
+type Sheet = {
+    row: Row
+    n: Int
+}
+
+type Grid = {
+    rows: Array[Array[Int]]
+    other: Int
+}
+
+fn quiet() {}
+
+fn text(n: Int): String {
+    defer quiet()
+    "a text long enough to be on the heap, number {n}"
+}
+
+fn element(all: mut Array[String], n: Int) {
+    defer quiet()
+    all[0] = text(n)
+}
+
+fn given(all: var Array[String], one: String) {
+    defer quiet()
+    all[1] = one
+}
+
+fn swapped(all: mut Array[String]) {
+    defer quiet()
+    let first = all[0]
+    all[0] = all[1]
+    all[1] = first
+}
+
+fn field(row: mut Row, n: Int) {
+    defer quiet()
+    row.names[0] = text(n)
+}
+
+fn deeper(sheet: mut Sheet, n: Int) {
+    defer quiet()
+    sheet.row.names[1] = text(n)
+}
+
+fn whole(one: mut String, n: Int) {
+    defer quiet()
+    one = text(n)
+}
+
+fn through(row: mut Row, n: Int) {
+    defer quiet()
+    whole(mut row.names[0], n)
+}
+
+fn looped(rows: mut Array[Row], n: Int) {
+    defer quiet()
+    for mut row in rows {
+        row.names = [text(n)]
+    }
+}
+
+fn valued(names: mut Map[Int, String], n: Int) {
+    defer quiet()
+    for (_, mut name) in names {
+        name = text(n)
+    }
+}
+
+/// A row that the grid holds twice, copied before it changes.
+fn shared(grid: mut Array[Array[Int]], n: Int) {
+    defer quiet()
+    grid[0][0] = n
+    for mut cell in grid[1] {
+        cell += n
+    }
+}
+
+fn touched(row: mut Row) {
+    defer quiet()
+    row.other += 1
+}
+
+fn drawn(grid: mut Grid) {
+    defer quiet()
+    grid.other += 1
+}
+
+fn moved(to: mut Array[String], from: mut Array[String]) {
+    defer quiet()
+    to[0] = from[1]
+}
+
+/// What it moves outlives the array it was in, and the region of this call.
+fn kept(to: mut Array[String], n: Int) {
+    defer quiet()
+    var from = [text(1), text(n)]
+    moved(mut to, mut from)
+}
+
+fn arrays(n: Int): Int {
+    defer quiet()
+    var a = [text(1), text(2)]
+    element(mut a, n)
+    var b = [text(1), text(2)]
+    given(var b, text(n))
+    var c = [text(n), text(2)]
+    swapped(mut c)
+    a[0].length() + b[1].length() + c[1].length()
+}
+
+fn records(n: Int): Int {
+    defer quiet()
+    var a = Row { names: [text(1), text(2)], other: n }
+    field(mut a, n)
+    var b = Sheet { row: Row { names: [text(1), text(2)], other: n }, n: 1 }
+    deeper(mut b, n)
+    var c = Row { names: [text(1), text(2)], other: n }
+    element(mut c.names, n)
+    var d = Row { names: [text(1), text(2)], other: n }
+    through(mut d, n)
+    a.names[0].length() + b.row.names[1].length() + c.names[0].length() + d.names[0].length()
+}
+
+fn loops(n: Int): Int {
+    defer quiet()
+    var a = [Row { names: [text(1)], other: 1 }, Row { names: [text(2)], other: 2 }]
+    looped(mut a, n)
+    var b = [1: text(1), 2: text(2)]
+    valued(mut b, n)
+    a[1].names[0].length() + (b[2] ?? "").length()
+}
+
+fn grids(n: Int): Int {
+    defer quiet()
+    let row = [n, 1]
+    var a = [row, row, row]
+    shared(mut a, 5)
+    var b = Grid { rows: [row, row], other: 1 }
+    drawn(mut b)
+    b.rows[0][0] = 7
+    b.rows[1].push(8)
+    drawn(mut b)
+    a[0][0] + a[1][0] + a[2][0] + b.rows[0][0] + b.rows[1].length() - n * 2
+}
+
+/// The record stays whole, as a call is lent it, and this function stores
+/// in the array it holds.
+fn held(n: Int): Int {
+    defer quiet()
+    var a = Row { names: [text(1), text(2)], other: n }
+    touched(mut a)
+    whole(mut a.names[0], n)
+    element(mut a.names, n)
+    touched(mut a)
+    var b = Row { names: [text(1), text(2)], other: n }
+    touched(mut b)
+    for mut name in b.names {
+        name = text(n)
+    }
+    touched(mut b)
+    a.names[0].length() + b.names[1].length()
+}
+
+fn outlived(n: Int): Int {
+    defer quiet()
+    var to = [text(1), text(2)]
+    for i in 0..3 {
+        kept(mut to, n + i)
+        var from = [text(i), text(n)]
+        from[0] = text(7)
+        moved(mut to, mut from)
+    }
+    to[0].length()
+}
+
+fn main() {
+    var sums = [0, 0, 0, 0, 0, 0]
+    for i in 0..10 {
+        sums[0] += arrays(i)
+        sums[1] += records(i)
+        sums[2] += loops(i)
+        sums[3] += grids(i)
+        sums[4] += held(i)
+        sums[5] += outlived(i)
+    }
+    console.println("{sums}")
+}
+
+// expect-stdout: [1380, 1840, 920, 200, 920, 460]

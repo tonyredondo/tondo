@@ -16594,3 +16594,26 @@ pass that weighs counts goes by already.
 
 - A read that counts as a use of the variant in `moves` was not taken: every
   pass after `thread` would have to know, of a local, what else it lives by.
+
+## What is stored inside what a region holds is followed through what holds it
+
+`put(mut all, n)`, whose code is `all[0] = text(n)`, lost a text at each call
+when the caller's array lay in a region: the text is the heap's, as the callee
+stores it in what it was given, and a region lets go of nothing its values hold
+when it ends. The rule that a value in a region holds only values of a region
+was asked of what the function that made it wrote in it, and of the parts it
+lent; not of the array lent whole, since a parameter changed in place was taken
+to hold only what it was given; nor of an array in a record, `row.names[0] = x`,
+since only the copies of the array itself were looked at, and not what holds it.
+
+Both are asked now. A function that changes the inside of an array or a map it
+was given keeps that parameter, as one that pushes to it already did, and its
+callers make the value on the heap. And where a function stores by way of what
+holds a value of a region, the type of each object the place goes through says
+whether it may be that one. A change of an array inside another counts too, as
+the one inside is copied first when two hold it. No read of a region's memory
+after its end came of this: what the callee moves out of what it was given was
+already kept.
+
+- Letting go, as a region ends, of what its values hold that is not its own was
+  not taken: that walk is what a region saves.
