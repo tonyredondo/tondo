@@ -1,0 +1,102 @@
+// A part of a parameter that is read after the function gave the parameter
+// on, and it was let go of, is still the part: it holds a count of its own.
+import std.console
+
+type Box = {
+    out: Sender[Int]
+    name: String
+    names: Array[String]
+}
+
+fn quiet() {}
+
+fn text(word: String): String {
+    "a text of the heap, that of {word}"
+}
+
+fn end(box: Box) {
+    defer quiet()
+    _ = box
+}
+
+fn show(name: String, names: Array[String]) {
+    defer quiet()
+    console.println("{name}, {names}")
+}
+
+// Both parts are read once the box is gone, and others took its room.
+fn parts(box: Box, inbox: Receiver[Int]) {
+    defer quiet()
+    let (name, names) = (box.name, box.names)
+    end(box)
+    let others = [text("else"), text("some"), text("more")]
+    show(name, names)
+    show(others[0], others)
+    console.println("closed {inbox.isClosed()}")
+}
+
+// Given on one of two ways only.
+fn maybe(box: Box, give: Bool): Int {
+    defer quiet()
+    let name = box.name
+    if give {
+        end(box)
+    }
+    let other = text("last")
+    show(name, [other])
+    name.length()
+}
+
+// And sent, to a task that lets go of it.
+fn sent(box: Box, to: Sender[Box], done: Receiver[Int]) {
+    defer quiet()
+    let name = box.name
+    to.send(box)
+    _ = done.receive()
+    let other = text("late")
+    show(name, [other])
+}
+
+fn drain(from: Receiver[Box], done: Sender[Int]) {
+    match from.receive() {
+        some(box) => end(box)
+        none => {}
+    }
+    done.send(1)
+}
+
+fn make(word: String, out: Sender[Int]): Box {
+    defer quiet()
+    Box { out, name: text(word), names: [text(word)] }
+}
+
+// The box by a channel, so that its parts are held by it alone.
+fn made(word: String, out: Sender[Int]): Box {
+    let (put, take) = channel[Box](capacity: 1)
+    put.send(make(word, out))
+    take.receive() ?? make("none", channel[Int]().0)
+}
+
+fn main() {
+    let (a, inbox) = channel[Int]()
+    parts(made("mine", a), inbox)
+    for give in [true, false] {
+        let (b, _) = channel[Int]()
+        console.println("{maybe(made("ours", b), give)}")
+    }
+    let (c, _) = channel[Int]()
+    let (to, from) = channel[Box](capacity: 1)
+    let (told, done) = channel[Int](capacity: 1)
+    let task = spawn drain(from, told)
+    sent(made("sent", c), to, done)
+    task.wait()
+}
+
+// expect-stdout: a text of the heap, that of mine, [a text of the heap, that of mine]
+// expect-stdout: a text of the heap, that of else, [a text of the heap, that of else, a text of the heap, that of some, a text of the heap, that of more]
+// expect-stdout: closed true
+// expect-stdout: a text of the heap, that of ours, [a text of the heap, that of last]
+// expect-stdout: 32
+// expect-stdout: a text of the heap, that of ours, [a text of the heap, that of last]
+// expect-stdout: 32
+// expect-stdout: a text of the heap, that of sent, [a text of the heap, that of late]
