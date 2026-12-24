@@ -15641,6 +15641,15 @@ is gone: that counts as old code too. The runtime could look at the values
 instead, but it would ask every frame of every task for what it holds, with
 the program stopped, to allow a few reloads more.
 
+A type that a reload takes out may still be what old code reads, so the
+manifest keeps the last shape of each that is gone. One that comes back in
+another shape is a type that changed, and so is a context that takes the name
+of one that is gone. Keeping them among the types of the program would pair
+them with what a later edit renames.
+A closure of a function that is gone counts as alive for as long as the
+program runs, so a type that went with one that read it comes back in another
+shape only in a program started again.
+
 A task that runs stops for this where a statement starts. It stopped at any
 line, in the middle of a statement of several lines too, whose rest then read
 the new values with the old code.

@@ -55,6 +55,9 @@ pub struct Build {
     pub catch_ups: CatchUps,
     /// The contexts, each by its number in the program's tables.
     pub contexts: Vec<Context>,
+    /// The nominal types that patches took out, by name, each with the last
+    /// shape it had, which old code may still read.
+    pub gone: HashMap<String, String>,
 }
 
 /// A context of a live build: its name, and the name of each of its fields,
@@ -258,6 +261,7 @@ impl Build {
             objects: Vec::new(),
             catch_ups: CatchUps::new(),
             contexts: Vec::new(),
+            gone: HashMap::new(),
         }
     }
 }
@@ -707,6 +711,7 @@ fn save(
         "points": build.points,
         "older": build.older,
         "contexts": build.contexts,
+        "gone": build.gone,
         "structures": build.structures,
     });
     let file = match process {
@@ -1048,17 +1053,19 @@ fn patch(
     // A type of another shape needs that no frame of the old code keeps a
     // value of it in a value with identity, which no conversion reaches:
     // the runtime looks before the patch goes in.
-    let mut reshaped: Vec<String> = manifest["types"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(name, shape)| shapes.get(*name).is_some_and(|now| Some(now.as_str()) != shape.as_str()))
+    // One that a patch before took out may come back in another shape.
+    let mut gone: HashMap<String, String> = serde_json::from_value(manifest["gone"].clone()).unwrap_or_default();
+    gone.extend(serde_json::from_value::<HashMap<String, String>>(manifest["types"].clone()).unwrap_or_default());
+    let mut reshaped: Vec<String> = gone
+        .iter()
+        .filter(|(name, shape)| shapes.get(*name).is_some_and(|now| now != *shape))
         .map(|(name, _)| name.clone())
         .collect();
     // A type renamed is another shape to the frames that keep the old one.
     let renamed = renamed_types(manifest["types"].as_object().unwrap_or(&serde_json::Map::new()), &shapes);
     reshaped.extend(renamed.keys().cloned());
     reshaped.sort();
+    gone.retain(|name, _| !shapes.contains_key(name) && !renamed.contains_key(name));
     let guarded: Vec<String> = manifest["holds"]
         .as_object()
         .into_iter()
@@ -1098,6 +1105,7 @@ fn patch(
         objects: Vec::new(),
         catch_ups: CatchUps::new(),
         contexts,
+        gone,
     };
     // The values of the old types frames hold convert as the frames move,
     // with the parameters of those that move to a function of another

@@ -1532,6 +1532,61 @@ fn a_reload_stops_a_task_where_a_statement_starts() {
     assert_eq!(answer, "b 0");
 }
 
+/// A type that a reload takes out is still what old code reads: a reload that
+/// brings it back in another shape, or a context that takes the name of one
+/// that is gone, would convert it under that code.
+#[test]
+fn a_reload_is_refused_when_old_code_would_read_a_type_that_comes_back() {
+    let source = |types: &str, takes: &str, given: &str| {
+        format!(
+            "import std.console\n\n{types}fn serve({takes}) {{\n    for {{\n        let line = console.readLine() ?? break\n        console.println(\"{{line}} {{READ}}\")\n    }}\n}}\n\nfn main() {{\n    serve({given})\n}}\n"
+        )
+    };
+    let conf = "type Conf = { port: Int }\n\n";
+    let held = source(conf, "conf: Ref[Conf]", "Ref(Conf { port: 80 })").replace("READ", "conf.value.port");
+    let typed: [Edits; 2] = [
+        &[
+            (conf, ""),
+            ("serve(conf: Ref[Conf])", "work()"),
+            (" {conf.value.port}", ""),
+            ("serve(Ref(Conf { port: 80 }))", "work()"),
+        ],
+        &[
+            ("fn work()", "type Conf = { name: String = \"x\", port: Int }\n\nfn work(conf: Ref[Conf])"),
+            ("{line}", "{line} {conf.value.port}"),
+            ("    work()", "    work(Ref(Conf { port: 80 }))"),
+        ],
+    ];
+    let alpha = "context Alpha = {\n    port: Int = 80\n}\n\n";
+    let beta = "context Beta = {\n    word: String = \"beta\"\n}\n\n";
+    let read = source(&format!("{alpha}{beta}"), "", "").replace("READ", "Alpha.port");
+    let named: [Edits; 2] = [
+        &[(alpha, ""), ("fn serve(", "fn work("), ("    serve(", "    work("), (" {Alpha.port}", "")],
+        &[("Beta", "Alpha")],
+    ];
+    let programs = [("live_type_back", held, "80", typed), ("live_context_name_back", read, "80", named)];
+    std::thread::scope(|scope| {
+        for (name, source, read, [out, back]) in &programs {
+            scope.spawn(move || {
+                let dir = dir(name);
+                let file = dir.join("back.to");
+                std::fs::write(&file, source).unwrap();
+                let mut server = Running::start(&dir, &["run", "back.to", "--live"]);
+                assert_eq!(server.answer("a"), format!("a {read}"), "{name}");
+                out.iter().for_each(|(old, new)| edit(&file, old, new));
+                let (done, said) = reload(&dir, &server.pid());
+                assert!(done, "{name}: {said}");
+                assert_eq!(server.answer("b"), format!("b {read}"), "{name}: {said}");
+                back.iter().for_each(|(old, new)| edit(&file, old, new));
+                let (done, said) = reload(&dir, &server.pid());
+                assert!(!done && said.contains("with the old code"), "{name}: {said}");
+                assert_eq!(server.answer("c"), format!("c {read}"), "{name}");
+                server.stop();
+            });
+        }
+    });
+}
+
 /// Where every frame moves, or what stays reads nothing that changed, the
 /// reload is applied: a function that is gone and was only called by its
 /// name is no code that stays, though it takes a `Ref` of what changed.
