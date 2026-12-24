@@ -5,7 +5,8 @@
 // native that waits: a process's run, status, output, check, text and
 // lines, a started process's wait and output, each call of the network that
 // gives an array, a text or an object, a reader over it, a pipe and the
-// HTTP client; a task cancelled in one of them; a process whose grandchild
+// HTTP client, and a writer of MessagePack or JSON over a pipe that nobody
+// reads; a task cancelled in one of them; a process whose grandchild
 // keeps its pipe, which ends timed out, not with a value; and a `defer` of
 // a cancelled task, which a deadline of its own ends, or whose wait ends at
 // once and ends the `defer` with it. Every child lives an hour unless it is
@@ -15,6 +16,8 @@
 import std.console
 import std.http
 import std.io
+import std.json
+import std.messagepack
 import std.net
 import std.process
 import std.sync
@@ -74,6 +77,26 @@ fn call(what: String, listener: net.Listener, stream: net.Stream, socket: net.So
     }
 }
 
+/// Writes more than a pipe holds, where only `flush` waits: each text is
+/// less than what a writer gathers before it writes by itself.
+fn fill(name: String, full: io.Writer) {
+    let text = "x".repeat(50000)
+    if name.contains("JSON") {
+        let out = json.writerTo(full)
+        out.beginArray()
+        for _ in 0..100 {
+            out.string(text)
+            _ = out.flush()
+        }
+    } else {
+        let out = messagepack.writerTo(full)
+        for _ in 0..100 {
+            out.text(text)
+            _ = out.flush()
+        }
+    }
+}
+
 fn waits() {
     let listener = net.listen("127.0.0.1", 0) ?? panic("no listener")
     let port = listener.address().port
@@ -111,6 +134,17 @@ fn waits() {
         },
     )
     _ = writer.close()
+    for name in ["a MessagePack writer's flush", "a JSON writer's flush"] {
+        let (full, unread) = io.pipe()
+        timed(
+            name,
+            (after) {
+                fill(name, full)
+                after.store(1)
+            },
+        )
+        _ = unread.close()
+    }
     let (started, ready) = channel[Unit](1)
     let cleaning = spawn cleaned(again, started)
     _ = ready.receive()
@@ -295,6 +329,8 @@ fn main() {
 // expect-stdout: startTls: timed out, the next statement did not run
 // expect-stdout: connectTls: timed out, the next statement did not run
 // expect-stdout: a pipe's read: timed out, the next statement did not run
+// expect-stdout: a MessagePack writer's flush: timed out, the next statement did not run
+// expect-stdout: a JSON writer's flush: timed out, the next statement did not run
 // expect-stdout: a read in a defer of a cancelled task: timed out, the next statement did not run
 // expect-stdout: the network: timed out, the next statement did not run
 // expect-stdout: the HTTP client: timed out, the next statement did not run

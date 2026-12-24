@@ -599,6 +599,14 @@ fn thread_local_name(raw: &str) -> String {
 /// The uses of thread-locals' addresses after a call that may switch the
 /// task, in the runtime's archive `bytes`.
 pub fn check(bytes: &[u8]) -> Result<Report, String> {
+    let (isa, macho, functions, taken) = read(bytes)?;
+    analyze(isa, macho, &functions, &taken)
+}
+
+/// The runtime's own functions in its archive `bytes`: for which processor,
+/// whether as Mach-O, and the addresses its data takes, with the section.
+#[allow(clippy::type_complexity)]
+fn read(bytes: &[u8]) -> Result<(Isa, bool, Vec<Function>, BTreeMap<String, String>), String> {
     let archive = object::read::archive::ArchiveFile::parse(bytes).map_err(|e| format!("the runtime: {e}"))?;
     let mut functions = Vec::new();
     let mut taken = BTreeMap::new();
@@ -615,7 +623,7 @@ pub fn check(bytes: &[u8]) -> Result<Report, String> {
         read_object(&file, &mut functions, &mut taken);
     }
     let (isa, macho) = found.ok_or("the runtime's archive has none of its own objects")?;
-    analyze(isa, macho, &functions, &taken)
+    Ok((isa, macho, functions, taken))
 }
 
 /// What `check` finds in the functions of the runtime, of `isa`, and Mach-O
@@ -1762,6 +1770,42 @@ mod tests {
             })
             .collect();
         Function { name: name.into(), body }
+    }
+
+    /// `hir::COMPUTING` says that the natives of those modules never wait, so
+    /// the code after a call of them lets go of nothing a cut wait gave. The
+    /// machine code of this `tondo`'s runtime says whether it is true. A call
+    /// through a table of functions is not followed, as in `check`.
+    #[test]
+    fn no_native_of_a_module_that_computes_may_switch() {
+        let runtime = crate::driver::runtime_archive().unwrap();
+        let (isa, _, functions, _) = read(&runtime).unwrap();
+        let mut callees = callees(isa, &functions);
+        // A panic may show the program's contexts, or end its tasks, and both
+        // wait; but a native that panics gives nothing.
+        for panics in ["tondo_runtime::panics::raise", "tondo_runtime::tasks::ending::end_all"] {
+            assert!(callees.keys().any(|f| shown(f) == panics), "the runtime has no `{panics}`");
+            callees.retain(|f, _| shown(f) != panics);
+        }
+        let switching = may_switch(&functions, &callees, &returning(isa, &functions));
+        let native = |name: &str| {
+            let name = shown(name);
+            crate::hir::NATIVES.iter().find(|n| n.symbol == name || n.symbol == name.trim_start_matches('_'))
+        };
+        // The analysis sees the wait of one that is known to.
+        assert!(switching.iter().filter_map(|f| native(f)).any(|n| n.module == "json"));
+        let mut found: Vec<String> = switching
+            .iter()
+            .filter(|f| native(f).is_some_and(|n| !n.may_wait()))
+            .map(|f| path_to_switch(f, &callees, &switching).join(" → "))
+            .collect();
+        found.sort();
+        assert!(
+            found.is_empty(),
+            "natives of a module in `hir::COMPUTING` that may wait: what they give is lost when a deadline cuts the \
+             wait. Take the module out of the list, or wait elsewhere:\n{}",
+            found.join("\n")
+        );
     }
 
     /// The uses the check finds in `functions`, with a runtime's `stacks::switch`,
