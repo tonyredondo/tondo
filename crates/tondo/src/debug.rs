@@ -30,8 +30,8 @@ pub enum Debugged {
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 /// The processes a debugger started or forked for itself, each a pid or a
-/// process group as its negative, which end with it when SIGTERM or SIGHUP
-/// end it, as a script, an editor or a closed terminal does, as `quit` ends
+/// process group as its negative, which end with it when a signal
+/// ends it, as a script, an editor or a closed terminal does, as `quit` ends
 /// them: in slots a signal's handler reads. Not a program it attached to,
 /// which goes on, nor a copy a recording holds.
 static OWNED: [AtomicI32; 64] = [const { AtomicI32::new(0) }; 64];
@@ -79,9 +79,9 @@ fn end_owned(signal: libc::c_int) {
     }
 }
 
-/// Runs `start`, which starts a process and owns it: a SIGTERM or a SIGHUP
-/// that comes meanwhile ends it too once it is owned.
-fn starting<T>(start: impl FnOnce() -> T) -> T {
+/// Runs `start`, which starts a process and owns it: a signal that comes
+/// meanwhile ends it too once it is owned.
+pub(crate) fn starting<T>(start: impl FnOnce() -> T) -> T {
     STARTING.store(true, Ordering::SeqCst);
     let started = start();
     STARTING.store(false, Ordering::SeqCst);
@@ -92,9 +92,10 @@ fn starting<T>(start: impl FnOnce() -> T) -> T {
     started
 }
 
-/// SIGTERM and SIGHUP end what the debugger owns, and then the debugger.
+/// SIGTERM and SIGHUP end what the debugger owns, and then the debugger. So
+/// does Ctrl-C, until whoever calls this has another use for it.
 pub(crate) fn end_owned_on_signals() {
-    for signal in [libc::SIGTERM, libc::SIGHUP] {
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
         unsafe { libc::signal(signal, ending as *const () as libc::sighandler_t) };
     }
 }
@@ -446,7 +447,8 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
             })
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
             tested(child.stdout.take(), child.stderr.take(), node);
-            (observe::started(&executable, child.id(), Whose::Built)?, Some(child))
+            let (program, running) = reached(&executable, Running::Started(child), Whose::Built)?;
+            (program, running.child())
         }
         Debugged::Started(executable, arguments, whose) => {
             use std::os::unix::process::CommandExt;
@@ -463,11 +465,12 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
                 child.inspect(|child| own(-(child.id() as i32)))
             })
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
-            (observe::started(&executable, child.id(), whose)?, Some(child))
+            let (program, running) = reached(&executable, Running::Started(child), whose)?;
+            (program, running.child())
         }
         Debugged::Replayed(dir) if held.is_some() => {
             let first = resumed(held.unwrap_or_default(), 0, false, None)?;
-            let program = observe::started(&dir.join("program"), first.pid(), Whose::Built)?;
+            let (program, first) = reached(&dir.join("program"), first, Whose::Built)?;
             copied = Some(first);
             (program, None)
         }
@@ -487,7 +490,8 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
             if let Some(node) = test {
                 tested(child.stdout.take(), child.stderr.take(), node);
             }
-            (observe::started(&executable, child.id(), Whose::Built)?, Some(child))
+            let (program, running) = reached(&executable, Running::Started(child), Whose::Built)?;
+            (program, running.child())
         }
         Debugged::Running(name) => (crate::standing::connect(&name, None)?, None),
         Debugged::Remote(via, name) => (crate::standing::connect(&name, Some(&via))?, None),
@@ -1061,6 +1065,13 @@ impl Running {
         }
     }
 
+    pub(crate) fn child(self) -> Option<std::process::Child> {
+        match self {
+            Running::Started(child) => Some(child),
+            Running::Forked(..) => None,
+        }
+    }
+
     pub(crate) fn end(self) {
         let mut search = SEARCH.lock().unwrap();
         search.0 = search.0.filter(|&pid| pid != self.pid());
@@ -1080,6 +1091,18 @@ impl Running {
         }
         disown(pid);
         disown(-pid);
+    }
+}
+
+/// Connects to a program that this started, or ends it: with no tool that
+/// reaches it, it would run on by itself.
+pub(crate) fn reached(executable: &Path, running: Running, whose: Whose) -> Result<(Program, Running), String> {
+    match observe::started(executable, running.pid(), whose) {
+        Ok(program) => Ok((program, running)),
+        Err(message) => {
+            running.end();
+            Err(message)
+        }
     }
 }
 

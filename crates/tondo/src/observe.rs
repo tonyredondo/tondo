@@ -529,25 +529,30 @@ pub(crate) fn record(
     let (mut program, mut child) = match traced {
         Traced::Running(name) => (connect(&name)?, None),
         Traced::Started(executable, arguments, whose) => {
+            use crate::debug::{Running, end_owned_on_signals, own, reached, starting};
             use std::os::unix::process::CommandExt;
+            end_owned_on_signals();
             // Its own process group, so that Ctrl-C ends the trace first.
-            let child = std::process::Command::new(&executable)
-                .args(&arguments)
-                .env(
-                    "TONDO_TRACE",
-                    if counting {
-                        "1"
-                    } else if instructions {
-                        "instructions"
-                    } else {
-                        "cpu"
-                    },
-                )
-                .process_group(0)
-                .spawn()
-                .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
-            let program = started(&executable, child.id(), whose)?;
-            (program, Some(child))
+            let child = starting(|| {
+                let child = std::process::Command::new(&executable)
+                    .args(&arguments)
+                    .env(
+                        "TONDO_TRACE",
+                        if counting {
+                            "1"
+                        } else if instructions {
+                            "instructions"
+                        } else {
+                            "cpu"
+                        },
+                    )
+                    .process_group(0)
+                    .spawn();
+                child.inspect(|child| own(-(child.id() as i32)))
+            })
+            .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
+            let (program, running) = reached(&executable, Running::Started(child), whose)?;
+            (program, running.child())
         }
     };
     let info = program.ask("info")?;
@@ -607,7 +612,9 @@ pub(crate) fn record(
         if stopping {
             let _ = child.kill();
         }
-        if let Ok(status) = child.wait()
+        let status = child.wait();
+        crate::debug::disown(-(child.id() as i32));
+        if let Ok(status) = status
             && !status.success()
             && !stopping
         {
@@ -694,22 +701,52 @@ pub(crate) fn ended(status: std::process::ExitStatus, who: &str) -> String {
     format!("{who} exited with status {}", status.code().unwrap_or(-1))
 }
 
+/// Set when the editor leaves: nobody waits for what it had `tondo` start.
+pub(crate) static LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Why no program of this machine can listen where the tools look for it, which
+/// `error` said as one tried: such a program goes on without its socket.
+fn no_socket(error: &std::io::Error) -> Option<String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let directory = directory();
+    let shown = directory.display();
+    if error.kind() == std::io::ErrorKind::InvalidInput {
+        return Some(format!("a socket in {shown} has too long a path; give TMPDIR a shorter one"));
+    }
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&directory);
+    let private = std::fs::symlink_metadata(&directory)
+        .is_ok_and(|m| m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0);
+    (!private).then(|| {
+        format!("{shown} cannot be made, or is not this user's alone; give TMPDIR a directory where it can be made")
+    })
+}
+
 /// Connects to a program this trace started, once it listens. One that `tondo`
 /// built has long to do so, as a busy machine may take over ten seconds to
-/// start it.
+/// start it. Whoever started it ends it when this fails (`debug::reached`).
 pub(crate) fn started(executable: &std::path::Path, pid: u32, whose: Whose) -> Result<Program, String> {
     let cap = Duration::from_secs(if whose == Whose::Built { 60 } else { 10 });
     let deadline = std::time::Instant::now() + cap;
     loop {
-        if let Ok(program) = Program::connect(pid) {
-            return Ok(program);
-        }
+        let error = match Program::connect(pid) {
+            Ok(program) => return Ok(program),
+            Err(error) => error,
+        };
         if !alive(pid) {
             return Err(format!("{} ended before it could be traced", executable.display()));
         }
+        if LEFT.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(format!("the editor left before {} started", executable.display()));
+        }
+        if let Some(why) = no_socket(&error) {
+            return Err(format!("the tools cannot reach {}: {why}", executable.display()));
+        }
         if std::time::Instant::now() > deadline {
             let why = match whose {
-                Whose::Built => format!("did not start in {} s", cap.as_secs()),
+                Whose::Built => format!(
+                    "did not answer in {} s: it has not started, or its TMPDIR is not the one of this tondo",
+                    cap.as_secs()
+                ),
                 Whose::Named => "does not answer: it is not a Tondo program".to_string(),
             };
             return Err(format!("{} {why}", executable.display()));

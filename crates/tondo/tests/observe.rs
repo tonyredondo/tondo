@@ -6452,6 +6452,79 @@ fn a_debugger_keeps_a_replay_whose_c_comes_back() {
     assert!(status.code() == Some(130) && rest.contains("n: Int = 1"), "{status}: {rest}");
 }
 
+/// A project whose program says that it started, in the file `started`, and
+/// gets no further for ten minutes, past any wait of the tests.
+fn built_to_never_start(name: &str) -> Option<PathBuf> {
+    let code = "#include <stdio.h>\n#include <unistd.h>\n\n__attribute__((constructor)) static void starts(void) {\n    \
+        fclose(fopen(\"started\", \"w\"));\n    alarm(600);\n    pause();\n}\n\nlong one(void) {\n    return 1;\n}\n";
+    let program = "import std.console\n\nextern fn one(): Int\n\nfn main() {\n    \
+        console.println(\"{unsafe { one() }}\")\n}\n";
+    built_with_c(name, code, program, &["--debug"])
+}
+
+/// Where no socket can be made, a program goes on without one: the tools that
+/// started it say so at once and end it, rather than wait and leave it there.
+/// A Ctrl-C as they wait for it ends it too. The program has their output,
+/// which comes to its end once both are gone.
+#[test]
+fn a_program_that_the_tools_do_not_reach_ends_with_them() {
+    use std::os::unix::process::ExitStatusExt;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let Some(dir) = built_to_never_start("never-reached") else { return };
+    let long = dir.join("long".repeat(30));
+    std::fs::create_dir_all(&long).unwrap();
+    let begun = dir.join("started");
+    for tool in [&["debug", "."][..], &["trace", "--", "."]] {
+        let starts = |tmp: &Path| {
+            let mut started = common::command(env!("CARGO_BIN_EXE_tondo"));
+            started.args(tool).current_dir(&dir).env("TMPDIR", tmp).stdin(Stdio::piped());
+            Started::new(started.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+        };
+        let ran = common::ended(starts(&long).take(), "a tool with no socket to make");
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(!ran.status.success() && said.contains("has too long a path"), "{tool:?}: {said}");
+        let _ = std::fs::remove_file(&begun);
+        let waits = starts(&std::env::temp_dir());
+        until("the program's start", || begun.exists().then_some(()));
+        unsafe { libc::kill(waits.id() as i32, libc::SIGINT) };
+        let ran = common::ended(waits.take(), "a tool interrupted as it waits");
+        assert_eq!(ran.status.signal(), Some(libc::SIGINT), "{tool:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        std::fs::remove_file(&begun).unwrap();
+    }
+}
+
+/// An editor that leaves as the adapter waits for a program to start has its
+/// answer then, and the program ends.
+#[test]
+fn an_adapter_that_waits_for_a_start_hears_the_editor_leave() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let Some(dir) = built_to_never_start("left-early") else { return };
+    let begun = dir.join("started");
+    for disconnects in [true, false] {
+        let mut adapter = Adapter::start();
+        adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+        adapter.send("launch", json!({ "program": "app", "cwd": dir }));
+        until("the program's start", || begun.exists().then_some(()));
+        let program = children(adapter.id())[0];
+        match disconnects {
+            true => adapter.send("disconnect", json!({})),
+            false => drop(adapter.input.take()),
+        }
+        let refused = adapter.response("launch");
+        let why = refused["message"].as_str().unwrap_or_default();
+        assert!(why.contains("the editor left before"), "disconnects: {disconnects}: {refused}");
+        if disconnects {
+            assert_eq!(adapter.response("disconnect")["success"], true);
+        }
+        soon("the end of the program", || ended(program));
+        std::fs::remove_file(&begun).unwrap();
+    }
+}
+
 /// A stop in the middle of a line the program prints takes nothing from its
 /// recording nor from its replay (decision 464): a run stopped there while
 /// it was recorded replays to its end, and so does one stopped there as it

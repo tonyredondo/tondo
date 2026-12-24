@@ -17237,3 +17237,21 @@ cannot cross.
 - To refuse the `Pointer` where the `Mutex` is made was not taken: it would
   refuse what is right, and a channel is the only one that asks it there,
   because a channel with one task has no use.
+
+## A program that its tool does not reach ends with it
+
+`tondo debug`, `tondo trace` and the editor's adapter wait for a program they
+start to listen for them, up to a minute for one that `tondo` built, as a busy
+machine may take long to start it. When that wait failed, or a Ctrl-C ended
+the tool meanwhile, the program stayed and ran on by itself. The tool ends it
+now, as it does one it debugs, and a SIGTERM or a SIGHUP of `tondo trace` ends
+the program that it started too.
+
+- Where no socket can be made, as when the path of `TMPDIR` is too long for
+  one, the program goes on without it, and a tool waited for the whole time to
+  say that it had not started. The tool looks at that directory by the same
+  rule and says at once why nothing can be reached there. A program with
+  another `TMPDIR` than the tool's cannot be told from one that has not
+  started, and the message names both.
+- The adapter reads what the editor sends as it waits: a `disconnect`, or the
+  end of its input, ends the wait and the program.

@@ -3,6 +3,7 @@
 //! debugger of debug builds; what the program says when it stops or ends
 //! goes to the editor as an event when it comes.
 
+use crate::debug::{Running, reached};
 use crate::observe::{self, Whose};
 use crate::roots::Roots;
 use serde_json::{Value, json};
@@ -229,16 +230,16 @@ impl Debuggee {
     /// A replay's process stopped where the debugger went back to takes
     /// over: the debugger talks to it, the old one ends, and the editor
     /// hears the stop after the answer.
-    fn take_over(&mut self, mut running: crate::debug::Running, session: crate::debug::Session, stop: &Value) {
+    fn take_over(&mut self, mut running: Running, session: crate::debug::Session, stop: &Value) {
         // Its output, to the editor's console: the end of each stream counts
         // toward the program's.
         let tested = self.replaying.as_ref().and_then(|r| r.test);
         let streams = match &mut running {
-            crate::debug::Running::Started(child) => (
+            Running::Started(child) => (
                 child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
                 child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
             ),
-            crate::debug::Running::Forked(_, output) => match output.take() {
+            Running::Forked(_, output) => match output.take() {
                 Some((out, error)) => {
                     (Some(Box::new(out) as Box<dyn Read + Send>), Some(Box::new(error) as Box<dyn Read + Send>))
                 }
@@ -446,6 +447,9 @@ pub fn serve(builds: Builds) -> Result<(), String> {
     std::thread::spawn(move || {
         let mut input = BufReader::new(std::io::stdin());
         while let Some(request) = read_message(&mut input) {
+            if matches!(request["command"].as_str(), Some("disconnect" | "terminate")) {
+                observe::LEFT.store(true, Ordering::SeqCst);
+            }
             if request["command"] != "cancel" || request["type"] != "request" {
                 if requests.send(request).is_err() {
                     return;
@@ -461,6 +465,7 @@ pub fn serve(builds: Builds) -> Result<(), String> {
             }
             reader.respond(&request, Ok(json!({})));
         }
+        observe::LEFT.store(true, Ordering::SeqCst);
     });
     let mut debuggee: Option<Debuggee> = None;
     let mut dumped: Option<Dumped> = None;
@@ -532,7 +537,8 @@ pub fn serve(builds: Builds) -> Result<(), String> {
                 ],
                 }))
             }
-            "disconnect" | "terminate" if dumped.is_some() => Ok(json!({})),
+            // With a dump, or no program, there is nothing to end.
+            "disconnect" | "terminate" if dumped.is_some() || debuggee.is_none() => Ok(json!({})),
             "launch" if arguments["dump"].is_string() => {
                 let path = PathBuf::from(arguments["dump"].as_str().unwrap_or_default());
                 let root = arguments["cwd"]
@@ -1069,7 +1075,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
     let mut copied = None;
     let (program, child, tested) = if let (Some(dir), Some(copy)) = (&replay, held) {
         let first = crate::debug::resumed(copy, 0, true, None)?;
-        let program = observe::started(&dir.join("program"), first.pid(), Whose::Built)?;
+        let (program, first) = reached(&dir.join("program"), first, Whose::Built)?;
         copied = Some(first);
         (program, None, None)
     } else if let Some(dir) = &replay {
@@ -1084,7 +1090,8 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
         crate::debug::own(-(child.id() as i32));
-        (observe::started(&executable, child.id(), Whose::Built)?, Some(child), crate::debug::replayed_test(dir))
+        let (program, running) = reached(&executable, Running::Started(child), Whose::Built)?;
+        (program, running.child(), crate::debug::replayed_test(dir))
     } else if command == "launch" {
         let program = arguments["program"]
             .as_str()
@@ -1157,7 +1164,8 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
         crate::debug::own(-(child.id() as i32));
-        (observe::started(&executable, child.id(), whose)?, Some(child), tested)
+        let (program, running) = reached(&executable, Running::Started(child), whose)?;
+        (program, running.child(), tested)
     } else {
         let name = match (&arguments["processId"], &arguments["program"]) {
             (Value::Number(pid), _) => pid.to_string(),
@@ -1200,7 +1208,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
         );
         forward(streams, &editor_events, &drained, tested);
     }
-    if let Some(crate::debug::Running::Forked(_, output)) = copied.as_mut()
+    if let Some(Running::Forked(_, output)) = copied.as_mut()
         && let Some((out, error)) = output.take()
     {
         let streams = (Some(Box::new(out) as Box<dyn Read + Send>), Some(Box::new(error) as Box<dyn Read + Send>));
