@@ -1,27 +1,30 @@
 // fs.watch goes past the FIFOs of a directory, those there before it and
 // those that come later: it waits for no writer, and tells what changes
-// beside them. It tells that a FIFO came or went, as of any entry.
+// beside them. It tells that a FIFO came or went, as of any entry. A watch
+// that waits for a writer is given one after 30 s, so that the case says so
+// and ends.
 import std.console
 import std.fs
 import std.path
 import std.process
 import std.time
 
-/// Shows the changes under `dir`, batch by batch, until that of `last`.
-fn show(changes: Receiver[Array[fs.Change]], dir: String, last: String) {
+/// Shows the changes under `dir`, batch by batch, until that of `last`;
+/// false when none comes.
+fn show(changes: Receiver[Array[fs.Change]], dir: String, last: String): Bool {
     for {
-        match changes.receive(timeout: time.minutes(1)) {
+        match changes.receive(timeout: time.seconds(30)) {
             some(batch) => {
                 for change in batch {
                     console.println("{change.path.removePrefix(dir)} {change.kind}")
                 }
                 if batch.any(change => change.path == path.join(dir, last)) {
-                    return
+                    return true
                 }
             }
             none => {
                 console.println("nothing came of {last}")
-                return
+                return false
             }
         }
     }
@@ -31,18 +34,41 @@ fn makeFifo(name: String): !process.ProcessError {
     _ = process.command("mkfifo", name).status()?
 }
 
+/// Opens the FIFO to write, for which one that opens it to read waits.
+fn letGo(name: String): !fs.FsError {
+    _ = fs.open(name, fs.OpenMode.Append)?
+}
+
+fn watch(dir: String, begun: Sender[Receiver[Array[fs.Change]] ! fs.FsError]) {
+    begun.send(fs.watch([dir]))
+}
+
 fn main() {
     let dir = fs.realPath(fs.createTemporaryDirectory()?)?
-    makeFifo(path.join(dir, "before"))?
-    let changes = fs.watch([dir])?
+    let (before, later) = (path.join(dir, "before"), path.join(dir, "later"))
+    makeFifo(before)?
+    // Told by a channel, as a wait for the task with a limit waits for its end.
+    let (begun, begins) = channel[Receiver[Array[fs.Change]] ! fs.FsError](1)
+    let _watching = spawn watch(dir, begun)
+    let changes = match begins.receive(timeout: time.seconds(30)) {
+        some(watching) => watching?
+        none => {
+            console.println("the watch waits for a writer")
+            letGo(before)?
+            return
+        }
+    }
     fs.writeText(path.join(dir, "one"), "one")?
-    show(changes, dir, "one")
-    makeFifo(path.join(dir, "later"))?
-    show(changes, dir, "later")
+    _ = show(changes, dir, "one")
+    makeFifo(later)?
+    if not show(changes, dir, "later") {
+        letGo(later)?
+        return
+    }
     fs.writeText(path.join(dir, "two"), "two")?
-    show(changes, dir, "two")
-    fs.remove(path.join(dir, "before"))?
-    show(changes, dir, "before")
+    _ = show(changes, dir, "two")
+    fs.remove(before)?
+    _ = show(changes, dir, "before")
     fs.remove(dir, recursive: true)?
 }
 
