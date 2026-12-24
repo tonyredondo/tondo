@@ -1447,7 +1447,9 @@ fn gathered(stream: *mut StreamObject, data: &[u8], newline: bool) -> bool {
 /// the code that waits takes none of the registers of a write that only
 /// gathers: inlined, it cost each such write two instructions more. A
 /// read keeps `run_ready`, whose path in place is the shorter with `run`
-/// inlined.
+/// inlined. This one is inlined in each of its callers, as the call alone
+/// costs a line written to a file seventeen instructions.
+#[inline(always)]
 pub(crate) fn write_ready(stream: *mut StreamObject, data: &[u8]) -> std::io::Result<()> {
     if unsafe { (*stream).mode } == Mode::Inline {
         return Shared(stream).state().write(data);
