@@ -17018,6 +17018,14 @@ file that is no database is still `ErrorKind.Connection` at its first
 statement, as SQLite opens it without reading it. sql_memory_loss.to holds the
 first, and sql_no_database.to the second.
 
+## A COPY that waits for rows is refused
+
+PostgreSQL answers `COPY ... FROM STDIN` by waiting for rows, and `std.sql` has
+no way to send them, so `execute` waited for good. The driver now ends the COPY
+at once with `CopyFail`, and the error says to write the rows with `INSERT`. An
+API to send them would be another decision. `tests/sql.rs` holds it on a
+server.
+
 ## A connection that comes back to a closed pool closes
 
 `Database.close` closed the connections that were idle, and one in use then

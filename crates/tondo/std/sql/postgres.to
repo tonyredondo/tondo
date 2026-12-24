@@ -297,6 +297,18 @@ fn Postgres.settle(self): !SqlError {
     }
 }
 
+/// Ends a COPY that waits for its rows. The server then fails it.
+fn copyFail(): Array[Byte] {
+    framed('f', cstring("no rows to send"))
+}
+
+fn uncopied(): SqlError {
+    SqlError.of(
+        ErrorKind.Other,
+        "a `COPY ... FROM STDIN` waits for rows that std.sql does not send: write them with `INSERT`",
+    )
+}
+
 fn Postgres.simple(self, statement: Statement): Outcome ! SqlError {
     let alone = self.idle.get()
     self.wire.send(framed('Q', cstring(statement.text)))?
@@ -327,6 +339,10 @@ fn Postgres.simple(self, statement: Statement): Outcome ! SqlError {
                         "the server rolled the transaction back, because one of its statements had failed",
                     )
                 }
+            }
+            'G' => {
+                failure = uncopied()
+                self.wire.send(copyFail())?
             }
             'E' => if failure.isNone() {
                 failure = postgresError(body, connecting: false)
@@ -481,6 +497,11 @@ fn Postgres.bound(
                 if tag == "COMMIT" {
                     self.ended.store(true)
                 }
+            }
+            'G' => {
+                // The Sync sent before went unread: a COPY passes over it.
+                failure = uncopied()
+                self.wire.send(copyFail().concat(framed('S', [])))?
             }
             'E' => if failure.isNone() {
                 // BindComplete precedes execution. An error in the user's

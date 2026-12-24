@@ -453,6 +453,20 @@ fn main(): !sql.SqlError {
         _ = db.execute("INSERT INTO fails VALUES (10)")?
         assert(rows(other)? == [1, 10], "{rows(other)?}")
         _ = db.execute("DELETE FROM fails")?
+        // A COPY that waits for its rows is refused, and the connection
+        // answers what comes after it.
+        let copy: sql.Query = "COPY fails FROM STDIN"
+        for outcome in [
+            db.execute(copy).map(_ => ()),
+            db.query[Int](copy).map(_ => ()),
+            db.transaction((tx): !sql.SqlError { _ = tx.execute(copy)? }),
+        ] {
+            match outcome {
+                ok(_) => panic("a COPY with no rows was done")
+                err(error) => assert(error.message.contains("write them with `INSERT`"), "{error}")
+            }
+            assert(rows(db)? == [])
+        }
     } else {
         // Without autocommit every statement begins one, a query too.
         _ = db.execute("SET autocommit = 0")?
