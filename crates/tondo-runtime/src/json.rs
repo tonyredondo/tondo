@@ -382,7 +382,14 @@ impl Reader {
                 Ok(false) => self.exhausted = true,
                 Err(error) => {
                     self.exhausted = true;
-                    self.fail(format!("cannot read the stream: {error}"));
+                    // `Io` in the library, by how it begins.
+                    self.fail(match error.kind() {
+                        // It may have stopped inside a token, whose start is lost.
+                        std::io::ErrorKind::Interrupted => "cannot read the stream: a cancel or a `within` cut \
+                            an earlier read of this reader, which cannot go on (open the stream again for a new one)"
+                            .into(),
+                        _ => format!("cannot read the stream: {error}"),
+                    });
                 }
             }
         }

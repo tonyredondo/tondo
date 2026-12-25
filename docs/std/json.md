@@ -186,7 +186,9 @@ pub fn readerFrom(
 ```
 
 A JSON document read event by event from a stream, as it arrives: only
-the part being read is in memory.
+the part being read is in memory. A read that a cancel or a `within` cuts
+may stop inside a value, so the reader does not go on: each read after it,
+of any task that shares it, fails and says so.
 
 #### writer
 

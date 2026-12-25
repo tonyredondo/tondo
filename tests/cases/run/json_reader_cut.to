@@ -1,0 +1,37 @@
+// A `json.Reader` of a stream whose read a `within` or a cancel cut cannot go
+// on, as part of a value may have been read: it stays failed, and what it says
+// to the next who reads names that cause, where it said that the stream could
+// not be read, "operation interrupted", though no byte was lost.
+import std.console
+import std.io
+import std.json
+import std.time
+
+fn next(reader: json.Reader): String {
+    match reader.next() {
+        ok(some(event)) => "{event}"
+        ok(none) => "the end"
+        err(error) => "{error.kind}: {error}"
+    }
+}
+
+fn main(): !io.IoError {
+    let (writing, reading) = io.pipe()
+    writing.write("[1, ")?
+    writing.flush()?
+    let reader = json.readerFrom(reading)
+    console.println("{next(reader)}, {next(reader)}")
+    // Nothing more comes until this is over.
+    let cut = within time.milliseconds(20) { next(reader) }
+    console.println(if cut.isErr() { "out of time" } else { "read" })
+    writing.write("2]")?
+    writing.close()?
+    // Another task that shares it, and this one again.
+    console.println((spawn next(reader)).wait())
+    console.println(next(reader))
+}
+
+// expect-stdout: BeginArray, Number(1)
+// expect-stdout: out of time
+// expect-stdout: Io: cannot read the stream: a cancel or a `within` cut an earlier read of this reader, which cannot go on (open the stream again for a new one) at $[1] (line 1, column 5)
+// expect-stdout: Io: cannot read the stream: a cancel or a `within` cut an earlier read of this reader, which cannot go on (open the stream again for a new one) at $[1] (line 1, column 5)

@@ -20319,3 +20319,17 @@ nothing had changed.
   could not tell a change of one system from one of all.
 - **A target that only one version runs on** shows all that is public there as
   added or removed.
+
+## A `json.Reader` whose read was cut says that it was
+
+A task cancelled as its `json.Reader` waited for the stream, or a `within` that
+ended there, leaves the reader failed, and who read next got "cannot read the
+stream: operation interrupted", as if the stream had a fault. It now says that a
+cancel or a `within` cut an earlier read, and to open the stream again.
+
+The other way was to let the reader go on. No byte is lost, but the read may
+have stopped inside a token, or after a comma, so `next` would note where each
+token starts and what it changes before it can wait. Every token of every
+document would pay for that, and the calls that take a whole value would need a
+rule for one cut in the middle. A reader that goes on only when it was cut
+between two values would work or not by where the bytes of the stream fell.
