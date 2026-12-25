@@ -17,6 +17,8 @@
 //! dump one that runs no task yet.
 //! Held as it puts a task in the queue while the program ends, main's
 //! thread leaves none there that nobody was told of.
+//! What the collector prints as it lets go of a live region comes though every
+//! worker rests.
 //! Given its choices, a run asks one of the clock at each pick, whether the
 //! network's poller is there or not.
 
@@ -1761,4 +1763,62 @@ fn main_leaves_the_job_of_a_call_from_c() {
     let run = common::ended(child, "called");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "main ends\n", "{}", String::from_utf8_lossy(&run.stderr));
     assert!(run.status.success(), "{:?}", run.status);
+}
+
+/// A live region that only the collector lets go: it is garbage in a cycle, and
+/// the last of the values made is the one that asks for a collection
+/// (`SMALLEST_THRESHOLD` in the runtime's cycles.rs), which goes on while
+/// `main` waits for a line.
+const COLLECTED: &str = "import std.cli
+import std.console
+import std.sync
+
+type Work = {
+    shown: cli.Live?
+    others: sync.Mutex[Array[Ref[Work]]]
+}
+
+fn cycle(shown: cli.Live?) {
+    let work = Ref(Work { shown: shown, others: sync.Mutex([]) })
+    work.value.others.update((list) { list.push(work) })
+}
+
+fn main() {
+    let live = cli.Live()
+    live.show(\"the last text\")
+    cycle(live)
+    for _ in 0..1023 { cycle(none) }
+    console.println(\"{console.readLine() ?? \"nothing\"}\")
+}
+";
+
+/// The collector prints the last text of a region it lets go on a thread of its
+/// own, with nobody to deliver it where every worker rests: it came only as the
+/// program had something to do again.
+#[test]
+fn what_the_collector_prints_comes_while_the_program_waits() {
+    use std::io::Write;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-collected");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("collected.to"), COLLECTED).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built = common::command(tondo)
+        .args(["build", "collected.to", "--output", "collected"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let said = dir.join("said");
+    let mut program = common::command(dir.join("collected"));
+    program.env("TONDO_WORKERS", "2").stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    program.stdout(std::fs::File::create(&said).unwrap());
+    let program = common::Started::new(program.spawn().unwrap());
+    let says = |text: &str| std::fs::read_to_string(&said).unwrap() == text;
+    common::until("the last text of a region that was garbage", || says("the last text\n").then_some(()));
+    let mut program = program.take();
+    program.stdin.take().unwrap().write_all(b"go on\n").unwrap();
+    let run = common::ended(program, "a program with a region that was garbage");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(says("the last text\ngo on\n"));
 }

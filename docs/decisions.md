@@ -18529,6 +18529,8 @@ delivers. A call that printed nothing reads one flag more.
 - A call into a library that waits leaves its task to the workers, and its
   thread delivers what the call printed before it waits for its end, where they
   all rest: nobody was told of it.
+- What a thread with no task prints, as the collector that lets go of a live
+  region, has the monitor look as a call of C's does.
 
 ## A collection of cycles waits for nothing
 

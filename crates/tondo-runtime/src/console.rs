@@ -224,14 +224,19 @@ fn end_part(id: u64, waits: bool) {
 impl Drop for RegionPart {
     fn drop(&mut self) {
         // Not where it is garbage: a dump and every other collection wait for
-        // the one that lets it go. Nor on a thread with no task.
-        let waits = !super::tasks::current().is_null() && !super::cycles::collecting_here();
+        // the one that lets it go. Nor on a thread with no task, which has the
+        // monitor look: every worker may rest, and none was told of the text.
+        let of_a_task = !super::tasks::current().is_null();
+        let waits = of_a_task && !super::cycles::collecting_here();
         out_of_tondo(|| {
             // A recorded run that ended may keep the output for good.
             if !super::replay::on() || try_stdout().is_some() {
                 end_part(self.0, waits);
             }
-        })
+        });
+        if !of_a_task && STDOUT_WAITS.load(Ordering::Relaxed) {
+            super::tasks::watch_busy();
+        }
     }
 }
 

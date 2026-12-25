@@ -562,7 +562,7 @@ fn stayed(seen: &mut (u64, Instant), turns: u64, runs: bool, now: Instant) -> Du
 
 /// Every worker is busy, or a task was queued with none idle: the monitor
 /// looks at what holds them, unless it does already.
-pub(super) fn watch_busy() {
+pub(crate) fn watch_busy() {
     if exploring().is_some() {
         return;
     }
