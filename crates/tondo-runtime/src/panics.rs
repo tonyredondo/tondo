@@ -785,9 +785,10 @@ pub(crate) fn expression(code: u64, addresses: &[u64]) -> Result<String, String>
 /// `defer`, and no more here: the task is at a line that waits for nothing, and
 /// stops where it would have without a tool.
 pub(crate) fn evaluated<T>(evaluate: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let before = evaluates();
+    let Some(task) = task() else { return evaluate() };
+    let before = evaluates(task);
     let said = evaluate();
-    match evaluated_failed(before) {
+    match evaluated_failed(task, before) {
         Some(why) => Err(why),
         None => said,
     }
@@ -797,25 +798,25 @@ pub(crate) fn evaluated<T>(evaluate: impl FnOnce() -> Result<T, String>) -> Resu
 /// from, the cleanups it is in, and whether it ran such code already.
 type Before = (Option<Box<Record>>, Vec<Option<Box<Record>>>, bool);
 
-fn evaluates() -> Before {
-    let before = task().map(|task| {
-        let ran = task.shows(crate::tasks::EVALUATES, true);
-        (task.unwinding.take(), std::mem::take(&mut task.paused), ran)
-    });
+fn evaluates(task: &mut Task) -> Before {
+    let ran = task.shows(crate::tasks::EVALUATES, true);
+    let before = (task.unwinding.take(), std::mem::take(&mut task.paused), ran);
     crate::tasks::defer_starts();
     tondo_rt_recover_enter();
-    before.unwrap_or_default()
+    before
 }
 
 /// The tool's code ended, and the task is as it was: why it gave nothing, when
 /// something ended it.
-fn evaluated_failed((unwinding, cleans, ran): Before) -> Option<String> {
-    let task = task()?;
+fn evaluated_failed(task: &mut Task, (unwinding, cleans, ran): Before) -> Option<String> {
     task.shows(crate::tasks::EVALUATES, ran);
     let of_a_task = task.recovers.pop().and_then(|recovering| recovering.owner?.close());
     let cancelled = crate::tasks::tools_code_ends(task);
     calm(task);
-    task.paused = cleans;
+    // Those of the expression are over. Not `=`, which releases a `Vec`: only the
+    // end of a task does, and so has it in place.
+    debug_assert!(task.paused.is_empty());
+    task.paused.extend(cleans);
     let ended = task.unwinding.take();
     task.unwinding = unwinding;
     if let Some(record) = ended {

@@ -660,7 +660,9 @@ pub(crate) fn wake_worker() {
 }
 
 /// Wakes a worker to look at the queue: one that sleeps, or the one that
-/// waits for the network's events if none sleeps.
+/// waits for the network's events if none sleeps. Inlined, as each sleep makes
+/// one: left to the compiler, a change far from it moved it out.
+#[inline(always)]
 pub(super) fn wake_one(mut queue: MutexGuard<'static, Queue>) {
     let woken = waking_one(&mut queue);
     drop(queue);
