@@ -6847,6 +6847,33 @@ test threeAdd {
     assert!(stdout.contains("threeAdd: 6 orders, all that differ"), "{stdout}");
 }
 
+/// Two tasks that ask for the same two places the other way around, one at a
+/// time, could go on taking one and giving it back for ever, in step: a
+/// `spawn` takes them all at once. There is an end to the orders of it, and of
+/// each.
+#[test]
+fn tasks_that_nest_the_same_limits_the_other_way_around_end_in_every_order() {
+    let tests = "import std.tasks
+
+fn one(): Int { 1 }
+
+fn within2(first: tasks.Limit, second: tasks.Limit): Int {
+    within first { within second { (spawn one()).wait() } }
+}
+
+test bothEnd {
+    let (a, b) = (tasks.limit(1), tasks.limit(1))
+    let jobs = [spawn within2(a, b), spawn within2(b, a)]
+    let ended = for job in jobs { job.wait() }
+    assert(ended == [1, 1])
+}
+";
+    let dir = project("order-limits", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all", "--timeout", "20"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(stdout.contains(", all that differ"), "{stdout}");
+}
+
 /// Only orders that turn around two steps that touch the same thing are
 /// worth running: tasks that share nothing have one, and none of what comes
 /// of the others goes missing, which `TONDO_ORDERS_EVERY` holds it to.

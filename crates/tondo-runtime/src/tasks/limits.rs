@@ -30,16 +30,9 @@ impl Limit {
         self.state.get()
     }
 
-    /// Takes a place when one is free, under the lock.
-    fn take(&self) -> bool {
-        lock(&self.lock);
-        let places = unsafe { &mut *self.places() };
-        let free = places.taken < self.places;
-        if free {
-            places.taken += 1;
-        }
-        unlock(&self.lock);
-        free
+    /// Whether every place is taken, for the holder of its lock.
+    fn full(&self) -> bool {
+        unsafe { (*self.places()).taken >= self.places }
     }
 
     /// Gives a place back and wakes the first task that waits for one,
@@ -142,12 +135,15 @@ pub(super) fn take_places() -> Option<*mut Limits> {
     Some(std::ptr::null_mut())
 }
 
-/// One place of every distinct limit the task runs within, all or none.
-/// While one is full, it holds none of the others, so that two tasks
-/// whose blocks nest the same limits in other orders cannot wait for each
-/// other. It waits for that one and tries all again unless a deadline,
-/// cancellation or alarm ended the wait, and with all of them taken still
-/// gives them back if one came meanwhile (`refused`).
+/// One place of every distinct limit the task runs within, all or none,
+/// in one step under the locks of all of them. While one is full it takes
+/// none, so that two tasks whose blocks nest the same limits in other
+/// orders cannot wait for each other; nor can they go on for ever taking
+/// one each and giving it back, which a place taken before the next limit
+/// is looked at would let them. It waits for the first that is full and
+/// tries again unless a deadline, cancellation or alarm ended the wait, and
+/// with all of them taken still gives them back if one came meanwhile
+/// (`refused`).
 #[inline(never)]
 fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
     // Two callers may have entered the same limit. Keep both entries
@@ -162,13 +158,21 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
         }
     }
     limits.truncate(distinct);
+    // Their locks are taken in the order of their addresses, which is the
+    // same in every task.
+    let mut sorted = Vec::new();
+    if limits.len() > 1 {
+        sorted.clone_from(&limits);
+        sorted.sort_unstable();
+    }
+    let locks = if sorted.is_empty() { &limits } else { &sorted };
     // The limit whose place, given back, woke the task: until the task
     // takes that place or gives it back, the wake was all that told the
     // limit's other waiters.
     let mut woken: Option<*mut NativeObject> = None;
     // Whether it waited for a place, under the deadline it had then.
     let mut waited = false;
-    'again: loop {
+    loop {
         // A task that must stop stops here before it takes a place, as a
         // receive does before it takes a value (11.15, 11.17): at the
         // spawn, and woken, when it still waits for a place, with the wake
@@ -179,29 +183,23 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
             }
             return None;
         }
-        for (index, &object) in limits.iter().enumerate() {
-            if limit_of(object).take() {
-                continue;
-            }
-            // Full: give back what was taken, then wait for this one.
-            limits[..index].iter().for_each(|&taken| limit_of(taken).give_back());
-            // A place that woke it and that it did not reach goes to the
-            // next task that waits for it, as this one may wait elsewhere.
+        locks.iter().for_each(|&each| lock(&limit_of(each).lock));
+        let full = limits.iter().copied().find(|&each| limit_of(each).full());
+        if let Some(object) = full {
+            // A place that woke it and that it does not take, as another
+            // limit is full, goes to the next task that waits for it, before
+            // this one waits elsewhere.
             if let Some(woke) = woken.take()
-                && !limits[..index].contains(&woke)
+                && woke != object
             {
+                locks.iter().for_each(|&each| unlock(&limit_of(each).lock));
                 limit_of(woke).pass_on();
+                continue;
             }
             let limit = limit_of(object);
             let wait = Wait::new();
-            lock(&limit.lock);
-            let places = unsafe { &mut *limit.places() };
-            if places.taken < limit.places {
-                unlock(&limit.lock);
-                continue 'again;
-            }
-            places.waiting.push_back(Arc::as_ptr(&wait));
-            unlock(&limit.lock);
+            unsafe { (*limit.places()).waiting.push_back(Arc::as_ptr(&wait)) };
+            locks.iter().for_each(|&each| unlock(&limit_of(each).lock));
             let fired = blocked_in(PLACE, object as usize, || wait.block_on_task());
             if fired == CANCELLED {
                 lock(&limit.lock);
@@ -212,8 +210,12 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
             woken = Some(object);
             waited = true;
             super::stalls::here(super::stalls::Point::Woken);
-            continue 'again;
+            continue;
         }
+        for &each in &limits {
+            unsafe { (*limit_of(each).places()).taken += 1 };
+        }
+        locks.iter().for_each(|&each| unlock(&limit_of(each).lock));
         // Every one taken: the new task may start, unless what ends a wait
         // came while the task took them, which it gives back, each to the
         // next task that waits for it.

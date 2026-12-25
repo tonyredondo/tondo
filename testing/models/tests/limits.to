@@ -1,10 +1,19 @@
 // The places a `spawn` takes of the limits around it (crates/tondo-runtime/
 // src/tasks/limits.rs: take_places, give_back, give_places), with two limits
 // of one place each and two tasks that nest them in opposite orders. A step is
-// what the code does with one limit's lock held. Taking all or none, giving
-// back what was taken before waiting for a full one, every task ends and no
-// limit holds more than its places; holding them while waiting stops both.
+// what the code does without letting go of the locks it holds. Taking all or
+// none under the locks of all, every task ends and no limit holds more than
+// its places. Taking one at a time, and giving back what was taken before
+// waiting for a full one, two tasks can go on so for ever; holding them while
+// waiting stops both.
 import std.model
+
+/// How a task takes a place of every limit.
+enum Way {
+    AtOnce
+    OneByOne
+    Holding
+}
 
 enum Pc {
     Idle
@@ -50,14 +59,14 @@ fn giveBack(limits: Limits, l: Int): Limits {
     }
 }
 
-fn steps(limits: Limits, rollback: Bool): Array[model.Step[Limits]] {
+fn steps(limits: Limits, way: Way): Array[model.Step[Limits]] {
     var next: Array[model.Step[Limits]] = []
     for (s, spawner) in limits.spawners.enumerate() {
         let at = (state: Limits, after: Spawner) { changed(state, s, after) }
         match spawner.pc {
             Pc.Idle if spawner.rounds > 0 => next.push(
                 model.step(
-                    "start",
+                    "start {s}",
                     at(
                         limits,
                         spawner with {
@@ -69,6 +78,24 @@ fn steps(limits: Limits, rollback: Bool): Array[model.Step[Limits]] {
                     ),
                 ),
             )
+            Pc.Taking if way == Way.AtOnce => {
+                let full = spawner.order.find(l => limits.taken[l] >= limits.places[l])
+                next.push(
+                    match full {
+                        none => {
+                            let taken = limits.taken.map(n => n + 1)
+                            let held = spawner.order
+                            let after = spawner with { pc: Pc.Holds, held }
+                            model.step("take {s}", at(limits with { taken }, after))
+                        }
+                        some(l) => {
+                            let waiting = limits.waiting.replaced(l, limits.waiting[l].push(s))
+                            let after = spawner with { pc: Pc.Waits }
+                            model.step("wait {s}", at(limits with { waiting }, after))
+                        }
+                    },
+                )
+            }
             Pc.Taking => {
                 let l = spawner.order[spawner.next]
                 if limits.taken[l] < limits.places[l] {
@@ -78,21 +105,21 @@ fn steps(limits: Limits, rollback: Bool): Array[model.Step[Limits]] {
                     let pc = if done { Pc.Holds } else { Pc.Taking }
                     next.push(
                         model.step(
-                            "take",
+                            "take {s}",
                             at(
                                 limits with { taken },
                                 spawner with { pc, next: spawner.next + 1, held },
                             ),
                         ),
                     )
-                } else if rollback {
-                    next.push(model.step("full", at(limits, spawner with { pc: Pc.Giving })))
+                } else if way == Way.OneByOne {
+                    next.push(model.step("full {s}", at(limits, spawner with { pc: Pc.Giving })))
                 } else {
                     // Holding what it took, it waits for this one.
                     let waiting = limits.waiting.replaced(l, limits.waiting[l].push(s))
                     next.push(
                         model.step(
-                            "wait",
+                            "wait {s}",
                             at(limits with { waiting }, spawner with { pc: Pc.Waits }),
                         ),
                     )
@@ -100,39 +127,41 @@ fn steps(limits: Limits, rollback: Bool): Array[model.Step[Limits]] {
             }
             // What was taken goes back, a limit at a time.
             Pc.Giving if spawner.held.isEmpty() => next.push(
-                model.step("given", at(limits, spawner with { pc: Pc.Checking })),
+                model.step("given {s}", at(limits, spawner with { pc: Pc.Checking })),
             )
             Pc.Giving => {
                 let l = spawner.held[0]
                 let after = spawner with { held: spawner.held.drop(1) }
-                next.push(model.step("give", changed(giveBack(limits, l), s, after)))
+                next.push(model.step("give {s}", changed(giveBack(limits, l), s, after)))
             }
             // With the full one's lock: free by now, or into its queue.
             Pc.Checking => {
                 let l = spawner.order[spawner.next]
                 if limits.taken[l] < limits.places[l] {
                     next.push(
-                        model.step("again", at(limits, spawner with { pc: Pc.Taking, next: 0 })),
+                        model.step("again {s}", at(limits, spawner with { pc: Pc.Taking, next: 0 })),
                     )
                 } else {
                     let waiting = limits.waiting.replaced(l, limits.waiting[l].push(s))
                     next.push(
                         model.step(
-                            "wait",
+                            "wait {s}",
                             at(limits with { waiting }, spawner with { pc: Pc.Waits }),
                         ),
                     )
                 }
             }
             // The task it started runs and ends.
-            Pc.Holds => next.push(model.step("ends", at(limits, spawner with { pc: Pc.Ending })))
+            Pc.Holds => next.push(
+                model.step("ends {s}", at(limits, spawner with { pc: Pc.Ending })),
+            )
             Pc.Ending if spawner.held.isEmpty() => next.push(
-                model.step("idle", at(limits, spawner with { pc: Pc.Idle })),
+                model.step("idle {s}", at(limits, spawner with { pc: Pc.Idle })),
             )
             Pc.Ending => {
                 let l = spawner.held[0]
                 let after = spawner with { held: spawner.held.drop(1) }
-                next.push(model.step("end", changed(giveBack(limits, l), s, after)))
+                next.push(model.step("end {s}", changed(giveBack(limits, l), s, after)))
             }
             _ => {}
         }
@@ -140,7 +169,7 @@ fn steps(limits: Limits, rollback: Bool): Array[model.Step[Limits]] {
     next
 }
 
-fn check(rollback: Bool): model.Checked ! model.Violation {
+fn check(way: Way): model.Checked ! model.Violation {
     let spawner = (order: Array[Int]) {
         Spawner { pc: Pc.Idle, order, next: 0, held: [], rounds: 2 }
     }
@@ -157,17 +186,37 @@ fn check(rollback: Bool): model.Checked ! model.Violation {
     let over = (limits: Limits) {
         limits.spawners.all(each => each.pc == Pc.Idle and each.rounds == 0)
     }
-    model.check(start, limits => steps(limits, rollback), holds: [bounded], ends: some(over))
+    // Each task goes on as long as it can: what never ends then is the two
+    // going round, not one that is left without a turn.
+    let names = ["start", "take", "full", "wait", "give", "given", "again", "ends", "end", "idle"]
+    let fair = names.map(name => model.weak(name, each: true))
+    let ends = model.eventually(over, name: "both end")
+    model.check(
+        start,
+        limits => steps(limits, way),
+        holds: [bounded, ends],
+        ends: some(over),
+        fair: fair,
+    )
 }
 
 test limitsEndAndHoldTheirPlaces {
-    assert(model.expect(check(true)).states == 473)
+    assert(model.expect(check(Way.AtOnce)).states == 157)
+}
+
+// One at a time, each takes its first, finds the other's taken, gives its own
+// back and tries again, both in step, for ever.
+test limitsTakenOneByOneNeverEnd {
+    match check(Way.OneByOne) {
+        ok(_) => panic("two tasks that take a place and give it back for ever went unseen")
+        err(turning) => assert(turning.property == "both end" and not turning.loop.isEmpty())
+    }
 }
 
 // Holding the places taken while waiting for a full one: each of the two
 // holds the other's limit, and neither ends, a state nothing can follow.
 test limitsHeldWhileWaitingStop {
-    match check(false) {
+    match check(Way.Holding) {
         ok(_) => panic("two tasks that hold a limit each and wait for the other's went unseen")
         err(stopped) => assert(stopped.property == none)
     }

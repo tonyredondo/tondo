@@ -21101,3 +21101,14 @@ that gives one to a task cancelled by then (language, 11.15).
 json_whole_past_a_deadline.to has a deadline that passes before, during and in a
 wait for the bytes, a wrong document read past one, and the panic of another task
 in a wait.
+
+## A `spawn` within several limits takes its places at once
+
+A `spawn` within two limits took a place of the first, and gave it back when
+the second was full. Two tasks that nest them the other way around could do so
+in step for ever: each takes the place that the other wants, sees it full and
+gives its own back. No order that `tondo test --schedules all` tried showed it
+while a task did both in one step. It now takes every place under the locks of
+all the limits, in the order of their addresses, or none, and waits for the
+first that is full. testing/models/tests/limits.to has the three ways: at once,
+both tasks end; one by one, a loop; holding what it has, both stop.
