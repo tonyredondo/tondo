@@ -12193,6 +12193,41 @@ fn record_its_end(dir: &Path, name: &str, file: &str) -> std::process::Output {
     common::ended(child.take(), "the recorded run")
 }
 
+/// The editor that asks for a stop at the entry of a recording that let its
+/// start go has it where the recording starts, in the task that stands there,
+/// and `configurationDone` leaves it so.
+#[test]
+fn stop_on_entry_holds_a_recording_of_the_end_of_a_run() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("entry-held");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Task 1 waits for the one that stands.
+    let turns = UNTIL_TOLD.replace("fn main() {", "fn turns() {");
+    let program = format!(
+        "{turns}}}\n\nfn main() {{\n    let job = spawn turns()\n    job.wait()\n    let few = [1]\n    \
+        let at = few.length()\n    console.println(\"{{few[at]}}\")\n}}\n"
+    );
+    std::fs::write(dir.join("held.to"), program).unwrap();
+    record_its_end(&dir, "rec", "held.to");
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "replay": "rec", "cwd": dir, "stopOnEntry": true }));
+    // A program whose stop is lost ends, and the test with it.
+    adapter.ask("configurationDone", json!({}));
+    let stop = adapter.until("stopped");
+    assert_eq!(stop["reason"], "entry", "{stop}");
+    let stack = adapter.ask("stackTrace", json!({ "threadId": stop["threadId"] }));
+    assert_eq!(stack["stackFrames"][0]["name"], "turns", "{stop} {stack}");
+    // Only a program that still stands takes a step.
+    adapter.ask("next", json!({ "threadId": stop["threadId"] }));
+    let step = adapter.until("stopped");
+    assert_eq!(step["reason"], "step", "{step}");
+    adapter.ask("disconnect", json!({ "terminateDebuggee": true }));
+}
+
 /// A replay's debugger ended by a signal ends the copies it made, and
 /// leaves those the recording holds.
 #[test]

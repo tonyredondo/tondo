@@ -202,6 +202,8 @@ struct Debuggee {
     kept: bool,
     after: Option<Value>,
     until: Until,
+    /// It started as the copy of a held recording.
+    copy: bool,
     /// Where the program's files came from, and those given a reference.
     roots: Roots,
     sources: Vec<String>,
@@ -225,6 +227,18 @@ impl Debuggee {
         self.handles.clear();
         self.forgotten += 1;
         self.kept = false;
+    }
+
+    /// Tells the editor that the program stands where it starts: before `main`,
+    /// or, as the copy of a held recording, in the task that it was taken in.
+    /// It is the editor's to go on from.
+    fn stands_at_entry(&mut self) {
+        self.until = Until::Told;
+        let tasks = if self.copy { self.ask("tasks").unwrap_or_default() } else { Value::Null };
+        let copied = tasks["tasks"].as_array().into_iter().flatten().find(|task| task["why"] == "checkpoint");
+        let task = copied.and_then(|task| task["task"].as_u64()).unwrap_or(1);
+        let stop = json!({ "reason": "entry", "threadId": task, "allThreadsStopped": true });
+        self.pumped.events.event("stopped", stop);
     }
 
     /// A replay's process stopped where the debugger went back to takes
@@ -1240,10 +1254,11 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
         kept,
         after,
         until: Until::Waits,
+        copy,
         roots: Roots::default(),
         sources: Vec::new(),
     };
-    match begin(&mut debuggee, arguments, copy) {
+    match begin(&mut debuggee, arguments) {
         Ok(()) => Ok(debuggee),
         Err(message) => {
             // What it started does not outlive a session that did not begin.
@@ -1254,8 +1269,8 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
 }
 
 /// Attaches to the program `start` reached, and asks of it what the editor's
-/// `arguments` say; `copy` is that of a held recording.
-fn begin(debuggee: &mut Debuggee, arguments: &Value, copy: bool) -> Result<(), String> {
+/// `arguments` say.
+fn begin(debuggee: &mut Debuggee, arguments: &Value) -> Result<(), String> {
     writeln!(debuggee.writer, "debug").map_err(|e| e.to_string())?;
     let attached = debuggee.answers.recv_timeout(ANSWER_WAIT).map_err(|error| match error {
         mpsc::RecvTimeoutError::Timeout => "the program does not answer the debugger".to_string(),
@@ -1264,17 +1279,22 @@ fn begin(debuggee: &mut Debuggee, arguments: &Value, copy: bool) -> Result<(), S
     if let Some(error) = attached["error"].as_str() {
         return Err(format!("{error}: a program is debugged in a build with --debug"));
     }
+    let entry = arguments["stopOnEntry"] == true;
     // A program that waits before `main` said so before this answer, and the
     // copy of a held recording stands where it starts. Any other runs: one
     // attached to, and one started that did not wait, as when the debugger came
     // past its five seconds. What answers for a build without probes has no
     // lines.
     debuggee.until = match debuggee.pumped.waits.load(std::sync::atomic::Ordering::SeqCst) {
-        true if arguments["stopOnEntry"] == true => Until::Told,
-        waits if waits || copy => Until::Waits,
+        true if entry => Until::Told,
+        waits if waits || debuggee.copy => Until::Waits,
         _ if attached["lines"] == 0 => Until::Untold,
         _ => Until::Told,
     };
+    // The copy says nothing of where it stands.
+    if debuggee.copy && entry {
+        debuggee.stands_at_entry();
+    }
     if let Ok(answer) = debuggee.ask("sources") {
         debuggee.roots = Roots::parse(answer["sources"].as_str().unwrap_or_default());
     }
@@ -1893,9 +1913,7 @@ fn handle(
         // It stands already, where it waits for `configurationDone`: a stop the
         // editor is told of, which that leaves as it is.
         "pause" if program.until == Until::Waits => {
-            program.until = Until::Told;
-            let stop = json!({ "reason": "entry", "threadId": 1, "allThreadsStopped": true });
-            program.pumped.events.event("stopped", stop);
+            program.stands_at_entry();
             Ok(json!({}))
         }
         "pause" => {
@@ -2451,6 +2469,7 @@ mod tests {
             kept: false,
             after: None,
             until: super::Until::Waits,
+            copy: false,
             roots: super::Roots::default(),
             sources: Vec::new(),
         };
