@@ -2679,10 +2679,11 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
 
     /// Appends the `Display` text of `value` to `builder`.
     /// Whether a value of `ty` shows its parts: a record or an enum with
-    /// data, declared in a module, without an `impl Display` (language 9.4).
+    /// data, declared in a module, without an `impl Display` (language 9.4)
+    /// and not `@secret`.
     fn shows_parts(&self, ty: Ty) -> bool {
         let types = self.cg.types();
-        if self.cg.display().contains_key(&ty) || types.shown.contains_key(&ty) {
+        if self.cg.display().contains_key(&ty) || types.shown.contains_key(&ty) || types.secret(ty) {
             return false;
         }
         let TyKind::Adt(id) = *types.kind(types.repr(ty)) else { return false };
@@ -2690,7 +2691,7 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         adt.module.is_some()
             && match &adt.kind {
                 AdtKind::Record(_) => true,
-                AdtKind::Enum(variants) => adt.secret || variants.iter().any(|v| !matches!(v.payload, Payload::Unit)),
+                AdtKind::Enum(variants) => variants.iter().any(|v| !matches!(v.payload, Payload::Unit)),
                 AdtKind::Newtype(_) => false,
             }
     }
@@ -2713,15 +2714,12 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
     /// declares.
     fn holds_private(&self, ty: Ty, module: ModuleId, seen: &mut HashSet<Ty>) -> bool {
         let types = self.cg.types();
-        if !seen.insert(ty) || self.cg.display().contains_key(&ty) {
+        if !seen.insert(ty) || self.cg.display().contains_key(&ty) || types.secret(ty) {
             return false;
         }
         let parts = match types.kind(types.repr(ty)) {
             TyKind::Adt(id) => {
                 let adt = types.adt(*id);
-                if adt.secret {
-                    return false;
-                }
                 let fields: Vec<&crate::types::Field> = match &adt.kind {
                     AdtKind::Record(fields) => fields.iter().collect(),
                     AdtKind::Enum(variants) => variants
@@ -2753,7 +2751,7 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
     /// Appends a record or an enum with data as its parts show, each with
     /// its own `Display`: `User { name: Ada, age: 36 }`, `Card(4242)`,
     /// `Cash`; a `priv` field as `…` where another module shows it, and
-    /// what is `@secret` as `<secret>` (language 9.4).
+    /// a `@secret` one as `<secret>` (language 9.4).
     fn append_parts(&mut self, builder: ir::Value, ty: Ty, address: ir::Value) {
         let types = self.cg.types();
         let TyKind::Adt(id) = *types.kind(types.repr(ty)) else { unreachable!("parts of a record or an enum") };
@@ -2762,10 +2760,6 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
             let text = e.string_ptr(text);
             e.call_rt(Rt::SbStr, &[builder, text]);
         };
-        if adt.secret {
-            text(self, SECRET);
-            return;
-        }
         // Its name, without its module or its type arguments.
         let name = match &adt.instance {
             Some((template, _)) => &types.template(*template).name,
@@ -2869,6 +2863,11 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
             return;
         }
         let types = self.cg.types();
+        if types.secret(ty) {
+            let secret = self.string_ptr(SECRET);
+            self.call_rt(Rt::SbStr, &[builder, secret]);
+            return;
+        }
         if let TyKind::Result(success, failure) = *types.kind(types.repr(ty)) {
             let tag = self.tag(ty, value);
             let (good, bad, done) = (self.fb.create_block(), self.fb.create_block(), self.fb.create_block());
@@ -3456,7 +3455,7 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
     /// A string describing an error that reached the end of `main`: its text
     /// for a `String`, `Type.Variant` for an enum, otherwise the type name.
     /// With `display`, a type's own `Display` comes first, and the string
-    /// is owned.
+    /// is owned. Of a `@secret` type it says only that.
     fn describe(&mut self, ty: Ty, value: Val, display: bool) -> ir::Value {
         if display && let Some(&id) = self.cg.display().get(&ty) {
             let args: Vec<ir::Value> = match value {
@@ -3465,6 +3464,9 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
             };
             let call = call_body(self.cg, &mut self.fb, id, &args);
             return self.fb.inst_results(call)[0];
+        }
+        if self.cg.types().secret(ty) {
+            return self.string_ptr(SECRET);
         }
         // A standard error, a duration or a date, or a record or an enum
         // that shows its parts: the text interpolation gives it.

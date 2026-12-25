@@ -3281,6 +3281,45 @@ test fails {
     }
 }
 
+/// The error that ends a test, and the sides of an assertion, say of a
+/// `@secret` type only that, for people and for tools.
+#[test]
+fn a_report_never_writes_a_secret_error() {
+    let tests = "\
+@secret
+type Denied = String
+
+enum Other {
+    Down
+}
+
+fn refused(text: String): !(Denied | Other) {
+    fail Denied(text)
+}
+
+test alone {
+    let failed: Int ! Denied = err(Denied([\"hun\", \"ter2\"].join(\"\")))
+    _ = failed?
+}
+
+test inAUnion {
+    refused([\"hun\", \"ter2\"].join(\"\"))?
+}
+
+test compared {
+    let denied = Denied([\"hun\", \"ter2\"].join(\"\"))
+    assert([denied] == [Denied(\"\")])
+}
+";
+    let dir = project("secret-errors", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--report", "json=report.json"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    assert_eq!(stdout.matches("\nerror: <secret>\n").count(), 2, "{stdout}");
+    assert!(stdout.contains("\n  left:  [<secret>]\n  right: [<secret>]\n"), "{stdout}");
+    let report = std::fs::read_to_string(dir.join("report.json")).unwrap();
+    assert!(report.contains("<secret>") && !format!("{stdout}{stderr}{report}").contains("hunter2"), "{report}");
+}
+
 /// A panic whose message has a line that reads as the start of a stack keeps
 /// its own frames in the report for tools, and gives none of its message.
 #[test]

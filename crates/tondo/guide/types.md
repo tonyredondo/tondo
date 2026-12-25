@@ -122,7 +122,7 @@ when each of their parts does: `"{user}"` is `User { name: Ada, age: 36 }`,
 `Cash`, and `"{level}"` with `Level.High` is `High`, as for the library's.
 A `priv` field shows in its module's code and is `…` in another's, also in
 a function of another module that takes a `T: Display`, as `join`; a
-`@secret` one is `<secret>`. A type with a part that has no `Display`, as a
+`@secret` one is `<secret>`, and so is a value of a `@secret` type. A type with a part that has no `Display`, as a
 `fn()`, has none. Its own `impl Display`, in its module, wins: write one
 for a text meant for people.
 

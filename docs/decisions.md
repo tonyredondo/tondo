@@ -20149,3 +20149,26 @@ being made for the representation, which decides it. So does the debugger's view
 of a newtype that has none: it would be the same code. An array, a map or a
 record of newtypes was already a type of its own, so what is added is one
 function for each newtype that is shown inside another value.
+
+## A secret newtype has no text but `<secret>`
+
+A `@secret` record or enum with no `impl Display` was `<secret>` in every text.
+A `@secret` newtype was its value: `"{token}"` wrote the token, and so did an
+array of them, a `join`, a record that held one, the sides of an `assert`, a
+panic's message and the error that ends `main` or a test. The checker took the
+mark for a `Display`, and the code then showed the representation, which has no
+mark. One of `Unit` ended the compiler.
+
+What shows a value now asks its own type before its representation, in the one
+place that appends a value to a text and in the one that describes an error, so
+no shape of text has a rule of its own. An interpolation looked at the
+representation too, to append a text or an integer in one call: it does so only
+for the types that are one.
+
+Refused: an error for a `@secret` newtype without a `Display`, as for any other
+newtype. The language says that a `@secret` type shows as `<secret>` (9.2), the
+record beside it does, and a program that logs a value with a token in it would
+not compile until its author wrote a `Display`, whose first draft is the value.
+
+What reflection gives stays as it was: it reads a value for a program that asked
+for it, and says what is secret (`TypeInfo.secret()`).

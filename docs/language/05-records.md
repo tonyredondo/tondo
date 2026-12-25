@@ -420,12 +420,14 @@ fn main(): !json.JsonError {
 | `@name("text")` | a field, a variant | its name outside the program, in every format |
 | `@ignore` | a field | it is neither written nor read; it has a default or is optional |
 | `@omitNone` | a field, a type | it is left out when it is `none` |
-| `@secret` | a field, a type | the debugger, the dumps and the record's own text show `<secret>` for it |
+| `@secret` | a field, a type | the debugger, the dumps and the text the compiler writes show `<secret>` for it |
 | `@deprecated("use X")` | a function, a method, a type | every use warns, with the text |
 
 `@secret` hides a value from the tools and from the text the compiler
-writes for a record. The program still sees it: a `Display` the type writes
-itself, JSON and `==`. A program declares annotations of its own,
+writes: that of a record, of an enum, and of a `@secret type Token = String`,
+which is `<secret>` in an interpolation, a collection, an `assert`, a panic or
+the error of `main`. The program still sees it: a `Display` the type writes
+itself, `.value`, JSON and `==`. A program declares annotations of its own,
 `@Check(min: 3)`, and reads them through reflection
 ([Metaprogramming](17-meta.md)).
 

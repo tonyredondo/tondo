@@ -1528,9 +1528,9 @@ fn appends(body: &Body, site: &Site) -> bool {
 /// What an interpolation passes on of its pieces: those it takes over, and
 /// the text it shows when it shows one alone, which it gives as it is
 /// (`concat` in codegen). It copies the rest.
-fn passed_on<'a>(pieces: &'a [Piece], types: &Types) -> impl Iterator<Item = &'a Place> {
+fn passed_on(pieces: &[Piece]) -> impl Iterator<Item = &Place> {
     let alone = match pieces {
-        [Piece::Value(Operand::Copy(shown), ty)] if types.repr(*ty) == Ty::STRING => Some(shown),
+        [Piece::Value(Operand::Copy(shown), ty)] if *ty == Ty::STRING => Some(shown),
         _ => None,
     };
     pieces
@@ -1714,7 +1714,7 @@ fn writes<'a>(
             of: of.iter().collect(),
         },
         Rvalue::Erase(captures, ..) => What::Made { of: vec![captures], new: true },
-        Rvalue::Concat(pieces) => What::Text(passed_on(pieces, types).collect()),
+        Rvalue::Concat(pieces) => What::Text(passed_on(pieces).collect()),
         Rvalue::Slice(..) if matches!(types.kind(types.repr(ty)), TyKind::String) => What::New,
         Rvalue::Slice(operand, ..) => What::Elements(vec![operand]),
         Rvalue::ArrayOp(op, of, _) => match op {
@@ -3777,7 +3777,7 @@ fn only_made(body: &Body, types: &Types, ret: Local, held: &[Vec<bool>], summari
                     }
                 }
             }
-            Rvalue::Concat(pieces) => used.extend(passed_on(pieces, types).map(|place| place.local)),
+            Rvalue::Concat(pieces) => used.extend(passed_on(pieces).map(|place| place.local)),
             _ => rvalue_uses(rvalue, &mut used),
         }
         let counted = |local: Local| types.needs_drop(body.locals[local.0 as usize]);

@@ -116,19 +116,15 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
     /// The text the pieces make, in `framed`, the room of the frame, when
     /// it is one only the frame reads and fits there.
     pub(super) fn concat(&mut self, pieces: &[Piece], framed: Option<ir::Value>) -> ir::Value {
-        // A type shown as what it is made of: one that shows itself, as a
-        // `Duration` made of an `Int`, goes through its `Display`.
-        let plain = |this: &Self, ty: Ty| {
-            let types = this.e.cg.types();
-            let shows = this.e.cg.display().contains_key(&ty) || types.shown.contains_key(&ty);
-            (!shows).then(|| types.kind(types.repr(ty)).clone())
-        };
+        // The exact type: a newtype shows itself, as a `Duration` made of an
+        // `Int`, or is `@secret`, and `append_display` knows how.
+        let kind = |this: &Self, ty: Ty| this.e.cg.types().kind(ty).clone();
         // `x = "{x}text"` with a short text known now, in place.
         let known = match pieces {
-            [Piece::Taken(place), Piece::Text(text) | Piece::Value(Operand::Const(Const::Str(text)), _)] => {
+            [Piece::Taken(place), Piece::Text(text) | Piece::Value(Operand::Const(Const::Str(text)), Ty::STRING)] => {
                 Some((place, text.clone()))
             }
-            [Piece::Taken(place), Piece::Value(Operand::Copy(of), _)] if of.path.is_empty() => {
+            [Piece::Taken(place), Piece::Value(Operand::Copy(of), Ty::STRING)] if of.path.is_empty() => {
                 self.literal.get(&of.local).cloned().flatten().map(|text| (place, text))
             }
             _ => None,
@@ -139,10 +135,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             return self.append_text(place, &text);
         }
         // `x = "{x}{s}"` and `x = "{x}{i}"` in one call, in the region too.
-        if let [Piece::Taken(place), Piece::Value(operand, ty)] = pieces
-            && let Some(kind) = plain(self, *ty)
-        {
-            let appended = match kind {
+        if let [Piece::Taken(place), Piece::Value(operand, ty)] = pieces {
+            let appended = match kind(self, *ty) {
                 TyKind::String => Some((Rt::StrAppend, false)),
                 TyKind::Int(int) if int.bits() < 128 && (int.signed() || int.bits() < 64) => {
                     Some((Rt::StrAppendInt, int.signed()))
@@ -161,7 +155,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         let region = self.e.region;
         // An integer alone, `"{i}"`, in one call.
         if let [Piece::Value(operand, ty)] = pieces
-            && let Some(TyKind::Int(int)) = plain(self, *ty)
+            && let TyKind::Int(int) = kind(self, *ty)
             && int.bits() < 128
             && (int.signed() || int.bits() < 64)
             && region.is_none()
@@ -174,9 +168,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             };
         }
         // A string alone is that string.
-        if let [Piece::Value(operand, ty)] = pieces
-            && plain(self, *ty).is_some()
-            && self.e.cg.types().repr(*ty) == Ty::STRING
+        if let [Piece::Value(operand, Ty::STRING)] = pieces
             && region.is_none()
         {
             let text = self.scalar(operand);

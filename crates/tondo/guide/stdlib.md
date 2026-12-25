@@ -1035,7 +1035,7 @@ it: read and write in one `update`, or with `compareExchange`.
 
 `@secret` on a field, or before a `type`, makes the tools show `<secret>` for
 its values: dumps, the debugger and its parts, and the `Display` the
-compiler gives a record or an enum. The rest of the program sees the value:
+compiler gives a record, an enum or a `@secret` newtype. The rest of the program sees the value:
 an `impl Display` written for it, JSON and `==`. On a type it goes with the
 value; on a field it holds there only, so a binding it was copied to shows it:
 for a password or a token, prefer `@secret type Token = String`. A recording
