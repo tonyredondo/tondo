@@ -523,8 +523,8 @@ impl Checker<'_> {
             self.diags.related(declared, format!("`{name}` asks it here"));
         }
         if let Some((_, Some(edit))) = fix {
-            let import = |path: &String| (self.import_place(edit.0, path), format!("import {path}\n"));
-            let edits = lacking.iter().map(import).chain([edit.clone()]).collect();
+            let mut edits = self.importing(&lacking, edit.0);
+            edits.push(edit.clone());
             self.diags.fix(format!("require `{bound}` of {shown}"), false, edits);
         }
     }

@@ -597,20 +597,26 @@ impl<'a> Checker<'a> {
             methods[index] = Some(id);
         }
         let mut stubs: Vec<(Span, String)> = Vec::new();
+        let mut lacking: Vec<(Span, String)> = Vec::new();
         for ((name, signature, has_default), provided) in declared.iter().zip(&methods) {
             if provided.is_none() && !has_default {
                 let message = format!("`impl {trait_name} for {target_name}` is missing `{name}`");
                 self.diags.error("E1114", decl.span, message);
-                if let Some(edit) = self.method_stub(decl.span, name, signature, &map) {
-                    self.diags.fix(format!("write `{name}`"), false, vec![edit.clone()]);
+                if let Some((edit, imports)) = self.method_stub(decl.span, name, signature, &map) {
+                    let edits = imports.iter().chain([&edit]).cloned().collect();
+                    self.diags.fix(format!("write `{name}`"), false, edits);
                     stubs.push(edit);
+                    lacking.extend(imports);
                 }
             }
         }
         // They all go in the same place.
         if let [(at, _), _, ..] = stubs[..] {
             let every: String = stubs.iter().map(|(_, stub)| stub.as_str()).collect();
-            self.diags.fix(format!("write the {} methods missing", stubs.len()), false, vec![(at, every)]);
+            lacking.sort_by(|(_, a), (_, b)| a.cmp(b));
+            lacking.dedup();
+            lacking.push((at, every));
+            self.diags.fix(format!("write the {} methods missing", stubs.len()), false, lacking);
         }
         let name =
             self.index.is_some().then(|| self.index_type_name(target).unwrap_or_else(|| self.types.display(target)));
@@ -631,17 +637,23 @@ impl<'a> Checker<'a> {
 
     /// The edit that writes a trait's method into an `impl` before its
     /// closing brace, with the trait's signature for this type and a body
-    /// that says it is not written yet.
+    /// that says it is not written yet; and those of the imports it takes.
     pub(super) fn method_stub(
         &mut self,
         within: Span,
         name: &str,
         signature: &Signature,
         map: &HashMap<Ty, Ty>,
-    ) -> Option<(Span, String)> {
-        let shown = |checker: &mut Self, ty: Ty| {
+    ) -> Option<((Span, String), Vec<(Span, String)>)> {
+        let mut lacking = Vec::new();
+        let mut write = |checker: &Self, shown: &str| {
+            let (written, imports) = checker.written_at(shown, within);
+            lacking.extend(imports);
+            written
+        };
+        let mut shown = |checker: &mut Self, ty: Ty| {
             let ty = checker.types.subst(ty, map);
-            checker.types.display(ty)
+            write(checker, &checker.types.display(ty))
         };
         let own: Vec<Ty> = signature.generics.iter().copied().filter(|g| !map.contains_key(g)).collect();
         let mut generics = Vec::new();
@@ -698,10 +710,13 @@ impl<'a> Checker<'a> {
         let open = within.start + text.find('{')? as u32 + 1;
         let methods = !file.text[(open - file.base) as usize..last.max((open - file.base) as usize)].trim().is_empty();
         let method = if methods { format!("\n{method}") } else { method };
-        Some(match before.trim().is_empty() {
+        let stub = match before.trim().is_empty() {
             true => (Span::new(file.base + last as u32, file.base + last as u32), method),
             false => (Span::new(close, close), format!("\n{method}{indent}")),
-        })
+        };
+        lacking.sort();
+        lacking.dedup();
+        Some((stub, self.importing(&lacking, within)))
     }
 
     /// The bounds of a function's type parameter as they are written, in

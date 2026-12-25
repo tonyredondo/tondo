@@ -297,7 +297,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let result = self.types.intern(TyKind::Result(success, error));
-        let declared = self.types.display(result);
+        let (declared, lacking) = self.written_at(&self.types.display(result), at);
         let message = format!(
             "`{}` cannot fail, but this propagates {}: declare its result as `{declared}`",
             f.name.name,
@@ -315,45 +315,15 @@ impl<'a> Checker<'a> {
                 vec![(Span::new(place, place), format!(": {declared}"))]
             }
         };
-        edits.extend(self.imports_naming(error, at));
+        edits.extend(self.importing(&lacking, at));
         // Callers of a function that now fails must handle it.
         self.diags.fix(format!("declare the result as `{declared}`"), false, edits);
     }
 
-    /// The imports a file lacks to name a type as it is shown, as
-    /// `text.TextError` needs `import std.text`.
-    pub(super) fn imports_naming(&self, ty: Ty, at: Span) -> Vec<(Span, String)> {
-        let file = self.sources.file_of(at.start);
-        let imported: HashSet<&str> = file
-            .text
-            .lines()
-            .filter_map(|line| {
-                let path = line.strip_prefix("import ")?.trim();
-                Some(match path.split_once(" as ") {
-                    Some((_, alias)) => alias.trim(),
-                    None => path.rsplit('.').next().unwrap_or(path),
-                })
-            })
-            .collect();
-        let shown = self.types.display(ty);
-        let mut modules: Vec<&str> = shown
-            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
-            .filter_map(|name| name.rsplit_once('.').map(|(module, _)| module))
-            .filter(|module| !module.contains('.') && !imported.contains(module))
-            .collect();
-        modules.dedup();
-        let standard = crate::api::standard_modules();
-        modules
-            .into_iter()
-            .filter_map(|module| {
-                let path = format!("std.{module}");
-                let path = match standard.contains(&path) {
-                    true => path,
-                    false => self.module_paths.iter().find(|p| p.last().is_some_and(|l| l == module))?.join("."),
-                };
-                Some((self.import_place(at, &path), format!("import {path}\n")))
-            })
-            .collect()
+    /// The edits that import the modules `lacking` in the file of `at`, which
+    /// `written_at` gives with what it writes there.
+    pub(super) fn importing(&self, lacking: &[String], at: Span) -> Vec<(Span, String)> {
+        lacking.iter().map(|path| (self.import_place(at, path), format!("import {path}\n"))).collect()
     }
 
     /// Where an import of `path` goes in the file of `at`: before the first

@@ -1839,6 +1839,63 @@ fn writes_names_as_the_file_does() {
     editor.stop();
 }
 
+/// A type of a module that the compiler implements, which another file imports
+/// under a name of its own, is written as this file calls the module.
+#[test]
+fn writes_implemented_types_as_the_file_does() {
+    let work = |name: &str| {
+        format!(
+            "import std.time{}\n\npub fn kind(e: {name}.TimeError): Int {{\n    match e {{\n        \
+             {name}.TimeError.UnknownZone => 1\n    }}\n}}\n\npub fn sum(n: Int): {name}.Duration {{\n    \
+             let a = {name}.milliseconds(n)\n    let b = a + a\n    b + a\n}}\n",
+            if name == "time" { String::new() } else { format!(" as {name}") }
+        )
+    };
+    let main = "import app.plain\nimport app.work\nimport std.time as t\n\nfn main() {\n    _ = work.sum(1) + plain.sum(1)\n    \
+                _ = work.kind(t.TimeError.UnknownZone)\n    let same = plain.kind\n}\n";
+    let dir = project(
+        "lsp-implemented-names",
+        &[
+            ("tondo.toml", "[package]\nname = \"app\"\n"),
+            ("src/main.to", main),
+            ("src/plain/plain.to", &work("time")),
+            ("src/work/work.to", &work("clock")),
+        ],
+    );
+    let mut editor = Editor::start();
+    for (file, name) in [("src/plain/plain.to", "time"), ("src/work/work.to", "clock")] {
+        let uri = editor.open(&dir.join(file));
+        let mut ask = |method: &str, from: (u32, u32), to: (u32, u32)| {
+            let at = |(line, character): (u32, u32)| json!({ "line": line, "character": character });
+            let params = json!({
+                "textDocument": { "uri": uri }, "range": { "start": at(from), "end": at(to) },
+                "context": { "diagnostics": [], "triggerKind": 1 },
+            });
+            editor.request(method, params)
+        };
+        let found = ask("textDocument/codeAction", (3, 4), (3, 4));
+        let every = found.as_array().unwrap().iter().find(|a| a["title"].as_str().unwrap().contains("each of the 2"));
+        let edits = every.unwrap_or_else(|| panic!("{found}"))["edit"]["changes"][&uri].clone();
+        let arm = |variant: &str| {
+            format!(
+                "        {name}.TimeError.{variant} => panic(\"`{name}.TimeError.{variant}` is not handled yet\")\n"
+            )
+        };
+        assert_eq!(edits.as_array().unwrap().len(), 1, "{edits}");
+        assert_eq!(edits[0]["newText"], arm("InvalidDateTime") + &arm("InvalidDuration"));
+        let hints = ask("textDocument/inlayHint", (0, 0), (13, 0));
+        let hint = hints.as_array().unwrap().iter().find(|h| h["position"]["line"] == 10);
+        let hint = hint.unwrap_or_else(|| panic!("{hints}"));
+        assert_eq!(hint["textEdits"].as_array().unwrap().len(), 1, "{hint}");
+        assert_eq!(hint["textEdits"][0]["newText"], format!(": {name}.Duration"));
+        let found = ask("textDocument/codeAction", (10, 4), (10, 17));
+        let extract = found.as_array().unwrap().iter().find(|a| a["title"] == "Extract into a function");
+        let edits = extract.unwrap_or_else(|| panic!("{found}"))["edit"].to_string();
+        assert!(edits.contains(&format!("fn extracted(a: {name}.Duration): {name}.Duration {{")), "{edits}");
+    }
+    editor.stop();
+}
+
 /// The editor puts a script's first import under its `#!` line too, by the
 /// repair of an error and by what completes a name.
 #[test]

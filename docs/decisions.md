@@ -20772,8 +20772,15 @@ one list for the whole program, the library's and the dependencies' too. So:
 
 The linker now resolves these too, by the imports of the file: what it gives
 the checker for `time` is the alias with the module's path, between marks that
-no message shows and no name of a program can have. A type is still shown
-after the name of the first import of its module, as before.
+no message shows and no name of a program can have.
+
+A type of such a module is shown by the module's own name, `time.Duration`, as
+the types of those written in Tondo are. It took the name that the program's
+first import gave the module, so that `import std.time as t` in one file
+renamed it in every message, and a reload that added that line was refused, as
+its types had other names. What the toolchain writes into a file, an arm, a
+declared result, a method that an `impl` lacks or the type of a hint, has the
+name that file gives the module, and its import when it lacks it.
 
 A program that leaned on it stops compiling: E1001 says which import to add,
 the one another file has with its `as` too, for a value and now for a type,

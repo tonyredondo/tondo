@@ -347,9 +347,10 @@ pub(crate) fn marked(name: &str) -> Option<(&str, &str)> {
 /// modules the program has.
 pub(crate) fn path_of(prefix: &str, package: &str, known: impl Fn(&str) -> bool) -> Option<String> {
     let standard = format!("std.{prefix}");
-    let paths = [prefix.to_string(), standard.clone(), format!("{package}.{prefix}")];
-    let found = paths.into_iter().find(|path| known(path));
-    found.or_else(|| crate::api::standard_modules().contains(&standard).then_some(standard))
+    if crate::api::standard_modules().contains(&standard) {
+        return Some(standard);
+    }
+    [prefix.to_string(), standard, format!("{package}.{prefix}")].into_iter().find(|path| known(path))
 }
 
 /// `text` as a person reads it.

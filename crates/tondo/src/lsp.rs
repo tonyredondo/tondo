@@ -2391,7 +2391,9 @@ impl Server {
             if after.trim_start_matches([' ', '\t']).starts_with(':') {
                 continue;
             }
-            let position = position(&source.text, (span.end - source.base) as usize, self.units);
+            let place = |at: u32| position(&source.text, (at - source.base) as usize, self.units);
+            let position = place(span.end);
+            let (ty, lacking) = written(&analyzed.analysis.sources, source, ty);
             let mut hint = json!({
                 "position": position,
                 "label": format!(": {ty}"),
@@ -2403,8 +2405,10 @@ impl Server {
             let arrow = after.trim_start().starts_with("=>")
                 || (after.trim_start().starts_with([',', ')']) && head_end.trim_start().starts_with("=>"));
             if !arrow {
-                let write = json!({ "range": { "start": position, "end": position }, "newText": format!(": {ty}") });
-                hint["textEdits"] = json!([write]);
+                let write = |at: Value, text: String| json!({ "range": { "start": at, "end": at }, "newText": text });
+                let import = |path: &String| write(place(source.import_place(path).start), format!("import {path}\n"));
+                let edits = lacking.iter().map(import).chain([write(position, format!(": {ty}"))]);
+                hint["textEdits"] = edits.collect();
             }
             hints.push(hint);
         }
@@ -5915,6 +5919,13 @@ fn extract_variable(index: &Index, text: &str, base: u32, selected: Span) -> Opt
     Some(vec![(at, format!("{indent}let {name} = {expression}\n")), (selected, name)])
 }
 
+/// The type `ty` as `source` writes it, and the modules it lacks for it.
+fn written(sources: &crate::source::SourceMap, source: &SourceFile, ty: &str) -> (String, Vec<String>) {
+    let package = source.module.split('.').next().unwrap_or_default();
+    let known = |path: &str| sources.files().any(|file| file.module == path);
+    source.writes(ty, |prefix| crate::modules::path_of(prefix, package, known))
+}
+
 /// The edits that move whole lines of a block into a new function, with
 /// the bindings they read as its parameters and those read after them as
 /// its result.
@@ -5925,11 +5936,9 @@ fn extract_function(
     selected: Span,
 ) -> Option<Vec<(Span, String)>> {
     // The types as this file writes them, with the imports they take.
-    let package = source.module.split('.').next().unwrap_or_default();
-    let known = |path: &str| sources.files().any(|file| file.module == path);
     let mut lacking = Vec::new();
     let mut write = |ty: &str| {
-        let (written, imports) = source.writes(ty, |prefix| crate::modules::path_of(prefix, package, known));
+        let (written, imports) = written(sources, source, ty);
         lacking.extend(imports);
         written
     };

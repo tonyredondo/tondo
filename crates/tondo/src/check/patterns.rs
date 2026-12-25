@@ -306,9 +306,9 @@ impl<'a> Checker<'a> {
                         let mut lacking = lacking.concat();
                         lacking.sort();
                         lacking.dedup();
-                        let import = |path: &String| (self.import_place(span, path), format!("import {path}\n"));
-                        let edits = lacking.iter().map(import).chain([at(written.iter().map(arm).collect())]);
-                        edits.collect::<Vec<_>>()
+                        let mut edits = self.importing(&lacking, span);
+                        edits.push(at(written.iter().map(arm).collect()));
+                        edits
                     };
                     let one = arms(std::slice::from_ref(&missing));
                     let every = (report.every_missing.len() > 1).then(|| arms(&report.every_missing));

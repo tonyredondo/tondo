@@ -93,10 +93,10 @@ impl<'a> Checker<'a> {
                         self.diags.error("E1301", span, message);
                         // Widening a public function's errors changes its interface.
                         if let Some((written, public)) = cx.result_span {
-                            let widened = self.types.display(result);
+                            let (widened, lacking) = self.written_at(&self.types.display(result), span);
                             let title = format!("declare the result as `{widened}`");
                             let mut edits = vec![(written, widened)];
-                            edits.extend(self.imports_naming(error, span));
+                            edits.extend(self.importing(&lacking, span));
                             self.diags.fix(title, !public, edits);
                         }
                     }

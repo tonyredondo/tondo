@@ -268,7 +268,9 @@ impl<'a> Checker<'a> {
         }
         let name = import.alias.as_ref().unwrap_or(import.path.last().unwrap());
         self.declare_module_name(name, ModuleName::Module(module), false);
-        let name = crate::modules::shown(&name.name);
+        // Its types are shown by the module's own name, whatever each file
+        // calls it.
+        let name = &import.path.last().unwrap().name;
         if module == StdModule::Sync && self.compare_exchange.is_none() {
             let param = self.types.declare_param("T".into());
             self.types.param_mut(param).copy = true;
@@ -361,7 +363,7 @@ impl<'a> Checker<'a> {
             self.types.intern(TyKind::Array(Ty::STRING));
         }
         if module == StdModule::Process && self.process.is_none() {
-            let prefix = &name;
+            let prefix = name;
             let bytes = self.types.intern(TyKind::Array(Ty::BYTE));
             let writer = self.types.handle(Handle::Writer, Ty::UNIT);
             let reader = self.types.handle(Handle::Reader, Ty::UNIT);

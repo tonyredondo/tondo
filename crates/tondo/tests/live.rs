@@ -6215,3 +6215,53 @@ fn main() {
     assert_eq!(server.answer("b"), "b v2 7 7");
     assert_eq!(server.ended(), Vec::<String>::new());
 }
+
+/// A type of a module that the compiler implements keeps its name when the
+/// program's first import of the module gives it another.
+#[test]
+fn a_reload_that_renames_an_import_renames_no_type() {
+    let dir = dir("live_import_as");
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("tondo.toml", "[package]\nname = \"app\"\n");
+    let work = r#"import std.sync
+import std.time
+
+pub type Held = { all: sync.Mutex[Array[time.Duration]] }
+
+pub fn start(): Ref[Held] {
+    Ref(Held { all: sync.Mutex([time.seconds(1)]) })
+}
+
+pub fn shown(held: Ref[Held]): String {
+    "v1 {held.value.all.get()[0]}"
+}
+"#;
+    write("src/work/work.to", work);
+    let main = r#"import app.work
+import std.console
+
+fn main() {
+    let held = work.start()
+    for {
+        match console.readLine() {
+            some(line) => console.println("{line} {work.shown(held)}")
+            none => break
+        }
+    }
+}
+"#;
+    write("src/main.to", main);
+    let mut server = Running::start(&dir, &["run", ".", "--live"]);
+    assert_eq!(server.answer("a"), "a v1 1s");
+    edit(&dir.join("src/main.to"), "import std.console\n", "import std.console\nimport std.time as t\n");
+    edit(&dir.join("src/main.to"), "{line} ", "{line} {t.milliseconds(2)} ");
+    edit(&dir.join("src/work/work.to"), "v1", "v2");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    assert!(server.answer("b").ends_with("v2 1s"));
+    assert_eq!(server.ended(), Vec::<String>::new());
+}

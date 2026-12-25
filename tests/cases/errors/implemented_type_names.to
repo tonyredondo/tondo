@@ -1,0 +1,26 @@
+import std.console
+import std.time as clock
+
+trait Timed {
+    fn takes(self): clock.Duration
+}
+
+type Task = { n: Int }
+
+impl Timed for Task {}
+
+fn parsed(text: String): Int {
+    let long = clock.parseDuration(text)?
+    let n: Int = long
+    n
+}
+
+fn main() {
+    console.println("{parsed("1s")} {Task { n: 1 }.takes()}")
+}
+
+// A type of a module the compiler implements is shown by the module's own
+// name, and what is to be written has the name that this file gives it.
+// expect-error: E1114 `impl Timed for Task` is missing `takes`
+// expect-error: E1301 `parsed` cannot fail, but this propagates `time.TimeError`: declare its result as `Int ! clock.TimeError`
+// expect-error: E1102 expected `Int`, found `time.Duration`
