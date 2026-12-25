@@ -19498,6 +19498,12 @@ file, with a small write for each step, which a busy disk makes wait: a test of
 - **The debugger's `--schedule at:`** still gives its choices in the variable:
   it is one order, which came to it as an argument with that same limit.
 
+The runner copied, for each order that it found in a run, all the choices before
+it, which takes the square of the run's length: 3.7 GB for one of 40,000. An
+order is now the run it was found in, how many of its choices, and what it does
+in place of the next. The runner keeps no more of them than it may still run,
+and tells those that it knows by a hash of 128 bits.
+
 A test that runs out of time says first where the threads of its process are,
 from `/proc` on Linux, which needs no answer of the process, and whether the
 machine waits for its disk. Then the runner asks for the dump, and waits 3 s

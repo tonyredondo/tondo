@@ -5651,6 +5651,55 @@ fn an_order_that_does_not_start_is_not_another() {
     assert!(!stdout.contains("in that order"), "{stdout}");
 }
 
+/// What `tondo` says and its status, and the most memory that it, or a
+/// process it waited for, had, in MiB.
+#[cfg(target_os = "linux")]
+#[expect(clippy::zombie_processes, reason = "`wait4` waits for it")]
+fn tondo_measured(dir: &Path, args: &[&str]) -> (String, i32, i64) {
+    let said = dir.join("said.txt");
+    let child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(args)
+        .current_dir(dir)
+        .stdout(std::fs::File::create(&said).unwrap())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (mut status, mut used) = (0, unsafe { std::mem::zeroed::<libc::rusage>() });
+    assert_eq!(unsafe { libc::wait4(child.id() as i32, &mut status, 0, &mut used) }, child.id() as i32);
+    (std::fs::read_to_string(said).unwrap(), libc::WEXITSTATUS(status), used.ru_maxrss / 1024)
+}
+
+/// The orders found in a long run are kept by where they part from it, and no
+/// more of them than may run: a copy of the choices for each took 1,300 MB of
+/// this test.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_orders_of_a_long_test_take_little_memory() {
+    let dir = project("order-memory", &format!("{ADDS}\ntest long {{\n    adds(1000)\n}}\n"));
+    let (said, status, most) = tondo_measured(&dir, &["test", "--schedules", "all:10"]);
+    assert_eq!(status, 0, "{said}");
+    assert!(said.contains("long: 10 orders, not all of them: `--schedules all:<n>` tries more"), "{said}");
+    assert!(most < 500, "{most} MiB");
+}
+
+/// Two tasks that add to the same atomic, each time in some order.
+#[cfg(target_os = "linux")]
+const ADDS: &str = "import std.sync
+
+fn addsTo(total: sync.Atomic[Int], times: Int) {
+    for _ in 0..times {
+        total.add(1)
+    }
+}
+
+fn adds(times: Int) {
+    let total = sync.Atomic(0)
+    let job = spawn addsTo(total, times)
+    addsTo(total, times)
+    job.wait()
+}
+";
+
 /// What a run does goes to the runner with no call of the system for each
 /// step, which a disk with work to do would hold.
 #[cfg(target_os = "linux")]

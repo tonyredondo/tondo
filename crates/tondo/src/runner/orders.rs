@@ -5,6 +5,8 @@
 //! order reduction of Flanagan and Godefroid.
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
+use std::rc::Rc;
 
 /// A choice of the run: what it took, among how many, and which tasks those
 /// are, with no tasks for a choice of anything else.
@@ -28,8 +30,13 @@ struct Step {
     waits: bool,
 }
 
-/// The lines a run wrote (`shared::Ordered::did`).
-fn read(written: &str) -> (Vec<Choice>, Vec<Step>) {
+/// What a run did, by the lines it wrote (`shared::Ordered::did`).
+pub(super) struct Did {
+    choices: Vec<Choice>,
+    steps: Vec<Step>,
+}
+
+pub(super) fn read(written: &str) -> Did {
     let (mut choices, mut steps) = (Vec::new(), Vec::<Step>::new());
     let mut choice = None;
     for line in written.lines() {
@@ -72,20 +79,19 @@ fn read(written: &str) -> (Vec<Choice>, Vec<Step>) {
             _ => {}
         }
     }
-    (choices, steps)
+    Did { choices, steps }
 }
 
 /// The order this run is one of: which step of which task came before which
 /// in what they touched, and what the other choices took. Runs that agree on
 /// that are the same order, whatever came first of what shares nothing.
-pub(super) fn class(written: &str) -> u64 {
+pub(super) fn class(Did { choices, steps }: &Did) -> u64 {
     use std::hash::{Hash, Hasher};
-    let (choices, steps) = read(written);
     let mut count: HashMap<u64, u32> = HashMap::new();
     let mut last: HashMap<u64, (u64, u32)> = HashMap::new();
     let mut edges = Vec::new();
     let mut carried: HashMap<u64, Vec<u64>> = HashMap::new();
-    for step in &steps {
+    for step in steps {
         let number = count.entry(step.task).or_default();
         *number += 1;
         let here = (step.task, *number);
@@ -120,28 +126,89 @@ fn learn(clock: &mut Clock, known: &Clock) {
     }
 }
 
-/// An order to run: the choices that lead to it, then the tasks to run next.
-pub(super) type Order = (Vec<u32>, Vec<u64>);
+/// An order to run: the first choices of a run, another in the place of the
+/// next, and then the tasks to run. It holds that run's choices with the other
+/// orders found in it, as a copy for each would take the square of its length.
+pub(super) struct Order {
+    run: Rc<[u32]>,
+    at: usize,
+    other: Option<u32>,
+    next: Vec<u64>,
+}
 
-/// The orders worth running after a run that wrote `written` and was given
-/// its first `given` choices; with `every`, each order there is past those.
-pub(super) fn others(written: &str, every: bool, given: usize) -> Vec<Order> {
-    let (choices, steps) = read(written);
-    let path = |at: usize| -> Vec<u32> { choices[..at].iter().map(|choice| choice.made).collect() };
-    let other = |at: usize, other: u32| -> Order {
-        let mut path = path(at);
-        path.push(other);
-        (path, Vec::new())
+/// What an order is told from the others by, in place of its choices.
+pub(super) type Key = u128;
+
+/// The key of what has the key `before` and then `one`.
+fn then(before: Key, one: u64) -> Key {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let half = |which: u8| {
+        let mut hasher = DefaultHasher::new();
+        (which, before, one).hash(&mut hasher);
+        Key::from(hasher.finish())
     };
-    let mut found = Vec::new();
+    half(0) << 64 | half(1)
+}
+
+impl Order {
+    /// The order of `choices` alone.
+    pub(super) fn of(choices: Vec<u32>) -> (Self, Key) {
+        let key = choices.iter().fold(0, |key, &choice| then(key, choice.into()));
+        (Self { at: choices.len(), run: choices.into(), other: None, next: Vec::new() }, key)
+    }
+
+    /// How many choices it gives.
+    pub(super) fn given(&self) -> usize {
+        self.at + usize::from(self.other.is_some())
+    }
+
+    /// As the runtime takes it.
+    pub(super) fn text(&self) -> String {
+        let choices: Vec<u32> = self.run[..self.at].iter().copied().chain(self.other).collect();
+        let next: Vec<String> = self.next.iter().map(u64::to_string).collect();
+        format!("{}/{}", dotted(&choices), next.join("."))
+    }
+}
+
+/// Gives `found` the orders worth running after a run that did `did` and was
+/// given its first `given` choices, until it wants no more; with `every`, each
+/// order there is past those.
+pub(super) fn others(
+    did: &Did,
+    every: bool,
+    given: usize,
+    mut found: impl FnMut(Order, Key) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let Did { choices, steps } = did;
+    let run: Rc<[u32]> = choices.iter().map(|choice| choice.made).collect();
+    // The key of the choices before each, and how many are left of them
+    // without the zeros at their end, which a run makes by itself.
+    let (mut keys, mut ends) = (vec![0], vec![0]);
+    for (at, &made) in run.iter().enumerate() {
+        keys.push(then(keys[at], made.into()));
+        ends.push(if made == 0 { ends[at] } else { at + 1 });
+    }
+    let mut find = |at: usize, other: Option<u32>, next: Vec<u64>| {
+        let (at, other) = match other {
+            Some(0) | None if next.is_empty() => (ends[at], None),
+            other => (at, other),
+        };
+        let mut key = other.map_or(keys[at], |other| then(keys[at], other.into()));
+        if !next.is_empty() {
+            key = next.iter().fold(then(key, u64::MAX), |key, &task| then(key, task));
+        }
+        found(Order { run: run.clone(), at, other, next }, key)
+    };
     // A choice of what no step says anything about has no way to be reduced.
     for (at, choice) in choices.iter().enumerate().skip(if every { given } else { 0 }) {
         if every || choice.tasks.is_empty() {
-            found.extend((0..choice.count).filter(|&made| made != choice.made).map(|made| other(at, made)));
+            for made in (0..choice.count).filter(|&made| made != choice.made) {
+                find(at, Some(made), Vec::new())?;
+            }
         }
     }
     if every {
-        return found;
+        return ControlFlow::Continue(());
     }
     let mut clocks: HashMap<u64, Clock> = HashMap::new();
     let mut known: Vec<Clock> = Vec::new();
@@ -168,7 +235,7 @@ pub(super) fn others(written: &str, every: bool, given: usize) -> Vec<Order> {
                 if let Some(choice) = steps[at].choice {
                     let after = |between: usize| known[between].get(&task).is_some_and(|&seen| seen >= at);
                     let tasks = (at + 1..index).filter(|&between| !after(between)).map(|between| steps[between].task);
-                    found.push((path(choice), tasks.chain([step.task]).collect()));
+                    find(choice, None, tasks.chain([step.task]).collect())?;
                 }
             }
         }
@@ -196,16 +263,16 @@ pub(super) fn others(written: &str, every: bool, given: usize) -> Vec<Order> {
         let Some(at) = step.choice else { continue };
         for (position, task) in choices[at].tasks.iter().enumerate() {
             if ran.get(task).is_none_or(|&last| last < index) {
-                found.push(other(at, position as u32));
+                find(at, Some(position as u32), Vec::new())?;
             }
         }
     }
-    found
+    ControlFlow::Continue(())
 }
 
 /// The choices a run made, to give it again.
-pub(super) fn path(written: &str) -> Vec<u32> {
-    read(written).0.iter().map(|choice| choice.made).collect()
+pub(super) fn path(did: &Did) -> Vec<u32> {
+    did.choices.iter().map(|choice| choice.made).collect()
 }
 
 /// Choices as `--schedules at:` and the runtime take them: dotted, and a

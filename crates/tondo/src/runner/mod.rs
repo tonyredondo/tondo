@@ -43,6 +43,7 @@ pub fn listen() {
 }
 
 use crate::hir::TestNodeInfo;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1539,31 +1540,30 @@ fn explore(
     let every = std::env::var_os("TONDO_ORDERS_EVERY").is_some();
     for &test in plan.iter().filter(|&&test| !tree.suite(test)) {
         let (limit, first) = match orders {
-            Orders::All(limit) => (*limit, (Vec::new(), Vec::new())),
-            Orders::At(path) => (1, (orders::undotted(path), Vec::new())),
+            Orders::All(limit) => (*limit, Vec::new()),
+            Orders::At(path) => (1, orders::undotted(path)),
         };
         // What a model never did in any order: in none of them.
         let mut never: Option<Vec<[std::collections::BTreeSet<String>; 2]>> = None;
-        let mut tried = std::collections::HashSet::from([first.clone()]);
+        let (first, key) = orders::Order::of(first);
+        let mut tried = std::collections::HashSet::from([key]);
         let mut classes = std::collections::HashSet::new();
         let mut pending: std::collections::VecDeque<orders::Order> = [first].into();
         let (mut ran, mut last) = (0, Vec::new());
         let (mut left_out, mut failed, mut failed_at, mut outside) = (false, false, None, false);
         let started = std::time::Instant::now();
-        while let Some((given, next)) = pending.pop_front() {
+        while let Some(order) = pending.pop_front() {
             let spent = budget.is_some_and(|budget| started.elapsed() > budget);
             if ran == limit || interrupt::requested() || spent {
                 left_out = true;
                 break;
             }
-            let next: Vec<String> = next.iter().map(u64::to_string).collect();
-            let text = format!("{}/{}", orders::dotted(&given), next.join("."));
             let mut did = None;
-            last = match shared::Ordered::new(&text) {
-                Ok(order) => {
-                    let one = worker::Run { stores: worker::Stores { ..run.stores }, order: Some(&order), ..*run };
+            last = match shared::Ordered::new(&order.text()) {
+                Ok(given) => {
+                    let one = worker::Run { stores: worker::Stores { ..run.stores }, order: Some(&given), ..*run };
                     let last = worker::execute(&one, vec![(vec![test], context)], |_| {});
-                    did = order.did();
+                    did = given.did();
                     last
                 }
                 Err(e) => vec![Attempt::new(test, Status::Crashed(format!("cannot give it its order: {e}")), context)],
@@ -1571,8 +1571,9 @@ fn explore(
             ran += 1;
             let came = did.is_some();
             let written = did.unwrap_or_default();
+            let did = orders::read(&written);
             // Another run of an order gives what the first did.
-            let another = came && classes.insert(orders::class(&written));
+            let another = came && classes.insert(orders::class(&did));
             // What reached outside is not run again by itself, nor taken
             // for a failure: that outside changed.
             if budget.is_some() && written.lines().any(|line| line == "t 0") {
@@ -1589,7 +1590,7 @@ fn explore(
                     }
                     break;
                 }
-                let text = orders::dotted(&orders::path(&written));
+                let text = orders::dotted(&orders::path(&did));
                 if !options.json {
                     say!("{}: failed in order {ran}", tree.id(test));
                     say!("again in that order: tondo test --exact {} --schedules at:{text}", tree.id(test));
@@ -1618,18 +1619,20 @@ fn explore(
             if !another && !every {
                 continue;
             }
-            for mut other in orders::others(&written, every, given.len()) {
-                while other.1.is_empty() && other.0.last() == Some(&0) {
-                    other.0.pop();
+            // No more than may still run, and one more says that some are left.
+            let room = limit - ran;
+            let _ = orders::others(&did, every, order.given(), |other, key| {
+                if tried.contains(&key) {
+                    return ControlFlow::Continue(());
                 }
-                if tried.insert(other.clone()) {
-                    pending.push_back(other);
+                if pending.len() >= room {
+                    left_out = true;
+                    return ControlFlow::Break(());
                 }
-            }
-            if pending.len() > limit {
-                left_out = true;
-                pending.truncate(limit);
-            }
+                tried.insert(key);
+                pending.push_back(other);
+                ControlFlow::Continue(())
+            });
         }
         // A failure said where it stopped; by itself, only that.
         if matches!(orders, Orders::All(_)) && !failed && budget.is_none() {
