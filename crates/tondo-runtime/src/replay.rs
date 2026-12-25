@@ -987,6 +987,17 @@ pub(crate) fn start() -> bool {
             fn __cxa_atexit(function: extern "C" fn(*mut u8), argument: *mut u8, object: *mut u8) -> i32;
         }
         unsafe { __cxa_atexit(finishes, std::ptr::null_mut(), std::ptr::null_mut()) };
+        // How many workers the program has, which it may ask for, as a tool
+        // does: a call the recording has, made here, before any tool can ask,
+        // and not where the first of them does. This thread is the first, which
+        // has the baton (`begin`): with no number it would be another's as it
+        // takes it again after a call that lets go of it.
+        set_program(true);
+        NUMBER.set(1);
+        set_holds(true);
+        let _ = super::config::workers();
+        set_holds(false);
+        set_program(false);
     }
     on()
 }

@@ -9446,6 +9446,85 @@ fn a_replays_copy_stays_as_other_tools_come_and_go() {
     assert!(answers[2].contains("\"snapshot\""), "{answers:?}");
 }
 
+const ASKED_AT_THE_START: &str = r#"import std.console
+import std.env
+
+fn twice(n: Int): Int {
+    n * 2
+}
+
+fn main() {
+    let task = spawn twice(4)
+    console.println("{task.wait()} {env.workers()}")
+}
+"#;
+
+/// Whatever a tool asks at the start of a replay, the run goes on as it was
+/// recorded. What the runtime reads once of the machine, the domains of its
+/// processors and how many there are, the answer read first, and the program
+/// then did not, as it had in its recording: the replay ended there.
+#[test]
+fn what_a_tool_asks_at_the_start_of_a_replay_does_not_end_it() {
+    use std::os::unix::net::UnixStream;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-asked-at-the-start");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("starts.to"), ASKED_AT_THE_START).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let recorded =
+        common::command(tondo).args(["run", "--record", "run", "starts.to"]).current_dir(&dir).output().unwrap();
+    assert!(recorded.status.success(), "{}", String::from_utf8_lossy(&recorded.stderr));
+    let printed = String::from_utf8(recorded.stdout).unwrap();
+    assert!(printed.starts_with("8 "), "{printed}");
+    // Its own directory of sockets, whose path has to be short.
+    let sockets = std::env::temp_dir().join(format!("tondo-start-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&sockets);
+    std::fs::create_dir_all(&sockets).unwrap();
+    let user = sockets.join(format!("tondo-{}", unsafe { libc::geteuid() }));
+    let run = |command: Option<&str>, request: Option<&str>| {
+        let mut child = common::command(tondo)
+            .args(["debug", "--json", "--replay", "run"])
+            .current_dir(&dir)
+            .env("TMPDIR", &sockets)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut said = String::new();
+        while !said.contains("\"stopped\"") {
+            assert!(output.read_line(&mut said).unwrap() > 0, "{said}");
+        }
+        if let Some(request) = request {
+            let mut tool = common::until("the replay's socket", || {
+                let mut found = std::fs::read_dir(&user).ok()?.flatten().map(|entry| entry.path());
+                found.find_map(|path| UnixStream::connect(path).ok())
+            });
+            std::io::Write::write_all(&mut tool, format!("{request}\n").as_bytes()).unwrap();
+            let mut answer = String::new();
+            BufReader::new(tool).read_line(&mut answer).unwrap();
+            assert!(serde_json::from_str::<Value>(&answer).is_ok(), "{request}: {answer}");
+        }
+        let script = command.map_or(String::new(), |command| format!("{command}\n")) + "continue\n";
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), script.as_bytes()).unwrap();
+        std::io::Read::read_to_string(&mut output, &mut said).unwrap();
+        child.wait().unwrap();
+        let what = command.or(request);
+        assert!(said.lines().any(|line| line == printed.trim()), "{what:?}: {said}");
+        assert!(!said.contains("the replay ends here"), "{what:?}: {said}");
+    };
+    for command in ["tasks", "snapshot", "blocked", "stack", "locals", "memory"] {
+        run(Some(command), None);
+    }
+    for request in ["dump", "counters", "info", "requests"] {
+        run(None, Some(request));
+    }
+    let _ = std::fs::remove_dir_all(&sockets);
+}
+
 #[test]
 fn debugger_finds_who_changed_a_value_in_a_replay() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {

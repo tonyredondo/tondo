@@ -26,6 +26,10 @@ struct Map {
 fn map() -> &'static Map {
     static MAP: OnceLock<Map> = OnceLock::new();
     MAP.get_or_init(|| {
+        // The runtime's own reading, which a replay makes again wherever it
+        // first needs it, as to answer a tool, not one of the program's calls to
+        // give back.
+        let _outside = crate::replay::Outside::enter();
         let given = crate::config::config().cache_domains.as_deref().map(str::trim);
         match given.map(str::parse::<usize>) {
             Some(Ok(0)) => None,
