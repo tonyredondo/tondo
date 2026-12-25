@@ -451,7 +451,9 @@ fn apply(bytes: &[u8]) -> Result<String, String> {
     // The conversions call the patch's code, through its slots: with every
     // task waiting at the barrier, nothing else does yet, and should one
     // value not convert, the slots lead back to the old code.
-    let staged = match stage(&held) {
+    let kept = Kept::found(&held);
+    super::tasks::stalls::here(super::tasks::stalls::Point::Convert);
+    let staged = match stage(&kept, &held) {
         Ok(staged) => staged,
         Err((why, object)) => {
             for (slot, address) in before {
@@ -462,10 +464,12 @@ fn apply(bytes: &[u8]) -> Result<String, String> {
             }
             // Which of the patch's objects, as `tondo` may know why.
             let object = object.map_or("null".to_string(), |object| object.to_string());
+            kept.let_go();
             return Ok(format!("{{\"error\":{},\"object\":{object}}}", super::diagnostics::quoted(why)));
         }
     };
     commit(staged, &held);
+    kept.let_go();
     // Values of a closure that is only numbered otherwise run its new code.
     for &(from, to) in &redirects {
         if from as u64 >= info.capacity || to as u64 >= info.capacity {
@@ -524,18 +528,57 @@ enum Staged {
     Channel(usize, super::tasks::Ring, usize),
 }
 
+/// The values with identity of a type of another shape, what each is
+/// (`OBJECT_*`) and its place in `held`, each with a count of the reload's own.
+/// A task that waited as the barrier looked may go on until its next statement,
+/// where it stops, or to its end: what it lets go of as a block or a function
+/// ends, or with its contexts, may be the last use of one that converts.
+struct Kept(Vec<(usize, u8, usize)>);
+
+impl Kept {
+    /// Every one there is. One whose last use is gone already is not among them:
+    /// whoever let go of it frees it, with the value it has, once it took it
+    /// out of the table, which it cannot meanwhile.
+    fn found(held: &[Held]) -> Kept {
+        if held.is_empty() {
+            return Kept(Vec::new());
+        }
+        let used = |object: usize| {
+            // The first word of each, as the collector reads it.
+            let count = unsafe { &*(object as *const std::sync::atomic::AtomicUsize) };
+            count.fetch_update(Ordering::Acquire, Ordering::Relaxed, |n| (n > 0).then_some(n + 1)).is_ok()
+        };
+        let one = |(&object, &(identity, kind, _)): (&usize, &(usize, u8, Option<Release>))| {
+            let index = held.iter().position(|h| h.from == identity)?;
+            used(object).then_some((object, kind, index))
+        };
+        Kept(objects().iter().filter_map(one).collect())
+    }
+
+    /// Lets go of them, once they hold their new values or keep the old: those
+    /// a task let go of meanwhile end here, by the rules of `commit`.
+    fn let_go(self) {
+        super::cycles::let_go_apart(|| {
+            for (object, kind, _) in self.0 {
+                unsafe {
+                    match kind {
+                        // The table says what releases its value.
+                        OBJECT_REF => super::tondo_rt_ref_release(object as *mut super::RefHeader, None),
+                        OBJECT_SYNC => super::sync::tondo_rt_sync_release(object as *mut super::sync::SyncObject),
+                        _ => super::tasks::tondo_rt_receiver_release(object as *mut super::tasks::ChannelObject),
+                    }
+                }
+            }
+        });
+    }
+}
+
 /// What every value with identity of a type of another shape holds,
 /// converted; or nothing, and why, with the place in `held` of one that does
 /// not convert.
-fn stage(held: &[Held]) -> Result<Vec<Staged>, (&'static str, Option<usize>)> {
-    if held.is_empty() {
-        return Ok(Vec::new());
-    }
-    let objects: Vec<(usize, usize, u8)> =
-        objects().iter().map(|(&o, &(identity, kind, _))| (o, identity, kind)).collect();
+fn stage(kept: &Kept, held: &[Held]) -> Result<Vec<Staged>, (&'static str, Option<usize>)> {
     let mut staged = Vec::new();
-    for (object, identity, kind) in objects {
-        let Some(index) = held.iter().position(|h| h.from == identity) else { continue };
+    for &(object, kind, index) in &kept.0 {
         let h = &held[index];
         let convert = |from: *const u8, to: *mut u8| unsafe { (h.conversion.convert)(from, to) } != 0;
         let layout = std::alloc::Layout::from_size_align(h.size.max(1), h.align.max(1)).expect("a layout");

@@ -19368,6 +19368,32 @@ hold.
 `a_reload_converts_nothing_that_the_collector_frees` holds the program, and
 `a_patch_that_converts_waits_for_the_collection_that_runs` the wait and its end.
 
+## A reload has a count of each value it converts
+
+A reload that changes a type finds every `Ref`, `std.sync` value and channel of
+it in a table, converts what each holds, and then puts the new values in. The
+barrier stops the tasks that run at their next statement. One that waits as the
+barrier looks stays in its wait, when the rest of its statement reads nothing
+that converts, and may go on while the patch goes in, until its next statement or
+to its end. What it lets go of as a block or a function ends, or with its
+contexts, was then freed while the reload read it, or before the reload wrote to
+it. The window is short, and only a reload held in it has shown the fault.
+
+- **The reload takes a count of its own of each value it found** (`live::Kept`)
+  and lets go of it once the new values are in, or once it is refused. What a task
+  lets go of meanwhile ends there, with its new value. One whose last use went
+  before is left to whoever frees it, who must take it out of the table first and
+  waits for the table's lock.
+- **Refused: to stop a task as it ends too.** A block and a function let go of
+  values as they end, with no statement after them, so each such place would need
+  its stop; and a thread that is letting go of a value stops at none.
+- **Refused: to stop the workers for the patch.** A thread stopped between the
+  last count and the table would leave there what it is freeing.
+
+`a_reload_converts_what_a_task_lets_go_of_meanwhile` holds the reload between
+finding the values and converting the first (`stalls::Point::Convert`), lets the
+task go on there, and reloads twice more, for each place a value may be held in.
+
 ## Random programs hunt for the compiler's faults in counts and regions
 
 A value freed too early, let go of twice or lost comes from passes that each

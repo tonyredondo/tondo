@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Twenty-one places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Twenty-two places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -23,9 +23,10 @@
 //! in 61, before it does, a task that lets go of a lock others wait for,
 //! before it wakes them, the main task, before it registers a context, a
 //! thread that waited for the end of a stop, before it goes into Tondo code,
-//! the job that copies a body of HTTP over a file, before its first byte, and
-//! a collection that let go of the last join of a task, before it gives it to
-//! that task.
+//! the job that copies a body of HTTP over a file, before its first byte, a
+//! collection that let go of the last join of a task, before it gives it to
+//! that task, and a reload that found the values it converts in place, before
+//! it converts the first.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -141,10 +142,14 @@ pub(crate) enum Point {
     /// may end meanwhile, or a `within` it was started in
     /// (`join::leave_to_task`).
     Handed,
+    /// A reload that found the values with identity whose type changed shape,
+    /// before it converts the first: a task that waited may go on meanwhile and
+    /// let go of the last use of one (`live::apply`).
+    Convert,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 21] = [
+const POINTS: [Point; 22] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -166,6 +171,7 @@ const POINTS: [Point; 21] = [
     Point::Gate,
     Point::Copy,
     Point::Handed,
+    Point::Convert,
 ];
 
 impl Point {
@@ -182,7 +188,8 @@ impl Point {
     /// seldom, a worker puts a task of its own in the shared queue one turn in
     /// 61 at most, a lock others wait for is let go of often, the main task
     /// registers a few contexts once, a stop ends seldom, a body is copied over
-    /// a file seldom, and a collection finds a join seldom.
+    /// a file seldom, a collection finds a join seldom, and a reload converts
+    /// values seldom.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -206,6 +213,7 @@ impl Point {
             Point::Gate => 8,
             Point::Copy => 8,
             Point::Handed => 4,
+            Point::Convert => 4,
         }
     }
 
@@ -233,6 +241,7 @@ impl Point {
             Point::Gate => "gate",
             Point::Copy => "copy",
             Point::Handed => "handed",
+            Point::Convert => "convert",
         }
     }
 }

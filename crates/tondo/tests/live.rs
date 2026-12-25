@@ -3066,6 +3066,136 @@ fn a_reload_leaves_what_waits_as_a_block_or_a_function_ends() {
     }
 }
 
+/// `holder` waits, as it ends, for a process that `go-<n>` ends, then lets go
+/// of what `KEPT` makes, and last of a file, whose text is there from then on.
+const ENDS_BESIDE: &str = r#"import std.console
+import std.fs
+import std.process
+import std.sync
+
+type State = {
+    count: Int
+}
+
+context Kept = {
+    states: Array[Ref[State]] = []
+}
+
+fn child(n: String): process.Process {
+    process.command("sh", "-c", "while [ ! -e go-{n} ]; do sleep 0.02; done").start() ?? panic("no `sh`")
+}
+
+fn waits(n: String) {
+    let _held = child(n) // here
+}
+
+fn keeps(n: String) {
+    KEPT
+    waits(n)
+}
+
+fn holder(n: String) {
+    var gone = fs.open("gone-{n}", fs.OpenMode.Write) ?? panic("no file")
+    gone.write("gone") ?? panic("no text")
+    keeps(n)
+}
+
+fn main() {
+    for {
+        match console.readLine() {
+            some(n) => {
+                spawn detached holder(n)
+                console.println("holds {n}")
+            }
+            none => break
+        }
+    }
+}
+"#;
+
+/// What a reload converts, held by a frame, a context, a `var` that a closure
+/// changes or beside a `WeakRef`. A `Join` is not among them: a reload that would
+/// convert what one holds is refused.
+const KEEPS: [(&str, &str); 6] = [
+    ("ref", "let _kept = [Ref(State { count: 1 }), Ref(State { count: 2 })]"),
+    ("context", "with Kept { states: [Ref(State { count: 1 })] }"),
+    ("weak", "let strong = Ref(State { count: 1 })\n    let _kept = WeakRef(strong)"),
+    ("mutex", "let _kept = sync.Mutex(State { count: 1 })"),
+    ("channel", "let (sends, _takes) = channel[State](2)\n    sends.send(State { count: 1 })"),
+    ("var", "var states = [Ref(State { count: 1 })]\n    let _more = () { states.push(Ref(State { count: 2 })) }"),
+];
+
+/// A task whose wait ends while a reload converts what values with identity
+/// hold lets go of some: held between finding them and converting the first
+/// (`stalls::Point::Convert`), the reload converted what was freed. The next two
+/// reloads find the values where the ones before left them, and the old code
+/// lets go of what they converted.
+#[test]
+fn a_reload_converts_what_a_task_lets_go_of_meanwhile() {
+    std::thread::scope(|all| {
+        for (name, keeps) in KEEPS {
+            all.spawn(move || lets_go_beside(name, keeps));
+        }
+    });
+}
+
+fn lets_go_beside(name: &str, keeps: &str) {
+    let dir = dir(&format!("live_lets_go_beside_{name}"));
+    let file = dir.join("ends.to");
+    let program = ENDS_BESIDE.replace("KEPT", keeps);
+    std::fs::write(&file, &program).unwrap();
+    let line = program.lines().position(|line| line.contains("// here")).unwrap() + 1;
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let environment = [
+        ("TONDO_CHECK_SCHEDULER", "1"),
+        ("TONDO_HEAP_CHECK", "1"),
+        ("TONDO_RT_STALLS_HOLD", "convert 1"),
+        ("TONDO_RT_STALLS_NOTE", notes.to_str().unwrap()),
+        ("TONDO_WORKERS", "2"),
+    ];
+    let mut server = Running::with(&dir, &["run", "ends.to", "--live"], &environment);
+    let held = notes.join("convert");
+    let gone = |n: u32| {
+        std::fs::write(dir.join(format!("go-{n}")), "").unwrap();
+        common::until("what the task lets go of", || {
+            (std::fs::read(dir.join(format!("gone-{n}"))).ok()? == b"gone").then_some(())
+        });
+    };
+    for n in 1..=3 {
+        assert_eq!(server.answer(&n.to_string()), format!("holds {n}"), "{name}");
+        let mut tool = Tool::of(&server);
+        common::until("the wait at the end", || {
+            let dump = tool.ask("dump");
+            let mut frames = dump["frames"].as_object().unwrap().values();
+            frames.any(|f| f["function"] == "waits" && f["line"] == line).then_some(())
+        });
+        drop(tool);
+        edit(&file, "    count: Int\n", &format!("    count: Int\n    f{n}: Int = {n}\n"));
+        let pid = server.pid();
+        let (done, said) = std::thread::scope(|both| {
+            let reloads = both.spawn(|| reload(&dir, &pid));
+            if n == 1 {
+                common::until("the hold, or the reload's end", || {
+                    (held.exists() || reloads.is_finished()).then_some(())
+                });
+                if !held.exists() {
+                    panic!("{name}: the reload ended with no hold: {}", reloads.join().unwrap().1);
+                }
+                gone(n);
+                std::fs::remove_file(&held).unwrap();
+            }
+            reloads.join().unwrap()
+        });
+        assert!(done, "{name}, reload {n}: {said}");
+        if n > 1 {
+            gone(n);
+        }
+    }
+    assert_eq!(server.answer("last"), "holds last", "{name}");
+    server.stop();
+}
+
 const BORROWED: &str = r#"import std.console
 
 type State = { count: Int }
@@ -3462,8 +3592,10 @@ fn converts_beside(name: &str, program: &str) {
     for n in 1..=12 {
         edit(&file, "    count: Int\n", &format!("    count: Int\n    f{n}: Int = {n}\n"));
         let (done, said) = reload(&dir, &server.pid());
-        // On a machine with no time for the collector's thread.
-        assert!(done || said.contains("a collection of garbage was not over"), "{said}");
+        // On a machine with no time for the collector's thread, or with `cycle`
+        // inside the `update` that lends it the node's cell.
+        let passes = ["a collection of garbage was not over", "it is inside a `lock` or borrows a value there"];
+        assert!(done || passes.iter().any(|why| said.contains(why)), "{said}");
         converted += u32::from(done);
         assert_eq!(server.answer(&n.to_string()), format!("goes on {n}"));
     }
