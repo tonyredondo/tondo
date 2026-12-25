@@ -210,19 +210,40 @@ pub extern "C" fn tondo_rt_foreign_leave() {
         }
     }
     state.calls.fetch_add(1, Ordering::SeqCst);
-    // Back from its outermost call, a worker another stood in for gives that
-    // one back: its mark comes off and the surplus goes up in one step under
-    // the queue's lock, where the monitor marks and the checker counts both
-    // (`checker::looked`). A call nobody stood in for pays a load. A mark
-    // this load misses is one the monitor takes back itself, as it looks
-    // again, after marking, whether the call is still in C (`monitor`).
-    if state.depth.fetch_sub(1, Ordering::SeqCst) == 1 && state.replaced.load(Ordering::SeqCst) {
+    if state.depth.fetch_sub(1, Ordering::SeqCst) == 1 {
+        out_of_c(state);
+    }
+}
+
+/// Back from its outermost call, a worker another stood in for gives that
+/// one back: its mark comes off and the surplus goes up in one step under
+/// the queue's lock, where the monitor marks and the checker counts both
+/// (`checker::looked`). A call nobody stood in for pays a load. A mark
+/// this load misses is one the monitor takes back itself, as it looks
+/// again, after marking, whether the call is still in C (`monitor`).
+#[inline(always)]
+fn out_of_c(state: &InC) {
+    if state.replaced.load(Ordering::SeqCst) {
         super::stalls::here(super::stalls::Point::Leave);
         let mut queue = queue();
         if state.replaced.swap(false, Ordering::SeqCst) {
             queue.surplus += 1;
             wake_for_retirement(&mut queue);
         }
+    }
+}
+
+/// The running task ends the program in a function that C called, and leaves
+/// its worker for good: nothing goes back to C's frames, on a stack that no
+/// longer runs. The worker, which runs the cleanups of the others, is inside
+/// no call from here on.
+pub(super) fn left_in_c() {
+    let Some(state) = (unsafe { in_c_here().as_ref() }) else { return };
+    let calls = state.depth.load(Ordering::Relaxed);
+    if calls > 0 {
+        state.calls.fetch_add(calls, Ordering::SeqCst);
+        state.depth.store(0, Ordering::SeqCst);
+        out_of_c(state);
     }
 }
 

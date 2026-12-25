@@ -226,6 +226,7 @@ pub(crate) fn end_all(status: i32) -> ! {
                 std::thread::park();
             }
         }
+        left_in_c();
         switch(&mut (*me).sp, *home());
     }
     runtime_fault("a finished task resumed")

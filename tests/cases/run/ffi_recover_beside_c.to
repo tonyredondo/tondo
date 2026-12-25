@@ -1,0 +1,97 @@
+// The panic of a function that C called ends the program and leaves its
+// worker for good, C's frames with it. The cleanups of the others go on on
+// that worker too, where a `recover` stops a panic as on any (language 15.9,
+// 11.11): one of the task's own code, and one of a job of its block.
+
+import std.console
+import std.ffi
+import std.sync
+import std.time
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+unsafe fn compares(_left: Pointer[ffi.Void], _right: Pointer[ffi.Void]): ffi.CInt {
+    panic("in C")
+}
+
+fn sorts(ready: sync.Barrier) {
+    _ = ready.wait()
+    unsafe {
+        let values = ffi.allocate[Int](2)
+        values.write(2)
+        values.offset(1).write(1)
+        qsort(values, 2u64, 8u64, compares)
+    }
+}
+
+/// Cancelled as the program ends, once C was left: the cleanups go on.
+fn waits(ready: sync.Barrier, ends: sync.Barrier) {
+    defer {
+        _ =
+            within time.seconds(4) {
+                _ = ends.wait()
+            }
+    }
+    _ = ready.wait()
+    time.sleep(time.hours(1))
+}
+
+fn fails(n: Int) {
+    panic("of {n}")
+}
+
+fn cleans(
+    n: Int,
+    ready: sync.Barrier,
+    ends: sync.Barrier,
+    done: sync.Barrier,
+    stopped: sync.Atomic[Int],
+) {
+    defer {
+        _ =
+            within time.seconds(4) {
+                let result =
+                    recover {
+                        _ = ready.wait()
+                        _ = ends.wait()
+                        if n % 2 == 0 {
+                            fails(n)
+                        } else {
+                            let job = spawn fails(n)
+                            job.wait()
+                        }
+                    }
+                if result.isErr() {
+                    _ = stopped.add(1)
+                }
+                _ = done.wait()
+            }
+    }
+}
+
+fn main() {
+    let (ready, ends, done) = (sync.Barrier(11), sync.Barrier(9), sync.Barrier(9))
+    let stopped = sync.Atomic(0)
+    for n in 0..8 {
+        spawn detached cleans(n, ready, ends, done, stopped)
+    }
+    spawn detached waits(ready, ends)
+    spawn detached sorts(ready)
+    // Every cleanup ends well before the time it has, which bounds a hang.
+    defer {
+        _ =
+            within time.seconds(4) {
+                _ = ready.wait()
+                _ = done.wait()
+            }
+        console.println("{stopped.load()} of 8 recovered")
+    }
+}
+
+// expect-stdout: 8 of 8 recovered
+// expect-panic: P0008
