@@ -139,6 +139,9 @@ fn Postgres.start(self, settings: Settings): !SqlError {
     startup.push(Byte(0u8))
     self.wire.send(bigEndianBytes(startup.length() + 4, 4).concat(startup))?
     var scram: Scram? = none
+    // SCRAM is of both sides (RFC 5802): once it began, nothing opens before
+    // the server showed that it knows the password too.
+    var proven = true
     for {
         let (kind, body) = self.next()?
         match kind {
@@ -168,6 +171,7 @@ fn Postgres.start(self, settings: Settings): !SqlError {
                         .concat(first)
                     self.wire.send(framed('p', sent))?
                     scram = started
+                    proven = false
                 }
                 11 => {
                     let started = match scram {
@@ -184,8 +188,8 @@ fn Postgres.start(self, settings: Settings): !SqlError {
                 12 => {
                     let proof = String.fromBytes(body.slice(4, body.length()) ?? []) ?? ""
                     match scram {
-                        some(answered) if answered.verifies(proof) => {}
-                        _ => fail lost("the server did not prove that it knows the password")
+                        some(answered) if answered.verifies(proof) => proven = true
+                        _ => fail unproven()
                     }
                 }
                 other => fail lost(
@@ -193,10 +197,15 @@ fn Postgres.start(self, settings: Settings): !SqlError {
                 )
             }
             'E' => fail postgresError(body, connecting: true)
+            'Z' if not proven => fail unproven()
             'Z' => return
             _ => {}
         }
     }
+}
+
+fn unproven(): SqlError {
+    lost("the server did not prove that it knows the password")
 }
 
 /// SCRAM-SHA-256 (RFC 7677) as a client: the message it began with, and
