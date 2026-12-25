@@ -20436,3 +20436,8 @@ verified, and nothing told them that it was not. Now it means `require`, on this
 machine too, and the error of a server without TLS names the parameter that asked
 for it. A mode in the URL is respected as it is written: `prefer` beside an
 authority verifies the server where TLS is used.
+
+So the certificate has to name the host too. The one that MySQL makes for itself
+names none, and a URL to this machine with its `ca.pem` and no mode, which opened
+without TLS, is refused: it needs `ssl-mode=preferred`, or a certificate that
+names the host.

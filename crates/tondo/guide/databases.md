@@ -122,7 +122,9 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   takes up to five seconds.
 - In PostgreSQL and MySQL a cancel or a deadline stops the wait, also between
   rows that never pause, and the pool drops the connection. The server may
-  finish the statement all the same.
+  finish the statement all the same. A loop over `rows` reads what is on its
+  way before it is left, for up to five seconds, and keeps the connection if
+  that was all.
 - The database can end the transaction before the closure does: SQLite
   with `OR ROLLBACK`, a trigger's `RAISE(ROLLBACK, ...)` or a write stopped
   by a `within` in the closure, inside a nested transaction too, MySQL on a
