@@ -115,10 +115,11 @@ pub(super) fn withins_left() {
 /// a cancelled task, but not in its `defer`s, nor while C holds the panic that
 /// stops it. Those do what needs no wait, and `Wait::block` ends their waits at
 /// once (11.15).
+#[inline]
 pub(crate) fn stops() -> bool {
     // Nearly always nothing asks for attention, and the running task, which
     // costs a call to find, is not read.
-    attended() && stops_task(current())
+    attended() && stops_apart(current())
 }
 
 /// `stops`, before a call that brings something or takes a turn, as a read or
@@ -143,8 +144,17 @@ fn refused_apart() -> bool {
 }
 
 /// `stops`, for the running task already read.
+#[inline]
 pub(crate) fn stops_task(task: *mut Task) -> bool {
-    attended() && unsafe { task.as_ref() }.is_some_and(|task| task.deferring == 0 && must_stop(task))
+    attended() && stops_apart(task)
+}
+
+/// Out of line as `refused_apart`: in place it was too much to have in each
+/// send and receive, which called `stops` to read that nothing asks.
+#[cold]
+#[inline(never)]
+fn stops_apart(task: *mut Task) -> bool {
+    unsafe { task.as_ref() }.is_some_and(|task| task.deferring == 0 && must_stop(task))
 }
 
 /// A wait of the running task ends with nothing to give, or a turn of a loop
