@@ -538,16 +538,27 @@ impl<'a> Checker<'a> {
     /// Whether a function of the program only computes: what it does is
     /// arithmetic, values and calls of others that do. Anything else counts as
     /// an effect, a panic included, so that this only says what it knows.
-    pub(super) fn only_computes(&self, bodies: &[&ast::FnDecl], id: FnId, seen: &mut HashSet<u32>) -> bool {
+    pub(super) fn only_computes(&mut self, bodies: &[&ast::FnDecl], id: FnId, seen: &mut HashSet<u32>) -> bool {
         if !seen.insert(id.0) {
             return true;
         }
         let Some(f) = bodies.get(id.0 as usize) else { return false };
         let plain = f.params.iter().all(|param| matches!(param.mode, ast::Mode::Value | ast::Mode::Ref));
-        plain && f.foreign.is_none() && f.body.as_ref().is_some_and(|body| self.block_computes(bodies, body, seen))
+        // By the names that its own module sees: `emit(1)` of a parameter is
+        // no call of a function `emit` of the root's.
+        let outer = self.enter(f.module);
+        let computes =
+            plain && f.foreign.is_none() && f.body.as_ref().is_some_and(|body| self.block_computes(bodies, body, seen));
+        self.enter(outer);
+        computes
     }
 
-    pub(super) fn block_computes(&self, bodies: &[&ast::FnDecl], block: &ast::Block, seen: &mut HashSet<u32>) -> bool {
+    pub(super) fn block_computes(
+        &mut self,
+        bodies: &[&ast::FnDecl],
+        block: &ast::Block,
+        seen: &mut HashSet<u32>,
+    ) -> bool {
         let stmts = block.stmts.iter().all(|stmt| match &stmt.kind {
             ast::StmtKind::Let { value: Some(value), .. } | ast::StmtKind::Return(Some(value)) => {
                 self.computes(bodies, value, seen)
@@ -558,7 +569,7 @@ impl<'a> Checker<'a> {
         stmts && block.tail.iter().all(|tail| self.computes(bodies, tail, seen))
     }
 
-    pub(super) fn computes(&self, bodies: &[&ast::FnDecl], value: &ast::Expr, seen: &mut HashSet<u32>) -> bool {
+    pub(super) fn computes(&mut self, bodies: &[&ast::FnDecl], value: &ast::Expr, seen: &mut HashSet<u32>) -> bool {
         use ast::ExprKind as E;
         match &value.kind {
             E::Int { .. } | E::Float { .. } | E::BigInt(_) | E::Bool(_) | E::Char(_) | E::Unit | E::Path(_) => true,

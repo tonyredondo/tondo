@@ -1,0 +1,7 @@
+pub fn apply(emit: fn(Int): Int): Int {
+    emit(1)
+}
+
+pub fn plain(n: Int): Int {
+    n + 1
+}

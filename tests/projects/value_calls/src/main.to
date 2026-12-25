@@ -1,0 +1,19 @@
+import calls.paint
+import std.console
+
+fn emit(n: Int): Int {
+    n + 1
+}
+
+// The parameter `emit` of `paint.apply`, which it calls, is not the function
+// above, which only computes: what the closure does is an effect.
+fn main() {
+    paint.apply((n) {
+        console.println("effect {emit(n)}")
+        n
+    })
+    paint.plain(1)
+}
+
+// expect-stdout: effect 2
+// expect-warning: W1018 nothing uses what this call gives
