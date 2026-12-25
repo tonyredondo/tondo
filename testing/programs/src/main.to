@@ -95,6 +95,8 @@ fn hunt(
                 let said = fault.detail.lines().first() ?? ""
                 console.println("{seed}: {fault.mode} {fault.class}: {said}")
             }
+            // It may be a fault, as a task that nobody waits for any more.
+            run.Verdict.Passed("slow") => console.println("{seed}: did not end in Debug")
             _ => {}
         }
         tally.update(

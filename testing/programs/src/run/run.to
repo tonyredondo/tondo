@@ -56,14 +56,21 @@ pub fn Bench.judge(self, program: String): Verdict ! (fs.FsError | process.Proce
 
 /// Whether a program fails as `fault` does.
 pub fn Bench.fails(self, program: String, fault: Fault): Bool ! (fs.FsError | process.ProcessError) {
-    // Without what tells a right end from a wrong one, any program says wrong.
-    if fault.class.startsWith("ending") and not program.contains(generate.Expect) {
+    // Without what tells a right end from a wrong one, any program could say
+    // wrong.
+    if fault.class.startsWith("ending") and not holds(program, generate.Expect) {
         return false
     }
     match self.judged(program, modes().filter(mode => mode.name == fault.mode))? {
         Verdict.Wrong(other) => other.mode == fault.mode and other.class == fault.class
         _ => false
     }
+}
+
+/// Whether a program has each definition as it was. The reducer takes out the
+/// empty lines between them.
+pub fn holds(program: String, definitions: String): Bool {
+    definitions.trim().split("\n\n").all(definition => program.contains("{definition}\n"))
 }
 
 fn Bench.judged(

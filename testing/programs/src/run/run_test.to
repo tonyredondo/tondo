@@ -1,3 +1,5 @@
+import programs.generate
+
 /// What tells a cleanup out of its place, which Debug may run too.
 test aCleanupThatIsNotTheLastToOpenIsOutOfPlace {
     let right = "opens a\nopens b\ncleans b\ncleans a\nopens a\ncleans a"
@@ -26,4 +28,15 @@ test whatAProgramSaysOfItselfIsJudged {
     assert(ended(101, "leaves for good\nwrong: last by\n", overflow) == "ending in a panic")
     // A deadlock is never right.
     assert(ended(101, "leaves for good\n", "panic[P0013]: ") == "exit")
+}
+
+/// The reducer may take out the lines between what it must keep, and no other.
+test whatAProgramIsJudgedByStaysWhole {
+    let program = generate.program(1)
+    assert(holds(program, generate.Expect))
+    assert(holds(program.lines().filter(line => line != "").join("\n").concat("\n"), generate.Expect))
+    for line in ["    if not right {{", "    alive.write(\"written\") ?? panic(\"not written\")"] {
+        assert(program.contains("{line}\n"))
+        assert(not holds(program.replace("{line}\n", ""), generate.Expect))
+    }
 }

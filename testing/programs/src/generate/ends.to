@@ -42,19 +42,13 @@ enum Holder {
     Closed
 }
 
-/// Says what is wrong of what a program knows of itself. The reducer leaves it
-/// whole, or it would make any program one that says so.
+/// What a program knows of itself, and what that leans on. The reducer leaves it
+/// whole, or it would make any program one that says it is wrong.
 pub const Expect: String = r"""
     fn expect(place: String, right: Bool) {
         if not right {
             console.println("wrong: {place}")
         }
-    }
-    """
-
-const EndsPrologue: String = r"""
-    context By = {
-        who: String = "nobody"
     }
 
     /// Whether something has ended, for who does not own it.
@@ -66,26 +60,19 @@ const EndsPrologue: String = r"""
         self.ends.update(all => all.push(ended))
     }
 
-    fn Seen.says(self, place: String, right: Bool) {
+    fn Seen.shows(self, place: String): Bool {
         let ended = self.ends.get()[0]()
         console.println("{place} {ended}")
-        expect(place, ended == right)
+        ended
+    }
+
+    fn Seen.says(self, place: String, right: Bool) {
+        expect(place, self.shows(place) == right)
     }
 
     type Own[E] = {
         alive: E
         n: Int
-    }
-
-    type Owns[E] = {
-        first: Own[E]
-        n: Int
-    }
-
-    enum Held[E] {
-        Empty
-        One(Own[E])
-        Two(Own[E], Int)
     }
 
     fn channeled(n: Int, seen: Seen): Own[Sender[Unit]] {
@@ -139,6 +126,29 @@ const EndsPrologue: String = r"""
         (Own { alive: spawn waiting(go, done), n }, gate)
     }
 
+    /// True: it has let go of what it was given, before its caller's line ends.
+    fn takes[T: ~Copy](_held: T, seen: Seen, place: String): Bool {
+        seen.says("{place} taken", false)
+        true
+    }
+    """
+
+const EndsPrologue: String = r"""
+    context By = {
+        who: String = "nobody"
+    }
+
+    type Owns[E] = {
+        first: Own[E]
+        n: Int
+    }
+
+    enum Held[E] {
+        Empty
+        One(Own[E])
+        Two(Own[E], Int)
+    }
+
     fn asked[T: ~Copy](it: T, at: Int): T ! String {
         if at < 0 {
             fail "none"
@@ -152,12 +162,6 @@ const EndsPrologue: String = r"""
 
     fn looked[E: ~Copy](own: ref Own[E]): Int {
         own.n
-    }
-
-    /// True: it has let go of what it was given, before its caller's line ends.
-    fn takes[T: ~Copy](_held: T, seen: Seen, place: String): Bool {
-        seen.says("{place} taken", false)
-        true
     }
 
     fn total[E: ~Copy](all: ref Array[Own[E]]): Int {
@@ -360,11 +364,11 @@ fn Holder.shares(self): Bool {
 
 /// A function that puts such an end in something, looks at that or copies it,
 /// and says after each whether it has ended: not while the function runs, and
-/// always once it is left, but by a panic that nothing stops, which lets go of
-/// nothing. It gives the name to call.
+/// always once it is left. It gives the name to call.
 fn Writer.owner(mut self, name: String, way: Way, stopped: Bool): String {
     self.names = 0
-    // A panic that nothing stops lets go of nothing.
+    // A panic that nothing stops should let go of it too, and does not yet
+    // (docs/pending.md): what is seen then is told, and held to Debug alone.
     let leaves = match way {
         Way.Panics | Way.Overflows | Way.Misses => stopped
         _ => true
@@ -410,12 +414,19 @@ fn Writer.owner(mut self, name: String, way: Way, stopped: Bool): String {
     let gives = end != End.Task and not holder.shares() and self.chance(30)
     let empties = gives and holder == Holder.Listed
     let after = leaves or gives and not empties
+    let look = (place: String) {
+        if after {
+            "defer seen.says(\"{name} {place}\", true)"
+        } else {
+            "defer {{ _ = seen.shows(\"{name} {place}\") }}"
+        }
+    }
     let word = if self.chance(40) { "var" } else { "let" }
     self.nested(
         "fn {name}(at: Int, seen: Seen): Int",
         (writer) {
             if writer.chance(40) {
-                writer.line("defer seen.says(\"{name} before\", {after})")
+                writer.line(look("before"))
             }
             writer.end(end)
             if holder == Holder.Closed {
@@ -449,7 +460,7 @@ fn Writer.owner(mut self, name: String, way: Way, stopped: Bool): String {
     self.nested(
         "fn {name}By(at: Int, seen: Seen): Int",
         (writer) {
-            writer.line("defer seen.says(\"{name} by\", {after})")
+            writer.line(look("by"))
             writer.line("{name}(at, seen)")
         },
     )

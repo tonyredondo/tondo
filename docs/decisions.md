@@ -19357,11 +19357,13 @@ is got through a `within` whose block may fail stopped a debug `tondo` alone
 
 Whether an end came in its place is not left to the comparison: the program
 knows it, as the end is open while its owner runs and has come once the owner is
-left, but by a panic that nothing stops, which lets go of nothing. It writes
-`wrong:` and the place when it is not so, and that is a fault in any mode, Debug
-too. The reducer keeps the function that writes it as it is, or it would make
-any program one that says so. A `with` stands in the branches as well, which must
-have gone once they are left: it has found no older fault.
+left. It writes `wrong:` and the place when it is not so, and that is a fault in
+any mode, Debug too. A panic that nothing stops lets go of nothing today, against
+the language (15.7), which is to be mended: what is seen after one is told and
+only compared, as neither answer is one to hold a compiler to. The reducer keeps
+what the programs know of themselves, and all that it leans on, as it is, or it
+would make any program one that says it is wrong. A `with` stands in the branches
+as well, which must have gone once they are left: it has found no older fault.
 
 A debug `tondo` checks the MIR after each pass, and a release one does not:
 to try a change to a pass, `--tondo` is better a debug one, which takes longer.
