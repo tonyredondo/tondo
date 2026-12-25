@@ -322,6 +322,8 @@ fn upgraded(plain: __net.Stream, settings: Settings): __net.Stream ! SqlError {
     }
 }
 
-fn unoffered(): SqlError {
-    lost("the server does not offer TLS, which the URL asks for with `sslmode=require`")
+/// A server without TLS, which the URL asks for with `mode`, as its database
+/// writes it.
+fn unoffered(mode: String): SqlError {
+    lost("the server does not offer TLS, which the URL asks for with `{mode}`")
 }

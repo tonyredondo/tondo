@@ -61,7 +61,7 @@ fn connectPostgres(url: String): Connection ! SqlError {
             stream = upgraded(plain, settings)?
             exposed = none
         } else if settings.tls == "require" {
-            fail unoffered()
+            fail unoffered("sslmode=require")
         }
     }
     let names: Array[String] = []

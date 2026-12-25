@@ -163,7 +163,7 @@ fn connectMySql(url: String): Connection ! SqlError {
             secure = true
             exposed = none
         } else if settings.tls == "require" {
-            fail unoffered()
+            fail unoffered("ssl-mode=required")
         }
     }
     var response = mysqlHeader(asked)
