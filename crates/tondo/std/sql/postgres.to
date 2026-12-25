@@ -108,7 +108,12 @@ fn framed(kind: Char, body: Array[Byte]): Array[Byte] {
 
 fn Postgres.next(self): (Char, Array[Byte]) ! SqlError {
     let head = self.wire.take(5)?
-    let body = self.wire.take(bigEndian(head, 1, 4) - 4)?
+    // Its length counts itself.
+    let length = bigEndian(head, 1, 4) - 4
+    if length < 0 {
+        fail unread("a message")
+    }
+    let body = self.wire.take(length)?
     (Char.from(Int(head[0])) ?? ' ', body)
 }
 
@@ -461,7 +466,7 @@ fn Postgres.bound(
                 if statement.operation == Operation.QueryOne and not rows.isEmpty() {
                     continue
                 }
-                rows.push(cellsOf(prepared.columns, row))
+                rows.push(cellsOf(prepared.columns, row)?)
             }
             'C' => {
                 let tag = cstringOf(row)
@@ -535,16 +540,19 @@ fn executing(rows: Int): Array[Byte] {
     framed('E', cstring("").concat(bigEndianBytes(rows, 4)))
 }
 
-fn cellsOf(columns: Array[Column], row: Array[Byte]): Array[Value] {
+fn cellsOf(columns: Array[Column], row: Array[Byte]): Array[Value] ! SqlError {
     var cells: Array[Value] = []
     var at = 2
     for column in columns {
         let length = bigEndian(row, at, 4)
         at += 4
+        if length > row.length() - at {
+            fail unread("a row")
+        }
         if length < 0 {
             cells.push(Value.Null)
         } else {
-            cells.push(postgresValue(column.oid, row.slice(at, at + length) ?? []))
+            cells.push(postgresValue(column.oid, row.slice(at, at + length) ?? [])?)
             at += length
         }
     }
@@ -679,7 +687,7 @@ fn Portal.next(self): Array[Array[Value]] ! SqlError {
         let (kind, body) = self.message()?
         match kind {
             'D' => {
-                rows.push(cellsOf(self.columns, body))
+                rows.push(cellsOf(self.columns, body)?)
                 bytes += body.length()
             }
             's' => {
@@ -877,7 +885,23 @@ const CalendarCycle: Int = 146097 * 86400 * 1_000_000
 
 /// A value of a column of type `oid`: in binary for the types
 /// `binaryOid` names, as text for the others, and `NUMERIC` as digits.
-fn postgresValue(oid: Int, bytes: Array[Byte]): Value {
+fn postgresValue(oid: Int, bytes: Array[Byte]): Value ! SqlError {
+    let size = match oid {
+        16 => 1
+        20 => 8
+        21 => 2
+        23 => 4
+        26 => 4
+        700 => 4
+        701 => 8
+        1114 => 8
+        1184 => 8
+        2950 => 16
+        _ => bytes.length()
+    }
+    if bytes.length() != size {
+        fail unread("a value")
+    }
     match oid {
         16 => Value.Bool(bytes.get(0) == Byte(1u8))
         17 => Value.Bytes(bytes)
@@ -909,6 +933,9 @@ fn postgresValue(oid: Int, bytes: Array[Byte]): Value {
         _ => match elementOid(oid) {
             some(element) => {
                 let dimensions = bigEndian(bytes, 0, 4)
+                if dimensions < 0 or dimensions > MostDimensions {
+                    fail unread("an array")
+                }
                 var sizes: Array[Int] = []
                 for index in 0..dimensions {
                     sizes.push(bigEndian(bytes, 12 + index * 8, 4))
@@ -917,7 +944,7 @@ fn postgresValue(oid: Int, bytes: Array[Byte]): Value {
                 if dimensions == 0 {
                     Value.List([])
                 } else {
-                    arrayOf(bytes, var at, sizes, 0, element)
+                    arrayOf(bytes, var at, sizes, 0, element)?
                 }
             }
             none => Value.Text(String.fromBytes(bytes) ?? "")
@@ -925,19 +952,36 @@ fn postgresValue(oid: Int, bytes: Array[Byte]): Value {
     }
 }
 
-/// The values of a dimension of an array, from `at`.
-fn arrayOf(bytes: Array[Byte], at: var Int, sizes: Array[Int], dimension: Int, oid: Int): Value {
+/// The most dimensions PostgreSQL gives an array.
+const MostDimensions: Int = 6
+
+/// The values of a dimension of an array, from `at`. Each takes four bytes at
+/// least, so no size is over what is left. An array without values has no
+/// dimensions, or one of size 0 where it was an `int2vector` or `oidvector`.
+fn arrayOf(
+    bytes: Array[Byte],
+    at: var Int,
+    sizes: Array[Int],
+    dimension: Int,
+    oid: Int,
+): Value ! SqlError {
+    if sizes[dimension] < 0 or sizes[dimension] > (bytes.length() - at) / 4 {
+        fail unread("an array")
+    }
     var found: Array[Value] = []
     for _ in 0..sizes[dimension] {
         if dimension + 1 < sizes.length() {
-            found.push(arrayOf(bytes, var at, sizes, dimension + 1, oid))
+            found.push(arrayOf(bytes, var at, sizes, dimension + 1, oid)?)
         } else {
             let length = bigEndian(bytes, at, 4)
             at += 4
+            if length > bytes.length() - at {
+                fail unread("an array")
+            }
             if length < 0 {
                 found.push(Value.Null)
             } else {
-                found.push(postgresValue(oid, bytes.slice(at, at + length) ?? []))
+                found.push(postgresValue(oid, bytes.slice(at, at + length) ?? [])?)
                 at += length
             }
         }

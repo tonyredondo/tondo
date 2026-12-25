@@ -156,6 +156,12 @@ fn lost(why: String): SqlError {
     SqlError.of(ErrorKind.Connection, why)
 }
 
+/// What the server said and its protocol does not have: what comes after it
+/// has no place to be read from, so the connection is lost.
+fn unread(what: String): SqlError {
+    lost("the server sent {what} that does not read")
+}
+
 /// The error of a text, once the transaction it began and left was undone.
 /// If that failed, the connection is lost, and the pool closes it.
 fn SqlError.undone(self, rollback: Outcome ! SqlError): SqlError {

@@ -1265,6 +1265,10 @@ fn slow(db: sql.Database, reading: Sender[Int]): !sql.SqlError {
 fn main(): !sql.SqlError {
     // One connection, which every part has to leave ready.
     let db = sql.open(env.get("DATABASE_URL") ?? "", connections: 1)?
+    // An array of size 0, which one without values has nowhere else.
+    for row in db.rows[Array[Int]]("SELECT ''::int2vector::int2[]")? {
+        assert(row? == [])
+    }
     defer db.close()
     let backend = db.queryOne[Int]("SELECT pg_backend_pid()")?
     _ = db.execute("DROP TABLE IF EXISTS words")?
@@ -1429,6 +1433,11 @@ import std.time
 type Word = {
     id: Int
     word: String?
+}
+
+type Day = {
+    day: String
+    beside: Int
 }
 
 // More than the server sends or the program holds at once.
@@ -1616,6 +1625,11 @@ fn main(): !sql.SqlError {
     _ = db.execute("DROP PROCEDURE waits")?
     _ = db.execute("DROP TABLE words")?
     _ = db.execute("DROP PROCEDURE halves")?
+    // The server sends a zero date with no bytes, and then what is beside it.
+    _ = db.execute("SET SESSION sql_mode = ''")?
+    for row in db.rows[Day]("SELECT CAST('0000-00-00' AS DATE) AS day, 7 AS beside")? {
+        assert(row? == Day { day: "0000-00-00", beside: 7 })
+    }
 }
 "#;
 

@@ -1,0 +1,266 @@
+// What a server of PostgreSQL or MySQL sends that its protocol does not have
+// is a lost connection: no length, count or offset of its may panic, go round
+// for ever or ask for work without end. The bytes are sent whatever the
+// client says.
+import std.console
+import std.net
+import std.sql
+
+fn bytes(values: Array[Int]): Array[Byte] {
+    values.map(value => Byte(UInt8.wrapping(value)))
+}
+
+fn big(value: Int, count: Int): Array[Byte] {
+    var out: Array[Byte] = []
+    for index in 0..count {
+        out.push(Byte(UInt8.wrapping(value >> ((count - 1 - index) * 8))))
+    }
+    out
+}
+
+fn little(value: Int, count: Int): Array[Byte] {
+    var out: Array[Byte] = []
+    for index in 0..count {
+        out.push(Byte(UInt8.wrapping(value >> (index * 8))))
+    }
+    out
+}
+
+fn joined(parts: Array[Array[Byte]]): Array[Byte] {
+    var out: Array[Byte] = []
+    for part in parts {
+        out.extend(part)
+    }
+    out
+}
+
+fn sends(listener: net.Listener, script: Array[Byte]): !net.NetError {
+    let stream = listener.accept()?
+    stream.writeBytes(script)?
+    stream.closeWrite()?
+    _ = stream.readAll()?
+}
+
+/// What `query` says to the bytes, with the server under the same name always.
+fn tried(what: String, scheme: String, script: Array[Byte]): !net.NetError {
+    let listener = net.listen("127.0.0.1", 0)?
+    let server = spawn sends(listener, script)
+    let place = "127.0.0.1:{listener.address().port}"
+    let url = "{scheme}://ada:word@{place}/app"
+    let told = (error: sql.SqlError) {
+        console.println("{what}: {error.kind}: {error.message.replace(place, "server")}")
+    }
+    match sql.open(url, connections: 1) {
+        ok(db) => {
+            match db.query[String]("SELECT 1") {
+                ok(rows) => console.println("{what}: {rows}")
+                err(error) => told(error)
+            }
+            db.close()
+        }
+        err(error) => told(error)
+    }
+    _ = server.wait()
+    listener.close()
+}
+
+fn message(kind: Char, body: Array[Byte]): Array[Byte] {
+    joined([bytes([kind.code()]), big(body.length() + 4, 4), body])
+}
+
+/// The answers of PostgreSQL up to a row of a column of type `oid`.
+fn postgres(oid: Int, row: Array[Byte]): Array[Byte] {
+    let ready = message('Z', "I".bytes())
+    let described = joined([big(1, 2), "n\0".bytes(), big(0, 6), big(oid, 4), big(0, 8)])
+    joined(
+        [
+            message('R', big(0, 4)),
+            ready,
+            message('1', []),
+            message('t', big(0, 2)),
+            message('T', described),
+            ready,
+            message('2', []),
+            message('D', row),
+            message('C', "SELECT 1\0".bytes()),
+            ready,
+        ],
+    )
+}
+
+fn cell(value: Array[Byte]): Array[Byte] {
+    joined([big(1, 2), big(value.length(), 4), value])
+}
+
+fn packet(sequence: Int, body: Array[Byte]): Array[Byte] {
+    joined([little(body.length(), 3), bytes([sequence]), body])
+}
+
+fn greeting(): Array[Byte] {
+    joined(
+        [
+            bytes([10]),
+            "8.4.0\0".bytes(),
+            little(1, 4),
+            "abcdefgh\0".bytes(),
+            bytes([0, 0xa2, 45, 2, 0, 9, 0, 21]),
+            bytes([0]).repeat(10),
+            "ijklmnopqrst\0caching_sha2_password\0".bytes(),
+        ],
+    )
+}
+
+const Accepted: Array[Byte] = [
+    Byte(0u8),
+    Byte(0u8),
+    Byte(0u8),
+    Byte(2u8),
+    Byte(0u8),
+    Byte(0u8),
+    Byte(0u8),
+]
+
+/// The answers of MySQL up to a column and a row.
+fn mysql(described: Array[Byte], row: Array[Byte]): Array[Byte] {
+    joined(
+        [
+            packet(0, greeting()),
+            packet(2, Accepted),
+            packet(1, bytes([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+            packet(1, bytes([1])),
+            packet(2, described),
+            packet(3, bytes([254, 0, 0, 2, 0])),
+            packet(4, row),
+            packet(5, bytes([254, 0, 0, 2, 0])),
+        ],
+    )
+}
+
+fn column(kind: Int): Array[Byte] {
+    joined(
+        [
+            bytes([0, 0, 0, 0, 1]),
+            "n".bytes(),
+            bytes([0, 12, 45, 0, 4, 0, 0, 0, kind, 0, 0, 0, 0, 0]),
+        ],
+    )
+}
+
+type Answer = {
+    what: String
+    sent: Array[Byte]
+}
+
+/// A row of one column of type `oid`.
+fn rowOf(what: String, oid: Int, row: Array[Byte]): Answer {
+    Answer { what, sent: postgres(oid, row) }
+}
+
+fn fromPostgres(): Array[Answer] {
+    let opened = message('R', big(0, 4))
+    var all = [-1, -1000, 3, 0].map(
+        (length) {
+            let sent = joined([opened, "N".bytes(), big(length, 4)])
+            Answer { what: "a message of length {length}", sent }
+        },
+    )
+    all.push(rowOf("text", 25, cell("fine".bytes())))
+    all.push(rowOf("a row cut", 25, cell("fine".bytes()).slice(0, 8) ?? []))
+    all.push(rowOf("a cell of 2 GiB", 25, big(1, 2).concat(big(0x7fffffff, 4))))
+    all.push(rowOf("an integer of 3 bytes", 20, cell(bytes([1, 2, 3]))))
+    for (dimensions, size) in [(-1, 1), (0x7fffffff, 1), (1, 0x7fffffff), (1, -1), (6, 0), (1, 0)] {
+        let sizes = big(size, 4).concat(big(1, 4)).repeat(if dimensions == 6 { 6 } else { 1 })
+        let array = joined([big(dimensions, 4), big(0, 4), big(23, 4), sizes])
+        all.push(rowOf("an array of {dimensions} by {size}", 1007, cell(array)))
+    }
+    let element = [1, 0, 23, 1, 1, 400].map(value => big(value, 4))
+    all.push(rowOf("an element cut", 1007, cell(joined(element))))
+    all
+}
+
+fn greetings(): Array[Answer] {
+    var all = [0, 5, 15, 20, 22, 28, 40].map(
+        (size) {
+            let sent = packet(0, greeting().slice(0, size) ?? [])
+            Answer { what: "a greeting of {size} bytes", sent }
+        },
+    )
+    let switched = bytes([254]).concat("caching_sha2_password\0".bytes())
+    let sent = joined([packet(0, greeting()), packet(2, switched), packet(4, bytes([1, 4]))])
+    all.push(Answer { what: "no nonce", sent })
+    all
+}
+
+fn fromMysql(): Array[Answer] {
+    let huge = joined([bytes([254]), little(Int.Max, 8)])
+    let text = column(253)
+    [
+        ("text", text, bytes([0, 0, 4]).concat("fine".bytes())),
+        ("a column's name of 2^63", bytes([0, 0, 0, 0]).concat(huge), bytes([0, 0])),
+        ("a catalog of 2^63", huge.repeat(4), bytes([0, 0])),
+        ("a column cut", text.slice(0, 12) ?? [], bytes([0, 0])),
+        ("a row of one byte", text, bytes([0])),
+        ("a text of 2^63", text, bytes([0, 0]).concat(huge)),
+        ("a text cut", text, bytes([0, 0, 9]).concat("cut".bytes())),
+        ("no date", column(12), bytes([0, 0])),
+        ("a date cut", column(12), bytes([0, 0, 7, 1])),
+        // What comes after a date of no length is not of it.
+        ("a zero date", column(10), bytes([0, 0, 0, 1, 0, 2, 3])),
+        ("a date of 3 bytes", column(10), bytes([0, 0, 3, 1, 0, 2])),
+        ("a time of 7 bytes", column(11), bytes([0, 0, 7, 0, 0, 0, 0, 0, 1, 2])),
+        ("a time cut", column(11), bytes([0, 0, 8, 1])),
+        ("an integer cut", column(8), bytes([0, 0, 1, 2])),
+    ].map(
+        (each) {
+            let (what, described, row) = each
+            Answer { what, sent: mysql(described, row) }
+        },
+    )
+}
+
+fn main(): !net.NetError {
+    for answer in fromPostgres() {
+        tried(answer.what, "postgres", answer.sent)?
+    }
+    for answer in greetings().concat(fromMysql()) {
+        tried(answer.what, "mysql", answer.sent)?
+    }
+}
+
+// expect-stdout: a message of length -1: Connection: the server sent a message that does not read
+// expect-stdout: a message of length -1000: Connection: the server sent a message that does not read
+// expect-stdout: a message of length 3: Connection: the server sent a message that does not read
+// expect-stdout: a message of length 0: Connection: the server sent a message that does not read
+// expect-stdout: text: [fine]
+// expect-stdout: a row cut: Connection: the server sent a row that does not read
+// expect-stdout: a cell of 2 GiB: Connection: the server sent a row that does not read
+// expect-stdout: an integer of 3 bytes: Connection: the server sent a value that does not read
+// expect-stdout: an array of -1 by 1: Connection: the server sent an array that does not read
+// expect-stdout: an array of 2147483647 by 1: Connection: the server sent an array that does not read
+// expect-stdout: an array of 1 by 2147483647: Connection: the server sent an array that does not read
+// expect-stdout: an array of 1 by -1: Connection: the server sent an array that does not read
+// expect-stdout: an array of 6 by 0: Decode: a row is not a value of the type: expected a string, found a list at $
+// expect-stdout: an array of 1 by 0: Decode: a row is not a value of the type: expected a string, found a list at $
+// expect-stdout: an element cut: Connection: the server sent an array that does not read
+// expect-stdout: a greeting of 0 bytes: Connection: the server sent a greeting that does not read
+// expect-stdout: a greeting of 5 bytes: Connection: the server sent a greeting that does not read
+// expect-stdout: a greeting of 15 bytes: Connection: the server sent a greeting that does not read
+// expect-stdout: a greeting of 20 bytes: Connection: the server sent a greeting that does not read
+// expect-stdout: a greeting of 22 bytes: Connection: server: the server closed the connection
+// expect-stdout: a greeting of 28 bytes: Connection: the server sent a greeting that does not read
+// expect-stdout: a greeting of 40 bytes: Connection: server: the server closed the connection
+// expect-stdout: no nonce: Connection: the server sent an authentication that does not read
+// expect-stdout: text: [fine]
+// expect-stdout: a column's name of 2^63: Connection: the server sent a packet that does not read
+// expect-stdout: a catalog of 2^63: Connection: the server sent a packet that does not read
+// expect-stdout: a column cut: Connection: the server sent a column that does not read
+// expect-stdout: a row of one byte: Connection: the server sent a row that does not read
+// expect-stdout: a text of 2^63: Connection: the server sent a packet that does not read
+// expect-stdout: a text cut: Connection: the server sent a packet that does not read
+// expect-stdout: no date: Connection: the server sent a row that does not read
+// expect-stdout: a date cut: Connection: the server sent a row that does not read
+// expect-stdout: a zero date: [0000-00-00]
+// expect-stdout: a date of 3 bytes: Connection: the server sent a date that does not read
+// expect-stdout: a time of 7 bytes: Connection: the server sent a time that does not read
+// expect-stdout: a time cut: Connection: the server sent a row that does not read
+// expect-stdout: an integer cut: Connection: the server sent a row that does not read

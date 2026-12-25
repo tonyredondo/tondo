@@ -1,0 +1,157 @@
+import std.net
+import std.sql
+import std.testing
+
+// The answers of a server up to a stage, from which on it sends the input:
+// from its first byte, for the statement it prepares, or for its rows. SCRAM
+// is out of reach, as its answer needs the client's nonce.
+
+fn bytes(values: Array[Int]): Array[Byte] {
+    values.map(value => Byte(UInt8.wrapping(value)))
+}
+
+fn sends(listener: net.Listener, script: Array[Byte]) {
+    for _ in 0..2 {
+        _ = listener.accept().map(stream => answered(stream, script).isOk())
+    }
+}
+
+fn answered(stream: net.Stream, script: Array[Byte]): !net.NetError {
+    stream.writeBytes(script)?
+    stream.closeWrite()?
+    _ = stream.readAll()?
+}
+
+/// Opens a database whose server sends only `script`, and reads from it: all
+/// the rows at once and, from another connection, one at a time.
+fn reads(scheme: String, listener: net.Listener, script: Array[Byte]) {
+    let server = spawn sends(listener, script)
+    let url = "{scheme}://ada:word@127.0.0.1:{listener.address().port}/app"
+    for together in [true, false] {
+        match sql.open(url, connections: 1) {
+            ok(db) => {
+                if together {
+                    _ = db.query[String]("SELECT 1")
+                } else {
+                    match db.rows[String]("SELECT 1") {
+                        ok(rows) => for row in rows {
+                            _ = row
+                        }
+                        err(_) => {}
+                    }
+                }
+                db.close()
+            }
+            err(_) => {}
+        }
+    }
+    _ = server.wait()
+}
+
+fn message(kind: String, body: Array[Byte]): Array[Byte] {
+    let length = body.length() + 4
+    kind.bytes().concat(bytes([0, 0, length / 256, length])).concat(body)
+}
+
+/// Every answer of PostgreSQL to a query is read or refused.
+test postgresReadsAnyBytes {
+    let ready = message("Z", "I".bytes())
+    let opened = message("R", bytes([0, 0, 0, 0])).concat(ready)
+    // An array of integers, a timestamp, an integer, a text and a UUID.
+    var columns = bytes([0, 5])
+    for (high, low) in [(3, 239), (4, 160), (0, 23), (0, 25), (11, 134)] {
+        columns.extend(bytes([110, 0, 0, 0, 0, 0, 0, 0, 0, 0, high, low, 0, 0, 0, 0, 0, 0, 0, 0]))
+    }
+    let prepared = message("1", [])
+        .concat(message("t", bytes([0, 0])))
+        .concat(message("T", columns))
+        .concat(ready)
+    let row = bytes([0, 5])
+        .concat(bytes([0, 0, 0, 28, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 23, 0, 0, 0, 1, 0, 0, 0, 1]))
+        .concat(bytes([0, 0, 0, 4, 0, 0, 0, 7]))
+        .concat(bytes([0, 0, 0, 8, 0, 2, 0, 0, 0, 0, 0, 0]))
+        .concat(bytes([0, 0, 0, 4, 0, 0, 0, 9, 0, 0, 0, 1, 97, 255, 255, 255, 255]))
+    let rows = message("2", [])
+        .concat(message("D", row))
+        .concat(message("C", "SELECT 1\0".bytes()))
+        .concat(ready)
+    let failed = message("E", "SERROR\0C42P01\0Mno such table\0\0".bytes()).concat(ready)
+    let stages: Array[Array[Byte]] = [[], opened, opened.concat(prepared)]
+    let listener = net.listen("127.0.0.1", 0)?
+    testing.fuzz(
+        "postgres",
+        [
+            (0, opened),
+            (0, message("N", bytes([0]))),
+            (1, prepared),
+            (1, failed),
+            (2, rows),
+            (2, failed),
+        ],
+        (input: (Int, Array[Byte])) {
+            let (stage, sent) = input
+            reads("postgres", listener, (stages.get(stage) ?? []).concat(sent))
+        },
+    )?
+}
+
+fn packet(sequence: Int, body: Array[Byte]): Array[Byte] {
+    bytes([body.length(), body.length() / 256, 0, sequence]).concat(body)
+}
+
+/// Every answer of MySQL to a query is read or refused.
+test mysqlReadsAnyBytes {
+    let greeting = packet(
+        0,
+        bytes([10])
+            .concat("8.4.0\0".bytes())
+            .concat(bytes([1, 0, 0, 0]))
+            .concat("abcdefgh\0".bytes())
+            .concat(bytes([0, 162, 45, 2, 0, 9, 0, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+            .concat("ijklmnopqrst\0caching_sha2_password\0".bytes()),
+    )
+    let opened = greeting.concat(packet(2, bytes([0, 0, 0, 2, 0, 0, 0])))
+    let prepared = packet(1, bytes([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+    // A text, a date with its time, a time and an integer.
+    var columns = packet(1, bytes([4]))
+    for (index, kind) in [253, 12, 11, 8].iter().enumerate() {
+        columns.extend(
+            packet(
+                index + 2,
+                bytes([0, 0, 0, 0, 1, 110, 0, 12, 45, 0, 4, 0, 0, 0, kind, 0, 0, 0, 0, 0]),
+            ),
+        )
+    }
+    let end = bytes([254, 0, 0, 2, 0])
+    let row = bytes([0, 0, 1, 97])
+        .concat(bytes([7, 234, 7, 12, 25, 1, 2, 3]))
+        .concat(bytes([8, 0, 1, 0, 0, 0, 2, 3, 4]))
+        .concat(bytes([5, 0, 0, 0, 0, 0, 0, 0]))
+    let rows = packet(6, end).concat(packet(7, row)).concat(packet(8, end))
+    let failed = packet(1, bytes([255, 122, 4]).concat("#42S02no such table".bytes()))
+    let switched = packet(2, bytes([254]).concat("caching_sha2_password\0".bytes()))
+    let stages: Array[Array[Byte]] = [
+        [],
+        greeting,
+        opened,
+        opened.concat(prepared),
+        opened.concat(prepared).concat(columns),
+    ]
+    let listener = net.listen("127.0.0.1", 0)?
+    testing.fuzz(
+        "mysql",
+        [
+            (0, opened),
+            (1, packet(2, bytes([0, 0, 0, 2, 0, 0, 0]))),
+            (1, switched.concat(packet(4, bytes([1, 4])))),
+            (2, prepared),
+            (3, columns.concat(rows)),
+            (3, failed),
+            (4, rows),
+        ],
+        (input: (Int, Array[Byte])) {
+            let (stage, sent) = input
+            reads("mysql", listener, (stages.get(stage) ?? []).concat(sent))
+        },
+    )?
+}

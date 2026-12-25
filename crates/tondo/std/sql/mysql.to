@@ -124,12 +124,18 @@ fn connectMySql(url: String): Connection ! SqlError {
     var at = 1
     _ = cstringAt(greeting, var at)
     at += 4
+    if at + 11 > greeting.length() {
+        fail unread("a greeting")
+    }
     var nonce = greeting.slice(at, at + 8) ?? []
     at += 9
     var capabilities = unsigned(greeting, at, 2)
     at += 2
     var plugin = "mysql_native_password"
     if at < greeting.length() {
+        if at + 16 > greeting.length() {
+            fail unread("a greeting")
+        }
         capabilities = capabilities | (unsigned(greeting, at + 3, 2) << 16)
         let length = Int(greeting[at + 5])
         at += 16
@@ -312,6 +318,9 @@ fn MySql.authenticate(
                 if secure {
                     self.send(cstring(password))?
                 } else {
+                    if scramble.isEmpty() {
+                        fail unread("an authentication")
+                    }
                     // The server's public key, then the password sealed.
                     self.send([Byte(2u8)])?
                     let key = self.packet()?
@@ -652,7 +661,7 @@ fn Fetching.next(self): Array[Array[Value]] ! SqlError {
             _ => match self.advance() {
                 ok(some(row)) => {
                     bytes += row.length()
-                    rows.push(binaryRow(row, self.fields))
+                    rows.push(binaryRow(row, self.fields)?)
                 }
                 ok(none) => {}
                 err(error) if rows.isEmpty() or error.kind == ErrorKind.Connection => fail error
@@ -797,7 +806,7 @@ fn MySql.result(self, binary: Operation?): (Bool, Outcome) ! SqlError {
             fail self.refused(packet)
         }
         if binary.isSome() and (binary != Operation.QueryOne or rows.isEmpty()) {
-            rows.push(binaryRow(packet, fields))
+            rows.push(binaryRow(packet, fields)?)
         }
     }
 }
@@ -816,7 +825,7 @@ fn MySql.fields(self, first: Array[Byte]): Array[Field] ! SqlError {
     let count = lengthEncodedAt(first, var at)
     var fields: Array[Field] = []
     for _ in 0..count {
-        fields.push(fieldOf(self.packet()?))
+        fields.push(fieldOf(self.packet()?)?)
     }
     fields
 }
@@ -840,18 +849,17 @@ fn MySql.ended(self, packet: Array[Byte]): Int {
 
 /// A column definition: its name and, after the lengths of its fixed
 /// fields, its character set, length, type and flags.
-fn fieldOf(packet: Array[Byte]): Field {
+fn fieldOf(packet: Array[Byte]): Field ! SqlError {
     var at = 0
     for _ in 0..4 {
-        let length = lengthEncodedAt(packet, var at)
-        at += length
+        _ = lengthEncodedPart(packet, var at)?
     }
-    let nameLength = lengthEncodedAt(packet, var at)
-    let name = String.fromBytes(packet.slice(at, at + nameLength) ?? []) ?? ""
-    at += nameLength
-    let original = lengthEncodedAt(packet, var at)
-    at += original
+    let name = String.fromBytes(lengthEncodedPart(packet, var at)?) ?? ""
+    _ = lengthEncodedPart(packet, var at)?
     _ = lengthEncodedAt(packet, var at)
+    if at + 9 > packet.length() {
+        fail unread("a column")
+    }
     Field {
         name
         charset: unsigned(packet, at, 2)
@@ -862,22 +870,29 @@ fn fieldOf(packet: Array[Byte]): Field {
 
 /// A row of the binary protocol: a header, a bitmap of nulls from its third
 /// bit, and the values that are not null.
-fn binaryRow(packet: Array[Byte], fields: Array[Field]): Array[Value] {
+fn binaryRow(packet: Array[Byte], fields: Array[Field]): Array[Value] ! SqlError {
     var at = 1 + (fields.length() + 9) / 8
+    if at > packet.length() {
+        fail unread("a row")
+    }
     var row: Array[Value] = []
     for (index, field) in fields.iter().enumerate() {
         let bit = index + 2
         if Int(packet[1 + bit / 8]) & (1 << (bit % 8)) != 0 {
             row.push(Value.Null)
         } else {
-            row.push(mysqlValue(field, packet, var at))
+            row.push(mysqlValue(field, packet, var at)?)
         }
+    }
+    // A value past the end was read as zeros.
+    if at > packet.length() {
+        fail unread("a row")
     }
     row
 }
 
 /// A value of the binary protocol, by its column's type.
-fn mysqlValue(field: Field, packet: Array[Byte], at: var Int): Value {
+fn mysqlValue(field: Field, packet: Array[Byte], at: var Int): Value ! SqlError {
     let unsignedColumn = field.flags & 0x20 != 0
     match field.kind {
         1 => Value.Int(integerAt(packet, var at, 1, unsignedColumn))
@@ -905,10 +920,18 @@ fn mysqlValue(field: Field, packet: Array[Byte], at: var Int): Value {
             Value.Float(value)
         }
         kind if kind == 7 or kind == 12 or kind == 10 => {
-            let length = Int(packet[at])
+            let length = Int(packet.get(at) ?? Byte(0u8))
+            // A shorter one leaves out the parts that are zero.
+            if length != 0 and length != 4 and length != 7 and length != 11 {
+                fail unread("a date")
+            }
             let start = at + 1
             let part = (offset: Int, size: Int): Int { unsigned(packet, start + offset, size) }
-            let (year, month, day) = (part(0, 2), part(2, 1), part(3, 1))
+            let (year, month, day) = if length > 0 {
+                (part(0, 2), part(2, 1), part(3, 1))
+            } else {
+                (0, 0, 0)
+            }
             let (hour, minute, second) = if length >= 7 {
                 (part(4, 1), part(5, 1), part(6, 1))
             } else {
@@ -935,7 +958,10 @@ fn mysqlValue(field: Field, packet: Array[Byte], at: var Int): Value {
             }
         }
         11 => {
-            let length = Int(packet[at])
+            let length = Int(packet.get(at) ?? Byte(0u8))
+            if length != 0 and length != 8 and length != 12 {
+                fail unread("a time")
+            }
             let start = at + 1
             let part = (offset: Int, size: Int): Int { unsigned(packet, start + offset, size) }
             let sign = if length > 0 and part(0, 1) == 1 { "-" } else { "" }
@@ -946,9 +972,7 @@ fn mysqlValue(field: Field, packet: Array[Byte], at: var Int): Value {
             Value.Text("{sign}{hours:02}:{minutes:02}:{seconds:02}{fraction}")
         }
         _ => {
-            let length = lengthEncodedAt(packet, var at)
-            let bytes = packet.slice(at, at + length) ?? []
-            at += length
+            let bytes = lengthEncodedPart(packet, var at)?
             match field.kind {
                 0 => Value.Number(String.fromBytes(bytes) ?? "")
                 246 => Value.Number(String.fromBytes(bytes) ?? "")
@@ -1051,6 +1075,16 @@ fn lengthEncodedAt(bytes: Array[Byte], at: var Int): Int {
     let value = unsigned(bytes, at, size)
     at += size
     value
+}
+
+/// The bytes after a length, which has to say no more than there are.
+fn lengthEncodedPart(bytes: Array[Byte], at: var Int): Array[Byte] ! SqlError {
+    let length = lengthEncodedAt(bytes, var at)
+    if length < 0 or length > bytes.length() - at {
+        fail unread("a packet")
+    }
+    at += length
+    bytes.slice(at - length, at) ?? []
 }
 
 fn lengthEncoded(value: Int): Array[Byte] {

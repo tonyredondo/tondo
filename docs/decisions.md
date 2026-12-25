@@ -20246,6 +20246,11 @@ host's. The program's goes ahead under `--schedules`, where a server that
 answers at once was out of time, and stands still under a virtual clock, where
 each wait had ten seconds again.
 
+A length, a count or an offset that does not fit in what the server sent is
+`ErrorKind.Connection`, "the server sent … that does not read", while it opens
+and after. Some panicked, one went round for ever, and a value cut short was
+read as zeros.
+
 Refused:
 
 - **A `within` in the library, around the opening.** It is shorter, and in a
