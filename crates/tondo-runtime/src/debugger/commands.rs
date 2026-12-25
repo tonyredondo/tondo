@@ -997,9 +997,10 @@ pub(super) static COUNTED: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::n
 /// The most `peek` reads at once.
 pub(super) const MOST_PEEKED: usize = 1 << 20;
 
-/// A piece of memory goes through at most this much of a pipe at once, and
+/// A piece of memory goes through at most this much of a pipe at once, which
+/// an empty pipe takes however little memory the system has for pipes, and
 /// never over the end of a page.
-pub(super) const PIECE: usize = 4096;
+pub(super) const PIECE: usize = libc::PIPE_BUF;
 
 /// A pipe, closed with this: its two ends.
 pub(super) struct Pipe([i32; 2]);
@@ -1065,8 +1066,10 @@ pub(super) fn poked(rest: &str) -> Result<usize, String> {
     while done < bytes.len() {
         let at = address.wrapping_add(done);
         let length = piece(at, bytes.len() - done);
-        unsafe { libc::write(pipe.0[1], bytes[done..].as_ptr().cast(), length) };
-        if unsafe { libc::read(pipe.0[0], at as *mut libc::c_void, length) } != length as isize {
+        // With less in the pipe, the read would wait for the rest.
+        if unsafe { libc::write(pipe.0[1], bytes[done..].as_ptr().cast(), length) } != length as isize
+            || unsafe { libc::read(pipe.0[0], at as *mut libc::c_void, length) } != length as isize
+        {
             break;
         }
         done += length;
@@ -1760,4 +1763,24 @@ pub(super) fn quoted(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    /// Memory goes through the pipe whole from near the end of a page, where
+    /// a short piece comes first: a pipe of macOS stays as small as its first
+    /// write once the pipes of the system hold 16 MiB, and the thread that
+    /// writes a longer one is the one that would read it.
+    #[test]
+    fn a_short_piece_first_leaves_room_for_the_next() {
+        let mut memory: Vec<u8> = (0..32_768_u32).map(|n| (n % 90) as u8).collect();
+        let start = memory.as_ptr().align_offset(4096) + 4096 - 100;
+        let (address, count) = (memory[start..].as_ptr() as usize, 100 + 2 * 4096);
+        assert!(super::peek(address, count) == memory[start..start + count]);
+        let hex = "5a".repeat(count);
+        let address = memory[start..].as_mut_ptr() as usize;
+        assert_eq!(super::poked(&format!("{address} {hex}")), Ok(count));
+        assert!(memory[start..start + count].iter().all(|&byte| byte == 0x5a));
+        assert_ne!(memory[start + count], 0x5a, "past what was asked, where every byte was under 90");
+    }
 }
