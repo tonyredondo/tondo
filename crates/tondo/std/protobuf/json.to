@@ -189,7 +189,10 @@ pub fn JsonWriter.message[T: Message](self, value: T): !ProtobufError {
 pub fn JsonWriter.timestamp(self, value: __time.DateTime) {
     let nanoseconds = value.sinceEpoch().nanoseconds()
     let fraction = ((nanoseconds % 1_000_000_000) + 1_000_000_000) % 1_000_000_000
-    serialization.Sink.text(self.json, "{value.format("%Y-%m-%dT%H:%M:%S")}{fractionText(fraction)}Z")
+    serialization.Sink.text(
+        self.json,
+        "{value.format("%Y-%m-%dT%H:%M:%S")}{fractionText(fraction)}Z",
+    )
 }
 
 /// A `google.protobuf.Duration`, in seconds with 0, 3, 6 or 9 digits:
@@ -198,7 +201,10 @@ pub fn JsonWriter.duration(self, value: __time.Duration) {
     let nanoseconds = value.nanoseconds()
     let sign = if nanoseconds < 0 { "-" } else { "" }
     let magnitude = nanoseconds.abs()
-    serialization.Sink.text(self.json, "{sign}{magnitude / 1_000_000_000}{fractionText(magnitude % 1_000_000_000)}s")
+    serialization.Sink.text(
+        self.json,
+        "{sign}{magnitude / 1_000_000_000}{fractionText(magnitude % 1_000_000_000)}s",
+    )
 }
 
 /// A `google.protobuf.Value`, `Struct` or `ListValue`: the JSON it holds.
