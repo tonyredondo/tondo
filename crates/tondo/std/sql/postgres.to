@@ -963,11 +963,14 @@ fn postgresValue(oid: Int, bytes: Array[Byte]): Value ! SqlError {
                 if dimensions < 0 or dimensions > MostDimensions {
                     fail unread("an array")
                 }
+                var at = 12 + dimensions * 8
+                if at > bytes.length() {
+                    fail unread("an array")
+                }
                 var sizes: Array[Int] = []
                 for index in 0..dimensions {
                     sizes.push(bigEndian(bytes, 12 + index * 8, 4))
                 }
-                var at = 12 + dimensions * 8
                 // One without values has no dimensions, or one of size 0 where
                 // it was an `int2vector` or `oidvector`. The dimensions around
                 // a size of 0 take no bytes, so nothing would bound them.

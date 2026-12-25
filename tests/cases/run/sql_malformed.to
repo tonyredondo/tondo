@@ -198,6 +198,8 @@ fn fromPostgres(): Array[Answer] {
         let array = joined([big(dimensions, 4), big(0, 4), big(23, 4), sizes])
         all.push(rowOf("an array of {dimensions} by {size}", 1007, cell(array)))
     }
+    let sizes = [1, 0, 23].map(value => big(value, 4))
+    all.push(rowOf("an array cut before its sizes", 1007, cell(joined(sizes))))
     let element = [1, 0, 23, 1, 1, 400].map(value => big(value, 4))
     all.push(rowOf("an element cut", 1007, cell(joined(element))))
     all
@@ -290,6 +292,7 @@ fn main(): !net.NetError {
 // expect-stdout: an array of 1 by -1: Connection: the server sent an array that does not read
 // expect-stdout: an array of 6 by 0: Decode: a row is not a value of the type: expected a string, found a list at $
 // expect-stdout: an array of 1 by 0: Decode: a row is not a value of the type: expected a string, found a list at $
+// expect-stdout: an array cut before its sizes: Connection: the server sent an array that does not read
 // expect-stdout: an element cut: Connection: the server sent an array that does not read
 // expect-stdout: iterations: Connection: the server asks for 4294967295 iterations of SCRAM-SHA-256, and tondo computes up to 10000000: set the password again with a lower `scram_iterations`
 // expect-stdout: no proof: Connection: the server did not prove that it knows the password
