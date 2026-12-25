@@ -376,9 +376,16 @@ impl Builder {
                     self.push(INT, line, column)?.int = int;
                 } else if is_integer(&value) {
                     // Too large for an `Int`: kept as written.
-                    self.push(NUMBER, line, column)?.text = value.into_owned();
+                    self.push(NUMBER, line, column)?.text = digits_of(&value);
                 } else {
-                    self.push(FLOAT, line, column)?.float = value.parse().unwrap_or(0.0);
+                    match value.parse().unwrap_or(0.0) {
+                        // Too large for a `Float`: kept as written too, for
+                        // the type it is read as to refuse.
+                        float if f64::is_infinite(float) => {
+                            self.push(NUMBER, line, column)?.text = digits_of(&value);
+                        }
+                        float => self.push(FLOAT, line, column)?.float = float,
+                    }
                 }
             }
             "float" | ""
@@ -517,6 +524,23 @@ fn is_number(text: &str) -> bool {
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
     exponent_ok && digits(whole) && digits(fraction) && !(whole.is_empty() && fraction.is_empty())
+}
+
+/// A decimal number of the core schema as JSON writes it, which a
+/// `json.Number` holds: `+.5e400` is `0.5e400`, and `007.` is `7`.
+fn digits_of(number: &str) -> String {
+    let (sign, body) = match number.strip_prefix('-') {
+        Some(body) => ("-", body),
+        None => ("", number.strip_prefix('+').unwrap_or(number)),
+    };
+    let (mantissa, exponent) = body.split_at(body.find(['e', 'E']).unwrap_or(body.len()));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let whole = match whole.trim_start_matches('0') {
+        "" => "0",
+        whole => whole,
+    };
+    let point = if fraction.is_empty() { "" } else { "." };
+    format!("{sign}{whole}{point}{fraction}{exponent}")
 }
 
 /// The documents of `text` as events, or the first failure.

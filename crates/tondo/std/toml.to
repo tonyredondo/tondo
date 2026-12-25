@@ -349,6 +349,7 @@ impl serialization.Source for Reader {
             10 => serialization.Event.BeginMap
             11 => serialization.Event.EndMap
             12 => serialization.Event.Key(tomlnative.text(self.native))
+            -2 => fail self.error(serialization.ErrorKind.Range)
             _ => fail self.error(serialization.ErrorKind.Syntax)
         }
         event

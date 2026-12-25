@@ -123,10 +123,15 @@ pub fn scalar(kind: __reflect.PrimitiveKind, written: String): __reflect.Value !
             .parse(written)
             .ok()
             .map(v => __reflect.valueOf(v))
-        __reflect.PrimitiveKind.Float => Float.parse(written).ok().map(v => __reflect.valueOf(v))
+        __reflect.PrimitiveKind.Float => Float
+            .parse(written)
+            .ok()
+            .filter(v => v.isFinite() or not digits(written))
+            .map(v => __reflect.valueOf(v))
         __reflect.PrimitiveKind.Float32 => Float32
             .parse(written)
             .ok()
+            .filter(v => v.isFinite() or not digits(written))
             .map(v => __reflect.valueOf(v))
         _ => none
     }
@@ -134,6 +139,12 @@ pub fn scalar(kind: __reflect.PrimitiveKind, written: String): __reflect.Value !
         some(value) => value
         none => fail "expected {primitive(kind)}"
     }
+}
+
+/// Whether a text that reads as a float is a number's, and not `inf`: one too
+/// large for the type is no infinity.
+fn digits(written: String): Bool {
+    written.chars().any(c => c.isDigit())
 }
 
 /// What a primitive type is, for messages: "an integer".
@@ -259,8 +270,9 @@ pub fn fromJson(
             __json.Value.Array(_) => "an array"
             __json.Value.Object(_) => "an object"
         }
-        if found == "a number" and expected == "an integer" {
-            "`{place}` should be an integer that fits `{info}`, and is a number that does not"
+        // One of the kind expected does not fit the type.
+        if found == "a number" and (expected == "an integer" or expected == "a number") {
+            "`{place}` should be {expected} that fits `{info}`, and is a number that does not"
         } else {
             "`{place}` should be {expected}, and is {found}"
         }

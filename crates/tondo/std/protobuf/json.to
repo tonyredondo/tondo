@@ -611,7 +611,14 @@ pub fn JsonReader.uint64(self, value: __json.Value, path: String): UInt ! Protob
 /// `"-Infinity"`.
 pub fn JsonReader.double(self, value: __json.Value, path: String): Float ! ProtobufError {
     match value {
-        __json.Value.Number(number) => number.toFloat()
+        __json.Value.Number(_) => match value.asFloat() {
+            some(number) => number
+            none => fail jsonError(
+                serialization.ErrorKind.Range,
+                path,
+                "the number does not fit a `double`",
+            )
+        }
         __json.Value.Text("NaN") => Float.NaN
         __json.Value.Text("Infinity") => Float.Infinity
         __json.Value.Text("-Infinity") => -Float.Infinity

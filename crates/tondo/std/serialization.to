@@ -906,14 +906,38 @@ impl Decode for Float {
             Event.Float(value) => value
             Event.Int(value) => Float(value)
             // A number a format read is valid; its text needs no checking.
-            Event.Number(digits) => serialtext.parseFloat(digits)
+            Event.Number(digits) => {
+                let value = serialtext.parseFloat(digits)
+                if value.isInfinite() {
+                    fail outOfRange(input, "Float")
+                }
+                value
+            }
             Event.Untyped(text) => match Float.parse(text.trim()) {
-                ok(value) => value
+                ok(value) => {
+                    if value.isInfinite() and hasDigits(text) {
+                        fail outOfRange(input, "Float")
+                    }
+                    value
+                }
                 err(_) => fail input.mismatch(first, "a number")
             }
             _ => fail input.mismatch(first, "a number")
         }
     }
+}
+
+/// The error of a finite number that a `name` would round to an infinity.
+fn outOfRange[S: Source](input: S, name: String): Error {
+    input.failure(
+        ErrorKind.Range,
+        "expected a number that fits `{name}`, found one out of its range",
+    )
+}
+
+/// Whether a text that reads as a float is a number's, and not `inf`.
+fn hasDigits(text: String): Bool {
+    text.chars().any(c => c.isDigit())
 }
 
 /// A finite `Float32` is its shortest digits, as `0.1`, which a text
@@ -929,11 +953,21 @@ impl Decode for Float32 {
         // A number's digits round once, to 32 bits.
         match first {
             Event.Number(digits) => match Float32.parse(digits) {
-                ok(value) => return value
+                ok(value) => {
+                    if value.isInfinite() {
+                        fail outOfRange(input, "Float32")
+                    }
+                    return value
+                }
                 err(_) => {}
             }
             Event.Untyped(text) => match Float32.parse(text.trim()) {
-                ok(value) => return value
+                ok(value) => {
+                    if value.isInfinite() and hasDigits(text) {
+                        fail outOfRange(input, "Float32")
+                    }
+                    return value
+                }
                 err(_) => {}
             }
             _ => {}
@@ -941,10 +975,7 @@ impl Decode for Float32 {
         let value = Decode.decode[Float](input, first)?
         match Float32(value) {
             ok(single) => single
-            err(_) => fail input.failure(
-                ErrorKind.Range,
-                "expected a number that fits `Float32`, found one out of its range",
-            )
+            err(_) => fail outOfRange(input, "Float32")
         }
     }
 }

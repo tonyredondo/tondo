@@ -21326,3 +21326,25 @@ Refused:
   would reach `Value.to()`, `set` and `convert`.
 - **To give up the newtype and read what it wraps.** The method or the record that
   takes it asks for the newtype.
+
+## A number too large for a float is an error
+
+`4242e400` read into a `Float` was an infinity in JSON, YAML, XML and the JSON of
+protobuf, and `4242e300` one in a `Float32` of JSON and XML. TOML refused the
+first with its parser's words, and MessagePack and CBOR a `Float` past a
+`Float32`. An infinity that nobody wrote goes on through every sum, so each
+format says now that the number is out of the range of the type, as `Range`, as
+an integer that does not fit does, and the conversion of a `Float` into a
+`Float32` in the language. The arguments of a tool of `std.mcp` and of a field of
+`std.graphql` hold to the same, and `json.Value.asFloat()` gives `none`, as
+`asInt()` does for an integer that does not fit. The command line refuses one
+too, `--rate 1e400`, and takes `inf`, which says what it is. What YAML writes in a
+way of its own, `+1e400` or `.5e400`, a `json.Value` has as JSON writes it.
+
+An infinity that the format has is one: `inf` in TOML and the binary ones. YAML's
+`.inf` stays an error, and a number too small stays zero, which is the nearest
+float.
+
+`json.Number.toFloat()` gives the nearest `Float`, an infinity too, as its result
+has no place for an error: `text()` has the digits. `Float.parse` reads a text of
+the program and not of a format, and stays.

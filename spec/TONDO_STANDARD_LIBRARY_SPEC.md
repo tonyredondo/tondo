@@ -3423,7 +3423,8 @@ pub trait Decode {
   un float. Un `Float32` finito se escribe con `number` y sus dígitos más
   cortos, `0.1`, y otro con `float`.
 - `Decode` acepta para un número cualquiera de `Int`, `Float` y `Number`, y para
-  un entero da `Range` cuando no cabe en su tipo.
+  un entero da `Range` cuando no cabe en su tipo, y para un float, cuando es
+  finito y se redondearía a infinito.
 - `Untyped` es el escalar de un formato que no tiene tipos, como XML: cada
   escalar lo lee de su texto. Un número, sin el espacio de alrededor; un
   `Bool`, de `true`, `false`, `1` o `0`; un texto, tal cual; una fecha, de

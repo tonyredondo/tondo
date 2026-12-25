@@ -1,0 +1,191 @@
+// A number too large for the float it is read into is the error `Range` in
+// every format, and never an infinity in silence. What a format writes as
+// an infinity is one, and a number too small is zero.
+import std.cbor
+import std.cli
+import std.console
+import std.graphql
+import std.json
+import std.messagepack
+import std.protobuf
+import std.serialization
+import std.toml
+import std.xml
+import std.yaml
+
+type Wide = {
+    a: Float
+}
+
+type Narrow = {
+    a: Float32
+}
+
+type Reading = {
+    @protobuf.Field(1)
+    a: Float = 0.0
+    @protobuf.Field(2)
+    b: Float32 = 0.0
+}
+
+type Options = {
+    wide: Float = 1.0
+    narrow: Float32 = 1.0
+}
+
+pub type Query = {}
+
+pub fn Query.wide(self, a: Float): String {
+    "{a}"
+}
+
+pub fn Query.narrow(self, a: Float32): String {
+    "{a}"
+}
+
+fn told[T: Display](format: String, read: T ! serialization.Error) {
+    let said = match read {
+        ok(value) => "{value}"
+        err(error) => "{error.kind}: {error.message}"
+    }
+    console.println("{format}: {said}")
+}
+
+/// As `told`, of XML, whose error has the kind only of its syntax.
+fn toldXml[T: Display](format: String, read: T ! xml.XmlError) {
+    let said = match read {
+        ok(value) => "{value}"
+        err(error) => "{error}"
+    }
+    console.println("{format}: {said}")
+}
+
+fn main() {
+    for number in ["4242e400", "-4242e400", "4242e300", "1e-400"] {
+        console.println("-- {number}")
+        let object = "{{\"a\": {number}}}"
+        told("json", json.decode[Wide](object).map(it => it.a))
+        told("json 32", json.decode[Narrow](object).map(it => it.a))
+        told("yaml", yaml.decode[Wide]("a: {number}").map(it => it.a))
+        told("yaml 32", yaml.decode[Narrow]("a: {number}").map(it => it.a))
+        told("toml", toml.decode[Wide]("a = {number}").map(it => it.a))
+        told("toml 32", toml.decode[Narrow]("a = {number}").map(it => it.a))
+        toldXml("xml", xml.decode[Wide]("<Wide><a>{number}</a></Wide>").map(it => it.a))
+        toldXml("xml 32", xml.decode[Narrow]("<Narrow><a>{number}</a></Narrow>").map(it => it.a))
+        for field in ["a", "b"] {
+            match protobuf.fromJson[Reading]("{{\"{field}\": {number}}}") {
+                ok(read) => console.println("protobuf {field}: {read}")
+                err(error) => console.println("protobuf {field}: {error}")
+            }
+        }
+        console.println("json.Value: {(json.parse(number) ?? json.Value.Null).asFloat()}")
+        let schema = graphql.schema(Query {})
+        for field in ["wide", "narrow"] {
+            let answer = schema.execute("{{ {field}(a: {number}) }}")
+            console.println("{json.encode[json.Value](answer).expect("a response")}")
+        }
+    }
+    // YAML writes a number in more ways than JSON, and a `json.Value` has it
+    // as JSON does.
+    console.println("-- yaml as json")
+    for number in ["+4242e400", ".5e400", "-007.e400", "1.50E400", "+0099999999999999999999"] {
+        let text = json.encode(yaml.decode[json.Value](number) ?? json.Value.Null) ?? "?"
+        console.println("{text} {json.parse(text).isOk()}")
+    }
+    console.println("-- command line")
+    for args in [["--wide", "4242e400"], ["--narrow", "4242e300"], ["--wide", "inf"]] {
+        match cli.parseArgs[Options](args) {
+            ok(options) => console.println("{options}")
+            err(error) => console.println("{error.message.lines().first() ?? ""}")
+        }
+    }
+    console.println("-- binary")
+    let large = Wide { a: 1e300 }
+    told("messagepack 32", messagepack.decode[Narrow](messagepack.encode(large)).map(it => it.a))
+    told("cbor 32", cbor.decode[Narrow](cbor.encode(large)).map(it => it.a))
+    let endless = Wide { a: Float.Infinity }
+    told("messagepack 32", messagepack.decode[Narrow](messagepack.encode(endless)).map(it => it.a))
+    told("cbor 32", cbor.decode[Narrow](cbor.encode(endless)).map(it => it.a))
+    console.println("-- written as infinity")
+    told("toml", toml.decode[Wide]("a = -inf").map(it => it.a))
+    told("toml 32", toml.decode[Narrow]("a = inf").map(it => it.a))
+    toldXml("xml", xml.decode[Wide]("<Wide><a>inf</a></Wide>").map(it => it.a))
+    told("yaml", yaml.decode[Wide]("a: .inf").map(it => it.a))
+}
+
+// expect-stdout: -- 4242e400
+// expect-stdout: json: Range: expected a number that fits `Float`, found one out of its range
+// expect-stdout: json 32: Range: expected a number that fits `Float32`, found one out of its range
+// expect-stdout: yaml: Range: expected a number that fits `Float`, found one out of its range
+// expect-stdout: yaml 32: Range: expected a number that fits `Float32`, found one out of its range
+// expect-stdout: toml: Range: expected a number that fits `Float`, found one out of its range
+// expect-stdout: toml 32: Range: expected a number that fits `Float`, found one out of its range
+// expect-stdout: xml: expected a number that fits `Float`, found one out of its range at /Wide (line 1, column 1)
+// expect-stdout: xml 32: expected a number that fits `Float32`, found one out of its range at /Narrow (line 1, column 1)
+// expect-stdout: protobuf a: the number does not fit a `double` at $.a
+// expect-stdout: protobuf b: the number does not fit a `double` at $.b
+// expect-stdout: json.Value: none
+// expect-stdout: {"data":null,"errors":[{"message":"the argument `a` should be a number that fits `Float`, and is a number that does not","locations":[{"line":1,"column":3}],"path":["wide"]}]}
+// expect-stdout: {"data":null,"errors":[{"message":"the argument `a` should be a number that fits `Float32`, and is a number that does not","locations":[{"line":1,"column":3}],"path":["narrow"]}]}
+// expect-stdout: -- -4242e400
+// expect-stdout: json: Range: expected a number that fits `Float`, found one out of its range
+// expect-stdout: json 32: Range: expected a number that fits `Float32`, found one out of its range
+// expect-stdout: yaml: Range: expected a number that fits `Float`, found one out of its range
+// expect-stdout: yaml 32: Range: expected a number that fits `Float32`, found one out of its range
+// expect-stdout: toml: Range: expected a number that fits `Float`, found one out of its range
+// expect-stdout: toml 32: Range: expected a number that fits `Float`, found one out of its range
+// expect-stdout: xml: expected a number that fits `Float`, found one out of its range at /Wide (line 1, column 1)
+// expect-stdout: xml 32: expected a number that fits `Float32`, found one out of its range at /Narrow (line 1, column 1)
+// expect-stdout: protobuf a: the number does not fit a `double` at $.a
+// expect-stdout: protobuf b: the number does not fit a `double` at $.b
+// expect-stdout: json.Value: none
+// expect-stdout: {"data":null,"errors":[{"message":"the argument `a` should be a number that fits `Float`, and is a number that does not","locations":[{"line":1,"column":3}],"path":["wide"]}]}
+// expect-stdout: {"data":null,"errors":[{"message":"the argument `a` should be a number that fits `Float32`, and is a number that does not","locations":[{"line":1,"column":3}],"path":["narrow"]}]}
+// expect-stdout: -- 4242e300
+// expect-stdout: json: 4.242e303
+// expect-stdout: json 32: Range: expected a number that fits `Float32`, found one out of its range
+// expect-stdout: yaml: 4.242e303
+// expect-stdout: yaml 32: Range: expected a number that fits `Float32`, found one out of its range
+// expect-stdout: toml: 4.242e303
+// expect-stdout: toml 32: Range: expected a number that fits `Float32`, found one out of its range
+// expect-stdout: xml: 4.242e303
+// expect-stdout: xml 32: expected a number that fits `Float32`, found one out of its range at /Narrow (line 1, column 1)
+// expect-stdout: protobuf a: Reading { a: 4.242e303, b: 0.0 }
+// expect-stdout: protobuf b: the number does not fit a `float` at $.b
+// expect-stdout: json.Value: some(4.242e303)
+// expect-stdout: {"data":{"wide":"4.242e303"}}
+// expect-stdout: {"data":null,"errors":[{"message":"the argument `a` should be a number that fits `Float32`, and is a number that does not","locations":[{"line":1,"column":3}],"path":["narrow"]}]}
+// expect-stdout: -- 1e-400
+// expect-stdout: json: 0.0
+// expect-stdout: json 32: 0.0
+// expect-stdout: yaml: 0.0
+// expect-stdout: yaml 32: 0.0
+// expect-stdout: toml: 0.0
+// expect-stdout: toml 32: 0.0
+// expect-stdout: xml: 0.0
+// expect-stdout: xml 32: 0.0
+// expect-stdout: protobuf a: Reading { a: 0.0, b: 0.0 }
+// expect-stdout: protobuf b: Reading { a: 0.0, b: 0.0 }
+// expect-stdout: json.Value: some(0.0)
+// expect-stdout: {"data":{"wide":"0.0"}}
+// expect-stdout: {"data":{"narrow":"0.0"}}
+// expect-stdout: -- yaml as json
+// expect-stdout: 4242e400 true
+// expect-stdout: 0.5e400 true
+// expect-stdout: -7e400 true
+// expect-stdout: 1.50E400 true
+// expect-stdout: 99999999999999999999 true
+// expect-stdout: -- command line
+// expect-stdout: error: --wide: `4242e400` is not a number
+// expect-stdout: error: --narrow: `4242e300` is not a number
+// expect-stdout: Options { wide: inf, narrow: 1.0 }
+// expect-stdout: -- binary
+// expect-stdout: messagepack 32: Range: expected a number that fits `Float32`, found one out of its range
+// expect-stdout: cbor 32: Range: expected a number that fits `Float32`, found one out of its range
+// expect-stdout: messagepack 32: inf
+// expect-stdout: cbor 32: inf
+// expect-stdout: -- written as infinity
+// expect-stdout: toml: -inf
+// expect-stdout: toml 32: inf
+// expect-stdout: xml: inf
+// expect-stdout: yaml: Syntax: a number is not finite

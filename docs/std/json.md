@@ -442,7 +442,7 @@ pub fn Value.asFloat(self): Float?
 ```
 
 The number as the nearest `Float`, or `none` when the value is not a
-number.
+number, or is one too large for a `Float`.
 
 #### Value.asBool
 
@@ -512,7 +512,7 @@ The number as an `Int`, when it is an integer that fits.
 pub fn Number.toFloat(self): Float
 ```
 
-The nearest `Float`.
+The nearest `Float`, an infinity for a number too large for one.
 
 ### ErrorKind
 

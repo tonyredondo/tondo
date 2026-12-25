@@ -85,7 +85,7 @@ pub fn Number.toInt(self): Int? {
     none
 }
 
-/// The nearest `Float`.
+/// The nearest `Float`, an infinity for a number too large for one.
 pub fn Number.toFloat(self): Float {
     jsonnative.parseFloat(self.digits)
 }
@@ -176,10 +176,10 @@ pub fn Value.asInt(self): Int? {
 }
 
 /// The number as the nearest `Float`, or `none` when the value is not a
-/// number.
+/// number, or is one too large for a `Float`.
 pub fn Value.asFloat(self): Float? {
     match self {
-        Value.Number(digits) => digits.toFloat()
+        Value.Number(digits) => some(digits.toFloat()).filter(value => value.isFinite())
         _ => none
     }
 }

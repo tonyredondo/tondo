@@ -23,6 +23,12 @@ const BEGIN_MAP: i64 = 10;
 const END_MAP: i64 = 11;
 const KEY: i64 = 12;
 const ERROR: i64 = -1;
+/// The failure is a float's number out of its range.
+const RANGE: i64 = -2;
+
+/// What such a failure says, and the parser's own words for it.
+const OUT_OF_RANGE: &str = "expected a number that fits `Float`, found one out of its range";
+const OVERFLOWED: &str = "floating-point number overflowed";
 
 struct Event {
     code: i64,
@@ -73,9 +79,10 @@ pub unsafe extern "C" fn tondo_rt_toml_parse(
                 let at = failure.span().map_or(0, |span| span.start);
                 // Past the parser's own bound, which is the ceiling, the
                 // document nests deeper than the limits too: they speak.
-                let message = match failure.message().contains("max recursion depth") {
-                    true => deeper(),
-                    false => failure.message().trim_end().to_string(),
+                let message = match failure.message().trim_end() {
+                    said if said.contains("max recursion depth") => deeper(),
+                    OVERFLOWED => OUT_OF_RANGE.to_string(),
+                    said => said.to_string(),
                 };
                 error = Some((message, at, "$".to_string()));
             }
@@ -171,13 +178,13 @@ fn value(value: &Value, at: usize, events: &mut Vec<Event>) {
     }
 }
 
-/// The next event's code, `END` after the document, or `ERROR`.
+/// The next event's code, `END` after the document, or `ERROR` or `RANGE`.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_toml_next(object: *mut NativeObject) -> i64 {
     let Some(reader) = reader(object) else { return ERROR };
     let mut reader = reader.lock().unwrap_or_else(|e| e.into_inner());
-    if reader.error.is_some() {
-        return ERROR;
+    if let Some((message, ..)) = &reader.error {
+        return if message == OUT_OF_RANGE { RANGE } else { ERROR };
     }
     if reader.read == reader.events.len() {
         return END;
