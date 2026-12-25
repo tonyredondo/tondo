@@ -1747,7 +1747,14 @@ fn a_reload_s_stop_is_its_tool_s() {
     // `other` closed before it reads what `last` asks.
     let mut last = Tool::of(&server);
     assert!(last.ask("info")["pid"].is_number());
+    let copy = other.0.get_ref().try_clone().unwrap();
     drop(other);
+    // Until no copy is left: a child that another test starts has one until it
+    // runs its own program. Meanwhile the stop is still that connection's.
+    assert_eq!(last.ask("barrier")["error"], another);
+    drop(copy);
+    let stopped = || (last.ask("barrier")["error"] != another).then_some(());
+    common::until("the end of the stop of a tool that is gone", stopped);
     assert_eq!(last.held().len(), 1);
     assert_eq!(last.ask("release")["released"], true);
     let (done, said) = reload(&dir, &server.pid());
