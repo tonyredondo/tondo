@@ -52,7 +52,7 @@ type Polite = {}
 
 impl api.Greeter for Polite {
     fn greet(self, name: String): String ! plugin.Error {
-        "good morning, {name}"
+        if name == "?" { "{env.processId()}" } else { "good morning, {name}" }
     }
 
     fn note(self, note: api.Note, times: Int): Array[String] ! (api.Refusal | plugin.Error) {
@@ -139,8 +139,30 @@ fn main() {
             spawn detached asksAsItEnds(process.command(args[1], "--serve", args[2]), ready)
             _ = readies.receive()
         }
+        "--cut" => match api.GreeterPlugin.start(process.command(args[1], "--serve", args[2])) {
+            ok(started) => cut(started)
+            err(error) => console.println("{error}")
+        }
         _ => console.println("--serve, --library or --program")
     }
+}
+
+/// A call cut in the middle of its request, which is more than a pipe takes
+/// of a plugin that is stopped, and then one that it answers.
+fn cut(plugged: api.GreeterPlugin) {
+    let pid = plugged.greet("?") ?? ""
+    signaled("STOP", pid)
+    // Time is what is under test: nothing but its end ends this call.
+    let stopped = within time.milliseconds(200) {
+        plugged.greet("x".repeat(4 * 1024 * 1024))
+    }
+    signaled("CONT", pid)
+    console.println("cut {stopped.isErr()}")
+    console.println("{within time.minutes(10) { plugged.greet("Ada") }}")
+}
+
+fn signaled(signal: String, pid: String) {
+    _ = process.shell("kill -{signal} {pid}").run()
 }
 
 /// Asks a plugin once `main` returned: one it had, and one it starts then.
@@ -230,6 +252,17 @@ fn a_contract_crosses_to_a_library_and_to_a_program_alike() {
     assert_eq!(status, 0, "{err}");
     let ended = run(&app, &["--program", app.to_str().unwrap(), marker.to_str().unwrap()]);
     assert!(ended.ends_with("ended\n"), "{ended}");
+}
+
+/// The rest of a request whose call was cancelled in the middle of its write
+/// still goes, so that the next one starts where the plugin reads one.
+#[test]
+fn a_call_cut_in_its_request_leaves_the_next_one_whole() {
+    let dir = scratch("plugins-cut");
+    let (app, _) = built(&dir, CONTRACT);
+    let marker = dir.join("ended");
+    let said = run(&app, &["--cut", app.to_str().unwrap(), marker.to_str().unwrap()]);
+    assert_eq!(said, "cut true\nok(good morning, Ada)\n");
 }
 
 /// Once `main` returned, a cleanup still has the plugin it had, as what reads
