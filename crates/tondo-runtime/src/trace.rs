@@ -1145,11 +1145,12 @@ const FREED_BLOCK: &str = " that was freed: a bug of tondo's, or of C code the p
 /// What a fault is: memory touched that should not be, an abort, an illegal
 /// instruction, an arithmetic fault, and a trap, which C code and the
 /// system's allocator reach to end a program on purpose (`brk`, `int3`).
-const FAULTS: [i32; 6] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT, libc::SIGILL, libc::SIGFPE, libc::SIGTRAP];
+pub(crate) const FAULTS: [i32; 6] =
+    [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT, libc::SIGILL, libc::SIGFPE, libc::SIGTRAP];
 
 /// The handlers there were before, which in a library get the faults that
-/// are not its own: written while `INSTALLED` is not set, under `INSTALLING`,
-/// and read by the handler once it is.
+/// are not its own: written under `INSTALLING`, while `INSTALLED` is not set
+/// or as another library ends (`handlers`), and read by the handler.
 struct Previous(std::cell::UnsafeCell<[libc::sigaction; 6]>);
 
 unsafe impl Sync for Previous {}
@@ -1177,7 +1178,9 @@ pub(crate) fn guard_thread(runtime: bool, kept: &crate::tasks::Kept) {
                 libc::sigemptyset(&mut action.sa_mask);
                 let previous = &mut *PREVIOUS.0.get();
                 for (signal, previous) in FAULTS.into_iter().zip(previous) {
-                    libc::sigaction(signal, &action, previous);
+                    if !crate::handlers::serves_again(signal, false) {
+                        libc::sigaction(signal, &action, previous);
+                    }
                 }
             }
             INSTALLED.store(true, Ordering::Release);
@@ -1212,8 +1215,8 @@ pub(crate) fn guard_thread(runtime: bool, kept: &crate::tasks::Kept) {
     }
 }
 
-/// At a library's end: the handlers there were before come back, where the
-/// runtime's are still those installed.
+/// At a library's end: the handlers there were before come back
+/// (`handlers::leave`).
 pub(crate) fn give_back_handlers() {
     let _installing = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
     if !INSTALLED.load(Ordering::Acquire) {
@@ -1222,11 +1225,7 @@ pub(crate) fn give_back_handlers() {
     unsafe {
         let previous = &*PREVIOUS.0.get();
         for (signal, previous) in FAULTS.into_iter().zip(previous) {
-            let mut current: libc::sigaction = std::mem::zeroed();
-            libc::sigaction(signal, std::ptr::null(), &mut current);
-            if current.sa_sigaction == fault as *const () as usize {
-                libc::sigaction(signal, previous, std::ptr::null_mut());
-            }
+            crate::handlers::leave(signal, fault as *const () as usize, previous);
         }
     }
     INSTALLED.store(false, Ordering::Release);
@@ -1235,17 +1234,27 @@ pub(crate) fn give_back_handlers() {
     crate::signals::handlers_out();
 }
 
+/// Runs `change` on the handler there was before that of `signal`, if it is
+/// installed and no other thread changes them.
+pub(crate) fn kept(signal: i32, change: impl FnOnce(&mut libc::sigaction) -> i32) -> Option<i32> {
+    let _installing = crate::handlers::unless_busy(&INSTALLING)?;
+    let index = FAULTS.iter().position(|&s| s == signal)?;
+    // Also after an end that left it.
+    (INSTALLED.load(Ordering::Acquire) || crate::handlers::left(signal))
+        .then(|| change(unsafe { &mut (&mut *PREVIOUS.0.get())[index] }))
+}
+
 /// Hands a fault to the handler there was before, as if it had come to it:
 /// with none, or with one that is ignored, which the system does not ignore
 /// of an instruction, it ends the process.
 unsafe fn forward(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
     let Some(index) = FAULTS.iter().position(|&s| s == signal) else { return };
-    if !INSTALLED.load(Ordering::Acquire) {
+    if !INSTALLED.load(Ordering::Acquire) && !crate::handlers::left(signal) {
         return;
     }
-    let previous = unsafe { (*PREVIOUS.0.get())[index] };
     unsafe {
-        match previous.sa_sigaction {
+        let previous = AtomicUsize::from_ptr(&raw mut (*PREVIOUS.0.get())[index].sa_sigaction);
+        match previous.load(Ordering::SeqCst) {
             libc::SIG_IGN if comes_once(signal, info) => {}
             // The instruction faults again, or the signal comes again, and
             // ends the process as it would have.
@@ -1257,14 +1266,7 @@ unsafe fn forward(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c
                     libc::raise(signal);
                 }
             }
-            handler if previous.sa_flags & libc::SA_SIGINFO != 0 => {
-                let handler: extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void) = std::mem::transmute(handler);
-                handler(signal, info, context);
-            }
-            handler => {
-                let handler: extern "C" fn(i32) = std::mem::transmute(handler);
-                handler(signal);
-            }
+            handler => crate::handlers::call(handler, signal, info, context),
         }
     }
 }
@@ -1485,7 +1487,7 @@ unsafe fn hosts(here: Option<&crate::tasks::Here>, signal: i32, info: *const lib
 /// deadline (`crate::diagnostics::crash_dump`). For a lock nobody foresaw,
 /// a watchdog ends the process by the fault's signal after `WATCH`
 /// seconds. A fault inside this report ends it at once, by the first's.
-extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
     // Counted while it runs the library's code, for a library's end, which
     // gives the handlers back and then waits until none runs.
     let handling = crate::signals::Handling::begin();

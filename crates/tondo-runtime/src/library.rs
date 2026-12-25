@@ -120,7 +120,14 @@ pub unsafe extern "C" fn tondo_rt_library_open(path: *const Str, global: bool, u
     let scope = if global { libc::RTLD_GLOBAL } else { libc::RTLD_LOCAL };
     let opened = crate::io::host(true, move || {
         let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | scope) };
-        if handle.is_null() { Err(said()) } else { Ok((handle as usize, tondo_stop(handle as usize, &name))) }
+        if handle.is_null() {
+            return Err(said());
+        }
+        let stop = tondo_stop(handle as usize, &name);
+        if stop.is_some() {
+            unsafe { super::handlers::loaded_by_program(handle) };
+        }
+        Ok((handle as usize, stop))
     });
     native::new(match opened {
         Ok((handle, stop)) => {

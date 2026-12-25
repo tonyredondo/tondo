@@ -6795,6 +6795,40 @@ library ends, stays, and a later call or load starts it again, which its tests c
 musl's `__cxa_finalize` runs nothing either, the runtime keeps what it registered for the end of
 the process and runs it itself at the stop, once.
 
+## Libraries of Tondo in one process end in any order
+
+Each library puts its handlers of signals over the ones it finds, and its end gave them back only
+where its own were still in place. Of two libraries, the first to come, ended first, found the
+other's there and was unloaded; the second then put back the handler it had found, the first's, and
+the host's SIGSEGV, SIGBUS and SIGABRT went to code no longer there.
+
+An ending library now looks for its handler from the one in place down. Each library publishes
+`tondo_library_handlers`, by which another asks it to keep, instead of the asker's handler, the one
+the asker had found, and the asker goes as before. Where the handler over it is not of a library of
+Tondo, as one the host set between two loads, nobody can tell whether that one calls it: it stays,
+the library stays loaded although its runtime ended, and it only passes each signal to the one
+before it. With none before, it does what the system would only where nobody's is over it: the other
+one took the signal, and does with it what it wants. A later life of the library serves from there,
+unless nobody's handler is left, and its end tries again. Never unloading any library would have been
+less, but a plugin's memory would grow with each load.
+
+A program of Tondo that loads a plugin is no stranger to it, although `dlopen` gives no handle of a
+program: as it loads the plugin it tells it, by the plugin's own entry, where the program's is. Its
+handlers never call the ones before, so it answers yes and has nothing to change.
+
+`dladdr` and `dlopen` with `RTLD_NOLOAD` find the library of a handler, loaded with `RTLD_LOCAL` too.
+What they do not find is a stranger, as a host's executable, even with Tondo's static library in it, or
+another namespace of `dlmopen`; and so is a library that does not know the version of the form it is
+asked in. One whose own handlers change at that moment says so rather than wait, so that two ends
+never wait for each other; after a few tries the one that asks stays.
+
+A signal that is in a library's handler on another thread at the moment it is unloaded, or a handler
+put at the moment another is taken out, is a race that this does not close, as no loader does
+(docs/pending.md, Owed now).
+
+It is the same on macOS and musl, but for the unloading: there a library with thread-local variables
+stays loaded anyway.
+
 ## `Fractional`: the numbers whose division keeps the fraction
 
 `mean` of a tensor of integers would round, so the brief gave it to tensors of floats alone, by a

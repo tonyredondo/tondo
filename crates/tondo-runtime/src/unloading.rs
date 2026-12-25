@@ -61,7 +61,10 @@ pub(crate) fn start_library(start: crate::compiled::Start) {
         crate::diagnostics::start_again();
         crate::server::copy_again();
     }
-    state.held = hold_loaded();
+    // Held since its last life, when that one left a handler.
+    if state.held == 0 {
+        state.held = hold_loaded();
+    }
     extern "C" fn flush(_: *mut u8) {
         crate::flush_stdout();
     }
@@ -117,7 +120,8 @@ pub extern "C" fn tondo_rt_library_stop() {
     }
     STARTED.store(false, Ordering::Release);
     STOPS.store(false, Ordering::SeqCst);
-    let held = std::mem::take(&mut state.held);
+    // A handler that stays needs its code.
+    let held = if crate::handlers::stays() { 0 } else { std::mem::take(&mut state.held) };
     drop(state);
     if held != 0 {
         unsafe { libc::dlclose(held as *mut libc::c_void) };

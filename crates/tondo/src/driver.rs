@@ -1422,7 +1422,7 @@ pub fn library(analysis: &Analysis, object: &[u8], dir: &Path, name: &str) -> Re
     }
     // The shared library, which publishes the functions alone.
     let mut exports: Vec<String> = program.c_api.functions.iter().map(|f| f.symbol.clone()).collect();
-    exports.extend([format!("{name}_stop"), crate::header::STOP.to_string()]);
+    exports.extend([format!("{name}_stop"), crate::header::STOP.to_string(), crate::header::HANDLERS.to_string()]);
     let product = crate::link::Product::Library { exports: &exports };
     crate::link::link(object, &archives, &runtime_args, &analysis.libraries, &dir.join(&shared), product)?;
     // The static one, whose host links what it needs.

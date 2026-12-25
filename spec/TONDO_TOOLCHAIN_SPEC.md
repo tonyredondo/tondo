@@ -1859,11 +1859,13 @@ aborto fuera de sus tareas y de su código va al handler que el proceso tenía.
 Una señal de fallo enviada al proceso, como con `kill`, va también a ese
 handler, llegue donde llegue, salvo en macOS, que no la distingue de un fallo, y
 la de un aborto.
-Cada librería contiene el runtime. La compartida solo publica sus funciones y
-la entrada que termina su runtime, así que un proceso carga varias de Tondo,
-cada una con el suyo, también un programa de Tondo con `ffi.Library` (19.3 de
-la librería estándar); de la estática, un programa enlaza una sola. `--static`
-y `--link` construyen ejecutables: con `--library` son error.
+Cada librería contiene el runtime. La compartida solo publica sus funciones,
+la entrada que termina su runtime y `tondo_library_handlers`, por la que otra
+librería de Tondo del mismo proceso retira los handlers de señal que quedaron
+debajo de los suyos, así que un proceso carga varias de Tondo, cada una con el
+suyo, también un programa de Tondo con `ffi.Library` (19.3 de la librería
+estándar); de la estática, un programa enlaza una sola. `--static` y `--link`
+construyen ejecutables: con `--library` son error.
 
 `<nombre>_stop()`, que el header declara, termina el runtime de la librería,
 para que se pueda descargar. Cada tarea suya se cancela y corre sus `defer`
@@ -1871,8 +1873,12 @@ como al cancelarse, los procesos que lanzó terminan, como al terminar un
 programa, cada thread de su runtime termina, lo que dejó para el
 final del proceso, como la salida pendiente, corre ahora y deja de estar
 registrado, cada handler de señal que instaló se quita y vuelve el que tenía
-el proceso, y lo que guardó para el thread que la llama se libera. De los
-otros threads que la llamaron se libera también lo que guardó, salvo la pila
+el proceso, y lo que guardó para el thread que la llama se libera. Varias
+librerías de Tondo terminan en cualquier orden. Si después de la librería puso
+un handler el programa, u otra librería que no es de Tondo, ese se queda,
+porque puede guardar el de esta para pasarle señales: el de esta solo pasa ya
+cada señal al que había antes, y la librería sigue cargada aunque su runtime
+terminó. De los otros threads que la llamaron se libera también lo que guardó, salvo la pila
 de señales que les puso, en la que el sistema aún puede entregarles una
 señal: queda, y una copia de la librería que se cargue después la usa. Una
 llamada de la librería en curso en otro thread termina antes, y una tarea en

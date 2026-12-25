@@ -207,7 +207,10 @@ const BUSY: u64 = u64::MAX;
 
 /// The handler of `SIGPROF`, which the processor time of the process
 /// raises every millisecond on the thread that runs.
-extern "C" fn sample(_: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+pub(crate) extern "C" fn sample(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+    if unsafe { crate::handlers::passed(signal, sample as *const () as usize, info, context) } {
+        return;
+    }
     // A handler leaves `errno` as it found it.
     #[cfg(target_os = "linux")]
     let errno = unsafe { libc::__errno_location() };
@@ -344,7 +347,7 @@ static BEFORE: Mutex<Option<libc::sigaction>> = Mutex::new(None);
 /// Installs the handler of `SIGPROF`, once until a library's end.
 pub(crate) fn install() {
     let mut before = BEFORE.lock().unwrap_or_else(|e| e.into_inner());
-    if before.is_some() {
+    if before.is_some() && (!crate::library() || crate::handlers::serves_again(libc::SIGPROF, true)) {
         return;
     }
     unsafe {
@@ -359,19 +362,23 @@ pub(crate) fn install() {
 }
 
 /// At a library's end: sampling stops, and the handler of `SIGPROF` there
-/// was before comes back, where this one is still installed.
+/// was before comes back (`handlers::leave`).
 pub(crate) fn give_back() {
     if SAMPLING.load(Ordering::SeqCst) {
         stop();
     }
-    let Some(previous) = BEFORE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-    unsafe {
-        let mut current: libc::sigaction = std::mem::zeroed();
-        libc::sigaction(libc::SIGPROF, std::ptr::null(), &mut current);
-        if current.sa_sigaction == sample as *const () as usize {
-            libc::sigaction(libc::SIGPROF, &previous, std::ptr::null_mut());
-        }
+    let mut before = BEFORE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(previous) = &*before
+        && crate::handlers::leave(libc::SIGPROF, sample as *const () as usize, previous)
+    {
+        *before = None;
     }
+}
+
+/// Runs `change` on the handler of `SIGPROF` there was before, if this one is
+/// installed and no other thread changes it.
+pub(crate) fn kept(change: impl FnOnce(&mut libc::sigaction) -> i32) -> Option<i32> {
+    crate::handlers::unless_busy(&BEFORE)?.as_mut().map(change)
 }
 
 pub(crate) fn start() {

@@ -9,6 +9,10 @@ use std::fmt::Write;
 /// which `ffi.Library` knows one and ends it before it unloads it.
 pub const STOP: &str = "tondo_library_stop";
 
+/// The entry, the runtime's own, by which another library of Tondo that ends
+/// takes its handlers of signals from under this one's.
+pub const HANDLERS: &str = "tondo_library_handlers";
+
 /// The header of the library `name`.
 pub fn header(name: &str, api: &CApi, linking: &str) -> String {
     let guard = format!("{}_H", name.to_uppercase());

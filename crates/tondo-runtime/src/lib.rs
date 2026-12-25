@@ -41,6 +41,7 @@ mod fs;
 mod functions;
 mod fuzz;
 mod grpc;
+mod handlers;
 mod heap;
 mod http;
 mod image;

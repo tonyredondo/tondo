@@ -295,8 +295,7 @@ pub(crate) fn handlers_out() {
 }
 
 /// The handlers `catch` replaced, by signal, which a library's end gives
-/// back: written under `CATCHING`, and read there, or, once `GIVEN_BACK`
-/// is set, by nothing.
+/// back: written and read under `CATCHING`.
 struct Replaced(std::cell::UnsafeCell<[Option<libc::sigaction>; 32]>);
 
 unsafe impl Sync for Replaced {}
@@ -308,7 +307,10 @@ static CATCHING: Mutex<()> = Mutex::new(());
 /// for the one given back, which gets it once this one returns.
 static GIVEN_BACK: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn caught(signal: i32) {
+pub(crate) extern "C" fn caught(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+    if unsafe { super::handlers::passed(signal, caught as *const () as usize, info, context) } {
+        return;
+    }
     let _handling = Handling::begin();
     // It may interrupt the program's thread: what it calls is not the
     // program's.
@@ -341,10 +343,17 @@ fn send(pipe: i32, signal: i32, came: u64) {
 /// replaces the first time in a library's life, for its end to give back.
 pub(crate) fn catch(signal: i32) {
     let _catching = CATCHING.lock().unwrap_or_else(|e| e.into_inner());
+    // Caught again, as in a library's next life, it is its own: from before
+    // one comes to this thread, which would raise it for good.
+    GIVEN_BACK.store(false, Ordering::SeqCst);
+    let put = unsafe { (&*REPLACED.0.get())[signal as usize].is_some() };
+    if super::library() && super::handlers::serves_again(signal, put) {
+        return;
+    }
     // As `signal` does: a call the signal interrupts goes on.
     let mut handler: libc::sigaction = unsafe { std::mem::zeroed() };
     handler.sa_sigaction = caught as *const () as libc::sighandler_t;
-    handler.sa_flags = libc::SA_RESTART;
+    handler.sa_flags = libc::SA_RESTART | libc::SA_SIGINFO;
     let mut replaced: libc::sigaction = unsafe { std::mem::zeroed() };
     unsafe {
         libc::sigemptyset(&mut handler.sa_mask);
@@ -356,8 +365,6 @@ pub(crate) fn catch(signal: i32) {
     {
         *kept = Some(replaced);
     }
-    // Caught again, as in a library's next life, it is its own.
-    GIVEN_BACK.store(false, Ordering::SeqCst);
 }
 
 /// What was started, until a library's end.
@@ -474,23 +481,27 @@ pub(crate) fn watch() -> bool {
     started.watches
 }
 
+/// Runs `change` on the handler that `signal` had before `catch`, if it is
+/// caught and no other thread changes them.
+pub(crate) fn kept(signal: i32, change: impl FnOnce(&mut libc::sigaction) -> i32) -> Option<i32> {
+    let _catching = super::handlers::unless_busy(&CATCHING)?;
+    unsafe { (&mut *REPLACED.0.get())[signal as usize].as_mut() }.map(change)
+}
+
 /// At a library's end, before the runtime's threads are joined: each
-/// handler it replaced is given back, unless another took its place since,
-/// and once none of the runtime's runs, the thread that reads the pipe
-/// ends, and the channels are let go. A signal after it is the host's.
+/// handler it replaced is given back (`handlers::leave`), and once none of
+/// the runtime's runs, the thread that reads the pipe ends, and the channels
+/// are let go. A signal after it is the host's.
 pub(crate) fn stop() {
     let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
     {
         let _catching = CATCHING.lock().unwrap_or_else(|e| e.into_inner());
         let replaced = unsafe { &mut *REPLACED.0.get() };
         for (signal, kept) in replaced.iter_mut().enumerate() {
-            let Some(previous) = kept.take() else { continue };
-            unsafe {
-                let mut current: libc::sigaction = std::mem::zeroed();
-                libc::sigaction(signal as i32, std::ptr::null(), &mut current);
-                if current.sa_sigaction == caught as *const () as libc::sighandler_t {
-                    libc::sigaction(signal as i32, &previous, std::ptr::null_mut());
-                }
+            if let Some(previous) = kept
+                && super::handlers::leave(signal as i32, caught as *const () as usize, previous)
+            {
+                *kept = None;
             }
         }
         GIVEN_BACK.store(true, Ordering::SeqCst);
