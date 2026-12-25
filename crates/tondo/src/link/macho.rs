@@ -165,6 +165,7 @@ const RECORDED: &[&str] = &[
     "dup",
     "dup2",
     "faccessat",
+    "fchdir",
     "fchmod",
     "fchown",
     "fcntl",

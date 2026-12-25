@@ -20333,3 +20333,27 @@ token starts and what it changes before it can wait. Every token of every
 document would pay for that, and the calls that take a whole value would need a
 rule for one cut in the middle. A reader that goes on only when it was cut
 between two values would work or not by where the bytes of the stream fell.
+
+## An `exec` that fails puts back what it had set
+
+Rust's `Command::exec` sets the command up on the process itself and then calls
+the system, so a program it could not find left this one with the command's
+redirections, directory and group, and with SIGPIPE's default action. All that
+the program printed after that went to the command's files.
+
+`exec()` now keeps what the command changes, as copies of the descriptors and of
+the directory, and puts it back when the call fails. A copy that the system
+refuses, with no descriptor left, fails the `exec` before anything changes.
+Looking for the program first would not do, as the system also refuses one that
+is there: not executable, of another architecture, with an interpreter that is
+missing. Until it comes back, other tasks still see the command's streams and
+directory, and SIGPIPE has its default action: a write of theirs then to who
+left ends the program.
+
+Putting back can fail too, as in a directory that the program may no longer
+enter. The rest is put back all the same, and `exec` gives `ProcessError.Host`
+in place of its own reason: a program that reads `NotFound` may go on as if
+nothing had happened, and here something did. `Host` carries no text, so both
+faults go to the program's errors, the one of the command first: `error: exec: No
+such file or directory (os error 2); the program's directory could not be put
+back: Permission denied (os error 13)`.

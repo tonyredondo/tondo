@@ -1,0 +1,37 @@
+// A program that `exec` cannot start leaves this one its output, its errors and
+// its directory, where they stayed the command's: all that it printed after that
+// went to the command's files.
+import std.console
+import std.env
+import std.fs
+import std.path
+import std.process
+
+fn main(): !fs.FsError {
+    let place = fs.createTemporaryDirectory()?
+    let before = env.currentDirectory()
+    let (out, errors) = (path.join(place, "out"), path.join(place, "errors"))
+    let command = process
+        .command("./no-such-program")
+        .directory(place)
+        .stdin(process.Input.Null)
+        .stdout(process.Output.File(out))
+        .stderr(process.Output.File(errors))
+    for _ in 0..2 {
+        match command.exec() {
+            err(error) => console.println("{error}")
+        }
+    }
+    console.eprintln("an error")
+    console.println("the same directory: {env.currentDirectory() == before}")
+    console.println(
+        "in the command's files: {fs.readText(out)?.length() + fs.readText(errors)?.length()} bytes",
+    )
+    fs.remove(place, recursive: true)?
+}
+
+// expect-stdout: not found
+// expect-stdout: not found
+// expect-stdout: the same directory: true
+// expect-stdout: in the command's files: 0 bytes
+// expect-stderr: an error

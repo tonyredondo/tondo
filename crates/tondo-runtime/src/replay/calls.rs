@@ -46,6 +46,7 @@ const NAMES: &[&str] = &[
     "epoll_wait",
     "eventfd",
     "faccessat",
+    "fchdir",
     "fchmod",
     "fcntl",
     "fcntl64",
@@ -903,6 +904,7 @@ wrap!(access(path: *const c_char, mode: c_int) -> c_int, |r| none(r));
 // resolves a `..` itself.
 wrap!(faccessat(dir: c_int, path: *const c_char, mode: c_int, flags: c_int) -> c_int, |r| none(r));
 wrap!(chdir(path: *const c_char) -> c_int, |r| none(r));
+wrap!(fchdir(dir: c_int) -> c_int, |r| none(r));
 wrap!(chmod(path: *const c_char, mode: libc::mode_t) -> c_int, |r| none(r));
 wrap!(fchmod(fd: c_int, mode: libc::mode_t) -> c_int, |r| none(r));
 wrap!(chown(path: *const c_char, user: libc::uid_t, group: libc::gid_t) -> c_int, |r| none(r));

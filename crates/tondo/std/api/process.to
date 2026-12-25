@@ -220,7 +220,8 @@ pub fn Command.grace(self, grace: time.Duration): Command
 pub fn Command.invokedAs(self, name: String): Command
 
 /// The program becomes the command's, with its environment, directory and
-/// redirections to files; it returns only when it cannot.
+/// redirections to files; it returns only when it cannot, with this one as it
+/// was, or with `Host` when something of it could not be put back.
 pub fn Command.exec(self): Never ! ProcessError
 
 /// The pipeline's first stage reading its standard input from `input`.

@@ -743,7 +743,8 @@ pub fn Command.exec(self): Never ! ProcessError
 ```
 
 The program becomes the command's, with its environment, directory and
-redirections to files; it returns only when it cannot.
+redirections to files; it returns only when it cannot, with this one as it
+was, or with `Host` when something of it could not be put back.
 
 ### Pipeline
 

@@ -10,7 +10,7 @@ use crate::array_items;
 use crate::byte_array;
 use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -1551,7 +1551,116 @@ pub unsafe extern "C" fn tondo_rt_process_exec(plan: *mut PlanObject, _out: *mut
     let _ = super::console::told(super::io::flushed());
     // The program that takes the process's place finds the terminal as this
     // one did; when it cannot start, this one goes on with it taken again.
-    error_status(&super::terminal::around(|| command.exec()))
+    error_status(&super::terminal::around(|| {
+        let before = match Before::of(stage) {
+            Ok(before) => before,
+            Err(error) => return error,
+        };
+        let error = command.exec();
+        let Err((what, why)) = before.put_back() else { return error };
+        // Changed as it is, the program is not told that all that happened is
+        // that the command is not there; and `Host` says nothing of either.
+        let _ = writeln!(std::io::stderr(), "error: exec: {error}; the program's {what} could not be put back: {why}");
+        ErrorKind::Other.into()
+    }))
+}
+
+/// What `Command::exec` sets on this process, and on the thread that calls it,
+/// before it starts the program, to put back when it cannot.
+struct Before {
+    /// Those of the standard streams that the command redirects; none for one
+    /// that was closed.
+    streams: Vec<(i32, Option<OwnedFd>)>,
+    directory: Option<OwnedFd>,
+    group: Option<libc::pid_t>,
+    /// What SIGPIPE does, which the command has by default.
+    pipe: libc::sigaction,
+    /// The thread's blocked signals, which the command has none of.
+    blocked: libc::sigset_t,
+}
+
+impl Before {
+    fn of(stage: &Stage) -> std::io::Result<Before> {
+        let redirected = [
+            !matches!(stage.stdin, None | Some(Input::Inherit)),
+            !matches!(stage.stdout, None | Some(Output::Inherit)),
+            !matches!(stage.stderr, None | Some(Output::Inherit)),
+        ];
+        let mut streams = Vec::new();
+        for fd in (0..3).filter(|&fd| redirected[fd as usize]) {
+            let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+            let kept = match copy {
+                -1 => match std::io::Error::last_os_error() {
+                    closed if closed.raw_os_error() == Some(libc::EBADF) => None,
+                    error => return Err(error),
+                },
+                copy => Some(unsafe { OwnedFd::from_raw_fd(copy) }),
+            };
+            streams.push((fd, kept));
+        }
+        let directory = match stage.directory {
+            Some(_) => Some(here()?),
+            None => None,
+        };
+        let group = stage.group.then(|| unsafe { libc::getpgrp() });
+        unsafe {
+            let (mut pipe, mut blocked) = (std::mem::zeroed(), std::mem::zeroed());
+            libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut pipe);
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut blocked);
+            Ok(Before { streams, directory, group, pipe, blocked })
+        }
+    }
+
+    /// Puts everything back, or all but what could not be, and says the first
+    /// of that and why.
+    fn put_back(self) -> Result<(), (&'static str, std::io::Error)> {
+        let mut outcome = Ok(());
+        let mut done = |what, call: &dyn Fn() -> i32| {
+            while call() == -1 {
+                let error = std::io::Error::last_os_error();
+                if !matches!(error.raw_os_error(), Some(libc::EINTR | libc::EBUSY)) {
+                    if outcome.is_ok() {
+                        outcome = Err((what, error));
+                    }
+                    return;
+                }
+            }
+        };
+        unsafe {
+            // First, as another task may be writing to who left.
+            libc::sigaction(libc::SIGPIPE, &self.pipe, std::ptr::null_mut());
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.blocked, std::ptr::null_mut());
+            for (fd, kept) in &self.streams {
+                let what = ["standard input", "standard output", "standard error"][*fd as usize];
+                match kept {
+                    Some(kept) => done(what, &|| libc::dup2(kept.as_raw_fd(), *fd)),
+                    // Not there when the command failed before this one.
+                    None => _ = libc::close(*fd),
+                }
+            }
+            if let Some(directory) = &self.directory {
+                done("directory", &|| libc::fchdir(directory.as_raw_fd()));
+            }
+            // The leader of a session keeps its own, and may not even ask for it.
+            if let Some(group) = self.group.filter(|&group| group != libc::getpgrp()) {
+                done("process group", &|| libc::setpgid(0, group));
+            }
+        }
+        outcome
+    }
+}
+
+/// The program's directory, to come back to: Linux needs no permission to read
+/// it for that.
+fn here() -> std::io::Result<OwnedFd> {
+    #[cfg(target_os = "linux")]
+    let access = libc::O_PATH;
+    #[cfg(not(target_os = "linux"))]
+    let access = libc::O_RDONLY;
+    match unsafe { libc::open(c".".as_ptr(), access | libc::O_DIRECTORY | libc::O_CLOEXEC) } {
+        -1 => Err(std::io::Error::last_os_error()),
+        fd => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1801,6 +1910,100 @@ fn quietly(pipe: &mio::unix::pipe::Sender, data: &[u8]) -> std::io::Result<usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program that `exec` cannot start leaves this process its streams, one
+    /// of them closed, its directory, its group, what SIGPIPE does and what its
+    /// thread blocks. Alone, as they are the whole process's.
+    #[test]
+    fn an_exec_that_fails_leaves_the_process_as_it_was() {
+        const NAME: &str = "process::tests::an_exec_that_fails_leaves_the_process_as_it_was";
+        if !crate::passes_alone(NAME, None) {
+            return;
+        }
+        let state = || unsafe {
+            let of = |fd| {
+                let mut stat: libc::stat = std::mem::zeroed();
+                (libc::fstat(fd, &mut stat) == 0).then_some((stat.st_dev, stat.st_ino))
+            };
+            let (mut pipe, mut blocked): (libc::sigaction, libc::sigset_t) = (std::mem::zeroed(), std::mem::zeroed());
+            libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut pipe);
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut blocked);
+            let signals = (pipe.sa_sigaction, libc::sigismember(&blocked, libc::SIGUSR2));
+            ([of(0), of(1), of(2)], std::env::current_dir().unwrap(), libc::getpgrp(), signals)
+        };
+        let stage = Stage {
+            program: "/no-such-program".into(),
+            arguments: Vec::new(),
+            directory: Some("/".into()),
+            clear_env: false,
+            env: Vec::new(),
+            stdin: Some(Input::Null),
+            stdout: Some(Output::File("/dev/null".into())),
+            stderr: Some(Output::Null),
+            merge: false,
+            group: true,
+            grace: None,
+            invoked: None,
+        };
+        let before = unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+            let mut usr2: libc::sigset_t = std::mem::zeroed();
+            libc::sigaddset(&mut usr2, libc::SIGUSR2);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &usr2, std::ptr::null_mut());
+            libc::close(0);
+            state()
+        };
+        let plan = plan(vec![stage.clone()]);
+        let status = unsafe { tondo_rt_process_exec(plan, std::ptr::null_mut()) };
+        let after = state();
+        assert_eq!(status, error_status(&ErrorKind::NotFound.into()));
+        assert_eq!(after, before);
+
+        // One that cannot be put back is said, and the others are: with no
+        // descriptor allowed, none can be made again.
+        let stage = Stage { stdin: None, ..stage };
+        let kept = Before::of(&stage).unwrap();
+        std::env::set_current_dir("/").unwrap();
+        let outcome = unsafe {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit);
+            let none = libc::rlimit { rlim_cur: 0, ..limit };
+            libc::setrlimit(libc::RLIMIT_NOFILE, &none);
+            let outcome = kept.put_back();
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            outcome
+        };
+        assert_eq!(outcome.unwrap_err().0, "standard output");
+        assert_eq!(state(), before);
+    }
+
+    /// The leader of a session, as a service of systemd is, cannot have a group
+    /// of its own again: `exec` changes none, and says why it failed.
+    #[test]
+    fn an_exec_that_fails_in_the_leader_of_a_session_says_why() {
+        const NAME: &str = "process::tests::an_exec_that_fails_in_the_leader_of_a_session_says_why";
+        if !crate::passes_alone(NAME, None) {
+            return;
+        }
+        assert_ne!(unsafe { libc::setsid() }, -1);
+        let stage = Stage {
+            program: "/no-such-program".into(),
+            arguments: Vec::new(),
+            directory: None,
+            clear_env: false,
+            env: Vec::new(),
+            stdin: None,
+            stdout: None,
+            stderr: None,
+            merge: false,
+            group: true,
+            grace: None,
+            invoked: None,
+        };
+        let status = unsafe { tondo_rt_process_exec(plan(vec![stage]), std::ptr::null_mut()) };
+        assert_ne!(status, HOST);
+        assert_eq!(unsafe { libc::getpgrp() }, std::process::id() as i32);
+    }
     use std::collections::BTreeMap;
     use std::ffi::CString;
 

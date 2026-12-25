@@ -138,6 +138,7 @@ const RECORDED: &[&str] = &[
     "epoll_wait",
     "eventfd",
     "faccessat",
+    "fchdir",
     "fchmod",
     "fcntl",
     "fdopendir",
