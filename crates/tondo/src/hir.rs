@@ -2359,6 +2359,7 @@ pub const NATIVES: &[Native] = {
         fs("terminalRelease", &[Owned], Unit, "tondo_rt_terminal_release"),
         fs("terminalKeys", &[Owned], Object, "tondo_rt_terminal_keys"),
         fs("terminalKey", &[Object], Int, "tondo_rt_terminal_key"),
+        fs("terminalKeyHeard", &[Object, Int, Bool], Unit, "tondo_rt_terminal_key_heard"),
         fs("terminalEnded", &[Owned], Unit, "tondo_rt_terminal_ended"),
         fs("regionNew", &[], Object, "tondo_rt_region_new"),
         fs("regionShow", &[Object, String], Unit, "tondo_rt_region_show"),

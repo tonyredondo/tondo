@@ -20357,3 +20357,20 @@ nothing had happened, and here something did. `Host` carries no text, so both
 faults go to the program's errors, the one of the command first: `error: exec: No
 such file or directory (os error 2); the program's directory could not be put
 back: Permission denied (os error 13)`.
+
+## A key that no channel hears goes to the next one
+
+`cli.Terminal.keys()` may be called again, as by a menu that lets go of its
+channel and an editor that then asks for one. The task of the first channel was
+already waiting for a key: it took the next one, found nobody to hear it, and
+the key was lost. The end of the terminal woke one of those tasks alone, and the
+other channels never closed.
+
+The task now says whether its channel is heard before the level gives another
+key. One that is not goes back to the front, so the keys keep their order. It
+says so before it sends: a channel that is full and that nobody reads keeps its
+own keys and stops no other. The end wakes them all.
+
+A key can still be lost: one that its channel already has, or that comes as the
+channel is let go of. Over channels asked for and let go of every few
+milliseconds, 92 of 960 keys were, where 746 had been.

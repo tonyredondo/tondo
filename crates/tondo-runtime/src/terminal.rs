@@ -49,6 +49,24 @@ struct KeysState {
     /// Something reads them: until then the program reads the input itself.
     wanted: bool,
     ended: bool,
+    /// A channel's task has a key that it has not given: the next one waits
+    /// for that, as the key comes back when nobody hears the channel.
+    given: bool,
+}
+
+/// A key on its way to the task that asked: one whose wait was cut as it came
+/// leaves it to the next.
+struct Coming {
+    keys: Arc<Keys>,
+    key: Option<i64>,
+}
+
+impl Drop for Coming {
+    fn drop(&mut self) {
+        if self.key.is_some() {
+            self.keys.settle(self.key);
+        }
+    }
 }
 
 impl Keys {
@@ -56,9 +74,46 @@ impl Keys {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Every task that waits for a key is told, as each has a channel to close.
     fn end(&self) {
         self.state().ended = true;
-        self.ready.notify_one();
+        self.ready.notify_waiters();
+    }
+
+    /// The next key, or none once the level ended. Who takes one says what
+    /// became of it, by `settle`, before another is given.
+    async fn next(self: Arc<Keys>) -> Coming {
+        loop {
+            // Before the look, so that an end that comes after it is heard.
+            let mut told = std::pin::pin!(self.ready.notified());
+            told.as_mut().enable();
+            {
+                let mut state = self.state();
+                if state.queue.is_empty() && state.ended {
+                    return Coming { keys: self.clone(), key: None };
+                }
+                if !state.given
+                    && let Some(key) = state.queue.pop_front()
+                {
+                    state.given = true;
+                    return Coming { keys: self.clone(), key: Some(key) };
+                }
+            }
+            told.await;
+        }
+    }
+
+    /// The key taken went to its channel, or comes `back` to be the next one.
+    fn settle(&self, back: Option<i64>) {
+        let ended = {
+            let mut state = self.state();
+            state.given = false;
+            if let Some(key) = back {
+                state.queue.push_front(key);
+            }
+            state.ended
+        };
+        if ended { self.ready.notify_waiters() } else { self.ready.notify_one() }
     }
 }
 
@@ -459,22 +514,16 @@ pub extern "C" fn tondo_rt_terminal_ended(object: *mut NativeObject) {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_terminal_key(object: *mut NativeObject) -> i64 {
     let Some(KeysOf(keys)) = native::get::<KeysOf>(object) else { return -1 };
-    let keys = keys.clone();
-    super::http::bring(async move {
-        loop {
-            {
-                let mut state = keys.state();
-                if let Some(key) = state.queue.pop_front() {
-                    return key;
-                }
-                if state.ended {
-                    return -1;
-                }
-            }
-            keys.ready.notified().await;
-        }
-    })
-    .unwrap_or(-1)
+    super::http::bring(keys.clone().next()).and_then(|mut coming| coming.key.take()).unwrap_or(-1)
+}
+
+/// `terminalKeyHeard`: whether somebody hears the channel that the key just
+/// given goes to; with nobody, it is the next one of the level's again.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_terminal_key_heard(object: *mut NativeObject, key: i64, heard: bool) {
+    if let Some(KeysOf(keys)) = native::get::<KeysOf>(object) {
+        keys.settle((!heard).then_some(key));
+    }
 }
 
 /// Once: the task that reads standard input while the top level wants
@@ -741,5 +790,43 @@ mod tests {
         assert_eq!(decode(b"\x1b[1;", false).1, 0);
         assert_eq!(decode(b"\xc3", false).1, 0);
         assert_eq!(decode(b"\x1b[", true).0, [key(ALT, '[' as u32)]);
+    }
+
+    /// Two channels of the keys of one level get them in order, one that nobody
+    /// hears gives its key to the other, as does one whose wait was cut with
+    /// the key on its way, and both close when the level ends.
+    #[test]
+    fn two_channels_share_the_keys_and_both_end() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+        let keys = Arc::new(Keys::default());
+        type Next = Pin<Box<dyn Future<Output = Coming>>>;
+        // The key that comes, taken; none while it waits, and -1 at the end.
+        let poll = |next: &mut Next| match next.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(mut coming) => Some(coming.key.take().unwrap_or(-1)),
+            Poll::Pending => None,
+        };
+        let two = || -> (Next, Next) { (Box::pin(keys.clone().next()), Box::pin(keys.clone().next())) };
+        let (mut one, mut other) = two();
+        assert_eq!((poll(&mut one), poll(&mut other)), (None, None));
+        keys.state().queue.extend([1, 2, 3]);
+        keys.ready.notify_one();
+        assert_eq!(poll(&mut one), Some(1));
+        assert_eq!(poll(&mut other), None, "the first may come back");
+        keys.settle(Some(1));
+        assert_eq!(poll(&mut other), Some(1));
+        keys.settle(None);
+        let (mut one, mut other) = two();
+        assert!(one.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready(), "given, and then cut");
+        assert_eq!(poll(&mut other), Some(2));
+        keys.settle(None);
+        let (mut one, mut other) = two();
+        assert_eq!(poll(&mut one), Some(3));
+        keys.settle(None);
+        one = Box::pin(keys.clone().next());
+        assert_eq!((poll(&mut one), poll(&mut other)), (None, None));
+        keys.end();
+        assert_eq!((poll(&mut one), poll(&mut other)), (Some(-1), Some(-1)));
     }
 }

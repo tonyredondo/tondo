@@ -27,6 +27,7 @@ fn main(): Unit ! (cli.TerminalError | fs.FsError) {
         "lost" => lost()?
         "secret" => console.println("got {cli.secret("Password")}")
         "raw" => raw()?
+        "again" => again()?
         "live" => living()
         "search" => {
             let drinks = ["tea", "coffee", "water", "cocoa"]
@@ -157,6 +158,22 @@ fn living() {
     work.say("Still waiting")
     time.sleep(time.milliseconds(400))
     work.finish(failed: true)
+}
+
+/// The first key of a channel, which is let go of then.
+fn first(keys: Receiver[cli.Key]): cli.Key? {
+    keys.receive()
+}
+
+fn again(): !cli.TerminalError {
+    let terminal = cli.Terminal()?
+    console.println("taken")
+    for _ in 0..3 {
+        console.println("key {first(terminal.keys())}")
+    }
+    let (one, other) = (terminal.keys(), terminal.keys())
+    terminal.release()
+    console.println("closed {one.receive()} {other.receive()}")
 }
 
 fn raw(): !cli.TerminalError {
@@ -466,6 +483,20 @@ fn without_signals_ctrl_c_and_ctrl_z_are_keys() {
     terminal.expect("key Ctrl(c)\n");
     terminal.send("\x1a");
     terminal.expect("key Ctrl(z)\n");
+    assert_eq!(terminal.status(), 0);
+}
+
+/// Each key goes to who listens then, none to a channel let go of, and every
+/// channel closes as the terminal is given back.
+#[test]
+fn a_key_that_no_channel_hears_goes_to_the_next() {
+    let mut terminal = Terminal::start("again", false);
+    terminal.expect("taken\n");
+    for key in ["a", "b", "c"] {
+        terminal.send(key);
+        terminal.expect(&format!("key some(Char({key}))\n"));
+    }
+    terminal.expect("closed none none\n");
     assert_eq!(terminal.status(), 0);
 }
 

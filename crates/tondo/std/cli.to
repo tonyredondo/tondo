@@ -1301,7 +1301,14 @@ fn keysOf(reader: fsNative.Native): Receiver[Key] {
 fn forwardKeys(reader: fsNative.Native, sender: Sender[Key]) {
     for {
         let code = fsNative.terminalKey(reader)
-        if code < 0 or sender.isAbandoned() {
+        if code < 0 {
+            break
+        }
+        // Another channel of these keys may be heard, where this one is not.
+        // Said before the send, which waits while this one is full.
+        let heard = not sender.isAbandoned()
+        fsNative.terminalKeyHeard(reader, code, heard)
+        if not heard {
             break
         }
         sender.send(keyOf(code))
