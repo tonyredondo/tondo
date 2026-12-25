@@ -830,4 +830,18 @@ fn the_api_is_compared_on_every_target() {
     let targets = |name: &str| &changed.iter().find(|change| change["name"] == name).unwrap()["targets"];
     assert_eq!(changed.len(), 2, "{out}");
     assert!(targets("app.every").is_null() && targets("app.name") == "macOS", "{out}");
+    // A version whose files are all of one system runs on no other, though its
+    // `tondo.toml` does not say so.
+    std::fs::remove_file(dir.join("src/watch.to")).unwrap();
+    std::fs::remove_file(dir.join("src/watch_macos.to")).unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "--quiet", "-m", "two"]);
+    write("src/watch_macos.to", "pub fn name(): Int {\n    1\n}\n");
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, err.as_str(), out.as_str()), (0, "", "added app.name on macOS\n"));
+    // A check for the targets that it has no file for says what to write.
+    std::fs::remove_file(dir.join("src/watch_macos.to")).unwrap();
+    let (_, err, code) = tondo(&dir, &["check"]);
+    assert!(code != 0 && err.contains("has no source file for macOS"), "{err}");
+    assert!(err.contains("say in tondo.toml what the package runs on, with `systems = [\"linux\"]`"), "{err}");
 }

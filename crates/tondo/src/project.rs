@@ -229,8 +229,31 @@ pub fn sources(dir: &Path, name: &str, target: Option<Target>) -> Result<(Vec<Pr
         return Err(format!("{} is not a Tondo project: add src/main.to or main.to", dir.display()));
     };
     misordered_names(&paths)?;
+    let others: Vec<Target> = paths.iter().filter_map(|path| targets_of(path)).flatten().collect();
     paths.retain(|path| belongs(path, target));
     paths.sort();
+    if let (true, false, Some(target)) = (paths.is_empty(), others.is_empty(), target) {
+        let named = |names: Vec<&str>| names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+        let systems = System::ALL.into_iter().filter(|&s| others.iter().any(|t| t.system == s));
+        let archs = Arch::ALL.into_iter().filter(|&a| others.iter().any(|t| t.arch == a));
+        let (systems, archs): (Vec<_>, Vec<_>) = (systems.map(System::name).collect(), archs.map(Arch::name).collect());
+        // What the files leave out.
+        let mut lines = Vec::new();
+        if systems.len() < System::ALL.len() {
+            lines.push(format!("`systems = [{}]`", named(systems)));
+        }
+        if archs.len() < Arch::ALL.len() {
+            lines.push(format!("`architectures = [{}]`", named(archs)));
+        }
+        if !lines.is_empty() {
+            return Err(format!(
+                "{} has no source file for {}, as the names of its files say others: say in tondo.toml what the package runs on, with {}",
+                root_dir.display(),
+                target.shown(),
+                lines.join(" and ")
+            ));
+        }
+    }
     if paths.is_empty() {
         return Err(format!("{} has no source files", root_dir.display()));
     }

@@ -73,7 +73,16 @@ fn both(now: Option<&Path>, before: Option<&Path>) -> Result<(Api, Api, Option<&
 /// The targets either version runs on, this machine's first, in groups that
 /// each version is one program for, with whether each version runs there.
 fn targets(now: &Path, before: &Path) -> Result<Vec<(Vec<Target>, bool, bool)>, String> {
-    let (new, old) = (crate::driver::checked_targets(now)?, crate::driver::checked_targets(before)?);
+    // A version whose files are all of other targets does not run on one, and
+    // may not have said so in its `systems`.
+    let runs = |dir: &Path| -> Result<Vec<(Target, Vec<Target>)>, String> {
+        let checked = crate::driver::checked_targets(dir)?;
+        let has_files = |&&(target, _): &&(Target, Vec<Target>)| crate::project::sources(dir, "", Some(target)).is_ok();
+        let running: Vec<_> = checked.iter().filter(has_files).cloned().collect();
+        // With files for none, what is wrong with them is said as they are read.
+        Ok(if running.is_empty() { checked } else { running })
+    };
+    let (new, old) = (runs(now)?, runs(before)?);
     let place = |checked: &[(Target, Vec<Target>)], target| checked.iter().position(|(_, all)| all.contains(&target));
     let here = crate::driver::target();
     let mut all = Target::ALL;
