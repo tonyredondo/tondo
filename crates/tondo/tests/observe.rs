@@ -8999,6 +8999,51 @@ fn stop_on_entry_holds_the_program_before_main() {
     adapter.until("terminated");
 }
 
+/// A `pause` asked for while the program waits before `main` for the editor's
+/// breakpoints is a stop at its entry: it stays there once they are set,
+/// until it is asked to go on. One asked for once they are stops it where it is.
+#[test]
+fn a_pause_before_main_holds_the_program_at_its_entry() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("entry-pause");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("entry.to");
+    // A program whose stop is lost ends, and the test with it.
+    std::fs::write(&source, "import std.console\n\nfn main() {\n    console.println(\"ran\")\n}\n").unwrap();
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "program": source, "cwd": dir }));
+    adapter.ask("pause", json!({ "threadId": 1 }));
+    let stop = adapter.until("stopped");
+    assert_eq!(stop["reason"], "entry", "{stop}");
+    adapter.ask("configurationDone", json!({}));
+    // Only a program that still stands takes a step.
+    adapter.ask("next", json!({ "threadId": stop["threadId"] }));
+    let step = adapter.until("stopped");
+    assert_eq!(step["reason"], "step", "{step}");
+    let stack = adapter.ask("stackTrace", json!({ "threadId": step["threadId"] }));
+    assert_eq!(stack["stackFrames"][0]["line"], 4, "{stack}");
+    adapter.ask("continue", json!({ "threadId": step["threadId"] }));
+    adapter.until("terminated");
+    let source = dir.join("turns.to");
+    std::fs::write(
+        &source,
+        "fn main() {\n    var turns = 0\n    for true {\n        turns = (turns + 1) % 100\n    }\n}\n",
+    )
+    .unwrap();
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "program": source, "cwd": dir }));
+    adapter.ask("configurationDone", json!({}));
+    adapter.ask("pause", json!({ "threadId": 1 }));
+    let paused = adapter.until("stopped");
+    assert_eq!(paused["reason"], "pause", "{paused}");
+    adapter.ask("disconnect", json!({ "terminateDebuggee": true }));
+}
+
 /// A step asked for before the task that stopped waits to be told, held
 /// there (`stalls::Point::Told`), finds it standing: the program does not
 /// stop for the step while the task is held, which the editor is told with

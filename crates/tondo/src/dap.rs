@@ -1607,6 +1607,7 @@ fn handle(
         }
         "configurationDone" if program.until == Until::Told => Ok(json!({})),
         "configurationDone" | "continue" => {
+            program.until = Until::Told;
             program.forget();
             program.ask("continue").map(|_| json!({ "allThreadsContinued": true }))
         }
@@ -1871,6 +1872,14 @@ fn handle(
             }
             .for_each(drop);
             Ok(json!({ "instructions": instructions }))
+        }
+        // It stands already, where it waits for `configurationDone`: a stop the
+        // editor is told of, which that leaves as it is.
+        "pause" if program.until == Until::Waits => {
+            program.until = Until::Told;
+            let stop = json!({ "reason": "entry", "threadId": 1, "allThreadsStopped": true });
+            program.pumped.events.event("stopped", stop);
+            Ok(json!({}))
         }
         "pause" => {
             let paused = program.ask("pause").map(|_| json!({}));
