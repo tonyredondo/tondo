@@ -2821,7 +2821,7 @@ impl Server {
         let sources = &analyzed.analysis.sources;
         let here = sources.file_of(offset);
         let imported = imports(&here.text);
-        let mut after = 0;
+        let mut after = crate::source::first_import(&here.text);
         let mut at = 0;
         for line in here.text.split_inclusive('\n') {
             at += line.len();
@@ -3230,7 +3230,7 @@ impl Server {
         // The modules the file does not import yet, with their import.
         let imported: HashSet<&str> =
             here.text.lines().filter_map(|l| l.strip_prefix("import ")?.split_whitespace().next()).collect();
-        let mut after = 0;
+        let mut after = crate::source::first_import(&here.text);
         let mut offset = 0;
         for line in here.text.split_inclusive('\n') {
             offset += line.len();
@@ -4244,7 +4244,10 @@ impl Server {
                 .map(|(at, _)| at + 1)
                 .chain(text.starts_with("import ").then_some(0))
                 .last();
-            last.map_or(0, |at| text[at..].find('\n').map_or(text.len(), |i| at + i + 1))
+            last.map_or_else(
+                || crate::source::first_import(text),
+                |at| text[at..].find('\n').map_or(text.len(), |i| at + i + 1),
+            )
         };
         let mut edits = vec![(Span::new(home.base + start as u32, home.base + end as u32), String::new())];
         // The imports the moved code reads, which the module may lack.

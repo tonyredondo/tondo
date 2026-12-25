@@ -38,6 +38,33 @@ pub struct SourceFile {
     line_starts: Vec<u32>,
 }
 
+/// Where a file with no import has its first: past the `#!` line, what a script
+/// declares in its header, the module's documentation, and the comment that
+/// opens the file, if a blank line sets it apart from the code.
+pub fn first_import(text: &str) -> usize {
+    let (mut place, mut offset) = (0, 0);
+    // Whether a blank line here goes before the import, and whether the
+    // comment that opens the file was met.
+    let (mut before, mut opened) = (false, false);
+    for (index, line) in text.split_inclusive('\n').enumerate().take_while(|(_, line)| line.ends_with('\n')) {
+        offset += line.len();
+        let line = line.trim();
+        let header = index == 0 && line.starts_with("#!")
+            || line.starts_with("//!")
+            || crate::deps::directive(line).is_some_and(|(word, _)| word != "allow");
+        if header {
+            (place, before) = (offset, true);
+        } else if line.starts_with("//") {
+            (before, opened) = (before || !opened, true);
+        } else if !line.is_empty() {
+            break;
+        } else if before {
+            (place, before) = (offset, false);
+        }
+    }
+    place
+}
+
 impl SourceFile {
     /// Whether it imports the module `path`.
     pub fn imports(&self, path: &str) -> bool {
@@ -55,7 +82,8 @@ impl SourceFile {
         alias.map(str::to_string).unwrap_or_else(|| path.rsplit('.').next().unwrap_or(path).to_string())
     }
 
-    /// Where an import of `path` goes, among those it has.
+    /// Where an import of `path` goes: among those it has, or where its first
+    /// one goes.
     pub fn import_place(&self, path: &str) -> Span {
         let mut place = None;
         let mut offset = 0;
@@ -69,7 +97,7 @@ impl SourceFile {
             }
             offset += line.len();
         }
-        let place = self.base + place.unwrap_or(0) as u32;
+        let place = self.base + place.unwrap_or_else(|| first_import(&self.text)) as u32;
         Span::new(place, place)
     }
 
@@ -245,5 +273,30 @@ impl SourceMap {
         let file = self.file_of(offset);
         let text = &file.text[(offset - file.base) as usize..];
         text.find("\n}").map_or(text, |end| &text[..end])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_first_import_goes_past_what_heads_the_file() {
+        // Each with `|` where the import goes.
+        for marked in [
+            "|fn main() {}\n",
+            "#!/usr/bin/env tondo\n|console.println(1)\n",
+            "#!/usr/bin/env tondo\n\n|// About the call.\nconsole.println(1)\n",
+            "#!/usr/bin/env tondo\n\n// What it does.\n// And how.\n\n|// About the call.\n\nconsole.println(1)\n",
+            "#!/usr/bin/env tondo\n// tondo: dependency a = { path = \"a\" }\n|console.println(1)\n",
+            "// A licence.\n\n// tondo: dependency a = { path = \"a\" }\n\n|console.println(1)\n",
+            "|// tondo: allow W1018\nfn main() {}\n",
+            "|/// What it does.\nfn main() {}\n",
+            "//! What the module does.\n|fn main() {}\n",
+            "|#!/usr/bin/env tondo",
+        ] {
+            let place = marked.find('|').unwrap();
+            assert_eq!(first_import(&marked.replace('|', "")), place, "{marked}");
+        }
     }
 }

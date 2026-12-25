@@ -1839,6 +1839,28 @@ fn writes_names_as_the_file_does() {
     editor.stop();
 }
 
+/// The editor puts a script's first import under its `#!` line too, by the
+/// repair of an error and by what completes a name.
+#[test]
+fn imports_under_the_first_line_of_a_script() {
+    let text = "#!/usr/bin/env tondo\nconsole.println(\"hi\")\n";
+    let dir = project("lsp-script-import", &[("hello.to", text)]);
+    let mut editor = Editor::start();
+    let uri = editor.open(&dir.join("hello.to"));
+    let under = json!({ "line": 1, "character": 0 });
+    let params = json!({ "textDocument": { "uri": uri }, "range": { "start": under, "end": under }, "context": { "diagnostics": [] } });
+    let found = editor.request("textDocument/codeAction", params);
+    let action = found.as_array().unwrap().iter().find(|a| a["title"] == "add `import std.console`");
+    let edit = &action.unwrap_or_else(|| panic!("{found}"))["edit"]["changes"][&uri][0];
+    assert_eq!((&edit["newText"], &edit["range"]["start"]), (&json!("import std.console\n"), &under));
+    let at = json!({ "textDocument": { "uri": uri }, "position": { "line": 1, "character": 4 } });
+    let completed = editor.request("textDocument/completion", at);
+    let console = completed["items"].as_array().unwrap().iter().find(|i| i["label"] == "console");
+    let edit = &console.unwrap_or_else(|| panic!("{completed}"))["additionalTextEdits"][0];
+    assert_eq!(edit["range"]["start"], under, "{edit}");
+    editor.stop();
+}
+
 #[test]
 fn runs_tests_from_lenses_and_formats_closed_blocks() {
     let dir = project(

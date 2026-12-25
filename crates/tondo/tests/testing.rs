@@ -1974,6 +1974,21 @@ fn fix_writes_the_import_another_file_has() {
     assert_eq!((stdout.as_str(), status), ("7ms 1ms 2 2 1\n", 0), "{stderr}");
 }
 
+/// A script's first import goes under its `#!` line, which is the first or is
+/// none.
+#[test]
+fn fix_writes_the_first_import_of_a_script() {
+    let dir = project("script-imports", "");
+    let script = dir.join("hello.to");
+    std::fs::write(&script, "#!/usr/bin/env tondo\nconsole.println(\"hi\")\n").unwrap();
+    let (stdout, stderr, status) = tondo(&dir, &["fix", "hello.to"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let fixed = std::fs::read_to_string(&script).unwrap();
+    assert_eq!(fixed, "#!/usr/bin/env tondo\nimport std.console\nconsole.println(\"hi\")\n");
+    let (stdout, stderr, status) = tondo(&dir, &["run", "hello.to"]);
+    assert_eq!((stdout.as_str(), status), ("hi\n", 0), "{stderr}");
+}
+
 /// What a package declares is reached by its name whatever kind it is, a
 /// type called as one of the prelude's too.
 #[test]
