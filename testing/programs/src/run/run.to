@@ -145,22 +145,26 @@ fn broken(built: Outcome): Bool {
     built.code == Slow or built.errors.contains("panicked") or not built.errors.contains("error[")
 }
 
+/// How it ended. The one panic a program may end with is that of an index:
+/// any other end but 0 is a fault, also when every mode does the same.
 fn Outcome.class(self): String {
     if self.code == Slow {
         "hang"
     } else if self.errors.contains("that was freed") {
         "freed"
-    } else if self.errors.contains("fatal: ") {
+    } else if self.errors.contains("fatal: ") or self.errors.contains("runtime fault: ") {
         "fatal"
     } else if self.errors.contains("leaked") {
         "leak"
+    } else if self.code != 0 and (self.code != 101 or not self.errors.contains("panic[P0001]: ")) {
+        "exit"
     } else {
         "output"
     }
 }
 
 fn Mode.fault(self, class: String, seen: Outcome): Fault {
-    let words = ["fatal", "panicked", "error", "freed", "leaked"]
+    let words = ["fatal", "fault", "panic", "error", "freed", "leaked"]
     let said = seen.errors.lines().filter(line => words.any(word => line.contains(word)))
     Fault { mode: self.name, class, detail: said.take(6).join("\n") }
 }

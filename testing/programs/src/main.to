@@ -11,8 +11,8 @@ import std.time
 /// Hunts for faults of the compiler with random programs: each runs in Debug
 /// and in Release, where the heap check stops it at the first touch of memory
 /// that was freed, and both must do the same. What fails is made small. It
-/// ends with 1 when a program is wrong, or when the compiler refuses more
-/// than a tenth, as it would say little then.
+/// ends with 1 when a program is wrong, or when more than a tenth say nothing,
+/// as the compiler refuses them or they do not end in Debug.
 type Programs = {
     /// The `tondo` to try.
     tondo: String = "tondo"
@@ -58,10 +58,10 @@ fn main(): !(fs.FsError | process.ProcessError) {
     for each in seen.found.sortedBy(each => each.seed) {
         smaller(each, options, benches, started)?
     }
-    let refused = seen.passed["refused"] ?? 0
-    let tried = seen.right + seen.found.length() + refused
-    if refused * 10 > tried {
-        console.println("the compiler refused {refused} of {tried} programs: more than a tenth")
+    let silent = seen.passed.values().sum()
+    let tried = seen.right + seen.found.length() + silent
+    if silent * 10 > tried {
+        console.println("{silent} of {tried} programs said nothing: more than a tenth")
         process.exit(1)
     }
     if not seen.found.isEmpty() {

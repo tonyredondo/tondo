@@ -19314,5 +19314,11 @@ what a call was lent, is not among them.
 A debug `tondo` checks the MIR after each pass, and a release one does not:
 to try a change to a pass, `--tondo` is better a debug one, which takes longer.
 
-A run fails too when the compiler refuses more than a tenth of the programs:
-a change to the language would otherwise leave it green with nothing tried.
+Debug is trusted in what a program prints: a wrong value, or an index out of
+bounds, that Debug gives too is not found. Any other end but 0 is a fault there
+too. Of a hundred programs thirteen end with such an index, outside a
+`recover`, and what they have after it is not tried.
+
+A run fails too when more than a tenth of the programs say nothing, as the
+compiler refuses them or they do not end in Debug within 30 s: a change to the
+language would otherwise leave it green with nothing tried.
