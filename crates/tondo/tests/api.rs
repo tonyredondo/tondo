@@ -779,3 +779,55 @@ fn the_standard_api_is_as_recorded() {
         );
     }
 }
+
+/// `tondo api --diff` compares the API of each target the package runs on,
+/// not of this machine's alone, and says of which ones a change is.
+#[test]
+fn the_api_is_compared_on_every_target() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-targets");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    write("tondo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"0.1\"\n");
+    write("src/watch.to", "pub fn every(): Int {\n    1\n}\n\npub fn all(): Int {\n    1\n}\n");
+    for system in ["linux", "macos"] {
+        let text = "pub fn name(): String {\n    \"SYSTEM\"\n}\n\npub fn gone(): Int {\n    1\n}\n";
+        write(&format!("src/watch_{system}.to"), &text.replace("SYSTEM", system));
+    }
+    let git = |args: &[&str]| {
+        let status = common::command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&dir)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "-A"]);
+    git(&["commit", "--quiet", "-m", "one"]);
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, err.as_str(), out.as_str()), (0, "", "the public API is as it was at HEAD\n"));
+    // One change on every target, and one on each system alone.
+    write("src/watch.to", "pub fn every(by: Int): Int {\n    by\n}\n\npub fn all(): Int {\n    1\n}\n");
+    write("src/watch_linux.to", "pub fn name(): String {\n    \"linux\"\n}\n");
+    write("src/watch_macos.to", "pub fn name(): Int {\n    1\n}\n\npub fn gone(): Int {\n    1\n}\n");
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    for said in [
+        "removed app.gone on Linux\n",
+        "changed app.every at src/watch.to:1\n",
+        "changed app.name on macOS at src/watch_macos.to:1\n",
+    ] {
+        assert!(out.contains(said), "{said}{out}");
+    }
+    let (out, _, code) = tondo(&dir, &["api", "--diff", "HEAD", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    let found: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((found["removed"].as_array().unwrap().len(), &found["removed"][0]["targets"]), (1, &"Linux".into()));
+    let changed = found["changed"].as_array().unwrap();
+    let targets = |name: &str| &changed.iter().find(|change| change["name"] == name).unwrap()["targets"];
+    assert_eq!(changed.len(), 2, "{out}");
+    assert!(targets("app.every").is_null() && targets("app.name") == "macOS", "{out}");
+}

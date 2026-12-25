@@ -1261,13 +1261,15 @@ export interface ApiChange {
   breaks: boolean;
   file: string;
   line: number;
+  /** The targets that have the change, when not every one does. */
+  targets?: string;
 }
 
 /** Where each change of the public API goes in the editor. */
 export function apiMarks(changes: ApiChange[]): { file: string; line: number; text: string; breaks: boolean }[] {
-  return changes.map(({ name, was, breaks, file, line }) => {
+  return changes.map(({ name, was, breaks, file, line, targets }) => {
     const effect = breaks ? 'this breaks who uses it' : 'who uses it still compiles';
-    return { file, line, text: `\`${name}\` was \`${was}\`: ${effect}`, breaks };
+    return { file, line, text: `\`${name}\` was \`${was}\`${targets ? ` on ${targets}` : ''}: ${effect}`, breaks };
   });
 }
 

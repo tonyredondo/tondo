@@ -20304,3 +20304,18 @@ Refused:
   sealed one opens for whoever sent the key.
 - **To refuse it with `disable` too.** It leaves a server of a private network
   with no way in but an authority of one's own.
+
+## `tondo api --diff` compares every target
+
+Decision 531. `tondo api --diff` read only the files of the machine's target, so
+on Linux a change in `watch_macos.to` went unseen, and the command said that
+nothing had changed.
+
+- **It compares each target that either version runs on**, with that target's
+  files, and gives a change once. Targets that are one program in both versions
+  are compared once.
+- **A change that only some targets have names them**, as `on macOS`, and in
+  `targets` in the JSON, with the names that diagnostics give. Without it a tool
+  could not tell a change of one system from one of all.
+- **A target that only one version runs on** shows all that is public there as
+  added or removed.

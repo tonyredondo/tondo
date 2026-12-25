@@ -3190,7 +3190,8 @@ view `requests` gives the same of a dump.",
     Tool {
         name: "api_diff",
         description: "What a project's public API lost, changed or gained since a commit, and which changes break who \
-uses it: `breaks`, of each and of all.",
+uses it: `breaks`, of each and of all. A change that only some of the \
+package's targets have names them in `targets`.",
         kind: Kind::Reads,
         params: &[
             ("rev", "string!", "The commit to compare with."),

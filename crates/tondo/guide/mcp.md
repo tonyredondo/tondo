@@ -197,8 +197,8 @@ change across a project (`rename`, `refactor`), a program of the terminal, and
 porting code from Go, C#, Rust, Python, TypeScript, Java, C++, Swift or
 Kotlin (`runbook-port`).
 
-`api_diff` says what a project's public API lost, changed or gained since a commit
-and which of it breaks who uses it, modules under `internal` aside, as `api` leaves out those of a dependency, and
+`api_diff` says what a project's public API lost, changed or gained since a commit,
+on every target it runs on, and which of it breaks who uses it, modules under `internal` aside, as `api` leaves out those of a dependency, and
 `unreached` what code neither `main` nor a test reaches.
 
 `refactor` changes a signature, moves a declaration, groups parameters, extracts a
