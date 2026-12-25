@@ -1,0 +1,28 @@
+import owners.models as people
+import std.time
+
+pub type Item = { n: Int }
+
+fn people.User.more(self): Int {
+    self.n + 1
+}
+
+const people.User.One: Int = 1
+
+fn time.Duration.twice(self): Int {
+    2
+}
+
+const time.Duration.Long: Int = 1
+
+fn main() {}
+
+// A type's own module alone declares its methods and constants (11.5): the
+// root's type from another module, one through an alias, and one of a module
+// the compiler implements. The imports are used, so nothing says they are not.
+// expect-error: E1504 `owners.Item` is declared in another module, which alone declares its methods
+// expect-error: E1504 `owners.Item` is declared in another module, which alone declares its constants
+// expect-error: E1504 `models.User` is declared in another module, which alone declares its methods
+// expect-error: E1504 `models.User` is declared in another module, which alone declares its constants
+// expect-error: E1504 `time.Duration` is declared in another module, which alone declares its methods
+// expect-error: E1504 `time.Duration` is declared in another module, which alone declares its constants

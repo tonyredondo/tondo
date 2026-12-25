@@ -862,11 +862,7 @@ impl Linker<'_> {
                 c.module = module;
                 self.convention(&c.name, Case::Pascal);
                 match &mut c.owner {
-                    Some(owner) => {
-                        let mut path = vec![owner.clone()];
-                        self.path(&mut path, Position::Any);
-                        *owner = path.pop().unwrap();
-                    }
+                    Some(owner) => self.owner(owner),
                     None => self.declared(&mut c.name),
                 }
                 if let Some(ty) = &mut c.ty {
@@ -940,6 +936,21 @@ impl Linker<'_> {
         }
     }
 
+    /// The type a method or a constant is declared on, one name here: another
+    /// module's, `models.User`, is refused by the name it is declared under.
+    fn owner(&mut self, owner: &mut Ident) {
+        let Span { start, end } = owner.span;
+        let mut path = match owner.name.split_once('.') {
+            Some((module, name)) => vec![
+                Ident { name: module.to_string(), span: Span::new(start, start + module.len() as u32) },
+                Ident { name: name.to_string(), span: Span::new(end - name.len() as u32, end) },
+            ],
+            None => vec![owner.clone()],
+        };
+        self.path(&mut path, Position::Any);
+        owner.name = path.iter().map(|segment| segment.name.as_str()).collect::<Vec<_>>().join(".");
+    }
+
     /// A function; a free one at the top level is a declaration of the
     /// module, and a method's owner is one of its types.
     fn function(&mut self, f: &mut FnDecl, top: bool) {
@@ -953,11 +964,7 @@ impl Linker<'_> {
             self.convention(&f.name, Case::Camel);
         }
         match &mut f.owner {
-            Some(owner) => {
-                let mut path = vec![owner.clone()];
-                self.path(&mut path, Position::Any);
-                *owner = path.pop().unwrap();
-            }
+            Some(owner) => self.owner(owner),
             None if top => self.declared(&mut f.name),
             None => {}
         }

@@ -1,0 +1,7 @@
+import owners
+
+fn owners.Item.more(self): Int {
+    self.n + 1
+}
+
+const owners.Item.One: Int = 1

@@ -141,13 +141,16 @@ impl<'a> Checker<'a> {
     /// record, an enum or a newtype of this module without type parameters,
     /// whose name no variant of it has.
     pub(super) fn const_owner(&mut self, owner: &ast::Ident, name: &ast::Ident, module: u32) -> bool {
-        let named = self.type_names.get(&owner.name).copied();
-        let wrong = match named {
-            Some(TypeName::Nominal(ty)) if self.owner(ty).is_some_and(|o| o.module != module) => format!(
+        let foreign = |owner: &ast::Ident, name: &ast::Ident| {
+            format!(
                 "`{0}` is declared in another module, which alone declares its constants: move this constant there, \
                  or declare one of this module, `const {1}`",
                 owner.name, name.name
-            ),
+            )
+        };
+        let named = self.type_names.get(&owner.name).copied();
+        let wrong = match named {
+            Some(TypeName::Nominal(ty)) if self.owner(ty).is_some_and(|o| o.module != module) => foreign(owner, name),
             Some(TypeName::Nominal(ty)) => {
                 let TyKind::Adt(id) = *self.types.kind(ty) else {
                     let message = format!(
@@ -185,6 +188,7 @@ impl<'a> Checker<'a> {
                     owner.name, name.name
                 )
             }
+            None if self.implemented_type(&owner.name) => foreign(owner, name),
             None => {
                 self.report_unknown_type(&owner.name, owner.span);
                 return false;
@@ -192,6 +196,12 @@ impl<'a> Checker<'a> {
         };
         self.diags.error("E1504", owner.span, wrong);
         false
+    }
+
+    /// Whether `name` is a type of a standard module that the compiler
+    /// implements, as `time.Duration`.
+    fn implemented_type(&mut self, name: &str) -> bool {
+        name.rsplit_once('.').is_some_and(|(module, name)| self.module_type(module, name).is_some())
     }
 
     /// The type an inherent method is declared on: a nominal type of this
@@ -217,8 +227,11 @@ impl<'a> Checker<'a> {
             Some(TypeName::Alias(_)) => Some(None),
             None => None,
         };
+        let implemented = nominal.is_none() && self.implemented_type(&owner.name);
         match nominal {
-            Some(Some(ty)) if self.owner(ty).is_some_and(|o| o.module != module) => {
+            _ if implemented
+                || matches!(nominal, Some(Some(ty)) if self.owner(ty).is_some_and(|o| o.module != module)) =>
+            {
                 let message = format!(
                     "`{0}` is declared in another module, which alone declares its methods: move this method there, or write a function that takes a `{0}`",
                     owner.name
