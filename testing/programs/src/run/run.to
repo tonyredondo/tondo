@@ -129,7 +129,7 @@ fn Bench.build(self, mode: Mode): Outcome ! process.ProcessError {
 /// closes.
 fn Bench.ran(self, mode: Mode): Outcome ! (fs.FsError | process.ProcessError) {
     let first = self.once(mode, true)?
-    if first.class() != "output" or not first.text.endsWith("main ends\n") {
+    if not first.keepsFiles() {
         return first
     }
     let files = toFiles(first.text)
@@ -140,6 +140,9 @@ fn Bench.ran(self, mode: Mode): Outcome ! (fs.FsError | process.ProcessError) {
         return first
     }
     let again = self.once(mode, false)?
+    if not again.keepsFiles() {
+        return again
+    }
     for (name, right) in files {
         match self.lost(name, right) {
             some(why) => return again with { lost: why }
@@ -247,6 +250,12 @@ fn Outcome.class(self): String {
     } else {
         "output"
     }
+}
+
+/// Whether its files must have all that was written to them: not when a panic
+/// ends it, also once `main` said that it ends, as in a cleanup.
+fn Outcome.keepsFiles(self): Bool {
+    self.code == 0 and self.class() == "output" and self.text.endsWith("main ends\n")
 }
 
 fn Outcome.panicked(self): Bool {

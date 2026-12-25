@@ -46,3 +46,13 @@ test whatAFileMustHaveIsWhatTheProgramSaysItWrote {
     let files = toFiles("opens a\nwrote f1 7 2\nwrote f2 7 2\nwrote f1 12 1\nmain ends\n")
     assert(files == ["f1": "7;7;12;", "f2": "7;7;"])
 }
+
+/// A program that a panic ends may lose what its files kept.
+test onlyAProgramThatEndsByMainKeepsItsFiles {
+    let keeps = (code: Int, wrote: String, errors: String) {
+        Outcome { code, text: wrote, errors }.keepsFiles()
+    }
+    assert(keeps(0, "wrote f1 7 2\nmain ends\n", ""))
+    assert(not keeps(0, "wrote f1 7 2\n", ""))
+    assert(not keeps(101, "wrote f1 7 2\nmain ends\n", "panic[P0001]: "))
+}
