@@ -16154,8 +16154,28 @@ one called. `SEEKING` still counts for nothing: it is a promise that one
 thread makes for another, where a slot's word is written by its own thread
 alone. It costs a wait two stores, and a task nothing.
 
-One late thread is still told as a lost wake: one that the system stops
-between making a task ready and calling a worker for it. Nobody is called
+A worker between two tasks is late the same way. One that takes a task while
+others wait wakes the next worker for them, and until then nobody is called.
+workers_timer_network.to ended so again, in a run of the whole workspace at a
+load near 100: three tasks in a worker's queue, another worker with the task it
+took, and nobody called. With one thread alone held at that wake by a debugger,
+13 runs of 24 of the case ended with that report, on the changes tested then and
+on the main before them alike, and let go it makes the wake. By reading, the
+chain of wakes loses none there. That a thread was late in that run is not
+proven: 1,879 runs under load, stopped at a report to see where each thread was,
+gave none.
+
+The checker takes a worker for late there when it rests in no wait and its
+thread runs no task, at two looks with none started between them. The task
+then has the 5,000 looks of one called, and the report names the worker. It is
+read from what each thread says already for a stop of the world (`Runner`), so
+the scheduler's code is as it was, and no way out of it can leave a mark set
+that would hide a wake lost: once the worker runs its task, those left have 500
+looks. Two looks and not one, as a program of short tasks shows a worker there
+now and then, and the 500 would begin again each time.
+
+One late thread is still told as a lost wake: a task's own, that the system
+stops between making a task ready and calling a worker for it. Nobody is called
 yet, so what the checker sees is what a lost wake leaves, and the task keeps
 its 500 looks. A report of that kind under a very loaded machine may be this.
 

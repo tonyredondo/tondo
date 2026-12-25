@@ -595,6 +595,8 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
         } else if back {
             more = more || waiting_somewhere() || host_waits();
         }
+        #[cfg(test)]
+        let more = more && super::checker::wakes_the_next();
         if more {
             wake_idle();
         }

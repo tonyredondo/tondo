@@ -53,6 +53,11 @@ pub(super) struct Slot {
     /// or retired, and is no worker a computation holds.
     pub(super) free: bool,
     pub(super) in_c: bool,
+    /// Its worker rests in no wait and its thread runs no task: it ended one,
+    /// looks for the next, or took it and has yet to wake another worker for
+    /// those left. Read from what the thread says for a stop of the world
+    /// (`Runner`), so that no path leaves it said.
+    pub(super) between: bool,
     /// The calls of C its worker has made, which a call that goes on does
     /// not move.
     pub(super) c_calls: u64,
@@ -209,6 +214,9 @@ pub(super) struct Watch {
     pub(super) look: u64,
     /// Since which look each ready task has been ready, and where.
     ready: HashMap<usize, (u64, Place)>,
+    /// The slots whose worker was between two tasks at the last look, and
+    /// their counts of tasks then.
+    between: HashMap<usize, u64>,
     /// Since which look the earliest timer, by when it falls, has been due.
     due: Option<(Instant, u64)>,
     /// Since which look a worker has slept or waited for the network.
@@ -297,7 +305,19 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
     // then calls the one in the network's wait (`tell_poller`).
     let resting = look.idle > 0 || look.polling;
     let monitors = beside || look.idle == 0;
-    let coming = look.coming(false) || away && monitors;
+    // A worker between two tasks at two looks, with none started from one to
+    // the other, is run late, and the wakes it owes with it. At one look alone
+    // it says nothing: a program of short tasks shows one now and then, and
+    // the count of a wake lost would begin again each time.
+    let between = |watch: &Watch, slot: usize, state: &Slot| {
+        state.between && watch.between.get(&slot).is_some_and(|&turns| turns == state.turns)
+    };
+    let called = look.coming(false) || look.slots.iter().enumerate().any(|(slot, state)| between(watch, slot, state));
+    watch.between = (look.slots.iter().enumerate())
+        .filter(|(_, state)| state.between)
+        .map(|(slot, state)| (slot, state.turns))
+        .collect();
+    let coming = called || away && monitors;
     watch.resting = resting.then(|| Left::at(watch.resting, coming, now));
     let all_asleep = look.workers > 0 && look.idle >= look.workers;
     watch.sought = look
@@ -310,7 +330,8 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
 
     // A ready task, or a due timer, while a worker sleeps or waits for the
     // network's events: soon when nobody called one, and late when one was,
-    // whose thread the system may have run late.
+    // or one that may owe the call is between two tasks, whose thread the
+    // system may have run late.
     let waiting = |most: u64| match (oldest, watch.due) {
         (Some((task, since, place)), _) if looks(since) >= most => {
             Some(format!("{} has been ready for {} looks {}", name(task), looks(since), shown(place)))
@@ -326,10 +347,10 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
     {
         let (rule, why) = match late {
             Late::Uncalled => ("ready-while-idle", ": a wake the scheduler lost, not the program's (16.14)".into()),
-            Late::Called if monitors && !look.coming(false) => ("late-while-idle", format!(", which {MONITOR_LATE}")),
+            Late::Called if monitors && !called => ("late-while-idle", format!(", which {MONITOR_LATE}")),
             Late::Called => (
                 "called-while-idle",
-                ", though one was called, was back or its time came: its thread did not run, or the wake did not reach it (16.14)"
+                ", though one was called, was back or between two tasks, or its time came: its thread did not run, or the wake did not reach it (16.14)"
                     .into(),
             ),
         };
@@ -718,22 +739,30 @@ pub(super) fn looked() -> Look {
         }
         look.ready.extend(next.tasks().0.iter().map(|&task| (task as usize, Place::Own(slot))));
         let in_c = next.in_c.load(Ordering::Acquire);
+        let inside = unsafe { in_c.as_ref() }.filter(|state| state.depth.load(Ordering::SeqCst) > 0);
         // A thread of C's calls hold no worker (`native`).
-        let calling = unsafe { in_c.as_ref() }
-            .filter(|state| state.depth.load(Ordering::SeqCst) > 0 && !state.native.load(Ordering::SeqCst));
+        let calling = inside.filter(|state| !state.native.load(Ordering::SeqCst));
         // A slot taken since the lock was let go has no pair: it is read now.
         let (held, free) = pairs
             .get(slot)
             .copied()
             .unwrap_or_else(|| (next.held.load(Ordering::SeqCst), next.free.load(Ordering::Relaxed)));
+        let alive = next.alive.load(Ordering::Acquire);
+        // Out of Tondo code with no task that stands anywhere, which is said
+        // before its thread leaves it (`Runner`); a task that waits on its
+        // thread is under a call of C.
+        let out = unsafe { next.runner.load(Ordering::Acquire).as_ref() }.is_some_and(|runner| {
+            runner.running.load(Ordering::SeqCst) == Runner::OUT && runner.task.load(Ordering::SeqCst).is_null()
+        });
         look.slots.push(Slot {
-            alive: next.alive.load(Ordering::Acquire),
+            alive,
             left: ended && !next.alive.load(Ordering::Acquire) && !next.retired.load(Ordering::Acquire),
             turns: next.turns.load(Ordering::Relaxed),
             held,
             beside: next.beside.load(Ordering::Relaxed),
             free,
             in_c: calling.is_some(),
+            between: alive && !free && inside.is_none() && out,
             c_calls: calling.map_or(0, |state| state.calls.load(Ordering::SeqCst) as u64),
             replaced: calling.is_some_and(|state| state.replaced.load(Ordering::SeqCst)),
         });
@@ -800,6 +829,9 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         if state.in_c {
             line.push_str(if state.replaced { ", in a call of C, another in its place" } else { ", in a call of C" });
         }
+        if state.between {
+            line.push_str(", between two tasks, with a wake it may owe not made yet");
+        }
         report.push_str(&line);
     }
     for &(task, place) in &look.ready {
@@ -847,6 +879,13 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
     report
 }
 
+/// Whether a worker that took a task goes on to wake the next, as it does but
+/// in the test that holds one there, or has it lose that wake.
+#[cfg(test)]
+pub(super) fn wakes_the_next() -> bool {
+    tests::wakes_the_next()
+}
+
 /// The ending of a count's noun: none for one.
 fn plural(count: u64) -> &'static str {
     if count == 1 { "" } else { "s" }
@@ -855,7 +894,7 @@ fn plural(count: u64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{Broken, Look, Place, Slot, Watch, judge, marks, report, report_text};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     fn name(task: usize) -> String {
@@ -980,7 +1019,10 @@ mod tests {
             let broken = run(&look, 5000, 2).expect("no rule broke");
             assert_eq!(broken.rule, "called-while-idle", "{look:?}");
             assert!(broken.headline.contains(" for 5000 looks"), "{broken:?}");
-            assert!(broken.headline.contains(", though one was called, was back or its time came: "), "{broken:?}");
+            assert!(
+                broken.headline.contains(", though one was called, was back or between two tasks, or its time came: "),
+                "{broken:?}"
+            );
         }
         // Called at the 400th look, and back at the 900th to take nothing: a
         // wake lost from there on.
@@ -1014,6 +1056,161 @@ mod tests {
         );
         assert!(run(&owed, 4999, 2).is_some());
         assert_eq!(run(&Look { back: 1, added_back: true, ..owed }, 4999, 2), None);
+    }
+
+    /// A worker between two tasks may owe the wake that a ready task waits
+    /// for: late there, the task has the limit of one called, and the report
+    /// names it. Seen there between other tasks, as in a program of short
+    /// ones, it says nothing of a wake lost.
+    #[test]
+    fn a_worker_late_between_two_tasks_has_the_limit_of_one_called() {
+        let between = |turns| Look {
+            ready: vec![(7, Place::Own(0))],
+            idle: 1,
+            workers: 3,
+            slots: vec![busy(3), Slot { between: true, ..busy(turns) }, Slot { free: true, ..busy(2) }],
+            ..Look::default()
+        };
+        let late = between(5);
+        assert_eq!(run(&late, 4999, 3), None);
+        let broken = run(&late, 5000, 3).expect("no rule broke");
+        assert_eq!(broken.rule, "called-while-idle");
+        let report = report_text(&broken, &late, &name);
+        let said = "\nworker 1: 5 tasks started, between two tasks, with a wake it may owe not made yet\nworker 2:";
+        assert!(report.contains(said), "{report}");
+        // The first look that breaks a rule, `look` at each.
+        let first = |look: &dyn Fn(u64) -> Look| {
+            let mut watch = Watch::default();
+            (1..=6000).find_map(|at| {
+                let look = Look { monitor_looks: at, ..look(at) };
+                judge(&mut watch, &look, 3, &name).map(|broken| (at, broken.rule))
+            })
+        };
+        // Late for 900 looks, and then on its way with nobody woken; and there
+        // at every look, one more task started each time.
+        let went = |at| if at <= 900 { between(5) } else { Look { slots: vec![busy(3), busy(6)], ..between(5) } };
+        assert_eq!(first(&went), Some((1400, "ready-while-idle")));
+        assert_eq!(first(&between), Some((500, "ready-while-idle")));
+    }
+
+    /// What a worker that took a task does of the wake for the next: makes it,
+    /// is held before it, or loses it (`wakes_the_next`).
+    static NEXT: AtomicUsize = AtomicUsize::new(MADE);
+    const MADE: usize = 0;
+    const STAYS: usize = 1;
+    const LOST: usize = 2;
+    /// Whether one is held there; how many tasks computed, and whether they end.
+    static HOLDS: AtomicBool = AtomicBool::new(false);
+    static BEGAN: AtomicUsize = AtomicUsize::new(0);
+    static DONE: AtomicBool = AtomicBool::new(false);
+
+    fn awaits(what: &str, done: impl Fn() -> bool) {
+        let since = Instant::now();
+        while !done() {
+            assert!(since.elapsed() < Duration::from_secs(60), "{what} did not come");
+            std::thread::yield_now();
+        }
+    }
+
+    pub(super) fn wakes_the_next() -> bool {
+        if NEXT.load(Ordering::SeqCst) == STAYS {
+            HOLDS.store(true, Ordering::SeqCst);
+            awaits("the end of the hold", || NEXT.load(Ordering::SeqCst) != STAYS);
+        }
+        NEXT.load(Ordering::SeqCst) != LOST
+    }
+
+    unsafe extern "C" fn computes(_: *mut u8) {
+        BEGAN.fetch_add(1, Ordering::SeqCst);
+        awaits("the end of the computations", || DONE.load(Ordering::SeqCst));
+    }
+
+    /// The first rule broken in `looks` looks at the runtime as it is.
+    fn looks_at(looks: u64) -> Option<(u64, Broken, Look)> {
+        let mut watch = Watch::default();
+        (1..=looks).find_map(|at| {
+            let look = super::looked();
+            judge(&mut watch, &look, 3, &name).map(|broken| (at, broken, look))
+        })
+    }
+
+    /// Two tasks: the worker that takes one is held before it wakes another for
+    /// the second, and then loses that wake. Whether the second was left alone
+    /// all along: the worker may take the first before the second is there,
+    /// whose own wake brings the third worker then, or that one may come back
+    /// from its sleep with nobody's wake, as the system allows.
+    fn holds_a_taker() -> bool {
+        BEGAN.store(0, Ordering::SeqCst);
+        DONE.store(false, Ordering::SeqCst);
+        HOLDS.store(false, Ordering::SeqCst);
+        super::super::start_workers();
+        awaits("the sleep of the other workers", || super::looked().idle == 2);
+        NEXT.store(STAYS, Ordering::SeqCst);
+        let joins = [(); 2].map(|()| {
+            let body = crate::tondo_rt_fn_new(computes as *const u8, 0, None, None);
+            unsafe { super::super::tondo_rt_spawn(body.cast(), 0, 0, 8, None, None, -1, None) }
+        });
+        awaits("a worker that took a task", || HOLDS.load(Ordering::SeqCst) || BEGAN.load(Ordering::SeqCst) == 2);
+        let alone = |began: usize| {
+            let look = super::looked();
+            BEGAN.load(Ordering::SeqCst) == began && look.ready.len() == 1 && look.idle == 1 && look.called == 0
+        };
+        // What the looks said counts only if the shape was there after them.
+        let mut said = Vec::new();
+        let left = HOLDS.load(Ordering::SeqCst)
+            && alone(0)
+            && {
+                said.extend([looks_at(4900), looks_at(5100)]);
+                alone(0)
+            }
+            && {
+                NEXT.store(LOST, Ordering::SeqCst);
+                awaits("the task it took", || BEGAN.load(Ordering::SeqCst) > 0);
+                said.push(looks_at(600));
+                alone(1)
+            };
+        NEXT.store(MADE, Ordering::SeqCst);
+        DONE.store(true, Ordering::SeqCst);
+        for join in joins {
+            unsafe {
+                super::super::tondo_rt_join_wait(join, std::ptr::null_mut());
+                super::super::tondo_rt_join_release(join);
+            }
+        }
+        if !left {
+            return false;
+        }
+        let [soon, late, lost]: [_; 3] = said.try_into().unwrap();
+        assert!(soon.is_none(), "a worker late before a wake it owes was taken for a wake lost: {soon:?}");
+        let (at, broken, look) = late.expect("a worker held for good before the wake broke no rule");
+        assert_eq!((at, broken.rule), (5000, "called-while-idle"));
+        let report = report_text(&broken, &look, &name);
+        assert!(report.contains(", between two tasks, with a wake it may owe not made yet"), "{report}");
+        // Gone on with no wake, it runs its task, and nobody is to come.
+        let (at, broken, look) = lost.expect("a wake lost after a task was taken broke no rule");
+        assert_eq!((at, broken.rule), (500, "ready-while-idle"), "{look:?}");
+        assert!(!report_text(&broken, &look, &name).contains("between two tasks"), "{look:?}");
+        true
+    }
+
+    unsafe extern "C" fn rounds() -> i32 {
+        let round = (1..=100).find(|_| holds_a_taker()).expect("no round of 100 left the second task alone");
+        eprintln!("looked at in round {round}");
+        0
+    }
+
+    /// A worker that took a task, held before it wakes another for the one
+    /// left, in the runtime itself: no wake lost, as it is to come. One that
+    /// goes on without that wake is one, at the limit of nobody called.
+    #[test]
+    fn a_worker_held_before_the_wake_it_owes_is_late_and_loses_none() {
+        let path = "tasks::checker::tests::a_worker_held_before_the_wake_it_owes_is_late_and_loses_none";
+        if !crate::passes_alone(path, Some("looked at in round")) {
+            return;
+        }
+        // Read once, by the first that asks for it, which is below.
+        unsafe { std::env::set_var("TONDO_WORKERS", "3") };
+        assert_eq!(super::super::run_main(rounds), 0);
     }
 
     /// The second path: one worker, held by a computation while a task waits,
