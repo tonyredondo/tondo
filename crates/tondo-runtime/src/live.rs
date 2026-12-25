@@ -152,19 +152,8 @@ pub(crate) fn eval(rest: &str, client: &std::os::unix::net::UnixStream) -> Strin
     }
     extern "C" fn inner(frame: *mut u8) {
         let call = unsafe { &mut *(frame as *mut Call) };
-        super::panics::tondo_rt_recover_enter();
-        let made = unsafe { super::compiled::evaluate(call.code, call.addresses.as_ptr() as u64) };
-        let panicked = super::panics::taken();
-        super::panics::tondo_rt_recover_leave();
-        call.said = match (panicked, made.is_null()) {
-            (Some(panic), _) => Err(panic),
-            (None, true) => Err("the expression gave nothing".to_string()),
-            (None, false) => {
-                let text = String::from_utf8_lossy(unsafe { super::str_bytes(&made) }).into_owned();
-                unsafe { super::tondo_rt_str_release(made) };
-                Ok(text)
-            }
-        };
+        let evaluate = || unsafe { super::compiled::evaluate(call.code, call.addresses.as_ptr() as u64) };
+        call.said = super::panics::evaluated(evaluate);
     }
     let started = super::tasks::try_spawn_thread(None, move || {
         use std::io::Write;

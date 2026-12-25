@@ -4160,6 +4160,91 @@ fn debugger_calls_the_programs_code() {
     adapter.stop();
 }
 
+const CALLED_PANICS: &str = r#"import std.console
+import std.ffi
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+fn half(n: Int): Int {
+    if n % 2 != 0 {
+        panic("{n} is odd")
+    }
+    n / 2
+}
+
+unsafe fn compares(_left: Pointer[ffi.Void], _right: Pointer[ffi.Void]): ffi.CInt {
+    console.println("in C {half(4)}")
+    0
+}
+
+fn sorts() {
+    let values = unsafe { ffi.allocate[Int](2) }
+    unsafe {
+        values.write(2)
+        values.offset(1).write(1)
+        qsort(values, 2u64, 8u64, compares)
+    }
+}
+
+fn plain() {
+    console.println("plain {half(8)}")
+}
+
+fn cleans() {
+    defer plain()
+    panic("of the program")
+}
+
+fn main() {
+    plain()
+    let inside = recover { plain() }
+    let below = recover { sorts() }
+    let cleaned = recover { cleans() }
+    console.println("{inside.isOk()} {below.isOk()} {cleaned.isErr()}")
+}
+"#;
+
+/// The panic of an expression that `call` runs is its answer and nothing of
+/// the program's, which goes on as if it had not been asked: where no
+/// `recover` is around, inside one, in a function that C called, and in a
+/// cleanup of a panic of the program, which tells of those that it suppresses.
+#[test]
+fn a_call_of_the_debugger_that_panics_leaves_the_program_as_it_was() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-call-panics");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("calling.to"), CALLED_PANICS).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "--live", "calling.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let asks = "continue\ncall half(5)\ncall half(6)\n";
+    let script = format!("break calling.to:19\nbreak calling.to:33\n{}continue\n", asks.repeat(4));
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (told, printed): (Vec<&str>, Vec<&str>) =
+        text.lines().partition(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v.is_object()));
+    let answers: Vec<String> = told
+        .iter()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter_map(|l| l["error"].as_str().or(l["value"].as_str()).map(str::to_string))
+        .collect();
+    assert_eq!(answers, ["panic[P0008]: explicit-panic: 5 is odd", "3"].repeat(4), "{text}");
+    assert_eq!(printed, ["plain 4", "plain 4", "in C 2", "plain 4", "true true true"], "{text}");
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(!errors.contains("is odd"), "{errors}");
+}
+
 const CONDITIONED: &str = r#"import std.console
 
 type Order = { id: Int, total: Int }

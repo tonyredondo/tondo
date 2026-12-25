@@ -764,13 +764,39 @@ pub(crate) fn unheld(task: &mut crate::tasks::Task) {
     }
 }
 
-/// What the running task panicked with, if it did, which ends that panic:
-/// an expression a tool evaluates.
-pub(crate) fn taken() -> Option<String> {
-    let task = task()?;
-    let record = task.unwinding.take()?;
-    crate::tasks::attend(false);
-    Some(record.panic.headline())
+/// The text that `evaluate` gives, an expression a tool has the running task
+/// run, or what it panicked with, which stops here, as at a `recover` of its
+/// own: the task goes on as it was, also from a panic it was stopped in or whose
+/// cleanups it runs, which suppress none of the expression's.
+pub(crate) fn evaluated(evaluate: impl FnOnce() -> *mut Str) -> Result<String, String> {
+    let (before, cleans) =
+        task().map(|task| (task.unwinding.take(), std::mem::take(&mut task.paused))).unwrap_or_default();
+    tondo_rt_recover_enter();
+    let made = evaluate();
+    let mut said = match made.is_null() {
+        true => Err("the expression gave nothing".to_string()),
+        false => Ok(String::from_utf8_lossy(unsafe { crate::str_bytes(&made) }).into_owned()),
+    };
+    unsafe { crate::tondo_rt_str_release(made) };
+    let Some(task) = task() else { return said };
+    let of_a_task = task.recovers.pop().and_then(|recovering| recovering.owner?.close());
+    calm(task);
+    task.paused = cleans;
+    // What ends a block around the expression is the program's, and goes on.
+    let around = task.unwinding.as_ref().is_some_and(|record| passes(task, record));
+    match (task.unwinding.take_if(|_| !around), of_a_task) {
+        (Some(record), _) => {
+            crate::tasks::attend(false);
+            said = Err(record.panic.headline());
+        }
+        (None, Some(record)) => said = Err(record.panic.headline()),
+        (None, None) => {}
+    }
+    if before.is_some() {
+        stop_unread(task);
+        task.unwinding = before;
+    }
+    said
 }
 
 /// A panic that a task ended with goes on in the task that waits for it:
@@ -1178,6 +1204,16 @@ pub extern "C" fn tondo_rt_recover_leave() {
     }
 }
 
+/// Whether a panic goes on past the `recover` that the task has just left: a
+/// deadline, to its `within`, and the panic of a task of a `recover` around it,
+/// which are those of the task and the one it belongs to, as the tasks of a
+/// block are inside it.
+fn passes(task: &Task, record: &Record) -> bool {
+    record.deadline.is_some()
+        || task.recovers.iter().filter_map(|recovering| recovering.owner.as_ref()).any(|owner| record.is_of(owner))
+        || task.owner.as_ref().is_some_and(|owner| belongs(task) && record.is_around(owner))
+}
+
 /// Where a `recover` stops a panic, after the cleanups of what it
 /// abandoned: 1 and the panic is the one the standard library reads; 0 for
 /// a deadline, which goes on to its `within` (11.17), and for the panic of
@@ -1189,13 +1225,7 @@ pub extern "C" fn tondo_rt_recover_catch() -> u8 {
     let Some(task) = task() else { return 0 };
     settle(task);
     let stopped = task.recovers.pop();
-    // Around it are the `recover`s of the task, and the one it belongs to:
-    // the tasks of a block are inside it.
-    let around = |record: &Record| {
-        task.recovers.iter().filter_map(|recovering| recovering.owner.as_ref()).any(|owner| record.is_of(owner))
-            || task.owner.as_ref().is_some_and(|owner| belongs(task) && record.is_around(owner))
-    };
-    let passes = matches!(task.paused.last(), Some(Some(record)) if record.deadline.is_some() || around(record));
+    let passes = matches!(task.paused.last(), Some(Some(record)) if passes(task, record));
     if !passes {
         task.caught = task.paused.pop().flatten();
     }

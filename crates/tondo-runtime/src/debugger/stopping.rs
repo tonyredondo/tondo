@@ -2490,15 +2490,13 @@ pub(super) fn hold(mut state: std::sync::MutexGuard<'static, State>, mut stop: S
                 crate::tasks::go_on_here();
             }
             CALLING.store(task, Ordering::Relaxed);
-            let made = unsafe { crate::compiled::evaluate(code, addresses.as_ptr() as u64) };
+            let evaluate = || unsafe { crate::compiled::evaluate(code, addresses.as_ptr() as u64) };
+            let said = crate::panics::evaluated(evaluate);
             CALLING.store(0, Ordering::Relaxed);
-            let text = (!made.is_null()).then(|| String::from_utf8_lossy(unsafe { str_bytes(&made) }).into_owned());
-            unsafe { crate::tondo_rt_str_release(made) };
             if paused {
                 crate::tasks::pause_here(crate::trace::frame_pointer());
             }
-            *CALLED.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(text.ok_or_else(|| "the call panicked".to_string()));
+            *CALLED.lock().unwrap_or_else(|e| e.into_inner()) = Some(said);
             CALLED_DONE.notify_all();
             state = self::state();
             continue;
