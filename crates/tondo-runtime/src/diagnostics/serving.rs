@@ -231,8 +231,12 @@ pub(super) fn serve(listener: UnixListener) {
     }
 }
 
+/// Longer than any request: a `patch` names every function whose frames may
+/// hold a value of a type that changed shape, and a program has thousands.
+const LONGEST: usize = 1 << 20;
+
 /// Reads what a tool sent and answers its whole lines; false once it is
-/// gone, or sends a line longer than any request.
+/// gone, or sends a line as long as `LONGEST`.
 ///
 /// It runs on a thread with no task: what it shows and changes runs the
 /// program's code, as a value's `Display`, which with no task to switch
@@ -309,5 +313,5 @@ pub(super) fn answer(client: &mut UnixStream, pending: &mut Vec<u8>) -> bool {
         drop(sending);
         crate::debugger::answered();
     }
-    pending.len() < 4096
+    pending.len() < LONGEST
 }

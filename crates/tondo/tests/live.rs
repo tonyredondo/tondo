@@ -1757,6 +1757,20 @@ fn a_reload_s_stop_is_its_tool_s() {
     assert!(server.ended().is_empty());
 }
 
+/// A patch names each function whose frames may hold a value of a type that
+/// changed shape: the program reads the names of a large one.
+#[test]
+fn a_patch_may_name_thousands_of_functions() {
+    let dir = dir("live_long_patch");
+    std::fs::write(dir.join("held.to"), beside("    let _ = cleans")).unwrap();
+    let mut server = Running::with(&dir, &["run", "held.to", "--live"], &WORKERS);
+    assert_eq!(server.answer("a"), "a false");
+    let names: Vec<String> = (0..4000).map(|n| format!("shop.orders.priced{n}")).collect();
+    let refused = Tool::of(&server).ask(&format!("patch none\t{}", names.join("\t")));
+    assert!(refused["error"].as_str().unwrap().contains("cannot read the patch"), "{refused}");
+    assert!(server.ended().is_empty());
+}
+
 /// A program that ends while a reload stops its tasks lets them go, as the tool
 /// may be gone too, and their cleanups have their time. No reload goes on
 /// from there: neither the patch of the one that stopped them, nor another.
