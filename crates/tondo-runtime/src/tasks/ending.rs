@@ -318,6 +318,11 @@ fn cut_short(status: i32) -> ! {
         // Another thread ends it.
         std::thread::park();
     }
+    leaves(status)
+}
+
+/// The end of `cut_short`, whoever wrote the recording, or nobody.
+fn leaves(status: i32) -> ! {
     crate::replay::ends_with_its_status();
     // A task that goes on may hold what this needs.
     if crate::testing::ACTIVE.load(Ordering::Relaxed) {
@@ -341,6 +346,18 @@ pub(crate) fn ends_untaken(status: i32, taken: impl Fn() -> bool + Send + 'stati
         wait_until(&mut Duration::default(), PACE, || from + PANIC_GRACE, &taken);
         if !taken() {
             cut_short(status);
+        }
+    });
+}
+
+/// `ends_untaken`, for a signal whose own thread writes the end of the run and then
+/// says where its tasks are, however long the program's last write takes: only if
+/// that thread is held as it writes the recording.
+pub(crate) fn ends_if_held(status: i32) {
+    let _ = try_spawn_thread(Some(64 * 1024), move || {
+        std::thread::sleep(PANIC_GRACE);
+        if !crate::replay::cut_by_another() {
+            leaves(status);
         }
     });
 }

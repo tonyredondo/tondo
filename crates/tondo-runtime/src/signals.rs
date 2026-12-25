@@ -49,6 +49,10 @@ static HEARD: AtomicU64 = AtomicU64::new(0);
 /// is in, and a busy machine may stop it between the two. A person who asks
 /// again takes longer, or asks once more.
 const TOGETHER: u64 = 200_000_000;
+/// When the last `SIGINT` or `SIGTERM` came, on the same clock; and the signal that
+/// a recorded run began to end at, or 0.
+static ASKED: AtomicU64 = AtomicU64::new(0);
+static ENDED_AT: AtomicU64 = AtomicU64::new(0);
 /// In a recorded run, the signals that came, and when, that the worker has
 /// not taken.
 static PENDING: Mutex<Vec<(i32, u64)>> = Mutex::new(Vec::new());
@@ -63,6 +67,17 @@ static PENDS: AtomicBool = AtomicBool::new(false);
 /// through the queue's lock, under which they are read.
 pub(crate) fn pending() -> bool {
     PENDS.load(Ordering::SeqCst)
+}
+
+/// Whether another signal asked for the end of a recorded run after the one it
+/// began to end at, or after `since` with none, and not together with it. The
+/// thread that reads them may be the one that is held, and never read it.
+pub(crate) fn asked_again(since: u64) -> bool {
+    let from = match ENDED_AT.load(Ordering::SeqCst) {
+        0 => since,
+        ended => ended.min(since),
+    };
+    ASKED.load(Ordering::SeqCst) > from + TOGETHER
 }
 
 /// Keeps a signal of a recorded run for the worker's next turn, and says
@@ -145,6 +160,7 @@ fn came_recorded(signal: i32, came: u64) {
     let cancels = who == For::TheProgram;
     // In this order: one is taken out once `ENDING` says it.
     if cancels && (one_cancels() || ENDING.load(Ordering::SeqCst)) {
+        ENDED_AT.store(came, Ordering::SeqCst);
         if !super::replay::cut(128 + signal, false) {
             super::replay::ends_already(super::replay::SOON);
         }
@@ -301,7 +317,12 @@ extern "C" fn caught(signal: i32) {
         unsafe { libc::raise(signal) };
         return;
     }
-    send(PIPE.load(Ordering::Relaxed), signal, super::tasks::nanos());
+    let came = super::tasks::nanos();
+    // Not `SIGQUIT`, which may only ask for a dump.
+    if [libc::SIGINT, libc::SIGTERM].contains(&signal) {
+        ASKED.store(came, Ordering::SeqCst);
+    }
+    send(PIPE.load(Ordering::Relaxed), signal, came);
 }
 
 /// What goes through the pipe for each signal: its number and when it came.
@@ -409,6 +430,11 @@ pub(crate) fn watch() -> bool {
                 if super::diagnostics::asked_dump().is_some() {
                     super::diagnostics::dump_on_signal();
                     continue;
+                }
+                if super::replay::on() {
+                    // This thread may be held as it writes the recording.
+                    ENDED_AT.store(came, Ordering::SeqCst);
+                    super::tasks::ends_if_held(128 + signal);
                 }
                 if !super::replay::cut(128 + signal, true) {
                     super::replay::ends_already(super::replay::SOON);

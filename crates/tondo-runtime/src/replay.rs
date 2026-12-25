@@ -157,7 +157,8 @@ static C_CALLS: AtomicU64 = AtomicU64::new(0);
 static THREADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// How long a replay waits with no thread running the program and nothing
 /// of the recording used: then it says so and ends, rather than hang. And how
-/// long the end of a run waits for a write that no reader holds (`cut`).
+/// long the end of a run waits for a write that no reader holds (`cut`), and for
+/// the recording to be written (`log_at_the_end`).
 const STUCK: std::time::Duration = std::time::Duration::from_secs(30);
 /// A move of the baton in a recording, among the calls: the program's calls
 /// of C in the place of a result, how it was let go in that of `errno`, and
@@ -668,7 +669,7 @@ extern "C" fn finishes(_: *mut u8) {
         set_inside(true);
         return;
     }
-    let Some(mut log) = log_soon() else { return };
+    let Some(mut log) = log_at_the_end() else { return };
     if log.cut {
         drop(log);
         ends_already(SOON);
@@ -688,9 +689,7 @@ pub(crate) fn cut(status: i32, delivers: bool) -> bool {
         return true;
     }
     let _outside = Outside::enter();
-    // Whoever adds to it, or writes it, does in a moment; its end does not
-    // wait for a disk that takes no more.
-    let Some(mut log) = log_soon() else { return true };
+    let Some(mut log) = log_at_the_end() else { return true };
     let from = std::time::Instant::now();
     if !log.cut {
         // The program goes no further than its next probe, and what it prints
@@ -726,21 +725,72 @@ pub(crate) fn cut(status: i32, delivers: bool) -> bool {
     true
 }
 
+/// Waits for the thread that ends the run to write its recording, and says false if
+/// it is held as it does.
+pub(crate) fn cut_by_another() -> bool {
+    loop {
+        match log_at_the_end() {
+            Some(log) if log.cut => return true,
+            Some(_) => {}
+            None => return false,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// How long the end of a run waits for what another thread does in a moment.
 pub(crate) const SOON: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The recording, unless whoever has it keeps it for a second.
-fn log_soon() -> Option<std::sync::MutexGuard<'static, Log>> {
+/// The recording, for the end of the run. Another thread may be writing it to
+/// its file, which the end of the process would cut: it waits for a slow disk or
+/// a busy machine as for a write of the program's, but not once another signal
+/// asks for the end. That ends no wait of who has the recording for a print, so one
+/// that nobody writes is taken whatever was asked. Without it, says that the recording
+/// is not whole, once.
+fn log_at_the_end() -> Option<std::sync::MutexGuard<'static, Log>> {
     // It reads the clock, which is not the program's.
     let _outside = Outside::enter();
-    crate::tasks::soon_until(&LOG, std::time::Instant::now() + SOON)
+    let (from, since) = (std::time::Instant::now(), crate::tasks::nanos());
+    loop {
+        let log = crate::tasks::soon_until(&LOG, std::time::Instant::now() + SOON / 10);
+        if log.is_some() {
+            return log;
+        }
+        if from.elapsed() >= STUCK || crate::signals::asked_again(since) {
+            break;
+        }
+    }
+    static TOLD: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    let mut told = crate::tasks::soon_until(&TOLD, std::time::Instant::now() + SOON)?;
+    if std::mem::replace(&mut *told, true) {
+        return None;
+    }
+    const SAID: &[u8] = b"tondo: the run ended before its recording was written, and a replay of it ends sooner\n";
+    // Not to a reader that takes nothing, nor to one that is gone, whose
+    // `SIGPIPE` would end the program; and a file may be on the same disk.
+    if polled(2) == libc::POLLOUT {
+        let says = crate::tasks::try_spawn_thread(Some(64 * 1024), || {
+            unsafe { libc::write(2, SAID.as_ptr().cast(), SAID.len()) };
+        });
+        let from = std::time::Instant::now();
+        while says.as_ref().is_ok_and(|says| !says.is_finished()) && from.elapsed() < SOON {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    None
+}
+
+/// What `poll` says of writing to `fd`: 0 where a write would wait for a reader.
+fn polled(fd: i32) -> i16 {
+    let mut asked = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+    unsafe { libc::poll(&mut asked, 1, 0) };
+    asked.revents
 }
 
 /// Whether one of `GOING` waits for no reader: its output takes more, or fails
 /// at once.
 fn print_goes() -> bool {
-    let takes = |fd| unsafe { libc::poll(&mut libc::pollfd { fd, events: libc::POLLOUT, revents: 0 }, 1, 0) > 0 };
-    (0..2).any(|at| GOING[at].load(Ordering::SeqCst) > 0 && takes(at as i32 + 1))
+    (0..2).any(|at| GOING[at].load(Ordering::SeqCst) > 0 && polled(at as i32 + 1) != 0)
 }
 
 impl Log {

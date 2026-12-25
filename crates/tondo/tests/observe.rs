@@ -7978,15 +7978,10 @@ void writes(void) {
     assert_eq!(said(common::ended(replay.take(), "the replay")), "wrote 200000, errno 0\n");
 }
 
-/// The write under way as a signal ends a run is in its recording however late
-/// the thread that made it comes back, as on a machine that runs none of its
-/// threads for a while, and its replay shows it however late it makes it.
-#[test]
-fn a_late_write_is_in_the_recording_and_in_the_replay() {
-    // Holds the write of the line "held" after it is made or before, and says
-    // so first. Time is what is under test: more than the second that the end
-    // of a run, or of a replay, gives a write that waits for a reader.
-    const HOLDS: &str = "#define _GNU_SOURCE
+/// Holds the write of the line "held", `after` it is made or `before`, or the
+/// recorder's own as it stores the run, for a while (`stores`) or for longer than
+/// its end waits (`forever`); and says which first.
+const HOLDS: &str = "#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7995,15 +7990,27 @@ fn a_late_write_is_in_the_recording_and_in_the_replay() {
 
 typedef ssize_t writes(int, const void *, size_t);
 
-static ssize_t held(writes *real, int file, const void *bytes, size_t count) {
-    const char *when = getenv(\"HOLDS\");
-    if (!when || file != 1 || count != 5 || memcmp(bytes, \"held\\n\", 5)) return real(file, bytes, count);
-    ssize_t written = *when == 'a' ? real(file, bytes, count) : 0;
-    real(2, \"holds\\n\", 6);
+static void waits(int seconds) {
     // The signal comes meanwhile, and ends each sleep.
-    struct timespec left = {3, 0};
+    struct timespec left = {seconds, 0};
     while (nanosleep(&left, &left)) {}
-    return *when == 'a' ? written : real(file, bytes, count);
+}
+
+static ssize_t held(writes *real, int file, const void *bytes, size_t count) {
+    static int stored;
+    const char *when = getenv(\"HOLDS\");
+    int stores = when && (*when == 's' || *when == 'f');
+    if (stores && file > 2 && count == 4 && !stored++) {
+        ssize_t written = real(file, bytes, count);
+        real(2, \"stores\\n\", 7);
+        waits(*when == 's' ? 8 : 300);
+        return written;
+    }
+    if (!when || file != 1 || count != 5 || memcmp(bytes, \"held\\n\", 5)) return real(file, bytes, count);
+    ssize_t written = *when == 'b' ? 0 : real(file, bytes, count);
+    real(2, \"holds\\n\", 6);
+    if (!stores) waits(*when == 'l' ? 8 : 3);
+    return *when == 'b' ? real(file, bytes, count) : written;
 }
 
 #if defined(__APPLE__)
@@ -8016,7 +8023,9 @@ ssize_t write(int file, const void *bytes, size_t count) {
 }
 #endif
 ";
-    const PROGRAM: &str = "import std.console
+
+/// Prints that line and computes for good.
+const HELD_LINE: &str = "import std.console
 
 fn main() {
     console.println(\"held\")
@@ -8029,37 +8038,213 @@ fn main() {
     }
 }
 ";
+
+/// `HELD_LINE` in a directory of its own, beside the library that holds its writes.
+fn held_writer(name: &str) -> Option<PathBuf> {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
-        return;
+        return None;
     }
-    let Some(dir) = built_with_c("late-write", "int nothing;\n", PROGRAM, &["--debug"]) else { return };
+    let dir = built_with_c(name, "int nothing;\n", HELD_LINE, &["--debug"])?;
     std::fs::write(dir.join("holds.c"), HOLDS).unwrap();
     let mut compile = common::command("cc");
     compile.args(["-shared", "-fPIC", "holds.c", "-o", "holds.so", "-ldl"]).current_dir(&dir);
     let compiled = compile.output().unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    Some(dir)
+}
+
+/// That program recorded or replayed, as `mode` says, once it printed the line,
+/// with what it writes to its standard error from then on.
+fn starts_held(dir: &Path, mode: &str, holds: &str, calls: &str) -> (Started, BufReader<std::process::ChildStderr>) {
     let preload = if cfg!(target_os = "macos") { "DYLD_INSERT_LIBRARIES" } else { "LD_PRELOAD" };
-    let ran = |mode: &str, holds: &str| {
-        let mut program = common::command(dir.join("app"));
-        program.env(mode, dir.join("calls")).env("TONDO_RT_SCHEDULE", "7").env("TONDO_DUMP", "off");
-        program.env(preload, dir.join("holds.so")).env("HOLDS", holds);
-        let mut program = Started::new(program.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
-        let mut said = String::new();
-        BufReader::new(program.stderr.as_mut().unwrap()).read_line(&mut said).unwrap();
-        assert_eq!(said, "holds\n", "{mode}: no write was held");
-        // The first waits for a turn, and the second ends the run.
-        until("the end", || {
-            if mode == "TONDO_RT_RECORD" {
-                unsafe { libc::kill(program.id() as i32, libc::SIGINT) };
-            }
-            program.try_wait().unwrap()
-        });
-        let ran = common::ended(program.take(), mode);
-        (ran.status.code(), String::from_utf8_lossy(&ran.stdout).into_owned())
-    };
-    let printed = (Some(130), "held\n".to_string());
-    assert_eq!(ran("TONDO_RT_RECORD", "after"), printed, "the run");
-    assert_eq!(ran("TONDO_RT_REPLAY", "before"), printed, "the replay");
+    let mut program = common::command(dir.join("app"));
+    program.env(mode, dir.join(calls)).env("TONDO_RT_SCHEDULE", "7").env("TONDO_DUMP", "off");
+    program.env(preload, dir.join("holds.so")).env("HOLDS", holds);
+    let mut program = Started::new(program.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    let mut says = BufReader::new(program.stderr.take().unwrap());
+    let mut said = String::new();
+    says.read_line(&mut said).unwrap();
+    assert_eq!(said, "holds\n", "{mode}: no write was held");
+    (program, says)
+}
+
+/// How a program of `starts_held` ended, and what it printed.
+fn held_ended(program: Started, mode: &str) -> (Option<i32>, String) {
+    let ran = common::ended(program.take(), mode);
+    (ran.status.code(), String::from_utf8_lossy(&ran.stdout).into_owned())
+}
+
+/// The write under way as a signal ends a run is in its recording however late
+/// the thread that made it comes back, as on a machine that runs none of its
+/// threads for a while, and its replay shows it however late it makes it.
+#[test]
+fn a_late_write_is_in_the_recording_and_in_the_replay() {
+    // Time is what is under test: the write is held for more than the second
+    // that the end of a run, or of a replay, gives one that waits for a reader.
+    let Some(dir) = held_writer("late-write") else { return };
+    let printed = "held\n".to_string();
+    let (run, _says) = starts_held(&dir, "TONDO_RT_RECORD", "after", "calls");
+    let ended = two_signals(run);
+    assert!(ENDS.contains(&ended.0) && ended.1 == printed, "the run: {ended:?}");
+    let (replay, _says) = starts_held(&dir, "TONDO_RT_REPLAY", "before", "calls");
+    assert_eq!(held_ended(replay, "the replay"), ended, "the replay");
+}
+
+/// The statuses of a run that `two_signals` ended.
+const ENDS: [Option<i32>; 2] = [Some(128 + libc::SIGINT), Some(128 + libc::SIGTERM)];
+
+/// Ends a recorded run: the first signal waits for a turn that never comes, and
+/// the second ends it. Two that are not the same, as one that comes before the
+/// other of its kind is taken is lost.
+fn two_signals(run: Started) -> (Option<i32>, String) {
+    asks(&run, libc::SIGINT);
+    asks(&run, libc::SIGTERM);
+    held_ended(run, "the run")
+}
+
+fn asks(run: &Started, signal: i32) {
+    assert_eq!(unsafe { libc::kill(run.id() as i32, signal) }, 0);
+}
+
+/// Waits until a run of `starts_held` stores its recording.
+fn stores(says: &mut BufReader<std::process::ChildStderr>) {
+    let mut said = String::new();
+    says.read_line(&mut said).unwrap();
+    assert_eq!(said, "stores\n");
+}
+
+/// A recording that is being written is not cut by another thread that ends the
+/// run, though a slow disk or a busy machine holds that write: as a second signal
+/// has it written, the end of the time of the cleanups comes.
+#[test]
+fn the_end_of_the_cleanups_waits_for_the_recording_to_be_written() {
+    // Time is what is under test: the write is held for longer than the five
+    // seconds of the cleanups and the second that the end waited then.
+    let Some(dir) = held_writer("late-store") else { return };
+    let (run, _says) = starts_held(&dir, "TONDO_RT_RECORD", "stores", "calls");
+    let ended = two_signals(run);
+    assert!(ENDS.contains(&ended.0) && ended.1 == "held\n", "the run: {ended:?}");
+    let (replay, _says) = starts_held(&dir, "TONDO_RT_REPLAY", "stores", "calls");
+    assert_eq!(held_ended(replay, "the replay"), ended, "the replay");
+}
+
+/// And the other way round: as the end of that time has it written, a second
+/// signal comes.
+#[test]
+fn a_second_signal_waits_for_the_recording_to_be_written() {
+    // Time is what is under test, as above.
+    let Some(dir) = held_writer("late-store-signal") else { return };
+    let (run, mut says) = starts_held(&dir, "TONDO_RT_RECORD", "stores", "calls");
+    asks(&run, libc::SIGINT);
+    stores(&mut says);
+    asks(&run, libc::SIGTERM);
+    let ended = held_ended(run, "the run");
+    assert_eq!(ended, (ENDS[0], "held\n".to_string()), "the run");
+    let (replay, _says) = starts_held(&dir, "TONDO_RT_REPLAY", "stores", "calls");
+    assert_eq!(held_ended(replay, "the replay"), ended, "the replay");
+}
+
+/// `kill -QUIT` says where the tasks are and ends the program though its last write
+/// takes longer than the cleanups have, whose end does not come first.
+#[test]
+fn a_quit_says_where_the_tasks_are_after_a_late_write() {
+    let Some(dir) = held_writer("late-quit") else { return };
+    // Time is what is under test: the write is held for longer than those five
+    // seconds. Which of the two threads went first was chance.
+    std::thread::scope(|scope| {
+        for name in ["1", "2", "3", "4"] {
+            let dir = &dir;
+            scope.spawn(move || {
+                let (run, mut says) = starts_held(dir, "TONDO_RT_RECORD", "long", name);
+                asks(&run, libc::SIGQUIT);
+                let mut said = String::new();
+                says.read_to_string(&mut said).unwrap();
+                let ended = common::ended(run.take(), name).status;
+                assert_eq!(std::os::unix::process::ExitStatusExt::signal(&ended), Some(libc::SIGQUIT), "{said}");
+                assert!(said.contains("where the tasks are"), "{said}");
+            });
+        }
+    });
+}
+
+/// One more signal, while the end of a run waits for its last write, ends no other
+/// wait: nobody writes the recording then, and it is whole.
+#[test]
+fn a_signal_more_loses_no_recording_that_nobody_writes() {
+    let Some(dir) = held_writer("late-more") else { return };
+    std::thread::scope(|scope| {
+        for (name, first) in [("two", &[libc::SIGINT, libc::SIGTERM][..]), ("quit", &[libc::SIGQUIT])] {
+            let dir = &dir;
+            scope.spawn(move || {
+                let (run, mut says) = starts_held(dir, "TONDO_RT_RECORD", "long", name);
+                for &signal in first {
+                    asks(&run, signal);
+                }
+                // Time is what is under test: one more comes later than together with
+                // the others, and the write is held for longer than the cleanups have.
+                std::thread::sleep(Duration::from_secs(2));
+                asks(&run, libc::SIGINT);
+                let mut said = String::new();
+                says.read_to_string(&mut said).unwrap();
+                assert!(!said.contains("before its recording was written"), "{name}: {said}");
+                assert_eq!(said.contains("where the tasks are"), name == "quit", "{name}: {said}");
+                assert_eq!(held_ended(run, name).1, "held\n", "{name}");
+                let (replay, _says) = starts_held(dir, "TONDO_RT_REPLAY", "after", name);
+                assert_eq!(held_ended(replay, name).1, "held\n", "the replay of {name}");
+            });
+        }
+    });
+}
+
+/// One more signal ends a run whose recording waits for a disk that takes no more,
+/// whether a signal or the end of the time of the cleanups has it written, and
+/// whether it comes before that end or after. The run says that its recording is not
+/// whole, or, with nobody to read it, only ends.
+#[test]
+fn a_signal_more_ends_a_run_whose_recording_waits() {
+    let Some(dir) = held_writer("held-store") else { return };
+    let two = &[libc::SIGINT, libc::SIGTERM][..];
+    let runs = [
+        ("two", two, true, false),
+        ("one", &[libc::SIGINT], true, false),
+        ("quit", &[libc::SIGQUIT], true, false),
+        ("early", two, false, false),
+        ("unread", two, true, true),
+    ];
+    std::thread::scope(|scope| {
+        for (name, first, goes_on, unread) in runs {
+            let dir = &dir;
+            scope.spawn(move || {
+                let (mut run, mut says) = starts_held(dir, "TONDO_RT_RECORD", "forever", name);
+                for &signal in first {
+                    asks(&run, signal);
+                }
+                stores(&mut says);
+                let mut says = (!unread).then_some(says);
+                let from = Instant::now();
+                if !goes_on {
+                    // Time is what is under test: later than one that comes with the
+                    // second, and before the five seconds of the cleanups.
+                    std::thread::sleep(Duration::from_secs(1));
+                    asks(&run, libc::SIGINT);
+                }
+                let ended = until("the end", || {
+                    if goes_on {
+                        unsafe { libc::kill(run.id() as i32, libc::SIGINT) };
+                    }
+                    run.try_wait().unwrap()
+                });
+                // Time is what is under test: nobody waits here for the 30 seconds.
+                assert!(from.elapsed() < Duration::from_secs(25), "{name}: {:?}", from.elapsed());
+                assert!(ended.code().is_some_and(|code| code > 128), "{name}: {ended:?}");
+                let Some(says) = says.as_mut() else { return };
+                let mut said = String::new();
+                says.read_to_string(&mut said).unwrap();
+                let cut = "tondo: the run ended before its recording was written, and a replay of it ends sooner\n";
+                assert_eq!(said, cut, "{name}");
+            });
+        }
+    });
 }
 
 /// A signal ends a recorded run soon though a write of C's own is under way
