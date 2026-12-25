@@ -20751,8 +20751,9 @@ that imported `std.json` changed the names of its types, so the reload was
 refused.
 
 Such a module has its whole path always now, `app.json.Value`, in what a
-message, a trace or a profile shows. The others keep the short one. The
-library's own modules count too, `std.streams` or `std.datetime`, which no
+message, a trace or a profile shows. The others keep the short one. A program
+reads it too: of a type of its own `app.process`, `std.reflect` gives
+`app.process.Job` where it gave `process.Job`. The library's own modules count too, `std.streams` or `std.datetime`, which no
 program imports and the checker asks for. A dependency called as a standard
 module is another matter, still open.
 
