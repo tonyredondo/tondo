@@ -988,11 +988,86 @@ test readByItsCopy {
             testing.skip(\"later\")
         }
 }
+
+/// Two jobs panic in a `recover` that nothing else ends.
+fn two(): Bool {
+    let given =
+        recover {
+            let three = spawn fails(\"three\")
+            let four = spawn fails(\"four\")
+            three.wait() + four.wait()
+        }
+    given.isErr()
+}
+
+test twoInACleanup {
+    defer {
+        assert(two())
+    }
+    testing.skip(\"later\")
+}
+
+fn skips(says: Sender[Bool], hears: Receiver[Bool]) {
+    defer {
+        says.send(true)
+        _ = hears.receive()
+    }
+    testing.skip(\"later\")
+}
+
+test twoInATaskNotYetCancelled {
+    let (go, going) = channel[Bool](1)
+    let (end, ended) = channel[Bool](1)
+    let one = spawn skips(go, ended)
+    _ = going.receive()
+    assert(two())
+    end.send(true)
+    one.wait()
+}
+
+/// Those of a group let go of on the way to the `recover` are suppressed.
+fn waitsForFour() {
+    var group = Group[Int]()
+    for n in 0..4 {
+        group.add(spawn fails(\"of a group {n}\"))
+    }
+    group.wait()
+}
+
+test aGroupInACleanup {
+    defer {
+        assert((recover { waitsForFour() }).isErr())
+    }
+    testing.skip(\"later\")
+}
+
+/// The task has no `recover`: whoever waits for it has its panic.
+test aGroupInATaskOfACleanup {
+    defer {
+        assert((recover { (spawn waitsForFour()).wait() }).isErr())
+    }
+    testing.skip(\"later\")
+}
+
+fn waitsInItsCleanup() {
+    defer {
+        _ = (spawn fails(\"of a job\")).wait()
+    }
+    panic(\"the first\")
+}
+
+/// A wait gives the panic in the cleanup of another, which it ends.
+test aWaitInTheCleanupOfAPanic {
+    defer {
+        assert((recover { waitsInItsCleanup() }).isErr())
+    }
+    testing.skip(\"later\")
+}
 ";
     let dir = project("skip-and-heard", tests);
     let (stdout, stderr, status) = tondo(&dir, &["test"]);
     assert_eq!(status, 0, "{stdout}{stderr}");
-    assert!(stdout.contains("1 passed; 0 failed; 7 skipped"), "{stdout}");
+    assert!(stdout.contains("1 passed; 0 failed; 12 skipped"), "{stdout}");
 }
 
 #[test]

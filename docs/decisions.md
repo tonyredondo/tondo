@@ -20591,6 +20591,11 @@ is no test keeps nothing.
   Those gone leave the list as it fills, so a test with many keeps none.
 - What a cancelled task recovers outside of its cleanups nobody reads (15.9),
   so it is told. A cleanup that recovers one has it.
+- One suppressed after the skip goes with the panic it came after. Whoever has
+  that one, by a `recover` that somebody reads or a wait for the task that ends
+  with it, has heard of both. Where nobody has it, both are told. To tell every
+  one suppressed after a skip failed a test whose cleanup recovered two jobs
+  that panic, and a group's from run to run.
 - The deadline of a `within` travels as a panic does and is none, and each test
   starts with an empty list.
 

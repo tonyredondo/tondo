@@ -347,7 +347,7 @@ impl Record {
         }
     }
 
-    /// It stops at a `recover` that does not give it (15.9).
+    /// It stops where nobody reads it, as in a cancelled task (15.9).
     fn stops_unread(&self) {
         self.print(false, true);
         if let Some(unheard) = &self.unheard {
@@ -880,14 +880,13 @@ pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
     if (task.unwinding.is_some() || !task.paused.is_empty()) && !record.copy {
         record.print(false, true);
     }
-    if task.unwinding.is_some() {
+    if task.unwinding.is_some() || (!task.paused.is_empty() && !waited) {
+        goes_with(&record, reads(task));
         return;
     }
     if !task.paused.is_empty() {
-        if waited {
-            task.unwinding = Some(record);
-            crate::tasks::attend(true);
-        }
+        task.unwinding = Some(record);
+        crate::tasks::attend(true);
         return;
     }
     if recoverable(code) {
@@ -896,6 +895,35 @@ pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
         return;
     }
     end_with(record)
+}
+
+/// Whether somebody has the panic that the task unwinds from, or whose cleanups
+/// it runs. A `recover` has it for its code, which nobody reads where the task
+/// is cancelled, but in a `defer` (15.9). With none around it the task ends
+/// with it, and it is told unless whoever waits has it.
+fn reads(task: &Task) -> bool {
+    if !crate::tasks::cancelled_itself() {
+        return true;
+    }
+    let held = task.paused.last().and_then(|held| held.as_ref());
+    if task.unwinding.as_ref().or(held).is_some_and(|panic| panic.deadline.is_some()) {
+        return task.deferring > 0;
+    }
+    // One that a cleanup entered is not around what it cleans up after.
+    let around = task.paused.len().saturating_sub(usize::from(task.unwinding.is_none()));
+    let stops = task.recovers.iter().rfind(|recovering| recovering.paused <= around);
+    stops.is_none_or(|recovering| recovering.deferring > 0)
+}
+
+/// A panic that was written as suppressed is dropped: who has the one it came
+/// after, which `read` says of, has heard of it too. A copy says nothing of its
+/// panic, which went elsewhere.
+fn goes_with(panic: &Record, read: bool) {
+    match &panic.unheard {
+        Some(unheard) if read && !panic.copy => unheard.heard(),
+        Some(unheard) if !panic.copy => unheard.suppressed(),
+        _ => {}
+    }
 }
 
 /// The program ends in the running task with a panic that another ended with.
@@ -1146,8 +1174,11 @@ unsafe extern "C" fn pass_returning(frame: *mut usize) {
 
 /// Drops a panic that a cleanup suppressed, already reported.
 fn settle(task: &mut crate::tasks::Task) {
-    if !task.paused.is_empty() && task.unwinding.take().is_some() {
+    if !task.paused.is_empty()
+        && let Some(panic) = task.unwinding.take()
+    {
         crate::tasks::attend(false);
+        goes_with(&panic, reads(task));
     }
 }
 
@@ -1156,14 +1187,11 @@ fn settle(task: &mut crate::tasks::Task) {
 /// panic waits for them here, as one that unwinds does (language 13.7).
 pub(crate) fn defer_runs() {
     let Some(task) = task() else { return };
-    if task.unwinding.is_none() {
-        return;
-    }
-    let panic = task.unwinding.take();
-    crate::tasks::attend(false);
-    if task.paused.is_empty() {
+    settle(task);
+    if let Some(panic) = task.unwinding.take() {
+        crate::tasks::attend(false);
         let kept = Some(task.deferring);
-        task.paused.push(panic.map(|panic| Box::new(Record { kept, ..*panic })));
+        task.paused.push(Some(Box::new(Record { kept, ..*panic })));
     }
 }
 
@@ -1221,7 +1249,7 @@ fn stop_unread(task: &mut Task) {
     if let Some(panic) = task.unwinding.take() {
         crate::tasks::attend(false);
         if task.paused.is_empty() && !panic.copy && panic.deadline.is_none() {
-            panic.print(false, true);
+            panic.stops_unread();
         }
     }
 }
@@ -1322,20 +1350,21 @@ fn passes(task: &Task, record: &Record) -> bool {
 pub extern "C" fn tondo_rt_recover_catch() -> u8 {
     let Some(task) = task() else { return 0 };
     settle(task);
+    let read = reads(task);
     let stopped = task.recovers.pop();
     let passes = matches!(task.paused.last(), Some(Some(record)) if passes(task, record));
     if !passes {
         task.caught = task.paused.pop().flatten();
         if let Some(unheard) = task.caught.as_ref().and_then(|panic| panic.unheard.as_ref()) {
-            // Nobody reads what the code of a cancelled task recovers (15.9).
-            match crate::tasks::cancelled_itself() && task.deferring == 0 {
-                true => unheard.suppressed(),
-                false => unheard.heard(),
+            match read {
+                true => unheard.heard(),
+                false => unheard.suppressed(),
             }
         }
     }
     if let Some(other) = stopped.and_then(|recovering| recovering.owner?.close()) {
-        other.stops_unread();
+        other.print(false, true);
+        goes_with(&other, read);
     }
     calm(task);
     // One that goes on past the function that C called ends the program.
