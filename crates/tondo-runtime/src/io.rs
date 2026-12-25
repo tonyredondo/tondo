@@ -544,9 +544,9 @@ pub(crate) trait Host: Send {
         false
     }
     /// Whether closing it may wait for as long as what it writes to takes,
-    /// as the last bytes of a writer of gzip into a full pipe do: such a
-    /// close, of a stream a poll let go, runs on a thread of its own
-    /// (`close_later`). A reader's never does.
+    /// as the last bytes of a writer of gzip into a full pipe do, or what a
+    /// file gathered into a full FIFO: such a close, of a stream a poll let go,
+    /// runs on a thread of its own (`close_later`). A reader's never does.
     fn closing_may_wait(&self) -> bool {
         false
     }
@@ -763,6 +763,9 @@ impl<P: Pieces> std::task::Wake for Waited<P> {
 }
 
 impl Host for std::fs::File {
+    fn closing_may_wait(&self) -> bool {
+        self.metadata().is_ok_and(|file| !file.is_file())
+    }
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         Read::read(self, buffer)
     }
@@ -998,6 +1001,10 @@ pub(crate) enum Mode {
 pub struct StreamObject {
     rc: AtomicUsize,
     mode: Mode,
+    /// Whether what is written to it may be for a file: a file's, or one over
+    /// such a stream. Said as it is made, as a stream under another may be
+    /// locked for as long as an operation of its own waits.
+    file: bool,
     state: Mutex<StreamState>,
 }
 
@@ -1027,6 +1034,24 @@ pub(crate) struct StreamState {
     /// True while `ahead[position..filled]` is guaranteed to be valid UTF-8
     /// (as for `io.reader(text)`), cleared if byte-level reads advance mid-scalar.
     utf8: bool,
+}
+
+/// How many streams that gather their writes, files all of them, are not let
+/// go of yet: as `main` ends, more than none are what a dead cycle may hold
+/// (`tasks::join::write_files`).
+static FILES: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the program has a file yet.
+pub(crate) fn files_left() -> bool {
+    FILES.load(Ordering::SeqCst) > 0
+}
+
+impl Drop for StreamState {
+    fn drop(&mut self) {
+        if self.buffered {
+            FILES.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 const WRITE_BUFFER: usize = 64 * 1024;
@@ -1223,6 +1248,15 @@ pub(crate) fn stream(host: Box<dyn Host>, mode: Mode, buffered: bool) -> *mut St
     unsafe { stream_in(std::ptr::null_mut(), host, mode, buffered) }
 }
 
+/// A new stream over a `host` that holds `others` and lets go of them as it
+/// closes. It may wait on them for as long as they take, as on a pipe.
+pub(crate) fn stream_over(host: Box<dyn Host>, others: &[*mut StreamObject]) -> *mut StreamObject {
+    let file = others.iter().any(|&other| unsafe { (*other).file });
+    let made = stream(host, Mode::Long, false);
+    unsafe { (*made).file = file };
+    made
+}
+
 /// A new stream over `host`, with one reference, in `region` when it is
 /// given, or on the heap.
 pub(crate) unsafe fn stream_in(
@@ -1232,6 +1266,9 @@ pub(crate) unsafe fn stream_in(
     buffered: bool,
 ) -> *mut StreamObject {
     let sized = host.left().is_some();
+    if buffered {
+        FILES.fetch_add(1, Ordering::SeqCst);
+    }
     let state = StreamState {
         host: Some(host),
         ahead: Vec::new(),
@@ -1245,7 +1282,12 @@ pub(crate) unsafe fn stream_in(
         memory: false,
         utf8: false,
     };
-    unsafe { crate::objects::make(region, StreamObject { rc: AtomicUsize::new(1), mode, state: Mutex::new(state) }) }
+    unsafe {
+        crate::objects::make(
+            region,
+            StreamObject { rc: AtomicUsize::new(1), mode, file: buffered, state: Mutex::new(state) },
+        )
+    }
 }
 
 /// A stream shared with a host thread for one operation.
@@ -1656,8 +1698,8 @@ pub(crate) fn held(poll: impl FnOnce()) {
 
 /// Closes the streams a poll let go off its thread, as closing may wait:
 /// those that may wait for as long as what they write to takes, as a
-/// writer of gzip over a full pipe, each on a thread that runs that close
-/// alone, as what it waits for may be another close; the others in one
+/// writer of gzip over a full pipe or a full FIFO, each on a thread that runs
+/// that close alone, as what it waits for may be another close; the others in one
 /// job of the pool, queued first. A thread the system refuses for them
 /// ends the program, as for any job (`submit`), but at a library's end,
 /// whose drain runs them. A recorded run, which calls the system from its
@@ -1667,6 +1709,54 @@ pub(crate) fn close_later(let_go: Vec<usize>) {
     if !let_go.is_empty() {
         closing(let_go);
     }
+}
+
+/// The closes given to others and not over of what may write to a file, and the
+/// end of `main` when it waits for them. The others are not counted: one of a
+/// writer of gzip over a pipe that nobody reads never ends.
+static CLOSES: Mutex<(usize, Option<Arc<Wait>>)> = Mutex::new((0, None));
+
+/// One of those, over as it is dropped.
+pub(crate) struct Closing;
+
+impl Closing {
+    /// The close of `streams`, when one of them may write to a file.
+    pub(crate) fn begins(streams: &[usize]) -> Option<Closing> {
+        streams.iter().any(|&stream| unsafe { (*(stream as *const StreamObject)).file }).then(|| {
+            CLOSES.lock().unwrap_or_else(|e| e.into_inner()).0 += 1;
+            Closing
+        })
+    }
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        let mut closes = CLOSES.lock().unwrap_or_else(|e| e.into_inner());
+        closes.0 -= 1;
+        let waits = if closes.0 == 0 { closes.1.take() } else { None };
+        drop(closes);
+        if let Some(wait) = waits {
+            Wait::fire(wait, 0);
+        }
+    }
+}
+
+/// Waits until none of those closes is left, also in a cancelled task.
+pub(crate) fn wait_for_closes() {
+    let wait = Wait::new();
+    {
+        let mut closes = CLOSES.lock().unwrap_or_else(|e| e.into_inner());
+        if closes.0 == 0 {
+            return;
+        }
+        closes.1 = Some(wait.clone());
+    }
+    HOST_WORK.fetch_add(1, Ordering::SeqCst);
+    // A virtual clock does not move while its tasks wait on the host.
+    let virtual_clock = super::clock::host_begins();
+    wait.block_fully();
+    super::clock::host_ended(virtual_clock);
+    super::tasks::host_work_ended();
 }
 
 /// `close_later` of what a poll let go, out of the line of the polls, most
@@ -1679,10 +1769,21 @@ fn closing(let_go: Vec<usize>) {
         }
         return;
     }
+    // Until each has its own: one that no thread was to be had for has none for
+    // a moment.
+    let _all = Closing::begins(&let_go);
+    // Whether a file may wait is asked of the system, so by the job and not here,
+    // on the thread of a poll or of a collection that others wait for.
     let mut short = let_go;
-    let waiting: Vec<usize> = short.extract_if(.., |&mut stream| closing_may_wait(stream)).collect();
+    let over = |stream: usize| unsafe { (*(stream as *const StreamObject)).mode == Mode::Long };
+    let waiting: Vec<usize> = short.extract_if(.., |&mut stream| over(stream) && closing_may_wait(stream)).collect();
     if !short.is_empty() {
-        submit(Box::new(move || close_here(short)), false);
+        let closing = Closing::begins(&short);
+        let close = move || {
+            let _closing = closing;
+            close_here(short, false);
+        };
+        submit(Box::new(close), false);
     }
     for stream in waiting {
         alone(stream);
@@ -1703,40 +1804,40 @@ pub(crate) fn close_let_go(stream: usize) {
 }
 
 /// Closes the streams on this thread, one after the other, and then those
-/// their closes let go of, as the stream a reader of gzip reads: of those,
-/// each that may wait on a thread of its own, so that the close of a
-/// reader, which never waits itself, never waits on what it read either.
-/// It runs as a job of the pool or on a thread of its own, or by a drain
-/// on the thread that ends the library, none of which has a task: never
-/// inlined, so that the thread-local check's entry for its use of `HELD`
-/// across the closes names it alone.
+/// their closes let go of, as the stream a reader of gzip reads: each that may
+/// wait on a thread of its own, but the one that has this thread alone, so that
+/// the close of a reader, which never waits itself, never waits on what it read
+/// either, nor a file on a full FIFO. It runs as a job of the pool or on a
+/// thread of its own, or by a drain on the thread that ends the library, none
+/// of which has a task: never inlined, so that the thread-local check's entry
+/// for its use of `HELD` across the closes names it alone.
 #[inline(never)]
-fn close_here(mut let_go: Vec<usize>) {
+fn close_here(mut let_go: Vec<usize>, mut is_alone: bool) {
     while !let_go.is_empty() {
+        if !std::mem::take(&mut is_alone) {
+            for stream in let_go.extract_if(.., |&mut stream| closing_may_wait(stream)) {
+                alone(stream);
+            }
+        }
         let ((), inner) = holding(|| {
             for stream in let_go.drain(..) {
                 unsafe { free(stream as *mut StreamObject) };
             }
         });
         let_go = inner;
-        for stream in let_go.extract_if(.., |&mut stream| closing_may_wait(stream)) {
-            alone(stream);
-        }
     }
 }
 
 /// Whether closing the stream may wait for as long as what it writes to
-/// takes (`Host::closing_may_wait`).
-fn closing_may_wait(stream: usize) -> bool {
+/// takes (`Host::closing_may_wait`). A file with nothing gathered writes
+/// nothing as it closes, and the system is not asked what it is.
+pub(crate) fn closing_may_wait(stream: usize) -> bool {
     let stream = unsafe { &*(stream as *const StreamObject) };
-    stream.mode == Mode::Long
-        && stream
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .host
-            .as_ref()
-            .is_some_and(|host| host.closing_may_wait())
+    if !matches!(stream.mode, Mode::Long | Mode::Host) {
+        return false;
+    }
+    let state = stream.state.lock().unwrap_or_else(|e| e.into_inner());
+    (!state.buffered || !state.pending.is_empty()) && state.host.as_ref().is_some_and(|host| host.closing_may_wait())
 }
 
 /// Closes a stream that may wait as it closes on a thread that runs that
@@ -1758,14 +1859,20 @@ fn alone(stream: usize) {
         }
     }
     locked_pool().alone += 1;
+    let closing = Closing::begins(&[stream]);
     let closed = move || {
-        let _counted = Alone;
-        close_here(vec![stream]);
+        let (_closing, _counted) = (closing, Alone);
+        close_here(vec![stream], true);
     };
     if super::tasks::try_spawn_thread(Some(256 * 1024), closed).is_err() {
         let mut pool = locked_pool();
         pool.alone -= 1;
-        submit_in(pool, Box::new(move || close_here(vec![stream])), true);
+        let closing = Closing::begins(&[stream]);
+        let close = move || {
+            let _closing = closing;
+            close_here(vec![stream], true);
+        };
+        submit_in(pool, Box::new(close), true);
     }
 }
 
@@ -1992,7 +2099,7 @@ pub unsafe extern "C" fn tondo_rt_io_reader(
     unsafe {
         crate::objects::make(
             region,
-            StreamObject { rc: AtomicUsize::new(1), mode: Mode::Inline, state: Mutex::new(state) },
+            StreamObject { rc: AtomicUsize::new(1), mode: Mode::Inline, file: false, state: Mutex::new(state) },
         )
     }
 }

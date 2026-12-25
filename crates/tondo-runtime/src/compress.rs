@@ -3,7 +3,7 @@
 //! streams. Data that is not of the format fails as `InvalidData`.
 
 use super::ArrayHeader;
-use super::io::{Host, Mode, StreamObject, retain, run, stream, tondo_rt_stream_release};
+use super::io::{Host, StreamObject, retain, run, stream_over, tondo_rt_stream_release};
 use super::native::{self, NativeObject};
 use crate::array_items;
 use flate2::Compression;
@@ -390,8 +390,7 @@ pub unsafe extern "C" fn tondo_rt_pack_writer(to: *mut StreamObject, zstd: u8, c
         0 => Packer::Gzip(Box::new(GzEncoder::new(Vec::new(), level(compression)))),
         _ => Packer::Zstd { pending: Vec::new(), frames: false },
     };
-    // It may wait on `to` for as long as it takes, as on a pipe.
-    stream(Box::new(Packing { inner: Inner(retain(to)), packer: Some(packer) }), Mode::Long, false)
+    stream_over(Box::new(Packing { inner: Inner(retain(to)), packer: Some(packer) }), &[to])
 }
 
 /// `gzip.reader` (`zstd` 0) or `zstd.reader` (1).
@@ -402,7 +401,7 @@ pub unsafe extern "C" fn tondo_rt_unpack_reader(from: *mut StreamObject, zstd: u
         0 => Unpacking::Unread(Some(source)),
         _ => Unpacking::Zstd(Some(ZstdFrames::Between(Ahead { source, peeked: None })), false),
     };
-    stream(Box::new(host), Mode::Long, false)
+    stream_over(Box::new(host), &[from])
 }
 
 #[cfg(test)]

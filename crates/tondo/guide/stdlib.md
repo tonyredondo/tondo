@@ -716,6 +716,12 @@ stops it before anything is written. A tar's devices and FIFOs are not
 read, and a zip entry marked as one of them gives a plain file. Of two
 entries of one name, `readText`, `files` and `extract` take the last.
 
+A `fs.File`, as `fs.open` gives, keeps what is written to it until it has 64
+KiB, `flush()` or its close, and closes by itself once nothing holds it; as
+`main` ends, also one that only a cycle of values still holds. A program that
+`process.exit`, a panic nobody recovers or a signal ends may lose what a file
+still kept: `flush()` what must be there.
+
 `fs.walk(root, enter: entry => not entry.path.endsWith("/node_modules"))`
 does not go into the directories `enter` refuses, and `skipUnreadable: true`,
 of `walk` and `glob`, leaves out those that cannot be read.

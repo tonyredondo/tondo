@@ -3,7 +3,7 @@
 //! thread: a task that would wait gives the stream back and waits for the
 //! other end to change, as the network's streams do.
 
-use super::io::{Host, Mode, Ready, StreamObject, retain, run, stream, tondo_rt_stream_release};
+use super::io::{Host, Mode, Ready, StreamObject, retain, run, stream, stream_over, tondo_rt_stream_release};
 use super::native::{self, NativeObject};
 use std::collections::VecDeque;
 use std::io::ErrorKind;
@@ -210,5 +210,5 @@ impl Host for Tee {
 /// take, as a pipe's reader does.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_tee(first: *mut StreamObject, second: *mut StreamObject) -> *mut StreamObject {
-    stream(Box::new(Tee(Inner(retain(first)), Inner(retain(second)))), Mode::Long, false)
+    stream_over(Box::new(Tee(Inner(retain(first)), Inner(retain(second)))), &[first, second])
 }

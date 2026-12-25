@@ -432,7 +432,7 @@ pub(crate) fn let_go_here(release: impl FnOnce()) {
 /// the collector's thread, which collects as memory runs short, leaves it to
 /// the next collection in a task. Once the program ended no worker runs
 /// those, and the thread that looks for leaks does the work.
-fn do_apart(work: Vec<Work>, streams: Vec<usize>) {
+fn do_apart(mut work: Vec<Work>, streams: Vec<usize>) {
     if !super::tasks::deterministic() {
         super::io::close_later(streams);
         for work in work {
@@ -442,14 +442,41 @@ fn do_apart(work: Vec<Work>, streams: Vec<usize>) {
     }
     // Read once, before any of it runs, as a thread-local.
     let (in_a_task, by_the_collector) = (!super::tasks::current().is_null(), collecting_here());
-    let closes = streams.into_iter().map(|stream| Box::new(move || super::io::close_let_go(stream)) as Work);
-    for work in work.into_iter().chain(closes) {
+    if !streams.is_empty() {
+        let closing = super::io::Closing::begins(&streams);
+        work.push(Box::new(move || {
+            let _closing = closing;
+            close_in_order(streams);
+        }));
+    }
+    for work in work {
         if in_a_task {
             super::tasks::start_apart(work);
         } else if by_the_collector {
             APART.lock().unwrap_or_else(|e| e.into_inner()).push(work);
         } else {
             crate::indirect::run(work);
+        }
+    }
+}
+
+/// Closes `streams` where one worker runs the program in an order: those that
+/// may wait only once the others are closed, each in a task of its own, as a
+/// full FIFO holds that worker and all that is left to do with it. The order
+/// would give tasks made together any turn, whichever was made first.
+fn close_in_order(mut streams: Vec<usize>) {
+    let in_a_task = !super::tasks::current().is_null();
+    let waiting: Vec<usize> = streams.extract_if(.., |&mut stream| super::io::closing_may_wait(stream)).collect();
+    streams.into_iter().for_each(super::io::close_let_go);
+    for stream in waiting {
+        let closing = super::io::Closing::begins(&[stream]);
+        let close: Work = Box::new(move || {
+            let _closing = closing;
+            super::io::close_let_go(stream);
+        });
+        match in_a_task {
+            true => super::tasks::start_apart(close),
+            false => crate::indirect::run(close),
         }
     }
 }
@@ -605,13 +632,14 @@ pub(crate) fn collect_all() {
     until_none(collect);
 }
 
-/// `collect_all` in the running task, as `main` ends: each time out of Tondo
-/// code until the world goes on, as `assist`.
-pub(crate) fn collect_all_here() {
+/// Collects in the running task, as `main` ends, once or with `all` until no
+/// garbage cycle remains (`collect_all`): each time out of Tondo code until the
+/// world goes on, as `assist`.
+pub(crate) fn collect_here(all: bool) {
     let frame = super::trace::frame_pointer();
     until_none(|| {
         super::tasks::pause_here(frame);
-        collect_then(super::tasks::go_on_here)
+        collect_then(super::tasks::go_on_here).map(|freed| if all { freed } else { 0 })
     });
     super::tasks::go_on_here();
 }

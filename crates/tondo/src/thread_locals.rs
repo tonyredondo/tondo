@@ -90,7 +90,8 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
         "tondo_runtime::tasks::channels::clear_channel::",
         "what the cycle collector lets go of, called through `indirect::run`",
     ),
-    ("tondo_runtime::cycles::do_apart::", "a close a collection left, called through `indirect::run`"),
+    ("tondo_runtime::cycles::do_apart::", "the closes a collection left, called through `indirect::run`"),
+    ("tondo_runtime::cycles::close_in_order::", "a close a collection left, called through `indirect::run`"),
     (
         "tondo_runtime::process::tondo_rt_process_release::",
         "the end of a process a collection left, called through `indirect::run` or as a job of the host pool",

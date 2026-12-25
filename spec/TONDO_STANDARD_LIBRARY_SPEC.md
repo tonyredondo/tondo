@@ -1372,11 +1372,13 @@ pub fn File.reader(self): io.Reader
   lee el resto del archivo.
 - Un `File` tiene un único dueño y no es `Copy`. Se cierra solo al abandonarse
   y sus escrituras pendientes se vuelcan entonces; los errores de ese cierre
-  implícito se pierden. `close()` cierra en el momento y devuelve sus errores;
-  `flush()` vuelca las escrituras pendientes sin cerrar. `writer()` y
-  `reader()` entregan el archivo como stream de `std.io` (10.3), por ejemplo
-  para redirigir la consola a él; el archivo se cierra con la última copia del
-  stream.
+  implícito se pierden. Cuando `main` termina, también se vuelca y se cierra el
+  que solo retiene un ciclo inalcanzable (16.7 del lenguaje); si el programa
+  acaba por `process.exit`, un pánico o una señal, no. `close()` cierra en el
+  momento y devuelve sus errores; `flush()` vuelca las escrituras pendientes sin
+  cerrar. `writer()` y `reader()` entregan el archivo como stream de `std.io`
+  (10.3), por ejemplo para redirigir la consola a él; el archivo se cierra con
+  la última copia del stream.
 - `FsError` no incluye paths ni contenido; `Host` reúne los demás fallos, con
   el número que el sistema les da, `errno`, o 0 si no da ninguno. `Display`
   escribe su número y el texto del sistema: `os error 28: No space left on

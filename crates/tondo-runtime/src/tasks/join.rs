@@ -637,7 +637,7 @@ pub(super) fn end_detached() {
     loop {
         let before = look(round, false);
         if any_held() {
-            cycles::collect_all_here();
+            cycles::collect_here(true);
             #[cfg(test)]
             tests::between_the_looks();
         }
@@ -647,6 +647,7 @@ pub(super) fn end_detached() {
                 continue;
             }
             if before.none && now.none && now.listed == before.listed {
+                write_files();
                 return;
             }
             round = ending::goes_on(round);
@@ -669,6 +670,19 @@ pub(super) fn end_detached() {
                 tondo_rt_join_release(join as *mut JoinObject);
             }
         }
+    }
+}
+
+/// Once `main` returned and no task is left, a file that still is open is one
+/// that a dead cycle holds, or that a collection found and another thread is
+/// closing: what the program wrote to it is in it before the program ends,
+/// whether a collection came or not. With none, which is nearly always, it is a
+/// read. A program that a panic or a signal ends leaves them as they are.
+#[inline(never)]
+fn write_files() {
+    if crate::io::files_left() && ENDING.load(Ordering::SeqCst) == usize::MAX {
+        cycles::collect_here(false);
+        crate::io::wait_for_closes();
     }
 }
 

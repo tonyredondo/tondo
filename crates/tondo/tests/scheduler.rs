@@ -1916,8 +1916,6 @@ fn main() {
 /// The program of `GIVES`, in a directory of its own, and a full pipe with a
 /// name, its reader and its writer: the file it opens, which nobody reads yet.
 fn gives(mode: &str) -> (common::Started, std::fs::File, std::fs::File) {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("scheduler-gives-{mode}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1927,16 +1925,7 @@ fn gives(mode: &str) -> (common::Started, std::fs::File, std::fs::File) {
         common::command(tondo).args(["build", "gives.to", "--output", "gives"]).current_dir(&dir).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let path = dir.join("file");
-    let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    let open = |write: bool| {
-        let mut options = std::fs::OpenOptions::new();
-        options.read(!write).write(write).custom_flags(libc::O_NONBLOCK).open(&path).unwrap()
-    };
-    let (read, mut full) = (open(false), open(true));
-    for size in [4096, 1] {
-        while full.write(&vec![b'.'; size]).is_ok() {}
-    }
+    let (read, full) = full_fifo(&path);
     let child = common::command(dir.join("gives"))
         .args([path.to_str().unwrap(), mode])
         .env("TONDO_DUMP", "off")
@@ -1945,6 +1934,23 @@ fn gives(mode: &str) -> (common::Started, std::fs::File, std::fs::File) {
         .spawn()
         .unwrap();
     (common::Started::new(child), read, full)
+}
+
+/// A FIFO made at `path`, full: its end to read and one to write.
+fn full_fifo(path: &Path) -> (std::fs::File, std::fs::File) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let open = |write: bool| {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(!write).write(write).custom_flags(libc::O_NONBLOCK).open(path).unwrap()
+    };
+    let (read, mut full) = (open(false), open(true));
+    for size in [4096, 1] {
+        while full.write(&vec![b'.'; size]).is_ok() {}
+    }
+    (read, full)
 }
 
 /// What `read` gives, which a thread of its own waits for; the cap only bounds
@@ -1986,6 +1992,164 @@ fn main_waits_for_the_file_a_detached_task_gives() {
     assert_eq!(written(read, full).trim_start_matches('.'), "whole");
     let run = common::ended(child.take(), "file");
     assert!(run.status.success(), "{:?}: {}", run.status, String::from_utf8_lossy(&run.stderr));
+}
+
+/// Leaves a file with text not written yet to a dead cycle: by itself; as a
+/// collection has just found the cycle, and another thread closes it; as what a
+/// task gave that ended before `main`; beside a writer of gzip over a pipe that
+/// nobody reads, whose close never ends; before or after a second file, a full
+/// FIFO; and under a reader and a writer of gzip. `unpack` writes what a file of gzip holds.
+const LEAVES: &str = r#"import std.console
+import std.env
+import std.fs
+import std.gzip
+import std.io
+import std.sync
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    file: fs.File?
+    writer: io.Writer?
+    reader: io.Reader?
+    held: Array[Join[fs.File ! fs.FsError]]
+}
+
+/// Lives as long as the program.
+context Kept = {
+    readers: sync.Mutex[Array[io.Reader]] = sync.Mutex([])
+}
+
+fn ring(
+    file: fs.File? = none,
+    writer: io.Writer? = none,
+    reader: io.Reader? = none,
+    held: Array[Join[fs.File ! fs.FsError]] = [],
+): WeakRef[Node] {
+    let node = Ref(
+        Node { next: sync.Mutex(none), file: file, writer: writer, reader: reader, held: held },
+    )
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn opened(path: String): fs.File ! fs.FsError {
+    var log = fs.open(path, fs.OpenMode.Write)?
+    log.write("whole")?
+    log
+}
+
+fn gives(path: String, given: Sender[Int]): fs.File ! fs.FsError {
+    defer {
+        given.send(1)
+    }
+    opened(path)
+}
+
+fn main(): !fs.FsError {
+    let args = env.args()
+    let path = args[1]
+    match args[0] {
+        "alone" => _ = ring(file: opened(path)?)
+        "found" => {
+            let kept = ring(file: opened(path)?)
+            for kept.get().isSome() {
+                for _ in 0..200 {
+                    _ = ring()
+                }
+            }
+        }
+        "given" => {
+            let (given, gave) = channel[Int](1)
+            _ = ring(held: [spawn gives(path, given)])
+            _ = gave.receive()
+        }
+        "beside" => {
+            let (to, from) = io.pipe(capacity: 12)
+            Kept.readers.update(all => all.push(from))
+            let stuck = gzip.writer(to)
+            _ = stuck.write("nobody reads it")
+            _ = ring(writer: stuck)
+            _ = ring(file: opened(path)?)
+        }
+        "first" => {
+            _ = ring(file: opened(args[2])?)
+            _ = ring(file: opened(path)?)
+        }
+        "last" => {
+            _ = ring(file: opened(path)?)
+            _ = ring(file: opened(args[2])?)
+        }
+        "read" => {
+            fs.writeText(path, "")?
+            var log = fs.open(path, fs.OpenMode.ReadWrite)?
+            log.write("whole")?
+            _ = ring(reader: gzip.reader(log.reader()))
+        }
+        "packed" => {
+            let file = fs.open(path, fs.OpenMode.Write)?
+            let packed = gzip.writer(io.multiWriter(file.writer(), io.discard()))
+            _ = packed.write("whole")
+            _ = ring(writer: packed)
+        }
+        _ => match gzip.decompress(fs.readBytes(path)?) {
+            ok(data) => console.print(String.fromBytes(data) ?? "not text")
+            err(error) => console.print("{error}")
+        }
+    }
+}
+"#;
+
+/// What a program wrote to a file is in it once the program ended, though only a
+/// dead cycle holds the file and whether or not a collection came.
+#[test]
+fn a_file_in_a_dead_cycle_is_whole_once_the_program_ends() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-leaves");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("leaves.to"), LEAVES).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "leaves.to", "--output", "leaves"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let path = dir.join("file");
+    let run = |way: &str, name: &str, value: &str| {
+        let _ = std::fs::remove_file(&path);
+        let mut command = common::command(dir.join("leaves"));
+        command.args([way, path.to_str().unwrap()]).env(name, value);
+        let child = command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let run = common::ended(child, way);
+        assert!(run.status.success(), "{way}: {:?}: {}", run.status, String::from_utf8_lossy(&run.stderr));
+        std::fs::read(&path).unwrap()
+    };
+    // More of what another thread closes, which was whole now and then.
+    for (way, times) in [("alone", 1), ("given", 1), ("beside", 1), ("read", 1), ("found", 20)] {
+        for (name, value) in [("TONDO_WORKERS", "4"), ("TONDO_WORKERS", "1"), ("TONDO_RT_SCHEDULE", "0")] {
+            for _ in 0..times {
+                assert_eq!(String::from_utf8(run(way, name, value)).unwrap(), "whole", "{way}, {name}={value}");
+            }
+        }
+    }
+    // The file is whole while the full FIFO, closed before it or after, holds
+    // the end of the program, which comes once the FIFO is read.
+    let fifo = dir.join("fifo");
+    let seeds: Vec<String> = (0..=20).map(|seed| seed.to_string()).collect();
+    for way in ["first", "last"] {
+        let orders = seeds.iter().map(|seed| ("TONDO_RT_SCHEDULE", seed.as_str()));
+        for (name, value) in [("TONDO_WORKERS", "4"), ("TONDO_WORKERS", "1")].into_iter().chain(orders) {
+            let _ = (std::fs::remove_file(&path), std::fs::remove_file(&fifo));
+            let (read, full) = full_fifo(&fifo);
+            let mut command = common::command(dir.join("leaves"));
+            command.args([way, path.to_str().unwrap(), fifo.to_str().unwrap()]).env(name, value);
+            let mut child = common::Started::new(command.spawn().unwrap());
+            common::until("the file beside a full FIFO", || (std::fs::read(&path).ok()? == b"whole").then_some(()));
+            assert_eq!(child.try_wait().unwrap(), None, "{way}, {name}={value}: ended with the FIFO full");
+            assert_eq!(written(read, full).trim_start_matches('.'), "whole", "{way}, {name}={value}");
+            assert!(common::ended(child.take(), way).status.success(), "{way}, {name}={value}");
+        }
+    }
+    run("packed", "TONDO_WORKERS", "4");
+    let read = common::command(dir.join("leaves")).args(["unpack", path.to_str().unwrap()]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&read.stdout), "whole", "{}", String::from_utf8_lossy(&read.stderr));
 }
 
 /// A task that let go of the file first would wait there, already done, and the

@@ -18725,6 +18725,62 @@ What was refused:
   as it let go of its `Join`.
 - To cancel the first of them to have started, and look again, still ends a job
   before a newer task that it was given to.
+- To end the detached ones first, with no collection, where every task held
+  started after them. It saved the collection to a program whose detached task
+  has a large heap and a job of its own, 620 million instructions of 1,900 with
+  a million cells. But a cleanup that waits for what a dead cycle holds then
+  waits until its `within` ends, where the collection had let go of it before.
+  The program that shows it: a detached task whose `defer` receives from a
+  channel, `within` four seconds, and a cycle that holds the last `Sender` of
+  that channel and the `Join` of a task spawned after the detached one.
+
+## What was written to a file is in it when `main` ends, though a cycle holds it
+
+Decision 524. A file keeps what is written to it until it has 64 KiB, or
+closes. One that only a dead cycle holds was closed by a collection if one came,
+on another thread, and nothing waited for it. So the same program left its file
+empty, or whole where a collection came and that thread was quick: of 100 runs
+of one, 46.
+
+Once `main` returned and its tasks have ended, `main`'s task looks whether a
+file is still open. With any it collects once, and waits for the closes that
+this collection, or one before, gave to others, of files and of what writes to
+one, as a writer of gzip: what the program wrote is in the file, whether a
+collection came or not. The runtime counts the open files, a step as one opens
+and one as it is let go of, so that with none, which is nearly every program,
+the end reads that count and does nothing. A file in a value of `main` was let
+go of as `main` returned, and a constant holds none.
+
+The one collection walks what is alive too. A program that ends with a million
+cells of shared state alive, which a context holds, and a file open runs 1,757
+million instructions where it ran 925: 830 more for each cell. It pays them also
+where the collection cannot close the file, as one that the context holds, or
+the console after `console.setOutput`. One collection is enough: a cycle that
+only another dead one refers to is found with it. With no file open it runs what
+it ran.
+
+- **Where the file is a full FIFO** that nobody reads, the close holds the end
+  of `main`, as it does for what a detached task gives. A signal ends the
+  program, after the time that its cleanups have. The other files have their
+  text by then, whichever came first: what is no regular file closes on a thread
+  of its own. In a given order the FIFO holds the one worker there is, so it
+  closes once the files that the same collection found are closed. What writes to
+  a file through another stream, as a writer of gzip or an `io.multiWriter`, may
+  wait as well and has no such place: there its file may be left without its
+  last text.
+- **A program that something else ends** is as it was: with `process.exit`, a
+  panic nobody recovers or a signal, a file in a dead cycle is left as it is.
+- **Other resources** are as they were: the close of a writer of gzip over a
+  pipe or a connection that nobody reads never ends, and is not waited for, with
+  a file open or not; nor is a process that a dead cycle holds. Each stream says
+  as it is made whether it writes to a file, as a stream under another may be
+  locked for as long as somebody's write to it takes. An `io.multiWriter` over a
+  file and such a pipe does write to one, and holds the end as the FIFO does.
+- **A file in the initial value of a context**, which lives as long as the
+  program, is still lost: no collection takes it, as it is no garbage.
+
+Refused: to give each write to the system at once, which makes each a call; and
+to collect at every end, which walks the heap of programs that have no file.
 
 ## A panic that only a dead cycle's `Join` holds ends the program
 
