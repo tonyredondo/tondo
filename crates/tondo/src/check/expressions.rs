@@ -523,6 +523,10 @@ impl<'a> Checker<'a> {
                 let tried = self.try_value(cx, value, Span::new(base.span.start, question.end));
                 let local = self.hidden_local(cx, tried.ty);
                 self.holes.push((local, tried.ty));
+                // The `?` after a chain ends the last call of it.
+                if self.tried == Some(span) {
+                    self.tried = Some(rest.span);
+                }
                 let then = self.expr(cx, rest, expected);
                 self.holes.pop();
                 let ty = then.ty;

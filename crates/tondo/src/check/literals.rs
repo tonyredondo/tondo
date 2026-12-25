@@ -16,7 +16,9 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Call { .. } | ast::ExprKind::Navigate(..) => expected,
             _ => None,
         };
+        let outer = self.tried.replace(inner.span);
         let value = self.expr(cx, inner, hint);
+        self.tried = outer;
         self.try_value(cx, value, span)
     }
 

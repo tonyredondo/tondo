@@ -3664,6 +3664,17 @@ impl<'a> Checker<'a> {
             }
         }
         let signature = &signature;
+        // What a result is expected to give is that of its success, where a
+        // `?` takes it and a result is expected of that.
+        let gives = match *self.types.kind(signature.result) {
+            TyKind::Result(success, _)
+                if self.tried == Some(span)
+                    && expected.is_some_and(|ty| matches!(self.types.kind(ty), TyKind::Result(..))) =>
+            {
+                success
+            }
+            _ => signature.result,
+        };
         if signature.is_unsafe && !cx.unsafe_region {
             let message = if signature.foreign {
                 format!(
@@ -3826,7 +3837,7 @@ impl<'a> Checker<'a> {
             if pass == 1
                 && let Some(expected) = expected
             {
-                self.unify(&mut inference, signature.result, expected);
+                self.unify(&mut inference, gives, expected);
             }
             for (index, arg) in args.iter().enumerate() {
                 if values[index].is_some() {
@@ -3920,10 +3931,10 @@ impl<'a> Checker<'a> {
             }
         }
         if let Some(expected) = expected {
-            self.unify(&mut inference, signature.result, expected);
+            self.unify(&mut inference, gives, expected);
             // `call(...)?` where its success type is expected, which may be
             // an option when the call gives a result.
-            match (self.types.kind(signature.result).clone(), self.types.kind(expected)) {
+            match (self.types.kind(gives).clone(), self.types.kind(expected)) {
                 (TyKind::Result(..), TyKind::Result(..))
                 | (TyKind::Option(_), TyKind::Result(..) | TyKind::Option(_)) => {}
                 (TyKind::Result(success, _) | TyKind::Option(success), _) => {

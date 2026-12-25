@@ -1,0 +1,93 @@
+import std.console
+import std.reflect
+
+// What is expected of `call()?` is what the call gives when it does not fail
+// (15.2), a result too: the type parameter of `made` is `Int ! String` here,
+// as the derived code of `std.reflect` asks of a field of that type.
+
+fn made[T](value: String): T ! String {
+    fail "nothing for {value}"
+}
+
+fn kept[T](value: T): T ! String {
+    value
+}
+
+fn first[T](all: Array[T]): T? {
+    all.get(0)
+}
+
+type Holder = {
+    x: Int ! String
+}
+
+fn asks(): Int ! String {
+    let inner: Int ! String = made("asks")?
+    inner
+}
+
+fn option(): Int ! String {
+    let inner: Int? = made("option")?
+    inner ?? 0
+}
+
+fn whole(): (Int ! String) ! String {
+    made("whole")
+}
+
+fn passes(value: Int ! String): Int ! String {
+    let inner: Int ! String = kept(value)?
+    inner ?? 7
+}
+
+fn lifts(all: Array[Int]): Int? {
+    let one: Int? = first(all)?
+    one
+}
+
+type Box = {
+    name: String
+}
+
+fn Box.more(self): Box ! String {
+    self
+}
+
+fn Box.to[T](self): T ! String {
+    fail "nothing in {self.name}"
+}
+
+fn Box.held[T](self, value: T): T ! String {
+    value
+}
+
+fn chained(box: Box): Int ! String {
+    let inner: Int ! String = box.more()?.to()?
+    inner
+}
+
+fn longer(box: Box): Int ! String {
+    let inner: Int ! String = box.more()?.more()?.held(ok(5))?
+    inner
+}
+
+// What the chain goes on with is an option here, so the last call gives what
+// the option holds, and not what the `?` takes out.
+fn perhaps(box: Box?): (Int ! String)? {
+    let inner: (Int ! String)? = box?.held(6)?
+    inner
+}
+
+fn main() {
+    console.println("{asks()} {option()} {whole()}")
+    console.println("{passes(ok(3))} {passes(err("no"))} {lifts([4])} {lifts([])}")
+    let box = Box { name: "box" }
+    console.println("{chained(box)} {longer(box)} {perhaps(box)} {perhaps(none)}")
+    let holder = Holder { x: ok(1) }
+    console.println("{holder.x} {reflect.typeInfo[Holder]().fields().length()}")
+}
+
+// expect-stdout: err(nothing for asks) err(nothing for option) ok(err(nothing for whole))
+// expect-stdout: ok(3) ok(7) some(4) none
+// expect-stdout: err(nothing in box) ok(5) some(ok(6)) none
+// expect-stdout: ok(1) 1

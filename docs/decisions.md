@@ -20503,3 +20503,15 @@ Refused:
 - **To have the monitor read the workers' own queues while one is idle.** The task
   would run a millisecond or two late, and the wake would be lost all the same,
   with the scheduler's check no longer there to find it.
+
+## What a call under `?` is expected to give is its success
+
+`let a: Int ! String = make()?`, with `fn make[T](): T ! String`, took `T` as
+`Int`: a call learns its type parameters from what is expected of it, and a
+result expected matched the whole result of `make`, not the success that the `?`
+takes out. The derived code of `std.reflect` writes such a call, so a type with
+a field `x: Int ! String` did not compile beside it. A call that a `?` ends now
+matches what is expected with its success when both are results. One that gives
+an option keeps what it did, as a value goes in an option by itself. In a chain,
+`box.more()?.to()?`, that call is the last one; where the chain goes on with an
+option, what it gives is what the option holds, as before.

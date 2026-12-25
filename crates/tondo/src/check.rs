@@ -183,6 +183,7 @@ fn check_with<'a>(
         closure_name: None,
         templating: false,
         measuring: None,
+        tried: None,
         wires: HashMap::new(),
         intrinsic_owners: HashMap::new(),
         trait_modules: HashMap::new(),
@@ -865,6 +866,9 @@ struct Checker<'a> {
     /// inference that their own type then feeds: a `some(...)` there is not
     /// one W1021 can remove.
     inferring: u32,
+    /// The call that a `?` ends, while it is checked: what is expected of it
+    /// is its success.
+    tried: Option<Span>,
     /// The values the `Navigate`s being checked go on with, innermost last.
     holes: Vec<(LocalId, Ty)>,
     /// Where a pattern names a variant alone (14.3), which the linker took
