@@ -624,6 +624,7 @@ pub struct Types {
     reaches: RwLock<HashMap<(Ty, Ty), bool>>,
     needs_drop: RwLock<HashMap<Ty, bool>>,
     can_cycle: RwLock<HashMap<Ty, bool>>,
+    holds_outside: RwLock<HashMap<Ty, bool>>,
     /// Whether a type is `Copy`; and whether it is `Share`, or `Send`: a
     /// program asks it of each part of a type for every type that holds it.
     /// Forgotten when a type asked about may be defined, or a parameter
@@ -736,6 +737,7 @@ impl Default for Types {
             reaches: RwLock::default(),
             needs_drop: RwLock::default(),
             can_cycle: RwLock::default(),
+            holds_outside: RwLock::default(),
             copies: RwLock::default(),
             capable: RwLock::default(),
             widest: false,
@@ -1982,11 +1984,16 @@ impl Types {
     /// shared collection lets go of such a value as soon as no reader can
     /// still see it, and of the others in batches.
     pub fn holds_outside(&self, ty: Ty) -> bool {
-        self.reach(ty).iter().any(|&t| match self.kind(self.repr(t)) {
+        if let Some(&known) = read(&self.holds_outside).get(&ty) {
+            return known;
+        }
+        let result = self.reach(ty).iter().any(|&t| match self.kind(self.repr(t)) {
             TyKind::Fn(..) => true,
             TyKind::Handle(handle, _) => handle.outside(),
             _ => false,
-        })
+        });
+        write(&self.holds_outside).insert(ty, result);
+        result
     }
 
     /// Whether a value of this type keeps a `Vector[T]` or a `Mask[T]`
