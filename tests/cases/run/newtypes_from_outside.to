@@ -1,0 +1,110 @@
+// The command line, a field of GraphQL and a tool of MCP give a newtype from
+// the value it wraps, also in an array, an option or a record. Reflection
+// converts no value of the program into one.
+import std.cli
+import std.console
+import std.graphql
+import std.io
+import std.json
+import std.mcp
+import std.reflect
+import std.time
+
+/// What opens an account.
+@secret
+pub type Token = String
+
+pub type Pin = Int8
+
+/// A newtype of a newtype.
+pub type Door = Pin
+
+pub type Wait = time.Duration
+
+type Options = {
+    token: Token
+    pin: Pin = Pin(1)
+    door: Door?
+    wait: Wait
+    @cli.Argument
+    pins: Array[Pin]
+}
+
+pub type Order = {
+    pin: Pin
+    doors: Array[Door]
+    token: Token?
+}
+
+pub type Bank = {}
+
+pub fn Bank.open(self, pin: Pin, token: Token): String {
+    "{pin.value + 1} {token.value.length()} {token}"
+}
+
+pub fn Bank.order(self, order: Order): String {
+    let opens = order.token.map(token => token.value.length()) ?? 0
+    "{order.pin.value} {order.doors.map(door => door.value.value)} {opens}"
+}
+
+/// A variant of the name of a newtype, which is none.
+enum Named {
+    Token(String)
+}
+
+fn read(args: Array[String]) {
+    match cli.parseArgs[Options](args) {
+        ok(options) => {
+            let door = options.door.map(door => door.value.value) ?? 0
+            console.println(
+                "{options.token} {options.token.value.length()} {options.pin.value} {door} {options.wait.value} {options.pins.map(pin => pin.value)}",
+            )
+        }
+        err(error) => console.println("{error.message.lines().take(1).join("")}")
+    }
+}
+
+fn main(): !mcp.McpError {
+    read(["--token", "hunter2", "--pin", "7", "--door=8", "--wait", "2s", "1", "2"])
+    read(["--token", "hunter2", "--wait", "1ms"])
+    read(["--token", "hunter2", "--wait", "1ms", "--pin", "300"])
+
+    let schema = graphql.schema(Bank {})
+    for document in [
+        r"""{ open(pin: 42, token: "hunter2") }""",
+        r"""{ order(order: {pin: 3, doors: [4, 5], token: "ab"}) }""",
+        r"""{ open(pin: 420, token: "hunter2") }""",
+    ] {
+        console.println(json.encode[json.Value](schema.execute(document)).expect("a response"))
+    }
+
+    let messages = [
+        r"""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"open","arguments":{"pin":42,"token":"hunter2"}}}""",
+        r"""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"order","arguments":{"pin":3,"doors":[4,5]}}}""",
+    ]
+    let output = console.stdout()
+    let protocol = io.Buffer()
+    console.setOutput(protocol.writer())
+    console.setInput(io.reader(messages.join("\n")))
+    mcp.serve(Bank {}, name: "bank")?
+    console.setOutput(output)
+    for line in (protocol.text() ?? "").lines().sorted() {
+        console.println(line)
+    }
+
+    console.println("{reflect.valueOf("x").to[Token]().isErr()}")
+    console.println("{reflect.valueOf(Named.Token("x")).to[Token]().isErr()}")
+    console.println("{reflect.valueOf(Pin(1)).to[Door]().isErr()}")
+}
+
+// expect-stdout: <secret> 7 7 8 2s [1, 2]
+// expect-stdout: <secret> 7 1 0 1ms []
+// expect-stdout: error: --pin: `300` is not an integer
+// expect-stdout: {"data":{"open":"43 7 <secret>"}}
+// expect-stdout: {"data":{"order":"3 [4, 5] 2"}}
+// expect-stdout: {"data":null,"errors":[{"message":"the argument `pin` should be an integer that fits `Int8`, and is a number that does not","locations":[{"line":1,"column":3}],"path":["open"]}]}
+// expect-stdout: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"43 7 <secret>"}],"isError":false}}
+// expect-stdout: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"3 [4, 5] 0"}],"isError":false}}
+// expect-stdout: true
+// expect-stdout: true
+// expect-stdout: true

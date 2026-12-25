@@ -167,7 +167,10 @@ fn described(
             return described(inner.genericArguments().first() ?? inner, input, var types)
         }
         __reflect.TypeKind.Newtype => match inner.underlying() {
-            some(underlying) => return described(underlying, input, var types)
+            some(underlying) => {
+                let wrapped = described(underlying, input, var types)
+                return if optional { wrapped.removeSuffix("!") } else { wrapped }
+            }
             none => scalar("JSON", inner, var types)
         }
         __reflect.TypeKind.Enum if inner

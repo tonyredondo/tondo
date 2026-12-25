@@ -1282,6 +1282,15 @@ impl Generator<'_> {
                         "    fn reflectShow(self, __nested: Bool): String {{\n        \"{name}({})\"\n    }}\n\n",
                         self.shown(&parts, &[inner], false)
                     ));
+                    // From the shape `std.shapes` gives a newtype, and from
+                    // no value of the program (27.10 of the language).
+                    if !(self.opaque)(inner) {
+                        let r = self.alias;
+                        out.push_str(&format!(
+                            "    fn reflectFrom(__value: {r}.Value): {} ! {r}.ReflectError {{\n        match (__value.variant(), __value.elements().first()) {{\n            (some(\"(newtype)\"), some(__wrapped)) => {name}(__wrapped.to()?)\n            _ => fail {r}.ReflectError.wrongType({name:?}, __value)\n        }}\n    }}\n\n",
+                            self.target()
+                        ));
+                    }
                 }
                 ast::TypeBody::Opaque => unreachable!("extern types are not derived"),
             },

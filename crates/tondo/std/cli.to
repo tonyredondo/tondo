@@ -740,7 +740,7 @@ fn typed(
             }
         }
         __reflect.TypeKind.Newtype => match info.underlying() {
-            some(inner) => typed(inner, written, hidden, shown, path, usage)?
+            some(inner) => __shapes.wrapped(typed(inner, written, hidden, shown, path, usage)?)
             none => panic("std.cli cannot read a `{info}`")
         }
         _ if "{info}" == "time.Duration" => match __time.parseDuration(written) {

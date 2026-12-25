@@ -21302,3 +21302,23 @@ Refused:
   whose tasks one wants to see, and all but the running ones can be read whole.
 - **A count on each task that a reader holds.** Each start and end of a task would
   pay for it, for a moment only a tool sees.
+
+## A newtype read from outside comes in a shape of its own
+
+`std.cli`, `std.graphql` and `std.mcp` make the program's values from what they
+read by reflection: they build a shape, and the type converts from it. A newtype
+converted from nothing, as `Value.to()` turns no value into one: a `UserId` is not
+an `Int` (27.10 of the language). So an option `token: Token` ended the program
+with "expected `Token`, found `String`", and a tool or a field with such a
+parameter failed for every call, although its schema had it.
+
+The shape says now that it is a newtype's, by the name of a variant that no enum
+can have, and the code derived for a newtype converts from that one alone. The
+rule of the language stays: no value of the program converts into a newtype.
+
+Refused:
+
+- **To convert from the value it wraps.** It is what the language refuses, and it
+  would reach `Value.to()`, `set` and `convert`.
+- **To give up the newtype and read what it wraps.** The method or the record that
+  takes it asks for the newtype.
