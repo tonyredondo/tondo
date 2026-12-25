@@ -639,7 +639,8 @@ impl Client {
 
     /// One request to one URL. One that no server began goes again, once and
     /// on another connection: the server of a connection the client kept may
-    /// close it, or go away, as the request comes to it.
+    /// close it, or go away, as the request comes to it, and a server of
+    /// HTTP/2 may refuse it on any.
     async fn exchange(
         &self,
         method: &hyper::Method,
@@ -674,8 +675,8 @@ impl Client {
     /// Sends a request once, with a body of the length and the type that
     /// `described` says: its connection, its head and its body; the
     /// response's head, with the cookies it sets kept. A failure gives the
-    /// body back when the request went on a connection the client had kept and
-    /// no server began it.
+    /// body back when no server began the request: it was not sent, on a
+    /// connection the client had kept, or it was refused.
     #[allow(clippy::too_many_arguments)]
     async fn ask(
         &self,
@@ -779,14 +780,16 @@ impl Client {
         };
         let sent = answered(driven(&connection, sending), connection.ended(), let_go).await;
         let response = sent.map_err(|mut failure| {
-            // hyper gives back a request that it never sent.
+            // hyper gives back a request that it never sent. A server that
+            // hangs up on a new connection means it.
             let unsent = failure.take_message().map(hyper::Request::into_body);
-            let whole = unsent.or_else(|| same.filter(|_| stream_refused(failure.error())));
-            if whole.is_some() {
+            let refused = same.filter(|_| stream_refused(failure.error()));
+            if unsent.is_some() || refused.is_some() {
                 self.let_go(&route, Some(&connection));
             }
+            let whole = unsent.filter(|_| kept).or(refused);
             let why = with_causes(&failure.into_error());
-            (failed("protocol", format!("{method} {url}: {why}")), whole.filter(|_| kept))
+            (failed("protocol", format!("{method} {url}: {why}")), whole)
         })?;
         if let Some(sender) = sender.filter(|sender| matches!(sender.half, Half::One(_))) {
             // Ready again once the program read the body.

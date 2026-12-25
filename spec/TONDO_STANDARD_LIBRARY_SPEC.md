@@ -5164,6 +5164,12 @@ pub fn WebSocket.close(self): Unit ! HttpError
   sistema no tiene ninguno, en los de Mozilla.
 - `timeout` limita la petición entera, incluido el cuerpo; `connectTimeout`,
   solo la conexión. Una tarea cancelada abandona su petición.
+- Una petición que ningún servidor empezó va otra vez, una sola, por otra
+  conexión y dentro del mismo `timeout`: la que iba por una conexión guardada
+  que se cerró antes de enviarla, con cualquier cuerpo, y la que un servidor
+  HTTP/2 rechazó sin procesarla (`REFUSED_STREAM`), si su cuerpo no es un
+  stream ni un formulario. Una que el servidor pudo empezar da su error, y
+  repetirla es del programa.
 - `limits` acota lo que `text()`, `bytes()` y `json()` leen entero de una
   respuesta: más de `maxBodyBytes` bytes, contados una vez deshecho su
   `Content-Encoding`, es `TooLarge(maxBodyBytes)`, también cuando unos pocos

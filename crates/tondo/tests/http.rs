@@ -1074,7 +1074,8 @@ fn main(): !http.HttpError {
 
 /// A request that an HTTP/2 server did not begin goes again, once and on
 /// another connection: one that was never sent, as its connection was going
-/// away, with any body, and one the server refused, with a body of bytes. One
+/// away, with any body, and one the server refused, with a body of bytes, also
+/// on a new connection, unless its task was cancelled or its time is over. One
 /// the server may have taken does not, whether a server that stops answers it
 /// or closes first; nor does one that a GOAWAY leaves out, as the client
 /// cannot tell the two apart. The server, in the program, counts the streams
@@ -1091,6 +1092,7 @@ import std.http
 import std.io
 import std.net
 import std.sync
+import std.time
 
 /// What a server does with the second request of its first connection, whose
 /// first it answers, and with those of the others.
@@ -1104,6 +1106,10 @@ enum Does {
     Refuses
     // Refuses the first of each other connection too.
     AlwaysRefuses
+    // Refuses its first request of all, on a connection just opened.
+    RefusesNew
+    // Refuses every request.
+    RefusesAll
     // Goes away with a GOAWAY that leaves it out.
     LeavesItOut
     // Takes it and stops as a server with grace does: a GOAWAY that takes
@@ -1202,6 +1208,8 @@ fn serve(
                 _ = told.receive()
                 goaway(1)
             }
+            (Does.RefusesNew, 1, _) => refused
+            (Does.RefusesAll, _, _) => refused
             (_, 1, 1) => answered(1, true)
             (Does.Refuses, 1, _) => refused
             (Does.AlwaysRefuses, _, _) => refused
@@ -1247,6 +1255,96 @@ fn tried(certificates: net.Certificates, does: Does, body: http.Body?): !(http.H
     }
     listener.close()
     console.println("{does}: {first.version()} {first.status()}, {said}, {seen.get().join(" ")}")
+}
+
+/// The same for a client's first request, whose connection is new.
+fn fresh(certificates: net.Certificates, does: Does, body: http.Body): !net.NetError {
+    let listener = net.listen("localhost", 0, tls: net.Tls.from(certificates))?
+    let empty: Array[String] = []
+    let seen = sync.Mutex(empty)
+    let (_, told) = channel[Unit](1)
+    spawn detached accept(listener, does, seen, told)
+    let client = http.Client(baseUrl: "https://localhost:{listener.address().port}", trust: "server.pem")
+    let said = match client.post("/", body: body) {
+        ok(response) => "{response.status()}"
+        err(_) => "failed"
+    }
+    listener.close()
+    console.println("{does}: {said}, {seen.get().join(" ")}")
+}
+
+/// Passes on what comes from one to the other, until its end.
+fn pass(from: net.Stream, to: net.Stream) {
+    for {
+        match from.read(4096) {
+            ok(some(data)) => _ = to.writeBytes(data)
+            _ => break
+        }
+    }
+    _ = to.closeWrite()
+}
+
+/// Between a client and the server at `port`: the client's second connection
+/// waits, once `came` says that it is there, until `goes`, and `ended` says that
+/// the client sends nothing more on it.
+fn relays(
+    front: net.Listener,
+    port: Int,
+    came: Sender[Unit],
+    goes: Receiver[Unit],
+    ended: Sender[Unit],
+): !net.NetError {
+    var number = 0
+    for client in front {
+        number += 1
+        if number == 2 {
+            came.send(())
+            _ = goes.receive()
+        }
+        let server = net.connect("localhost", port)?
+        spawn detached pass(server, client)
+        if number == 2 {
+            pass(client, server)
+            ended.send(())
+        } else {
+            spawn detached pass(client, server)
+        }
+    }
+}
+
+fn answerOf(client: http.Client): String {
+    match client.post("/", body: http.Body.text("body")) {
+        ok(response) => "{response.status()}"
+        err(error) => "{error}"
+    }
+}
+
+/// A request refused on a new connection, whose task is cancelled, or whose
+/// time ends, as the second connection opens: the server sees one stream.
+fn between(certificates: net.Certificates, cancels: Bool): !net.NetError {
+    let listener = net.listen("localhost", 0, tls: net.Tls.from(certificates))?
+    let empty: Array[String] = []
+    let seen = sync.Mutex(empty)
+    let (_, told) = channel[Unit](1)
+    spawn detached accept(listener, Does.RefusesNew, seen, told)
+    let front = net.listen("localhost", 0)?
+    let (came, comes) = channel[Unit](1)
+    let (go, goes) = channel[Unit](1)
+    let (ended, ends) = channel[Unit](1)
+    _ = spawn detached relays(front, listener.address().port, came, goes, ended)
+    let url = "https://localhost:{front.address().port}"
+    // Time is what is under test: the two tries have these seconds together.
+    let limit: time.Duration? = if cancels { none } else { time.seconds(3) }
+    let asked = spawn answerOf(http.Client(baseUrl: url, trust: "server.pem", timeout: limit))
+    _ = comes.receive()
+    if cancels {
+        asked.cancel()
+    } else {
+        console.println("timed out: {asked.wait().contains("timed out")}")
+    }
+    go.send(())
+    _ = ends.receive()
+    console.println("nothing more was sent: {seen.get().join(" ")}")
 }
 
 fn post(client: http.Client, streams: Bool, asks: Sender[Unit]): http.Response ! http.HttpError {
@@ -1295,6 +1393,11 @@ fn main(): !(http.HttpError | net.NetError | fs.FsError) {
     }
     tried(certificates, Does.LeavesItOut, text)?
     tried(certificates, Does.AlwaysRefuses, text)?
+    fresh(certificates, Does.RefusesNew, text)?
+    fresh(certificates, Does.RefusesNew, http.Body.stream(io.reader("body")))?
+    fresh(certificates, Does.RefusesAll, text)?
+    between(certificates, true)?
+    between(certificates, false)?
     together(certificates, false)?
     together(certificates, true)?
 }
@@ -1316,6 +1419,12 @@ fn main(): !(http.HttpError | net.NetError | fs.FsError) {
         "Closes: HTTP/2.0 200, failed, 1/1 1/3",
         "LeavesItOut: HTTP/2.0 200, failed, 1/1 1/3",
         "AlwaysRefuses: HTTP/2.0 200, failed, 1/1 1/3 2/1",
+        "RefusesNew: 200, 1/1 2/1",
+        "RefusesNew: failed, 1/1",
+        "RefusesAll: failed, 1/1 2/1",
+        "nothing more was sent: 1/1",
+        "timed out: true",
+        "nothing more was sent: 1/1",
         "together: 200, true, 2 connections",
         "together: 200, true, 2 connections",
     ];

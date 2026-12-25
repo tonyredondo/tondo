@@ -19842,9 +19842,11 @@ is a request that was never sent: hyper gives it back whole, so any method and
 any body goes again. The other is one whose stream an HTTP/2 server refused with
 `REFUSED_STREAM`, which says that it did not process it. That one goes again
 with no body or one of bytes, as a stream or a form may have been read in part.
-The first try has to have gone on a connection the client had kept. A server that
-hangs up on a new one means it, and the second try is the last, so a request goes
-at most twice.
+One never sent has to have gone on a connection the client had kept, as a server
+that hangs up on a new one means it. One that was refused goes again from a new
+connection too (decision 543): the server says itself that it did not begin it,
+and a rule with no exception is easier to rely on. The second try is the last, so
+a request goes at most twice, and a server that refuses all gets no more.
 
 The second one goes on a new connection over HTTP/1.1, as the others kept there
 may have closed like the first. Over HTTP/2 it may share the one that another
@@ -19875,7 +19877,7 @@ those that go again would fail otherwise: docs/pending.md has the figures.
 
 Go does the same, but goes on for as long as it meets kept connections, and
 repeats a stream only when the program gives a way to read it again. Its HTTP/2
-knows the last stream of a `GOAWAY`, and repeats a request that it leaves out. It
+sends a refused request up to seven more times, with waits that grow. It knows the last stream of a `GOAWAY`, and repeats a request that it leaves out. It
 also repeats a request that was sent and whose connection closed with no answer,
 when its method is safe or it has an `Idempotency-Key`. The server may have done
 that one, so here it is still an error.
