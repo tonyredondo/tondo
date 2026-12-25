@@ -195,7 +195,9 @@ fn steal_from<'a>(slots: impl Iterator<Item = &'a Next>, own: Option<&'a Next>) 
                 own.waiting.store(since, Ordering::Relaxed);
             }
             mine.0.extend(taken.iter().copied());
-            own.count.fetch_add(taken.len(), Ordering::Relaxed);
+            // In one order with the look at who sleeps, for the wake that `more`
+            // owes, as in `enqueue_owing`.
+            own.count.fetch_add(taken.len(), Ordering::SeqCst);
         }
         return Ok((first, more));
     }

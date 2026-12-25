@@ -20,6 +20,11 @@
 //   which whoever wakes one takes: `IDLE`, `SEEKING` and the counts are read
 //   and written without it by those that start or take tasks.
 // - The count is unsigned: taken from before the push counted, it is not 0.
+// - Every thread sees the steps in one order: who counts a task and then reads
+//   `IDLE`, and who counts itself idle and then reads the counts, do both with
+//   `SeqCst`.
+// - No worker takes from its own queue, where the count goes down after the pop:
+//   nothing here holds that order.
 // - One domain, no timers, sockets or futures of the host, and no monitor: with
 //   a worker idle it reads no worker's own queue (`watch_nexts`), and with none
 //   idle it puts one beside, which here needs none, as each task has a worker.
