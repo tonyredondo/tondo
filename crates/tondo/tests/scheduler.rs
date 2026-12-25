@@ -1882,11 +1882,9 @@ fn opened(path: String): fs.File ! fs.FsError {
     log
 }
 
-/// The end of `main` finds it past its last wait, where a cancel would have it
-/// let go of both before it ends.
-fn gives(path: String, jobs: Array[Join[Int]], past: Sender[Int]): (fs.File ! fs.FsError, Array[Join[Int]]) {
-    let log = opened(path)
-    past.send(1)
+/// Calls nothing that may wait, so that no cancel is seen in it: one would have
+/// it let go of both before it ends.
+fn gives(log: fs.File ! fs.FsError, jobs: Array[Join[Int]]): (fs.File ! fs.FsError, Array[Join[Int]]) {
     (log, jobs)
 }
 
@@ -1894,14 +1892,12 @@ fn main() {
     let args = env.args()
     let (give, gate) = channel[Int]()
     let (ends, ended) = channel[Int]()
-    let (past, passed) = channel[Int](1)
     let jobs = if args[1] == "panic" { recover { [spawn bad(gate, ends)] } ?? [] } else { [] }
     if args[1] == "panic" {
         give.send(1)
         _ = ended.receive()
     }
-    _ = spawn detached gives(args[0], jobs, past)
-    _ = passed.receive()
+    _ = spawn detached gives(opened(args[0]), jobs)
     console.println("main ends")
     _ = console.flush()
 }
@@ -1941,6 +1937,14 @@ fn gives(mode: &str) -> (common::Started, std::fs::File, std::fs::File) {
     (common::Started::new(child), read, full)
 }
 
+/// What `read` gives, which a thread of its own waits for; the cap only bounds
+/// a hang, whose program ends as the test does.
+fn capped<T: Send + 'static>(what: &str, read: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, given) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(read()));
+    given.recv_timeout(common::CAP).unwrap_or_else(|why| panic!("{what} never came: {why}"))
+}
+
 /// All that the pipe of `gives` was given, once nobody writes to it any more.
 fn written(mut read: std::fs::File, full: std::fs::File) -> String {
     use std::io::Read;
@@ -1948,17 +1952,23 @@ fn written(mut read: std::fs::File, full: std::fs::File) -> String {
     let fd = std::os::fd::AsRawFd::as_raw_fd(&read);
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) }, 0);
-    let mut text = String::new();
-    read.read_to_string(&mut text).unwrap();
-    text
+    capped("the end of the file", move || {
+        let mut text = String::new();
+        read.read_to_string(&mut text).unwrap();
+        text
+    })
 }
 
 #[test]
 fn main_waits_for_the_file_a_detached_task_gives() {
     use std::io::BufRead;
     let (mut child, read, full) = gives("file");
-    let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
+    let line = capped("the end of `main`", move || {
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        line
+    });
     assert_eq!(line, "main ends\n");
     // Time is what is under test: nothing ends the program meanwhile.
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -1969,15 +1979,18 @@ fn main_waits_for_the_file_a_detached_task_gives() {
 }
 
 /// A task that let go of the file first would wait there, already done, and the
-/// program end with no panic told. Told, the program has its five seconds, and
-/// may leave the file.
+/// program end with no panic told; or `main` would, with the last count of its
+/// `Join`, and never end. Told, the program has its five seconds, and may leave
+/// the file.
 #[test]
 fn main_waits_for_the_panic_in_what_a_detached_task_gives() {
     use std::io::BufRead;
     let (mut child, read, full) = gives("panic");
     // Kept until the program ends, which has more to say.
     let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
-    let told = lines.any(|line| line.unwrap().contains("explicit-panic: nobody waits for this"));
+    let (told, _lines) = capped("the panic", move || {
+        (lines.any(|line| line.unwrap().contains("explicit-panic: nobody waits for this")), lines)
+    });
     written(read, full);
     let status = common::ended(child.take(), "panic").status;
     assert!(told, "the panic was not told: {status:?}");
