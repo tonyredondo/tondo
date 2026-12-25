@@ -20022,3 +20022,27 @@ task writes on.
 Numbers written to JSON, and either kind of value written to MessagePack, are
 over the bar of 2%. No row of `bench/tondo` writes so, so no measure of the
 bench shows them: a later one that does is not to take them for a regression.
+
+## A list is let go of in a loop
+
+`enum List { Empty  More(Int, List) }` was let go of by a call for each link, so
+a task that dropped a list of 320,000 had no stack left and the program ended.
+The release of a type that holds itself now goes on with the last value of
+itself that it holds in another turn of a loop, and frees each box as it leaves
+it. That value may be inside an option, or another part stored in place, as
+`next: Node?` is.
+
+The order of 8.10 holds. What a link holds before the rest of the list is let go
+of before it, and what is declared after the rest goes first only where letting
+go of it frees memory and nothing else (`holds_outside`): with a `Join` or a file
+there, the release is a call for each link, as before.
+
+- **Only one part goes in the loop.** A tree has its right side in it and its
+  left side in calls, so the depth of a tree that is balanced costs what it did.
+- **It costs an `enum` list 12 to 16 instructions each time it is let go of,**
+  however long it is: 231 to 244 for one made with one link and let go of, 52,934
+  to 52,946 with 1,000. A record with a `next` in an option costs what it did, as
+  one with nothing after it leaves the loop with no call.
+- **A list of what is left to release, kept by the runtime,** was not taken: it
+  would serve trees and types that hold each other, at the cost of a place to
+  keep what waits and of an order that is no longer that of 8.10.

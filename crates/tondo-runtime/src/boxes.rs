@@ -69,12 +69,42 @@ pub unsafe extern "C" fn tondo_rt_box_release(b: *mut BoxHeader, release: Option
             if let Some(release) = release {
                 unsafe { release.call(box_value(b)) };
             }
-            LIVE_OBJECTS.gone();
-            unsafe { dealloc(b as *mut u8, box_layout((*b).size)) }
+            unsafe { free(b) }
         }
         0 => runtime_fault("box released after it was freed"),
         _ => {}
     }
+}
+
+/// Releases the box `b` as a release in a loop does: gives it back when its
+/// value is to be let go of, which the caller does, and none when references
+/// are left. `held`, the box that the caller took this one from, or none, is
+/// freed: its value was let go of but for this box.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_box_next(held: *mut BoxHeader, b: *mut BoxHeader) -> *mut BoxHeader {
+    if !held.is_null() {
+        unsafe { free(held) };
+    }
+    match dropped(unsafe { &(*b).rc }) {
+        1 => {
+            fence(Ordering::Acquire);
+            b
+        }
+        0 => runtime_fault("box released after it was freed"),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+/// Frees the last box of a release in a loop, whose value was let go of.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_box_free(held: *mut BoxHeader) {
+    unsafe { free(held) }
+}
+
+/// Frees a box whose value was let go of.
+unsafe fn free(b: *mut BoxHeader) {
+    LIVE_OBJECTS.gone();
+    unsafe { dealloc(b as *mut u8, box_layout((*b).size)) }
 }
 
 /// Makes the box stored in `slot` unique before a write through it: a shared

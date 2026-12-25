@@ -2545,6 +2545,73 @@ fn a_build_is_the_same_bytes_twice() {
     }
 }
 
+/// A list and the right side of a tree are let go of in a loop, whatever their
+/// length: 1,500,000 calls, one in another, have no room in a task's stack nor
+/// in that of `main`. It is not a case, as `--checks` watches fewer blocks.
+#[test]
+fn a_long_list_needs_no_stack() {
+    let dir = scratch("long-list");
+    let source = r#"import std.console
+
+enum List {
+    Empty
+    More(Int, List)
+}
+
+type Node = {
+    next: Node?
+    name: String
+}
+
+enum Tree {
+    Leaf
+    Fork(Tree, Int, Tree)
+}
+
+fn numbers(length: Int): Int {
+    var list = List.Empty
+    for n in 0..length {
+        list = List.More(n, list)
+    }
+    match list {
+        List.More(first, _) => first
+        List.Empty => 0
+    }
+}
+
+fn nodes(length: Int): Int {
+    var list = Node { next: none, name: "end" }
+    for n in 0..length {
+        list = Node { next: list, name: "node {n}" }
+    }
+    list.name.length()
+}
+
+fn right(length: Int): Int {
+    var tree = Tree.Leaf
+    for n in 0..length {
+        tree = Tree.Fork(Tree.Fork(Tree.Leaf, n, Tree.Leaf), n, tree)
+    }
+    match tree {
+        Tree.Fork(_, last, _) => last
+        Tree.Leaf => 0
+    }
+}
+
+fn main() {
+    let long = 1_500_000
+    console.println("{numbers(long)} {nodes(long)} {right(long)}")
+    let (first, second, third) = (spawn numbers(long), spawn nodes(long), spawn right(long))
+    console.println("{first.wait()} {second.wait()} {third.wait()}")
+}
+"#;
+    std::fs::write(dir.join("main.to"), source).unwrap();
+    for mode in [&["run", "main.to"][..], &["run", "--debug", "main.to"]] {
+        let (stdout, stderr, status) = tondo(&dir, mode);
+        assert_eq!((stdout.as_str(), status), ("1499999 12 1499999\n1499999 12 1499999\n", 0), "{mode:?}: {stderr}");
+    }
+}
+
 /// `tondo asm --rules` lists the ISLE rules Cranelift applied, Tondo's own
 /// marked, in a tondo built with its feature `rules`; another says how to
 /// build one.

@@ -3819,6 +3819,116 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         }
     }
 
+    /// The parts of `ty` stored in it, for each of its variants, one for a
+    /// record or a tuple; none for what is not in memory.
+    fn stored(&mut self, ty: Ty) -> Vec<Vec<Slot>> {
+        if self.cg.class(ty) != Class::Memory {
+            return Vec::new();
+        }
+        let types = self.cg.types();
+        match self.cg.layout(ty).shape {
+            Shape::Struct(_) => {
+                let count = types.components(ty).map_or(0, |parts| parts.len() as u32);
+                vec![(0..count).map(|index| self.cg.slot(ty, Proj::Field(index))).collect()]
+            }
+            Shape::Enum { .. } => (0..)
+                .zip(types.variants(ty).unwrap_or_default())
+                .map(|(variant, parts)| {
+                    (0..parts.len() as u32).map(|index| self.cg.slot(ty, Proj::Variant(variant, index))).collect()
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Which variant of `ty`, 0 for a record, has a part that a release of
+    /// `root` may leave for the end, and which part it is: a box of a `root`,
+    /// or what has one at its own end. What comes after it is let go of
+    /// before, so it only frees memory.
+    fn tail(&mut self, ty: Ty, root: Ty) -> Option<Vec<Option<usize>>> {
+        let tails: Vec<Option<usize>> = self.stored(ty).iter().map(|parts| self.tail_of(parts, root)).collect();
+        tails.iter().any(Option::is_some).then_some(tails)
+    }
+
+    fn tail_of(&mut self, parts: &[Slot], root: Ty) -> Option<usize> {
+        for (index, part) in parts.iter().enumerate().rev() {
+            let same = part.boxed && self.cg.types().repr(part.ty) == root;
+            if same || !part.boxed && self.tail(part.ty, root).is_some() {
+                return Some(index);
+            }
+            if self.cg.types().holds_outside(part.ty) {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// The release of a type that holds itself, as a list does: a value it
+    /// holds last is let go of in another turn and not in a call, which a
+    /// long list has no stack for.
+    fn release_in_a_loop(&mut self, ty: Ty, address: ir::Value) {
+        let [turn, more, again, last, free, done] = std::array::from_fn(|_| self.fb.create_block());
+        let at = self.fb.append_block_param(turn, POINTER);
+        let held = self.fb.append_block_param(turn, POINTER);
+        let rest = self.fb.append_block_param(more, POINTER);
+        let none = self.fb.ins().iconst(POINTER, 0);
+        self.fb.ins().jump(turn, &[address.into(), none.into()]);
+        self.fb.switch_to_block(turn);
+        self.release_but_tail(ty, ty, at, more, last);
+        self.fb.switch_to_block(more);
+        let next = self.call_rt(Rt::BoxNext, &[held, rest]).unwrap();
+        self.fb.ins().brif(next, again, &[], done, &[]);
+        self.fb.switch_to_block(again);
+        let value = self.fb.ins().iadd_imm_s(next, BOX_HEADER);
+        self.fb.ins().jump(turn, &[value.into(), next.into()]);
+        self.fb.switch_to_block(last);
+        self.fb.ins().brif(held, free, &[], done, &[]);
+        self.fb.switch_to_block(free);
+        self.call_rt(Rt::BoxFree, &[held]);
+        self.fb.ins().jump(done, &[]);
+        self.fb.switch_to_block(done);
+        self.fb.ins().return_(&[]);
+    }
+
+    /// Releases what the `ty` at `base` holds but for its tail, a box of a
+    /// `root`, with which it goes to `more`; to `last` where it has none.
+    fn release_but_tail(&mut self, ty: Ty, root: Ty, base: ir::Value, more: ir::Block, last: ir::Block) {
+        let tails = self.tail(ty, root).expect("a type with a tail");
+        let variants = self.stored(ty);
+        let tag = (!matches!(self.cg.layout(ty).shape, Shape::Struct(_))).then(|| self.tag(ty, Val::Memory(base)));
+        for (variant, (parts, tail)) in variants.iter().zip(tails).enumerate() {
+            let next = tag.map(|tag| {
+                let (this, next) = (self.fb.create_block(), self.fb.create_block());
+                let is_this = self.fb.ins().icmp_imm_s(IntCC::Equal, tag, variant as i64);
+                self.fb.ins().brif(is_this, this, &[], next, &[]);
+                self.fb.switch_to_block(this);
+                next
+            });
+            for (_, part) in parts.iter().enumerate().filter(|&(index, _)| Some(index) != tail) {
+                self.refcount_slot(base, part, true);
+            }
+            match tail.map(|index| &parts[index]) {
+                Some(part) if part.boxed => {
+                    let rest = self.fb.ins().load(POINTER, flags(), base, part.offset as i32);
+                    self.fb.ins().brif(rest, more, &[rest.into()], last, &[]);
+                }
+                Some(part) => {
+                    let inner = self.offset(base, part.offset);
+                    self.release_but_tail(part.ty, root, inner, more, last);
+                }
+                None => {
+                    self.fb.ins().jump(last, &[]);
+                }
+            }
+            if let Some(next) = next {
+                self.fb.switch_to_block(next);
+            }
+        }
+        if tag.is_some() {
+            self.fb.ins().jump(last, &[]);
+        }
+    }
+
     /// Reports to the cycle collector's `visitor` the references inside
     /// `value` that may lead to a cycle (see `Types::can_cycle`).
     fn visit(&mut self, ty: Ty, value: Val, visitor: ir::Value) {

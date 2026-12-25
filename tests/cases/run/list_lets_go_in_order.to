@@ -1,0 +1,126 @@
+// A type that holds itself lets go of a value of it that comes last in a turn
+// of a loop, and not in a call (`a_long_list_needs_no_stack` in `cli.rs`). The
+// order is that of any other (8.10): what a link holds before the rest of the
+// list, and after it where it is declared after. A part that another list
+// still holds stays whole.
+import std.console
+
+type Told = {
+    items: Receiver[Int]
+    task: Join[Unit]
+}
+
+enum Chain {
+    End
+    Link(Told, Chain)
+}
+
+// What follows the rest of the chain is let go of after it.
+enum Back {
+    End
+    Link(Back, Told)
+}
+
+type Node = {
+    task: Told
+    next: Node?
+    name: String
+}
+
+enum Tree {
+    Leaf
+    Fork(Tree, Told, Tree)
+}
+
+type Shared = {
+    value: String
+    next: Shared?
+}
+
+fn told(name: String): Told {
+    let (sender, items) = channel[Int](1, discardWhenAbandoned: true)
+    let task = spawn report(name, sender)
+    Told { items, task }
+}
+
+// It ends only once its receiver was let go.
+fn report(name: String, sender: Sender[Int]) {
+    defer console.println("  {name}")
+    for not sender.isAbandoned() {
+        sender.send(1)
+    }
+}
+
+fn chain() {
+    console.println("chain")
+    _ = Chain.Link(told("one"), Chain.Link(told("two"), Chain.Link(told("three"), Chain.End)))
+}
+
+fn back() {
+    console.println("back")
+    _ = Back.Link(Back.Link(Back.Link(Back.End, told("one")), told("two")), told("three"))
+}
+
+fn nodes() {
+    console.println("nodes")
+    let last = Node { task: told("two"), next: none, name: "last {1}" }
+    _ = Node { task: told("one"), next: last, name: "first {1}" }
+}
+
+fn tree() {
+    console.println("tree")
+    let left = Tree.Fork(Tree.Leaf, told("left"), Tree.Leaf)
+    let right = Tree.Fork(
+        Tree.Fork(Tree.Leaf, told("right left"), Tree.Leaf),
+        told("right"),
+        Tree.Leaf,
+    )
+    _ = Tree.Fork(left, told("root"), right)
+}
+
+fn values(from: Shared): Array[String] {
+    var all: Array[String] = []
+    var at: Shared? = from
+    for {
+        match at {
+            some(node) => {
+                all.push(node.value)
+                at = node.next
+            }
+            none => break
+        }
+    }
+    all
+}
+
+fn main() {
+    chain()
+    back()
+    nodes()
+    tree()
+    let rest = Shared { value: "b{1}", next: Shared { value: "c{1}", next: none } }
+    if rest.value.length() > 0 {
+        let whole = Shared { value: "a{1}", next: rest }
+        console.println("{values(whole)}")
+    }
+    console.println("{values(rest)}")
+}
+
+// expect-stdout: chain
+// expect-stdout:   one
+// expect-stdout:   two
+// expect-stdout:   three
+// expect-stdout: back
+// expect-stdout:   one
+// expect-stdout:   two
+// expect-stdout:   three
+// expect-stdout: nodes
+// expect-stdout:   one
+// expect-stdout:   two
+// expect-stdout: tree
+// expect-stdout:   left
+// expect-stdout:   root
+// expect-stdout:   right left
+// expect-stdout:   right
+// expect-stdout: [a1, b1, c1]
+// expect-stdout: [b1, c1]

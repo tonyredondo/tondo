@@ -234,6 +234,7 @@ pub(super) fn define_glue(
             }
             e.fb.ins().return_(&[start]);
         }
+        (Glue::Release, _) if e.tail(ty, ty).is_some() => e.release_in_a_loop(ty, params[0]),
         (Glue::Retain | Glue::Release, None) => {
             let value = e.value_at(params[0], ty);
             e.refcount(ty, value, kind == Glue::Release);
