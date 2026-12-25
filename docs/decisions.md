@@ -20246,6 +20246,11 @@ host's. The program's goes ahead under `--schedules`, where a server that
 answers at once was out of time, and stands still under a virtual clock, where
 each wait had ten seconds again.
 
+No limit of time stops a computation, so what the server says of its size is
+bounded by itself: up to 10,000,000 iterations of SCRAM, whose default in
+PostgreSQL is 4,096 and which take some two seconds. Past them the opening
+fails and says the limit and the number that the server asked for.
+
 A length, a count or an offset that does not fit in what the server sent is
 `ErrorKind.Connection`, "the server sent … that does not read", while it opens
 and after. Some panicked, one went round for ever, and a value cut short was

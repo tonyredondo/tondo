@@ -209,6 +209,10 @@ type Scram = {
     expected: String
 }
 
+/// The iterations of SCRAM are the server's to say, and nothing stops them
+/// once they began. PostgreSQL's default is 4,096.
+const MostIterations: Int = 10_000_000
+
 fn Scram.start(): Scram {
     let nonce = __encoding.base64Encode(__random.entropy(18))
     Scram { nonce, first: "n=,r={nonce}", final: "", expected: "" }
@@ -228,6 +232,11 @@ fn Scram.answer(self, challenge: String, password: String): Scram ! SqlError {
     }
     if not nonce.startsWith(self.nonce) or salt.isEmpty() or iterations < 1 {
         fail lost("the server's SCRAM challenge does not read")
+    }
+    if iterations > MostIterations {
+        fail lost(
+            "the server asks for {iterations} iterations of SCRAM-SHA-256, and tondo computes up to {MostIterations}: set the password again with a lower `scram_iterations`",
+        )
     }
     let salted = __crypto.pbkdf2(password.bytes(), salt, iterations, 32)
     let clientKey = __hash.hmacSha256(salted, "Client Key".bytes()).bytes()

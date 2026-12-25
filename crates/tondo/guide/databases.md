@@ -33,8 +33,10 @@ fn main(): !sql.SqlError {
   wrong URL fails there. A server has ten seconds to open each connection,
   TLS and authentication included; then the call that needed it fails with
   `ErrorKind.Connection`, "the operation timed out". For less, open under a
-  `within`. If SQLite loses the only connection to a database in memory,
-  later operations fail with `ErrorKind.Connection`. Open a new database.
+  `within`. Only the hash of a password by SCRAM goes on past it: a server may
+  ask for up to 10,000,000 iterations, some two seconds. If SQLite loses the
+  only connection to a database in memory, later operations fail with
+  `ErrorKind.Connection`. Open a new database.
 - `execute` gives a `sql.Done` (`affected`, `lastId`); `query[T]` the rows;
   `queryOne[T]` the first, `none` without one for a `T?`, else
   `ErrorKind.NoRows`. A record reads its fields from columns of the same

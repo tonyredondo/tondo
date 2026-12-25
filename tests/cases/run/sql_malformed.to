@@ -1,7 +1,7 @@
 // What a server of PostgreSQL or MySQL sends that its protocol does not have
 // is a lost connection: no length, count or offset of its may panic, go round
 // for ever or ask for work without end. The bytes are sent whatever the
-// client says.
+// client says, but for the nonce of SCRAM.
 import std.console
 import std.net
 import std.sql
@@ -34,17 +34,25 @@ fn joined(parts: Array[Array[Byte]]): Array[Byte] {
     out
 }
 
-fn sends(listener: net.Listener, script: Array[Byte]): !net.NetError {
+fn sends(listener: net.Listener, script: Array[Byte], challenge: String): !net.NetError {
     let stream = listener.accept()?
-    stream.writeBytes(script)?
+    if challenge.isEmpty() {
+        stream.writeBytes(script)?
+    } else {
+        _ = stream.read()?
+        stream.writeBytes(message('R', big(10, 4).concat("SCRAM-SHA-256\0\0".bytes())))?
+        let first = String.fromBytes((stream.read()? ?? []).filter(b => b != Byte(0u8))) ?? ""
+        let nonce = first.splitOnce("r=").map(found => found.1) ?? ""
+        stream.writeBytes(message('R', big(11, 4).concat("r={nonce}x,{challenge}".bytes())))?
+    }
     stream.closeWrite()?
     _ = stream.readAll()?
 }
 
 /// What `query` says to the bytes, with the server under the same name always.
-fn tried(what: String, scheme: String, script: Array[Byte]): !net.NetError {
+fn tried(what: String, scheme: String, script: Array[Byte], challenge: String = ""): !net.NetError {
     let listener = net.listen("127.0.0.1", 0)?
-    let server = spawn sends(listener, script)
+    let server = spawn sends(listener, script, challenge)
     let place = "127.0.0.1:{listener.address().port}"
     let url = "{scheme}://ada:word@{place}/app"
     let told = (error: sql.SqlError) {
@@ -222,6 +230,7 @@ fn main(): !net.NetError {
     for answer in fromPostgres() {
         tried(answer.what, "postgres", answer.sent)?
     }
+    tried("iterations", "postgres", [], challenge: "s=c2FsdHNhbHQ=,i=4294967295")?
     for answer in greetings().concat(fromMysql()) {
         tried(answer.what, "mysql", answer.sent)?
     }
@@ -242,6 +251,7 @@ fn main(): !net.NetError {
 // expect-stdout: an array of 6 by 0: Decode: a row is not a value of the type: expected a string, found a list at $
 // expect-stdout: an array of 1 by 0: Decode: a row is not a value of the type: expected a string, found a list at $
 // expect-stdout: an element cut: Connection: the server sent an array that does not read
+// expect-stdout: iterations: Connection: the server asks for 4294967295 iterations of SCRAM-SHA-256, and tondo computes up to 10000000: set the password again with a lower `scram_iterations`
 // expect-stdout: a greeting of 0 bytes: Connection: the server sent a greeting that does not read
 // expect-stdout: a greeting of 5 bytes: Connection: the server sent a greeting that does not read
 // expect-stdout: a greeting of 15 bytes: Connection: the server sent a greeting that does not read
