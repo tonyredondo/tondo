@@ -20046,3 +20046,53 @@ there, the release is a call for each link, as before.
 - **A list of what is left to release, kept by the runtime,** was not taken: it
   would serve trees and types that hold each other, at the cost of a place to
   keep what waits and of an order that is no longer that of 8.10.
+
+## A replay runs short of memory where its run did
+
+When an allocation finds no memory, the runtime collects the garbage, for up to a
+second, and tries again. Whether the collection ended in time, and whether there
+was a block then, depend on the machine, and decide whether the program goes on.
+A recording had neither. A replay with more memory went on past the end of its
+run, or let go of the garbage somewhere else, where a channel in it closed at
+another turn of the program.
+
+The recording has an entry for it now, with the size of the block, whether a
+collection ended and whether the block came, and which allocation it was: how
+many the program's thread had made since the last probe. The size is not enough,
+as a statement may make two blocks of one size and look between them at what the
+collection let go of. A recording counts them, and so does its replay from the
+probe of the shortage on, both without the runtime's own, which a replay makes
+others of. What the scheduler allocates between two tasks is the program's in both.
+Where the counts differ all the same, the replay ends there and says
+that it cannot tell which allocation it was, rather than go on with another's: they
+may where many tasks start and end, as a task's address, which is of each run, says
+which of the lists of tasks alive has to grow. The
+replay collects at that allocation, though memory is not short, and has no block
+where the run had none. It waits up to a minute for that collection, as its run had
+one, and ends there if none comes. The entry is written without an allocation: when the buffer has no room for it, the
+buffer goes to its file first. Where no block came the recording goes to its file
+at once: the program most likely ends there, and what reports it may find no memory
+either and end it before the rest is written. Its replay then has the output of the
+run and ends at that allocation, saying that the recording does, with 70 and not
+with the run's signal. The allocations of a replay ask while
+the recording has a shortage to come. A run that is neither counts and asks
+nothing: it is one more bit of the word that an allocation reads already. The
+count costs a recording 81 instructions for each round of a loop that makes one
+array: 562 million for a million rounds, where it did 480.
+
+A recorded run could not collect at all once memory was gone. One worker runs it,
+which collects by itself at its safe points, so the collector's thread started
+only at the first shortage, and had no memory for its stack: the program ended
+with "cannot start a thread" where it goes on when it is not recorded. The thread
+starts with the first cell now, in a recording and in its replay, and does nothing
+until memory runs short. It is the runtime's, not one of the program's, which would
+keep the run from being copied, for `--last` and for the checkpoints of a replay: a
+copy starts its own. Where it still cannot start, as under `--schedules`,
+memory has run out, and the program says so.
+
+What no recording has: a shortage in what the runtime allocates for itself, and the
+budget of a `meta` program, which is never recorded. A collection made for the
+runtime's own block lets go of the program's garbage at a place that its replay
+does not know. And where no block comes for the recording's own buffer, as it grows
+for an entry, the run ends and what the buffer had is lost: the file has the blocks
+written before it, and a replay ends where they do.

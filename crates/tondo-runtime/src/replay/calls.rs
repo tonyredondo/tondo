@@ -166,6 +166,7 @@ const NAMES: &[&str] = &[
     "getpwuid_r",
     "signal",
     "kept",
+    "memory",
     "readdir_r",
     "kqueue",
     "kevent",
@@ -277,6 +278,17 @@ fn waiting_inside<T>(name: &str, real: impl FnOnce() -> T) -> T {
     result
 }
 
+/// How many bytes an entry has before those of its outputs.
+const HEAD: usize = 25;
+
+fn begin_entry(buffer: &mut Vec<u8>, id: u32, result: i64, error: i32, outs: u8) {
+    buffer.extend_from_slice(&id.to_le_bytes());
+    buffer.extend_from_slice(&TICKS.load(Ordering::Relaxed).to_le_bytes());
+    buffer.extend_from_slice(&result.to_le_bytes());
+    buffer.extend_from_slice(&error.to_le_bytes());
+    buffer.push(outs);
+}
+
 /// Records a call: its result, `errno`, and the bytes at each of `outs`.
 fn record(id: u32, result: i64, outs: &[(*mut u8, usize)]) {
     let error = unsafe { *errno() };
@@ -290,11 +302,7 @@ fn record(id: u32, result: i64, outs: &[(*mut u8, usize)]) {
     }
     log.turns = 0;
     let buffer = &mut log.buffer;
-    buffer.extend_from_slice(&id.to_le_bytes());
-    buffer.extend_from_slice(&TICKS.load(Ordering::Relaxed).to_le_bytes());
-    buffer.extend_from_slice(&result.to_le_bytes());
-    buffer.extend_from_slice(&error.to_le_bytes());
-    buffer.push(outs.len() as u8);
+    begin_entry(buffer, id, result, error, outs.len() as u8);
     for &(at, length) in outs {
         let length = if at.is_null() { 0 } else { length };
         buffer.extend_from_slice(&(length as u32).to_le_bytes());
@@ -419,6 +427,111 @@ pub(super) fn kept(make: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
     }
 }
 
+const MEMORY: u32 = id("memory");
+
+pub(super) fn ran_short(size: usize, collected: bool, came: bool) {
+    if here() != Here::Record {
+        return;
+    }
+    let _outside = Outside::enter();
+    let mut log = log();
+    if log.cut {
+        return;
+    }
+    // There is no memory: what does not fit goes to the file first, as it is.
+    if log.buffer.capacity() - log.buffer.len() < HEAD {
+        store_in(&mut log, false);
+    }
+    log.turns = 0;
+    let result = (size as i64) << 2 | i64::from(collected) << 1 | i64::from(came);
+    begin_entry(&mut log.buffer, MEMORY, result, SINCE.load(Ordering::Relaxed), 0);
+    // The program most likely ends here, and what reports it may need memory
+    // too, and end it before the rest is written.
+    if !came {
+        store_in(&mut log, false);
+    }
+}
+
+/// The probe of the next shortage in the recording, which the allocations of a
+/// replay ask for while there is one (`diagnostics::SHORT`).
+static SHORT_AT: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// How many allocations the program's thread made since the probe `SINCE_AT`,
+/// the last at which it made one. One thread at a time is the program's
+/// (`Baton`).
+static SINCE: AtomicI32 = AtomicI32::new(0);
+static SINCE_AT: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Counts an allocation of the program's thread, and gives which it is since
+/// the last probe.
+fn count_here(tick: u64) -> i32 {
+    let before = if SINCE_AT.swap(tick, Ordering::Relaxed) == tick { SINCE.load(Ordering::Relaxed) } else { 0 };
+    let count = before.wrapping_add(1);
+    SINCE.store(count, Ordering::Relaxed);
+    count
+}
+
+pub(super) fn look_for_shortages(log: &Log) {
+    let mut at = log.at;
+    while let Some(head) = log.recorded.get(at..at + HEAD) {
+        if u32::from_le_bytes(head[0..4].try_into().expect("4 bytes")) == MEMORY {
+            SHORT_AT.store(u64::from_le_bytes(head[4..12].try_into().expect("8 bytes")), Ordering::Relaxed);
+            crate::diagnostics::hook(crate::diagnostics::SHORT);
+            return;
+        }
+        at += HEAD;
+        for _ in 0..head[24] {
+            let Some(length) = log.recorded.get(at..at + 4) else { break };
+            at += 4 + u32::from_le_bytes(length.try_into().expect("4 bytes")) as usize;
+        }
+    }
+    crate::diagnostics::unhook(crate::diagnostics::SHORT);
+}
+
+pub(super) fn short_here(size: usize) -> Option<(bool, bool)> {
+    let tick = ticks();
+    match here() {
+        Here::Pass => return None,
+        Here::Record => {
+            count_here(tick);
+            return None;
+        }
+        Here::Replay if tick < SHORT_AT.load(Ordering::Relaxed) => return None,
+        // What the debugger has the program run is not in the recording.
+        Here::Replay if crate::debugger::calling_here() => return None,
+        Here::Replay => {}
+    }
+    let count = count_here(tick);
+    let _outside = Outside::enter();
+    let mut log = log();
+    let head = log.recorded.get(log.at..log.at + HEAD)?;
+    if u32::from_le_bytes(head[0..4].try_into().expect("4 bytes")) != MEMORY {
+        return None;
+    }
+    let short_at = u64::from_le_bytes(head[4..12].try_into().expect("8 bytes"));
+    let result = i64::from_le_bytes(head[12..20].try_into().expect("8 bytes"));
+    let short = i32::from_le_bytes(head[20..24].try_into().expect("4 bytes"));
+    if tick == short_at && count < short {
+        return None;
+    }
+    if (tick, count, result >> 2) != (short_at, short, size as i64) {
+        drop(log);
+        ended(&format!(
+            "the recorded run found no memory for {} bytes, {short_at} probes after the start, and the replay \
+             cannot tell which of its allocations that was",
+            result >> 2
+        ));
+    }
+    (log.at, log.turns) = (log.at + HEAD, 0);
+    look_for_shortages(&log);
+    let ends = end_comes(&log);
+    drop(log);
+    if ends {
+        watch_the_end();
+    }
+    Some((result & 2 != 0, result & 1 != 0))
+}
+
 /// A signal the worker takes at a turn, which a replay gives there.
 pub(super) fn signal_came(turn: u64, signal: i32) {
     let mut byte = signal as u8;
@@ -511,6 +624,8 @@ macro_rules! wrap {
                     }
                     Here::Replay => {
                         let ($replayed, _printing) = replay_first(ID, stringify!($name), first!($($arg),*), outs);
+                        // Only a replay does it, and what it allocates.
+                        let _outside = Outside::enter();
                         $after;
                         $replayed as $ret
                     }
@@ -1410,8 +1525,12 @@ pub unsafe extern "C" fn getaddrinfo_wrapper(
             result
         }
         Here::Replay => {
-            let mut bytes = vec![0u8; 64 * (PART + 4)];
-            let result = replay(ID, "getaddrinfo", |_| vec![(bytes.as_mut_ptr(), bytes.len())]);
+            let mut bytes = Vec::new();
+            let result = replay(ID, "getaddrinfo", |_| {
+                bytes.resize(64 * (PART + 4), 0u8);
+                vec![(bytes.as_mut_ptr(), bytes.len())]
+            });
+            let _outside = Outside::enter();
             if result != 0 {
                 return result as c_int;
             }

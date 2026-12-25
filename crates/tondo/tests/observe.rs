@@ -7094,6 +7094,167 @@ fn main() {
     assert_eq!(clocks("collections", "the collections end"), 0, "of the collections");
 }
 
+/// How the debug build `app` in `dir` ended with `limit` kilobytes of address
+/// space, recorded to `calls` or replayed from it, as `mode` says: its signal,
+/// and what it wrote.
+#[cfg(target_os = "linux")]
+fn ran_with(dir: &Path, limit: &str, mode: &str, calls: &str) -> (Option<i32>, String, String) {
+    use std::os::unix::process::ExitStatusExt;
+    let mut app = common::command("sh");
+    app.args(["-c", &format!("ulimit -c 0; ulimit -v {limit}; exec ./app")]).current_dir(dir);
+    app.env(mode, dir.join(calls)).env("TONDO_RT_SCHEDULE", "1").env("TONDO_DUMP", "off");
+    let app = app.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let ended = common::ended(app, mode);
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (ended.status.signal(), text(&ended.stdout), text(&ended.stderr))
+}
+
+/// A recorded run that finds no memory collects its garbage and goes on, as any
+/// other, and ends where none is left. Its replay does as the recording says at
+/// the same allocations, with all the memory of its machine: it lets go of the
+/// garbage there, and has no block where the run had none. The run ended at its
+/// first shortage, with no memory left to start the collector's thread, and the
+/// replay went on past the end of the recording.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_recorded_run_short_of_memory_replays_alike() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("record-short");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console
+import std.sync
+
+type Blob = {
+    data: Array[Int]
+    ends: Sender[Unit]
+    next: sync.Mutex[Ref[Blob]?]
+}
+
+/// Makes 16 MB of garbage in a cycle, and gives what closes once it went.
+fn waste(n: Int): Receiver[Unit] {
+    let (ends, end) = channel[Unit](1)
+    let blob = Ref(Blob { data: [n].repeat(2_000_000), ends, next: sync.Mutex(none) })
+    blob.value.next.set(blob)
+    end
+}
+
+fn main() {
+    var left: Array[Receiver[Unit]] = []
+    for n in 0..100 {
+        left.push(waste(n))
+        let went = left.count(end => end.isClosed())
+        console.println(\"made {n}, {went} went\")
+    }
+    console.println(\"the garbage went\")
+    var kept: Array[Array[Int]] = []
+    for n in 0..100 {
+        kept.push([n].repeat(2_000_000))
+        console.println(\"kept {n}\")
+    }
+    console.println(\"{kept.length()}\")
+}
+";
+    std::fs::write(dir.join("short.to"), source).unwrap();
+    let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let built = build.args(["build", "--debug", "-o", "app", "short.to"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let ran = |limit: &str, mode: &str, calls: &str| ran_with(&dir, limit, mode, calls);
+    // A machine too busy to end a collection within its second ends the run at
+    // the first shortage: then once more.
+    let recorded = || ran("1500000", "TONDO_RT_RECORD", "calls");
+    let went = |run: &(Option<i32>, String, String)| run.1.contains("the garbage went");
+    let (ended, printed, said) = (0..20).map(|_| recorded()).find(went).unwrap_or_else(recorded);
+    if ended.is_none() && printed.ends_with("kept 99\n100\n") {
+        // An emulator, which keeps no limit of address space.
+        return;
+    }
+    assert!(ended == Some(libc::SIGABRT) && printed.contains("the garbage went\nkept 0\n"), "{printed}{said}");
+    assert!(said.contains("memory allocation of 16000032 bytes failed"), "{said}");
+    assert!(!printed.contains("made 99, 0 went"), "no garbage went: {printed}");
+    let (again, shown, said) = ran("unlimited", "TONDO_RT_REPLAY", "calls");
+    assert_eq!((again, &shown), (ended, &printed), "{said}");
+    // What came of the first shortage is what the recording says, also where a
+    // collection would have ended in time.
+    let (magic, mut calls) = common::recorded_calls(&dir.join("calls"));
+    let short = common::recorded_id("memory");
+    let first = common::each_call(&calls).into_iter().find(|&(_, id)| id == short).expect("a shortage").0;
+    let refused = 16_000_032i64 << 2;
+    assert_eq!(calls[first + 12..first + 20], (refused | 3).to_le_bytes(), "a collection ended, and the block came");
+    calls[first + 12..first + 20].copy_from_slice(&refused.to_le_bytes());
+    let length = (calls.len() as u32).to_le_bytes();
+    std::fs::write(dir.join("refused"), [&magic[..], &length, &length, &calls].concat()).unwrap();
+    // It says so where the run went on, which ends the replay.
+    let (_, shown, said) = ran("unlimited", "TONDO_RT_REPLAY", "refused");
+    assert!(said.starts_with("memory allocation") && said.contains("the replay ends here"), "{shown}{said}");
+    assert!(printed.starts_with(&shown) && !shown.contains("the garbage went"), "{shown}");
+}
+
+/// Which of two allocations of one size in one statement found no memory is in
+/// the recording, as the program may look between them at what the collection
+/// let go of; and a replay that cannot tell which it was says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_replay_runs_short_at_the_allocation_its_run_did() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("record-short-which");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console
+import std.sync
+
+type Blob = {
+    data: Array[Int]
+    more: Array[Int]
+    ends: Sender[Unit]
+    next: sync.Mutex[Ref[Blob]?]
+}
+
+fn main() {
+    // One block apart, so that the shortages come at the second of the two.
+    let extra = [7].repeat(2_000_000)
+    let (first, end) = channel[Unit](1)
+    let old = Ref(Blob { data: [0], more: [0], ends: first, next: sync.Mutex(none) })
+    old.value.next.set(old)
+    var last = end
+    for n in 0..60 {
+        let (ends, coming) = channel[Unit](1)
+        let made = ([n].repeat(2_000_000), last.isClosed(), [n].repeat(2_000_000))
+        let after = last.isClosed()
+        console.println(\"{n} between {made.1} after {after}\")
+        let blob = Ref(Blob { data: made.0, more: made.2, ends, next: sync.Mutex(none) })
+        blob.value.next.set(blob)
+        last = coming
+    }
+    console.println(\"{extra.length()}\")
+}
+";
+    std::fs::write(dir.join("which.to"), source).unwrap();
+    let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let built = build.args(["build", "--debug", "-o", "app", "which.to"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // Until one ran short at the second: at which it does is of the machine.
+    let second = |run: &(Option<i32>, String, String)| run.1.contains("between false after true");
+    let recorded = |extra: usize| ran_with(&dir, &(1_500_000 + extra * 5_000).to_string(), "TONDO_RT_RECORD", "calls");
+    let Some((ended, printed, _)) = (0..20).map(recorded).find(second) else {
+        let (ended, printed, said) = recorded(0);
+        // An emulator, which keeps no limit of address space.
+        let (_, calls) = common::recorded_calls(&dir.join("calls"));
+        let short = common::each_call(&calls).iter().any(|&(_, id)| id == common::recorded_id("memory"));
+        assert!(!short && ended.is_none(), "never at the second: {printed}{said}");
+        return;
+    };
+    let (again, shown, said) = ran_with(&dir, "unlimited", "TONDO_RT_REPLAY", "calls");
+    assert_eq!((again, &shown), (ended, &printed), "{said}");
+    let (magic, mut calls) = common::recorded_calls(&dir.join("calls"));
+    let short = common::recorded_id("memory");
+    let first = common::each_call(&calls).into_iter().find(|&(_, id)| id == short).expect("a shortage").0;
+    calls[first + 20..first + 24].copy_from_slice(&0i32.to_le_bytes());
+    let length = (calls.len() as u32).to_le_bytes();
+    std::fs::write(dir.join("none"), [&magic[..], &length, &length, &calls].concat()).unwrap();
+    let (_, shown, said) = ran_with(&dir, "unlimited", "TONDO_RT_REPLAY", "none");
+    assert!(said.contains("cannot tell which of its allocations"), "{shown}{said}");
+    assert!(printed.starts_with(&shown), "{shown}");
+}
+
 /// What the output took at once of a write is what its replay shows, as the
 /// program goes on from there: C that writes the rest had it twice, and one
 /// that failed showed all the same.
@@ -13611,6 +13772,53 @@ fn a_dump_and_a_core_show_every_form_of_a_text() {
         // Over a gigabyte, which only a failure is read from.
         std::fs::remove_file(core).unwrap();
     }
+}
+
+/// A cell that may be in a cycle starts the collector's thread, which is the
+/// runtime's: a run with one is copied as any other, both as `--last` records
+/// its end and as its replay keeps checkpoints. A thread of the program's would
+/// be lost in a copy, so a run that has them is not copied.
+#[test]
+fn a_run_with_a_cell_is_copied() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-cell");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let node = "\ntype Node = { next: sync.Mutex[Ref[Node]?] }\n\nfn main() {\n    \
+        let node = Ref(Node { next: sync.Mutex(none) })\n    node.value.next.set(node)\n";
+    let last =
+        UNTIL_TOLD.replace("import std.time\n\nfn main() {\n", &format!("import std.sync\nimport std.time\n{node}"));
+    assert!(last.contains(node));
+    std::fs::write(dir.join("last.to"), format!("{last}    panic(\"the end\")\n}}\n")).unwrap();
+    // Waits until the start of the run went, which takes a copy.
+    assert!(!record_its_end(&dir, "last", "last.to").status.success());
+    let whole = format!(
+        "import std.sync\n{node}    var total = 0\n    for n in 0..200000 {{\n        total += n % 7\n    }}\n    \
+         _ = total\n    _ = node\n}}\n"
+    );
+    std::fs::write(dir.join("whole.to"), &whole).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let recorded = common::command(tondo).args(["run", "--record", "whole", "whole.to"]).current_dir(&dir).output();
+    let recorded = recorded.unwrap();
+    assert!(recorded.status.success(), "{}", String::from_utf8_lossy(&recorded.stderr));
+    let line = whole.lines().position(|line| line.ends_with("_ = total")).unwrap() + 1;
+    let commands = dir.join("commands");
+    std::fs::write(&commands, format!("checkpoints 1\nbreak whole.to:{line}\ncontinue\ncheckpoints\nquit\n")).unwrap();
+    let replay = common::command(tondo)
+        .args(["debug", "--json", "--replay", "whole"])
+        .current_dir(&dir)
+        .stdin(std::fs::File::open(&commands).unwrap())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let said = common::ended(replay, "the replay of a run with a cell");
+    let said = String::from_utf8_lossy(&said.stdout);
+    let lines = said.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    let kept = lines.filter_map(|line| line["checkpoints"].as_array().map(Vec::len)).max();
+    assert!(kept.is_some_and(|kept| kept > 4), "{said}");
 }
 
 /// A copy a replay keeps as it runs stands at its checkpoint without the

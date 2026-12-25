@@ -239,6 +239,7 @@ pub(crate) fn replay_from(segment: u32, debugger: i32) {
     let mut log = log();
     log.recorded = recorded;
     log.at = 0;
+    look_for_shortages(&log);
     let ends = end_comes(&log);
     drop(log);
     LAST.store(0, Ordering::Relaxed);

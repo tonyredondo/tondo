@@ -116,9 +116,10 @@ fn registry() -> MutexGuard<'static, Registry> {
 pub(crate) fn remember(cell: *const u8, kind: Kind) {
     // The collector's thread exists before memory may run short; with the
     // tasks on one thread in a given order, that thread collects, at its
-    // next safe point, so that what a collection frees goes where it went.
+    // next safe point, so that what a collection frees goes where it went. In
+    // a recording and its replay the other is there for a shortage alone.
     let deterministic = super::tasks::deterministic();
-    if !deterministic {
+    if !deterministic || super::replay::on() {
         start_collector();
     }
     let mut registry = registry();
@@ -711,10 +712,10 @@ impl Drop for Busy {
 /// collection finished. The collector's thread collects while this one
 /// waits out of Tondo code, so that no lock this thread holds stops it;
 /// not for long, since a task that runs long without a safe point holds it
-/// back.
+/// back. A replay waits longer: its run collected (`replay::short_here`).
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(crate) fn collect_for_memory() -> bool {
-    // One worker collects at its safe points, with no thread of the
+    // One worker collects at its safe points, maybe with no thread of the
     // collector yet, and may be far from the next.
     if collecting_here() || (!COLLECTOR.load(Ordering::SeqCst) && !super::tasks::deterministic()) {
         return false;
@@ -722,11 +723,16 @@ pub(crate) fn collect_for_memory() -> bool {
     let _busy = Busy::enter();
     // The clock of this wait, and the thread, are not the program's.
     let _outside = super::replay::Outside::enter();
+    // With no memory for a thread either, none is left.
+    if !try_start_collector() {
+        return false;
+    }
     let paused = super::tasks::pause_here(super::trace::frame_pointer());
     let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
     let seen = *done;
     wake_collector();
-    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    let most = if super::replay::replaying() { 60 } else { 1 };
+    let deadline = std::time::Instant::now() + Duration::from_secs(most);
     while *done == seen {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
@@ -751,11 +757,24 @@ static WANT: Condvar = Condvar::new();
 static COLLECTOR: AtomicBool = AtomicBool::new(false);
 
 fn start_collector() {
-    if !COLLECTOR.swap(true, Ordering::SeqCst) {
-        // What it frees may be as deep as what the main task may let go of,
-        // as a long list. Mapped as it is used.
-        super::tasks::spawn_thread(Some(super::tasks::MAIN_STACK), collector);
+    if !try_start_collector() {
+        super::runtime_fault("cannot start a thread");
     }
+}
+
+/// Whether the collector's thread runs, started here if it did not.
+fn try_start_collector() -> bool {
+    if COLLECTOR.swap(true, Ordering::SeqCst) {
+        return true;
+    }
+    // No thread of the program's: a run that has one is copied nowhere, as the
+    // copy would lose it, and a copy starts this one again (`forked`).
+    let _outside = super::replay::Outside::enter();
+    // What it frees may be as deep as what the main task may let go of,
+    // as a long list. Mapped as it is used.
+    let started = super::tasks::try_spawn_thread(Some(super::tasks::MAIN_STACK), collector).is_ok();
+    COLLECTOR.store(started, Ordering::SeqCst);
+    started
 }
 
 /// Ends the collector's thread, for a library's end.

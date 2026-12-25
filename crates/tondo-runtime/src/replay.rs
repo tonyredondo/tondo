@@ -879,6 +879,8 @@ pub(crate) fn start() -> bool {
         let mut log = log();
         log.file = Some(file);
         MODE.store(RECORD, Ordering::Relaxed);
+        // Each allocation is counted (`short_here`).
+        super::diagnostics::hook(super::diagnostics::SHORT);
         let last = config.record_last.as_deref().and_then(|ms| ms.parse().ok()).unwrap_or(0);
         unsafe { std::env::remove_var("TONDO_RT_RECORD_LAST") };
         LAST.store(last, Ordering::Relaxed);
@@ -893,6 +895,7 @@ pub(crate) fn start() -> bool {
         log.recorded = recorded;
         log.at = 0;
         MODE.store(REPLAY, Ordering::Relaxed);
+        look_for_shortages(&log);
         let from = config.shown_from.as_deref().and_then(|t| t.parse().ok()).unwrap_or(0);
         SHOWN_FROM.store(from, Ordering::Relaxed);
         unsafe { std::env::remove_var("TONDO_RT_SHOWN_FROM") };
@@ -955,6 +958,42 @@ pub(crate) fn kept(make: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
     return calls::kept(make);
     #[cfg(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))))]
     make()
+}
+
+/// An allocation of the program's found no memory for `size` bytes: whether a collection ended
+/// for it, and whether it had its block then. How long a collection takes, and
+/// how much memory there is, are of each run, so a recording keeps both.
+#[cfg_attr(not(tondo_staticlib), allow(dead_code))]
+pub(crate) fn ran_short(size: usize, collected: bool, came: bool) {
+    #[cfg(all(tondo_staticlib, any(target_os = "linux", target_os = "macos")))]
+    calls::ran_short(size, collected, came);
+    let _ = (size, collected, came);
+}
+
+/// What `ran_short` kept, if the recorded run found no memory for the
+/// allocation that a replay makes now. The program may look, between two
+/// allocations of one size and with no probe, at what the first one's
+/// collection did, so a recording and its replay both count here those that the
+/// program's thread makes since each probe, and the entry says which it was.
+/// The runtime's own are not counted (`Outside`), as a replay makes others; one
+/// that is, in one of the two alone, ends the replay, which cannot tell then.
+#[cfg_attr(not(tondo_staticlib), allow(dead_code))]
+pub(crate) fn short_here(size: usize) -> Option<(bool, bool)> {
+    #[cfg(all(tondo_staticlib, any(target_os = "linux", target_os = "macos")))]
+    return calls::short_here(size);
+    #[cfg(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))))]
+    {
+        let _ = size;
+        None
+    }
+}
+
+/// Has the allocations of a replay ask for the shortages that its recording has
+/// from here on, if any.
+fn look_for_shortages(log: &Log) {
+    #[cfg(all(tondo_staticlib, any(target_os = "linux", target_os = "macos")))]
+    calls::look_for_shortages(log);
+    let _ = log;
 }
 
 /// The worker would wait for a task to run: a replay has nothing to wait

@@ -196,8 +196,11 @@ impl Counting {
     /// while it frees.
     #[inline(always)]
     unsafe fn take(&self, layout: Layout, hooks: u8) -> *mut u8 {
-        use super::diagnostics::{BUDGET, CHECKED, WATCHED};
-        if hooks & (BUDGET | CHECKED) != 0 {
+        use super::diagnostics::{BUDGET, CHECKED, SHORT, WATCHED};
+        if hooks & (BUDGET | CHECKED | SHORT) != 0 {
+            if hooks & SHORT != 0 && short(layout.size()) {
+                return std::ptr::null_mut();
+            }
             let block = self.held_take(layout, hooks);
             if !block.is_null() {
                 return block;
@@ -205,8 +208,8 @@ impl Counting {
         }
         let get = || unsafe { if layout.align() <= PLAIN { mi_malloc(layout.size()) } else { Heap.alloc(layout) } };
         let mut block = get();
-        if block.is_null() && super::cycles::collect_for_memory() {
-            block = get();
+        if block.is_null() {
+            block = again(layout.size(), get);
         }
         if hooks & WATCHED != 0 && !block.is_null() {
             super::diagnostics::allocated(block, layout.size(), unsafe { mi_usable_size(block) });
@@ -307,27 +310,33 @@ unsafe impl GlobalAlloc for Counting {
     /// A benchmark and `testing.allocations` count a block that grows as an
     /// allocation.
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        use super::diagnostics::{BUDGET, CHECKED, WATCHED, hooks};
+        use super::diagnostics::{BUDGET, CHECKED, SHORT, WATCHED, hooks};
         let hooks = hooks();
-        if hooks & (BUDGET | WATCHED | CHECKED) != 0 {
+        if hooks & (BUDGET | WATCHED | CHECKED | SHORT) != 0 {
             return unsafe { self.held_realloc(ptr, layout, new_size, hooks) };
         }
+        unsafe { self.plain_realloc(ptr, layout, new_size, hooks) }
+    }
+}
+
+#[cfg(tondo_staticlib)]
+impl Counting {
+    /// `realloc` with nobody to tell but a benchmark.
+    #[inline(always)]
+    unsafe fn plain_realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize, hooks: u8) -> *mut u8 {
         let get = || unsafe {
             if layout.align() <= PLAIN { mi_realloc(ptr, new_size) } else { Heap.realloc(ptr, layout, new_size) }
         };
         let mut block = get();
-        if block.is_null() && super::cycles::collect_for_memory() {
-            block = get();
+        if block.is_null() {
+            block = again(new_size, get);
         }
         if !block.is_null() && new_size > layout.size() {
             counted(hooks, new_size);
         }
         block
     }
-}
 
-#[cfg(tondo_staticlib)]
-impl Counting {
     /// `realloc` while a budget or a watch counts memory, or under the
     /// heap's check. A budget sees a block freed and another allocated, and
     /// so does the check, whose blocks never move nor grow in place. A watch
@@ -337,8 +346,16 @@ impl Counting {
     #[cold]
     #[inline(never)]
     unsafe fn held_realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize, hooks: u8) -> *mut u8 {
-        use super::diagnostics::{BUDGET, CHECKED};
+        use super::diagnostics::{BUDGET, CHECKED, SHORT, WATCHED};
+        if hooks & SHORT != 0 && short(new_size) {
+            return std::ptr::null_mut();
+        }
+        if hooks & (BUDGET | WATCHED | CHECKED) == 0 {
+            return unsafe { self.plain_realloc(ptr, layout, new_size, hooks) };
+        }
         if hooks & (BUDGET | CHECKED) != 0 {
+            // Asked above.
+            let hooks = hooks & !SHORT;
             let block = unsafe { self.take(Layout::from_size_align_unchecked(new_size, layout.align()), hooks) };
             if !block.is_null() {
                 unsafe {
@@ -358,8 +375,8 @@ impl Counting {
             if layout.align() <= PLAIN { mi_realloc(ptr, new_size) } else { Heap.realloc(ptr, layout, new_size) }
         };
         let mut block = get();
-        if block.is_null() && super::cycles::collect_for_memory() {
-            block = get();
+        if block.is_null() {
+            block = again(new_size, get);
         }
         match block.is_null() {
             true => super::diagnostics::allocated(ptr, layout.size(), held),
@@ -372,6 +389,35 @@ impl Counting {
         }
         block
     }
+}
+
+/// What `get` gives for a block of `size` that it had no memory for, once the garbage
+/// was collected: none if it is short still. A recorded run keeps what came
+/// of it.
+#[cfg(tondo_staticlib)]
+#[cold]
+#[inline(never)]
+fn again(size: usize, get: impl Fn() -> *mut u8) -> *mut u8 {
+    let collected = super::cycles::collect_for_memory();
+    let block = if collected { get() } else { std::ptr::null_mut() };
+    super::replay::ran_short(size, collected, !block.is_null());
+    block
+}
+
+/// In a replay, whether this allocation of `size` has no block, as in the recorded run.
+/// Where that one had it after a collection, there is one here too, though
+/// memory is not short: what the program let go of went there.
+#[cfg(tondo_staticlib)]
+#[cold]
+#[inline(never)]
+fn short(size: usize) -> bool {
+    let Some((collected, came)) = super::replay::short_here(size) else { return false };
+    if collected && !super::cycles::collect_for_memory() {
+        super::debugger::stop_for_good(
+            "the replay ends here: the recorded run collected its garbage, and no collection ends here".into(),
+        );
+    }
+    !came
 }
 
 /// Counts an allocation of a `meta` program against its budget; one that

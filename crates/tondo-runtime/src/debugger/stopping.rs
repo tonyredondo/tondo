@@ -396,7 +396,7 @@ pub(crate) fn sending() -> std::sync::MutexGuard<'static, ()> {
 pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize, alive: *const u64, begins: i64) -> u8 {
     // The probes the program passes place a replay's calls: not those of
     // the code the debugger runs, to show a value or make a call.
-    if crate::replay::on() && !showing() && CALLING.load(Ordering::Relaxed) != crate::tasks::current_id() {
+    if crate::replay::on() && !calling_here() {
         crate::replay::tick();
     }
     // A reload that converts values with identity stops every task at a
@@ -2699,8 +2699,8 @@ pub(crate) fn waited(task: u64, waited: std::time::Duration) {
 }
 
 /// Whether the running task makes a call the debugger asked for, or runs
-/// a view's code.
-pub(super) fn calling_here() -> bool {
+/// a view's code. The scheduler, which runs no task, does neither.
+pub(crate) fn calling_here() -> bool {
     let calling = CALLING.load(Ordering::Relaxed);
     (calling != 0 && calling == crate::tasks::current_id()) || showing()
 }
@@ -3036,6 +3036,14 @@ pub(super) fn resume(mode: Mode) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the scheduler does, on a thread that runs no task, is the program's:
+    /// a replay counts what it allocates (`short_here`), as its recording did.
+    #[test]
+    fn the_scheduler_is_not_the_debuggers_own() {
+        assert_eq!(crate::tasks::current_id(), 0);
+        assert!(!calling_here());
+    }
 
     /// No copy is taken while a thread of the runtime works, whose locks it
     /// would have for good; one is once they all are idle, at a probe a while

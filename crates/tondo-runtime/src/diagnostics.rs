@@ -31,7 +31,7 @@ pub(crate) use tracing::{program_base, untraced};
 /// count objects exactly (the leak check), count the allocations of a
 /// benchmark, give each block pages of its own (the heap's check), or tell
 /// apart the objects that have the same address one after another (the orders
-/// of a test). A program nobody watches pays for nothing but that load.
+/// of a test), or find no memory where a recorded run found none (its replay). A program nobody watches pays for nothing but that load.
 static HOOKS: AtomicU8 = AtomicU8::new(if cfg!(tondo_staticlib) { 0 } else { EXACT });
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(crate) const BUDGET: u8 = 1;
@@ -47,6 +47,9 @@ pub(crate) const CHECKED: u8 = 32;
 /// Says which addresses were given back, for a run of `--schedules all`
 /// (`tasks::address_gone`).
 pub(crate) const ORDERED: u8 = 64;
+/// Counts the allocations of a recorded run since each probe, and asks a
+/// recording whether its run found no memory here (`replay::short_here`).
+pub(crate) const SHORT: u8 = 128;
 
 #[inline(always)]
 pub(crate) fn hooks() -> u8 {
