@@ -1,0 +1,109 @@
+// The arguments of a tool of std.mcp and of a field of std.graphql that do not
+// read are told with no value quoted, as one may be secret: what each should
+// be, and what kind of value it is.
+import std.console
+import std.graphql
+import std.io
+import std.json
+import std.mcp
+
+@secret
+pub type Pin = Int8
+
+@secret
+pub type Pins = Array[Int]
+
+pub enum Level {
+    Low
+    High
+}
+
+pub type Door = {
+    name: String
+}
+
+/// Opens it.
+pub fn Door.open(self, pin: Pin): String {
+    "{self.name} {pin}"
+}
+
+/// Opens it with several.
+pub fn Door.several(self, pins: Pins): String {
+    "{self.name} {pins}"
+}
+
+/// Sets the alarm.
+pub fn Door.alarm(self, level: Level, loud: Bool, mark: Char): String {
+    "{self.name} {level} {loud} {mark}"
+}
+
+fn said(line: String) {
+    let shows = line.contains("hunter") or line.contains("4242")
+    console.println(if shows { "SHOWS IT: {line}" } else { line })
+}
+
+fn main(): !mcp.McpError {
+    let calls = [
+        r"""{"name":"open","arguments":{"pin":"hunter2"}}""",
+        r"""{"name":"open","arguments":{"pin":4242}}""",
+        r"""{"name":"open","arguments":{"pin":4242.5}}""",
+        r"""{"name":"open","arguments":{"pin":["hunter2"]}}""",
+        r"""{"name":"open","arguments":{}}""",
+        r"""{"name":"several","arguments":{"pins":"hunter2"}}""",
+        r"""{"name":"several","arguments":{"pins":[1,"hunter2"]}}""",
+        r"""{"name":"alarm","arguments":{"level":"hunter2","loud":true,"mark":"!"}}""",
+        r"""{"name":"alarm","arguments":{"level":"Low","loud":"hunter2","mark":"!"}}""",
+        r"""{"name":"alarm","arguments":{"level":"Low","loud":true,"mark":"hunter2"}}""",
+        r"""{"name":"open","arguments":{"pin":42}}""",
+    ]
+    var requests: Array[String] = []
+    for (index, call) in calls.enumerate() {
+        requests.push(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{index},\"method\":\"tools/call\",\"params\":{call}}}",
+        )
+    }
+    let output = console.stdout()
+    let protocol = io.Buffer()
+    console.setOutput(protocol.writer())
+    console.setInput(io.reader(requests.join("\n")))
+    mcp.serve(Door { name: "front" }, name: "door")?
+    console.setOutput(output)
+    // Each request is answered in a task of its own, so in any order.
+    var replies: Array[(Int, String)] = []
+    for line in (protocol.text() ?? "").lines() {
+        let reply = json.parse(line) ?? json.Value.Null
+        let error = reply.field("error").field("message").asText()
+        replies.push((reply.field("id").asInt() ?? 0, error ?? "read"))
+    }
+    for (_, line) in replies.sortedWith((a, b) => a.0 - b.0) {
+        said(line)
+    }
+
+    let schema = graphql.schema(Door { name: "back" })
+    for query in [
+        r"""{ open(pin: "hunter2") }""",
+        "{{ open(pin: 4242) }}",
+        r"""{ alarm(level: hunter2, loud: true, mark: "!") }""",
+        r"""{ alarm(level: Low, loud: true, mark: "!") }""",
+    ] {
+        let errors = schema.execute(query).field("errors").asArray() ?? []
+        let error = (errors.first() ?? json.Value.Null).field("message").asText()
+        said(error ?? "read")
+    }
+}
+
+// expect-stdout: the arguments of `open`: `pin` should be an integer, and is a string
+// expect-stdout: the arguments of `open`: `pin` should be an integer that fits `Int8`, and is a number that does not
+// expect-stdout: the arguments of `open`: `pin` should be an integer that fits `Int8`, and is a number that does not
+// expect-stdout: the arguments of `open`: `pin` should be an integer, and is an array
+// expect-stdout: the arguments of `open`: `pin` is missing
+// expect-stdout: the arguments of `several`: `pins` should be an array, and is a string
+// expect-stdout: the arguments of `several`: `pins[1]` should be an integer, and is a string
+// expect-stdout: the arguments of `alarm`: `level` should be one of Low, High
+// expect-stdout: the arguments of `alarm`: `loud` should be `true` or `false`, and is a string
+// expect-stdout: the arguments of `alarm`: `mark` should be a character, and is a string
+// expect-stdout: read
+// expect-stdout: the argument `pin` should be an integer, and is a string
+// expect-stdout: the argument `pin` should be an integer that fits `Int8`, and is a number that does not
+// expect-stdout: the argument `level` should be one of Low, High
+// expect-stdout: read

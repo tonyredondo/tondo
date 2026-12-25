@@ -110,7 +110,7 @@ pub fn scalar(kind: __reflect.PrimitiveKind, written: String): __reflect.Value !
     }
     match found {
         some(value) => value
-        none => fail "`{written}` is not {primitive(kind)}"
+        none => fail "expected {primitive(kind)}"
     }
 }
 
@@ -221,14 +221,27 @@ fn externalVariant(info: __reflect.TypeInfo, name: String): String {
     info.variants().find(v => v.name() == name).map(v => v.externalName()) ?? name
 }
 
-/// The value of a type that JSON writes, at `place` for messages.
+/// The value of a type that JSON writes, at `place` for messages, which do
+/// not quote what is there: it may be secret.
 pub fn fromJson(
     info: __reflect.TypeInfo,
     json: __json.Value,
     place: String,
 ): __reflect.Value ! String {
     let wrong = (expected: String) {
-        "`{place}` is {__json.encode(json).expect("noncanonical JSON text")}, and should be {expected}"
+        let found = match json {
+            __json.Value.Null => "null"
+            __json.Value.Bool(_) => "a boolean"
+            __json.Value.Number(_) => "a number"
+            __json.Value.Text(_) => "a string"
+            __json.Value.Array(_) => "an array"
+            __json.Value.Object(_) => "an object"
+        }
+        if found == "a number" and expected == "an integer" {
+            "`{place}` should be an integer that fits `{info}`, and is a number that does not"
+        } else {
+            "`{place}` should be {expected}, and is {found}"
+        }
     }
     match info.kind() {
         __reflect.TypeKind.Primitive(kind) => {
@@ -243,7 +256,7 @@ pub fn fromJson(
             match text {
                 some(written) => match scalar(kind, written) {
                     ok(value) => value
-                    err(problem) => fail "`{place}`: {problem}"
+                    err(_) => fail wrong(primitive(kind))
                 }
                 none if json.isNull() => fail "`{place}` is missing"
                 none => fail wrong(primitive(kind))
@@ -330,7 +343,7 @@ pub fn fromJson(
                     _ => {}
                 }
             }
-            fail wrong("one of {info.variants().map(v => v.externalName()).join(", ")}")
+            fail "`{place}` should be one of {info.variants().map(v => v.externalName()).join(", ")}"
         }
         __reflect.TypeKind.Newtype => match info.underlying() {
             some(underlying) => fromJson(underlying, json, place)?

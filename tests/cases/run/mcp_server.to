@@ -163,7 +163,7 @@ fn main(): !(mcp.McpError | http.HttpError | net.NetError) {
 // expect-stdout: {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"no forecast for Atlantis"}],"isError":true}}
 // expect-stdout: {"jsonrpc":"2.0","id":5,"result":{"content":[{"type":"text","text":"5"}],"structuredContent":{"result":5},"isError":false}}
 // expect-stdout: {"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"Hello, Ada!"}],"isError":false}}
-// expect-stdout: {"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"the arguments of `add`: `a` is \"x\", and should be an integer"}}
+// expect-stdout: {"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"the arguments of `add`: `a` should be an integer, and is a string"}}
 // expect-stdout: {"jsonrpc":"2.0","id":8,"result":{"content":[{"type":"text","text":"`broken` panicked: out of order"}],"isError":true}}
 // expect-stdout: {"jsonrpc":"2.0","id":9,"result":{"resources":[{"uri":"weather://guide","name":"guide","description":"How to use the service.","mimeType":"text/markdown"}]}}
 // expect-stdout: {"jsonrpc":"2.0","id":10,"result":{"resourceTemplates":[{"uriTemplate":"weather://cities/{name}","name":"city","description":"A city's page.","mimeType":"text/plain"}]}}

@@ -20211,6 +20211,10 @@ A variant's name is the value of an enum, so an unknown one is not repeated:
 the error lists those there are. The name of an unknown field stays, as it is
 the document's shape, and so do the names of XML's elements and attributes.
 
+The arguments of a tool of `std.mcp` and of a field of `std.graphql` are read by
+reflection and not by a decoder, and hold to the same: "`pin` should be an
+integer, and is a string".
+
 The path of the error names the keys that lead to the value, those of a map too,
 and the name of a variant that carries data, which is a key: without them it
 would not say where. A key given twice is told by the path alone.
