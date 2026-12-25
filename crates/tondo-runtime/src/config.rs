@@ -116,7 +116,7 @@ pub(crate) struct Config {
     /// in hexadecimal.
     pub(crate) schedule: Option<String>,
     /// `TONDO_RT_ORDER`, set by `tondo test --schedules all`: the choices of
-    /// the run, or the memory they are in (`tasks::orders::inherited`).
+    /// the run, or the memory they are in (`tasks::orders::opened`).
     pub(crate) order: Option<String>,
     /// `TONDO_RT_ORDER_OUT`: the memory where the run says what it did, for
     /// the next.

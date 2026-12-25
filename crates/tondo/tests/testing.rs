@@ -5647,8 +5647,77 @@ fn an_order_that_does_not_start_is_not_another() {
     let exec = format!("sh {}", once.display());
     let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", "ends", "--schedules", "all", "--exec", &exec]);
     assert_eq!(status, 1, "{stdout}{stderr}");
-    assert!(stdout.contains("ends: failed in order 2, which its process did not come to run"), "{stdout}{stderr}");
+    assert!(stdout.contains("ends: failed, and in which order is not known: its process did not"), "{stdout}{stderr}");
     assert!(!stdout.contains("in that order"), "{stdout}");
+}
+
+/// An `--exec` that closes what it inherits, as many languages do to what
+/// they start, gives the test its orders all the same. When the process does
+/// not get one, what it ran is not known, so the test does not pass by it.
+#[test]
+fn an_order_that_its_process_did_not_take_does_not_pass() {
+    let dir = project("order-untaken", LOSES);
+    let closes = dir.join("closes.sh");
+    let each = "for n in 3 4 5 6 7 8 9; do eval \"exec $n>&-\"; done\nexec \"$@\"\n";
+    std::fs::write(&closes, each).unwrap();
+    let exec = format!("sh {}", closes.display());
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all", "--exec", &exec]);
+    assert!(status == 1 && stdout.contains("loses: failed in order "), "{stdout}{stderr}");
+
+    let forgets = "env -u TONDO_RT_ORDER_OUT";
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all", "--exec", forgets]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("loses: failed, and in which order is not known"), "{stdout}{stderr}");
+    assert!(stdout.contains("did not take the order it was given, so that it passes says nothing"), "{stdout}{stderr}");
+    // By itself, the test passed before that, in the order of its own run.
+    let dir = project("order-untried", RACED);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", "ends", "--exec", forgets]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("1 test that starts tasks did not take the orders to try"), "{stdout}{stderr}");
+}
+
+/// A test that fails in some order, and passes in the first.
+const LOSES: &str = "import std.sync
+
+fn raced(flag: sync.Atomic[Int]) {
+    if flag.load() == 0 {
+        flag.store(1)
+    }
+}
+
+test loses {
+    let flag = sync.Atomic(0)
+    let job = spawn raced(flag)
+    flag.store(2)
+    job.wait()
+    let got = flag.load()
+    assert(got == 1, \"got {got}\")
+}
+";
+
+/// The recording of an order replays in that order, with no runner to give it,
+/// also when its choices are more than a variable of the environment takes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_recording_of_an_order_replays() {
+    let dir = project("order-recorded", LOSES);
+    let long = format!("at:1.1.{}1", "1.0.".repeat(131_056 / 4 - 2));
+    for orders in ["all", &long] {
+        let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", orders, "--record", "rec"]);
+        assert!(status == 1 && stdout.contains("got 2"), "{stdout}{stderr}");
+        let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["debug", "--replay", "rec/app.unit.app.loses"])
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(debugger.stdin.as_mut().unwrap(), b"continue\nquit\n").unwrap();
+        let output = debugger.wait_with_output().unwrap();
+        let shown = String::from_utf8_lossy(&output.stdout);
+        assert!(shown.contains("got 2"), "{shown}{}", String::from_utf8_lossy(&output.stderr));
+    }
 }
 
 /// What `tondo` says and its status, and the most memory that it, or a

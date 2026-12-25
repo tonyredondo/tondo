@@ -19480,21 +19480,27 @@ variable of the environment, which Linux limits to 128 KiB, and what it did a
 file, with a small write for each step, which a busy disk makes wait: a test of
 0.3 s took up to 11.
 
-- **Both are memory now**, two files of no directory (`memfd_create`; where the
-  system has none so, a temporary file already removed) that the process
-  inherits. The process maps the one where it says what it did, 256 KiB at a
-  time, and a line there costs a copy. No last write is owed, however the
-  process ends: by a fault, a signal or the runner's kill.
+- **Both are memory now**, two files that no disk holds (`memfd_create`; where
+  the system has none so, a temporary file). The process maps the one where it
+  says what it did, 256 KiB at a time, and a line there costs a copy. No last
+  write is owed, however the process ends: by a fault, a signal or the runner's
+  kill.
 - **To write in larger pieces was not taken.** The last piece would then need a
   write in every way a process ends, and of `SIGKILL` there is none.
-- **A new pair for each order.** The process makes the file longer as it starts,
-  so an empty one says that it did not come to run, and the runner then says
-  that rather than an order that is another's.
-- **Only the process of the test has it.** The variables name the descriptor and
-  which file it is, and the process closes it to what it starts (`FD_CLOEXEC`).
-  A program that the test starts has the variables too, and there no such file:
-  it takes the first of each choice and says nothing. A `fork` in C that starts
-  no program keeps the memory, as it keeps the rest.
+- **The process opens them by a path**, `/proc/<runner>/fd/<n>`, and does not
+  inherit them: the command of an `--exec` may close what it inherits, as many
+  languages do to what they start, and the programs that a test starts are not
+  to have them. The variables say which file it is too, as another may have the
+  path later.
+- **They go to the first process of the test's executable.** What starts it and
+  what it starts have the variables too. A program of these that is of Tondo
+  takes the first of each choice and says nothing.
+- **A new pair for each order.** The process makes the file longer as it takes
+  it, so an empty one says that no process did. What it ran is then not known:
+  `--schedules all` fails the test though it passed, and names no order. A plain
+  `tondo test`, which tries the orders after a run that passed, keeps that pass
+  and says that it tried none.
+- **A recording keeps the choices**, so that it replays with no runner.
 - **The debugger's `--schedule at:`** still gives its choices in the variable:
   it is one order, which came to it as an argument with that same limit.
 

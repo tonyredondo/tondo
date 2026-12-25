@@ -3,35 +3,41 @@
 //! run did. Nothing in it waits for a disk, and what the run said is there
 //! however its process ends.
 
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::Result;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::{Path, PathBuf};
 
-/// Memory that the processes the runner starts meanwhile inherit, by its
-/// descriptor.
-pub(super) struct Shared(File);
+/// Memory that another process opens by its path. No process inherits it: the
+/// command of an `--exec` may close what it does, and the programs that the
+/// test starts are not to have it.
+struct Shared {
+    file: File,
+    path: PathBuf,
+}
+
+/// Which file it is, as another may have its path later.
+fn identity(found: &Metadata) -> String {
+    format!("{}:{}", found.dev(), found.ino())
+}
 
 impl Shared {
     fn holding(text: &str) -> Result<Self> {
-        let file = memory()?;
-        file.write_all_at(text.as_bytes(), 0)?;
-        Ok(Self(file))
+        let shared = memory()?;
+        shared.file.write_all_at(text.as_bytes(), 0)?;
+        Ok(shared)
     }
 
-    /// How the variables of the process name it: its descriptor, and which
-    /// file that is, as a program that the test starts has the variable too,
-    /// and another file there.
+    /// How the variables of the process name it.
     fn name(&self) -> Result<String> {
-        let file = self.0.metadata()?;
-        Ok(format!("fd:{}:{}:{}", self.0.as_raw_fd(), file.dev(), file.ino()))
+        Ok(format!("{}:{}", identity(&self.file.metadata()?), self.path.display()))
     }
 
     /// The whole lines in it: a process killed in the middle of one leaves a
     /// part. None when no process took it.
     fn lines(&self) -> Option<String> {
-        let mut bytes = vec![0; self.0.metadata().ok()?.len() as usize];
-        self.0.read_exact_at(&mut bytes, 0).ok()?;
+        let mut bytes = vec![0; self.file.metadata().ok()?.len() as usize];
+        self.file.read_exact_at(&mut bytes, 0).ok()?;
         if bytes.is_empty() {
             return None;
         }
@@ -41,25 +47,38 @@ impl Shared {
     }
 }
 
-/// A file of no directory that a child inherits: in memory, or where the
-/// system has none so, a temporary one, which is written there later.
-fn memory() -> Result<File> {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::FromRawFd;
-        let descriptor = unsafe { libc::memfd_create(c"tondo-order".as_ptr(), 0) };
-        if descriptor >= 0 {
-            return Ok(unsafe { File::from_raw_fd(descriptor) });
+impl Drop for Shared {
+    fn drop(&mut self) {
+        // The other goes with its descriptor.
+        if !self.path.starts_with("/proc") {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
-    let path = std::env::temp_dir().join(format!("tondo-orders-{}", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let file = File::options().read(true).write(true).create_new(true).open(&path)?;
-    std::fs::remove_file(&path)?;
-    match unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) } {
-        -1 => Err(std::io::Error::last_os_error()),
-        _ => Ok(file),
+}
+
+/// A file in memory, or where the system has none so, a temporary one, which
+/// is written there later.
+fn memory() -> Result<Shared> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let descriptor = unsafe { libc::memfd_create(c"tondo-order".as_ptr(), libc::MFD_CLOEXEC) };
+        if descriptor >= 0 {
+            let file = unsafe { File::from_raw_fd(descriptor) };
+            let path = PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd()));
+            if path.exists() {
+                return Ok(Shared { file, path });
+            }
+        }
     }
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // Whole, as the test starts in its package's directory.
+    let path = std::path::absolute(std::env::temp_dir())?.join(format!("tondo-order-{}-{made}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut options = File::options();
+    std::os::unix::fs::OpenOptionsExt::mode(options.read(true).write(true).create_new(true), 0o600);
+    Ok(Shared { file: options.open(&path)?, path })
 }
 
 /// An order for the process of a test to run: its choices, and what it says
@@ -67,20 +86,24 @@ fn memory() -> Result<File> {
 pub(super) struct Ordered {
     choices: Shared,
     did: Shared,
+    executable: String,
 }
 
 impl Ordered {
-    pub(super) fn new(choices: &str) -> Result<Self> {
-        Ok(Self { choices: Shared::holding(choices)?, did: Shared::holding("")? })
+    /// For the process of `executable`, and not for one that starts it.
+    pub(super) fn new(choices: &str, executable: &Path) -> Result<Self> {
+        let executable = identity(&executable.metadata()?);
+        Ok(Self { choices: Shared::holding(choices)?, did: Shared::holding("")?, executable })
     }
 
     /// The variables that give it to the process.
     pub(super) fn environment(&self) -> Result<[(&'static str, String); 2]> {
-        Ok([("TONDO_RT_ORDER", self.choices.name()?), ("TONDO_RT_ORDER_OUT", self.did.name()?)])
+        let did = format!("{}:{}", self.executable, self.did.name()?);
+        Ok([("TONDO_RT_ORDER", format!("in:{}", self.choices.name()?)), ("TONDO_RT_ORDER_OUT", did)])
     }
 
-    /// What the run did, a line for each thing; none when the process did not
-    /// come to run it.
+    /// What the run did, a line for each thing; none when no process of the
+    /// test took the order, and what ran is not known.
     pub(super) fn did(&self) -> Option<String> {
         self.did.lines()
     }

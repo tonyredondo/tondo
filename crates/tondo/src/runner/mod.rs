@@ -335,6 +335,8 @@ pub struct Explored {
     pub complete: bool,
     /// The choices of the order it failed in, as `at:` takes them.
     pub failed_at: Option<String>,
+    /// Its process did not take an order it was given.
+    pub unread: bool,
 }
 
 /// One run of a test, or of a suite's setup and teardown.
@@ -1519,6 +1521,8 @@ fn every_order(run: &worker::Run, attempts: &mut [Attempt]) {
     }
 }
 
+const UNREAD: &str = "its process did not take the order it was given";
+
 /// `--schedules all` (8.10): each test runs in the order of its first choices,
 /// and then again for every other choice it could have made, those with fewer
 /// changes first, as most faults need few, until none is left or it fails.
@@ -1551,6 +1555,7 @@ fn explore(
         let mut pending: std::collections::VecDeque<orders::Order> = [first].into();
         let (mut ran, mut last) = (0, Vec::new());
         let (mut left_out, mut failed, mut failed_at, mut outside) = (false, false, None, false);
+        let mut unread = false;
         let started = std::time::Instant::now();
         while let Some(order) = pending.pop_front() {
             let spent = budget.is_some_and(|budget| started.elapsed() > budget);
@@ -1559,7 +1564,7 @@ fn explore(
                 break;
             }
             let mut did = None;
-            last = match shared::Ordered::new(&order.text()) {
+            last = match shared::Ordered::new(&order.text(), run.executable) {
                 Ok(given) => {
                     let one = worker::Run { stores: worker::Stores { ..run.stores }, order: Some(&given), ..*run };
                     let last = worker::execute(&one, vec![(vec![test], context)], |_| {});
@@ -1569,11 +1574,19 @@ fn explore(
                 Err(e) => vec![Attempt::new(test, Status::Crashed(format!("cannot give it its order: {e}")), context)],
             };
             ran += 1;
-            let came = did.is_some();
+            let taken = did.is_some();
             let written = did.unwrap_or_default();
+            if !taken {
+                unread = true;
+                // It ran in the first order, whatever it was given. One that
+                // passed by itself did so before, in the order of its run.
+                for attempt in last.iter_mut().filter(|a| a.status == Status::Passed && budget.is_none()) {
+                    attempt.status = Status::Crashed(format!("{UNREAD}, so that it passes says nothing"));
+                }
+            }
             let did = orders::read(&written);
             // Another run of an order gives what the first did.
-            let another = came && classes.insert(orders::class(&did));
+            let another = taken && classes.insert(orders::class(&did));
             // What reached outside is not run again by itself, nor taken
             // for a failure: that outside changed.
             if budget.is_some() && written.lines().any(|line| line == "t 0") {
@@ -1584,9 +1597,9 @@ fn explore(
             if last.iter().any(|attempt| attempt.status.failed()) {
                 failed = true;
                 pending.clear();
-                if !came {
+                if !taken {
                     if !options.json {
-                        say!("{}: failed in order {ran}, which its process did not come to run", tree.id(test));
+                        say!("{}: failed, and in which order is not known: {UNREAD}", tree.id(test));
                     }
                     break;
                 }
@@ -1654,8 +1667,8 @@ fn explore(
         }
         for mut attempt in last.drain(..) {
             let failed_at = failed_at.clone();
-            let complete = !left_out && !failed && !outside;
-            attempt.explored = Some(Explored { orders: classes.len(), complete, failed_at });
+            let complete = !left_out && !failed && !outside && !unread;
+            attempt.explored = Some(Explored { orders: classes.len(), complete, failed_at, unread });
             attempt.outside |= outside;
             printer.note(&worker::Note::Ended(Box::new(attempt.clone())));
             attempts.push(attempt);

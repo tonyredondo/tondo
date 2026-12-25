@@ -1308,7 +1308,6 @@ fn main(): !net.NetError {
 
 #[test]
 fn a_run_given_its_choices_asks_the_clock_once_a_pick_with_the_poller_there() {
-    use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-clock-choices");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1322,10 +1321,9 @@ fn a_run_given_its_choices_asks_the_clock_once_a_pick_with_the_poller_there() {
     let asked = |listen: &str| {
         let out = dir.join(format!("choices-{listen}.txt"));
         let given = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&out).unwrap();
-        // The program inherits it, as the runner's processes theirs.
-        assert_eq!(unsafe { libc::fcntl(given.as_raw_fd(), libc::F_SETFD, 0) }, 0);
-        let found = given.metadata().unwrap();
-        let name = format!("fd:{}:{}:{}", given.as_raw_fd(), found.dev(), found.ino());
+        let is = |found: std::fs::Metadata| format!("{}:{}", found.dev(), found.ino());
+        let (program, memory) = (dir.join("clock").metadata().unwrap(), given.metadata().unwrap());
+        let name = format!("{}:{}:{}", is(program), is(memory), out.display());
         let run = common::command(dir.join("clock"))
             .arg(listen)
             .env("TONDO_RT_ORDER", "0")
