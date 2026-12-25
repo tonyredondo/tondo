@@ -46,7 +46,9 @@
 //   that looks turns it at once, however young; one that read the list before
 //   it counted itself idle reads it no more, and sleeps. The monitor tells
 //   one that sleeps of it at its look, once no turn took it since the look
-//   before (`watch_nexts`, the parameter `reads`), which is `young` here.
+//   before (`watch_nexts`, the parameter `reads`), which is `young` here:
+//   this future is alone, and host_turns.to holds the count of the turns that
+//   the monitor tells it by, with others that come and go.
 // - Only a worker told to look, or that napped, takes from another's next,
 //   and only a task older than NEXT_WAIT; one younger makes it nap first.
 // - The monitor looks once a millisecond while it watches; with a worker

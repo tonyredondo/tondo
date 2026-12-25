@@ -1,0 +1,120 @@
+// How the monitor tells the futures of the host that wait from those just
+// come (crates/tondo-runtime/src/tasks: `poll_soon`, `turn_host` and
+// `host_waits_since` in work.rs, `watch_nexts` in foreign.rs). It wakes a
+// worker for the list only when no turn took it since its look before, which
+// it tells by a count of the turns and not by the clock. A future that no
+// turn takes through two whole looks must be told of at the second at the
+// latest, whatever else is made ready and turned meanwhile. next.to holds the
+// rest, that the monitor watches by then and that the worker it wakes comes:
+// its future is alone, and no other's turn moves the count.
+//
+// What it assumes of the code, read against it on 2026-12-25:
+// - One list for the whole program, and a turn takes all of it (`turn_host`
+//   swaps it), so that what is there after a turn came after it.
+// - The list, its length and the count of turns change under one lock, a step
+//   here. A worker looks at the length without it, and may take the list
+//   later, when another took it already: it counts that turn as well.
+// - The monitor reads the length and then the count, two steps, with no lock.
+//   Relaxed is enough for the count: one read late tells of a future at a look
+//   more or a look less, and the next look reads it.
+// - The monitor watches and never sleeps while a future waits. A worker is
+//   idle at each look: with none it does not come here (`watch_held`).
+import std.model
+
+type State = {
+    /// The list holds a future.
+    waits: Bool
+    /// The oldest there was there as the monitor began this look.
+    whole: Bool
+    /// The whole looks that it has waited through.
+    looks: Int
+    /// The workers that saw the list hold something and have yet to take it.
+    turners: Int
+    /// The turns that took the list, from 1.
+    taken: Int
+    /// The count that the monitor read at its last look, or 0.
+    seen: Int
+    monitor: Monitor
+    /// A second whole look ended and told nobody.
+    missed: Bool
+}
+
+enum Monitor {
+    Rests
+    /// It read the length: whether something waited.
+    Read(Bool)
+}
+
+/// What the model tries of the turns; the workers that turn at once are two.
+const Most = 5
+
+fn steps(state: State, empties: Bool): Array[model.Step[State]] {
+    var next: Array[model.Step[State]] = []
+    if not state.waits {
+        next.push(model.step("make one ready", state with { waits: true, whole: false, looks: 0 }))
+    }
+    if state.waits and state.turners < 2 {
+        next.push(model.step("a worker sees some", state with { turners: state.turners + 1 }))
+    }
+    if state.turners > 0 and state.taken < Most {
+        let counted = state with { turners: state.turners - 1, taken: state.taken + 1 }
+        let turned = if empties {
+            counted with { waits: false, whole: false, looks: 0 }
+        } else {
+            counted
+        }
+        next.push(model.step("take the list", turned))
+    }
+    match state.monitor {
+        Monitor.Rests => {
+            let read = state with { monitor: Monitor.Read(state.waits), whole: state.waits }
+            next.push(model.step("read the length", read))
+        }
+        Monitor.Read(waited) => {
+            let futures = if waited { state.taken } else { 0 }
+            let tells = futures != 0 and state.seen == futures
+            let looks = if state.whole { (state.looks + 1).min(2) } else { state.looks }
+            let missed = state.whole and looks >= 2 and not tells
+            next.push(
+                model.step(
+                    "read the count",
+                    state with { monitor: Monitor.Rests, seen: futures, looks, missed },
+                ),
+            )
+        }
+    }
+    next
+}
+
+fn check(empties: Bool): model.Checked ! model.Violation {
+    let start = State {
+        waits: false
+        whole: false
+        looks: 0
+        turners: 0
+        taken: 1
+        seen: 0
+        monitor: Monitor.Rests
+        missed: false
+    }
+    let told = model.always(
+        (state: State) { not state.missed },
+        name: "a future there through two whole looks is told of",
+    )
+    model.check(start, state => steps(state, empties), holds: [told])
+}
+
+test whatWaitsThroughTwoLooksIsToldOf {
+    assert(model.expect(check(true)).states == 375)
+}
+
+// A turn that counted and left what was there: the monitor takes for new what
+// has waited since before it.
+test aTurnThatLeavesSomeHidesIt {
+    match check(false) {
+        ok(_) => panic("the monitor told of a future behind a turn that left it")
+        err(stopped) => assert(
+            stopped.property == "a future there through two whole looks is told of",
+        )
+    }
+}

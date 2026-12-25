@@ -19377,7 +19377,9 @@ before the look after which it parks: one of the two sees the other. That is by
 reading. testing/models/tests/next.to, whose monitor does not go back to sleep,
 has the future as one more thing that may land beside a computation. It runs
 within two looks, and the model finds the fault again with a future that tells
-nobody, and with a monitor that reads only the nexts.
+nobody, and with a monitor that reads only the nexts. host_turns.to has others
+that come and are turned meanwhile: one that no turn takes through two whole looks
+is told of at the second.
 
 Refused: to wake a worker at once, under the queue's lock, as a thread that is
 no worker does. The worker that made the future ready nearly always turns it
