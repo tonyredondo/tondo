@@ -36,6 +36,7 @@
 //   no worker idle wakes the monitor instead (`watch_busy`, the parameter
 //   `own`). Any worker that looks takes it once it is old enough (`steal`);
 //   one about to sleep sees it (`waiting_somewhere`) and naps for it.
+//   It is alone here: own_queue.to has those that follow it, which tell nobody.
 // - A task that gives way with another beside its worker is put in the
 //   shared queue as any other thread would put it: it tells a worker that
 //   sleeps unless one looks, and with none idle the monitor (`enqueue`, the

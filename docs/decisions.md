@@ -20441,3 +20441,39 @@ So the certificate has to name the host too. The one that MySQL makes for itself
 names none, and a URL to this machine with its `ca.pem` and no mode, which opened
 without TLS, is refused: it needs `ssl-mode=preferred`, or a certificate that
 names the host.
+
+## A task started is counted with the lock it is pushed with
+
+A worker keeps the tasks it starts in a queue of its own, under a lock, and a
+count of them beside it, which the others read without the lock: to pass over a
+queue with nothing, and before they sleep. Only the first task of a queue wakes a
+worker, and the one that takes from it wakes the next while more wait. So the
+count must never leave out a task that is there: nobody is told of it again.
+
+It did for a moment. The task was pushed, the lock let go, and then counted. A
+worker that the system stopped between the two, with its second task pushed, left
+it to nobody: another took half of the queue, the first task, and counted it off;
+the count was 0 with a task there; whoever looked next slept; and the worker, back,
+counted it and woke nobody, as its queue was not empty. With a worker idle the
+monitor reads no worker's own queue, so the task waited until its worker came back
+to it, or for ever behind one that computes until that task has run. The scheduler's
+check found it once, in a machine with much more to run than processors.
+
+The count is now written under the lock that pushes: the same instructions as
+before in another order, with the lock held for one more of them.
+
+A test of the runtime stops a worker right after its push while the two others
+take and sleep. testing/models/tests/own_queue.to has the push and the count as
+two steps, and finds the lost task; wake.to and next.to had them as one, or one
+task alone, and could not.
+
+Refused:
+
+- **To count before the push.** Whoever looks finds a count and no task, and looks
+  again until the push comes, for as long as the system keeps that worker stopped.
+- **To have every task started ask for an idle worker, not only the first.** It
+  pays at each start for what one in a great many needs, and wakes workers for
+  tasks that end sooner where they were started.
+- **To have the monitor read the workers' own queues while one is idle.** The task
+  would run a millisecond or two late, and the wake would be lost all the same,
+  with the scheduler's check no longer there to find it.

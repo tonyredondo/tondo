@@ -1,0 +1,264 @@
+// The tasks a worker starts, in its own queue, and the workers that take from
+// it and sleep (crates/tondo-runtime/src/tasks: `enqueue`, `wake_idle`,
+// `steal_from` and `waiting_somewhere` in workers.rs; the last look before a
+// sleep and what a worker passes on once it found a task in work.rs). The
+// queue changes under its lock, and beside it goes a count of its tasks, which
+// workers read without that lock: to skip a queue with nothing, and before
+// they sleep. Only the first task of a queue wakes a worker, and the one that
+// takes from it wakes the next while more wait. So a task there that the count
+// leaves out may wait with a worker asleep: nobody is told of it again.
+//
+// A step is one hold of a queue's lock, or one atomic operation. The other
+// models take the push and the count for one step, or have one task.
+//
+// What it assumes of the code, read against it on 2026-12-25:
+// - One worker starts the tasks and then computes, as does every task: none
+//   comes back to its own queue, which others must take from.
+// - A worker may find a queue's tasks too young, or its lock held, at any look:
+//   it finds nothing there, and goes on as with none.
+// - From counting itself idle to its sleep a worker holds the queue's lock,
+//   which whoever wakes one takes: `IDLE`, `SEEKING` and the counts are read
+//   and written without it by those that start or take tasks.
+// - The count is unsigned: taken from before the push counted, it is not 0.
+// - One domain, no timers, sockets or futures of the host, and no monitor: with
+//   a worker idle it reads no worker's own queue (`watch_nexts`), and with none
+//   idle it puts one beside, which here needs none, as each task has a worker.
+import std.model
+
+enum Phase {
+    /// It starts the tasks it has left.
+    Starts
+    /// It pushed one, the first of its queue or not, and has yet to count it.
+    Pushed(Bool)
+    /// It looks for a task to take.
+    Looks
+    /// It took some, and whether more waited there: it keeps all but one in its
+    /// own queue.
+    Took(Int, Bool)
+    /// It has its task, and looks whether more wait, unless it knows.
+    Found(Bool)
+    /// It wakes a worker: if one is idle,
+    AsksIdle
+    /// and none looks already,
+    AsksSeeking
+    /// with the queue's lock.
+    Wakes
+    /// Counted idle, with the queue's lock from here to its sleep.
+    Idle
+    /// It stopped looking for the domain, and reads the counts from this one on.
+    Reads(Int)
+    /// A count was not 0: it looks again in a moment, unless another looks.
+    Saw
+    Naps
+    Asleep
+    /// Its task computes.
+    Runs
+}
+
+type Worker = {
+    phase: Phase
+    /// The tasks in its own queue, and their count beside it.
+    queued: Int = 0
+    counted: Int = 0
+    /// The tasks it has yet to start.
+    left: Int = 0
+    /// It looks for the domain, as `SEEKING` says.
+    seeks: Bool = false
+    /// It came back from a sleep.
+    back: Bool = false
+}
+
+type State = {
+    workers: Array[Worker]
+    seeking: Bool
+}
+
+fn idle(worker: Worker): Bool {
+    match worker.phase {
+        Phase.Idle | Phase.Reads(_) | Phase.Saw | Phase.Naps | Phase.Asleep => true
+        _ => false
+    }
+}
+
+/// Whether it holds the queue's lock.
+fn holds(worker: Worker): Bool {
+    match worker.phase {
+        Phase.Idle | Phase.Reads(_) | Phase.Saw => true
+        _ => false
+    }
+}
+
+fn steps(state: State, together: Bool): Array[model.Step[State]] {
+    let workers = state.workers
+    let free = not workers.any(holds)
+    var next: Array[model.Step[State]] = []
+    for (w, worker) in workers.enumerate() {
+        let becomes = (after: Worker) { state with { workers: workers.replaced(w, after) } }
+        let goes = (phase: Phase) { becomes(worker with { phase }) }
+        // Done with what it wakes, it starts the next or computes.
+        let on = if worker.left > 0 { Phase.Starts } else { Phase.Runs }
+        match worker.phase {
+            Phase.Starts => {
+                let first = worker.queued == 0
+                let pushed = worker with { queued: worker.queued + 1, left: worker.left - 1 }
+                if together {
+                    let then = if first {
+                        Phase.AsksIdle
+                    } else if pushed.left > 0 {
+                        Phase.Starts
+                    } else {
+                        Phase.Runs
+                    }
+                    let counted = pushed with { counted: worker.counted + 1, phase: then }
+                    next.push(model.step("push and count", becomes(counted)))
+                } else {
+                    let apart = pushed with { phase: Phase.Pushed(first) }
+                    next.push(model.step("push", becomes(apart)))
+                }
+            }
+            Phase.Pushed(first) => {
+                let phase = if first { Phase.AsksIdle } else { on }
+                let counted = worker with { counted: worker.counted + 1, phase }
+                next.push(model.step("count", becomes(counted)))
+            }
+            Phase.Looks => {
+                for (o, other) in workers.enumerate() {
+                    if o != w and other.counted != 0 and other.queued > 0 {
+                        let half = (other.queued + 1) / 2
+                        let after = other with {
+                            queued: other.queued - half
+                            counted: other.counted - half
+                        }
+                        let took = goes(Phase.Took(half, other.queued > 1))
+                        let taken = took with { workers: took.workers.replaced(o, after) }
+                        next.push(model.step("take half", taken))
+                    }
+                }
+                if free {
+                    next.push(model.step("find nothing", goes(Phase.Idle)))
+                }
+            }
+            Phase.Took(taken, more) => {
+                let kept = worker with {
+                    phase: Phase.Found(more)
+                    queued: worker.queued + taken - 1
+                    counted: worker.counted + taken - 1
+                    seeks: false
+                }
+                let found = becomes(kept) with { seeking: state.seeking and not worker.seeks }
+                // Back or looking for the domain, it reads the counts too.
+                if worker.back or worker.seeks {
+                    next.push(model.step("keep the rest", found))
+                } else {
+                    let phase = if more { Phase.AsksIdle } else { Phase.Runs }
+                    let alone = found with {
+                        workers: found.workers.replaced(w, kept with { phase })
+                    }
+                    next.push(model.step("keep the rest", alone))
+                }
+            }
+            Phase.Found(more) => {
+                let wakes = more or workers.any(other => other.counted != 0)
+                next.push(
+                    model.step("found", goes(if wakes { Phase.AsksIdle } else { Phase.Runs })),
+                )
+            }
+            Phase.AsksIdle => {
+                let phase = if workers.any(idle) { Phase.AsksSeeking } else { on }
+                next.push(model.step("ask who is idle", goes(phase)))
+            }
+            Phase.AsksSeeking => {
+                let phase = if state.seeking { on } else { Phase.Wakes }
+                next.push(model.step("ask who looks", goes(phase)))
+            }
+            Phase.Wakes if free => {
+                let rests = workers.enumerate().filter(pair => idle(pair.1))
+                if rests.isEmpty() or state.seeking {
+                    next.push(model.step("wake nobody", goes(on)))
+                } else {
+                    for (s, sleeper) in rests {
+                        let told = sleeper with { phase: Phase.Looks, seeks: true, back: true }
+                        let after = goes(on)
+                        let woken = State {
+                            workers: after.workers.replaced(s, told)
+                            seeking: true
+                        }
+                        next.push(model.step("wake one", woken))
+                    }
+                }
+            }
+            Phase.Idle => {
+                let stopped = worker with { phase: Phase.Reads(0), seeks: false }
+                let stops = becomes(stopped) with { seeking: state.seeking and not worker.seeks }
+                next.push(model.step("stop looking", stops))
+            }
+            Phase.Reads(at) => {
+                let phase = if workers[at].counted != 0 {
+                    Phase.Saw
+                } else if at + 1 < workers.length() {
+                    Phase.Reads(at + 1)
+                } else {
+                    Phase.Asleep
+                }
+                next.push(model.step("read a count", goes(phase)))
+            }
+            Phase.Saw => {
+                if state.seeking {
+                    next.push(model.step("leave it to who looks", goes(Phase.Asleep)))
+                } else {
+                    let naps = worker with { phase: Phase.Naps, seeks: true }
+                    next.push(model.step("nap", becomes(naps) with { seeking: true }))
+                }
+            }
+            Phase.Naps if free => {
+                let looks = worker with { phase: Phase.Looks, back: true }
+                next.push(model.step("look again", becomes(looks)))
+            }
+            _ => {}
+        }
+    }
+    next
+}
+
+/// One worker starts `tasks` tasks, and as many others look for them, the
+/// first of them for the domain.
+fn check(tasks: Int, together: Bool): model.Checked ! model.Violation {
+    var workers = [Worker { phase: Phase.Starts, left: tasks }]
+    for other in 0..tasks {
+        workers.push(Worker { phase: Phase.Looks, seeks: other == 0 })
+    }
+    let soon = model.always(
+        (state: State) {
+            // Nothing goes on but what computes, and a task waits.
+            not state.workers.all(
+                worker => worker.phase == Phase.Asleep or worker.phase == Phase.Runs,
+            ) or
+                state.workers.all(worker => worker.queued == 0)
+        },
+        name: "no task waits with a worker asleep",
+    )
+    model.check(
+        State { workers, seeking: true },
+        state => steps(state, together),
+        holds: [soon],
+        ends: some((_: State) { true }),
+    )
+}
+
+// What the code does.
+test everyTaskStartedRuns {
+    let two = model.expect(check(2, together: true))
+    let three = model.expect(check(3, together: true))
+    assert("{two.states} {three.states}" == "1865 57990")
+}
+
+// The code before: the task pushed, the lock let go, and then the count. A
+// worker stopped between the two leaves its second task to nobody: another
+// takes the first and counts it off, the count is 0, and who looks next sleeps
+// (`a_worker_stopped_as_it_pushed_a_task_leaves_it_to_another` in workers.rs).
+test aTaskCountedOnceTheLockIsLetGoIsLeftToNobody {
+    match check(2, together: false) {
+        ok(_) => panic("every task ran with the count after the lock")
+        err(stopped) => assert(stopped.property == "no task waits with a worker asleep")
+    }
+}

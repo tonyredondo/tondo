@@ -452,14 +452,20 @@ fn enqueue_owing(task: *mut Task) -> Owed {
         let mut tasks = own.tasks();
         tasks.0.push_back(task);
         let first = tasks.0.len() == 1;
-        drop(tasks);
-        // Counted before the idle workers are read: a worker that goes to
-        // sleep counts itself idle before it reads these (`work`), so one of
-        // the two sees the other. The first that waits wakes a worker, which
-        // takes some once they waited for a while, and wakes the next if
-        // more wait; the next wait with it, so that short tasks end where
-        // they started.
+        #[cfg(test)]
+        tests::pushed();
+        // Counted under the lock it is pushed with: another worker takes half
+        // of what is there and counts it off, and a task there not counted yet
+        // would leave none counted, so that who looks next sleeps, while this
+        // worker, whose queue was not empty, wakes nobody
+        // (testing/models/tests/own_queue.to). And counted before the idle
+        // workers are read: a worker that goes to sleep counts itself idle
+        // before it reads these (`work`), so one of the two sees the other. The
+        // first that waits wakes a worker, which takes some once they waited
+        // for a while, and wakes the next if more wait; the next wait with it,
+        // so that short tasks end where they started.
         own.count.fetch_add(1, Ordering::SeqCst);
+        drop(tasks);
         if first {
             own.waiting.store(nanos(), Ordering::Relaxed);
             return Owed::Own;
@@ -813,6 +819,76 @@ pub(super) fn watch() {
 mod tests {
     use super::{Next, Task, clear_slots, steal_from, take_slot};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// How many tasks were pushed in a worker's own queue since the test below
+    /// began, and how many of them ran.
+    static PUSHED: AtomicUsize = AtomicUsize::new(usize::MAX);
+    static BEGAN: AtomicUsize = AtomicUsize::new(0);
+
+    /// Whether `done` came to be so in `most`.
+    fn comes(most: Duration, done: impl Fn() -> bool) -> bool {
+        let since = Instant::now();
+        while !done() {
+            if since.elapsed() > most {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
+    /// A worker pushed a task in its own queue. In the test below the one that
+    /// pushes the second stops here until another worker took the first and
+    /// the third sleeps again, or for a moment where none can take it.
+    pub(super) fn pushed() {
+        if PUSHED.load(Ordering::SeqCst) == usize::MAX || PUSHED.fetch_add(1, Ordering::SeqCst) != 1 {
+            return;
+        }
+        let taken = comes(Duration::from_millis(200), || BEGAN.load(Ordering::SeqCst) == 1);
+        // Long for a look, so that whoever was woken for the second looked.
+        std::thread::sleep(Duration::from_millis(50));
+        eprintln!("held at the second, the first {}", if taken { "taken" } else { "not taken" });
+    }
+
+    unsafe extern "C" fn meets(_: *mut u8) {
+        BEGAN.fetch_add(1, Ordering::SeqCst);
+        assert!(comes(Duration::from_secs(20), || BEGAN.load(Ordering::SeqCst) == 2), "the second never began");
+    }
+
+    /// Two tasks started in a row by a task that then computes: each begins on
+    /// another worker, also where the system stops the thread that starts them
+    /// as it pushed the second and a worker takes the first meanwhile.
+    unsafe extern "C" fn starts_two() -> i32 {
+        super::super::start_workers();
+        assert!(comes(Duration::from_secs(20), || super::IDLE.load(Ordering::SeqCst) == 2), "the others never slept");
+        PUSHED.store(0, Ordering::SeqCst);
+        let joins = [(); 2].map(|()| {
+            let body = crate::tondo_rt_fn_new(meets as *const u8, 0, None, None);
+            unsafe { super::super::tondo_rt_spawn(body.cast(), 0, 0, 8, None, None, -1, None) }
+        });
+        let began = comes(Duration::from_secs(10), || BEGAN.load(Ordering::SeqCst) == 2);
+        assert!(began, "a task pushed waits with a worker asleep, and nobody was woken for it");
+        for join in joins {
+            unsafe {
+                super::super::tondo_rt_join_wait(join, std::ptr::null_mut());
+                super::super::tondo_rt_join_release(join);
+            }
+        }
+        eprintln!("both began");
+        0
+    }
+
+    #[test]
+    fn a_worker_stopped_as_it_pushed_a_task_leaves_it_to_another() {
+        let path = "tasks::workers::tests::a_worker_stopped_as_it_pushed_a_task_leaves_it_to_another";
+        if !crate::passes_alone(path, Some("both began")) {
+            return;
+        }
+        // Read once, by the first that asks for it, which is below.
+        unsafe { std::env::set_var("TONDO_WORKERS", "3") };
+        assert_eq!(super::super::run_main(starts_two), 0);
+    }
 
     /// A worker past the slots, with no queue of its own, takes the tasks
     /// that another worker started and has not run one at a time, where
