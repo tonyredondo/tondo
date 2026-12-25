@@ -11,9 +11,9 @@ use std::os::unix::fs::MetadataExt;
 
 /// `TONDO_RT_SCHEDULE`, a seed in hex (`tondo test --schedules`): the
 /// tasks run on one worker, the next one is the seed's choice among those
-/// that can run, and each gives way after every call that may wait, so
-/// each seed meets the program's tasks in another order, and the same seed
-/// in the same one.
+/// that can run, and each gives way between any two things it does that
+/// others can see (`apart`), so each seed meets the program's tasks in
+/// another order, and the same seed in the same one.
 pub(super) fn exploring() -> Option<&'static AtomicU64> {
     static SEED: std::sync::OnceLock<Option<AtomicU64>> = std::sync::OnceLock::new();
     SEED.get_or_init(|| {
@@ -37,9 +37,14 @@ pub(super) fn exploring() -> Option<&'static AtomicU64> {
 /// where what the run did goes (`Trace`), so that the runner knows what else
 /// it could have done and which of that would differ: a line for each choice,
 /// `d <choice> <count> <tasks>`, with the tasks it was among, for a choice of
-/// a task; `s <task>` as a task runs; `t <object>` for what it touches;
-/// `h <object>` for what it only comes after; `b` as it waits; `n <task>`
-/// for one it starts; and `e` last, when it did more than that memory takes.
+/// a task; `c <choice> <count>` for one of whether time passes; `s <task>` as a
+/// task runs, and `CLOCK` as time passes; `g <task>` as one goes on by itself
+/// below C, with no choice; `t <object>` for what it touches;
+/// `r <object>` for what it only reads; `l <object>` and `u <object>` for a lock it takes, waiting for it, and lets
+/// go of; `h <object>` for what it only comes after; `b` as it waits, and `x`
+/// as a cancel ends that wait; `m` when it touches one thing more with no turn
+/// of another's between; `n <task>` for one it starts; and `e` last, when it
+/// did more than that memory takes.
 pub(super) struct Script {
     pub(super) given: Vec<usize>,
     pub(super) made: usize,
@@ -54,6 +59,29 @@ pub(super) struct Script {
 }
 
 impl Script {
+    /// The choice given, or `next`, or by itself the first, unless that one has
+    /// gone too long; `kind` is what the runner knows it by.
+    fn choose(&mut self, count: usize, next: Option<usize>, kind: char, name: Option<&dyn Fn(usize) -> u64>) -> usize {
+        let given = self.given.get(self.made).copied();
+        let choice = given.or(next).unwrap_or_else(|| {
+            let first = name.map(|name| name(0));
+            self.streak = if first == self.last { self.streak + 1 } else { 1 };
+            self.last = first;
+            if self.streak <= FAIR {
+                return 0;
+            }
+            self.streak = 0;
+            name.and_then(|name| (0..count).position(|at| Some(name(at)) != first)).unwrap_or(1)
+        }) % count;
+        self.made += 1;
+        if self.out.is_some() {
+            let names = |name: &dyn Fn(usize) -> u64| (0..count).map(|at| name(at).to_string()).collect::<Vec<_>>();
+            let tasks = name.map(names).unwrap_or_default().join(",");
+            self.says(&format!("{kind} {choice} {count} {tasks}\n"));
+        }
+        choice
+    }
+
     /// A line of what the run did. With no room for it, neither are those after
     /// it, which say nothing without it.
     fn says(&mut self, line: &str) {
@@ -260,18 +288,147 @@ pub(crate) fn touch(object: usize) {
 #[cold]
 #[inline(never)]
 pub(super) fn touched(object: usize) {
+    tells('t', object);
+}
+
+fn tells(how: char, object: usize) {
+    TOUCHED.store(true, Ordering::Relaxed);
     if noting() {
-        noted(format!("t {}\n", named(object)));
+        noted(format!("{how} {}\n", named(object)));
     }
 }
 
-/// A task uses a collection of `std.sync`: another may go first, as before
-/// the write of an `Atomic`.
-#[inline]
-pub(crate) fn shared_used(object: usize) {
+/// Whether the task that runs touched something since it got its turn.
+static TOUCHED: AtomicBool = AtomicBool::new(false);
+
+/// A task gets its turn: it has touched nothing yet.
+pub(super) fn begins() {
+    TOUCHED.store(false, Ordering::Relaxed);
+}
+
+/// The running task goes on, with the turn of the program that its thread
+/// waited for below C (`turn`): what it touches from here is a step of its own,
+/// and not of the task that ran last. No choice of the order gave it the turn,
+/// nor can one, which the runner is told, as an order that named it would wait
+/// for it in vain. So not every order is tried, as is said of any that enters C
+/// (`OUTSIDE`).
+pub(super) fn goes_on() {
+    let Some(task) = (unsafe { current().as_ref() }) else { return };
+    begins();
+    tools::note(|| format!("g {}\n", task.name));
+}
+
+/// Before the running task touches something, while exploring orders: it gives
+/// way if it touched something since it got its turn. So no step touches more
+/// than one thing, and any other task can come between two that a task
+/// touches, as with several workers (testing 8.10). It must hold no lock of
+/// the runtime's.
+#[inline(always)]
+pub(crate) fn apart() {
     if crate::race::on() {
-        may_switch();
-        touch(object);
+        comes_apart();
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn comes_apart() {
+    if !TOUCHED.load(Ordering::Relaxed) || exploring().is_none() {
+        return;
+    }
+    // With frames of C on its stack, or as it collects cycles, it goes on,
+    // which the runner is told: not every order is tried.
+    if stays(current()) || crate::cycles::collecting_here() {
+        return tools::note(|| "m\n".to_string());
+    }
+    give_way();
+}
+
+/// The running task uses something that others share, in a step of its own.
+#[inline(always)]
+pub(crate) fn uses(object: usize) {
+    if crate::race::on() {
+        comes_apart();
+        touched(object);
+    }
+}
+
+/// `uses`, to read it alone: two that read it come to the same either way.
+#[inline]
+pub(crate) fn reads(object: usize) {
+    if crate::race::on() {
+        comes_apart();
+        tells('r', object);
+    }
+}
+
+/// `uses`, to take a lock, waiting while it is taken, and to let go of one:
+/// who waits for it cannot tell when it came between the two. Under a deadline
+/// it can, as that may end the wait before the lock is let go of.
+#[inline]
+pub(crate) fn takes(object: usize) {
+    if crate::race::on() {
+        comes_apart();
+        tells(if in_time() { 't' } else { 'l' }, object);
+    }
+}
+
+/// The running task waits for another to end, which it only comes after
+/// whenever it asks, but under a deadline, as in `takes`.
+pub(super) fn follows(object: usize) {
+    if !crate::race::on() {
+        return;
+    }
+    if in_time() {
+        uses(object);
+    } else {
+        tools::note(|| format!("h {}\n", named(object)));
+    }
+}
+
+/// Whether a deadline may end the waits of the running task.
+fn in_time() -> bool {
+    unsafe { current().as_ref() }.is_some_and(|task| !task.withins.is_empty())
+}
+
+#[inline]
+pub(crate) fn frees(object: usize) {
+    if crate::race::on() {
+        comes_apart();
+        tells('u', object);
+    }
+}
+
+/// The running task asks whether it must stop, in a step of its own: whether
+/// it was cancelled, and whether its deadline passed.
+#[inline]
+pub(crate) fn asks() {
+    if crate::race::on()
+        && let Some(task) = unsafe { current().as_ref() }
+    {
+        uses(task.name as usize);
+        if !task.withins.is_empty() {
+            tells('r', CLOCK);
+        }
+    }
+}
+
+/// The clock of a run given its choices, as the runner knows it: what a task
+/// touches when it asks for the time or sets a timer, and who touches it as
+/// time passes. No address nor task has that number.
+const CLOCK: usize = 2;
+
+/// The running task reads the clock, in a step of its own.
+#[inline]
+pub(crate) fn asks_time() {
+    reads(CLOCK);
+}
+
+/// It does in the step it is in.
+#[inline]
+pub(super) fn takes_time() {
+    if crate::race::on() {
+        tells('r', CLOCK);
     }
 }
 
@@ -287,7 +444,7 @@ pub(crate) static REACHED_OUTSIDE: AtomicBool = AtomicBool::new(false);
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_outside() {
     REACHED_OUTSIDE.store(true, Ordering::Relaxed);
-    touch(OUTSIDE);
+    uses(OUTSIDE);
 }
 
 /// How far a run given its choices is ahead of the clock.
@@ -305,13 +462,37 @@ pub(crate) fn ahead() -> u64 {
 
 /// In a run given its choices nothing waits for the clock: time goes to the
 /// next timer once no task can run, and sooner is one more choice, so that a
-/// timeout that comes before an answer is an order like any other.
+/// timeout that comes before an answer is an order like any other. When the
+/// task to run next cannot, it waits for that.
 pub(super) fn time_passes(queue: &mut Queue) {
-    let Some(at) = queue.timers.peek().map(|timer| timer.at) else { return };
-    if queue.runnable.is_empty() || scripted(2, None) == Some(1) {
-        let left = at.saturating_duration_since(clock_now());
-        AHEAD.fetch_add(left.as_nanos() as u64, Ordering::Relaxed);
+    if !timers::waited(queue) {
+        return;
     }
+    let sooner = || {
+        let mut script = script()?.lock().unwrap_or_else(|e| e.into_inner());
+        let next = script.next.front().copied().filter(|_| script.made >= script.given.len());
+        let can = |next| queue.runnable.iter().any(|&task| unsafe { (*task).name } == next);
+        let passes = next.is_some_and(|next| !can(next));
+        if next == Some(CLOCK as u64) {
+            script.next.pop_front();
+        }
+        script.following |= passes;
+        Some(queue.runnable.is_empty() || script.choose(2, passes.then_some(1), 'c', None) == 1)
+    };
+    if sooner() == Some(true) {
+        to_next_timer(queue);
+    }
+}
+
+/// Time passes up to the next timer, which ends its wait: a step of the
+/// clock's, that touches the task it wakes. One timer at a time and by nothing
+/// else, as the time that the machine takes is no choice of the order.
+fn to_next_timer(queue: &mut Queue) {
+    let Some(at) = queue.timers.peek().map(|timer| timer.at) else { return };
+    let left = at.saturating_duration_since(clock_now());
+    AHEAD.fetch_add(left.as_nanos() as u64, Ordering::Relaxed);
+    tools::note(|| format!("s {CLOCK}\nt {CLOCK}\n"));
+    timers::fire(queue, |task| tools::note(|| format!("t {0}\nn {0}\n", unsafe { (*task).name })));
 }
 
 /// A choice among `count` things, when the run is given its choices: of
@@ -320,7 +501,7 @@ pub(super) fn time_passes(queue: &mut Queue) {
 pub(super) fn scripted(count: usize, name: Option<&dyn Fn(usize) -> u64>) -> Option<usize> {
     let mut script = script()?.lock().unwrap_or_else(|e| e.into_inner());
     let script = &mut *script;
-    let given = script.given.get(script.made).copied();
+    let given = script.given.get(script.made);
     // They start at a choice: before it, a task that can run alone ran.
     let wanted = given.is_none() && (count > 1 || script.following);
     let wanted = script.next.front().copied().filter(|_| wanted).zip(name);
@@ -329,27 +510,7 @@ pub(super) fn scripted(count: usize, name: Option<&dyn Fn(usize) -> u64>) -> Opt
         script.next.pop_front();
         script.following = true;
     }
-    if count < 2 {
-        return Some(0);
-    }
-    let choice = given.or(next).unwrap_or_else(|| {
-        // By itself the first, unless that one has gone too long.
-        let first = name.map(|name| name(0));
-        script.streak = if first == script.last { script.streak + 1 } else { 1 };
-        script.last = first;
-        if script.streak <= FAIR {
-            return 0;
-        }
-        script.streak = 0;
-        name.and_then(|name| (0..count).position(|at| Some(name(at)) != first)).unwrap_or(1)
-    }) % count;
-    script.made += 1;
-    if script.out.is_some() {
-        let names = |name: &dyn Fn(usize) -> u64| (0..count).map(|at| name(at).to_string()).collect::<Vec<_>>();
-        let tasks = name.map(names).unwrap_or_default().join(",");
-        script.says(&format!("d {choice} {count} {tasks}\n"));
-    }
-    Some(choice)
+    Some(if count < 2 { 0 } else { script.choose(count, next, 'd', name) })
 }
 
 /// After a task reads a cell of `std.sync`, while exploring orders: by the
@@ -358,7 +519,7 @@ pub(super) fn scripted(count: usize, name: Option<&dyn Fn(usize) -> u64>) -> Opt
 pub(crate) fn may_lose_update() {
     let Some(seed) = exploring() else { return };
     // The choice of the task to run next covers it, given the choices.
-    if script().is_some() || seeded(seed).is_multiple_of(2) {
+    if script().is_none() && seeded(seed).is_multiple_of(2) {
         if let Some(task) = unsafe { current().as_mut() } {
             task.priority = 1;
         }
@@ -384,10 +545,9 @@ pub(crate) fn window() {
     }
     match script() {
         Some(_) => {
-            let queue = queue();
-            if let Some(at) = queue.timers.peek().map(|timer| timer.at) {
-                let left = at.saturating_duration_since(clock_now());
-                AHEAD.fetch_add(left.as_nanos() as u64, Ordering::Relaxed);
+            let mut queue = queue();
+            if timers::waited(&mut queue) {
+                to_next_timer(&mut queue);
             }
         }
         None => std::thread::sleep(Duration::from_millis(1 + seeded(seed) % 20)),
@@ -398,8 +558,9 @@ pub(crate) fn window() {
     give_way();
 }
 
-/// Where the order of two tasks can change without a wait, while exploring
-/// orders: a lock let go, a write of an `Atomic`, a task spawned.
+/// Where the order of two tasks can change without a wait nor anything that
+/// the running one touches, while exploring orders: a task spawned, which may
+/// go first.
 pub(crate) fn may_switch() {
     if exploring().is_some() {
         give_way();

@@ -1082,6 +1082,9 @@ fn kept_gone(task: &mut Task) {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_unwinding() -> u8 {
     let Some(task) = task() else { return 0 };
+    if !task.recovers.is_empty() {
+        crate::tasks::asks();
+    }
     take_alarm(task);
     // A deadline that passed unwinds to the `within` that set it (11.17).
     if task.expired {

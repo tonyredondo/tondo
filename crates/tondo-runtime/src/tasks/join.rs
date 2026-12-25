@@ -533,7 +533,7 @@ pub(super) unsafe fn complete(join: *mut JoinObject) -> bool {
     unsafe {
         tools::ended(join as usize);
         let j = &mut *join;
-        lock(&j.lock);
+        lock_alone(&j.lock);
         // Before it is done, as the program may end once it is. Asked again
         // under the lock: a collection may leave it its join meanwhile.
         while j.unheard() {
@@ -625,6 +625,7 @@ pub unsafe extern "C" fn tondo_rt_join_detach(join: *mut JoinObject) {
         if j.detached {
             return;
         }
+        apart();
         let mut detached = DETACHED.lock().unwrap_or_else(|e| e.into_inner());
         lock(&j.lock);
         if !j.done {
@@ -759,8 +760,12 @@ fn any_held() -> bool {
 pub(super) unsafe fn finish(join: *mut JoinObject, fully: bool) -> bool {
     unsafe {
         let j = &mut *join;
-        // It comes after the task whenever it asks, which makes no difference.
-        tools::note(|| format!("h {}\n", named(&raw const j.lock as usize)));
+        let ended = &raw const j.lock as usize;
+        if fully {
+            tools::note(|| format!("h {}\n", named(ended)));
+        } else {
+            follows(ended);
+        }
         lock_unseen(&j.lock);
         if j.done {
             unlock(&j.lock);
@@ -789,7 +794,7 @@ pub(super) unsafe fn finish(join: *mut JoinObject, fully: bool) -> bool {
 pub(super) unsafe fn cancel_join(join: *mut JoinObject) {
     unsafe {
         let j = &mut *join;
-        lock(&j.lock);
+        lock_alone(&j.lock);
         // As `finish` does, in the step that takes the lock.
         tools::note(|| format!("h {}\n", named(&raw const j.lock as usize)));
         let wait = (!j.done).then(|| {

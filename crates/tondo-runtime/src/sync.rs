@@ -3,8 +3,8 @@
 
 use super::cycles::{self, Kind, Taken, Visit, Visitor};
 use super::tasks::{
-    BARRIER, CANCELLED, CHANGE, Claim, LOCK, PERMIT, TURN, Task, Wait, blocked_in, current, deliver_all, lock, stops,
-    stops_task, touch, unlock,
+    BARRIER, CANCELLED, CHANGE, Claim, LOCK, PERMIT, TURN, Task, Wait, blocked_in, current, deliver_all, lock,
+    lock_alone, lock_unseen, stops, touch, unlock,
 };
 use super::{LIVE_OBJECTS, Release, Str};
 use std::cell::UnsafeCell;
@@ -377,7 +377,7 @@ pub unsafe extern "C" fn tondo_rt_sync_lock(object: *mut SyncObject, mode: u8, l
 }
 
 /// Whether a tool watches the locks, or something asks for attention, as a
-/// task that must stop does (`stops_task`): the lock is taken apart.
+/// task that must stop does (`stops`): the lock is taken apart.
 #[inline(always)]
 fn watched() -> bool {
     super::tasks::attended() || super::race::on() || super::lockorder::on()
@@ -388,8 +388,16 @@ fn watched() -> bool {
 #[cold]
 #[inline(never)]
 unsafe fn lock_apart(object: *mut SyncObject, mode: u8, location: *const Str) -> usize {
+    // In a step before the lock's, as another task may come between the two.
+    if mode != TRY && stops() {
+        crate::panics::start_noted();
+        return 0;
+    }
     // One that has to wait touches it as much as one that takes it.
-    super::tasks::touch(object as usize);
+    match mode {
+        TRY => super::tasks::uses(object as usize),
+        _ => super::tasks::takes(object as usize),
+    }
     let guard = unsafe { taken(object, mode, location) };
     if guard != 0 && super::race::on() {
         match mode {
@@ -402,10 +410,6 @@ unsafe fn lock_apart(object: *mut SyncObject, mode: u8, location: *const Str) ->
 
 unsafe fn taken(object: *mut SyncObject, mode: u8, location: *const Str) -> usize {
     let task = current();
-    if mode != TRY && stops_task(task) {
-        crate::panics::start_noted();
-        return 0;
-    }
     // Most often free, and taken at once: the rest waits apart, as its
     // frame would cost every lock.
     let exclusive = mode != SHARED;
@@ -464,7 +468,7 @@ unsafe fn waited(object: *mut SyncObject, task: *mut Task, mode: u8, location: *
             continue;
         }
         let wait = Wait::new();
-        lock(&o.queue);
+        lock_unseen(&o.queue);
         o.state.fetch_or(PARKED, Ordering::AcqRel);
         if try_take(o, exclusive) {
             unlock(&o.queue);
@@ -486,7 +490,7 @@ unsafe fn waited(object: *mut SyncObject, task: *mut Task, mode: u8, location: *
         super::debugger::lock_taken(object as usize);
         match blocked_in(LOCK, object as usize, || wait.block_on_task()) {
             CANCELLED => {
-                lock(&o.queue);
+                lock_unseen(&o.queue);
                 o.waiting.retain(|&(w, ..)| w != Arc::as_ptr(&wait));
                 unlock(&o.queue);
                 crate::panics::start_noted();
@@ -497,6 +501,7 @@ unsafe fn waited(object: *mut SyncObject, task: *mut Task, mode: u8, location: *
                 return guard;
             }
             _ => {
+                super::tasks::takes(address);
                 woken = true;
                 spins = 0;
             }
@@ -604,7 +609,7 @@ unsafe fn let_go(o: &mut SyncObject) {
 #[inline(never)]
 unsafe fn wake_after(o: &mut SyncObject, exclusive: bool) {
     super::tasks::stalls::here(super::tasks::stalls::Point::Unlock);
-    lock(&o.queue);
+    lock_unseen(&o.queue);
     let mut woken = Vec::new();
     if exclusive {
         woken = unsafe { wake_changes(o) };
@@ -649,7 +654,7 @@ unsafe fn unlock_apart(guard: usize) {
     }
     let exclusive = guard & 1 == 0;
     let address = object(guard) as usize;
-    super::tasks::touch(address);
+    super::tasks::frees(address);
     unsafe {
         let o = &mut *object(guard);
         // The task that lets go of a lock held to change is the one the
@@ -669,11 +674,8 @@ unsafe fn unlock_apart(guard: usize) {
             wake_after(o, false);
         }
     }
-    if super::race::on() {
-        match exclusive {
-            true => super::tasks::may_switch(),
-            false => super::tasks::may_lose_update(),
-        }
+    if !exclusive && super::race::on() {
+        super::tasks::may_lose_update();
     }
 }
 
@@ -686,10 +688,11 @@ pub unsafe extern "C" fn tondo_rt_sync_await(guard: usize) -> usize {
         let object = object(guard);
         let o = &mut *object;
         let wait = Wait::new();
+        super::tasks::frees(object as usize);
         // Only a false `ready` comes here. It saw a copy, so other
         // predicates still wait for the next writer. Register before
         // releasing the lock so that writer cannot miss this waiter.
-        lock(&o.queue);
+        lock_unseen(&o.queue);
         o.changes.push(Arc::as_ptr(&wait));
         o.state.fetch_or(PARKED, Ordering::AcqRel);
         let location = o.taken_at.load(Ordering::Relaxed) as *const Str;
@@ -702,7 +705,7 @@ pub unsafe extern "C" fn tondo_rt_sync_await(guard: usize) -> usize {
             super::profiling::contended(delay);
         }
         if blocked_in(CHANGE, object as usize, || wait.block_on_task()) == CANCELLED {
-            lock(&o.queue);
+            lock_unseen(&o.queue);
             o.changes.retain(|&w| w != Arc::as_ptr(&wait));
             unlock(&o.queue);
             crate::panics::start_noted();
@@ -735,7 +738,7 @@ pub(crate) unsafe fn reading<T>(object: *mut SyncObject, read: impl FnOnce() -> 
     }
     let out = read();
     if o.state.fetch_sub(READER, Ordering::Release) & PARKED != 0 {
-        lock(&o.queue);
+        lock_unseen(&o.queue);
         let (lockers, _) = unsafe { wake_lockers(o) };
         unlock(&o.queue);
         deliver_all(lockers);
@@ -832,7 +835,7 @@ pub unsafe extern "C" fn tondo_rt_semaphore_acquire(
     }
     unsafe {
         let s = &mut *semaphore;
-        lock(&s.lock);
+        lock_alone(&s.lock);
         if s.permits > 0 {
             s.permits -= 1;
             unlock(&s.lock);
@@ -871,7 +874,7 @@ pub unsafe extern "C" fn tondo_rt_permit_release(permit: *mut PermitObject) {
         let permit = Box::from_raw(permit);
         LIVE_OBJECTS.gone();
         let s = &mut *permit.semaphore;
-        lock(&s.lock);
+        lock_alone(&s.lock);
         let mut woken = None;
         while let Some(wait) = s.waiting.pop_front() {
             woken = (*wait).claim(0);
@@ -954,7 +957,7 @@ impl TaskLock {
     #[inline]
     pub(crate) fn lock(&self) -> Option<TaskHeld<'_>> {
         // For `--schedules all`, which tries the orders of who takes it.
-        touch(self as *const TaskLock as usize);
+        super::tasks::uses(self as *const TaskLock as usize);
         match self.state.compare_exchange(FREE, TAKEN, Ordering::Acquire, Ordering::Relaxed) {
             Ok(_) => Some(TaskHeld(self)),
             Err(_) => self.wait(),
@@ -1059,7 +1062,7 @@ pub unsafe extern "C" fn tondo_rt_barrier_wait(barrier: *mut BarrierObject) -> u
     }
     unsafe {
         let b = &mut *barrier;
-        lock(&b.lock);
+        lock_alone(&b.lock);
         if b.arrived.len() + 1 == b.parties {
             let woken: Vec<Claim> = b.arrived.drain(..).filter_map(|w| (*w).claim(0)).collect();
             unlock(&b.lock);
@@ -1133,9 +1136,12 @@ macro_rules! word {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_atomic_load(object: *mut SyncObject, width: u8) -> u64 {
+    if super::race::on() {
+        super::tasks::reads(object as usize);
+        super::race::read(object as usize);
+    }
     let value = word!(object, width, |a| a.load(Ordering::SeqCst));
     if super::race::on() {
-        super::race::read(object as usize);
         super::tasks::may_lose_update();
     }
     value
@@ -1144,7 +1150,7 @@ pub unsafe extern "C" fn tondo_rt_atomic_load(object: *mut SyncObject, width: u8
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_atomic_store(object: *mut SyncObject, width: u8, value: u64) {
     if super::race::on() {
-        super::tasks::may_switch();
+        super::tasks::uses(object as usize);
         super::race::wrote(object as usize, false);
     }
     word!(object, width, |a| {
@@ -1156,7 +1162,7 @@ pub unsafe extern "C" fn tondo_rt_atomic_store(object: *mut SyncObject, width: u
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_atomic_swap(object: *mut SyncObject, width: u8, value: u64) -> u64 {
     if super::race::on() {
-        super::tasks::may_switch();
+        super::tasks::uses(object as usize);
         super::race::wrote(object as usize, false);
     }
     let seen = word!(object, width, |a| a.swap(value as _, Ordering::SeqCst));
@@ -1189,7 +1195,7 @@ pub unsafe extern "C" fn tondo_rt_atomic_exchange(
     desired: u64,
 ) -> u64 {
     if super::race::on() {
-        super::tasks::may_switch();
+        super::tasks::uses(object as usize);
         super::race::wrote(object as usize, true);
     }
     let seen = word!(object, width, |a| match a.compare_exchange(
@@ -1217,7 +1223,7 @@ pub unsafe extern "C" fn tondo_rt_atomic_add(
     location: *const Str,
 ) -> u64 {
     if super::race::on() {
-        super::tasks::may_switch();
+        super::tasks::uses(object as usize);
         super::race::wrote(object as usize, true);
     }
     let bits = width as u32 * 8;

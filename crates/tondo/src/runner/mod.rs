@@ -1565,7 +1565,7 @@ fn explore(
         let mut pending: std::collections::VecDeque<orders::Order> = [first].into();
         let (mut ran, mut last) = (0, Vec::new());
         let (mut left_out, mut failed, mut failed_at, mut outside) = (false, false, None, false);
-        let (mut cut, mut unread, mut unended) = (false, false, None);
+        let (mut cut, mut joined, mut unread, mut unended) = (false, false, false, None);
         let started = std::time::Instant::now();
         while let Some(order) = pending.pop_front() {
             let spent = budget.is_some_and(|budget| started.elapsed() > budget);
@@ -1596,6 +1596,7 @@ fn explore(
             }
             let did = orders::read(&written);
             cut |= did.cut;
+            joined |= did.joined;
             // Another run of an order gives what the first did.
             let another = taken && classes.insert(orders::class(&did));
             // What reached outside is not run again by itself, nor taken
@@ -1678,6 +1679,10 @@ fn explore(
             let how = match (left_out, cut) {
                 (_, true) => "not all of them: one did more than a run may say, and what came after is not tried",
                 (true, false) => "not all of them: `--schedules all:<n>` tries more",
+                (false, false) if joined => {
+                    "not all of them: what comes inside a step that cannot be divided, as a call that reaches \
+                     outside the program, is not tried"
+                }
                 (false, false) => "all that differ",
             };
             let count = match classes.len() {
@@ -1697,7 +1702,7 @@ fn explore(
         }
         for mut attempt in last.drain(..) {
             let failed_at = failed_at.clone();
-            let complete = !left_out && !failed && !outside && !cut && !unread;
+            let complete = !left_out && !failed && !outside && !cut && !joined && !unread;
             let unended = unended.clone();
             attempt.explored = Some(Explored { orders: classes.len(), complete, failed_at, unread, cut, unended });
             attempt.outside |= outside;

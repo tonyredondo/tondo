@@ -21988,3 +21988,66 @@ the program stayed for good, in a process group of its own that nothing ended.
   its parent ended, so it asks, and only while a panic is held.
 - A program that runs on, or that stands at a breakpoint, is not ended by this:
   `docs/pending.md` has it.
+
+## No step of a task touches more than one thing that others share
+
+A task of an order gave way after a call that may wait, after it started
+another, as it let go of a lock, and around a write of an `Atomic`: a list of
+places, and what fell between two of them came as one step. So `all` missed
+orders that several threads give and said "all that differ". Two tasks that
+each write a cell of their own and read the other's never both saw the write.
+Of 80 random tests of two and three tasks, 13 missed 44 of the 260 outcomes
+there are.
+
+The rule is now one sentence: a task gives way between any two things it does
+to what others may touch, so no step touches more than one. `orders::apart`
+says so before each touch, and gives way only if the step already made one. To
+ask whether the task was cancelled is a touch, of the task's own name, wherever
+it asks: before it waits, before it takes a lock, as a scope unwinds. It is
+enough because an execution of several threads is an order of such touches,
+each whole under the lock of what it touches; and any order of whole touches is
+one of steps when each step holds one.
+
+More steps are more orders, and one reduction takes most of them back. A task
+that waits for a lock comes to the same whether it starts to wait before or
+after another lets go of it: only who tries the lock, and does not wait, sees
+the difference. So letting go races with a try alone, and taking with the
+taking before. So does a task that waits for another to end, which it only
+comes after. A wait that something else may end is the exception, as under a
+deadline, or as a cancellation cuts it: it does race with what would have ended
+it. Two that only read, an `Atomic` or the clock, do not race.
+
+Time is one more task to the runner. As it passes, up to the next timer and to
+no other, it takes a step that touches the clock and the task it wakes; who
+asks for the time, sets a timer or asks for its deadline reads the clock. So
+when time passes is turned around with what reads it, as any two steps are, and
+no longer tried or not at every choice there is: 80 random tests with sleeps,
+time limits and deadlines go from 13,816 orders to 1,168. Only that moves the
+clock of an order: the time that the machine takes fires no timer, which made
+the same choices give another order now and then.
+
+What cannot be divided is said. A call that goes outside the program does all
+it does in one step, and so does a task that touches a second thing with frames
+of C on its stack or while it collects cycles. A test with any of them is no
+longer said to be tried in all the orders that differ, nor `complete` in the
+report.
+
+Judged against every outcome there is, worked out by a program apart that knows
+nothing of the runner: 540 random tests of two and three tasks over atomics,
+locks, semaphores, collections, channels and files, of which 538 ended within
+3,000 orders and met all their 2,154 outcomes and no other. That program knows
+nothing of cancellations nor of time. So 160 random tests of cancellations ran
+in 400 orders by seed too, and 400 with sleeps, time limits, deadlines and the
+virtual clock of a test ran 250 times with their choices at random: none of
+those gave an outcome that `all` had not.
+
+It costs orders. The 25 tests of `tests/orders` went from 179 to 231, and the 80
+programs of tests/cases that were tried whole within 300 orders before and
+after, from 846 to 986, with as many as before in 53 of them and fewer in five;
+nine others no longer end within 300, most of them tests of `recover`, whose
+alarm was never noted before. The tests of the examples take 6,433 orders
+instead of 7,091, and each that was tried whole still is; so are the models, but
+for one whose only order says more than a run may. Eight programs that ran out
+of time end now, five of them because a task that asks `tasks.cancelled()` in a
+loop gives way each time. An order of a program that spins as it asks for the
+time takes several times longer, since each question is a step.

@@ -117,9 +117,14 @@ pub(super) fn withins_left() {
 /// once (11.15).
 #[inline]
 pub(crate) fn stops() -> bool {
-    // Nearly always nothing asks for attention, and the running task, which
-    // costs a call to find, is not read.
+    // Nearly always nothing asks for attention, as exploring orders does, and
+    // the running task, which costs a call to find, is not read.
     attended() && stops_apart(current())
+}
+
+/// `stops` with a lock of the runtime's held, where no other task may come.
+pub(super) fn stops_here() -> bool {
+    attended() && stops_as_it_is(current())
 }
 
 /// `stops`, before a call that brings something or takes a turn, as a read or
@@ -143,17 +148,16 @@ fn refused_apart() -> bool {
     stops
 }
 
-/// `stops`, for the running task already read.
-#[inline]
-pub(crate) fn stops_task(task: *mut Task) -> bool {
-    attended() && stops_apart(task)
-}
-
 /// Out of line as `refused_apart`: in place it was too much to have in each
 /// send and receive, which called `stops` to read that nothing asks.
 #[cold]
 #[inline(never)]
 fn stops_apart(task: *mut Task) -> bool {
+    asks();
+    stops_as_it_is(task)
+}
+
+fn stops_as_it_is(task: *mut Task) -> bool {
     unsafe { task.as_ref() }.is_some_and(|task| task.deferring == 0 && must_stop(task))
 }
 
@@ -292,7 +296,9 @@ pub extern "C" fn tondo_rt_tasks_needs_detached() {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_cancelled() -> u8 {
     safe_point();
-    if exploring().is_some() {
+    if crate::race::on() {
+        asks();
+    } else if exploring().is_some() {
         give_way();
     }
     let Some(task) = (unsafe { current().as_ref() }) else { return 0 };
@@ -447,6 +453,7 @@ fn give_way_to_waiting(task: *mut Task) {
 /// on, which is no cancel (11.15).
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_tasks_cancelled() -> u8 {
+    asks();
     let Some(task) = (unsafe { current().as_mut() }) else { return 0 };
     u8::from(task.cancelled.load(Ordering::Acquire) || past_deadline(task))
 }
@@ -514,6 +521,7 @@ pub(crate) unsafe fn alarm(task: *mut Task, within: usize) {
         if !t.alarm.swap(true, Ordering::SeqCst) {
             attend(true);
         }
+        touch(t.name as usize);
         lock_unseen(&t.waiting_lock);
         // A task sets its grace before it waits, so a wait read here was
         // made under the grace read with it. Without a wait the task runs,

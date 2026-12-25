@@ -144,7 +144,11 @@ suite api {
   to 20 000 runs for each test, or `all:<n>`. Two orders differ only if two tasks
   touch the same thing the other way around: a lock, an `Atomic`, a channel, a
   collection of `std.sync`, or anything outside the program, so tasks that share
-  nothing have one order however long they run. A failure gives `--schedules at:0.2.1`, which repeats it, and
+  nothing have one order however long they run. Another task can come between any
+  two such things that a task does, as with several threads. What a call does
+  outside the program comes in one piece, so a test that makes one is told
+  "not all of them", and never that those were all. A failure gives
+  `--schedules at:0.2.1`, which repeats it, and
   `tondo debug --test <id> --schedule at:0.2.1`. It suits a small test of what
   tasks share. Memory shared through `unsafe` is not seen: use `--schedules 50`
   for that. In VS Code it is *Test in Every Order*, which offers to debug the

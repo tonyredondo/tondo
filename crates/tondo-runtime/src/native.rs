@@ -57,13 +57,13 @@ pub(crate) fn get<'a, T: Any>(object: *mut NativeObject) -> Option<&'a T> {
     unsafe { Some(&(*(object as *mut Inner<T>)).value) }
 }
 
-/// `tasks::touch` of an object, for the orders of a test. One in a region is
+/// `tasks::uses` of an object, for the orders of a test. One in a region is
 /// its task's alone, and its address, which the region gives again with
 /// nothing told, says nothing.
 #[inline]
 pub(crate) fn touch(object: *mut NativeObject) {
     if super::race::on() && !object.is_null() && !super::objects::in_region(unsafe { &(*object).rc }) {
-        super::tasks::touch(object as usize);
+        super::tasks::uses(object as usize);
     }
 }
 

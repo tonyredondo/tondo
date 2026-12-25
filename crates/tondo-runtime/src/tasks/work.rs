@@ -339,10 +339,10 @@ fn work_loop(main: bool, until: Option<&Until>, seeks: Option<usize>) -> Option<
                         continue;
                     }
                 }
-                if script().is_some() {
-                    time_passes(&mut queue);
+                match script() {
+                    Some(_) => time_passes(&mut queue),
+                    None => fire_timers(&mut queue),
                 }
-                fire_timers(&mut queue);
                 // What the look above gives may have come since: a timer woke
                 // a task below C, or a thread came back from C at the turn of
                 // a recorded run. No other wake says so, and a replay does not

@@ -38,7 +38,7 @@ impl Limit {
     /// Gives a place back and wakes the first task that waits for one,
     /// which tries again.
     fn give_back(&self) {
-        lock(&self.lock);
+        lock_alone(&self.lock);
         unsafe { (*self.places()).taken -= 1 };
         self.wake_next();
     }
@@ -47,7 +47,7 @@ impl Limit {
     /// task that waits, if a place is still free: the wake was all that
     /// told the others.
     fn pass_on(&self) {
-        lock(&self.lock);
+        lock_alone(&self.lock);
         self.wake_next();
     }
 
@@ -183,6 +183,7 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
             }
             return None;
         }
+        apart();
         locks.iter().for_each(|&each| lock(&limit_of(each).lock));
         let full = limits.iter().copied().find(|&each| limit_of(each).full());
         if let Some(object) = full {

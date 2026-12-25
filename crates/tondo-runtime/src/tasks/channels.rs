@@ -496,7 +496,7 @@ pub unsafe extern "C" fn tondo_rt_channel_send(sender: *mut SenderObject, value:
             crate::panics::start_noted();
             return;
         }
-        lock(&c.lock);
+        lock_alone(&c.lock);
         if c.closed {
             unlock(&c.lock);
             // The panic first, so that what the value holds is dropped by it:
@@ -556,7 +556,7 @@ pub unsafe extern "C" fn tondo_rt_channel_offer(sender: *mut SenderObject, value
             crate::panics::start_noted();
             return SHUT;
         }
-        lock(&c.lock);
+        lock_alone(&c.lock);
         if c.closed {
             unlock(&c.lock);
             drop_unsent(c, value);
@@ -683,7 +683,7 @@ pub unsafe extern "C" fn tondo_rt_channel_receive(channel: *mut ChannelObject, o
             crate::panics::start_noted();
             return 0;
         }
-        lock(&c.lock);
+        lock_alone(&c.lock);
         if let Some((found, woken)) = try_receive(c, out) {
             unlock(&c.lock);
             deliver_all(woken);
@@ -722,7 +722,7 @@ pub unsafe extern "C" fn tondo_rt_channel_receive_timeout(channel: *mut ChannelO
 pub unsafe extern "C" fn tondo_rt_channel_close(sender: *mut SenderObject) {
     unsafe {
         let c = &mut *(*sender).channel;
-        lock(&c.lock);
+        lock_alone(&c.lock);
         let woken = if c.closed { Vec::new() } else { close_waits(c) };
         unlock(&c.lock);
         deliver_all(woken);
@@ -736,7 +736,7 @@ pub unsafe extern "C" fn tondo_rt_channel_close(sender: *mut SenderObject) {
 pub unsafe extern "C" fn tondo_rt_channel_closed(handle: *mut u8, sender: u8) -> u8 {
     unsafe {
         let c = if sender != 0 { &*(*(handle as *mut SenderObject)).channel } else { &*(handle as *mut ChannelObject) };
-        lock(&c.lock);
+        lock_alone(&c.lock);
         let closed = if sender == 2 { c.rc.load(Ordering::Acquire) <= c.senders } else { c.closed };
         unlock(&c.lock);
         closed as u8
@@ -756,7 +756,7 @@ pub unsafe extern "C" fn tondo_rt_sender_release(sender: *mut SenderObject) {
         std::sync::atomic::fence(Ordering::Acquire);
         let channel = (*sender).channel;
         let c = &mut *channel;
-        lock(&c.lock);
+        lock_alone(&c.lock);
         c.senders = 0;
         let woken = if !c.closed { close_waits(c) } else { Vec::new() };
         unlock(&c.lock);
@@ -778,7 +778,7 @@ pub unsafe extern "C" fn tondo_rt_receiver_release(channel: *mut ChannelObject) 
             // waiting for room drop their values, and so do later ones.
             let c = &mut *channel;
             if c.discard {
-                lock(&c.lock);
+                lock_alone(&c.lock);
                 let mut woken = Vec::new();
                 if discarding(c) {
                     while let Some((waiter, claim)) = claim_first(&mut c.sending) {
@@ -951,6 +951,7 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
         crate::panics::start_noted();
         return -2;
     }
+    apart();
     unsafe {
         let mut order = Few::new(0, 0..cases.len());
         for i in (1..order.len()).rev() {

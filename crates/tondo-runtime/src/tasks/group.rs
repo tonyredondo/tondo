@@ -172,7 +172,7 @@ const KEPT_ENTRIES: usize = 1024;
 pub unsafe extern "C" fn tondo_rt_group_add(group: *mut GroupObject, join: *mut JoinObject, fallible: u8) {
     unsafe {
         let g = &mut *group;
-        lock(&g.lock);
+        lock_alone(&g.lock);
         let index = g.entries.len();
         g.entries.push(Entry { join, taken: false, next: NO_ENTRY, fallible: fallible != 0 });
         g.left += 1;
@@ -240,7 +240,7 @@ pub(super) unsafe fn group_block(g: &mut GroupObject, kind: u8) -> bool {
 pub unsafe extern "C" fn tondo_rt_group_length(group: *mut GroupObject) -> i64 {
     unsafe {
         let g = &*group;
-        lock(&g.lock);
+        lock_alone(&g.lock);
         let count = g.left;
         unlock(&g.lock);
         count as i64
@@ -280,21 +280,21 @@ pub(super) unsafe fn group_try_next(g: &mut GroupObject, out: *mut u8, gave: &mu
 pub unsafe extern "C" fn tondo_rt_group_next(group: *mut GroupObject, out: *mut u8) -> u8 {
     unsafe {
         let g = &mut *group;
-        lock(&g.lock);
+        let mut stopped = stops();
+        lock_alone(&g.lock);
         let mut gave = Gave::Value;
         loop {
-            if !stops()
-                && let Some(found) = group_try_next(g, out, &mut gave)
-            {
+            if !stopped && let Some(found) = group_try_next(g, out, &mut gave) {
                 unlock(&g.lock);
                 gave.go_on();
                 return found as u8;
             }
-            if stops() || !group_block(g, GROUP_NEXT) {
+            if stopped || !group_block(g, GROUP_NEXT) {
                 unlock(&g.lock);
                 crate::panics::start_noted();
                 return 0;
             }
+            stopped = stops_here();
         }
     }
 }
@@ -310,9 +310,10 @@ pub unsafe extern "C" fn tondo_rt_group_next(group: *mut GroupObject, out: *mut 
 pub unsafe extern "C" fn tondo_rt_group_settle(group: *mut GroupObject, on_error: u8) -> i64 {
     unsafe {
         let g = &mut *group;
-        lock(&g.lock);
+        let mut stopped = stops();
+        lock_alone(&g.lock);
         loop {
-            if stops() {
+            if stopped {
                 unlock(&g.lock);
                 return -2;
             }
@@ -353,6 +354,7 @@ pub unsafe extern "C" fn tondo_rt_group_settle(group: *mut GroupObject, on_error
                 crate::panics::start_noted();
                 return -2;
             }
+            stopped = stops_here();
         }
     }
 }
@@ -383,7 +385,7 @@ pub unsafe extern "C" fn tondo_rt_group_cancel(group: *mut GroupObject) {
         let entries = &(*group).entries;
         for entry in entries.iter() {
             let j = &mut *entry.join;
-            lock(&j.lock);
+            lock_alone(&j.lock);
             if !j.done {
                 cancel_task(j.task);
             }
@@ -402,7 +404,7 @@ pub unsafe extern "C" fn tondo_rt_group_cancel(group: *mut GroupObject) {
 pub unsafe extern "C" fn tondo_rt_group_take(group: *mut GroupObject, index: i64, out: *mut u8) -> u8 {
     unsafe {
         let g = &mut *group;
-        lock(&g.lock);
+        lock_alone(&g.lock);
         let found = if index >= 0 { Some(index as usize) } else { g.first_left() };
         let Some(index) = found else {
             unlock(&g.lock);

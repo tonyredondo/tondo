@@ -6847,6 +6847,241 @@ test threeAdd {
     assert!(stdout.contains("threeAdd: 6 orders, all that differ"), "{stdout}");
 }
 
+/// Another task can come between any two things a task does that others can
+/// see, as with several threads. Each of these fails in an order of those, and
+/// ten of the sixteen passed, tried whole, when a task gave way only at some
+/// of them: between a value written and another read, before it asks whether it
+/// was cancelled or takes a lock, or as it ends. Time passes between them too,
+/// and may end a wait that what comes later would have ended.
+#[test]
+fn another_task_comes_between_any_two_things_a_task_does() {
+    let tests = "import std.sync
+import std.tasks
+import std.time
+
+fn writesThenReads(own: sync.Atomic[Int], other: sync.Atomic[Int]): Int {
+    own.store(1)
+    other.load()
+}
+
+test eachReadsTheOther {
+    let (x, y) = (sync.Atomic(0), sync.Atomic(0))
+    let one = spawn writesThenReads(x, y)
+    let two = spawn writesThenReads(y, x)
+    assert(one.wait() + two.wait() != 2)
+}
+
+fn answers(asked: sync.Atomic[Int], act: fn(Unit)) {
+    if asked.load() == 1 { act(()) }
+}
+
+// Whether what `act` does, once asked, is there when `look` comes right after.
+fn seen(act: fn(Unit), look: fn(Unit): Bool): Bool {
+    let asked = sync.Atomic(0)
+    let other = spawn answers(asked, act)
+    asked.store(1)
+    let saw = look(())
+    other.wait()
+    saw
+}
+
+test aMutexIsRead {
+    let cell = sync.Mutex(0)
+    assert(not seen((_) { cell.set(1) }, (_) { cell.get() == 1 }))
+}
+
+test anRwLockIsRead {
+    let cell = sync.RwLock(0)
+    assert(not seen((_) { cell.set(1) }, (_) { cell.get() == 1 }))
+}
+
+test aOnceIsRead {
+    let cell = sync.Once[Int]()
+    assert(not seen((_) { _ = cell.getOrInit(() => 1) }, (_) { cell.get().isSome() }))
+}
+
+test aOnceIsAsked {
+    let cell = sync.Once[Int]()
+    assert(not seen((_) { _ = cell.getOrInit(() => 1) }, (_) { cell.isReady() }))
+}
+
+test aMapIsRead {
+    let map = sync.Map[Int, Int]()
+    assert(not seen((_) { _ = map.insert(1, 1) }, (_) { map.get(1).isSome() }))
+}
+
+test aChannelIsTried {
+    let (out, input) = channel[Int](1)
+    let look = (_: Unit) {
+        select {
+            let got = input.receive() => got.isSome()
+            else => false
+        }
+    }
+    assert(not seen((_) { out.send(1) }, look))
+}
+
+fn stores(cell: sync.Atomic[Int]): Int {
+    cell.store(1)
+    1
+}
+
+fn loads(cell: sync.Atomic[Int]): Int { 10 + cell.load() }
+
+test aTaskEnds {
+    let cell = sync.Atomic(0)
+    var group = Group[Int]()
+    group.add(spawn stores(cell))
+    group.add(spawn loads(cell))
+    assert(group.next() != some(11), \"the one that saw the store ended first\")
+}
+
+fn storesAtTheEnd(cell: sync.Atomic[Int], gate: Receiver[Int]) {
+    defer { cell.store(1) }
+    _ = gate.receive()
+}
+
+fn asksThenLoads(cell: sync.Atomic[Int], bad: sync.Atomic[Int]) {
+    if not tasks.cancelled() and cell.load() == 1 { bad.store(1) }
+}
+
+test aTaskAsksWhetherItIsCancelled {
+    let (cell, bad) = (sync.Atomic(0), sync.Atomic(0))
+    let (sender, gate) = channel[Int](1)
+    var group = Group[Unit]()
+    group.add(spawn storesAtTheEnd(cell, gate))
+    group.add(spawn asksThenLoads(cell, bad))
+    group.cancel()
+    assert(bad.load() == 0)
+    sender.close()
+}
+
+fn setsAtTheEnd(cell: sync.Mutex[Int], gate: Receiver[Int]) {
+    defer { cell.set(1) }
+    _ = gate.receive()
+}
+
+fn getsAndTells(cell: sync.Mutex[Int], bad: sync.Atomic[Int]) {
+    if cell.get() == 1 { bad.store(1) }
+}
+
+test aLockIsTakenAfterACancel {
+    let (cell, bad) = (sync.Mutex(0), sync.Atomic(0))
+    let (sender, gate) = channel[Int](1)
+    var group = Group[Unit]()
+    group.add(spawn setsAtTheEnd(cell, gate))
+    group.add(spawn getsAndTells(cell, bad))
+    group.cancel()
+    assert(bad.load() == 0)
+    sender.close()
+}
+
+fn waitsFor(cell: sync.Atomic[Int], got: sync.Atomic[Int]) {
+    _ = (spawn loads(cell)).wait()
+    got.store(1)
+}
+
+test aWaitIsCancelledAsItEnds {
+    let (cell, got) = (sync.Atomic(0), sync.Atomic(0))
+    var group = Group[Unit]()
+    group.add(spawn waitsFor(cell, got))
+    group.cancel()
+    assert(got.load() == 0)
+}
+
+fn storesThenDrops(cell: sync.Atomic[Int], sender: Sender[Int]) {
+    cell.store(1)
+    _ = sender
+}
+
+fn loadsThenAsks(cell: sync.Atomic[Int], input: Receiver[Int]): Bool {
+    cell.load() == 1 and not input.isClosed()
+}
+
+test aChannelCloses {
+    let cell = sync.Atomic(0)
+    let (sender, input) = channel[Int](1)
+    let one = spawn storesThenDrops(cell, sender)
+    let two = spawn loadsThenAsks(cell, input)
+    one.wait()
+    assert(not two.wait())
+}
+
+test timePassesBeforeATaskRuns {
+    let cell = sync.Atomic(0)
+    let other = spawn stores(cell)
+    time.sleep(time.milliseconds(300))
+    let saw = cell.load()
+    _ = other.wait()
+    assert(saw == 1)
+}
+
+test aDeadlineEndsTheWaitForALock {
+    let cell = sync.Mutex(0)
+    let other = spawn cell.update((v) { v += 1 })
+    let got = within time.milliseconds(300) { cell.get() }
+    other.wait()
+    assert(got == ok(1) or got == ok(0))
+}
+
+test aDeadlineEndsTheWaitForATask {
+    let job = spawn stores(sync.Atomic(0))
+    assert(within time.milliseconds(300) { job.wait() } == ok(1))
+}
+
+fn sets(cell: sync.Mutex[Int]) { cell.set(1) }
+
+fn tries(cell: sync.Mutex[Int]): Bool {
+    cell.tryUpdate((value) { value += 1 }).isSome()
+}
+
+test aLockIsTried {
+    let cell = sync.Mutex(0)
+    let one = spawn sets(cell)
+    let two = spawn tries(cell)
+    one.wait()
+    assert(two.wait())
+}
+";
+    let dir = project("order-between", tests);
+    let (stdout, stderr, _) = tondo(&dir, &["test", "--schedules", "all"]);
+    let all = tests.matches("\ntest ").count();
+    assert_eq!(stdout.matches(": failed in order ").count(), all, "{stdout}{stderr}");
+}
+
+/// The time that the machine takes is no part of an order: the same choices
+/// give the same run however long its steps take, and a timer ends its wait
+/// only where the order says that time passes. Here that is once the other task
+/// ended; when a timer that was due fired by itself, it came in the middle.
+#[test]
+fn the_time_that_a_step_takes_ends_no_wait_of_an_order() {
+    let tests = "import std.sync
+import std.time
+
+// Each of its steps takes the machine more than a millisecond.
+fn works(cell: sync.Atomic[Int]): Int {
+    var sum = 0
+    for _ in 0..4 {
+        for i in 0..1_000_000 { sum = (sum + i) % 1000 }
+        _ = cell.add(1)
+    }
+    sum
+}
+
+test theWorkEndsFirst {
+    let cell = sync.Atomic(0)
+    let job = spawn works(cell)
+    time.sleep(time.milliseconds(1))
+    let done = cell.load()
+    _ = job.wait()
+    assert(done == 4)
+}
+";
+    let dir = project("order-time-taken", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "at:0"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+}
+
 /// Two tasks that ask for the same two places the other way around, one at a
 /// time, could go on taking one and giving it back for ever, in step: a
 /// `spawn` takes them all at once. There is an end to the orders of it, and of
@@ -6872,6 +7107,154 @@ test bothEnd {
     let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all", "--timeout", "20"]);
     assert_eq!(status, 0, "{stdout}{stderr}");
     assert!(stdout.contains(", all that differ"), "{stdout}");
+}
+
+/// What a call does outside the program comes in one piece, with no other
+/// task's inside, so a test that makes one is not said to have been tried in
+/// every order, nor does its report say so.
+#[test]
+fn a_test_that_reaches_outside_is_not_said_to_be_tried_whole() {
+    let tests = "import std.fs
+
+fn reads(): Bool { fs.exists(\"none.txt\") }
+
+test looksOutside {
+    let jobs = [spawn reads(), spawn reads()]
+    for job in jobs { assert(not job.wait()) }
+}
+";
+    let dir = project("order-outside", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(stdout.contains(", not all of them: what comes inside a step that cannot be divided"), "{stdout}");
+    let (stdout, _, _) = tondo(&dir, &["test", "--schedules", "all", "--test-format", "json"]);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}"));
+    assert_eq!(report["tests"][0]["attempts"][0]["orders"]["complete"], false, "{report}");
+}
+
+/// A task that waits inside a call of C holds the thread it runs on, which goes
+/// on with it once woken, without a choice of the order: a test of such tasks
+/// ends in every order tried, and is not said to have been tried whole.
+#[test]
+fn tasks_that_wait_below_c_are_not_said_to_be_tried_whole() {
+    let tests = "import std.ffi
+import std.sync
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+context Meet = {
+    a: sync.Barrier = sync.Barrier(2)
+    b: sync.Barrier = sync.Barrier(2)
+}
+
+fn meets() { _ = Meet.a.wait() }
+
+unsafe fn first(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    _ = Meet.a.wait()
+    0
+}
+
+unsafe fn second(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    let job = spawn meets()
+    _ = Meet.b.wait()
+    job.wait()
+    0
+}
+
+fn sorts(compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt) {
+    unsafe {
+        let values = ffi.allocate[Int](2)
+        values.write(1)
+        values.offset(1).write(2)
+        qsort(values.cast[ffi.Void](), 2u64, 8u64, compare)
+        ffi.free(values)
+    }
+}
+
+fn other() { sorts(second) }
+
+test twoWaitBelowC {
+    let job = spawn other()
+    sorts(first)
+    _ = Meet.b.wait()
+    job.wait()
+}
+";
+    let dir = project("order-below-c", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(stdout.contains(", not all of them: what comes inside a step that cannot be divided"), "{stdout}");
+}
+
+/// A task woken below C goes on by itself, which takes no place among the tasks
+/// that an order names: the order where one reads before another writes is the
+/// one asked for with such a task between them too.
+#[test]
+fn a_task_that_goes_on_below_c_leaves_an_order_as_it_was_asked_for() {
+    let tests = "import std.ffi
+import std.sync
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+context S = {
+    g: sync.Barrier = sync.Barrier(2)
+    h: sync.Barrier = sync.Barrier(2)
+    x: sync.Atomic[Int] = sync.Atomic(0)
+    y: sync.Atomic[Int] = sync.Atomic(0)
+    seen: sync.Atomic[Int] = sync.Atomic(0)
+}
+
+fn writes() {
+    _ = S.g.wait()
+    _ = S.h.wait()
+    S.y.store(1)
+    S.x.store(5)
+}
+
+fn reads() { S.seen.store(S.x.load()) }
+
+unsafe fn below(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    _ = S.g.wait()
+    _ = S.h.wait()
+    0
+}
+
+fn sorts() {
+    unsafe {
+        let values = ffi.allocate[Int](2)
+        values.write(1)
+        values.offset(1).write(2)
+        qsort(values.cast[ffi.Void](), 2u64, 8u64, below)
+        ffi.free(values)
+    }
+}
+
+test readsWhatIsWritten {
+    let jobs = [spawn writes(), spawn reads(), spawn sorts()]
+    for job in jobs { job.wait() }
+    assert(S.seen.load() != 5)
+}
+
+test readsBefore {
+    let jobs = [spawn writes(), spawn reads(), spawn sorts()]
+    for job in jobs { job.wait() }
+    assert(S.seen.load() != 0)
+}
+";
+    let dir = project("order-goes-on-below-c", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("0 passed; 2 failed"), "{stdout}{stderr}");
 }
 
 /// Only orders that turn around two steps that touch the same thing are

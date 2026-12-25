@@ -14,15 +14,43 @@ struct Choice {
     made: u32,
     count: u32,
     tasks: Vec<u64>,
+    /// Whether time passes, which its steps say too.
+    clock: bool,
+}
+
+/// What a run names all that is outside the program by.
+const OUTSIDE: u64 = 0;
+
+/// What it names its clock by, which takes a step as time passes, as a task.
+const CLOCK: u64 = 2;
+
+/// What a step touches, by its number, and what it does to each.
+type Things = Vec<(u64, How)>;
+
+/// What a step does to what it touches.
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    Touches,
+    /// Only reads it.
+    Reads,
+    /// Takes a lock, waiting while it is taken.
+    Takes,
+    /// Lets go of a lock.
+    LetsGo,
 }
 
 /// What a task did from when it ran until it gave way.
 #[derive(Default)]
 struct Step {
     task: u64,
-    /// The choice that gave it its turn, if there was one.
+    /// The task went on by itself, below C, as soon as it was woken: no choice
+    /// gave it its turn, nor can one.
+    by_itself: bool,
+    /// The choice that gave it its turn, if there was one, and the first since
+    /// the step before, which may be of whether time passed.
     choice: Option<usize>,
-    touched: Vec<u64>,
+    first: Option<usize>,
+    touched: Things,
     /// What it only comes after, which is no race whenever it comes.
     after: Vec<u64>,
     started: Vec<u64>,
@@ -36,6 +64,9 @@ pub(super) struct Did {
     steps: Vec<Step>,
     /// It did more than its memory takes, and what is not in it.
     pub(super) cut: bool,
+    /// Other tasks could come inside a step of it, as in a call that reaches
+    /// outside the program.
+    pub(super) joined: bool,
 }
 
 impl Did {
@@ -45,33 +76,56 @@ impl Did {
 }
 
 pub(super) fn read(written: &str) -> Did {
-    let (mut choices, mut steps, mut cut) = (Vec::new(), Vec::<Step>::new(), false);
-    let mut choice = None;
+    let (mut choices, mut steps, mut cut, mut joined) = (Vec::new(), Vec::<Step>::new(), false, false);
+    let (mut choice, mut first) = (None, None);
     for line in written.lines() {
         let mut words = line.split(' ');
         let word = words.next().unwrap_or_default();
         let mut number = || words.next().and_then(|text| text.parse::<u64>().ok());
         match word {
-            "d" => {
+            "d" | "c" => {
                 let (Some(made), Some(count)) = (number(), number()) else { continue };
                 let tasks: Vec<u64> =
                     words.next().unwrap_or_default().split(',').filter_map(|task| task.parse().ok()).collect();
                 choice = (!tasks.is_empty()).then_some(choices.len());
-                choices.push(Choice { made: made as u32, count: count as u32, tasks });
+                if choice.is_some() || word == "c" {
+                    first = first.or(Some(choices.len()));
+                }
+                choices.push(Choice { made: made as u32, count: count as u32, tasks, clock: word == "c" });
             }
             "s" => {
                 let Some(task) = number() else { continue };
-                // Each of its steps sees whether it was cancelled.
-                steps.push(Step { task, choice: choice.take(), touched: vec![task], ..Step::default() });
+                steps.push(Step { task, choice: choice.take(), first: first.take(), ..Step::default() });
             }
-            "t" => {
+            "g" => {
+                let Some(task) = number() else { continue };
+                steps.push(Step { task, by_itself: true, ..Step::default() });
+            }
+            "t" | "r" | "l" | "u" => {
+                let how = match word {
+                    "r" => How::Reads,
+                    "l" => How::Takes,
+                    "u" => How::LetsGo,
+                    _ => How::Touches,
+                };
                 if let (Some(object), Some(step)) = (number(), steps.last_mut()) {
-                    step.touched.push(object);
+                    joined |= object == OUTSIDE;
+                    step.touched.push((object, how));
                 }
             }
             "h" => {
                 if let (Some(object), Some(step)) = (number(), steps.last_mut()) {
                     step.after.push(object);
+                }
+            }
+            // What cut the wait came before what would have ended it, which
+            // then does not only come before it.
+            "x" => {
+                let task = steps.last().map(|step| step.task);
+                if let Some(step) = steps.iter_mut().rev().find(|step| step.waits && Some(step.task) == task) {
+                    let locks = step.touched.iter_mut().filter(|(_, how)| *how != How::Reads);
+                    locks.for_each(|(_, how)| *how = How::Touches);
+                    step.touched.extend(step.after.drain(..).map(|object| (object, How::Touches)));
                 }
             }
             "n" => {
@@ -84,11 +138,54 @@ pub(super) fn read(written: &str) -> Did {
                     step.waits = true;
                 }
             }
+            "m" => joined = true,
             "e" => cut = true,
             _ => {}
         }
     }
-    Did { choices, steps, cut }
+    Did { choices, steps, cut, joined }
+}
+
+/// The steps that touched one thing, of which the next one may come after.
+/// Letting go of a lock comes to the same before and after another task starts
+/// to wait for it, or lets go of it too: only who tries it, and does not wait,
+/// sees the difference. Nor do two that read it.
+#[derive(Default)]
+struct Touched {
+    /// The last that did more than let go of it or read it, and the last that
+    /// did not wait for it.
+    last: Option<usize>,
+    tried: Option<usize>,
+    /// Those that let go of it or read it since `last`.
+    freed: Vec<usize>,
+}
+
+impl Touched {
+    /// The step `at` touches it: those it comes after, and how many of them,
+    /// the first ones, it could have come before.
+    fn by(&mut self, how: How, at: usize) -> (Vec<usize>, usize) {
+        if how == How::LetsGo {
+            self.freed.push(at);
+            return (self.tried.into_iter().collect(), usize::MAX);
+        }
+        if how == How::Reads {
+            self.freed.push(at);
+            return (self.last.into_iter().collect(), usize::MAX);
+        }
+        let freed = std::mem::take(&mut self.freed);
+        let races = if how == How::Takes { self.last.iter().count() } else { usize::MAX };
+        if how == How::Touches {
+            self.tried = Some(at);
+        }
+        (self.last.replace(at).into_iter().chain(freed).collect(), races)
+    }
+}
+
+/// What a step that waited touches again as it goes on: a lock, to take it,
+/// and not the clock, whose timer it set.
+fn again(touched: Things) -> Things {
+    let how = |how| if matches!(how, How::Touches | How::Reads) { how } else { How::Takes };
+    touched.into_iter().filter(|&(object, _)| object != CLOCK).map(|(object, did)| (object, how(did))).collect()
 }
 
 /// The order this run is one of: which step of which task came before which
@@ -97,23 +194,23 @@ pub(super) fn read(written: &str) -> Did {
 pub(super) fn class(Did { choices, steps, .. }: &Did) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut count: HashMap<u64, u32> = HashMap::new();
-    let mut last: HashMap<u64, (u64, u32)> = HashMap::new();
+    let mut names: Vec<(u64, u32)> = Vec::new();
+    let mut objects: HashMap<u64, Touched> = HashMap::new();
     let mut edges = Vec::new();
-    let mut carried: HashMap<u64, Vec<u64>> = HashMap::new();
-    for step in steps {
+    let mut carried: HashMap<u64, Things> = HashMap::new();
+    for (index, step) in steps.iter().enumerate() {
         let number = count.entry(step.task).or_default();
         *number += 1;
         let here = (step.task, *number);
+        names.push(here);
         let waited = carried.remove(&step.task).unwrap_or_default();
-        let touched: Vec<u64> = step.touched.iter().chain(&waited).copied().collect();
-        for object in &touched {
-            if let Some(&before) = last.get(object).filter(|before| before.0 != step.task) {
-                edges.push((before, here));
-            }
-            last.insert(*object, here);
+        let touched: Things = step.touched.iter().copied().chain(waited).collect();
+        for &(object, how) in &touched {
+            let (before, _) = objects.entry(object).or_default().by(how, index);
+            edges.extend(before.iter().map(|&at| (names[at], here)).filter(|(before, _)| before.0 != step.task));
         }
         if step.waits {
-            carried.insert(step.task, touched);
+            carried.insert(step.task, again(touched));
         }
     }
     edges.sort_unstable();
@@ -121,7 +218,8 @@ pub(super) fn class(Did { choices, steps, .. }: &Did) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     edges.hash(&mut hasher);
     count.iter().collect::<std::collections::BTreeMap<_, _>>().hash(&mut hasher);
-    choices.iter().filter(|choice| choice.tasks.is_empty()).for_each(|choice| choice.made.hash(&mut hasher));
+    let apart = choices.iter().filter(|choice| choice.tasks.is_empty() && !choice.clock);
+    apart.for_each(|choice| choice.made.hash(&mut hasher));
     hasher.finish()
 }
 
@@ -210,7 +308,7 @@ pub(super) fn others(
     };
     // A choice of what no step says anything about has no way to be reduced.
     for (at, choice) in choices.iter().enumerate().skip(if every { given } else { 0 }) {
-        if every || choice.tasks.is_empty() {
+        if every || (choice.tasks.is_empty() && !choice.clock) {
             for made in (0..choice.count).filter(|&made| made != choice.made) {
                 find(at, Some(made), Vec::new())?;
             }
@@ -221,44 +319,55 @@ pub(super) fn others(
     }
     let mut clocks: HashMap<u64, Clock> = HashMap::new();
     let mut known: Vec<Clock> = Vec::new();
-    let mut last: HashMap<u64, usize> = HashMap::new();
-    let mut carried: HashMap<u64, (Vec<u64>, Vec<u64>)> = HashMap::new();
+    let mut objects: HashMap<u64, Touched> = HashMap::new();
+    let mut carried: HashMap<u64, (Things, Vec<u64>)> = HashMap::new();
     for (index, step) in steps.iter().enumerate() {
         let mut clock = clocks.remove(&step.task).unwrap_or_default();
         clock.insert(step.task, index);
         let (waited, waited_after) = carried.remove(&step.task).unwrap_or_default();
-        let touched: Vec<u64> = step.touched.iter().chain(&waited).copied().collect();
+        let touched: Things = step.touched.iter().copied().chain(waited).collect();
         let after: Vec<u64> = step.after.iter().chain(&waited_after).copied().collect();
-        for at in after.iter().filter_map(|object| last.get(object)) {
-            learn(&mut clock, &known[*at]);
+        for at in after.iter().filter_map(|object| objects.get(object)?.last) {
+            learn(&mut clock, &known[at]);
         }
-        let mut before: Vec<usize> = touched.iter().filter_map(|object| last.get(object).copied()).collect();
+        let (mut before, mut behind): (Vec<usize>, Vec<usize>) = Default::default();
+        for &(object, how) in &touched {
+            let (mut comes, races) = objects.entry(object).or_default().by(how, index);
+            comes.retain(|&at| at != index);
+            before.extend(comes.iter().take(races));
+            behind.extend(comes);
+        }
         before.retain(|&at| steps[at].task != step.task);
         before.sort_unstable();
         before.dedup();
         for &at in &before {
-            let task = steps[at].task;
-            if clock.get(&task).is_none_or(|&seen| seen < at) {
+            // One that went on by itself does so wherever the one before it
+            // comes, so that one is turned around in its place.
+            let from = (0..=at).rev().find(|&at| !steps[at].by_itself).unwrap_or(at);
+            let needs = |clock: &Clock, at: usize| clock.get(&steps[at].task).is_some_and(|&seen| seen >= at);
+            if !needs(&clock, at) && !needs(&clock, from) {
                 // Turned around: what does not need the earlier step goes
                 // first, up to this one.
-                if let Some(choice) = steps[at].choice {
-                    let after = |between: usize| known[between].get(&task).is_some_and(|&seen| seen >= at);
-                    let tasks = (at + 1..index).filter(|&between| !after(between)).map(|between| steps[between].task);
-                    find(choice, None, tasks.chain([step.task]).collect())?;
+                if let Some(choice) = steps[from].first {
+                    let first = |&between: &usize| {
+                        !steps[between].by_itself
+                            && (between == index || !needs(&known[between], at) && !needs(&known[between], from))
+                    };
+                    let tasks: Vec<u64> = (from + 1..=index).filter(first).map(|between| steps[between].task).collect();
+                    if !tasks.is_empty() {
+                        find(choice, None, tasks)?;
+                    }
                 }
             }
         }
-        for &at in &before {
+        for at in behind {
             learn(&mut clock, &known[at]);
         }
-        for object in &touched {
-            last.insert(*object, index);
-        }
         for started in &step.started {
-            clocks.insert(*started, clock.clone());
+            learn(clocks.entry(*started).or_default(), &clock);
         }
         if step.waits {
-            carried.insert(step.task, (touched, after));
+            carried.insert(step.task, (again(touched), after));
         }
         known.push(clock.clone());
         clocks.insert(step.task, clock);

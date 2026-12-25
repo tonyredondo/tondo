@@ -1502,7 +1502,7 @@ impl Drop for Guard<'_> {
 
 fn writer<'a>(object: *mut WriterObject) -> Guard<'a> {
     // Tasks that share it write in some order, which `--schedules all` tries.
-    crate::tasks::touch(object as usize);
+    crate::tasks::uses(object as usize);
     let object = unsafe { &*object };
     Guard(ManuallyDrop::new(object.locked()), object)
 }
@@ -1695,7 +1695,7 @@ pub unsafe extern "C" fn tondo_rt_json_finish(
     whole: u8,
     region: *mut crate::regions::Region,
 ) -> *mut Str {
-    crate::tasks::touch(object as usize);
+    crate::tasks::uses(object as usize);
     let object = unsafe { &*object };
     let mut writer = object.locked();
     writer.finish(whole != 0, object.sink.is_some());

@@ -164,7 +164,7 @@ pub(super) fn in_c_ended(kept: &Kept) {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_foreign_enter() {
     REACHED_OUTSIDE.store(true, Ordering::Relaxed);
-    touch(OUTSIDE);
+    uses(OUTSIDE);
     let state = in_c();
     state.calls.fetch_add(1, Ordering::SeqCst);
     let depth = state.depth.load(Ordering::Relaxed);

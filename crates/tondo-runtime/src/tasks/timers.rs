@@ -23,27 +23,43 @@ pub(super) fn fire_timers(queue: &mut Queue) {
     }
     let now = clock_now();
     while queue.timers.peek().is_some_and(|t| t.at <= now) {
-        let Timer { wait, index, .. } = queue.timers.pop().unwrap();
-        match wait.claim(index) {
-            Some(claim) => {
-                // The task holds the wait until the claim is delivered.
-                drop(wait);
-                let owed = claim.delivered_owing(|task| {
-                    queue.runnable.push_back(task);
-                    Owed::Nothing
-                });
-                // Where one thread at a time runs the program, this one has
-                // the turn, and gives it to a task below C as it looks again:
-                // the wake would take the queue's lock, which it holds.
-                if exploring().is_none() {
-                    owed.pay();
-                }
-            }
-            None => {
-                STALE.fetch_sub(1, Ordering::Relaxed);
+        fire(queue, |_| ());
+    }
+}
+
+/// Fires the next timer, and tells whose wait it ends.
+#[inline]
+pub(super) fn fire(queue: &mut Queue, ended: impl FnOnce(*mut Task)) {
+    let Some(Timer { wait, index, .. }) = queue.timers.pop() else { return };
+    match wait.claim(index) {
+        Some(claim) => {
+            // The task holds the wait until the claim is delivered.
+            drop(wait);
+            let owed = claim.delivered_owing(|task| {
+                ended(task);
+                queue.runnable.push_back(task);
+                Owed::Nothing
+            });
+            // Where one thread at a time runs the program, this one has the
+            // turn, and gives it to a task below C as it looks again: the wake
+            // would take the queue's lock, which it holds.
+            if exploring().is_none() {
+                owed.pay();
             }
         }
+        None => {
+            STALE.fetch_sub(1, Ordering::Relaxed);
+        }
     }
+}
+
+/// Whether a wait has the next timer, without those before it whose waits
+/// ended another way.
+pub(super) fn waited(queue: &mut Queue) -> bool {
+    while queue.timers.peek().is_some_and(|timer| timer.wait.index() != NONE) {
+        fire(queue, |_| ());
+    }
+    !queue.timers.is_empty()
 }
 
 /// Notes `count` timers of the queue whose wait ended another way, and drops
@@ -122,6 +138,7 @@ pub(super) fn add_timer(delay: Duration, wait: Arc<Wait>, index: usize) -> bool 
     if crate::clock::add_timer(delay.as_nanos() as u64, &wait, index) {
         return false;
     }
+    takes_time();
     let mut queue = queue();
     queue.sequence += 1;
     let sequence = queue.sequence;

@@ -1317,7 +1317,7 @@ fn a_run_given_its_choices_asks_the_clock_once_a_pick_with_the_poller_there() {
     let built =
         common::command(tondo).args(["build", "clock.to", "--output", "clock"]).current_dir(&dir).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    // The choices of the clock a run made: `d <choice> 2` with no tasks.
+    // The choices of the clock a run made: `c <choice> 2`.
     let asked = |listen: &str| {
         let out = dir.join(format!("choices-{listen}.txt"));
         let given = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&out).unwrap();
@@ -1334,7 +1334,7 @@ fn a_run_given_its_choices_asks_the_clock_once_a_pick_with_the_poller_there() {
         assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
         assert_eq!(String::from_utf8_lossy(&run.stdout), "39800\n");
         let choices = std::fs::read_to_string(&out).unwrap();
-        choices.lines().filter(|line| line.starts_with("d ") && line.ends_with(" 2 ")).count()
+        choices.lines().filter(|line| line.starts_with("c ")).count()
     };
     let (first, last) = (asked("first"), asked("last"));
     assert!(last > 400, "the clock was asked {last} times");

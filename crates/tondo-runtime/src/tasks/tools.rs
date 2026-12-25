@@ -54,6 +54,7 @@ pub(super) fn running(task: *mut Task) -> bool {
 #[cold]
 #[inline(never)]
 fn told_running(task: *mut Task) -> bool {
+    orders::begins();
     note(|| format!("s {}\n", unsafe { (*task).name }));
     if listens(WAKES) {
         wakes::ran(task);

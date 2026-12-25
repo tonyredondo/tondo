@@ -229,6 +229,7 @@ pub(crate) fn comes_back() {
     wants();
     waits();
     wanted_no_more();
+    orders::goes_on();
 }
 
 /// Runs `work` of the host's that may take long, as opening a pipe waits for
@@ -265,6 +266,7 @@ pub(super) fn waits_below(task: *mut Task, frame: usize) {
     leave_tondo();
     rests();
     waits();
+    orders::goes_on();
     kept.may_call();
     enter_tondo();
     super::queue().pinned.retain(|pinned| pinned.task != task);

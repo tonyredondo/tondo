@@ -687,6 +687,7 @@ pub(crate) fn deadline_nanos() -> u64 {
 pub extern "C" fn tondo_rt_within_enter(limit: i64) {
     let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
     crate::tasks::deadline_entered();
+    crate::tasks::asks_time();
     let at = crate::tasks::deadline_now(task.clock) + Duration::from_nanos(limit.max(0) as u64);
     let level = task.withins.len();
     let held = match task.withins.last() {
@@ -706,6 +707,7 @@ pub extern "C" fn tondo_rt_sql_cleanup_deadline(limit: i64) {
     let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
     let Some(level) = task.withins.len().checked_sub(1) else { return };
     crate::tasks::within_ends(task, level);
+    crate::tasks::asks_time();
     let at = crate::tasks::deadline_now(task.clock) + Duration::from_nanos(limit.max(0) as u64);
     task.withins[level] = Within::new(at, level, 0);
     crate::tasks::within_starts(task, level);
@@ -734,6 +736,7 @@ pub extern "C" fn tondo_rt_deadline_remaining() -> i64 {
     let Some(task) = (unsafe { crate::tasks::current().as_ref() }) else { return -1 };
     match deadline(task) {
         Some(at) => {
+            crate::tasks::asks_time();
             at.saturating_duration_since(crate::tasks::deadline_now(task.clock)).as_nanos().min(i64::MAX as u128) as i64
         }
         None => -1,

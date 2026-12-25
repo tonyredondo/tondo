@@ -201,6 +201,8 @@ impl Wait {
             crate::panics::alone_cannot("waits");
             return CANCELLED;
         }
+        // A cancel ends it.
+        touch(task.name as usize);
         // The deadline of a `within` ends the wait when it passes, as a
         // cancellation would, and the task unwinds to it (11.17).
         // One that passed already does too, unless whoever ends the wait came
@@ -208,6 +210,7 @@ impl Wait {
         // second.
         let (mut timed, mut late) = (false, false);
         if let Some(&Within { at, .. }) = task.withins.last() {
+            takes_time();
             let now = deadline_now(task.clock);
             match at.checked_duration_since(now).filter(|left| !left.is_zero()) {
                 Some(left) => {
@@ -262,6 +265,7 @@ impl Wait {
         // unwinds to that `within`, after which the `defer` goes on (11.15).
         // A panic that the grace does not hold ends a `defer` inside it.
         if fired == CANCELLED {
+            tools::note(|| "x\n".to_string());
             cuts(task);
         }
         fired
@@ -457,9 +461,17 @@ pub(crate) fn lock(flag: &AtomicBool) {
     lock_unseen(flag);
 }
 
+/// `lock`, in a step of its own (`apart`): the first of what an operation of
+/// the running task touches.
+#[inline(always)]
+pub(crate) fn lock_alone(flag: &AtomicBool) {
+    uses(flag as *const AtomicBool as usize);
+    lock_unseen(flag);
+}
+
 /// A lock whose taking changes nothing another task could tell.
 #[inline(always)]
-pub(super) fn lock_unseen(flag: &AtomicBool) {
+pub(crate) fn lock_unseen(flag: &AtomicBool) {
     while flag.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
         // Waits reading, which leaves the line of memory to the holder that
         // writes it, rather than taking it from it at every try.
