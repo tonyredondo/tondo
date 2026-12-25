@@ -160,6 +160,8 @@ pub extern fn sample_renamed(): ffi.CInt
 
 pub const SAMPLE_VERSION: String = "1.2"
 
+pub const SAMPLE_SHAPE: String = "a{{b}}"
+
 pub const SAMPLE_LIMIT: ffi.CInt = 64
 
 pub const SAMPLE_MASK: ffi.CUInt = 255

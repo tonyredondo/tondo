@@ -6,6 +6,7 @@
 //! cannot write is `E1910`, with what to write instead.
 
 use crate::diag::Diagnostics;
+use crate::lexer::literal;
 use crate::modules::ModuleSource;
 use crate::source::{SourceMap, Span};
 use crate::{ast, parser};
@@ -493,8 +494,8 @@ impl Generator<'_> {
             let proto_name = annotated.name.clone().unwrap_or_else(|| fname.clone());
             let json = named(&field.annotations).unwrap_or_else(|| json_name(&proto_name));
             let field_keys = keys(&json, &mut aliases, &proto_name);
-            let path = format!("$.{json}");
-            let named_field = format!("__out.field({json:?}, {proto_name:?})");
+            let path = literal(&format!("$.{json}"));
+            let named_field = format!("__out.field({}, {})", literal(&json), literal(&proto_name));
             match &shape {
                 Shape::Single(kind) => {
                     let value = format!("self.{fname}");
@@ -559,10 +560,12 @@ impl Generator<'_> {
                         let json = json_name(proto);
                         let _ = writeln!(
                             json_write,
-                            "                {enum_name}.{variant}(__value) => {{\n                    __out.field({json:?}, {proto:?})\n                    {}\n                }}",
+                            "                {enum_name}.{variant}(__value) => {{\n                    __out.field({}, {})\n                    {}\n                }}",
+                            literal(&json),
+                            literal(proto),
                             json_put(kind, "__value")
                         );
-                        let read = json_read(kind, "__field", &format!("$.{json}"));
+                        let read = json_read(kind, "__field", &literal(&format!("$.{json}")));
                         let arm = match kind {
                             Kind::Enum(_) => format!(
                                 "                {} => match {read} {{\n                    some(__found) => {local} = some({enum_name}.{variant}(__found))\n                    none => {{}}\n                }}\n",
@@ -683,7 +686,7 @@ impl Generator<'_> {
                     };
                     let _ = writeln!(
                         json_arms,
-                        "                {field_keys} => {{\n                    for __item in __input.array(__field, {path:?})? {{\n                        {push}\n                    }}\n                }}"
+                        "                {field_keys} => {{\n                    for __item in __input.array(__field, {path})? {{\n                        {push}\n                    }}\n                }}"
                     );
                 }
                 Shape::Map(key, value) => {
@@ -715,8 +718,8 @@ impl Generator<'_> {
                     );
                     let key_read = match *key_scalar {
                         "string" => "__entryKey".to_string(),
-                        "bool" => format!("__input.boolKey(__entryKey, {path:?})?"),
-                        scalar => format!("__input.{}(__input.text(__entryKey), {path:?})?", json_method(scalar)),
+                        "bool" => format!("__input.boolKey(__entryKey, {path})?"),
+                        scalar => format!("__input.{}(__input.text(__entryKey), {path})?", json_method(scalar)),
                     };
                     let read = json_read(value, "__entryValue", &path);
                     let put_entry = match value {
@@ -727,7 +730,7 @@ impl Generator<'_> {
                     };
                     let _ = writeln!(
                         json_arms,
-                        "                {field_keys} => {{\n                    for (__entryKey, __entryValue) in __input.entries(__field, {path:?})? {{\n                        {put_entry}\n                    }}\n                }}"
+                        "                {field_keys} => {{\n                    for (__entryKey, __entryValue) in __input.entries(__field, {path})? {{\n                        {put_entry}\n                    }}\n                }}"
                     );
                 }
                 Shape::Unknown => unreachable!("handled above"),
@@ -747,7 +750,7 @@ impl Generator<'_> {
         } else {
             let mut renaming = String::from("            let __named = match __key {\n");
             for (from, to) in &aliases {
-                let _ = writeln!(renaming, "                {from:?} => {to:?}");
+                let _ = writeln!(renaming, "                {} => {}", literal(from), literal(to));
             }
             renaming.push_str("                _ => __key\n            }\n");
             (renaming, "__named")
@@ -895,7 +898,7 @@ impl Generator<'_> {
         };
         let _ = write!(out, "\n    fn protobufValueName(self): String {{\n        match self {{\n");
         for (_, variant) in &numbers {
-            let _ = writeln!(out, "            {name}.{variant} => {:?}", proto(variant));
+            let _ = writeln!(out, "            {name}.{variant} => {}", literal(&proto(variant)));
         }
         if let Some(open) = open {
             let _ = writeln!(out, "            {name}.{open}(__number) => \"{{__number}}\"");
@@ -905,7 +908,7 @@ impl Generator<'_> {
             "        }}\n    }}\n\n    fn fromProtobufValueName(__name: String): {name}? {{\n        match __name {{\n"
         );
         for (_, variant) in &numbers {
-            let _ = writeln!(out, "            {:?} => some({name}.{variant})", proto(variant));
+            let _ = writeln!(out, "            {} => some({name}.{variant})", literal(&proto(variant)));
         }
         out.push_str("            _ => none\n        }\n    }\n}\n\n");
         Some(out)
@@ -992,7 +995,7 @@ fn keys(json: &str, aliases: &mut Vec<(String, String)>, proto: &str) -> String 
     if json != proto && !aliases.iter().any(|(from, _)| from == proto) {
         aliases.push((proto.to_string(), json.to_string()));
     }
-    format!("{json:?}")
+    literal(json)
 }
 
 /// The method of `JsonWriter` and `JsonReader` for a scalar.
@@ -1024,15 +1027,15 @@ fn json_put(kind: &Kind, value: &str) -> String {
 }
 
 /// The expression that reads a value of a kind from the JSON in `value`;
-/// an enum's gives an option.
+/// an enum's gives an option. `path` is a literal, as [`json_arm`]'s.
 fn json_read(kind: &Kind, value: &str, path: &str) -> String {
     match kind {
-        Kind::Scalar(scalar) => format!("__input.{}({value}, {path:?})?", json_method(scalar)),
-        Kind::Timestamp => format!("__input.timestamp({value}, {path:?})?"),
-        Kind::Duration => format!("__input.duration({value}, {path:?})?"),
+        Kind::Scalar(scalar) => format!("__input.{}({value}, {path})?", json_method(scalar)),
+        Kind::Timestamp => format!("__input.timestamp({value}, {path})?"),
+        Kind::Duration => format!("__input.duration({value}, {path})?"),
         Kind::Json(_) => value.to_string(),
-        Kind::Message(ty, _) => format!("__input.message[{ty}]({value}, {path:?})?"),
-        Kind::Enum(ty) => format!("__input.enumValue[{ty}]({value}, {path:?})?"),
+        Kind::Message(ty, _) => format!("__input.message[{ty}]({value}, {path})?"),
+        Kind::Enum(ty) => format!("__input.enumValue[{ty}]({value}, {path})?"),
         Kind::OneOf(..) => unreachable!("a oneof is read by its variants"),
     }
 }

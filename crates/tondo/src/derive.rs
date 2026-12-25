@@ -6,6 +6,7 @@
 //! compiler checks them like any other source.
 
 use crate::diag::Diagnostics;
+use crate::lexer::literal;
 use crate::modules::ModuleSource;
 use crate::source::SourceMap;
 use crate::stdlib::source;
@@ -567,12 +568,6 @@ fn documented(docs: Option<String>) -> String {
     docs.map_or(String::new(), |docs| format!(".documented(some({}))", literal(&docs)))
 }
 
-/// A Tondo string literal with this text: escaped, and with its braces
-/// doubled so that they are not interpolation.
-fn literal(text: &str) -> String {
-    format!("{text:?}").replace('{', "{{").replace('}', "}}")
-}
-
 /// The types of the parts of a declaration.
 fn parts<'a>(file: &'a ast::Module, name: &str) -> Vec<&'a ast::TypeExpr> {
     for item in &file.items {
@@ -903,7 +898,7 @@ impl Generator<'_> {
                 out.push_str("        match self {\n");
                 for variant in &e.variants {
                     let path = format!("{}.{}", e.name.name, variant.name.name);
-                    let key = format!("{:?}", variant_wire(variant));
+                    let key = literal(&variant_wire(variant));
                     match &variant.payload {
                         ast::VariantPayload::Unit => {
                             out.push_str(&format!("            {path} => __out.text({key})\n"))
@@ -983,10 +978,10 @@ impl Generator<'_> {
         ));
         for field in written {
             let value = format!("{prefix}{}", field.name.name);
-            let (key, notes) = (wire(field), self.notes(&field.uses));
+            let (key, notes) = (literal(&wire(field)), self.notes(&field.uses));
             let write = match notes.as_str() {
-                "[]" => format!("__out.key({key:?})"),
-                _ => format!("__out.field({s}.Field {{ name: {key:?}, notes: {notes} }})"),
+                "[]" => format!("__out.key({key})"),
+                _ => format!("__out.field({s}.Field {{ name: {key}, notes: {notes} }})"),
             };
             let write = format!("{write}\n{indent}{s}.Encode.encode({value}, __out)");
             if optional(field) {
@@ -1019,7 +1014,7 @@ impl Generator<'_> {
             let local = if whole { format!("({ty})?") } else { format!("{ty}?") };
             out.push_str(&format!("{indent}var __field_{}: {local} = none\n", field.name.name));
         }
-        let names: Vec<String> = read.iter().map(|field| format!("{:?}", wire(field))).collect();
+        let names: Vec<String> = read.iter().map(|field| literal(&wire(field))).collect();
         out.push_str(&format!("{indent}let __fieldNames: Array[String] = [{}]\n", names.join(", ")));
         let notes: Vec<String> = read.iter().map(|field| self.notes(&field.uses)).collect();
         if notes.iter().any(|notes| notes != "[]") {
@@ -1055,11 +1050,11 @@ impl Generator<'_> {
                 )
             } else if list(&field.ty) {
                 format!(
-                    "match __field_{name} {{\n{indent}    some(__value) => __value\n{indent}    none => __input.missingList({:?})?\n{indent}}}",
-                    wire(field)
+                    "match __field_{name} {{\n{indent}    some(__value) => __value\n{indent}    none => __input.missingList({})?\n{indent}}}",
+                    literal(&wire(field))
                 )
             } else {
-                format!("__input.required(__field_{name}, {:?})?", wire(field))
+                format!("__input.required(__field_{name}, {})?", literal(&wire(field)))
             };
             out.push_str(&format!("{indent}{name}: {value}\n"));
         }
@@ -1077,7 +1072,7 @@ impl Generator<'_> {
             let written = self.text(&field.ty);
             let optional = optional(&field.ty);
             let inner = written.trim_end_matches('?').trim_start_matches('(').trim_end_matches(')').trim().to_string();
-            let path = wire(field);
+            let path = literal(&wire(field));
             let value = if optional { "__v".to_string() } else { format!("__value.{}", field.name.name) };
             let text = matches!(inner.as_str(), "String");
             let counted = text || ["Array[", "Map[", "Set["].iter().any(|p| inner.starts_with(p));
@@ -1098,7 +1093,7 @@ impl Generator<'_> {
                         let min = argument("min", 0).map_or("0".to_string(), source);
                         let max = argument("max", 1).map_or("none".to_string(), |a| format!("some({})", source(a)));
                         let unit = if text { "character" } else { "element" };
-                        format!("__rules.length({path:?}, {value}.length(), {min}, {max}, {unit:?})")
+                        format!("__rules.length({path}, {value}.length(), {min}, {max}, {unit:?})")
                     }
                     "Min" | "Max" if integer || float || !(text || counted || inner == "Bool") => {
                         let Some(bound) = argument("value", 0).map(source) else { continue };
@@ -1108,13 +1103,13 @@ impl Generator<'_> {
                         }
                         let bound = if float && !fractional { format!("{bound}.0") } else { bound };
                         let which = if name.name == "Min" { "atLeast" } else { "atMost" };
-                        format!("__rules.{which}({path:?}, {value}, {bound})")
+                        format!("__rules.{which}({path}, {value}, {bound})")
                     }
                     "Matches" if text => {
                         let Some(pattern) = argument("pattern", 0).map(source) else { continue };
-                        format!("__rules.matching({path:?}, {value}, {pattern})")
+                        format!("__rules.matching({path}, {value}, {pattern})")
                     }
-                    "Email" if text => format!("__rules.email({path:?}, {value})"),
+                    "Email" if text => format!("__rules.email({path}, {value})"),
                     _ => continue,
                 };
                 let check = match optional {
@@ -1194,8 +1189,8 @@ impl Generator<'_> {
                 for variant in &e.variants {
                     if let ast::VariantPayload::Unit = variant.payload {
                         out.push_str(&format!(
-                            "                {:?} => {name}.{}\n",
-                            variant_wire(variant),
+                            "                {} => {name}.{}\n",
+                            literal(&variant_wire(variant)),
                             variant.name.name
                         ));
                     }
@@ -1220,7 +1215,7 @@ impl Generator<'_> {
                 ));
                 for variant in &e.variants {
                     let path = format!("{name}.{}", variant.name.name);
-                    let key = format!("{:?}", variant_wire(variant));
+                    let key = literal(&variant_wire(variant));
                     match &variant.payload {
                         ast::VariantPayload::Unit => {}
                         ast::VariantPayload::Tuple(types) if types.len() == 1 => {
@@ -1375,8 +1370,8 @@ impl Generator<'_> {
                         (false, None) => notes(1, ordinal, 0, ""),
                         (false, Some(variant)) => notes(3, variant, ordinal, ""),
                     };
-                    let named =
-                        named(&f.annotations).map_or(String::new(), |name| format!(".externallyNamed({name:?})"));
+                    let named = named(&f.annotations)
+                        .map_or(String::new(), |name| format!(".externallyNamed({})", literal(&name)));
                     let hidden = if f.annotations.iter().any(|a| a.name.name == "secret") { ".hidden()" } else { "" };
                     let mut described = format!(
                         "{r}.FieldInfo.of({:?}, {ordinal}, {docs}, {}){annotated}",
@@ -1431,7 +1426,7 @@ impl Generator<'_> {
                         };
                         let annotated = if v.uses.is_empty() { String::new() } else { notes(2, ordinal, 0, "") };
                         let external = self::named(&v.annotations)
-                            .map_or(String::new(), |name| format!(".externallyNamed({name:?})"));
+                            .map_or(String::new(), |name| format!(".externallyNamed({})", literal(&name)));
                         format!(
                             "{r}.VariantInfo.of({name:?}, {ordinal}, {r}.VariantPayloadKind.{kind}, {elements}, {named}){annotated}{}{external}",
                             documented(docs(self.sources, v.name.span))

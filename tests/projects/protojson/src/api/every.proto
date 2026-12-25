@@ -50,7 +50,7 @@ message Every {
   google.protobuf.BoolValue wrapped_flag = 34;
   oneof choice { string picked_text = 35; Inner picked_inner = 36; }
   optional int32 maybe = 37;
-  string renamed = 38 [json_name = "otherName"];
+  string renamed = 38 [json_name = "other {name}"];
   double not_number = 39;
   float infinite = 40;
 }

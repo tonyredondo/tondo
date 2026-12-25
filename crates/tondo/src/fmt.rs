@@ -1713,7 +1713,7 @@ fn annotations(annotations: &[Annotation]) -> Doc {
     for annotation in annotations {
         let argument = match &annotation.argument {
             None => String::new(),
-            Some(AnnotationArg::Text(text)) => format!("({text:?})"),
+            Some(AnnotationArg::Text(text)) => format!("({})", crate::lexer::literal(text)),
             Some(AnnotationArg::Int(value)) => format!("({value})"),
         };
         parts.push(text(format!("@{}{argument}", annotation.name.name)));
@@ -1834,6 +1834,12 @@ mod tests {
             (
                 "pub fn createTemporaryDirectory(directory: String? = none, pattern: String = \"\"): String ! __fs.FsError {}\n",
                 "pub fn createTemporaryDirectory(\n    directory: String? = none,\n    pattern: String = \"\",\n): String ! __fs.FsError {}\n",
+            ),
+            // A text keeps its braces twice, where the language reads it and
+            // where the program does.
+            (
+                "type T={\n@name(\"in {{progress}}\")\na:Int\n@help(\"a {{b}}\") b:Int=f(\"{{c}}\")\n}\n@path(\"/{{id}}\")\nfn g(){}\n",
+                "type T = {\n    @name(\"in {{progress}}\")\n    a: Int\n    @help(\"a {{b}}\")\n    b: Int = f(\"{{c}}\")\n}\n\n@path(\"/{{id}}\")\nfn g() {}\n",
             ),
             ("pub const  Limit:Int=1<<4\nconst Name=\"x\"\n", "pub const Limit: Int = 1 << 4\n\nconst Name = \"x\"\n"),
             // The annotations of a trait stay, below its comment.

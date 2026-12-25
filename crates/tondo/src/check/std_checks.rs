@@ -201,7 +201,7 @@ impl<'a> Checker<'a> {
             );
             self.diags.warning("W1020", span, message);
             if let Some(near) = near.filter(|_| whole) {
-                self.diags.fix(format!("write `{near}`"), false, vec![(span, format!("\"{near}\""))]);
+                self.diags.fix(format!("write `{near}`"), false, vec![(span, crate::lexer::literal(near))]);
             }
         }
     }

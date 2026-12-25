@@ -102,6 +102,13 @@ pub enum StrPart {
     Expr(Span, Option<Span>),
 }
 
+/// A string literal that reads as `text`, for the code the toolchain
+/// writes: its braces twice, as one alone interpolates.
+pub fn literal(text: &str) -> String {
+    // Before the escapes, whose braces, as in `\u{200b}`, are their own.
+    format!("{:?}", text.replace('{', "{{").replace('}', "}}"))
+}
+
 /// A piece of a command literal (20.5).
 #[derive(Clone, Debug, PartialEq)]
 pub enum CommandPiece {
@@ -1461,6 +1468,23 @@ impl Lexer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A literal the toolchain writes reads as the text it was given.
+    #[test]
+    fn a_literal_reads_as_its_text() {
+        for text in
+            ["", "plain", "in {progress}", "{{}}", "}{", "a \"b\" \\ 'c'", "\n\r\t\0\x1b", "a\u{200b}{b}", "\u{301}é"]
+        {
+            let written = literal(text);
+            let mut sources = SourceMap::default();
+            let index = sources.add(std::path::Path::new("literal.to"), written.clone());
+            let mut diags = Diagnostics::default();
+            let tokens = lex(sources.file(index), None, &mut diags);
+            assert!(diags.list.is_empty(), "{written}: {}", diags.render(&sources));
+            let Tok::Str(parts) = &tokens[0].tok else { panic!("{written}: {:?}", tokens[0].tok) };
+            assert_eq!(*parts, [StrPart::Text(text.into())], "{written}");
+        }
+    }
 
     /// Braces that hold text, as JSON, read as text, with one error that
     /// gives the literal with them written twice; an interpolation inside

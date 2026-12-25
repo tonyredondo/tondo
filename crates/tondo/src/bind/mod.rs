@@ -9,6 +9,7 @@
 //! What has no Tondo form (`long double`, macros that are not values or
 //! calls) is listed at the end of the module.
 
+use crate::lexer::literal;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -2517,7 +2518,7 @@ impl<'c> Emitter<'c> {
                     format!("pub const {name}: {ty} = {text}")
                 }
                 Some(Value::Float(..)) => continue,
-                Some(Value::Text(text)) => format!("pub const {name}: String = {}", quote(&text)),
+                Some(Value::Text(text)) => format!("pub const {name}: String = {}", literal(&text)),
                 None => {
                     if let Some(pointer) = self.pointer_macro(&name, &m.body) {
                         self.used_values.insert(name);
@@ -2618,7 +2619,7 @@ impl Emitter<'_> {
             match Evaluator::new(self.c).value(arg) {
                 Some(Value::Int(n, _)) => values.push(n.to_string()),
                 Some(Value::Float(f, _)) => values.push(format!("{f:?}")),
-                Some(Value::Text(text)) => values.push(quote(&text)),
+                Some(Value::Text(text)) => values.push(literal(&text)),
                 None => {
                     self.skipped.push(format!("{name}: an argument `{}` this tool does not evaluate", spell(arg)));
                     return None;
@@ -2658,25 +2659,6 @@ fn spell(tokens: &[Token]) -> String {
         }
         out.push_str(&text);
     }
-    out
-}
-
-/// A string literal of Tondo for `text`.
-fn quote(text: &str) -> String {
-    let mut out = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '{' => out.push_str("\\{"),
-            '}' => out.push_str("\\}"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
     out
 }
 

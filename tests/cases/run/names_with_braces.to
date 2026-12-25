@@ -1,0 +1,55 @@
+// What an annotation, a comment or a header gives as text goes into the code
+// of a derive as that text: its braces are no interpolation, and a character
+// with no width keeps its escape.
+import std.console
+import std.json
+import std.reflect
+import std.validate
+
+/// A job, {as it is}, with a character of no width: ​.
+type Job = {
+    /// Its {state}.
+    @name("in {{progress}}")
+    @validate.Min(1)
+    running: Int
+    @name("{{tags}}")
+    tags: Array[String]
+    @name("a\u{200b}{{b}}")
+    note: String?
+    state: State
+}
+
+enum State {
+    @name("{{new}}")
+    New
+    @name("at {{step}}")
+    At(Int)
+}
+
+fn main(): !json.JsonError {
+    let job = Job { running: 2, tags: ["x"], note: "n", state: State.At(3) }
+    let text = json.encode(job)?
+    console.println(text.replace("\u{200b}", "_"))
+    let back: Job = json.decode(text)?
+    console.println("{back == job} {json.encode(State.New)?}")
+    let state: State = json.decode("\"{{new}}\"")?
+    console.println("{state}")
+    let small: Job ! json.JsonError = json.decode(text.replace(":2", ":0"))
+    console.println("{small}")
+    let missing: Job ! json.JsonError = json.decode("{{\"{{tags}}\": []}}")
+    console.println("{missing}")
+    let unknown: State ! json.JsonError = json.decode("\"{{old}}\"")
+    console.println("{unknown}")
+    let info = reflect.typeInfo[Job]()
+    console.println("{info.fields().map(f => f.externalName().replace("\u{200b}", "_"))}")
+    console.println("{info.fields()[0].docs() ?? "none"}")
+}
+
+// expect-stdout: {"in {progress}":2,"{tags}":["x"],"a_{b}":"n","state":{"at {step}":3}}
+// expect-stdout: true "{new}"
+// expect-stdout: New
+// expect-stdout: err(in {progress}: must be at least 1 at $ (line 1, column 71))
+// expect-stdout: err(missing field `in {progress}` at $ (line 1, column 15))
+// expect-stdout: err(unknown variant of `State`, which has `{new}`, `at {step}` at $ (line 1, column 8))
+// expect-stdout: [in {progress}, {tags}, a_{b}, state]
+// expect-stdout: Its {state}.

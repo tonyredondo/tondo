@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 #define SAMPLE_VERSION "1.2"
+#define SAMPLE_SHAPE "a{b}"
 #define SAMPLE_LIMIT 64
 #define SAMPLE_MASK 0xFFu
 #define SAMPLE_SHIFTED (1 << 4)

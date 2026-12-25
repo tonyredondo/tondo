@@ -6,6 +6,7 @@
 //! what a file says wrong is `E1911` at its line.
 
 use crate::diag::Diagnostics;
+use crate::lexer::literal;
 use crate::source::{SourceMap, Span};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -1256,7 +1257,7 @@ impl Translator<'_> {
         let syntax = self.file.syntax;
         let name = camel(&field.name);
         let renamed = match &field.json_name {
-            Some(json) if *json != name => format!(" @name({json:?})"),
+            Some(json) if *json != name => format!(" @name({})", literal(json)),
             _ => String::new(),
         };
         // Its name in the `.proto`, which JSON reads, when the field's is
@@ -1324,7 +1325,7 @@ impl Translator<'_> {
     /// The Tondo value of a proto2 default.
     fn default_value(&mut self, default: &Token, resolved: &Resolved, field: &Field) -> String {
         match (default, resolved.ty.as_str()) {
-            (Token::Text(text), "String") => format!("{text:?}").replace('{', "{{").replace('}', "}}"),
+            (Token::Text(text), "String") => literal(text),
             (Token::Text(text), "Array[Byte]") => {
                 format!("[{}]", text.chars().map(|c| (c as u32 & 0xff).to_string()).collect::<Vec<_>>().join(", "))
             }
@@ -1934,7 +1935,8 @@ fn descriptor_literal(name: &str, described: &Described, imports: &str) -> Strin
     let symbols: Vec<String> = described.symbols.iter().map(|s| format!("{s:?}")).collect();
     let bytes: Vec<String> = described.bytes.iter().map(u8::to_string).collect();
     format!(
-        "protobuf.FileDescriptor {{ name: {name:?}, symbols: [{}], bytes: [{}], imports: {imports} }}",
+        "protobuf.FileDescriptor {{ name: {}, symbols: [{}], bytes: [{}], imports: {imports} }}",
+        literal(name),
         symbols.join(", "),
         bytes.join(", ")
     )

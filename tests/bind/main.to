@@ -47,7 +47,7 @@ fn main() {
             "{ffi.fromCString(buffer)} {sample.sample_area(record)} {sample.sample_next(sample.SAMPLE_RED)}",
         )
         console.println(
-            "{sample.sample_renamed()} {sample.type_(41)} {sample.SAMPLE_VERSION} {sample.SAMPLE_BIG}",
+            "{sample.sample_renamed()} {sample.type_(41)} {sample.SAMPLE_VERSION} {sample.SAMPLE_SHAPE} {sample.SAMPLE_BIG}",
         )
         let negated = sample.sample_negate(sample.sample_number { as_float: 2.5 }, 1)
         let whole = sample.sample_negate(sample.sample_number { as_int: 7 }, 0)
