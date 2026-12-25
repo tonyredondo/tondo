@@ -1,0 +1,42 @@
+import std.sync
+import std.testing
+
+fn mapRounds(map: sync.Map[Int, Int], count: Int): Int {
+    var total = 0
+    for i in 0..count {
+        _ = map.insert(i % 16, i)
+        total += map.remove(i % 16) ?? 0
+    }
+    total
+}
+
+fn queueRounds(queue: sync.Queue[Int], count: Int): Int {
+    var total = 0
+    for i in 0..count {
+        queue.push(i)
+        total += queue.popFront() ?? 0
+    }
+    total
+}
+
+fn stackRounds(stack: sync.Stack[Int], count: Int): Int {
+    var total = 0
+    for i in 0..count {
+        stack.push(i)
+        total += stack.pop() ?? 0
+    }
+    total
+}
+
+// The collections tasks share, each value put in and taken out by one task:
+// what a removal costs with nobody else there, which keeps what it took out
+// until no reader can be on it. Each answer asserted here is also what
+// bench/go gives.
+test shared {
+    let map = sync.Map[Int, Int]()
+    assert(testing.bench("map insert remove 1000", () => mapRounds(map, 1000)) == 499_500)
+    let queue = sync.Queue[Int]()
+    assert(testing.bench("queue push pop 1000", () => queueRounds(queue, 1000)) == 499_500)
+    let stack = sync.Stack[Int]()
+    assert(testing.bench("stack push pop 1000", () => stackRounds(stack, 1000)) == 499_500)
+}

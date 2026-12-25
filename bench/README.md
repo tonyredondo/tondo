@@ -65,6 +65,13 @@ read with `?`, parsed and summed; records filtered, sorted and joined into
 a text; an order decoded from JSON, changed and encoded again; and a tree
 built, summed and let go of.
 
+The rows of `shared/` put a value in a collection that tasks share and take
+it out, a thousand times, by one task: `sync.Map` beside Go's own, and
+`sync.Queue` and `sync.Stack` beside a mutex over a slice, which Go's
+programs write as its library has neither. A removal keeps what it took out
+until no reader can be on it, which is what these rows are for; with one task
+their instructions repeat, where those of several depend on how they meet.
+
 The rows of `ffi/` call each side from C: a loop of C that calls a function
 given to it, from the benchmark's own thread, which in Tondo is a task's,
 and from threads that C starts and the runtime has never seen, and a call
