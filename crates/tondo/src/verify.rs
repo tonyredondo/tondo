@@ -13,6 +13,9 @@
 //!
 //! And each part a record, a tuple or a variant is made of has the type of
 //! its field.
+//!
+//! And nothing takes a call for one that never comes back when a cancelled
+//! task leaves what it calls.
 
 use crate::hir;
 use crate::mir::*;
@@ -39,7 +42,8 @@ pub fn verify(stage: &str, bodies: &[Body], types: &Types, sources: &SourceMap, 
         return;
     }
     let given = || bodies.iter().find_map(|body| Some((body, given_read(body)?))).filter(|_| stage == "lower" && !live);
-    if let Some((body, problem)) = problem(bodies, types, sources, live).or_else(given) {
+    let left = || left_without_a_way(bodies, types);
+    if let Some((body, problem)) = problem(bodies, types, sources, live).or_else(given).or_else(left) {
         let text = crate::mir_text::text(body, types, sources);
         panic!("the MIR of `{}` after {stage} {problem}\n{text}", body.name);
     }
@@ -62,6 +66,49 @@ fn problem<'a>(bodies: &'a [Body], types: &Types, sources: &SourceMap, live: boo
             .or_else(|| unwinds.then(|| rethrown_unchecked(body, types, held)).flatten())
             .or_else(|| limits.then(|| spawn_unchecked(body, unwinds)).flatten())
             .map(|problem| (body, problem))
+    })
+}
+
+/// Where the code ends right after a call that may come back: one of type
+/// `Never` gives nothing to go on with, but when its task is cancelled what
+/// it calls leaves by a way of its own (`CancelReturn`), and so has its
+/// caller to (11.15). A function value may be any function.
+fn left_without_a_way<'a>(bodies: &'a [Body], types: &Types) -> Option<(&'a Body, String)> {
+    let leaves = |statement: &Statement| {
+        matches!(statement, Statement::Assign(_, rvalue, _)
+            if matches!(**rvalue, Rvalue::Call(hir::Callee::Std(hir::StdFn::CancelReturn), _)))
+    };
+    let reached: Vec<Vec<bool>> = bodies.iter().map(crate::inline::reachable).collect();
+    let returns: Vec<bool> = bodies
+        .iter()
+        .zip(&reached)
+        .map(|(body, reached)| body.blocks.iter().zip(reached).any(|(b, &r)| r && b.stmts.iter().any(leaves)))
+        .collect();
+    let any = returns.contains(&true);
+    bodies.iter().zip(&reached).find_map(|(body, reached)| {
+        let ends = |block: &BlockData| match block.terminator {
+            Terminator::Goto(to) => {
+                let to = &body.blocks[to.0 as usize];
+                to.stmts.is_empty() && matches!(to.terminator, Terminator::Unreachable)
+            }
+            Terminator::Unreachable => true,
+            _ => false,
+        };
+        body.blocks.iter().enumerate().filter(|&(index, block)| reached[index] && ends(block)).find_map(
+            |(index, block)| {
+                let at = block.stmts.iter().position(|statement| {
+                    let Statement::Assign(place, rvalue, _) = statement else { return false };
+                    let never = || types.repr(body.place_ty(types, place)) == Ty::NEVER;
+                    match &**rvalue {
+                        Rvalue::Call(hir::Callee::Fn(id), _) => returns[id.0 as usize] && never(),
+                        Rvalue::CallIndirect(..) | Rvalue::CallOsr(..) => any && never(),
+                        _ => leaves(statement),
+                    }
+                })?;
+                let problem = "a call that comes back when its task is cancelled";
+                Some((body, format!("ends in b{index} after its statement {at}, {problem}")))
+            },
+        )
     })
 }
 
@@ -2123,6 +2170,39 @@ mod tests {
         assert_eq!(moved(|_| vec![]), None);
         let twice = moved(|p| vec![Statement::Release(Place::local(p))]);
         assert!(twice.as_ref().is_some_and(|found| found.contains("twice")), "{twice:?}");
+    }
+
+    /// A call of type `Never` of a function that a cancelled task leaves ends
+    /// the code only where its caller leaves too (`left_without_a_way`).
+    #[test]
+    fn a_call_that_a_cancelled_task_leaves_needs_a_way_out() {
+        use crate::hir::{Callee, FnId, StdFn};
+        let call = |target, callee| {
+            Statement::Assign(Place::local(target), Box::new(Rvalue::Call(callee, vec![])), Span::default())
+        };
+        let leaving = |to| call(to, Callee::Std(StdFn::CancelReturn));
+        // The second body calls the first, and what follows is `after`.
+        let calling = |leaves: bool, after: fn(Local) -> Vec<BlockData>| {
+            let called =
+                taking(|_, _, other| vec![block(leaves.then(|| leaving(other)).into_iter().collect(), back())]);
+            let mut caller = taking(|_, flag, other| {
+                let mut blocks = after(flag);
+                blocks[0].stmts.insert(0, call(other, Callee::Fn(FnId(0))));
+                blocks
+            });
+            *caller.locals.last_mut().unwrap() = Ty::NEVER;
+            left_without_a_way(&[called, caller], &Types::default()).map(|(_, problem)| problem)
+        };
+        let ends: fn(Local) -> Vec<BlockData> = |_| vec![block(vec![], Terminator::Unreachable)];
+        assert_eq!(calling(false, ends), None);
+        let found = calling(true, ends);
+        assert!(found.as_ref().is_some_and(|found| found.contains("comes back")), "{found:?}");
+        let on = calling(true, |_| vec![block(vec![], goto(1)), block(vec![], Terminator::Unreachable)]);
+        assert!(on.is_some());
+        let asked = calling(true, |flag| {
+            vec![block(vec![], branch(flag, 1, 2)), block(vec![], back()), block(vec![], Terminator::Unreachable)]
+        });
+        assert_eq!(asked, None);
     }
 
     /// A local read, or released again, after its release on a way that
