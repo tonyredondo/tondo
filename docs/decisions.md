@@ -18526,6 +18526,9 @@ delivers. A call that printed nothing reads one flag more.
 - A worker in a call of C is not at rest, as it was not before: what is printed
   while `main` waits in C for its threads comes once that call returns, or as
   the buffer fills.
+- A call into a library that waits leaves its task to the workers, and its
+  thread delivers what the call printed before it waits for its end, where they
+  all rest: nobody was told of it.
 
 ## A collection of cycles waits for nothing
 

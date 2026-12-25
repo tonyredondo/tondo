@@ -65,8 +65,9 @@ pub(super) fn park() {
 
 /// The last to stop, which waits with its worker, delivers what the program
 /// wrote, as a worker that finds nothing to do does (`work_loop`); and so
-/// does one that waits already, of what a thread of C printed since.
-fn delivers(queue: MutexGuard<'static, Queue>) -> MutexGuard<'static, Queue> {
+/// does one that waits already, of what a thread of C printed since, and a
+/// library's host whose call waits, of what it printed on that thread.
+pub(super) fn delivers(queue: MutexGuard<'static, Queue>) -> MutexGuard<'static, Queue> {
     if at_rest(&queue) < queue.workers || !crate::stdout_waits() {
         return queue;
     }

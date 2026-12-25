@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -1630,6 +1631,64 @@ fn a_library_that_stops_ends_a_cleanup_that_waits_for_a_task() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+}
+
+const ASKER: &str = r#"import std.console
+import std.time
+
+fn answers(out: Sender[String]) {
+    out.send(console.readLine() ?? "nobody")
+}
+
+/// Prints, once the task that reads has had time to rest and its worker
+/// with it, and waits for what that one reads.
+pub extern fn asker_ask() {
+    let (out, answer) = channel[String](1)
+    spawn detached answers(out)
+    let since = time.now()
+    var n = 0
+    for since.elapsed() < time.milliseconds(300) {
+        for _ in 0..100_000 { n = (n * 7 + 1) % 1_000_003 }
+    }
+    assert(n >= 0)
+    console.println("who is there?")
+    console.println("it is {answer.receive() ?? "nobody"}")
+}
+"#;
+
+const ASKS: &str = r#"#include <dlfcn.h>
+
+int main(int argc, char **argv) {
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    ((void (*)(void))dlsym(library, "asker_ask"))();
+    ((void (*)(void))dlsym(library, "asker_stop"))();
+    return 0;
+}
+"#;
+
+/// What a call of a library prints before it waits is delivered while it
+/// waits, with every worker at rest and nobody else to look: the answer comes
+/// only once the question was read.
+#[test]
+fn a_call_that_waits_delivers_what_it_printed() {
+    let dir = project("asker", ASKER);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("asks.c"), ASKS).unwrap();
+    let compiled = common::command("cc").args(["asks.c", "-o", "asks"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libasker.dylib" } else { "out/libasker.so" });
+    let said = dir.join("said");
+    let mut host = common::command(dir.join("asks"));
+    host.arg(&shared).stdin(Stdio::piped()).stdout(std::fs::File::create(&said).unwrap()).stderr(Stdio::piped());
+    let host = common::Started::new(host.spawn().unwrap());
+    let says = |text: &str| std::fs::read_to_string(&said).unwrap() == text;
+    common::until("the question of a call that waits", || says("who is there?\n").then_some(()));
+    let mut host = host.take();
+    host.stdin.take().unwrap().write_all(b"a friend\n").unwrap();
+    let run = common::ended(host, "a host whose call waits");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(says("who is there?\nit is a friend\n"));
 }
 
 const AGAIN: &str = r#"import std.console
