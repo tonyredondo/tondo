@@ -115,11 +115,19 @@ pub fn wait_foreign_calls() {
     }
 }
 
-/// Whether a call of C's runs on its thread's stack (`Task::native`), which
-/// each thread counts for itself.
+/// Whether a call of C's runs on its thread, which each counts for itself:
+/// most are in no other count (`Task::native`).
 fn calls_on_their_stacks() -> bool {
     let every = EVERY_KEPT.lock().unwrap_or_else(|e| e.into_inner());
     every.iter().any(|&kept| unsafe { &*(kept as *const Kept) }.calling.load(Ordering::Acquire))
+}
+
+/// Whether one of those calls has something to do: it computes, or is in a
+/// call of C of its own, and does not wait for a task or an event.
+pub(super) fn a_call_works() -> bool {
+    let every = EVERY_KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = every.iter().map(|&kept| unsafe { &*(kept as *const Kept) });
+    kept.any(|kept| kept.calling.load(Ordering::Acquire) && kept.waiting.load(Ordering::SeqCst) == 0)
 }
 
 /// The bounds of the stack of C's thread that `task`, a call of its
@@ -700,7 +708,8 @@ pub(crate) struct Kept {
     /// The bounds of the thread's own stack, once looked up.
     own_stack: Cell<(usize, usize)>,
     /// The block a call of C's on its stack is a task in, from one call to
-    /// the next (`Task::native`), and whether one runs now.
+    /// the next (`Task::native`), and whether one runs now on this thread,
+    /// there or as a task that leaves it if it waits, as a library's do.
     call: Cell<*mut std::mem::MaybeUninit<Task>>,
     pub(super) calling: AtomicBool,
     /// The numbers its calls take next, from a run the others do not.

@@ -98,14 +98,14 @@ pub(super) fn wait_pinned(task: *mut Task) {
     }
     // One worker has no other to run what it waits for: a thread stands in
     // for it meanwhile. A call of C's on that thread's stack needs the
-    // workers to run what it waits for. Either thread may be one of C's,
-    // which cannot call while it waits.
+    // workers to run what it waits for. Either thread may be one of C's, as
+    // that of a call into a library is, which cannot call while it waits.
     let standing_in = exploring().is_some().then(|| stand_in(state));
     let native = unsafe { (*task).native };
     if native {
         start_workers();
     }
-    let of_c = native || standing_in.is_some();
+    let of_c = native || standing_in.is_some() || kept().calling.load(Ordering::Relaxed);
     if of_c {
         kept().cannot_call();
     }

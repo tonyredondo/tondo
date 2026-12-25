@@ -19816,3 +19816,26 @@ ends the program under `--watch` as well.
 Refused: to look for C's frames by their addresses at every panic, as those
 eight calls are all that it keeps, and a program whose C calls back into it may
 nest deeper.
+
+## The scheduler's check holds the program's output too
+
+The library promises that what the program printed is delivered once it has
+nothing to do. Three programs broke that promise and no check named them: a
+line stayed unseen beside a worker that waited for the network, in a function
+that C called, and from a thread of C.
+
+`TONDO_CHECK_SCHEDULER=1` has an eleventh rule: output that waits while every
+worker rests, asleep, in the network's wait or waiting with its task inside a
+call of C, has the bounds of a ready task, 500 looks, or 5,000 once one was
+called or while the monitor is late. The monitor is in it because it is what
+calls a worker for the output of a thread of C. Output that a thread of the
+runtime already delivers, and that waits for its reader, is not counted: how
+long that takes is the reader's. Nor are the looks that find a call from a
+thread of C at work: what it printed waits for its end while it computes, as
+what a task printed does, for the program still has something to do.
+
+- A call from a thread of C that never returns, as one that runs an event loop,
+  keeps this rule quiet for as long as it runs, for the output of others too. It
+  is meant so: a worker held in a call of C is not at rest either.
+- A worker that waits with its task inside a call of C looks every 100 ms, so
+  what a thread of C prints meanwhile may take that long, well within the bound.

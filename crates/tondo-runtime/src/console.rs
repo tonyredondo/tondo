@@ -84,8 +84,9 @@ impl Output {
         }
         let mut bytes = self.taken();
         bytes.drain(..write_ready(fd, &bytes, asking));
-        if !bytes.is_empty() {
-            say_it_waits();
+        match bytes.is_empty() {
+            true => nothing_waits(),
+            false => say_it_waits(),
         }
         match self.drawn {
             0 => self.buffer = bytes,
@@ -450,6 +451,7 @@ type Held = std::sync::MutexGuard<'static, Output>;
 /// Delivers what waits in `out`, in writes of up to `part` bytes.
 fn deliver(turn: &Turn, mut out: Held, part: usize) {
     let bytes = out.taken();
+    nothing_waits();
     drop(send(turn, out, &bytes, part));
 }
 
@@ -558,6 +560,26 @@ fn say_it_waits() {
     STDOUT_WAITS.store(true, Ordering::Release);
 }
 
+/// Said under the output's lock by whoever took all of it to deliver: what
+/// is printed meanwhile comes after, and says that it waits.
+fn nothing_waits() {
+    STDOUT_WAITS.store(false, Ordering::SeqCst);
+}
+
+/// Who has the rest of the output, which waits for its reader
+/// (`flush_stdout_idle`): no thread; one of the runtime; or one, and the
+/// program rested again since it began a delivery.
+static REST: AtomicUsize = AtomicUsize::new(NOBODY);
+const NOBODY: usize = 0;
+const HANDED: usize = 1;
+const AGAIN: usize = 2;
+
+/// Whether output waits that nobody delivers: one that waits for its reader
+/// has a thread that does.
+pub(crate) fn stdout_unseen() -> bool {
+    STDOUT_WAITS.load(Ordering::SeqCst) && REST.load(Ordering::SeqCst) == NOBODY
+}
+
 /// Whether there is output to deliver, which says so once.
 pub(crate) fn stdout_waits() -> bool {
     STDOUT_WAITS.swap(false, Ordering::SeqCst)
@@ -616,12 +638,6 @@ pub(crate) fn errors_come_after() -> bool {
 /// that is recorded or replayed has its worker wait, for the same bytes at
 /// each delivery in both.
 pub(crate) fn flush_stdout_idle() {
-    /// No thread has the rest; one has; or one has, and the program rested
-    /// again since it began a delivery.
-    const NOBODY: usize = 0;
-    const HANDED: usize = 1;
-    const AGAIN: usize = 2;
-    static REST: AtomicUsize = AtomicUsize::new(NOBODY);
     if super::replay::on() {
         return flush_stdout();
     }

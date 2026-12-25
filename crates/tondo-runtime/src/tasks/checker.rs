@@ -109,6 +109,9 @@ pub(super) struct Look {
     pub(super) asleep_astray: isize,
     pub(super) added_past_rest: usize,
     pub(super) standing_in: usize,
+    /// Output waits, nobody delivers it, every worker rests and no call from
+    /// a thread of C has something to do.
+    pub(super) unseen: bool,
     /// The marks of slots whose worker runs a task, read under the queue's
     /// lock with the counts above: one for each held worker with another
     /// beside it. A worker lets its mark go before it sleeps, waits for the
@@ -235,6 +238,8 @@ pub(super) struct Watch {
     /// runtime added, or every worker, slept or waited for the network's
     /// events.
     owed: Option<Left>,
+    /// Since which look output has waited while every worker rested.
+    unseen: Option<Left>,
 }
 
 /// A rule broken: its headline, and the state under it.
@@ -253,7 +258,7 @@ fn shown(place: Place) -> String {
     }
 }
 
-/// The ten rules over one look more (16.14), with `given` workers.
+/// The eleven rules over one look more (16.14), with `given` workers.
 pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(usize) -> String) -> Option<Broken> {
     watch.look += 1;
     let now = watch.look;
@@ -528,6 +533,29 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
         });
     }
 
+    // Output that nobody delivers while every worker rests: the last to stop
+    // delivers it as it does, and what a call from a thread of C printed
+    // since has the monitor wake one as that call ends.
+    watch.unseen = look.unseen.then(|| Left::at(watch.unseen, look.coming(false) || away, now));
+    if let Some(unseen) = watch.unseen
+        && let Some(late) = unseen.late(now)
+    {
+        let (rule, why) = match late {
+            Late::Uncalled => ("output-while-idle", "nobody was called to deliver it (16.14)"),
+            Late::Called => (
+                "called-while-output",
+                "one was called, its time came or the monitor was to look: its thread did not run, or the wake did not reach it (16.14)",
+            ),
+        };
+        return Some(Broken {
+            rule,
+            headline: format!(
+                "what the program printed has waited for {} looks while every worker rested: {why}",
+                looks(unseen.since)
+            ),
+        });
+    }
+
     // The counts a wake for tasks goes by, which change with `idle` and
     // `resting_added` under the same hold of the lock: the workers asleep by
     // domain are all those asleep, and the added ones among them are no
@@ -659,6 +687,8 @@ pub(super) fn looked() -> Look {
         // runs a task (`lets_one_go`, `watch_held`): each slot's pair is
         // read here, and the report shows the pairs the rule counted.
         look.standing_in = super::foreign::standing_in();
+        look.unseen =
+            at_rest(&queue) >= queue.workers && crate::console::stdout_unseen() && !super::threads::a_call_works();
         pairs.extend(nexts().map(|next| (next.held.load(Ordering::SeqCst), next.free.load(Ordering::Relaxed))));
         look.marks = marks(&pairs);
         // Under it too, as a worker says that it is back before it stops
@@ -1300,6 +1330,28 @@ mod tests {
         let report = report_text(&broken, &called, &name);
         assert!(report.contains(", 2 called and not back, one past its time to wake,"), "{report}");
         assert!(report.ends_with("\ntimers: one due, which a worker at rest was to wake for"), "{report}");
+    }
+
+    /// Output that waits while every worker rests has a limit, longer once
+    /// one was called to look or while the monitor, which calls one for what
+    /// a thread of C printed, is late.
+    #[test]
+    fn output_left_while_every_worker_rests_breaks_the_eleventh_rule() {
+        let look = Look { unseen: true, idle: 2, workers: 2, ..Look::default() };
+        let broken = run(&look, 600, 2).expect("no rule broke");
+        assert_eq!(broken.rule, "output-while-idle");
+        assert!(broken.headline.starts_with("what the program printed has waited for 500 looks"), "{broken:?}");
+        assert_eq!(run(&look, 499, 2), None);
+        assert_eq!(run(&Look { unseen: false, ..look.clone() }, 6000, 2), None);
+        let called = Look { called: 1, ..look.clone() };
+        assert_eq!(run(&called, 4999, 2), None);
+        assert_eq!(run(&called, 5000, 2).map(|b| b.rule), Some("called-while-output"));
+        // The monitor's first looks without one of its own are its nap.
+        assert_eq!(run_still(&look, 549, 2).map(|b| b.rule), None);
+        assert_eq!(run_still(&look, 5000, 2).map(|b| b.rule), Some("called-while-output"));
+        // One asleep, with nobody to call it, is not late.
+        let asleep = Look { monitor_asleep: true, ..look };
+        assert_eq!(run_still(&asleep, 600, 2).map(|b| b.rule), Some("output-while-idle"));
     }
 
     /// One worker left, one task started and one retirement owed are said

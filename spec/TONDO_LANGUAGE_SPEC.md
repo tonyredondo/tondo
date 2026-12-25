@@ -7413,7 +7413,14 @@ que un proceso que el sistema detiene no rompe ninguna regla:
   llamado; ni cinco mil, si llega tarde;
 - un dominio marcado como buscado no sigue así quinientas miradas mientras todos
   los workers duermen, si nadie ha llamado a ninguno; ni cinco mil, si ya se
-  llamó a uno o pasó la hora a la que debía despertar y aún no ha vuelto.
+  llamó a uno o pasó la hora a la que debía despertar y aún no ha vuelto;
+- lo que el programa imprimió no sigue sin entregarse quinientas miradas
+  mientras todos los workers duermen, esperan los eventos de la red o esperan
+  dentro de una llamada de C, si nadie ha llamado a ninguno; ni cinco mil, si ya
+  se llamó a uno o pasó la hora a la que debía despertar y aún no ha vuelto, o si
+  el monitor llega tarde. Lo que ya se entrega y espera a quien lee la salida no
+  cuenta, ni cuentan las miradas en que un thread de C ejecuta una función del
+  programa y no espera dentro de ella.
 
 El monitor es el thread del runtime que mira qué retiene a los workers y pone
 otro donde hace falta. Llega tarde cuando le toca mirar, porque está despierto o

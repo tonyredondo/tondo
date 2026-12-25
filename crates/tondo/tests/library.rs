@@ -1836,6 +1836,80 @@ fn a_call_that_waits_delivers_what_it_printed() {
     assert!(says("who is there?\nit is a friend\n"));
 }
 
+const LINES: &str = r#"import std.console
+import std.time
+
+fn rests() {
+    time.sleep(time.hours(1))
+}
+
+/// Starts a task that rests, so that the scheduler is checked from here on.
+pub extern fn lines_start() {
+    spawn detached rests()
+}
+
+pub extern fn lines_print() {
+    console.println("a line")
+}
+
+/// Prints, and computes for longer than output may wait.
+pub extern fn lines_work() {
+    console.println("a line before the work")
+    let since = time.now()
+    var n = 0
+    for since.elapsed() < time.milliseconds(1500) {
+        for _ in 0..100_000 { n = (n * 7 + 1) % 1_000_003 }
+    }
+    assert(n >= 0)
+}
+"#;
+
+const PRINTER: &str = r#"#include <dlfcn.h>
+#include <stdio.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    ((void (*)(void))dlsym(library, "lines_start"))();
+    for (int turn = 0; turn < 2; turn++) {
+        ((void (*)(void))dlsym(library, "lines_print"))();
+        usleep(1500000);
+    }
+    ((void (*)(void))dlsym(library, "lines_work"))();
+    printf("the host goes on\n");
+    ((void (*)(void))dlsym(library, "lines_stop"))();
+    return 0;
+}
+"#;
+
+/// What a call of a library prints is delivered as the call returns, and the
+/// scheduler's check then finds nothing left to deliver, however long the host
+/// goes without another call. By the second call every worker rests, and none
+/// is to stop and look at the output again. A call that prints and computes on
+/// has something to do, and is let finish. Time is what is under test: the check
+/// allows half a second to output that waits.
+#[test]
+fn a_library_that_printed_leaves_nothing_to_deliver() {
+    let dir = project("lines", LINES);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("printer.c"), PRINTER).unwrap();
+    let compiled = common::command("cc").args(["printer.c", "-o", "printer"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/liblines.dylib" } else { "out/liblines.so" });
+    let mut host = common::command(dir.join("printer"));
+    host.arg(&shared).env("TONDO_CHECK_SCHEDULER", "1").stdout(Stdio::piped()).stderr(Stdio::piped());
+    let run = common::ended(host.spawn().unwrap(), "a host whose library printed");
+    let errors = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "a line\na line\na line before the work\nthe host goes on\n",
+        "{errors}"
+    );
+    assert!(run.status.success(), "{errors}");
+}
+
 const AGAIN: &str = r#"import std.console
 import std.time
 

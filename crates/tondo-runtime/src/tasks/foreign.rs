@@ -696,7 +696,10 @@ pub unsafe extern "C" fn tondo_rt_callback(
     if library.is_none() {
         FOREIGN_CALLS.fetch_add(1, Ordering::SeqCst);
     }
+    // On this thread until it ends or first waits.
+    kept.calling.store(true, Ordering::Release);
     run(task);
+    kept.calling.store(false, Ordering::Release);
     // The workers start when a call first waits: one that returns at once
     // needs none.
     if !call.done() {

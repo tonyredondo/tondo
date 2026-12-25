@@ -1,0 +1,72 @@
+// What a function that a thread of C calls printed waits for the end of that
+// call while it computes, as what a task printed does: every worker rests, but
+// the program still has something to do. The scheduler's own check, on in the
+// debug step, took it for output that nobody delivers.
+
+import std.console
+import std.ffi
+import std.sync
+import std.time
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+/// What the call from C is given.
+type Shared = {
+    /// Where main waits for it, on no worker.
+    meeting: sync.Barrier
+}
+
+/// Computes for `millis`, with no call that the runtime would hear. Time is
+/// what is under test: the check allows half a second.
+fn computes(millis: Int) {
+    let since = time.now()
+    var n = 0
+    for since.elapsed() < time.milliseconds(millis) {
+        for _ in 0..100_000 {
+            n = (n * 7 + 1) % 1_000_003
+        }
+    }
+    assert(n >= 0)
+}
+
+/// Prints once every worker rests, and has something to do still.
+unsafe fn prints(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let shared = ffi.fromContext[Shared](argument?)
+    computes(200)
+    console.println("printed")
+    computes(1200)
+    console.println("computed")
+    _ = shared.meeting.wait()
+    none
+}
+
+fn rests() {
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let shared = Shared { meeting: sync.Barrier(2) }
+    // While a task has a time to wait for, no worker looks for a deadlock,
+    // which delivers what waits.
+    let resting = spawn rests()
+    unsafe {
+        let context = ffi.context(shared)
+        let thread = ffi.allocate[UInt64]()
+        _ = pthread_create(thread, none, prints, context)
+        ffi.free(thread)
+        _ = shared.meeting.wait()
+        ffi.freeContext[Shared](context)
+    }
+    resting.cancel()
+    console.println("ended")
+}
+
+// expect-no-schedule: the virtual clock of an order stands still while a task computes
+// expect-stdout: printed
+// expect-stdout: computed
+// expect-stdout: ended
