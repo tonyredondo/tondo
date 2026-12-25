@@ -12795,15 +12795,26 @@ impl debug.View[Array[Int]] for Stack {
 
 type Holder = { name: String, stack: Stack }
 
+type Id = Int
+
+impl debug.View[String] for Id {
+    fn view(self): String {
+        "id {self.value}"
+    }
+}
+
 fn main() {
     let stack = Stack { top: some(3), below: [1, 2] }
     let holder = Holder { name: "h", stack: stack }
-    console.println("{stack.below.length()} {holder.name}")
+    let id = Id(7)
+    let ids = [id: [id]]
+    console.println("{stack.below.length()} {holder.name} {id.value} {ids.length()}")
 }
 "#;
 
 /// A type with a `debug.View` shows as its view, also inside another
-/// value, and its value as it is is at hand as `raw()`.
+/// value, and its value as it is is at hand as `raw()`. So does a newtype,
+/// whose value has no view.
 #[test]
 fn debugger_shows_views() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-views");
@@ -12817,7 +12828,7 @@ fn debugger_shows_views() {
         .spawn()
         .unwrap();
     let script =
-        "break viewed.to:20\ncontinue\nlocals\nprint stack[2]\nprint stack.raw().top\nchildren stack\ncontinue\n";
+        "break viewed.to:30\ncontinue\nlocals\nprint stack[2]\nprint stack.raw().top\nchildren stack\ncontinue\n";
     std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
     drop(child.stdin.take());
     let output = child.wait_with_output().unwrap();
@@ -12826,6 +12837,8 @@ fn debugger_shows_views() {
     let locals = lines.iter().find_map(|l| l["locals"].as_array()).unwrap();
     assert_eq!((&locals[0]["value"], &locals[0]["viewed"]), (&json!("[1, 2, 3]"), &json!(true)));
     assert_eq!(locals[1]["value"], "Holder { name: \"h\", stack: [1, 2, 3] }");
+    assert_eq!((&locals[2]["value"], &locals[2]["viewed"]), (&json!("\"id 7\""), &json!(true)));
+    assert_eq!(locals[3]["value"], "[\"id 7\": [\"id 7\"]]");
     let printed: Vec<(&str, &str)> = lines
         .iter()
         .filter(|l| l["name"].is_string())

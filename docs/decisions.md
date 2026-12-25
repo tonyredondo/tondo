@@ -5102,8 +5102,8 @@ nothing hides by itself: `@secret`, on a field or a type, says it, and
 
 The mark lives in Show glue alone, so every tool that prints a value gets it at
 once, and a part cannot be opened because parts are read from the text. A
-newtype shares its representation's glue, so Show of a secret type goes to one
-glue of its own. What the mark cannot follow is a plain `String`: a string does
+newtype shares its representation's Show, but for one with a `debug.View`, so
+Show of a secret type goes to one glue of its own. What the mark cannot follow is a plain `String`: a string does
 not know whose it is, so a debug dump of a program with secrets leaves out the
 text of its objects, and a field's value copied to a binding shows there. That
 is why the guide says to prefer the type.
@@ -20133,3 +20133,19 @@ and 0.7% by its path.
 A block whose deadline passed is another matter: its calls that need no wait go
 on, as before (`docs/pending.md`, "The deadline of a `within` does not stop a
 loop whose calls never wait").
+
+## A newtype shows as itself in whatever holds it
+
+The code that shows a value inside another was made once for each
+representation, and a newtype has that of what it is made of. So `"{d}"` of a
+`Duration` was `1s` and `"{[d]}"` was `[1000000000]`, and a newtype with an
+`impl Display` of its own lost it in an array, a set, a map, a `join`, a record,
+an enum's data and the sides of an `assert`. The debugger lost a newtype's
+`debug.View` everywhere, and gave the value it is made of.
+
+The code is now made for the type, for `Display` always and for the debugger
+when the type has a view. What counts, compares and releases a value goes on
+being made for the representation, which decides it. So does the debugger's view
+of a newtype that has none: it would be the same code. An array, a map or a
+record of newtypes was already a type of its own, so what is added is one
+function for each newtype that is shown inside another value.

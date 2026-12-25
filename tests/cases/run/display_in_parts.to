@@ -1,0 +1,96 @@
+import std.console
+import std.fs
+import std.process
+import std.time
+
+// A type that shows its own way shows the same alone and in whatever holds
+// it, also when it is a newtype, which lies in memory as what it is made of.
+
+type Span = Int
+
+impl Display for Span {
+    fn display(self): String {
+        "S{self.value}"
+    }
+}
+
+type Tags = Array[String]
+
+impl Display for Tags {
+    fn display(self): String {
+        "#{self.value.join("#")}"
+    }
+}
+
+type Held[T] = {
+    x: T
+}
+
+enum Boxed[T] {
+    Full(T)
+    Named { x: T }
+}
+
+fn all[T: Display](name: String, v: T) {
+    let maybe: T? = v
+    let good: T ! String = ok(v)
+    let bad: String ! T = err(v)
+    let deep: Array[T?] = [v, none]
+    console.println("{name}: {v} {[v]} {maybe} {(v, 1)} {good} {bad}")
+    console.println(
+        "  {["k": v]} {deep} {[[v]]} {Held { x: v }} {Boxed.Full(v)} {Boxed.Named { x: v }}",
+    )
+    console.println("  {[Held { x: v }]} {[(v, v)]} |{[v]:>24}| {[v].join(",")}")
+}
+
+fn main() {
+    all("span", Span(3))
+    all("tags", Tags(["a", "b"]))
+    all("duration", time.seconds(1))
+    all(
+        "date",
+        time.DateTime { year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 5, nanosecond: 0 },
+    )
+    all("error", fs.FsError.NotFound)
+    all("time error", time.TimeError.UnknownZone)
+    all("process", process.ProcessError.NotFound)
+    let either: Int | time.Duration = time.seconds(2)
+    let other: Int | Span = Span(4)
+    console.println("{[either]} {[other]}")
+    console.println(
+        "{Set[Span(5)]} {[Span(6): 1]} {Set[time.seconds(1)]} {[time.seconds(1): time.seconds(2)]}",
+    )
+    let failed = recover { assert([Span(7)] == [Span(8)], "{[Span(9)]}") }
+    match failed {
+        ok(_) => console.println("no panic")
+        err(p) => console.println(p.message)
+    }
+}
+
+// expect-stdout: span: S3 [S3] some(S3) (S3, 1) ok(S3) err(S3)
+// expect-stdout:   [k: S3] [some(S3), none] [[S3]] Held { x: S3 } Full(S3) Named { x: S3 }
+// expect-stdout:   [Held { x: S3 }] [(S3, S3)] |                    [S3]| S3
+// expect-stdout: tags: #a#b [#a#b] some(#a#b) (#a#b, 1) ok(#a#b) err(#a#b)
+// expect-stdout:   [k: #a#b] [some(#a#b), none] [[#a#b]] Held { x: #a#b } Full(#a#b) Named { x: #a#b }
+// expect-stdout:   [Held { x: #a#b }] [(#a#b, #a#b)] |                  [#a#b]| #a#b
+// expect-stdout: duration: 1s [1s] some(1s) (1s, 1) ok(1s) err(1s)
+// expect-stdout:   [k: 1s] [some(1s), none] [[1s]] Held { x: 1s } Full(1s) Named { x: 1s }
+// expect-stdout:   [Held { x: 1s }] [(1s, 1s)] |                    [1s]| 1s
+// expect-stdout: date: 2026-01-02T03:04:05Z [2026-01-02T03:04:05Z] some(2026-01-02T03:04:05Z) (2026-01-02T03:04:05Z, 1) ok(2026-01-02T03:04:05Z) err(2026-01-02T03:04:05Z)
+// expect-stdout:   [k: 2026-01-02T03:04:05Z] [some(2026-01-02T03:04:05Z), none] [[2026-01-02T03:04:05Z]] Held { x: 2026-01-02T03:04:05Z } Full(2026-01-02T03:04:05Z) Named { x: 2026-01-02T03:04:05Z }
+// expect-stdout:   [Held { x: 2026-01-02T03:04:05Z }] [(2026-01-02T03:04:05Z, 2026-01-02T03:04:05Z)] |  [2026-01-02T03:04:05Z]| 2026-01-02T03:04:05Z
+// expect-stdout: error: not found [not found] some(not found) (not found, 1) ok(not found) err(not found)
+// expect-stdout:   [k: not found] [some(not found), none] [[not found]] Held { x: not found } Full(not found) Named { x: not found }
+// expect-stdout:   [Held { x: not found }] [(not found, not found)] |             [not found]| not found
+// expect-stdout: time error: unknown zone [unknown zone] some(unknown zone) (unknown zone, 1) ok(unknown zone) err(unknown zone)
+// expect-stdout:   [k: unknown zone] [some(unknown zone), none] [[unknown zone]] Held { x: unknown zone } Full(unknown zone) Named { x: unknown zone }
+// expect-stdout:   [Held { x: unknown zone }] [(unknown zone, unknown zone)] |          [unknown zone]| unknown zone
+// expect-stdout: process: not found [not found] some(not found) (not found, 1) ok(not found) err(not found)
+// expect-stdout:   [k: not found] [some(not found), none] [[not found]] Held { x: not found } Full(not found) Named { x: not found }
+// expect-stdout:   [Held { x: not found }] [(not found, not found)] |             [not found]| not found
+// expect-stdout: [2s] [S4]
+// expect-stdout: Set[S5] [S6: 1] Set[1s] [1s: 2s]
+// expect-stdout: [S9]
+// expect-stdout:   condition: [Span(7)] == [Span(8)]
+// expect-stdout:   left:  [S7]
+// expect-stdout:   right: [S8]

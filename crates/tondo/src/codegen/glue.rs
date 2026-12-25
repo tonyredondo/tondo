@@ -34,16 +34,6 @@ pub(super) enum Glue {
     Secret,
 }
 
-/// Which glue function serves `kind` for `ty`: one for all that a type's
-/// representation decides, and one for what is secret, which a newtype's
-/// representation would lose.
-pub(super) fn glue_key(types: &Types, kind: Glue, ty: Ty) -> (Glue, Ty) {
-    match kind {
-        Glue::Show | Glue::ShowRaw if types.secret(ty) => (Glue::Secret, Ty::UNIT),
-        _ => (kind, types.repr(ty)),
-    }
-}
-
 /// Defines a glue function: retain, release or compare values of `ty` given
 /// their addresses.
 /// What `tondo asm` names glue by: what it does and the type it is of, as
@@ -617,9 +607,22 @@ impl Codegen<'_> {
         id
     }
 
+    /// Which glue function serves `kind` for `ty`: one for all that a type's
+    /// representation decides, and one for what is secret. What a type says of
+    /// how it shows, its `Display` or its `debug.View`, is the type's own: its
+    /// representation has none, or another.
+    fn glue_key(&self, kind: Glue, ty: Ty) -> (Glue, Ty) {
+        match kind {
+            Glue::Show | Glue::ShowRaw if self.types.secret(ty) => (Glue::Secret, Ty::UNIT),
+            Glue::Display | Glue::DisplayFrom(_) => (kind, ty),
+            Glue::Show if self.views.contains_key(&ty) => (kind, ty),
+            _ => (kind, self.types.repr(ty)),
+        }
+    }
+
     /// The glue function of `kind` for values of type `ty`, defined later.
     pub(super) fn glue(&mut self, kind: Glue, ty: Ty) -> FuncId {
-        let (kind, ty) = glue_key(self.types, kind, ty);
+        let (kind, ty) = self.glue_key(kind, ty);
         let id = self.glue_made(kind, ty);
         // What shows a value to a debugger is no call of the code's.
         if let Some(live) = &mut self.live
