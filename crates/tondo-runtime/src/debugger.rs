@@ -990,15 +990,5 @@ pub(crate) fn start_stopped() {
     if TABLE.get().is_none() || !WAIT.load(Ordering::Relaxed) {
         return;
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !attached() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    // The debugger's `attach` made the stop at the start; it may have gone
-    // on already.
-    let mut state = state();
-    BEFORE_MAIN.store(false, Ordering::Relaxed);
-    while state.stopped.as_ref().is_some_and(|stop| stop.site == usize::MAX) {
-        state = RESUMED.wait(state).unwrap_or_else(|e| e.into_inner());
-    }
+    commands::wait_before_main(std::time::Duration::from_secs(5));
 }

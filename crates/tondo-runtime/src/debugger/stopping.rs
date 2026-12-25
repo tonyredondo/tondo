@@ -356,6 +356,8 @@ pub(crate) fn child_started(pid: u32, program: &str, recording: Option<&std::pat
     tell(&format!("{{\"child\":{{\"pid\":{pid},\"program\":{}{recording}}}}}", quoted(program)));
 }
 pub(super) static BEFORE_MAIN: AtomicBool = AtomicBool::new(true);
+/// A debugger came before `main`, whether or not it is still there.
+pub(super) static CAME: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())

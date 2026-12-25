@@ -18,25 +18,47 @@ pub(crate) fn attach(client: &UnixStream) -> String {
     *slot = client.try_clone().ok();
     CLIENT_FD.store(client.as_raw_fd(), Ordering::Relaxed);
     drop(slot);
-    // A program that waits for the debugger stands still before `main`
-    // from now on, until it says go on.
-    if WAIT.load(Ordering::Relaxed) && BEFORE_MAIN.load(Ordering::Relaxed) {
-        let stop = Stop {
-            task: 1,
-            site: usize::MAX,
-            frame: 0,
-            bounds: (0, 0),
-            addresses: 0,
-            alive: 0,
-            pc: 0,
-            within: false,
-            why: "start".into(),
-        };
-        tell(&stopped_event(&stop));
-        state().stopped = Some(stop);
-    }
+    hold_before_main();
     tools::listen(tools::DEBUGGER, true);
     format!("{{\"debugging\":true,\"lines\":{}}}", table.sites.len())
+}
+
+/// A program that waits for the debugger stands still before `main` from now
+/// on, until it says go on or goes away.
+fn hold_before_main() {
+    let mut state = state();
+    if !WAIT.load(Ordering::Relaxed) || !BEFORE_MAIN.load(Ordering::Relaxed) {
+        return;
+    }
+    let stop = Stop {
+        task: 1,
+        site: usize::MAX,
+        frame: 0,
+        bounds: (0, 0),
+        addresses: 0,
+        alive: 0,
+        pc: 0,
+        within: false,
+        why: "start".into(),
+    };
+    let event = stopped_event(&stop);
+    state.stopped = Some(stop);
+    CAME.store(true, Ordering::Relaxed);
+    RESUMED.notify_all();
+    drop(state);
+    tell(&event);
+}
+
+/// Waits for the debugger for `most` at most, then for as long as it holds
+/// the program before `main`.
+#[cfg_attr(not(tondo_staticlib), allow(dead_code))]
+pub(super) fn wait_before_main(most: std::time::Duration) {
+    let (mut state, _) =
+        RESUMED.wait_timeout_while(state(), most, |_| !CAME.load(Ordering::Relaxed)).unwrap_or_else(|e| e.into_inner());
+    BEFORE_MAIN.store(false, Ordering::Relaxed);
+    while state.stopped.as_ref().is_some_and(|stop| stop.site == usize::MAX) {
+        state = RESUMED.wait(state).unwrap_or_else(|e| e.into_inner());
+    }
 }
 
 /// The debugger went away: the program goes on as if it never came.
@@ -1825,6 +1847,31 @@ pub(super) fn quoted(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A program under `tondo debug` waits for the debugger to come, and one
+    /// that came and left before it looked has come: it goes on, and does not
+    /// wait as long as for one that never comes.
+    #[test]
+    fn a_debugger_that_came_and_left_is_waited_for_no_more() {
+        WAIT.store(true, Ordering::Relaxed);
+        hold_before_main();
+        assert!(state().stopped.is_some());
+        detach();
+        assert!(state().stopped.is_none());
+        let (says, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            wait_before_main(std::time::Duration::from_secs(24 * 3600));
+            says.send(()).unwrap();
+        });
+        // Only the bound of a wait that does not end.
+        assert!(ended.recv_timeout(std::time::Duration::from_secs(60)).is_ok());
+        // Nor is one that comes now held before `main`.
+        hold_before_main();
+        assert!(state().stopped.is_none());
+        WAIT.store(false, Ordering::Relaxed);
+    }
+
     /// Memory goes through the pipe whole from near the end of a page, where
     /// a short piece comes first: a pipe of macOS stays as small as its first
     /// write once the pipes of the system hold 16 MiB, and the thread that
