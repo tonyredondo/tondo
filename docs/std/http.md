@@ -2666,10 +2666,11 @@ pub fn Server.stop(self, grace: time.Duration = time.seconds(30))
 Stops taking connections and waits until the server stopped: each
 connection open ends the requests it has, those that arrived too, and
 closes, with a GOAWAY on HTTP/2; after `grace`, those left close as
-they are. In a `defer` it has all of `grace` too, also when a panic ends
-the program, and with it those requests. To drain on a signal, serve with
-`App.listen` or call `Server.wait`: in a `defer`, the end of the program
-has already cancelled the handlers.
+they are. Called again as it drains, a shorter `grace` holds. In a `defer`
+it has all of `grace` too, also when a panic ends the program, and with it
+those requests. To drain on a signal, serve with `App.listen` or call
+`Server.wait`: in a `defer`, the end of the program has already cancelled
+the handlers.
 
 ### Tls
 

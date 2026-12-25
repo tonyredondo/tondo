@@ -1,0 +1,82 @@
+// A server that drains is stopped again: the shorter `grace` holds, whichever
+// came first, each `stop` comes back once the server has ended, and one after
+// that at once (standard library 20.1).
+
+import std.console
+import std.diagnostics
+import std.http
+import std.time
+
+fn main(): !http.HttpError {
+    let (sooner, ended) = channel[Unit](1)
+    let server = busy()?
+    spawn detached drain(server, time.minutes(10), sooner)
+    settle()
+    server.stop(grace: time.milliseconds(0))
+    _ = ended.receive()
+    console.println("a shorter one ends both")
+    // Time is what is under test: the first grace is the one that passes.
+    let (first, over) = channel[Unit](1)
+    let other = busy()?
+    spawn detached drain(other, time.milliseconds(300), first)
+    settle()
+    other.stop(grace: time.minutes(10))
+    _ = over.receive()
+    console.println("a longer one does not lengthen it")
+    other.stop(grace: time.minutes(10))
+    console.println("nor waits once it ended")
+}
+
+// A server with a request under way that does not end.
+fn busy(): http.Server ! http.HttpError {
+    let (answering, began) = channel[Unit](1)
+    var app = http.App()
+    app.get(
+        "/",
+        (_) {
+            answering.send(())
+            time.sleep(time.minutes(10))
+            http.Reply.text("finished")
+        },
+    )
+    let server = app.start()?
+    spawn detached get(server.url())
+    _ = began.receive()
+    server
+}
+
+fn get(url: String) {
+    _ = http.get(url)
+}
+
+fn drain(server: http.Server, grace: time.Duration, stopped: Sender[Unit]) {
+    server.stop(grace: grace)
+    stopped.send(())
+}
+
+fn settle() {
+    for not othersWait() {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+// Whether every other task waits: on one worker, none is ready to run. One
+// that runs where the machine stopped it is not ready, but has a worker put
+// beside its own.
+fn othersWait(): Bool {
+    var ready = 0
+    var workers = 0
+    for metric in diagnostics.metrics() {
+        match metric.name {
+            "tasks.ready" => ready = metric.value
+            "workers.total" => workers = metric.value
+            _ => {}
+        }
+    }
+    ready == 0 and workers == 1
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: a shorter one ends both
+// expect-stdout: a longer one does not lengthen it
+// expect-stdout: nor waits once it ended

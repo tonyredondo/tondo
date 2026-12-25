@@ -1619,12 +1619,15 @@ pub extern "C" fn tondo_rt_http_server_address(
 
 /// Stops accepting connections and drains those open: each ends the
 /// requests it has and closes, and after `grace` milliseconds those left
-/// close as they are.
+/// close as they are. Asked again as it drains, the shorter of what is left
+/// of each `grace` holds.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_server_stop(server: *mut NativeObject, grace: i64) {
     let Some(server) = native::get::<Server>(server) else { return };
     if let Some(life) = server.life.clone() {
+        let mut closed = false;
         let draining = life.phase.send_if_modified(|phase| {
+            closed = *phase == Phase::Closed;
             let serving = *phase == Phase::Serving;
             if serving {
                 *phase = Phase::Draining;
@@ -1635,6 +1638,8 @@ pub extern "C" fn tondo_rt_http_server_stop(server: *mut NativeObject, grace: i6
             // The port is free once `stop` returns, for a server that takes
             // it again or a client that must find it closed.
             drop(lock(&server.listening).take());
+        }
+        if !closed {
             runtime().spawn(async move {
                 let grace = std::time::Duration::from_millis(grace.max(0) as u64);
                 let mut open = life.open.subscribe();
