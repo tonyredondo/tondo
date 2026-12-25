@@ -1083,6 +1083,13 @@ mod tests {
         let writer = OwnedFd::from(writer);
         let own = unsafe { OwnedFd::from_raw_fd(libc::dup(1)) };
         assert_eq!(unsafe { libc::dup2(writer.as_raw_fd(), 1) }, 1);
+        // Read from the first round: a pipe of macOS takes 512 bytes and no
+        // more once the pipes of the system hold 16 MiB.
+        let reading = std::thread::spawn(move || {
+            let mut read = String::new();
+            reader.read_to_string(&mut read).unwrap();
+            read
+        });
         for round in 0..ROUNDS {
             stdout().region.push((7, format!("text {round}")));
             let held = turn();
@@ -1102,8 +1109,7 @@ mod tests {
         }
         assert_eq!(unsafe { libc::dup2(own.as_raw_fd(), 1) }, 1);
         drop(writer);
-        let mut read = String::new();
-        reader.read_to_string(&mut read).unwrap();
+        let read = reading.join().unwrap();
         assert_eq!(read, (0..ROUNDS).map(|round| format!("text {round}\n")).collect::<String>());
     }
 
