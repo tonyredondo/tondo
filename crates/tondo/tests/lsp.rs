@@ -972,12 +972,14 @@ fn navigates_calls_types_and_structure() {
     );
     assert_eq!(edits.as_array().unwrap().len(), 1, "{edits}");
     assert_eq!(edits[0]["newText"], "fn area(width: Int, height: Int): Int {\n");
+    let sample = "\nconst Sample: String = \"\"\"\nimport app.shapes\n\"\"\"\n";
     editor.notify(
         "textDocument/didChange",
-        json!({ "textDocument": { "uri": uri, "version": 3 }, "contentChanges": [{ "text": SHAPED }] }),
+        json!({ "textDocument": { "uri": uri, "version": 3 }, "contentChanges": [{ "text": format!("{SHAPED}{sample}") }] }),
     );
 
-    // The folder of a module renamed: its import and its uses follow.
+    // The folder of a module renamed: its import and its uses follow, and a
+    // text of the program that reads as an import stays.
     let renamed = editor.request(
         "workspace/willRenameFiles",
         json!({ "files": [{ "oldUri": format!("file://{}", dir.join("src/shapes").display()), "newUri": format!("file://{}", dir.join("src/figures").display()) }] }),

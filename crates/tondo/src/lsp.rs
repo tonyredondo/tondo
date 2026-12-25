@@ -1782,15 +1782,16 @@ impl Server {
         let source = analyzed.analysis.sources.file(file);
         let at = (offset - source.base) as usize;
         let start = source.text[..at].rfind('\n').map_or(0, |i| i + 1);
-        let line = source.text[start..].lines().next()?;
-        let path = line.strip_prefix("import ")?.split_whitespace().next()?;
+        let imports = crate::source::imports(&source.text);
+        let import = imports.iter().find(|import| import.start == start)?;
+        let path = import.path;
         let sources = &analyzed.analysis.sources;
         let target = (0..sources.len()).find(|&i| {
             let candidate = sources.file(i);
             candidate.module == path && analyzed.paths[i].is_some()
         });
-        let span = Span::new(source.base + start as u32 + 7, source.base + (start + 7 + path.len()) as u32);
-        Some((analyzed, path.to_string(), target, span))
+        let start = source.base + import.at as u32;
+        Some((analyzed, path.to_string(), target, Span::new(start, start + path.len() as u32)))
     }
 
     /// What a hover says, and what the dump the editor has open held in the
@@ -2050,17 +2051,8 @@ impl Server {
         let receiver_start = after_last(&text[..dot], |c: char| !(c.is_alphanumeric() || c == '_'));
         let receiver = &text[receiver_start..dot];
         // A standard module the file imports.
-        let imported = text.lines().filter_map(|line| line.strip_prefix("import ")).find_map(|rest| {
-            let mut words = rest.split_whitespace();
-            let path = words.next()?;
-            let alias = match (words.next(), words.next()) {
-                (Some("as"), Some(alias)) => alias,
-                _ => path.rsplit('.').next()?,
-            };
-            (alias == receiver).then_some(path)
-        });
-        if let Some(module) = imported {
-            return crate::api::function_doc(module, name);
+        if let Some(import) = crate::source::imports(text).iter().find(|import| import.name == receiver) {
+            return crate::api::function_doc(import.path, name);
         }
         // A value: its type's member.
         let index = analyzed.analysis.index.as_ref()?;
@@ -4872,16 +4864,7 @@ pub(crate) fn after_last(text: &str, stops: impl Fn(char) -> bool) -> usize {
 /// The names a file imports modules under: `json` for `import std.json`,
 /// `j` for `import std.json as j`.
 fn imports(text: &str) -> HashMap<String, String> {
-    text.lines()
-        .filter_map(|line| {
-            let rest = line.trim().strip_prefix("import ")?;
-            let (path, alias) = match rest.split_once(" as ") {
-                Some((path, alias)) => (path.trim(), alias.trim()),
-                None => (rest.trim(), rest.trim().rsplit('.').next()?),
-            };
-            Some((alias.to_string(), path.to_string()))
-        })
-        .collect()
+    crate::source::imports(text).iter().map(|import| (import.name.to_string(), import.path.to_string())).collect()
 }
 
 /// `text` with each `name.` that starts a path as `there` has it, if it does.
@@ -5096,15 +5079,17 @@ impl Server {
         let sources = &analyzed.analysis.sources;
         let mut links = Vec::new();
         let mut start = 0;
+        let imports = crate::source::imports(text);
         for line in text.split_inclusive('\n') {
             let range = |from: usize, to: usize| json!({ "start": position(text, start + from, self.units), "end": position(text, start + to, self.units) });
-            if let Some(module) = line.strip_prefix("import ").and_then(|rest| rest.split_whitespace().next()) {
+            if let Some(import) = imports.iter().find(|import| import.start == start) {
+                let (module, at) = (import.path, import.at - start);
                 let target =
                     (0..sources.len()).find(|&i| sources.file(i).module == module && analyzed.paths[i].is_some());
                 if let Some(target) = target.and_then(|i| analyzed.paths[i].as_ref()) {
                     let tooltip = format!("Open the module `{module}`");
                     links.push(
-                        json!({ "range": range(7, 7 + module.len()), "target": self.uri(target), "tooltip": tooltip }),
+                        json!({ "range": range(at, at + module.len()), "target": self.uri(target), "tooltip": tooltip }),
                     );
                 }
             }
@@ -5542,17 +5527,13 @@ impl Server {
                     continue;
                 }
                 let uri = self.uri(path);
-                let mut offset = 0;
-                for line in file.text.split_inclusive('\n') {
-                    if let Some(rest) = line.strip_prefix("import ")
-                        && let Some(after) = rest.strip_prefix(module.as_str())
-                        && (after.starts_with('.') || after.trim().is_empty() || after.starts_with(' '))
-                    {
-                        let start = offset + "import ".len();
+                for import in crate::source::imports(&file.text) {
+                    let after = import.path.strip_prefix(module.as_str());
+                    if after.is_some_and(|after| after.is_empty() || after.starts_with('.')) {
+                        let start = import.at;
                         let range = json!({ "start": position(&file.text, start, self.units), "end": position(&file.text, start + module.len(), self.units) });
                         changes.entry(uri.clone()).or_default().push(json!({ "range": range, "newText": renamed_to }));
                     }
-                    offset += line.len();
                 }
             }
             // The names the module is used by, where it is imported as itself.

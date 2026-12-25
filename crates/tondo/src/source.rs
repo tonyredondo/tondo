@@ -65,39 +65,73 @@ pub fn first_import(text: &str) -> usize {
     place
 }
 
+/// An import of a file.
+pub struct Imported<'t> {
+    /// Where its line starts, and where the next one does.
+    pub start: usize,
+    pub end: usize,
+    /// Where its path starts.
+    pub at: usize,
+    pub path: &'t str,
+    /// What the file calls the module: its alias, or the last segment.
+    pub name: &'t str,
+}
+
+/// The imports of a file, which come before all else but comments (6.2): a
+/// line further on that starts as one is of a text, or of code that does not
+/// compile.
+pub fn imports(text: &str) -> Vec<Imported<'_>> {
+    let (mut found, mut end, mut comments) = (Vec::new(), 0, 0);
+    'lines: for line in text.split_inclusive('\n') {
+        let start = end;
+        end += line.len();
+        let mut rest = line.trim_start();
+        while comments > 0 || rest.starts_with("/*") {
+            let Some(at) = rest.find("*/").into_iter().chain(rest.find("/*")).min() else { continue 'lines };
+            if rest[at..].starts_with("/*") {
+                comments += 1
+            } else {
+                comments -= 1
+            }
+            rest = rest[at + 2..].trim_start();
+        }
+        if let Some(written) = rest.strip_prefix("import ") {
+            let written = written.trim_start();
+            let length = written.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'));
+            let (path, after) = written.split_at(length.unwrap_or(written.len()));
+            let mut words = after.split_whitespace();
+            let name = match (words.next(), words.next()) {
+                (Some("as"), Some(alias)) => alias,
+                _ => path.rsplit('.').next().unwrap_or(path),
+            };
+            found.push(Imported { start, end, at: end - written.len(), path, name });
+        } else if !(rest.is_empty() || rest.starts_with("//") || rest.starts_with("#!")) {
+            break;
+        }
+    }
+    found
+}
+
 impl SourceFile {
     /// Whether it imports the module `path`.
     pub fn imports(&self, path: &str) -> bool {
-        self.text
-            .lines()
-            .any(|line| line.strip_prefix("import ").and_then(|w| w.split_whitespace().next()) == Some(path))
+        imports(&self.text).iter().any(|import| import.path == path)
     }
 
     /// The name it gives the module `path`: its alias, or its last segment.
     pub fn imported_as(&self, path: &str) -> String {
-        let alias = self.text.lines().find_map(|line| {
-            let mut words = line.strip_prefix("import ")?.split_whitespace();
-            (words.next()? == path).then(|| (words.next() == Some("as")).then(|| words.next()).flatten()).flatten()
-        });
-        alias.map(str::to_string).unwrap_or_else(|| path.rsplit('.').next().unwrap_or(path).to_string())
+        let imports = imports(&self.text);
+        let import = imports.iter().find(|import| import.path == path);
+        import.map_or_else(|| path.rsplit('.').next().unwrap_or(path), |import| import.name).to_string()
     }
 
     /// Where an import of `path` goes: among those it has, or where its first
     /// one goes.
     pub fn import_place(&self, path: &str) -> Span {
-        let mut place = None;
-        let mut offset = 0;
-        for line in self.text.split_inclusive('\n') {
-            if let Some(written) = line.strip_prefix("import ") {
-                if written.trim() > path {
-                    place = Some(offset);
-                    break;
-                }
-                place = Some(offset + line.len());
-            }
-            offset += line.len();
-        }
-        let place = self.base + place.unwrap_or_else(|| first_import(&self.text)) as u32;
+        let imports = imports(&self.text);
+        let after = imports.iter().find(|import| import.path > path).map(|import| import.start);
+        let place = after.or(imports.last().map(|import| import.end)).unwrap_or_else(|| first_import(&self.text));
+        let place = self.base + place as u32;
         Span::new(place, place)
     }
 
@@ -115,18 +149,6 @@ impl SourceFile {
             }
         }
         edits
-    }
-
-    /// The names its imports give: each alias, or the last segment.
-    pub fn import_names(&self) -> impl Iterator<Item = &str> {
-        self.text.lines().filter_map(|line| {
-            let mut words = line.strip_prefix("import ")?.split_whitespace();
-            let path = words.next()?;
-            match (words.next(), words.next()) {
-                (Some("as"), Some(alias)) => Some(alias),
-                _ => path.rsplit('.').next(),
-            }
-        })
     }
 
     /// Whether it is the program's to change: not a dependency's, the
@@ -274,6 +296,18 @@ impl SourceMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_come_before_all_else_but_comments() {
+        let text = "#!/usr/bin/env tondo\n/* import a.no\nimport b.no /* */\n*/ import c.yes\n// Why.\n\nimport d.yes as e // x\n\
+                    const T: String = \"\"\"\nimport f.no\n\"\"\"\n";
+        let found = imports(text);
+        assert_eq!(found.iter().map(|i| (i.path, i.name)).collect::<Vec<_>>(), [("c.yes", "yes"), ("d.yes", "e")]);
+        for import in &found {
+            assert!(text[import.at..].starts_with(import.path) && text[..import.end].ends_with('\n'));
+        }
+        assert!(text[found[1].start..].starts_with("import d.yes"));
+    }
 
     #[test]
     fn a_first_import_goes_past_what_heads_the_file() {

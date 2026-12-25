@@ -20816,6 +20816,11 @@ which a repair wrote. The message then says the type and no repair is offered.
 Where the file calls another module so already, the import has a name of its
 own, `app.time as appTime`.
 
+What a file imports is read from its head, where its imports are, and no
+further. All its lines were read before, those of a text too, so one that holds
+a program, as a test's or a template's, passed for the file: its imports counted
+as the file's, and a repair wrote the new one inside the text.
+
 The checker's repairs and advice, and the editor's hints, extractions,
 completions, tests and moves take names from there. `tests/fixes.rs` applies
 every repair offered in the projects of `tests/projects`, each alone, and asks

@@ -504,7 +504,8 @@ pub fn called(file: &SourceFile, import: &str, lacking: &mut Vec<String>) -> Opt
         return Some(called(line));
     }
     let short = import.rsplit('.').next().unwrap_or(import).to_string();
-    let taken = file.import_names().any(|name| name == short) || lacking.iter().any(|line| called(line) == short);
+    let imports = crate::source::imports(&file.text);
+    let taken = imports.iter().any(|import| import.name == short) || lacking.iter().any(|line| called(line) == short);
     let (Some(first), true) = (import.split('.').next().filter(|first| *first != short), taken) else {
         lacking.push(import.to_string());
         return (!taken).then_some(short);
