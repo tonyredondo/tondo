@@ -211,6 +211,12 @@ pub(crate) fn describe() -> String {
 /// as the tool has nothing left to ask of them. A patch of a tool whose stop
 /// ended before is refused, as it would convert values under running tasks, and
 /// so is one of a tool that did not stop them while another holds them.
+///
+/// While it converts values with identity in place, no collection runs. One
+/// lets its garbage go once the world goes on, on a thread that no stop and no
+/// barrier waits for, and what the patch converts may be what that thread is
+/// freeing. The patch waits for it before it stops the world, as a collection in
+/// a given order runs in a task, which would stand still with the lock.
 pub(crate) fn patch(request: &str, tool: i32) -> String {
     {
         let mut stop = stop();
@@ -243,9 +249,37 @@ fn patched(request: &str) -> String {
     let mut parts = request.split('\t');
     let path = parts.next().unwrap_or_default();
     let guarded: Vec<&str> = parts.collect();
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => return refused(&format!("cannot read the patch {path}: {e}")),
+    };
+    if !converts_in_place(&bytes) {
+        return put_in(&bytes, &guarded);
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    super::cycles::without_collections_until(until, || put_in(&bytes, &guarded))
+        .unwrap_or_else(|| passes("a collection of garbage was not over within 2 s: reload again"))
+}
+
+/// Whether a patch converts what values with identity hold, by the count its
+/// table has after its slots, its identities and its conversions, where `apply`
+/// reads it.
+fn converts_in_place(patch: &[u8]) -> bool {
+    let word = |at: usize| Some(u64::from_le_bytes(patch.get(at..at + 8)?.try_into().ok()?) as usize);
+    let objects = || {
+        let (image, table) = (40 + word(8)?, 40 + word(16)?);
+        let conversions = 5 + word(table + 24)? * 2 + word(table + 32)? * 2;
+        let objects = table + (conversions + 1 + word(table + conversions * 8)? * 3) * 8;
+        if objects < image { word(objects) } else { None }
+    };
+    objects().is_some_and(|count| count > 0)
+}
+
+/// `patched`, with no collection running when it converts in place.
+fn put_in(patch: &[u8], guarded: &[&str]) -> String {
     let answer = |result: Result<String, String>| result.unwrap_or_else(|e| refused(&e));
     if guarded.is_empty() {
-        return answer(apply(path));
+        return answer(apply(patch));
     }
     if !super::tasks::stop_world(std::time::Duration::from_secs(2)) {
         return refused(&format!(
@@ -274,16 +308,15 @@ fn patched(request: &str) -> String {
         }
     }
     let result = match alive.is_empty() {
-        true => answer(apply(path)),
+        true => answer(apply(patch)),
         false => format!("{{\"error\":\"alive\",\"alive\":[{}]}}", alive.join(",")),
     };
     super::tasks::resume_world();
     result
 }
 
-fn apply(path: &str) -> Result<String, String> {
+fn apply(bytes: &[u8]) -> Result<String, String> {
     let info = unsafe { INFO.load(Ordering::Acquire).as_ref() }.ok_or("the program is not a live build")?;
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read the patch {path}: {e}"))?;
     let word = |at: usize| -> Result<u64, String> {
         let slice = bytes.get(at..at + 8).ok_or("the patch is cut short")?;
         Ok(u64::from_le_bytes(slice.try_into().expect("8 bytes")))

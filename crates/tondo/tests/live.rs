@@ -3018,6 +3018,72 @@ fn a_task_that_lets_garbage_go_keeps_a_type_as_it_is() {
     server.stop();
 }
 
+/// Cycles that hold a type a reload converts, let go of on the collector's
+/// thread, which takes long over each: no barrier waits for that thread.
+const GARBAGE: &str = r#"import std.console
+import std.sync
+import std.time
+
+type State = {
+    count: Int
+}
+
+type Node = {
+    next: sync.Mutex[Array[Ref[Node]]]
+    states: Array[Ref[State]]
+}
+
+fn cycle() {
+    var states: Array[Ref[State]] = []
+    for i in 0..300 {
+        states.push(Ref(State { count: i }))
+    }
+    let node = Ref(Node { next: sync.Mutex([]), states: states })
+    node.value.next.update(list => list.push(node))
+}
+
+fn garbage() {
+    for time.unixTime().seconds() > 0 {
+        cycle()
+        time.sleep(time.nanoseconds(1))
+    }
+}
+
+fn main() {
+    let making = spawn garbage()
+    for {
+        match console.readLine() {
+            some(line) => console.println("goes on {line}")
+            none => break
+        }
+    }
+    making.cancel()
+}
+"#;
+
+/// A reload waits for the collection that runs before it converts what
+/// values with identity hold: it converted a `Ref` that the collector was
+/// freeing, and the program ended with the heap broken.
+#[test]
+fn a_reload_converts_nothing_that_the_collector_frees() {
+    let dir = dir("live_garbage");
+    let file = dir.join("kept.to");
+    std::fs::write(&file, GARBAGE).unwrap();
+    let mut server = Running::with(&dir, &["run", "kept.to", "--live"], &[("TONDO_WORKERS", "2")]);
+    assert_eq!(server.answer("0"), "goes on 0");
+    let mut converted = 0;
+    for n in 1..=12 {
+        edit(&file, "    count: Int\n", &format!("    count: Int\n    f{n}: Int = {n}\n"));
+        let (done, said) = reload(&dir, &server.pid());
+        // On a machine with no time for the collector's thread.
+        assert!(done || said.contains("a collection of garbage was not over"), "{said}");
+        converted += u32::from(done);
+        assert_eq!(server.answer(&n.to_string()), format!("goes on {n}"));
+    }
+    assert!(converted > 0, "every reload was refused");
+    server.stop();
+}
+
 #[test]
 fn a_stopped_frame_restarts() {
     let dir = dir("live_restart");

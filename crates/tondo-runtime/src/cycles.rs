@@ -338,11 +338,12 @@ unsafe fn clear(node: &Node) -> Option<Taken> {
 
 /// One collection at a time.
 static COLLECTING: Mutex<()> = Mutex::new(());
-/// The thread that has that lock to collect, or 0: one that faults as it does
-/// shows its dump under the lock it holds.
+/// The thread that has that lock to collect or to reload, or 0: one that
+/// faults as it does shows its dump under the lock it holds.
 static COLLECTS: AtomicUsize = AtomicUsize::new(0);
 
-/// The lock, held to collect, and said to be this thread's for as long.
+/// The lock, held to collect or to reload, and said to be this thread's for as
+/// long.
 struct Collects {
     _one: MutexGuard<'static, ()>,
 }
@@ -385,6 +386,16 @@ pub(crate) fn without_collections<R>(f: impl FnOnce() -> R) -> R {
     }
     let _one = COLLECTING.lock().unwrap_or_else(|e| e.into_inner());
     f()
+}
+
+/// `without_collections` for one that may be told no: `None` when the
+/// collection that runs is not over by `until`, as when what it frees takes
+/// long.
+pub(crate) fn without_collections_until<R>(until: std::time::Instant, f: impl FnOnce() -> R) -> Option<R> {
+    let one = super::tasks::soon_until(&COLLECTING, until)?;
+    // A fault in `f` shows its dump under this lock.
+    let _one = Collects::here(one);
+    Some(f())
 }
 
 /// What letting go of the garbage left to do, which may wait.
@@ -776,5 +787,36 @@ mod tests {
         apart(|| {});
         crate::tasks::THREADS_REFUSE_NEXT.store(1, Ordering::SeqCst);
         collect();
+    }
+
+    /// What a patch converts in place may be what a collection is freeing: it
+    /// waits for the one that runs, whether it stops the world or finds every
+    /// task at the barrier, and is refused when that one takes long. A patch
+    /// that converts nothing waits for none.
+    #[test]
+    fn a_patch_that_converts_waits_for_the_collection_that_runs() {
+        let path = "cycles::tests::a_patch_that_converts_waits_for_the_collection_that_runs";
+        if !crate::alone_in_process(path, |status, out, err| assert!(status.success(), "{out}\n{err}")) {
+            return;
+        }
+        let file = std::env::temp_dir().join(format!("tondo-converts-{}", std::process::id()));
+        for (objects, guarded) in [(0u64, ""), (0, "\ta function"), (1, ""), (1, "\ta function")] {
+            // Its image is its table: no slot, identity nor conversion.
+            let mut patch = b"TONDOPT1".to_vec();
+            for word in [7 * 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, objects] {
+                patch.extend(word.to_le_bytes());
+            }
+            std::fs::write(&file, patch).unwrap();
+            let request = format!("{}{guarded}", file.display());
+            let runs = COLLECTING.lock().unwrap();
+            let said = crate::live::patch(&request, 0);
+            let refused = r#"{"error":"a collection of garbage was not over within 2 s: reload again","passes":true}"#;
+            assert_eq!(said == refused, objects > 0, "{said}");
+            drop(runs);
+            let said = crate::live::patch(&request, 0);
+            assert!(said.contains("the program is not a live build"), "{said}");
+        }
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(COLLECTS.load(Ordering::Relaxed), 0);
     }
 }

@@ -19235,3 +19235,31 @@ thread is in the code that has to stop.
 `a_loop_without_a_safe_point_keeps_no_tool_waiting_for_one_that_left`,
 `a_logpoint_that_ends_beside_a_loop_waits_for_nothing` and
 `a_library_ends_with_a_logpoint_in_it` hold it.
+
+## A reload converts nothing while a collection runs
+
+A collection stops the program to find the garbage and lets it go once the
+program goes on, on the collector's thread. A reload that changes a type
+converts what every `Ref`, `std.sync` value and channel of it holds, with the
+tasks at the barrier or the workers stopped, and neither stops that thread. A
+program that makes cycles of a type ended at its first reload with a SIGSEGV
+in the allocator: the collector's thread was in `count_and_free`, letting go of
+a `Ref`, and the tools' thread in `live::stage`, converting what the same `Ref`s
+hold.
+
+- **A patch that converts what values with identity hold takes the collections'
+  lock** (`cycles::without_collections_until`) for as long as it goes in, with
+  functions to look for in the stacks or with none. One that converts nothing, as
+  a change of a function's body, waits for no collection.
+- **Before it stops the workers.** In a run with a given order the collection
+  is in a task: with the workers stopped it would keep the lock for good.
+- **For 2 s at most**, as it waits for the workers to stop. What the garbage
+  frees may take long, or wait for somebody to read a pipe, and the program's
+  tasks wait at the barrier meanwhile. Past that the reload is refused, says
+  why, and nothing changed: the tasks go on, and `tondo run --watch` does not
+  start the program again, as the next reload finds the collection over.
+- **The lock is the thread's while it converts**, as a collector's is: a fault
+  there shows its dump without waiting for itself.
+
+`a_reload_converts_nothing_that_the_collector_frees` holds the program, and
+`a_patch_that_converts_waits_for_the_collection_that_runs` the wait and its end.
