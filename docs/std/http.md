@@ -886,6 +886,12 @@ the URL gives only its path and `Host`. With `cookies`, it keeps the
 cookies responses set and sends them with the next requests, as a
 browser does.
 
+A request that no server began goes again, once and on another
+connection: one whose kept connection closed before it was sent, and one
+whose stream an HTTP/2 server refused, unless its body is a stream or a
+form, which cannot be read twice. One that a server may have begun is the
+program's to send again.
+
 #### Client.get
 
 ```tondo

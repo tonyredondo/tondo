@@ -251,6 +251,16 @@ impl Sender {
     }
 }
 
+/// Whether an HTTP/2 server says that it did not begin a request: it reset its
+/// stream with `REFUSED_STREAM`. A GOAWAY says nothing of it. The first of a
+/// server that stops takes every stream, and hyper fails with it a request
+/// whose stream it has just opened, which the server begins, as it does one
+/// whose stream did not open; and h2 does not say which stream was the last.
+fn stream_refused(error: &hyper::Error) -> bool {
+    let source = std::error::Error::source(error).and_then(|e| e.downcast_ref::<h2::Error>());
+    source.is_some_and(|e| e.is_reset() && e.is_remote() && e.reason() == Some(h2::Reason::REFUSED_STREAM))
+}
+
 /// Polls `future`, and polls in place the connection it waits on first:
 /// what the connection read is there at once, not at a worker's next turn.
 async fn driven<F: std::future::Future>(connection: &Arc<crate::server::Turning>, future: F) -> F::Output {
@@ -343,11 +353,12 @@ impl<F: std::future::Future<Output = ()> + Send + 'static> hyper::rt::Executor<F
 }
 
 impl Client {
-    /// A connection for `route`: one it kept that can take a request now,
-    /// or a new one.
-    async fn sender(&self, route: &Route) -> Result<Sender, Failure> {
-        if let Some(kept) = self.kept(route) {
-            return Ok(kept);
+    /// A connection for `route`, and whether it is one the client kept that
+    /// can take a request now, or else a new one. A request that goes `again`
+    /// takes none kept of HTTP/1, which may have closed as the first had.
+    async fn sender(&self, route: &Route, again: bool) -> Result<(Sender, bool), Failure> {
+        if let Some(kept) = self.kept(route, again) {
+            return Ok((kept, true));
         }
         let alone = route.secure && !self.plain.lock().unwrap_or_else(|e| e.into_inner()).contains(route);
         let turn = alone.then(|| {
@@ -358,8 +369,8 @@ impl Client {
             Some(turn) => {
                 let turn = turn.lock().await;
                 // Another made one meanwhile, which may take this request too.
-                if let Some(kept) = self.kept(route) {
-                    return Ok(kept);
+                if let Some(kept) = self.kept(route, again) {
+                    return Ok((kept, true));
                 }
                 Some(turn)
             }
@@ -376,23 +387,25 @@ impl Client {
             Some(shared) => self.keep(route, shared),
             None => _ = self.plain.lock().unwrap_or_else(|e| e.into_inner()).insert(route.clone()),
         }
-        Ok(sender)
+        Ok((sender, false))
     }
 
-    /// A connection of `route` the client kept that can take a request now.
-    fn kept(&self, route: &Route) -> Option<Sender> {
+    /// A connection of `route` the client kept that can take a request now,
+    /// for one that goes `again` only of HTTP/2.
+    fn kept(&self, route: &Route, again: bool) -> Option<Sender> {
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
         let kept = idle.get_mut(route)?;
         kept.retain(|sender| !sender.closed());
-        let at = kept.iter().position(Sender::usable)?;
+        let at = kept.iter().position(|sender| sender.usable() && !(again && matches!(sender.half, Half::One(_))))?;
         // HTTP/2 takes many requests at once: it stays.
         Some(kept[at].shared().unwrap_or_else(|| kept.swap_remove(at)))
     }
 
-    /// Lets go of the connections of `route` that have closed.
-    fn let_go(&self, route: &Route) {
+    /// Lets go of the connections of `route` that have closed, and of
+    /// `refusing`, which takes no more requests.
+    fn let_go(&self, route: &Route, refusing: Option<&Arc<crate::server::Turning>>) {
         if let Some(kept) = self.idle.lock().unwrap_or_else(|e| e.into_inner()).get_mut(route) {
-            kept.retain(|sender| !sender.closed());
+            kept.retain(|sender| !sender.closed() && !refusing.is_some_and(|one| Arc::ptr_eq(one, &sender.connection)));
         }
     }
 
@@ -624,8 +637,9 @@ impl Client {
         }
     }
 
-    /// One request to one URL: its connection, its head and its body; the
-    /// response's head, with the cookies it sets kept.
+    /// One request to one URL. One that no server began goes again, once and
+    /// on another connection: the server of a connection the client kept may
+    /// close it, or go away, as the request comes to it.
     async fn exchange(
         &self,
         method: &hyper::Method,
@@ -634,12 +648,51 @@ impl Client {
         body: Body,
         deadline: Option<Instant>,
     ) -> Result<Answer, Failure> {
+        let (mut body, length, kind) = match body {
+            Body::Empty => (Outgoing::Empty, None, None),
+            Body::Bytes(data, kind) => {
+                let length = data.len() as u64;
+                (full(data), Some(length), Some(kind))
+            }
+            Body::Stream(stream, length, kind) => (stream, length, Some(kind)),
+            Body::Form(form) => {
+                let (stream, length, kind) = form.into_body();
+                (stream, length, Some(kind))
+            }
+        };
+        let described = (length, kind.as_deref());
+        let mut again = false;
+        loop {
+            match self.ask(method, url, headers, body, described, deadline, again).await {
+                Ok(answer) => return Ok(answer),
+                Err((_, Some(whole))) if !again => (body, again) = (whole, true),
+                Err((failure, _)) => return Err(failure),
+            }
+        }
+    }
+
+    /// Sends a request once, with a body of the length and the type that
+    /// `described` says: its connection, its head and its body; the
+    /// response's head, with the cookies it sets kept. A failure gives the
+    /// body back when the request went on a connection the client had kept and
+    /// no server began it.
+    #[allow(clippy::too_many_arguments)]
+    async fn ask(
+        &self,
+        method: &hyper::Method,
+        url: &url::Url,
+        headers: &[(&str, &str)],
+        body: Outgoing,
+        described: (Option<u64>, Option<&str>),
+        deadline: Option<Instant>,
+        again: bool,
+    ) -> Result<Answer, (Failure, Option<Outgoing>)> {
         let secure = match url.scheme() {
             "http" => false,
             "https" => true,
-            other => return Err(failed("url", format!("{url}: `{other}` is not http or https"))),
+            other => return Err((failed("url", format!("{url}: `{other}` is not http or https")), None)),
         };
-        let host = url.host_str().ok_or_else(|| failed("url", format!("{url}: no host")))?.to_string();
+        let host = url.host_str().ok_or_else(|| (failed("url", format!("{url}: no host")), None))?.to_string();
         let port = url.port_or_known_default().unwrap_or(if secure { 443 } else { 80 });
         let via = match (&self.socket, self.proxies.of(secure, &host)) {
             (Some(path), _) => Via::Socket(path.clone()),
@@ -648,7 +701,7 @@ impl Client {
             (None, None) => Via::Direct,
         };
         let route = Route { secure, host: host.clone(), port, via };
-        let mut sender = self.sender(&route).await?;
+        let (mut sender, kept) = self.sender(&route, again).await.map_err(|failure| (failure, None))?;
         let two = matches!(sender.half, Half::Two(_));
         // HTTP/2 names the origin in the URI; HTTP/1 in `Host`, and a
         // proxy that forwards takes the whole URL.
@@ -697,20 +750,9 @@ impl Client {
                 _ => builder.header(name, value),
             };
         }
-        let (outgoing, length, kind) = match body {
-            Body::Empty => (Outgoing::Empty, None, None),
-            Body::Bytes(data, kind) => {
-                let length = data.len() as u64;
-                (full(data), Some(length), Some(kind))
-            }
-            Body::Stream(stream, length, kind) => (stream, length, Some(kind)),
-            Body::Form(form) => {
-                let (stream, length, kind) = form.into_body();
-                (stream, length, Some(kind))
-            }
-        };
+        let (length, kind) = described;
         if let Some(kind) = kind.filter(|kind| !kind.is_empty() && !has("content-type")) {
-            builder = match header_value(&kind) {
+            builder = match header_value(kind) {
                 Ok(value) => builder.header(hyper::header::CONTENT_TYPE, value),
                 Err(_) => builder.header(hyper::header::CONTENT_TYPE, kind),
             };
@@ -718,19 +760,34 @@ impl Client {
         if let Some(length) = length.filter(|_| !has("content-length")) {
             builder = builder.header(hyper::header::CONTENT_LENGTH, length);
         }
-        let request = builder.body(outgoing).map_err(|error| failed("url", with_causes(&error)))?;
+        // Bytes go again to who refuses them, where a stream may have begun.
+        let same = match &body {
+            Outgoing::Empty => Some(Outgoing::Empty),
+            Outgoing::Full(bytes) => Some(Outgoing::Full(bytes.clone())),
+            Outgoing::Stream(_) => None,
+        };
+        let request = builder.body(body).map_err(|error| (failed("url", with_causes(&error)), None))?;
         let connection = sender.connection.clone();
         let sending = match &mut sender.half {
-            Half::One(one) => futures_util::future::Either::Left(one.send_request(request)),
-            Half::Two(two) => futures_util::future::Either::Right(two.send_request(request)),
+            Half::One(one) => futures_util::future::Either::Left(one.try_send_request(request)),
+            Half::Two(two) => futures_util::future::Either::Right(two.try_send_request(request)),
         };
         let mut sender = Some(sender);
         let let_go = || {
             sender = None;
-            self.let_go(&route);
+            self.let_go(&route, None);
         };
         let sent = answered(driven(&connection, sending), connection.ended(), let_go).await;
-        let response = sent.map_err(|error| failed("protocol", format!("{method} {url}: {}", with_causes(&error))))?;
+        let response = sent.map_err(|mut failure| {
+            // hyper gives back a request that it never sent.
+            let unsent = failure.take_message().map(hyper::Request::into_body);
+            let whole = unsent.or_else(|| same.filter(|_| stream_refused(failure.error())));
+            if whole.is_some() {
+                self.let_go(&route, Some(&connection));
+            }
+            let why = with_causes(&failure.into_error());
+            (failed("protocol", format!("{method} {url}: {why}")), whole.filter(|_| kept))
+        })?;
         if let Some(sender) = sender.filter(|sender| matches!(sender.half, Half::One(_))) {
             // Ready again once the program read the body.
             self.keep(&route, sender);
@@ -1179,5 +1236,84 @@ mod tests {
             assert_eq!(said(&ours), said(&theirs), "{bytes:?}");
             assert_eq!((frame(&mut ours), frame(&mut theirs)), (None, None));
         }
+    }
+
+    /// A request's body, asked whether it ended between hyper's look at the
+    /// connection and its opening of the stream: there it says so, and waits.
+    struct Held {
+        opening: std::cell::Cell<Option<tokio::sync::oneshot::Sender<()>>>,
+        left: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl hyper::body::Body for Held {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+            std::task::Poll::Ready(None)
+        }
+
+        fn is_end_stream(&self) -> bool {
+            if let Some(opening) = self.opening.take() {
+                opening.send(()).expect("the server waits");
+                self.left.recv_timeout(std::time::Duration::from_secs(120)).expect("the client reads the GOAWAY");
+            }
+            true
+        }
+    }
+
+    /// A GOAWAY that comes as a request goes, the first of a server that
+    /// stops, which takes every stream, fails the request though the server
+    /// may have begun it: hyper looks at the connection after it opens the
+    /// stream too, and the error is the same. So it is not a refusal.
+    #[test]
+    fn a_goaway_that_takes_every_stream_refuses_none() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const SETTINGS: [u8; 9] = [0, 0, 0, 4, 0, 0, 0, 0, 0];
+        const GOAWAY: [u8; 17] = [0, 0, 8, 7, 0, 0, 0, 0, 0, 0x7f, 0xff, 0xff, 0xff, 0, 0, 0, 0];
+        const PING: [u8; 17] = [0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+        let runtime = crate::http::runtime();
+        let mut failure = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+            let address = listener.local_addr().expect("an address");
+            let (opening, opens) = tokio::sync::oneshot::channel();
+            let (leaves, left) = std::sync::mpsc::channel();
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.expect("a client");
+                socket.write_all(&SETTINGS).await.expect("the client reads");
+                socket.read_exact(&mut [0; 24]).await.expect("the preface");
+                opens.await.expect("a request opens its stream");
+                socket.write_all(&[&GOAWAY[..], &PING].concat()).await.expect("the client reads");
+                // It has read the GOAWAY when it answers the PING, or leaves.
+                loop {
+                    let mut head = [0; 9];
+                    socket.read_exact(&mut head).await.expect("a frame");
+                    let size = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+                    socket.read_exact(&mut vec![0; size as usize]).await.expect("a frame");
+                    if head[3] == 7 || (head[3], head[4]) == (6, 1) {
+                        break;
+                    }
+                }
+                leaves.send(()).expect("the request waits");
+                while socket.read(&mut [0; 64]).await.is_ok_and(|n| n > 0) {}
+            });
+            let socket = tokio::net::TcpStream::connect(address).await.expect("a server");
+            let io = hyper_util::rt::TokioIo::new(socket);
+            let executor = hyper_util::rt::TokioExecutor::new();
+            let (mut sender, requests) = hyper::client::conn::http2::handshake(executor, io).await.expect("HTTP/2");
+            // What sends the requests has a thread of its own, as it waits in
+            // `Held`; what reads the connection is a task of the runtime.
+            std::thread::spawn(move || runtime.block_on(requests));
+            let body = Held { opening: std::cell::Cell::new(Some(opening)), left };
+            let request = hyper::Request::post(format!("http://{address}/")).body(body).expect("a request");
+            sender.try_send_request(request).await.expect_err("the connection takes no more")
+        });
+        assert!(failure.take_message().is_none(), "hyper does not say that it was not sent");
+        let source = std::error::Error::source(failure.error()).and_then(|e| e.downcast_ref::<h2::Error>());
+        assert!(source.is_some_and(|e| e.is_go_away() && e.is_remote()), "{:?}", failure.error());
+        assert!(!stream_refused(failure.error()));
     }
 }

@@ -1,0 +1,53 @@
+// A request on a connection that a client kept, and that its server closed
+// before any of it was sent, goes on a new connection, whatever its method:
+// the program sees its answer. The server answers one request of each
+// connection and closes it, so each request meets one that closes. One sent
+// into it may have been done, and is not sent again: the server counts as
+// many as were answered. Before, 22 of 120 ended with "operation was
+// canceled" and were never sent.
+import std.console
+import std.http
+import std.net
+import std.sync
+
+/// Answers the request of `stream`, whose body is one byte, and closes it.
+fn answer(stream: net.Stream, taken: sync.Atomic[Int]): !net.NetError {
+    for {
+        let line = stream.readLine()?
+        match line {
+            some(text) if text.isEmpty() => break
+            some(_) => {}
+            // Closed with no request.
+            none => return
+        }
+    }
+    if stream.read(1)?.isNone() {
+        return
+    }
+    _ = taken.add(1)
+    stream.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")?
+    stream.close()?
+}
+
+fn serve(listener: net.Listener, taken: sync.Atomic[Int]) {
+    for stream in listener {
+        _ = spawn detached answer(stream, taken)
+    }
+}
+
+fn main(): !net.NetError {
+    let listener = net.listen("127.0.0.1", 0)?
+    let taken = sync.Atomic(0)
+    spawn detached serve(listener, taken)
+    let client = http.Client(baseUrl: "http://127.0.0.1:{listener.address().port}")
+    var (answered, unsent) = (0, 0)
+    for _ in 0..400 {
+        match client.post("/", body: http.Body.text("x")) {
+            ok(_) => answered += 1
+            err(error) => unsent += if "{error}".contains("canceled") { 1 } else { 0 }
+        }
+    }
+    console.println("{unsent} never sent, each answer of one request: {answered == taken.load()}")
+}
+
+// expect-stdout: 0 never sent, each answer of one request: true

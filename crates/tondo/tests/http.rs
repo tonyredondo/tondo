@@ -1072,6 +1072,257 @@ fn main(): !http.HttpError {
     assert_eq!(logged, [&statuses[..], &["GET /as/199 500"]].concat(), "{stderr}");
 }
 
+/// A request that an HTTP/2 server did not begin goes again, once and on
+/// another connection: one that was never sent, as its connection was going
+/// away, with any body, and one the server refused, with a body of bytes. One
+/// the server may have taken does not, whether a server that stops answers it
+/// or closes first; nor does one that a GOAWAY leaves out, as the client
+/// cannot tell the two apart. The server, in the program, counts the streams
+/// that each connection opens.
+#[test]
+fn a_request_no_http2_server_began_goes_again() {
+    use rcgen::{CertificateParams, KeyPair};
+    let key = KeyPair::generate().unwrap();
+    let certificate = CertificateParams::new(vec!["localhost".to_string()]).unwrap().self_signed(&key).unwrap();
+    let program = r#"
+import std.console
+import std.fs
+import std.http
+import std.io
+import std.net
+import std.sync
+
+/// What a server does with the second request of its first connection, whose
+/// first it answers, and with those of the others.
+enum Does {
+    // Answers the first with a GOAWAY before it, and its body stays open.
+    Leaves
+    // Takes one stream at a time, so that the next requests wait in the
+    // client, and goes away when told, the body of the first still open.
+    LeavesLate
+    // Resets it as refused.
+    Refuses
+    // Refuses the first of each other connection too.
+    AlwaysRefuses
+    // Goes away with a GOAWAY that leaves it out.
+    LeavesItOut
+    // Takes it and stops as a server with grace does: a GOAWAY that takes
+    // every stream, and once the client has read it, the one that says the
+    // last; then the answer.
+    Answers
+    // The same, and closes with no answer.
+    Closes
+}
+
+fn bytes(values: ...Int): Array[Byte] {
+    values.map(value => Byte(UInt8.wrapping(value)))
+}
+
+/// A frame of less than 256 bytes on a stream of less than that number.
+fn frame(kind: Int, flags: Int, stream: Int, payload: Array[Byte]): Array[Byte] {
+    bytes(0, 0, payload.length(), kind, flags, 0, 0, 0, stream).concat(payload)
+}
+
+/// The next `count` bytes, or none at the end.
+fn take(stream: net.Stream, count: Int): Array[Byte]? {
+    var out: Array[Byte] = []
+    for out.length() < count {
+        out.extend((stream.read(count - out.length()) ?? none)?)
+    }
+    out
+}
+
+fn goaway(last: Int): Array[Byte] {
+    frame(7, 0, 0, bytes(0, 0, 0, last, 0, 0, 0, 0))
+}
+
+/// The first GOAWAY of a server that stops, whose last stream is the highest
+/// there is, and a PING: its answer says that the client read both.
+fn stops(): Array[Byte] {
+    frame(7, 0, 0, bytes(0x7f, 0xff, 0xff, 0xff, 0, 0, 0, 0)).concat(frame(6, 0, 0, bytes(1, 2, 3, 4, 5, 6, 7, 8)))
+}
+
+/// `:status: 200`, of the static table, and the end of the stream when `ends`.
+fn answered(stream: Int, ends: Bool): Array[Byte] {
+    frame(1, if ends { 5 } else { 4 }, stream, bytes(0x88))
+}
+
+/// Serves connection `number`, and gives each stream it opens to `seen`.
+fn serve(
+    client: net.Stream,
+    number: Int,
+    does: Does,
+    seen: sync.Mutex[Array[String]],
+    told: Receiver[Unit],
+) {
+    _ = take(client, 24)
+    let one = match does {
+        Does.LeavesLate if number == 1 => bytes(0, 3, 0, 0, 0, 1)
+        _ => []
+    }
+    _ = client.writeBytes(frame(4, 0, 0, one))
+    var last = 0
+    for {
+        let head = match take(client, 9) {
+            some(head) => head
+            none => return
+        }
+        let length = Int(head[0]) * 65536 + Int(head[1]) * 256 + Int(head[2])
+        if take(client, length).isNone() {
+            return
+        }
+        let (kind, flags, stream) = (Int(head[3]), Int(head[4]), Int(head[8]))
+        if kind == 4 and flags == 0 {
+            _ = client.writeBytes(frame(4, 1, 0, []))
+        }
+        if kind == 6 and flags == 1 {
+            match does {
+                Does.Answers => _ = client.writeBytes(goaway(last).concat(answered(last, true)))
+                _ => {
+                    _ = client.writeBytes(goaway(last))
+                    _ = client.close()
+                    return
+                }
+            }
+        }
+        if kind != 1 {
+            continue
+        }
+        last = stream
+        seen.update(
+            (all) {
+                all.push("{number}/{stream}")
+            },
+        )
+        let refused = frame(3, 0, stream, bytes(0, 0, 0, 7))
+        let reply = match (does, number, stream) {
+            (Does.Leaves, 1, _) => goaway(1).concat(answered(1, false))
+            (Does.LeavesLate, 1, _) => {
+                _ = client.writeBytes(answered(1, false))
+                _ = told.receive()
+                goaway(1)
+            }
+            (_, 1, 1) => answered(1, true)
+            (Does.Refuses, 1, _) => refused
+            (Does.AlwaysRefuses, _, _) => refused
+            (Does.LeavesItOut, 1, _) => goaway(1)
+            (Does.Answers, 1, _) => stops()
+            (Does.Closes, 1, _) => stops()
+            _ => answered(stream, true)
+        }
+        _ = client.writeBytes(reply)
+    }
+}
+
+fn accept(
+    listener: net.Listener,
+    does: Does,
+    seen: sync.Mutex[Array[String]],
+    told: Receiver[Unit],
+) {
+    var number = 0
+    for client in listener {
+        number += 1
+        let this = number
+        spawn detached serve(client, this, does, seen, told)
+    }
+}
+
+/// What `body` gets of a server that `does`, and the streams it saw.
+fn tried(certificates: net.Certificates, does: Does, body: http.Body?): !(http.HttpError | net.NetError) {
+    let listener = net.listen("localhost", 0, tls: net.Tls.from(certificates))?
+    let empty: Array[String] = []
+    let seen = sync.Mutex(empty)
+    let (_, told) = channel[Unit](1)
+    spawn detached accept(listener, does, seen, told)
+    let client = http.Client(baseUrl: "https://localhost:{listener.address().port}", trust: "server.pem")
+    let first = client.get("/")?
+    let second = match body {
+        some(sent) => client.post("/", body: sent)
+        none => client.get("/")
+    }
+    let said = match second {
+        ok(response) => "{response.status()}"
+        err(_) => "failed"
+    }
+    listener.close()
+    console.println("{does}: {first.version()} {first.status()}, {said}, {seen.get().join(" ")}")
+}
+
+fn post(client: http.Client, streams: Bool, asks: Sender[Unit]): http.Response ! http.HttpError {
+    let body = if streams { http.Body.stream(io.reader("body")) } else { http.Body.text("body") }
+    _ = asks.send(())
+    client.post("/", body: body)?
+}
+
+/// Sends 32 requests at once, whose connection goes away as they wait in the
+/// client: whether they are answered, and on how many connections. All but
+/// one, the next to have a stream, which hyper drops without saying whether
+/// it was sent.
+fn together(certificates: net.Certificates, streams: Bool): !(http.HttpError | net.NetError) {
+    let listener = net.listen("localhost", 0, tls: net.Tls.from(certificates))?
+    let empty: Array[String] = []
+    let seen = sync.Mutex(empty)
+    let (tell, told) = channel[Unit](1)
+    spawn detached accept(listener, Does.LeavesLate, seen, told)
+    let client = http.Client(baseUrl: "https://localhost:{listener.address().port}", trust: "server.pem")
+    let first = client.get("/")?
+    let (asks, asking) = channel[Unit](32)
+    let asked = for _ in 0..32 { spawn post(client, streams, asks.copy()) }
+    for _ in 0..32 {
+        _ = asking.receive()
+    }
+    _ = tell.send(())
+    var good = 0
+    for one in asked {
+        good += if one.wait().isOk() { 1 } else { 0 }
+    }
+    listener.close()
+    let connections = seen.get().map(stream => stream.split("/")[0]).toSet().length()
+    console.println("together: {first.status()}, {good >= 31}, {connections} connections")
+}
+
+fn main(): !(http.HttpError | net.NetError | fs.FsError) {
+    let certificates = net.Certificates(protocols: ["h2"])
+    let (certificate, key) = (fs.readText("server.pem")?, fs.readText("server.key")?)
+    certificates.set(certificate, key)?
+    certificates.setForProtocol("h2", "localhost", certificate, key)?
+    let text = http.Body.text("body")
+    for does in [Does.Leaves, Does.Refuses, Does.Answers, Does.Closes] {
+        tried(certificates, does, none)?
+        tried(certificates, does, text)?
+        tried(certificates, does, http.Body.stream(io.reader("body")))?
+    }
+    tried(certificates, Does.LeavesItOut, text)?
+    tried(certificates, Does.AlwaysRefuses, text)?
+    together(certificates, false)?
+    together(certificates, true)?
+}
+"#;
+    let files = [("server.pem", certificate.pem()), ("server.key", key.serialize_pem())];
+    let (stdout, stderr, success) = run("http-goes-again", program, &files);
+    let expected = [
+        "Leaves: HTTP/2.0 200, 200, 1/1 2/1",
+        "Leaves: HTTP/2.0 200, 200, 1/1 2/1",
+        "Leaves: HTTP/2.0 200, 200, 1/1 2/1",
+        "Refuses: HTTP/2.0 200, 200, 1/1 1/3 2/1",
+        "Refuses: HTTP/2.0 200, 200, 1/1 1/3 2/1",
+        "Refuses: HTTP/2.0 200, failed, 1/1 1/3",
+        "Answers: HTTP/2.0 200, 200, 1/1 1/3",
+        "Answers: HTTP/2.0 200, 200, 1/1 1/3",
+        "Answers: HTTP/2.0 200, 200, 1/1 1/3",
+        "Closes: HTTP/2.0 200, failed, 1/1 1/3",
+        "Closes: HTTP/2.0 200, failed, 1/1 1/3",
+        "Closes: HTTP/2.0 200, failed, 1/1 1/3",
+        "LeavesItOut: HTTP/2.0 200, failed, 1/1 1/3",
+        "AlwaysRefuses: HTTP/2.0 200, failed, 1/1 1/3 2/1",
+        "together: 200, true, 2 connections",
+        "together: 200, true, 2 connections",
+    ];
+    assert_eq!(stdout.lines().collect::<Vec<_>>(), expected, "{stderr}");
+    assert!(success, "{stderr}");
+}
+
 /// Whether a line is one of `App.accessLog`: a method, a path, a status or
 /// `-`, and a time.
 fn access_logged(line: &str) -> bool {

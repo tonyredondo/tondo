@@ -19685,3 +19685,53 @@ both the base is now read first.
   Two are still checked twice: an index that nothing says is not negative, as one
   read from an array, and one past the first step of its place, as the second of
   `grid[a][b].push(n + 1)`, since what is known of a length is known of a local's.
+
+## A request that no server began goes again by itself
+
+A client keeps its connections, and the server of one may close it, or go away,
+just as the next request comes to it. The program then got an error for a request
+that never left, and the same request worked if it asked again. gRPC's channel
+already repeated such a call.
+
+`http.Client` sends it again, once, when nothing can have been done twice. One
+is a request that was never sent: hyper gives it back whole, so any method and
+any body goes again. The other is one whose stream an HTTP/2 server refused with
+`REFUSED_STREAM`, which says that it did not process it. That one goes again
+with no body or one of bytes, as a stream or a form may have been read in part.
+The first try has to have gone on a connection the client had kept. A server that
+hangs up on a new one means it, and the second try is the last, so a request goes
+at most twice.
+
+The second one goes on a new connection over HTTP/1.1, as the others kept there
+may have closed like the first. Over HTTP/2 it may share the one that another
+request has just opened, since a hundred requests refused together would open a
+hundred.
+
+One that was never sent can still fail. At the server's limit of streams, the
+next request waits in hyper's task, which drops it as the connection ends and
+does not say whether it had left. It may have, so it does not go again.
+
+Nor does one that failed with a `GOAWAY`. A server that stops with grace may send
+two of them, as RFC 9113 (6.8) advises and Tondo's does: the first takes every
+stream, and the second, once the client has read it, says which was the last.
+hyper looks at the connection once more after it opens a request's stream. If the
+first `GOAWAY` came in between, it fails the request with it, though its head
+goes out and the server begins it. With no body the server has it all: of 48,924
+such posts to servers replaced one after another, 21 were served twice while a
+`GOAWAY` was taken for a refusal. The same error comes for a request whose stream
+never opened and for one that a `GOAWAY` leaves out, and h2 does not give the
+last stream it names, so none of them goes again.
+
+gRPC's channel still takes a `GOAWAY` for a refusal. Its call has a message, and
+hyper drops the body of a request that it fails so, so the server begins the call
+and never has its message. Once the message is out, h2 fails the call with a
+`GOAWAY` only when that leaves its stream out, which is the server's word that it
+did not process it. So a call may be begun twice and not done twice, and most of
+those that go again would fail otherwise: docs/pending.md has the figures.
+
+Go does the same, but goes on for as long as it meets kept connections, and
+repeats a stream only when the program gives a way to read it again. Its HTTP/2
+knows the last stream of a `GOAWAY`, and repeats a request that it leaves out. It
+also repeats a request that was sent and whose connection closed with no answer,
+when its method is safe or it has an `Idempotency-Key`. The server may have done
+that one, so here it is still an error.
