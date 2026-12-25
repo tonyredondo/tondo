@@ -82,9 +82,6 @@ pub(super) struct Runner {
     /// Whether it is a thread of C's, whose calls run on its own stack
     /// (`Task::native`), not a worker.
     pub(super) native: AtomicBool,
-    /// How many threads it served, which tells one's use of it from the
-    /// next's, as a handle may be another thread's again.
-    pub(super) uses: AtomicUsize,
 }
 
 impl Runner {
@@ -140,10 +137,8 @@ fn first_running_here() -> &'static Runner {
             answer: [const { AtomicUsize::new(0) }; ANSWER],
             answered: AtomicUsize::new(0),
             native: AtomicBool::new(false),
-            uses: AtomicUsize::new(0),
         }))
     });
-    runner.uses.fetch_add(1, Ordering::SeqCst);
     runner.thread.store(unsafe { libc::pthread_self() } as usize, Ordering::SeqCst);
     IN_TONDO.lock().unwrap_or_else(|e| e.into_inner()).push(runner);
     worker(|w| w.runner.set(Some(runner)));
@@ -694,30 +689,28 @@ mod tests {
     /// A thread that ran Tondo code and called C, as a thread of C that
     /// calls a program does, leaves neither list as it ends: no signal goes
     /// to a thread that is gone, and the lists do not grow with every thread.
-    /// One that ends inside a call of C leaves no call to the next.
+    /// One that ends inside a call of C leaves no call to the next. In a
+    /// process of its own, as what it leaves serves the next thread, which
+    /// another test's may be.
     #[test]
     fn a_thread_that_ends_leaves_the_lists() {
-        let (runner, in_c, uses) = std::thread::spawn(|| {
+        let path = "tasks::stop::tests::a_thread_that_ends_leaves_the_lists";
+        if !crate::alone_in_process(path, |status, out, err| assert!(status.success(), "{out}\n{err}")) {
+            return;
+        }
+        let (runner, in_c) = std::thread::spawn(|| {
             super::super::kept();
             super::enter_tondo();
             super::leave_tondo();
-            let runner = super::running_here();
             let in_c = super::super::in_c();
             in_c.depth.store(1, Ordering::SeqCst);
-            (runner as *const super::Runner as usize, in_c, runner.uses.load(Ordering::SeqCst))
+            (super::running_here() as *const super::Runner as usize, in_c)
         })
         .join()
         .unwrap();
         let runners = super::IN_TONDO.lock().unwrap_or_else(|e| e.into_inner());
-        // Another test's thread may have taken the runner since, as its
-        // next use, with a handle that may be this thread's again.
-        assert!(
-            !runners
-                .iter()
-                .any(|&r| r as *const super::Runner as usize == runner && r.uses.load(Ordering::SeqCst) == uses)
-        );
+        assert!(!runners.iter().any(|&r| r as *const super::Runner as usize == runner));
         drop(runners);
-        // Only this test calls C outside compiled code.
         let callers = super::super::CALLERS.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!callers.iter().any(|&c| std::ptr::eq(c, in_c)));
         assert_eq!(in_c.depth.load(Ordering::SeqCst), 0);
