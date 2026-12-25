@@ -1,6 +1,7 @@
 // The bytes of a connection, which the PostgreSQL and MySQL drivers read
 // and write.
 
+import std.internal.net as netNative
 import std.net as __net
 import std.sync as __sync
 import std.time as __time
@@ -29,11 +30,13 @@ const PartBytes: Int = 8192
 /// network ends at once.
 type Opening = {
     place: String
-    since: __time.Instant
+    /// By the clock of the network's timeouts: the program's goes ahead under
+    /// `--schedules`, and stands still on a virtual clock.
+    until: Int
 }
 
 fn Opening.left(self): __time.Duration ! SqlError {
-    let left = __time.seconds(10) - self.since.elapsed()
+    let left = __time.nanoseconds(self.until - netNative.clock())
     // Asked here too: a server that never stops sending gives no wait that
     // could time out.
     if left.milliseconds() < 1 {
@@ -238,7 +241,7 @@ fn settingsOf(url: String, port: Int): Settings ! SqlError {
         tls
         trust: parsed.param("sslrootcert") ?? parsed.param("ssl-ca")
         options: parsed
-        opening: Opening { place, since: __time.now() }
+        opening: Opening { place, until: netNative.clock() + __time.seconds(10).nanoseconds() }
     }
 }
 

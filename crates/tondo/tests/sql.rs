@@ -934,6 +934,7 @@ const OPENING: &str = r#"
 import std.net
 import std.sql
 import std.sync
+import std.testing
 import std.time
 
 fn message(kind: Char, body: Array[Byte]): Array[Byte] {
@@ -977,6 +978,25 @@ fn silence(stream: net.Stream): !net.NetError {
 }
 
 const Ready: Array[Byte] = [Byte(73u8)]
+
+/// Each of its messages comes soon after the one before, for longer than the
+/// ten seconds, and then it is open.
+fn drips(stream: net.Stream): !net.NetError {
+    answers(stream, accepted())?
+    for _ in 0..40 {
+        // Time is what is under test.
+        time.sleep(time.milliseconds(500))
+        stream.writeBytes(message('N', [Byte(0u8)]))?
+    }
+    stream.writeBytes(message('Z', Ready))?
+    silence(stream)?
+}
+
+/// The ten seconds are the network's, and go by where the program's clock
+/// stands still.
+fn refusedOnAStillClock(url: String) {
+    testing.withVirtualTime((_) { refused(url) })
+}
 
 fn accepted(): Array[Byte] {
     message('R', [Byte(0u8)].repeat(4))
@@ -1043,22 +1063,11 @@ test tenSecondsToOpen {
                 silence(stream)?
             },
         )?,
-        served(
-            "postgres",
-            "",
-            (stream): !net.NetError {
-                // Each of its messages comes soon after the one before.
-                answers(stream, accepted())?
-                for {
-                    // Time is what is under test.
-                    time.sleep(time.milliseconds(500))
-                    stream.writeBytes(message('N', [Byte(0u8)]))?
-                }
-            },
-        )?,
+        served("postgres", "", drips)?,
     ]
     let ended = sync.Atomic(false)
     let opening = spawn allRefused(urls, ended)
+    let still = spawn refusedOnAStillClock(served("postgres", "", drips)?)
 
     // In a cleanup of a task that was cancelled the network does not wait.
     let (inside, entered) = channel[Unit](1)
@@ -1070,6 +1079,7 @@ test tenSecondsToOpen {
     assert(not ended.load(), "a cancelled task waited for the opening of its defer")
 
     opening.wait()
+    still.wait()
     _ = over.send(())
     let done = slow.wait()?
     assert(done.affected == 1, "{done.affected}")
@@ -1081,6 +1091,53 @@ test tenSecondsToOpen {
 #[test]
 fn a_connection_opens_in_ten_seconds() {
     passes("sql-opening", OPENING, &[], &["tenSecondsToOpen"]);
+}
+
+/// A server that answers at once, beside a task that sleeps: in an order given
+/// to the tasks the program's clock goes ahead to the end of that sleep, and
+/// the ten seconds of the opening do not.
+const OPENS: &str = r#"
+import std.net
+import std.sql
+import std.time
+
+fn message(kind: Char, body: Array[Byte]): Array[Byte] {
+    let zero = Byte(0u8)
+    [Byte(UInt8.wrapping(kind.code())), zero, zero, zero, Byte(UInt8.wrapping(body.length() + 4))]
+        .concat(body)
+}
+
+fn serves(listener: net.Listener): !net.NetError {
+    let stream = listener.accept()?
+    _ = stream.read()?
+    stream.writeBytes(message('R', [Byte(0u8)].repeat(4)))?
+    stream.writeBytes(message('Z', "I".bytes()))?
+    _ = stream.readAll()?
+}
+
+fn sleeps() {
+    for {
+        time.sleep(time.seconds(30))
+    }
+}
+
+test itOpensBesideATaskThatSleeps {
+    let listener = net.listen("127.0.0.1", 0)?
+    let server = spawn serves(listener)
+    let beside = spawn sleeps()
+    let opened = sql.open("postgres://ada@127.0.0.1:{listener.address().port}/app")
+    beside.cancel()
+    match opened {
+        ok(db) => db.close()
+        err(error) => panic("{error}")
+    }
+    _ = server.wait()
+}
+"#;
+
+#[test]
+fn a_connection_opens_in_any_order_of_the_tasks() {
+    passes("sql-opens", OPENS, &["--schedules", "all:100"], &["itOpensBesideATaskThatSleeps"]);
 }
 
 /// A file that ends the process between a migration and its row.

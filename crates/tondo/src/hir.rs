@@ -2697,6 +2697,7 @@ pub const NATIVES: &[Native] = {
         net("sendToPath", &[Object, Bytes, String], Int, "tondo_rt_net_send_to_path"),
         net("failure", &[Object, Int], Int, "tondo_rt_net_failure"),
         net("detail", &[Object, Int], String, "tondo_rt_net_detail"),
+        net("clock", &[], Int, "tondo_rt_net_clock"),
         math("sin", &[Float], Float, "tondo_rt_math_sin"),
         // The sums of floats in the order 18.5 fixes; a `Float32` comes
         // back as its bits.

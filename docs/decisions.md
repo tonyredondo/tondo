@@ -20241,6 +20241,11 @@ already: `ErrorKind.Connection`, with the host, the port and "the operation time
 out". Once a connection is open its statements have no limit, as before: a
 `within` of the program sets one. A driver of a package bounds its own `connect`.
 
+The ten seconds are of the clock that the timeouts of `std.net` are of, the
+host's. The program's goes ahead under `--schedules`, where a server that
+answers at once was out of time, and stands still under a virtual clock, where
+each wait had ten seconds again.
+
 Refused:
 
 - **A `within` in the library, around the opening.** It is shorter, and in a
@@ -20250,3 +20255,6 @@ Refused:
   gone, would take ten seconds more to end.
 - **An option in the URL or in `open`.** It would be new API, and this mends a
   wait without end. A `within` around `open` gives less time; nothing gives more.
+- **`time.now()` for the end of the ten seconds.** It is the program's clock, as
+  said above. The network's is a native that only the standard library reaches,
+  and says there what it is for.

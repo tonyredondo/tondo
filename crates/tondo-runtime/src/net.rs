@@ -93,6 +93,18 @@ fn deadline(ms: i64) -> Option<Instant> {
     (ms >= 0).then(|| Instant::now() + Duration::from_millis(ms as u64))
 }
 
+/// Nanoseconds of the clock of the timeouts here, the host's. For code of the
+/// standard library that gives several waits of the network one time between
+/// them, as the opening of a connection of `std.sql`, and only to make their
+/// timeouts: `time.now()` goes ahead of them under `--schedules` and stands
+/// still under a virtual clock. What a program sees or waits for by itself is
+/// of its own clock.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_net_clock() -> i64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_nanos() as i64
+}
+
 /// A future that fails with `TimedOut` at `deadline`.
 async fn within<T>(deadline: Option<Instant>, work: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
     match deadline {
