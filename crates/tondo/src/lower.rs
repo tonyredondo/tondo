@@ -929,7 +929,7 @@ fn lower_function(
         loops: Vec::new(),
         ret: None,
         waits,
-        ending: Span::default(),
+        ending: Span::new(function.span.end, function.span.end),
         cleaning: 0,
         waited: 0,
         live,
@@ -996,6 +996,7 @@ fn lower_function(
     for ((&param, id), &own) in params.iter().zip(&function.params).zip(&takes) {
         let written = &function.locals[id.0 as usize];
         if own && written.name == "_" {
+            b.ends_at(written.span);
             b.in_frame(|b| {
                 let given = b.new_local(written.ty);
                 b.assign(Place::local(given), Rvalue::Use(Operand::local(param)), written.span);
@@ -3187,7 +3188,11 @@ impl Builder<'_> {
             value = Operand::local(copy);
         }
         self.leave_scope();
-        self.ending = ending;
+        // The function's own end, which lets go of its parameters, is where
+        // its body ends.
+        if !self.path.is_empty() {
+            self.ending = ending;
+        }
         value
     }
 

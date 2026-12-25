@@ -607,6 +607,9 @@ fn reaching(statement: &crate::mir::Statement, used: &mut Vec<crate::mir::Local>
             _ => {}
         },
         Statement::Retain(place) | Statement::Release(place) if outside(place) => return,
+        // What is left empty in the frame was let go of or given away.
+        Statement::Moved(place) if outside(place) => return,
+        Statement::Clear(_) => return,
         _ => {}
     }
     // What it makes counts too: a `Ref` the old code makes holds the old shape.

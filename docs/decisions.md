@@ -19672,10 +19672,12 @@ toolchain says goes on. A wait that ends its work with it says what it is now
 The release of a task or a process that may wait is now at a place of its own,
 right after the block's last statement: the check that follows it carries it
 (`mir::release_place`). It is an empty place, by which that check starts no line,
-so a release build's code is the same. Without it a reload that changed a type
-was refused where the function waits, with the place of its caller and an advice
-that no block's end can follow. Refused: to start the wait again after the
-reload, as `join::finish_owned` does, since the process had been ended by then.
+so a release build's code is the same. The function's own end, which lets go of
+its parameters, is where its body ends, and a parameter `_`, let go of before the
+body, is at its name. Without it a reload that changed a type was refused where
+the function waits, with the place of its caller and an advice that no block's
+end can follow. Refused: to start the wait again after the reload, as
+`join::finish_owned` does, since the process had been ended by then.
 
 ## The place an operation changes is checked before its values run
 

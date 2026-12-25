@@ -2750,25 +2750,24 @@ type State = { count: Int }
 
 const Child: String = "touch up; while [ ! -e done ]; do sleep 0.02; done; touch ended"
 
-fn runs() {
-    let ran = process.command("sh", "-c", Child).status()
-    console.println("ran {ran.isOk()}")
+fn child(): process.Process {
+    process.command("sh", "-c", Child).start() ?? panic("no `sh`")
 }
 
-fn holder(inbox: Receiver[State]) {
-    {
-        let _held = HELD
-    }
-    let got = inbox.receive()
-    console.println("got {got.isSome()}")
+fn runs() {
+    _ = process.command("sh", "-c", Child).status()
 }
+
+fn state(line: String): State { State { count: line.length() } }
+
+HOLDER
 
 let (sender, receiver) = channel[State](1)
-spawn holder(receiver)
+SPAWN
 for {
     match console.readLine() {
         some(line) => {
-            sender.send(State { count: line.length() })
+            sender.send(state(line))
             console.println("sent")
         }
         none => break
@@ -2776,26 +2775,68 @@ for {
 }
 "#;
 
-/// A block that ends waits for a process or a task it holds in its own
-/// function, after its last statement, and a dump says so. A reload finds the
-/// task there, in a statement that reaches nothing that changes, and is done;
-/// and it ends no such wait, so the process goes on, as in any wait for one
-/// (toolchain 7.10). The child says that it ended by itself, once the test lets
-/// it.
+/// What waits as a block or a function ends, at the line of `// here`.
+const ENDS: [(&str, &str, &str); 6] = [
+    (
+        "process",
+        "fn holder(inbox: Receiver[State]) {\n    {\n        let _held = child() // here\n    }\n    GOT\n}",
+        "spawn holder(receiver)",
+    ),
+    (
+        "task",
+        "fn holder(inbox: Receiver[State]) {\n    {\n        let _held = spawn runs() // here\n    }\n    GOT\n}",
+        "spawn holder(receiver)",
+    ),
+    (
+        "map",
+        "fn holder(inbox: Receiver[State]) {\n    {\n        let _held = [\"a\": Ref((child(), state(\"a\"))), \"b\": Ref((child(), state(\"b\")))] // here\n    }\n    GOT\n}",
+        "spawn holder(receiver)",
+    ),
+    (
+        "parameter",
+        "fn holder(inbox: Receiver[State], _held: process.Process) {\n    GOT // here\n}",
+        "spawn holder(receiver, child())",
+    ),
+    (
+        "unnamed",
+        "fn holder(inbox: Receiver[State], _: process.Process) { // here\n    GOT\n}",
+        "spawn holder(receiver, child())",
+    ),
+    (
+        "tail",
+        "fn holder(inbox: Receiver[State]): Bool {\n    GOT\n    child().id() > 0 // here\n}",
+        "spawn holder(receiver)",
+    ),
+];
+
+/// A block or a function that ends waits for a process or a task it holds in
+/// its own function, after its last statement, or after a parameter `_`, and a
+/// dump says so. A reload finds the task there, in a statement that reaches
+/// nothing that changes, and is done; and it ends no such wait, so the process
+/// goes on, as in any wait for one (toolchain 7.10). The child says that it
+/// ended by itself, once the test lets it.
 #[test]
-fn a_reload_leaves_what_a_block_waits_for() {
-    let process = r#"process.command("sh", "-c", Child).start() ?? panic("no `sh`")"#;
-    for (name, held) in [("process", process), ("task", "spawn runs()")] {
+fn a_reload_leaves_what_waits_as_a_block_or_a_function_ends() {
+    for (name, holder, spawn) in ENDS {
         let dir = dir(&format!("live_held_at_the_end_{name}"));
         let file = dir.join("held.to");
-        let program = HELD_AT_THE_END.replace("HELD", held);
+        let holder = holder.replace("GOT", "console.println(\"got {inbox.receive().isSome()}\")");
+        let program = HELD_AT_THE_END.replace("HOLDER", &holder).replace("SPAWN", spawn);
         std::fs::write(&file, &program).unwrap();
         let mut server = Running::start(&dir, &["run", "held.to", "--live"]);
-        assert_eq!(server.answer("ab"), "sent");
+        // What comes before the wait is said before the reload.
+        let before = matches!(name, "parameter" | "tail");
+        let got = |server: &Running| server.lines.recv_timeout(BUILDING).expect("the holder's line");
+        let mut said = vec![server.answer("ab")];
+        if before {
+            said.push(got(&server));
+        }
+        said.sort();
+        assert_eq!(said, if before { vec!["got true", "sent"] } else { vec!["sent"] }, "{name}");
         common::until("the child", || dir.join("up").exists().then_some(()));
-        let line = program.lines().position(|line| line.contains("let _held")).unwrap() + 1;
+        let line = program.lines().position(|line| line.contains("// here")).unwrap() + 1;
         let mut tool = Tool::of(&server);
-        common::until("the wait at the block's end", || {
+        common::until("the wait at the end", || {
             let dump = tool.ask("dump");
             let mut frames = dump["frames"].as_object().unwrap().values();
             frames.any(|f| f["function"] == "holder" && f["line"] == line).then_some(())
@@ -2807,12 +2848,10 @@ fn a_reload_leaves_what_a_block_waits_for() {
         assert!(reloaded, "{name}: {said}");
         assert!(!dir.join("ended").exists(), "{name}: the reload ended the process: {said}");
         std::fs::write(dir.join("done"), "").unwrap();
-        let next = || server.lines.recv_timeout(BUILDING).expect("the holder's line");
-        if name == "task" {
-            assert_eq!(next(), "ran true", "{said}");
+        if !before {
+            assert_eq!(got(&server), "got true", "{name}: {said}");
         }
-        assert_eq!(next(), "got true", "{name}: {said}");
-        assert!(dir.join("ended").exists(), "{name}: the reload ended the process: {said}");
+        common::until("the child's own end", || dir.join("ended").exists().then_some(()));
         server.stop();
     }
 }
