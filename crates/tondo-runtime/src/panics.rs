@@ -1524,6 +1524,8 @@ pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: 
     // calls a function that skips shows it here.
     if code == testing::SKIP && (suppressed || tasks::in_defer()) {
         code = 2001;
+        // It is a panic from here, as any that ends the program.
+        tasks::panics_for_good();
     } else if code == testing::SKIP {
         testing::terminal(code, &format!("{}\n --> {location}", message.unwrap_or_default()));
         run_cleanups();
