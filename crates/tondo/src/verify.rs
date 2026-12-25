@@ -1212,7 +1212,9 @@ pub(crate) fn rethrower(
             Rethrower::Select => matches!(rvalue, Some(Rvalue::Select(..))),
             Rethrower::Waiting => match rvalue {
                 Some(Rvalue::TaskOp(op, ..)) => op.waits(),
-                Some(Rvalue::Call(hir::Callee::Std(function), _)) => function.may_wait(),
+                Some(Rvalue::Call(hir::Callee::Std(function), _)) => {
+                    function.may_wait() && *function != hir::StdFn::CutCheckpoint
+                }
                 _ => false,
             },
         };

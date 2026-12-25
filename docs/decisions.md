@@ -19876,7 +19876,45 @@ is asked the same.
 
 Over a text an event takes two instructions more, 0.3% of what it took, and over
 a stream 0.8% to 0.9%, as it reads the word that says whether anything asks
-before it looks at the task. `json.decode`, `json.decodeFrom` and what reads by
-`serialization.Source` take their events by another function, which asks
-nothing. Refused: a check in compiled code after each event, which a text would
+before it looks at the task. What reads by `serialization.Source` is of the next
+entry. Refused: a check in compiled code after each event, which a text would
 pay as a stream does, and would have stopped a task that only reads a text.
+
+## What writes or reads by events asks for a cancel where a format has a stream
+
+A cancelled task went on to its next statement after a write to a full stream
+that its own code made through `serialization.Sink`: by `value.encode(out)`, by
+the calls of a function that takes any `Sink`, or by an `encode` in one. So did
+a read by `serialization.Source`. 11.15 of the language stops it there. Those
+methods ask nothing, since decision 518, as by them `json.encode` writes each
+field, to memory most often, and a check after each made it 4% to 7% dearer.
+
+Now the code that calls them asks. The checker notes each call that the
+program's own code makes of a method of `Sink`, `Source`, `Encode` or `Decode`,
+and the compiled code asks after it whether a cancel cut a wait, as after a
+write. Only a program that opens a reader or a writer of a format over a stream
+has a wait there to cut: in any other there is no check, and its code is the one
+it was. A program that calls the methods of `json.Writer` or
+`messagepack.Writer` itself, to memory alone, loses the check it had after each.
+A live build always has them, as new code may bring the stream. A read of an
+event is a read though its bytes had come, so for a reader over a stream the
+runtime answers a cancelled task with an error, as for `json.Reader.next`.
+
+The program's own `Encode` and `Decode` do not ask. Each writes or reads a part
+of a value, as the derived ones do, and what asked for the whole stops after it;
+a check in one would need another in every type that holds it, which is what
+decision 518 took out. So a cancelled task runs such an `encode` to its end, with
+nothing written after the cut
+(`tests/cases/run/cancel_stops_what_reads_or_writes_by_events.to`). Refused: a
+`value` in `json.Writer`, new API that closes one of the forms alone.
+
+A program that writes to memory alone runs the same instructions, and the
+machine code of one that calls `json.encode` and `json.decode` is the same. In
+one that opens a stream too, code that writes to memory pays as well: 1.2% to
+2.4% more instructions for JSON by the calls of a `Sink` and 2.7% to 3.3% for
+MessagePack, each call of which does less, and 0.9% fewer for an `encode` for
+each value. Such a function is 2.3 to 2.8 times as large: 426 bytes for 184
+where it writes numbers to JSON, and 1,515 for 534 where it writes records to
+MessagePack. It is taken because there the write is most often a call of the
+system, beside which the check is nothing, and because without it a cancelled
+task writes on.

@@ -106,6 +106,7 @@ fn check_with<'a>(
         trait_names: HashMap::new(),
         dropped_calls: Vec::new(),
         tuple_waits: HashSet::new(),
+        by_events: HashSet::new(),
         arm_changes: Vec::new(),
         impls: Vec::new(),
         impl_heads: HashMap::new(),
@@ -960,6 +961,8 @@ struct Checker<'a> {
     /// The `wait()`s of tuples of tasks that can fail, by where they are
     /// written: E1621 when one is used as one result.
     tuple_waits: HashSet<Span>,
+    /// `hir::Program::by_events`.
+    by_events: HashSet<Span>,
     /// The changes of what a `match` looks at, by where it is, in arms with
     /// `ref` bindings: wrong unless another arm has the `match` take it.
     arm_changes: Vec<(u32, String, Span)>,

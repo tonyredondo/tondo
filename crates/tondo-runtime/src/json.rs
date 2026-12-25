@@ -860,6 +860,9 @@ pub unsafe extern "C" fn tondo_rt_json_next(object: *mut ReaderObject) -> i64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_json_next_event(object: *mut ReaderObject) -> i64 {
     let Some(mut reader) = reader(object) else { return ERROR };
+    if reader.stops() {
+        return ERROR;
+    }
     match reader.next() {
         NUMBER if reader.integer.is_some() => INTEGER,
         event => event,
@@ -925,6 +928,9 @@ pub unsafe extern "C" fn tondo_rt_json_field(
     reject: u8,
 ) -> i64 {
     let Some(mut r) = reader(object) else { return ERROR };
+    if r.stops() {
+        return ERROR;
+    }
     match r.next() {
         KEY => {}
         END_OBJECT => return FIELDS_END,
@@ -962,6 +968,9 @@ pub unsafe extern "C" fn tondo_rt_json_raw(
     region: *mut crate::regions::Region,
 ) -> *mut Str {
     let Some(mut r) = reader(object) else { return crate::strings::str_in(region, b"") };
+    if matches!(event, BEGIN_ARRAY | BEGIN_OBJECT) && r.stops() {
+        return crate::strings::str_in(region, b"");
+    }
     let begin = r.start;
     r.pinned = Some(begin);
     let skipped = r.skip(event);

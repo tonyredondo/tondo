@@ -1,0 +1,230 @@
+// A cancelled task that writes or reads a value by the events of a format
+// (standard library 14.6), in code that is the same for every format: over a
+// stream each call is a write or a read, and stops the task as one does
+// (11.15), a write only where the cancel cut its wait. Over a text, an array or
+// a buffer nothing waits, and the task goes on.
+// A part of a value, which is what an `Encode` or a `Decode` of the program's
+// writes or reads, ends as the cancel left it, with nothing more written: the
+// task stops where the whole does, in the code that asked for it.
+// Each task computes until it is cancelled, which stops no computation, so the
+// cancel is there before the call, and no time holds the case.
+
+import std.console
+import std.io
+import std.json
+import std.messagepack
+import std.serialization
+import std.sync
+import std.tasks
+import std.time
+
+/// Says that the statement after a call ran.
+type After = {
+    ran: sync.Atomic[Bool]
+}
+
+/// A list of one text, by the calls of a `Sink`.
+fn writesEvents[S: serialization.Sink](out: S, long: String, after: After) {
+    out.beginList(1)
+    out.text(long)
+    after.ran.store(true)
+    out.endList()
+}
+
+/// The same by the text's `encode`.
+fn writesValue[S: serialization.Sink, T: serialization.Encode](out: S, value: T, after: After) {
+    value.encode(out)
+    after.ran.store(true)
+}
+
+fn readsEvent[S: serialization.Source](input: S, after: After) {
+    _ = input.next()
+    after.ran.store(true)
+}
+
+fn readsField[S: serialization.Source](input: S, after: After) {
+    _ = input.nextField(["id"])
+    after.ran.store(true)
+}
+
+fn skips[S: serialization.Source](input: S, after: After) {
+    _ = input.skip(serialization.Event.BeginList)
+    after.ran.store(true)
+}
+
+fn readsValue[S: serialization.Source](input: S, after: After) {
+    _ = serialization.Decode.decode[Array[Int]](input, serialization.Event.BeginList)
+    after.ran.store(true)
+}
+
+/// Two texts, which count those that were given to the format.
+type Pair = {
+    first: String
+    second: String
+    given: sync.Atomic[Int]
+}
+
+impl serialization.Encode for Pair {
+    fn encode[S: serialization.Sink](self, out: S) {
+        out.beginList(2)
+        out.text(self.first)
+        _ = self.given.add(1)
+        out.text(self.second)
+        _ = self.given.add(1)
+        out.endList()
+    }
+}
+
+/// What the program writes in a `defer`, which a cancel lets it do.
+fn keepsLast(out: io.Writer) {
+    defer {
+        let last = json.writerTo(out)
+        serialization.Sink.text(last, "last")
+        _ = last.finish()
+    }
+}
+
+/// The streams a call acts on: one that is full, one with room, and one that
+/// has the whole of what is read.
+type Things = {
+    long: String
+    full: io.Writer
+    room: io.Writer
+    ready: io.Reader
+    given: sync.Atomic[Int]
+}
+
+fn does(what: String, things: Things, after: After) {
+    let Things { long, full, room, ready, given } = things
+    match what {
+        "a value's encode, JSON" => {
+            long.encode(json.writerTo(full))
+            after.ran.store(true)
+        }
+        "a value's encode, MessagePack" => {
+            long.encode(messagepack.writerTo(full))
+            after.ran.store(true)
+        }
+        "a value's encode with room" => {
+            long.encode(json.writerTo(room))
+            after.ran.store(true)
+        }
+        "events, JSON" => writesEvents(json.writerTo(full), long, after)
+        "events, MessagePack" => writesEvents(messagepack.writerTo(full), long, after)
+        "events with room" => writesEvents(json.writerTo(room), long, after)
+        "events to a text" => writesEvents(json.writer(), long, after)
+        "events to an array" => writesEvents(messagepack.writer(), long, after)
+        "a generic encode, JSON" => writesValue(json.writerTo(full), [long], after)
+        "a generic encode, MessagePack" => writesValue(messagepack.writerTo(full), [long], after)
+        "a generic encode to a text" => writesValue(json.writer(), [long], after)
+        "an Encode of the program's" => {
+            writesValue(json.writerTo(full), Pair { first: long, second: long, given }, after)
+        }
+        "an Encode of the program's in a list" => {
+            _ = json.encodeTo([Pair { first: long, second: long, given }], full)
+            after.ran.store(true)
+        }
+        "an event of a stream" => readsEvent(json.readerFrom(ready), after)
+        "an event of a text" => readsEvent(json.reader("[1, 2]"), after)
+        "a field of a stream" => readsField(json.readerFrom(ready), after)
+        "a field of a text" => readsField(json.reader("[1, 2]"), after)
+        "a value skipped in a stream" => skips(json.readerFrom(ready), after)
+        "a value skipped in a text" => skips(json.reader("[1, 2]"), after)
+        "a value of a stream" => readsValue(json.readerFrom(ready), after)
+        "a value of a text" => readsValue(json.reader("1, 2]"), after)
+        "in a defer" => {
+            keepsLast(room)
+            after.ran.store(true)
+        }
+        _ => panic(what)
+    }
+}
+
+/// Its word that it started is one that no cancel stops it at.
+fn computes(what: String, things: Things, started: sync.Atomic[Bool], after: After) {
+    started.store(true)
+    for not tasks.cancelled() {}
+    does(what, things, after)
+}
+
+fn main() {
+    // More than a writer holds before it passes it on.
+    let long = "x".repeat(300_000)
+    for what in [
+        "a value's encode, JSON",
+        "a value's encode, MessagePack",
+        "a value's encode with room",
+        "events, JSON",
+        "events, MessagePack",
+        "events with room",
+        "events to a text",
+        "events to an array",
+        "a generic encode, JSON",
+        "a generic encode, MessagePack",
+        "a generic encode to a text",
+        "an Encode of the program's",
+        "an Encode of the program's in a list",
+        "an event of a stream",
+        "an event of a text",
+        "a field of a stream",
+        "a field of a text",
+        "a value skipped in a stream",
+        "a value skipped in a text",
+        "a value of a stream",
+        "a value of a text",
+        "in a defer",
+    ] {
+        let (full, unread) = io.pipe(capacity: 4)
+        _ = full.write("full")
+        let kept = io.Buffer()
+        let given = sync.Atomic(0)
+        let things = Things { long, full, room: kept.writer(), ready: io.reader("[1, 2]"), given }
+        let (started, after) = (sync.Atomic(false), After { ran: sync.Atomic(false) })
+        let job = spawn computes(what, things, started, after)
+        for not started.load() {
+            time.sleep(time.milliseconds(1))
+        }
+        job.cancel()
+        console.println("{what}: {if after.ran.load() { "goes on" } else { "stops" }}")
+        if given.load() > 0 {
+            console.println("  {given.load()} of its 2 parts given")
+        }
+        if what == "in a defer" {
+            console.println("  {kept.text() ?? ""}")
+        }
+        // Nothing of the writes that were cut came after what filled it.
+        _ = full.close()
+        let left = unread.readText() ?? "unread"
+        if left != "full" {
+            console.println("  the stream got {left.length()} characters")
+        }
+    }
+}
+
+// expect-stdout: a value's encode, JSON: stops
+// expect-stdout: a value's encode, MessagePack: stops
+// expect-stdout: a value's encode with room: goes on
+// expect-stdout: events, JSON: stops
+// expect-stdout: events, MessagePack: stops
+// expect-stdout: events with room: goes on
+// expect-stdout: events to a text: goes on
+// expect-stdout: events to an array: goes on
+// expect-stdout: a generic encode, JSON: stops
+// expect-stdout: a generic encode, MessagePack: stops
+// expect-stdout: a generic encode to a text: goes on
+// expect-stdout: an Encode of the program's: stops
+// expect-stdout:   2 of its 2 parts given
+// expect-stdout: an Encode of the program's in a list: stops
+// expect-stdout:   2 of its 2 parts given
+// expect-stdout: an event of a stream: stops
+// expect-stdout: an event of a text: goes on
+// expect-stdout: a field of a stream: stops
+// expect-stdout: a field of a text: goes on
+// expect-stdout: a value skipped in a stream: stops
+// expect-stdout: a value skipped in a text: goes on
+// expect-stdout: a value of a stream: stops
+// expect-stdout: a value of a text: goes on
+// expect-stdout: in a defer: goes on
+// expect-stdout:   "last"
+// expect-no-replay: a recorded run has one worker, which the computation keeps from the task that cancels it
+// expect-no-schedule: an order has one worker, which the computation keeps from the task that cancels it

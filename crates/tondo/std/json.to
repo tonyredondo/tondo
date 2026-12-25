@@ -833,7 +833,9 @@ fn bracket(first: serialization.Event): Int {
 /// A JSON writer is a sink of the events of every format. Bytes are
 /// written as a base64 string.
 /// These ask nothing of a cancel, as a value most often goes to memory: what
-/// writes it to a stream asks as it ends (`encodeTo`, `finish`, `flush`).
+/// writes it to a stream asks as it ends (`encodeTo`, `finish`, `flush`), and
+/// the program's own code after each call it makes of these (`by_events` in the
+/// compiler).
 impl serialization.Sink for Writer {
     fn null(self) {
         self.native.word(0)

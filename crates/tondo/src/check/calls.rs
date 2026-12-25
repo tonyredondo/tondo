@@ -4323,9 +4323,28 @@ impl<'a> Checker<'a> {
             let [value, spec] = ordered.try_into().unwrap_or_else(|_| unreachable!("format.apply takes two arguments"));
             self.apply_typed(typed, value, spec, result, span)
         } else {
+            if self.is_by_events(callee) {
+                self.by_events.insert(span);
+            }
             Self::mk(hir::ExprKind::Call(callee, type_args, ordered), result, span)
         };
         Self::with_arguments(stmts, call)
+    }
+
+    /// Whether a call writes or reads a value by a method of `serialization`'s
+    /// traits, in code of the program that has to ask whether a cancel cut it
+    /// (11.15). The library asks for its own where its functions end. An
+    /// `Encode` or a `Decode` of the program's is a part of a value, as the
+    /// derived ones are: what writes or reads the whole asks after it, and to
+    /// ask in it would have every value that holds one ask as well.
+    fn is_by_events(&self, callee: Callee) -> bool {
+        let is = |id: TraitId, names: &[&str]| {
+            let name = self.traits[id.0 as usize].name.as_str();
+            name.strip_prefix("serialization.").is_some_and(|name| names.contains(&name))
+        };
+        matches!(callee, Callee::Trait(id, _) if is(id, &["Sink", "Source", "Encode", "Decode"]))
+            && !self.implementing.as_ref().is_some_and(|(id, _)| is(*id, &["Encode", "Decode"]))
+            && self.module_paths.get(self.module as usize).is_none_or(|path| path.first().is_none_or(|p| p != "std"))
     }
 
     /// Keep evaluation outside the invocation. A deferred or spawned call

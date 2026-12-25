@@ -53,6 +53,10 @@ pub struct Program {
     /// widest of its code (18.11), the copy where it has 256 bits, which is
     /// the body of its version for `x86-64-v3` (rule 19 of `std.simd`).
     pub clones: HashMap<FnId, FnId>,
+    /// Where the program's own code writes or reads a value by a method of
+    /// `serialization`'s traits, which leaves to it what a cancel does there
+    /// (`check::Checker::by_events`).
+    pub by_events: HashSet<Span>,
 }
 
 /// The default of each field of a record, by its type, or by its template
@@ -1692,6 +1696,12 @@ pub const STOP_WHEN_CUT: &[&str] = &[
     "tondo_rt_terminal_take",
 ];
 
+/// The natives that open a reader or a writer of a format over a stream. In a
+/// program that calls none, what reads or writes by events waits for nothing
+/// (`lower::Waits`).
+pub const FORMATS_OVER_STREAMS: &[&str] =
+    &["tondo_rt_json_stream_reader", "tondo_rt_json_stream_writer", "tondo_rt_msgpack_stream_writer"];
+
 /// The natives of JSON and MessagePack, which are the same over a text or an
 /// array, which wait for nothing, and over a stream: compiled code looks for no
 /// cancel after each, which made what writes a value to memory twice as long.
@@ -1699,7 +1709,8 @@ pub const STOP_WHEN_CUT: &[&str] = &[
 /// writes nothing more, and the library asks where a call of the program's ends
 /// (`json.encodeTo`, `finish`, `flush` and the writers' own methods, by
 /// `StdFn::CutCheckpoint`), and not in those of `Sink`, by which values are
-/// written. An event that the program itself asks for is a read when its reader
+/// written: after those the program's own code asks (`Program::by_events`). An
+/// event that the program itself asks for is a read when its reader
 /// is over a stream, and the runtime, which knows, stops a cancelled task there
 /// (`json::Reader::stops`). Those that make a reader or a writer may let go of a
 /// stream, whose close waits.

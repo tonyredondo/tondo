@@ -72,6 +72,7 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
                 recovering,
                 held,
                 &computed,
+                &program.by_events,
                 entries,
                 &level,
             )
@@ -88,9 +89,11 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
             if matches!(**r, Rvalue::Call(hir::Callee::Std(hir::StdFn::RecoverEnter | hir::StdFn::WithinEnter), _)))
     });
     let recovering = recovering || live;
-    let mut bodies = match !waits.any() && !recovering {
+    // What the program writes or reads by events is marked in the plain bodies.
+    let asks = waits.any() || !program.by_events.is_empty();
+    let mut bodies = match !asks && !recovering {
         true => plain,
-        false => lower_all(waits.any().then_some(&waits), recovering, held),
+        false => lower_all(asks.then_some(&waits), recovering, held),
     };
     for (base, clone) in &program.clones {
         bodies[base.0 as usize].widest = true;
@@ -367,6 +370,7 @@ pub(crate) fn may_panic(types: &Types, place_ty: &dyn Fn(&Place) -> Ty, statemen
                             | hir::StdFn::UnwindResume
                             | hir::StdFn::DeferEnd
                             | hir::StdFn::CancelReturn
+                            | hir::StdFn::CutCheckpoint
                             | hir::StdFn::DefersRan
                     ),
                     _ => true,
@@ -592,6 +596,10 @@ struct Waits {
     /// The program starts tasks or processes, which what it lets go of may
     /// hold.
     tasks: bool,
+    /// The program reads or writes a format over a stream, in which an event
+    /// can wait. Without one, nothing cuts what JSON and MessagePack read and
+    /// write.
+    streams: bool,
 }
 
 impl Waits {
@@ -617,6 +625,7 @@ impl Waits {
         match callee {
             hir::Callee::Fn(id) => self.functions[id.0 as usize],
             hir::Callee::Std(f) if f.prints() && !self.console => Stops::Never,
+            hir::Callee::Std(hir::StdFn::CutCheckpoint) if !self.streams => Stops::Never,
             hir::Callee::Std(f) => f.stops(),
             _ => Stops::Never,
         }
@@ -647,6 +656,10 @@ fn waiting(bodies: &[Body], types: &Types, held: crate::verify::Holders, live: b
                 .flat_map(|b| &b.stmts)
                 .any(|s| matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Spawn(..))))
             || calls_one(|f| matches!(f, hir::StdFn::Process(hir::ProcessFn::Start))),
+        streams: calls_one(|f| {
+            matches!(f, hir::StdFn::Native(index)
+                if hir::FORMATS_OVER_STREAMS.contains(&hir::NATIVES[index as usize].symbol))
+        }),
     };
     let mut calls = vec![Vec::new(); bodies.len()];
     for (index, body) in bodies.iter().enumerate() {
@@ -770,6 +783,8 @@ struct Builder<'a> {
     debug: bool,
     /// The fields of each context whose initial values are computed.
     computed: &'a [u64],
+    /// `hir::Program::by_events`.
+    by_events: &'a HashSet<Span>,
     /// The level of processor the code is for.
     level: &'a crate::target::Cpu,
     locals: Vec<Ty>,
@@ -883,6 +898,7 @@ fn lower_function(
     recovering: bool,
     held: crate::verify::Holders,
     computed: &[u64],
+    by_events: &HashSet<Span>,
     entries: Option<&crate::live::Entries>,
     level: &crate::target::Cpu,
 ) -> Body {
@@ -894,6 +910,7 @@ fn lower_function(
         functions,
         debug,
         computed,
+        by_events,
         level,
         locals: Vec::new(),
         names: Vec::new(),
@@ -4271,11 +4288,20 @@ impl Builder<'_> {
                 {
                     self.push(Statement::Release(closure));
                 }
-                let stops = match callee {
+                let mut stops = match callee {
                     // The check is the caller's: it is where a function ends.
                     hir::Callee::Std(hir::StdFn::CutCheckpoint) => Stops::Never,
                     _ => self.call_stops(*callee),
                 };
+                // The library's methods of `Sink` and `Source` ask nothing, so
+                // that those who write a value to memory do not pay for it.
+                if stops == Stops::Never
+                    && self.waits.is_none_or(|waits| waits.streams)
+                    && self.by_events.contains(&e.span)
+                {
+                    self.std_call(hir::StdFn::CutCheckpoint, e.span);
+                    stops = Stops::WhenCut;
+                }
                 if e.ty != Ty::NEVER && stops != Stops::Never {
                     // Not again: a virtual clock moved, a part was written, or
                     // a native may have done part of its work.
@@ -4788,18 +4814,23 @@ mod tests {
     use super::*;
     use crate::hir::{Callee, StdFn};
 
+    fn analyzed(name: &str, source: &str) -> hir::Program {
+        let dir = std::env::temp_dir().join(format!("tondo-lower-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("main.to");
+        std::fs::write(&path, source).unwrap();
+        let program = crate::driver::analyze(&path).unwrap().program.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        program
+    }
+
     /// What is left of two checks for a cancellation, one after the other and
     /// each with what it asks, once the pass has seen that only `call` comes
     /// before them: what each asks then, or nothing when it is gone.
     fn left_of(call: StdFn, first: Stops, second: Stops) -> [Option<Stops>; 2] {
         static LOWERED: std::sync::OnceLock<(Body, Types)> = std::sync::OnceLock::new();
         let (body, types) = LOWERED.get_or_init(|| {
-            let dir = std::env::temp_dir().join(format!("tondo-lower-checks-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let path = dir.join("main.to");
-            std::fs::write(&path, "fn main() {}\n").unwrap();
-            let program = crate::driver::analyze(&path).unwrap().program.unwrap();
-            let _ = std::fs::remove_dir_all(&dir);
+            let program = analyzed("checks", "fn main() {}\n");
             (lower(&program, false, false, None).swap_remove(0), program.types)
         });
         let mut body = body.clone();
@@ -4839,9 +4870,33 @@ mod tests {
         assert_eq!(left_of(each, AtEachCall, WhenCut), [Some(AtEachCall), None]);
         assert_eq!(left_of(each, AtEachCall, AtEachCall), [Some(AtEachCall), None]);
         // What only gives something out needs one check, which asks no more.
-        let gives = StdFn::CutCheckpoint;
+        let gives = StdFn::Io(hir::IoFn::Write);
         assert_eq!(left_of(gives, WhenCut, AtEachCall), [Some(WhenCut), None]);
         assert_eq!(left_of(gives, AtEachCall, WhenCut), [Some(WhenCut), None]);
         assert_eq!(left_of(StdFn::DefersRan, AtEachCall, WhenCut), [None, None]);
+    }
+
+    /// Code that writes a value by events asks for a cancel after each call,
+    /// in a program that has a stream to write to and in no other: one that
+    /// writes to memory pays nothing. The program's own `Encode`, a part of a
+    /// value, asks in neither.
+    #[test]
+    fn who_writes_by_events_asks_only_beside_a_stream() {
+        let source = "import std.io\nimport std.json\nimport std.serialization\n\n\
+            type Pair = { a: Int }\n\n\
+            impl serialization.Encode for Pair {\n    \
+                fn encode[S: serialization.Sink](self, out: S) {\n        out.int(self.a)\n    }\n}\n\n\
+            fn writes[S: serialization.Sink](out: S) {\n    out.beginList(1)\n    Pair { a: 1 }.encode(out)\n}\n\n\
+            fn main() {\n    writes(json.writer())\n    MORE\n}\n";
+        let checks = |name: &str, more: &str| {
+            let program = analyzed(name, &source.replace("MORE", more));
+            let bodies = lower(&program, false, false, None);
+            ["writes[json.Writer]", "Pair.encode[json.Writer]"].map(|name| {
+                let body = bodies.iter().find(|body| body.name == name).expect(name);
+                body.blocks.iter().filter(|block| cancellation_check(block).is_some()).count()
+            })
+        };
+        assert_eq!(checks("memory", "_ = io.Buffer()"), [0, 0]);
+        assert_eq!(checks("stream", "_ = json.encodeTo([1], io.Buffer().writer())"), [2, 0]);
     }
 }

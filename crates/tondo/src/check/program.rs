@@ -361,6 +361,7 @@ impl<'a> Checker<'a> {
             hir::CApi { structs: self.c_structs(), functions: std::mem::take(&mut self.c_functions), name: None };
         Some(hir::Program {
             clones: HashMap::new(),
+            by_events: std::mem::take(&mut self.by_events),
             views: HashMap::new(),
             types: std::mem::take(&mut self.types),
             functions,

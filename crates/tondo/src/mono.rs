@@ -42,6 +42,7 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         unchecked,
         bounds,
         call_bounds,
+        by_events,
         ..
     } = program;
     let index = ImplIndex::new(&types, &impls);
@@ -203,6 +204,7 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         field_defaults,
         unchecked: HashSet::new(),
         clones,
+        by_events,
     })
 }
 
