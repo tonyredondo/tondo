@@ -1,0 +1,86 @@
+// A task panics, and while its cleanup runs another does that nobody can wait
+// for, as only a dead cycle had its `Join`: that panic ends the program too, but
+// does not cancel the first task, whose cleanup goes on (language 11.11, 16.7).
+// The collection comes before, as the program has five seconds from the first.
+import std.console
+import std.diagnostics
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Join[Int]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Join[Int]]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ??
+        0
+}
+
+fn garbage() {
+    for _ in 0..500 {
+        _ = ring([])
+    }
+    time.sleep(time.nanoseconds(1))
+}
+
+/// Makes garbage until a collection has let go of what `kept` held: a
+/// `WeakRef` gives none from when one finds the cycle, before it does, so
+/// another has to end.
+fn collected(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        garbage()
+    }
+    let ended = collections()
+    for collections() == ended {
+        garbage()
+    }
+}
+
+/// Belongs to the `recover` it was started in, and panics once that ended.
+fn bad(gate: Receiver[Int]): Int {
+    _ = gate.receive()
+    panic("nobody waits for this")
+}
+
+/// Says that the program cancels its tasks, as it is one of them, and the last
+/// that started: those before were cancelled already.
+fn tells(ready: Sender[Int], ends: Sender[Int]) {
+    defer {
+        ends.send(1)
+    }
+    ready.send(1)
+    time.sleep(time.minutes(10))
+}
+
+fn main() {
+    let (give, gate) = channel[Int](1)
+    let (ready, started) = channel[Int](1)
+    let (ends, ended) = channel[Int](1)
+    match recover { ring([spawn bad(gate)]) } {
+        ok(kept) => collected(kept)
+        err(_) => console.println("recovered")
+    }
+    spawn detached tells(ready, ends)
+    _ = started.receive()
+    defer {
+        give.send(1)
+        _ = ended.receive()
+        // A wait, where a cancel that came before lands.
+        time.sleep(time.milliseconds(1))
+        console.println("saved")
+    }
+    panic("first")
+}
+
+// expect-stdout: saved
+// expect-panic: P0008
+// expect-stderr: panic[P0008]: explicit-panic: first
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: nobody waits for this

@@ -18691,10 +18691,14 @@ lets go. A collection has no task to give it to. Free, the panic was lost;
 in a given order it went on in the task the collection ran in, which had
 nothing to do with it.
 
-It is a panic nobody can recover, so it ends the program: it is reported,
-every task is cancelled and cleans up, and the status is 101. The same goes
-for a task that took its join from a collection and panics later, and for a
-join that a detached task gives.
+It is a panic nobody can recover, so it ends the program as a task's own
+does: it is reported, the tasks are cancelled and clean up, and the status is
+101. The task the collection runs in is cancelled as the others are. Those
+that end with a panic of their own are not, nor are those that a cleanup
+started since the program began to end (language 11.11): cancelled as at a
+signal, they lost what their cleanups were saving. The same goes for a task
+that took its join from a collection and panics later, and for a join that a
+detached task gives.
 
 - **At the end of `main`** a panic may still be in a cycle that no
   collection found, and the status would say 0 or 101 by whether one had

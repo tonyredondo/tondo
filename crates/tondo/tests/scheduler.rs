@@ -1578,6 +1578,171 @@ fn a_panic_nobody_can_wait_for_ends_the_program_however_long_it_takes_to_tell() 
     }
 }
 
+/// A task ends with a panic, and while its cleanup runs another panic comes: an
+/// ordinary one, or one that only a dead cycle's `Join` held, which that cleanup
+/// may have a collection find itself.
+const TWO_PANICS: &str = r#"import std.console
+import std.diagnostics
+import std.env
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Join[Int]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Join[Int]]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ??
+        0
+}
+
+fn garbage() {
+    for _ in 0..500 {
+        _ = ring([])
+    }
+    time.sleep(time.nanoseconds(1))
+}
+
+/// Makes garbage until a collection has let go of what `kept` held: a
+/// `WeakRef` gives none from when one finds the cycle, before it does, so
+/// another has to end.
+fn collected(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        garbage()
+    }
+    let ended = collections()
+    for collections() == ended {
+        garbage()
+    }
+}
+
+/// Belongs to the `recover` it was started in, and panics once that ended.
+fn bad(gate: Receiver[Int]): Int {
+    _ = gate.receive()
+    panic("nobody waits for this")
+}
+
+/// Has a collection find a panic that nobody can wait for.
+fn nobodys() {
+    let (give, gate) = channel[Int]()
+    let kept = recover { ring([spawn bad(gate)]) }
+    give.send(1)
+    match kept {
+        ok(found) => collected(found)
+        err(_) => console.println("recovered")
+    }
+}
+
+/// Says that the program cancels its tasks, as it is one of them, and the last
+/// that started: those before were cancelled already.
+fn tells(ready: Sender[Int], ends: Sender[Int]) {
+    defer {
+        ends.send(1)
+    }
+    ready.send(1)
+    time.sleep(time.minutes(10))
+}
+
+fn second(go: Receiver[Int], ordinary: Bool) {
+    _ = go.receive()
+    if ordinary {
+        panic("an ordinary one")
+    }
+    nobodys()
+}
+
+/// Panics, and its cleanup waits until the second panic has the program cancel
+/// its tasks, which would have cancelled this one before. The cleanup may have
+/// that panic found itself.
+fn first(go: Sender[Int], start: Receiver[Int], ended: Receiver[Int], finds: Bool) {
+    _ = start.receive()
+    defer {
+        if finds { nobodys() } else { go.send(1) }
+        _ = ended.receive()
+        // A wait, where a cancel that came before lands.
+        time.sleep(time.milliseconds(1))
+        console.println("saved")
+    }
+    panic("the first")
+}
+
+fn main() {
+    let args = env.args()
+    let (go, gone) = channel[Int](1)
+    let (start, starts) = channel[Int](1)
+    let (ready, started) = channel[Int](1)
+    let (ends, ended) = channel[Int](1)
+    if args[0] == "detached" {
+        spawn detached first(go, starts, ended, false)
+        spawn detached second(gone, args[1] == "ordinary")
+        spawn detached tells(ready, ends)
+        _ = started.receive()
+        start.send(1)
+        time.sleep(time.minutes(10))
+    } else {
+        spawn detached second(gone, args[1] == "ordinary")
+        spawn detached tells(ready, ends)
+        _ = started.receive()
+        start.send(1)
+        first(go, starts, ended, args[1] == "found")
+    }
+}
+"#;
+
+/// Neither cancels the first task, whose cleanup goes on (language 11.11), with
+/// any number of workers and in an order.
+#[test]
+fn a_second_panic_leaves_the_cleanup_of_the_first() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-two-panics");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("two.to"), TWO_PANICS).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built = common::command(tondo).args(["build", "two.to", "--output", "two"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let ways = ["1", "2", "4"].map(|workers| ("TONDO_WORKERS", workers.to_string()));
+    let ways: Vec<_> =
+        ways.into_iter().chain((1..=12).map(|seed| ("TONDO_RT_SCHEDULE", format!("{seed:x}")))).collect();
+    let mut lost = Vec::new();
+    for (whose, which) in [
+        ("main", "ordinary"),
+        ("detached", "ordinary"),
+        ("main", "nobodys"),
+        ("detached", "nobodys"),
+        ("main", "found"),
+    ] {
+        let told = if which == "ordinary" { "an ordinary one" } else { "nobody waits for this" };
+        for (name, value) in &ways {
+            let run = common::ended(
+                common::command(dir.join("two"))
+                    .args([whose, which])
+                    .env(name, value)
+                    .env("TONDO_DUMP", "off")
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+                which,
+            );
+            let said = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(run.status.code(), Some(101), "{whose} {which} {name}={value}: {said}");
+            assert!(said.contains("the first") && said.contains(told), "{whose} {which} {name}={value}: {said}");
+            if run.stdout != b"saved\n" {
+                lost.push(format!("{whose} {which} {name}={value}"));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} runs lost what the cleanup saves: {lost:#?}", lost.len());
+}
+
 /// A detached task gives a file whose last bytes the system does not take yet,
 /// alone or before the `Join` of a task that panicked.
 const GIVES: &str = r#"import std.console

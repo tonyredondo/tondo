@@ -422,14 +422,16 @@ pub(crate) fn abandon_all(status: i32) {
     }
 }
 
-/// Ends the program with `status` for what is not of the task that runs here,
-/// if one does: that one is cancelled as every other is, or goes on as those
-/// that started since another panic or signal ended the program (`end_with`).
+/// Ends the program with `status` for a panic that is of no task: as one of a
+/// task's own does (`end_others`), and the task that runs here, if one does, is
+/// cancelled by the same rule as every other.
 pub(crate) fn abandon_from_any(status: i32) {
+    ends_now(status);
+    end_others(status);
     let since = |task: &Task| task.late.load(Ordering::SeqCst) & NO_TIME != 0;
-    match unsafe { current().as_ref() } {
-        Some(task) if since(task) => abandon(status),
-        _ => abandon_all(status),
+    let me = current();
+    if unsafe { me.as_ref() }.is_some_and(|task| !since(task)) {
+        unsafe { cancel_task(me) };
     }
 }
 
