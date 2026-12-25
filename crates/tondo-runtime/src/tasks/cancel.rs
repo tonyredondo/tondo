@@ -197,6 +197,15 @@ pub(crate) fn defer_starts() {
     }
 }
 
+/// What a tool had the running task run, started as a `defer`, ended: whether a
+/// cancel ended a wait of it. The task goes on as it was.
+pub(crate) fn tools_code_ends(task: &mut Task) -> bool {
+    let cut = task.is_cut() && task.cancelled.load(Ordering::Acquire);
+    task.deferring -= 1;
+    task.cut >>= 1;
+    cut
+}
+
 /// Whether the running task runs a `defer`, or is part of one.
 pub(crate) fn in_defer() -> bool {
     in_cleanup(unsafe { current().as_ref() })

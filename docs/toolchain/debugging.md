@@ -615,7 +615,7 @@ the commands.
 A live build, `tondo run --live`, goes one step further: at a stop,
 `reload` changes the program's code to what is in the files now, and the
 session goes on with its state. A breakpoint's condition there is compiled,
-and may call the program's functions.
+and may call the program's functions, also those that wait.
 
 For a program that should not be stopped at all, the next chapter:
 [A running program](observing.md).

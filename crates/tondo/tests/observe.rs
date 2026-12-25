@@ -4554,6 +4554,181 @@ fn the_debugger_answers_while_a_condition_waits() {
     adapter.stop();
 }
 
+const CONDITION_CUT: &str = r#"import std.console
+import std.sync
+import std.time
+
+fn never(asked: sync.Atomic[Bool]): Bool {
+    asked.store(true)
+    for {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn add(n: sync.Atomic[Int], by: Int) {
+    let _ = n.add(by)
+}
+
+fn moves(from: sync.Atomic[Int], to: sync.Atomic[Int], _asked: sync.Atomic[Bool]) {
+    add(from, -10)
+    add(to, 4)
+    console.println("half")
+    add(to, 6)
+}
+
+fn transfers(from: sync.Atomic[Int], to: sync.Atomic[Int], asked: sync.Atomic[Bool]) {
+    moves(from, to, asked)
+    time.sleep(time.hours(1))
+}
+
+fn until(asked: sync.Atomic[Bool]) {
+    for not asked.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    asked.store(false)
+}
+
+fn fails(asked: sync.Atomic[Bool]) {
+    until(asked)
+    panic("beside it")
+}
+
+fn main() {
+    let from = sync.Atomic(100)
+    let to = sync.Atomic(0)
+    let asked = sync.Atomic(false)
+    let task = spawn transfers(from, to, asked)
+    until(asked)
+    task.cancel()
+    console.println("cancelled {from.load()} {to.load()}")
+    _ = within time.milliseconds(50) { transfers(from, to, asked) }
+    console.println("late {from.load()} {to.load()}")
+    let beside = recover {
+        spawn fails(asked)
+        defer moves(from, to, asked)
+        console.println("starts")
+    }
+    console.println("beside a panic, in a cleanup {beside.isErr()} {from.load()} {to.load()}")
+    _ =
+        within time.milliseconds(50) {
+            defer moves(from, to, asked)
+            time.sleep(time.hours(1))
+        }
+    console.println("in a cleanup {from.load()} {to.load()}")
+    if from.load() < 0 {
+        console.println("{never(asked)}")
+    }
+}
+"#;
+
+/// The breakpoint's condition waits until something ends that wait: a cancel of
+/// the task, the deadline of a `within` around it, or the panic of a task of a
+/// `recover` around it, in a cleanup or not. The program's next lines wait for
+/// nothing, so all of them run, as without the breakpoint, and the condition's
+/// failure is told once.
+#[test]
+fn what_ends_the_wait_of_a_condition_cuts_no_line_of_the_program() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-condition-cut");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cut.to"), CONDITION_CUT).unwrap();
+    for workers in ["1", "4"] {
+        let script =
+            "break cut.to:LINE if never(_asked)\ncontinue\n".replace("LINE", &line_of(CONDITION_CUT, "add(from, -10)"));
+        let (told, printed) = debugged(&dir, &["--live", "cut.to"], workers, &script);
+        let logged: Vec<&str> = told.iter().filter_map(|l| l["logged"].as_str()).collect();
+        assert_eq!(
+            logged,
+            ["the condition of breakpoint 1 failed: its task was cancelled, which ends its waits"],
+            "{workers} workers"
+        );
+        let expected = [
+            "half",
+            "cancelled 90 10",
+            "half",
+            "late 80 20",
+            "starts",
+            "half",
+            "beside a panic, in a cleanup true 70 30",
+            "half",
+            "in a cleanup 60 40",
+        ];
+        assert_eq!(printed, expected, "{workers} workers");
+    }
+}
+
+const CALL_CUT: &str = r#"import std.console
+import std.time
+
+fn forever(): Bool {
+    for {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn moves() {
+    console.println("first")
+    console.println("second")
+}
+
+fn main() {
+    let ended =
+        within time.milliseconds(300) {
+            moves()
+            time.sleep(time.hours(1))
+        }
+    console.println("{ended.isErr()}")
+    if ended.isOk() {
+        console.println("{forever()}")
+    }
+}
+"#;
+
+/// A `call` that waits past the deadline of a `within` of the program says so,
+/// and the program goes on from the line it is stopped at to its next wait.
+#[test]
+fn a_call_past_a_deadline_says_so_and_cuts_no_line() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-call-cut");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("call.to"), CALL_CUT).unwrap();
+    let script =
+        format!("break call.to:{}\ncontinue\ncall forever()\ncontinue\n", line_of(CALL_CUT, "println(\"first\")"));
+    let (told, printed) = debugged(&dir, &["--live", "call.to"], "1", &script);
+    let errors: Vec<&str> = told.iter().filter_map(|l| l["error"].as_str()).collect();
+    assert_eq!(errors, ["the deadline of a `within` around it passed while it waited"]);
+    assert_eq!(printed, ["first", "second", "true"]);
+}
+
+/// The number of the line of `source` that holds `text`.
+fn line_of(source: &str, text: &str) -> String {
+    (source.lines().position(|l| l.contains(text)).unwrap() + 1).to_string()
+}
+
+/// What `tondo debug --json` tells, and what the program prints meanwhile, with
+/// `script` as its input.
+fn debugged(dir: &Path, args: &[&str], workers: &str, script: &str) -> (Vec<Value>, Vec<String>) {
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json"])
+        .args(args)
+        .env("TONDO_WORKERS", workers)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (mut told, mut printed) = (Vec::new(), Vec::new());
+    for line in text.lines() {
+        match serde_json::from_str::<Value>(line) {
+            Ok(value) if value.is_object() => told.push(value),
+            _ => printed.push(line.to_string()),
+        }
+    }
+    (told, printed)
+}
+
 const TABLED: &str = r#"import std.console
 
 type User = { name: String, age: Int }

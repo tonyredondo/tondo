@@ -780,31 +780,48 @@ pub(crate) fn expression(code: u64, addresses: &[u64]) -> Result<String, String>
 /// What `evaluate` gives, code of a tool that the running task runs, or what it
 /// panicked with, which stops here, as at a `recover` of its own: the task goes
 /// on as it was, also from a panic it was stopped in or whose cleanups it runs,
-/// which suppress none of the expression's.
+/// which suppress none of the expression's. A cancel of the task, or a deadline
+/// or a panic of a block around, ends the expression's waits, as those of a
+/// `defer`, and no more here: the task is at a line that waits for nothing, and
+/// stops where it would have without a tool.
 pub(crate) fn evaluated<T>(evaluate: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let (before, cleans) =
         task().map(|task| (task.unwinding.take(), std::mem::take(&mut task.paused))).unwrap_or_default();
+    crate::tasks::defer_starts();
     tondo_rt_recover_enter();
     let mut said = evaluate();
     let Some(task) = task() else { return said };
     let of_a_task = task.recovers.pop().and_then(|recovering| recovering.owner?.close());
+    if crate::tasks::tools_code_ends(task) {
+        said = Err("its task was cancelled, which ends its waits".into());
+    }
     calm(task);
     task.paused = cleans;
-    // What ends a block around the expression is the program's, and goes on.
-    let around = task.unwinding.as_ref().is_some_and(|record| passes(task, record));
-    match (task.unwinding.take_if(|_| !around), of_a_task) {
-        (Some(record), _) => {
-            crate::tasks::attend(false);
-            said = Err(record.panic.headline());
-        }
-        (None, Some(record)) => said = Err(record.panic.headline()),
-        (None, None) => {}
+    if let Some(record) = task.unwinding.take() {
+        crate::tasks::attend(false);
+        said = Err(match record.deadline {
+            Some(_) => "the deadline of a `within` around it passed while it waited".into(),
+            None => record.panic.headline(),
+        });
+        waits_again(task, record);
+    } else if let Some(record) = of_a_task {
+        said = Err(record.panic.headline());
     }
-    if before.is_some() {
-        stop_unread(task);
-        task.unwinding = before;
-    }
+    task.unwinding = before;
     said
+}
+
+/// A panic that a task of a `recover` around delivered, and that what a tool ran
+/// here took, is again where the running task finds it by itself. No other one is
+/// of the program.
+fn waits_again(task: &mut Task, record: Box<Record>) {
+    let mut around = task.recovers.iter().filter_map(|recovering| recovering.owner.clone());
+    let Some(owner) = around.find(|owner| !record.copy && record.is_of(owner)) else { return };
+    let mut state = owner.state();
+    if let Some(other) = state.panic.replace(record) {
+        other.print(false, true);
+    }
+    unsafe { crate::tasks::alarm(task, state.within) };
 }
 
 /// A panic that a task ended with goes on in the task that waits for it:
