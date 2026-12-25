@@ -11424,7 +11424,7 @@ the runtime that can come back so:
 | a group's `wait()` and `waitOrCancel()`, and an array's `waitOrCancel()` through them (`tondo_rt_group_settle`) | an index | no | -2 | yes, after `group_block`. Before the wait the plain check suffices |
 | `Barrier.wait()` (`tondo_rt_barrier_wait`) | `Bool` | no | false | no: the plain check |
 | `time.sleep`, a virtual clock's waits | nothing | | | no: the plain check |
-| a live build's: a panic held for a fix (`live::wait_for_patch`), a statement held for a reload (`live::park`) | whether a fix came; nothing | no | false; nothing | no: the held panic goes on unwinding; past the statement's probe, the next check takes the deadline, as after `tasks.checkpoint()` |
+| a live build's: a panic held for a fix (`live::wait_for_patch`) | whether a fix came | no | false | no: the held panic goes on unwinding. A statement held for a reload (`live::park`) was one of these until 2026-12-25: neither a cancel nor a deadline ends that wait since, as the task would go on with the old code over what the reload converts, and in a `defer` it would be cut short where the program waits for nothing. Past the statement's probe, the next check takes them, as after `tasks.checkpoint()`; and a program that ends lets go of the tasks held there (`live::ends`) |
 | a host thread's, the poller's and the runtime's futures' waits (`io::host_cancellable`, `io::wait_in`, `http::wait`) | | | null | yes, since the decision above |
 | a `spawn` within a limit, waiting for a place (`limits::taken`) | a `Join` | yes | null | yes, in `tondo_rt_spawn` |
 

@@ -259,6 +259,7 @@ fn count_down(status: i32) -> bool {
     if STARTED.swap(true, Ordering::SeqCst) {
         return true;
     }
+    crate::live::ends();
     // The program ends after a while, unless it replays a recording, which
     // ends where the recording does.
     if crate::replay::replaying() {

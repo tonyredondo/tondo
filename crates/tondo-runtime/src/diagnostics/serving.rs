@@ -213,6 +213,8 @@ pub(super) fn serve(listener: UnixListener) {
                 if crate::debugger::is_client(client.as_raw_fd()) {
                     crate::debugger::detach();
                 }
+                // First, as to take a logpoint out may wait for a task.
+                crate::live::let_go(client.as_raw_fd());
                 crate::logpoints::tool_gone(client.as_raw_fd());
             }
             kept
@@ -261,12 +263,12 @@ pub(super) fn answer(client: &mut UnixStream, pending: &mut Vec<u8>) -> bool {
                 format!("{{\"dump\":1{flights},\"frames\":{{{}}}}}", frames.json)
             }
             "live" => crate::live::describe(),
-            "barrier" => crate::live::hold(),
+            "barrier" => crate::live::hold(client.as_raw_fd()),
             "stay" => crate::live::stay(),
             "held" => format!("{{\"held\":{}}}", crate::live::held_json()),
-            "release" => crate::live::let_go(),
+            "release" => crate::live::let_go(client.as_raw_fd()),
             _ if line.starts_with("again ") => crate::live::again(&line["again ".len()..]),
-            _ if line.starts_with("patch ") => crate::live::patch(&line["patch ".len()..]),
+            _ if line.starts_with("patch ") => crate::live::patch(&line["patch ".len()..], client.as_raw_fd()),
             _ if line.starts_with("go ") => crate::logpoints::go(&line["go ".len()..]),
             _ if line.starts_with("values ") => crate::debugger::line_values_asked(&line["values ".len()..]),
             _ if line.starts_with("step ") => crate::logpoints::step(&line["step ".len()..], client),

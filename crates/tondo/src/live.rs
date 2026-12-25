@@ -1276,6 +1276,9 @@ fn patch(
         )));
     }
     if let Some(error) = answer["error"].as_str() {
+        if answer["passes"] == true {
+            return Err(Refused::Failed(error.to_string()));
+        }
         let object = answer["object"].as_u64().and_then(|object| build.objects.get(object as usize));
         let why = object.and_then(|index| refusals.get(index)).map_or(error, String::as_str);
         return Err(Refused::Restart(why.to_string()));
@@ -1419,6 +1422,9 @@ fn stop_tasks(ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>, ol
         None => true,
     };
     let report = ask("barrier")?;
+    if let Some(why) = report["error"].as_str() {
+        return Err(Refused::Failed(why.to_string()));
+    }
     let mut again = Vec::new();
     for task in report["tasks"].as_array().into_iter().flatten() {
         let state = task["state"].as_str().unwrap_or_default();

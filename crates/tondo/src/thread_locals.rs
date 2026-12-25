@@ -1973,7 +1973,6 @@ mod tests {
         ("tondo_rt_process_start", "only the stages of a pipeline that did not start are waited for"),
         ("tondo_rt_process_exit", "it does not come back"),
         ("tondo_rt_main", "the program's `main` is a task of its own"),
-        ("tondo_rt_debug_line", "a reload's stop of every task in a live build, which goes on once it is done"),
         ("tondo_rt_panic_held", "the wait of a live build for new code"),
         ("tondo_rt_test_members", "the tests' runner, which nothing cancels"),
     ];

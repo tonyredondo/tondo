@@ -206,22 +206,49 @@ pub(crate) fn describe() -> String {
 /// tab, the functions no task may be in, whose frames may hold values of a
 /// type the patch changes: the world stops while the stacks are looked at
 /// and the patch goes in.
-pub(crate) fn patch(request: &str) -> String {
+///
+/// The tasks stopped for the reload of `tool` go on as it ends, in or refused,
+/// as the tool has nothing left to ask of them. A patch of a tool whose stop
+/// ended before is refused, as it would convert values under running tasks, and
+/// so is one of a tool that did not stop them while another holds them.
+pub(crate) fn patch(request: &str, tool: i32) -> String {
+    {
+        let mut stop = stop();
+        if stop.forgets(tool) {
+            return passes("the tasks went on before the patch came: reload again");
+        }
+        if stop.holder.is_some_and(|holder| holder != tool) {
+            return passes(ANOTHER);
+        }
+        stop.patching = true;
+    }
+    let answer = patched(request);
+    let mut stop = stop();
+    stop.patching = false;
+    stop.let_go();
+    answer
+}
+
+fn refused(message: &str) -> String {
+    format!("{{\"error\":{}}}", super::diagnostics::quoted(message))
+}
+
+/// A refusal that is over in a moment, for which nobody starts the program
+/// again, as `tondo run --watch` does for the others.
+fn passes(message: &str) -> String {
+    format!("{{\"error\":{},\"passes\":true}}", super::diagnostics::quoted(message))
+}
+
+fn patched(request: &str) -> String {
     let mut parts = request.split('\t');
     let path = parts.next().unwrap_or_default();
     let guarded: Vec<&str> = parts.collect();
-    let error = |message: &str| format!("{{\"error\":{}}}", super::diagnostics::quoted(message));
-    let answer = |result: Result<String, String>| result.unwrap_or_else(|e| error(&e));
-    // From here the barrier waits for the patch, however long it takes.
-    HELD.fetch_add(1, Ordering::AcqRel);
-    if EXPIRED.swap(false, Ordering::SeqCst) {
-        return error("the tasks went on before the patch came: reload again");
-    }
+    let answer = |result: Result<String, String>| result.unwrap_or_else(|e| refused(&e));
     if guarded.is_empty() {
         return answer(apply(path));
     }
     if !super::tasks::stop_world(std::time::Duration::from_secs(2)) {
-        return error(&format!(
+        return refused(&format!(
             "the program did not stop for the patch within 2 s: {}; reload again",
             super::diagnostics::RAN_ON
         ));
@@ -231,7 +258,7 @@ pub(crate) fn patch(request: &str) -> String {
         // It may be in a function whose frames hold values of the old shape.
         if let Some(unseen) = shot.unseen {
             super::tasks::resume_world();
-            return error(not_known(unseen));
+            return refused(not_known(unseen));
         }
         for &address in &shot.stack {
             let Some(frame) = super::trace::describe(address) else { continue };
@@ -651,46 +678,126 @@ pub(crate) fn barrier() -> bool {
 }
 
 /// At a statement's probe while a reload stops every task: waits there,
-/// leaving its worker to others, until the reload is done.
+/// leaving its worker to others, until the reload is done or the program ends.
+/// Neither a cancel nor a deadline ends that wait: between the barrier's report
+/// and the patch the task would go on with the old code, over what the reload
+/// converts, and in a `defer` it would be cut short where it waits for nothing.
+/// It sees them past the statement's probe, as a task that computes does.
 pub(crate) fn park(site: i64) {
     let wait = super::tasks::Wait::new();
     WAITING.lock().unwrap_or_else(|e| e.into_inner()).push((super::tasks::current_id(), site, wait.clone()));
     if BARRIER.load(Ordering::Acquire) {
-        wait.block();
+        wait.block_fully();
     } else {
-        // Let go before it waited: `release` may have claimed the wait.
+        // Let go before it waited: `Stop::let_go` may have claimed the wait.
         wait.leave();
     }
     WAITING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(.., w)| !std::sync::Arc::ptr_eq(w, &wait));
 }
 
+/// The stop of a reload, and who asked for it: a tool, by its connection.
+struct Stop {
+    holder: Option<i32>,
+    /// The stops so far, which tells one from a later one.
+    number: u64,
+    /// A patch goes in, and its values convert: the tasks stay until it ends.
+    patching: bool,
+    /// The program ends: none stops its tasks any more.
+    ends: bool,
+    /// The tools whose stop ended before they let it go, or that got none: what
+    /// they know of the tasks is no longer so.
+    lost: Vec<i32>,
+}
+
+static STOP: std::sync::Mutex<Stop> =
+    std::sync::Mutex::new(Stop { holder: None, number: 0, patching: false, ends: false, lost: Vec::new() });
+
+const ANOTHER: &str = "another tool is reloading the program: reload again";
+
+fn stop() -> std::sync::MutexGuard<'static, Stop> {
+    STOP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Stop {
+    /// Whether `tool` lost its stop, which it is told once.
+    fn forgets(&mut self, tool: i32) -> bool {
+        let lost = self.lost.len();
+        self.lost.retain(|&other| other != tool);
+        self.lost.len() != lost
+    }
+
+    /// The tasks stopped go on, if they are.
+    fn let_go(&mut self) {
+        if self.holder.take().is_none() {
+            return;
+        }
+        BARRIER.store(false, Ordering::Release);
+        for (.., wait) in WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            if let Some(claim) = wait.claim(0) {
+                claim.deliver();
+            }
+        }
+    }
+
+    /// They go on though their tool did not say so, unless its patch goes in,
+    /// which lets them go as it ends.
+    fn is_lost(&mut self) {
+        if !self.patching {
+            self.lost.extend(self.holder);
+            self.let_go();
+        }
+    }
+}
+
 /// `barrier`: every task stops at its next statement, unless it waits or
 /// is in C; the answer is where each is.
-pub(crate) fn hold() -> String {
-    EXPIRED.store(false, Ordering::SeqCst);
-    BARRIER.store(true, Ordering::Release);
-    // Should the tool that asked go, the program goes on after a while.
-    let held = HELD.fetch_add(1, Ordering::AcqRel) + 1;
+pub(crate) fn hold(tool: i32) -> String {
+    let number = {
+        let mut stop = stop();
+        stop.forgets(tool);
+        let another = stop.holder.is_some_and(|holder| holder != tool);
+        if stop.ends || another {
+            stop.lost.push(tool);
+            return refused(if stop.ends { "the program is ending" } else { ANOTHER });
+        }
+        stop.holder = Some(tool);
+        stop.number += 1;
+        BARRIER.store(true, Ordering::Release);
+        stop.number
+    };
+    // Should the tool that asked stand still, the program goes on after a while.
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(30));
-        // Said first: a patch that comes now either stops this or sees it.
-        EXPIRED.store(true, Ordering::SeqCst);
-        let ours = HELD.compare_exchange(held, held + 1, Ordering::AcqRel, Ordering::Acquire).is_ok();
-        if ours && barrier() {
-            let_go();
-        } else {
-            EXPIRED.store(false, Ordering::SeqCst);
+        let mut stop = stop();
+        if stop.number == number {
+            stop.is_lost();
         }
     });
     settle(&[]);
     report()
 }
 
-/// The barriers held so far, which tells a barrier's own from a later one.
-static HELD: AtomicU64 = AtomicU64::new(0);
-/// The tool took so long that the barrier let go by itself: a patch that
-/// counted on it would convert values under running tasks.
-static EXPIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The program ends, and its cleanups have their time from now: the tasks a
+/// reload stopped go on, or go on once its patch is in. The tool may be gone,
+/// as after a Ctrl-C that reaches both, and nothing else would let them go in
+/// that time.
+pub(crate) fn ends() {
+    if on() {
+        let mut stop = stop();
+        stop.ends = true;
+        stop.is_lost();
+    }
+}
+
+/// `release`: the tasks stopped for `tool` go on, as they do when it goes.
+pub(crate) fn let_go(tool: i32) -> String {
+    let mut stop = stop();
+    stop.forgets(tool);
+    if stop.holder == Some(tool) {
+        stop.let_go();
+    }
+    "{\"released\":true}".into()
+}
 
 /// `again <id>...`: the waits of these tasks end, and the statements they
 /// wait in start again, where they stop.
@@ -701,17 +808,6 @@ pub(crate) fn again(ids: &str) -> String {
     }
     settle(&ids);
     report()
-}
-
-/// `release`: the tasks the barrier stopped go on.
-pub(crate) fn let_go() -> String {
-    BARRIER.store(false, Ordering::Release);
-    for (.., wait) in WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        if let Some(claim) = wait.claim(0) {
-            claim.deliver();
-        }
-    }
-    "{\"released\":true}".into()
 }
 
 /// Waits, a while, until no task runs and those of `ids` are at the

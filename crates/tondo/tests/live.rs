@@ -1534,6 +1534,266 @@ fn a_reload_stops_a_task_where_a_statement_starts() {
     assert_eq!(answer, "b 0");
 }
 
+/// `main` needs a worker beside a task that always runs, on a machine of one
+/// core too (language 16.14).
+const WORKERS: [(&str, &str); 1] = [("TONDO_WORKERS", "3")];
+
+/// A task that is cancelled, or past the deadline of its `within`, stops for a
+/// reload as any other while it computes: what would end its waits does not
+/// end that stop.
+#[test]
+fn a_reload_stops_a_task_that_is_cancelled_or_late() {
+    let work =
+        "fn work(state: Ref[State], stopped: sync.Atomic[Bool], wrong: sync.Atomic[Int], done: sync.Atomic[Bool])";
+    let cancelled = "    wrong.store(reads(state, stopped))\n    done.store(true)";
+    let late = "    let _ = within time.milliseconds(1) {\n        wrong.store(reads(state, stopped))\n        \
+                done.store(true)\n    }";
+    for (name, body) in [("cancelled", cancelled), ("late", late)] {
+        let source = LINES
+            .replace("import std.sync\n", "import std.sync\nimport std.time\n")
+            .replace("fn main() {", &format!("{work} {{\n{body}\n}}\n\nfn main() {{"))
+            .replace(
+                "    let tasks = for _ in 0..8 { spawn reads(state, stopped) }\n",
+                "    let wrong = sync.Atomic(0)\n    let done = sync.Atomic(false)\n    \
+                 let job = spawn work(state, stopped, wrong, done)\n",
+            )
+            .replace(
+                "    let wrong = tasks.wait().sum()\n    console.println(\"b {wrong}\")",
+                "    for not done.load() {\n        time.sleep(time.milliseconds(1))\n    }\n    \
+                 console.println(\"b {wrong.load()}\")\n    job.cancel()",
+            );
+        let dir = dir(&format!("live_old_{name}"));
+        let file = dir.join("old.to");
+        std::fs::write(&file, source).unwrap();
+        let mut server = Running::with(&dir, &["run", "old.to", "--live"], &WORKERS);
+        assert_eq!(server.answer("a"), "a 0", "{name}");
+        if name == "cancelled" {
+            Tool::of(&server).cancel();
+        }
+        edit(&file, WIDER.0, WIDER.1);
+        let (done, said) = reload(&dir, &server.pid());
+        assert!(done, "{name}: {said}");
+        assert_eq!(server.answer("b"), "b 0", "{name}");
+        server.stop();
+    }
+}
+
+/// A tool that asks a running program over its socket, as `tondo reload` does,
+/// a step at a time.
+struct Tool(BufReader<std::os::unix::net::UnixStream>);
+
+impl Tool {
+    fn of(server: &Running) -> Tool {
+        let sockets = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() }));
+        Tool(BufReader::new(std::os::unix::net::UnixStream::connect(sockets.join(server.pid())).unwrap()))
+    }
+
+    fn ask(&mut self, line: &str) -> serde_json::Value {
+        writeln!(self.0.get_mut(), "{line}").unwrap();
+        let mut answer = String::new();
+        self.0.read_line(&mut answer).unwrap();
+        serde_json::from_str(&answer).unwrap_or_else(|e| panic!("{line}: {e}: {answer}"))
+    }
+
+    /// The tasks that the barrier holds at a statement, but for `main`, which
+    /// may not wait for its next line yet.
+    fn held(&mut self) -> Vec<serde_json::Value> {
+        let report = self.ask("barrier");
+        let tasks = report["tasks"].as_array().unwrap_or_else(|| panic!("{report}"));
+        tasks.iter().filter(|task| task["state"] == "statement" && task["id"] != 1).cloned().collect()
+    }
+
+    /// Cancels the one task that computes, and does not wait for its end, as
+    /// `job.cancel()` does.
+    fn cancel(&mut self) {
+        let held = self.held();
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!(self.ask("release")["released"], true);
+        assert_eq!(self.ask("debug")["debugging"], true);
+        assert_eq!(self.ask(&format!("cancel {}", held[0]["id"]))["cancelled"], held[0]["id"]);
+    }
+}
+
+/// A program whose task runs `body` while `main` answers each line, and whether
+/// the task cleans up; `goes` is set once the lines end.
+fn beside(body: &str) -> String {
+    format!(
+        r#"import std.console
+import std.sync
+import std.tasks
+import std.time
+
+fn work(cleans: sync.Atomic[Bool], goes: sync.Atomic[Bool]) {{
+{body}
+}}
+
+fn main() {{
+    let cleans = sync.Atomic(false)
+    let goes = sync.Atomic(false)
+    let job = spawn work(cleans, goes)
+    for {{
+        let line = console.readLine() ?? break
+        console.println("{{line}} {{cleans.load()}}")
+    }}
+    goes.store(true)
+    job.cancel()
+}}
+"#
+    )
+}
+
+/// Between the report of the barrier, by which a reload is judged, and its
+/// patch, no task goes on: one cancelled meanwhile, or whose `within` passes
+/// its deadline, would run the old code over what the reload converts. It sees
+/// them once the reload lets it go.
+#[test]
+fn a_cancel_or_a_deadline_does_not_end_a_reload_s_stop() {
+    let cancelled = "    for {\n        tasks.checkpoint()\n    }";
+    let late = "    let _ = within time.milliseconds(300) {\n        for {\n            tasks.checkpoint()\n        }\n    \
+                }\n    for {\n        tasks.checkpoint()\n    }";
+    for (name, body) in [("cancelled", cancelled), ("late", late)] {
+        let dir = dir(&format!("live_held_{name}"));
+        std::fs::write(dir.join("held.to"), beside(body)).unwrap();
+        let mut server = Running::with(&dir, &["run", "held.to", "--live"], &WORKERS);
+        assert_eq!(server.answer("a"), "a false");
+        let mut tool = Tool::of(&server);
+        assert_eq!(tool.ask("debug")["debugging"], true);
+        let before = tool.held();
+        assert_eq!(before.len(), 1, "{name}: {before:?}");
+        let id = before[0]["id"].clone();
+        if name == "cancelled" {
+            assert_eq!(tool.ask(&format!("cancel {id}"))["cancelled"], id);
+        } else {
+            // Time is what is under test: the deadline passes meanwhile.
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        assert_eq!(tool.held(), before, "{name}");
+        assert_eq!(tool.ask("release")["released"], true);
+        if name == "cancelled" {
+            common::until("the end of the task cancelled", || {
+                let dump = tool.ask("dump");
+                let tasks = dump["tasks"].as_array().unwrap_or_else(|| panic!("{dump}"));
+                (!tasks.iter().any(|task| task["id"] == id)).then_some(())
+            });
+        }
+        drop(tool);
+        assert!(server.ended().is_empty(), "{name}");
+    }
+}
+
+/// A reload that stops a cancelled task in a `defer`, where it waits for
+/// nothing, cuts nothing of it short.
+#[test]
+fn a_reload_s_stop_cuts_no_cleanup() {
+    let dir = dir("live_held_defer");
+    let body = r#"    defer {
+        cleans.store(true)
+        for {
+            if goes.load() {
+                break
+            }
+        }
+        console.println("first")
+        console.println("second")
+    }
+    for {
+        tasks.checkpoint()
+    }"#;
+    std::fs::write(dir.join("held.to"), beside(body)).unwrap();
+    let mut server = Running::with(&dir, &["run", "held.to", "--live"], &WORKERS);
+    assert_eq!(server.answer("a"), "a false");
+    let mut tool = Tool::of(&server);
+    tool.cancel();
+    common::until("the cleanup of the task", || (server.answer("b") == "b true").then_some(()));
+    let held = tool.held();
+    assert_eq!(tool.ask("release")["released"], true);
+    drop(tool);
+    assert_eq!(server.ended(), ["first", "second"]);
+    assert_eq!(held.len(), 1, "{held:?}");
+}
+
+/// The tasks that a tool stops for its reload go on once its patch ended, in or
+/// refused, or once the tool is gone, and by no other tool: one that asks
+/// meanwhile is refused, and what it asks lets nobody go. The program serves
+/// its tools one at a time, so the order says who let go, and no time does: a
+/// stop still there would have the next tool's refused.
+#[test]
+fn a_reload_s_stop_is_its_tool_s() {
+    let dir = dir("live_held_tools");
+    let another = "another tool is reloading the program: reload again";
+    let file = dir.join("held.to");
+    std::fs::write(&file, beside("    for {\n        tasks.checkpoint()\n    }")).unwrap();
+    let mut server = Running::with(&dir, &["run", "held.to", "--live"], &WORKERS);
+    assert_eq!(server.answer("a"), "a false");
+    let (mut tool, mut other) = (Tool::of(&server), Tool::of(&server));
+    let held = tool.held();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(other.ask("patch none")["error"], another);
+    assert_eq!(other.ask("barrier")["error"], another);
+    assert_eq!(other.ask("patch none")["error"], "the tasks went on before the patch came: reload again");
+    assert_eq!(other.ask("release")["released"], true);
+    // Nor does a reload of code alone go in, and nobody is told to start the
+    // program again for it.
+    edit(&file, "{line} {cleans.load()}", "{line}: {cleans.load()}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(!done && said.contains(another) && !said.contains("not reloaded"), "{said}");
+    assert_eq!(tool.held(), held);
+    // Refused, as there is no such file, and `tool` says nothing after it.
+    let refused = tool.ask("patch none");
+    assert!(refused["error"].as_str().unwrap().contains("cannot read the patch"), "{refused}");
+    assert_eq!(other.held().len(), 1);
+    // `last` has its answer before `other` closes, or its connection could take
+    // the number of that one and pass for it. The program then sees that
+    // `other` closed before it reads what `last` asks.
+    let mut last = Tool::of(&server);
+    assert!(last.ask("info")["pid"].is_number());
+    drop(other);
+    assert_eq!(last.held().len(), 1);
+    assert_eq!(last.ask("release")["released"], true);
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    assert_eq!(server.answer("b"), "b: false");
+    drop((tool, last));
+    assert!(server.ended().is_empty());
+}
+
+/// A program that ends while a reload stops its tasks lets them go, as the tool
+/// may be gone too, and their cleanups have their time. No reload goes on
+/// from there: neither the patch of the one that stopped them, nor another.
+#[test]
+fn a_program_that_ends_lets_go_of_a_reload_s_stop() {
+    let dir = dir("live_held_end");
+    let body = r#"    defer {
+        let _ = within time.seconds(300) {
+            console.println("cleans")
+            for not fs.exists("goes") {
+                let _ = cleans.load()
+            }
+        }
+        console.println("cleaned")
+    }
+    for {
+        tasks.checkpoint()
+    }"#;
+    let program = beside(body).replace("import std.console\n", "import std.console\nimport std.fs\n");
+    std::fs::write(dir.join("held.to"), program).unwrap();
+    let mut server = Running::with(&dir, &["run", "held.to", "--live"], &WORKERS);
+    assert_eq!(server.answer("a"), "a false");
+    let mut tool = Tool::of(&server);
+    let held = tool.held();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(unsafe { libc::kill(server.child.id() as i32, libc::SIGINT) }, 0);
+    assert_eq!(server.lines.recv_timeout(BUILDING).unwrap(), "cleans");
+    assert_eq!(tool.ask("patch none")["error"], "the tasks went on before the patch came: reload again");
+    assert_eq!(tool.ask("barrier")["error"], "the program is ending");
+    assert_eq!(tool.ask("patch none")["error"], "the tasks went on before the patch came: reload again");
+    std::fs::write(dir.join("goes"), "").unwrap();
+    let Running { mut child, input, lines, .. } = server;
+    assert_eq!(lines.iter().collect::<Vec<_>>(), ["cleaned"]);
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    drop((tool, input));
+}
+
 /// A type that a reload takes out is still what old code reads: a reload that
 /// brings it back in another shape, or a context that takes the name of one
 /// that is gone, would convert it under that code.

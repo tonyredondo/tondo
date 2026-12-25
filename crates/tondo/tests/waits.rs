@@ -227,7 +227,6 @@ fn a_wait_for_another_task_accounts_for_its_interruption() {
         ("io.rs", "host_stopped"),
         ("io.rs", "wait_in"),
         ("clock.rs", "wait_for"),
-        ("live.rs", "park"),
         ("live.rs", "wait_for_patch"),
         ("tasks/waits.rs", "tondo_rt_sleep"),
         ("tasks/waits.rs", "block_on_task"),
