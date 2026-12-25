@@ -38,6 +38,11 @@ fn main(): !sql.SqlError {
   `ErrorKind.NoRows`. A record reads its fields from columns of the same
   name, without case or `_` (`created_at` is `createdAt`); a JSON column
   reads into a record or a list; one column reads as a value.
+- A date with its time reads into a `time.DateTime` from 1678 to 2261, the
+  years it holds. Another, as a `9999-12-31` that stands for no end, is
+  `ErrorKind.Decode` there: read it into a `String`, as
+  `9999-12-31T00:00:00Z`. PostgreSQL's years before 1 and after 9999, and its
+  `infinity`, are the text that PostgreSQL writes.
 - `rows[T]` gives them one at a time, as they come, without holding the
   result: for one that is large, slow or read only in part.
   `for row in db.rows[User]("SELECT * FROM users")? { let user = row? }`:

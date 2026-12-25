@@ -871,6 +871,9 @@ fn elementOid(oid: Int): Int? {
 /// The microseconds from the Unix epoch to PostgreSQL's, 2000-01-01.
 const PostgresEpoch: Int = 946684800000000
 
+/// The microseconds of 400 years, after which the calendar repeats.
+const CalendarCycle: Int = 146097 * 86400 * 1_000_000
+
 /// A value of a column of type `oid`: in binary for the types
 /// `binaryOid` names, as text for the others, and `NUMERIC` as digits.
 fn postgresValue(oid: Int, bytes: Array[Byte]): Value {
@@ -886,8 +889,8 @@ fn postgresValue(oid: Int, bytes: Array[Byte]): Value {
             Value.Float(narrow)
         }
         701 => Value.Float(Float.fromBits(UInt.wrapping(bigEndian(bytes, 0, 8))))
-        1114 => timestampOf(bigEndian(bytes, 0, 8))
-        1184 => timestampOf(bigEndian(bytes, 0, 8))
+        1114 => timestampOf(bigEndian(bytes, 0, 8), zone: "")
+        1184 => timestampOf(bigEndian(bytes, 0, 8), zone: "+00")
         1700 => Value.Number(String.fromBytes(bytes) ?? "")
         2950 => {
             let hex = __encoding.hexEncode(bytes)
@@ -941,15 +944,36 @@ fn arrayOf(bytes: Array[Byte], at: var Int, sizes: Array[Int], dimension: Int, o
     Value.List(found)
 }
 
-/// A timestamp: microseconds from 2000-01-01, or infinite.
-fn timestampOf(micros: Int): Value {
+/// A timestamp: microseconds from 2000-01-01, or infinite. Its years go from
+/// 4713 BC to 294276. A `Duration` holds 292 each way, so each is taken as the
+/// one within 200 years of 2000 with the same calendar. Those before 1 or
+/// after 9999, which RFC 3339 does not write, are the text that PostgreSQL
+/// writes and reads.
+fn timestampOf(micros: Int, zone: String): Value {
     if micros == Int.Max {
         return Value.Text("infinity")
     }
     if micros == Int.Min {
         return Value.Text("-infinity")
     }
-    Value.DateTime(__time.utc(__time.microseconds(micros + PostgresEpoch)))
+    var cycles = micros / CalendarCycle
+    var near = micros % CalendarCycle
+    if near > CalendarCycle / 2 {
+        cycles += 1
+        near -= CalendarCycle
+    } else if near < -(CalendarCycle / 2) {
+        cycles -= 1
+        near += CalendarCycle
+    }
+    let moment = __time.utc(__time.microseconds(near + PostgresEpoch))
+    let year = moment.year + cycles * 400
+    if year >= 1 and year <= 9999 {
+        return Value.DateTime(moment with { year })
+    }
+    // The year before 1 is 1 BC.
+    let (named, era) = if year < 1 { (1 - year, " BC") } else { (year, "") }
+    let clock = "{moment}".removePrefix("{moment.year}-").removeSuffix("Z").replace("T", " ")
+    Value.Text("{named:04}-{clock}{zone}{era}")
 }
 
 /// An `ErrorResponse` as a `SqlError`, by its SQLSTATE.

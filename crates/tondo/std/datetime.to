@@ -195,7 +195,7 @@ impl serialization.Decode for __time.DateTime {
             ok(value) => value
             err(_) => fail input.failure(
                 serialization.ErrorKind.Type,
-                "`{text}` is not a date and time",
+                "`{text}` is not a date and time from 1678 to 2261",
             )
         }
     }
@@ -436,7 +436,7 @@ impl serialization.Decode for ZonedDateTime {
             }
             err(_) => fail input.failure(
                 serialization.ErrorKind.Type,
-                "`{text}` is not a date and time",
+                "`{text}` is not a date and time from 1678 to 2261",
             )
         }
     }

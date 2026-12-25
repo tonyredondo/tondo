@@ -1488,12 +1488,94 @@ fn check(name: &str, variable: &str, program: &str, expected: &str) {
     assert!(output.status.success(), "{stderr}");
 }
 
+/// The times that a `Duration` does not hold, in PostgreSQL: each is read as
+/// a text, which it takes back as the same value, and as a parameter it keeps
+/// the moment.
+const TIMES: &str = r#"
+import std.console
+import std.env
+import std.sql
+import std.time
+
+fn main(): !sql.SqlError {
+    let db = sql.open(env.get("DATABASE_URL") ?? "")?
+    let texts = [
+        "4713-01-01 00:00:00+00 BC",
+        "0044-03-15 12:00:00.25+00 BC",
+        "0001-01-01 00:00:00+00",
+        "1000-01-01 00:00:00+00",
+        "1969-12-31 23:59:59.999999+00",
+        "2025-12-25 10:20:30.5+00",
+        "2262-01-01 00:00:00+00",
+        "9999-12-31 23:59:59.5+00",
+        "10000-01-01 00:00:00.000001+00",
+        "294276-12-31 23:59:59.999999+00",
+        "infinity",
+        "-infinity",
+    ]
+    for text in texts {
+        let zoned = db.queryOne[String]("SELECT {text}::text::timestamptz")?
+        let plain = db.queryOne[String]("SELECT ({text}::text::timestamptz AT TIME ZONE 'UTC')")?
+        let day =
+            db.queryOne[String]("SELECT ({text}::text::timestamptz AT TIME ZONE 'UTC')::date")?
+        console.println("{zoned} | {plain} | {day}")
+        let same =
+            db.queryOne[Bool]("SELECT {zoned}::text::timestamptz = {text}::text::timestamptz")?
+        assert(same, "{zoned} is not {text}")
+        let without =
+            db.queryOne[Bool](
+                "SELECT {plain}::text::timestamp = ({text}::text::timestamptz AT TIME ZONE 'UTC')",
+            )?
+        assert(without, "{plain} is not {text}")
+        assert(db.queryOne[String]("SELECT {day}::text::date")? == day)
+        match db.queryOne[time.DateTime]("SELECT {text}::text::timestamptz") {
+            ok(moment) => assert(
+                db.queryOne[Bool]("SELECT {moment}::timestamptz = {text}::text::timestamptz")?,
+            )
+            err(error) => assert(error.kind == sql.ErrorKind.Decode, "{error}")
+        }
+    }
+    let ends = time.DateTime {
+        year: 9999
+        month: 12
+        day: 31
+        hour: 23
+        minute: 59
+        second: 59
+        nanosecond: 500000000
+    }
+    assert(db.queryOne[String]("SELECT {ends}::timestamptz")? == "{ends}")
+    let list =
+        db.queryOne[Array[String]](
+            "SELECT ARRAY['infinity', '0044-03-15 BC', '9999-12-31']::timestamp[]",
+        )?
+    console.println("{list}")
+}
+"#;
+
+const TIMES_READ: &str = "\
+4713-01-01 00:00:00+00 BC | 4713-01-01 00:00:00 BC | 4713-01-01 BC
+0044-03-15 12:00:00.25+00 BC | 0044-03-15 12:00:00.25 BC | 0044-03-15 BC
+0001-01-01T00:00:00Z | 0001-01-01T00:00:00Z | 0001-01-01
+1000-01-01T00:00:00Z | 1000-01-01T00:00:00Z | 1000-01-01
+1969-12-31T23:59:59.999999Z | 1969-12-31T23:59:59.999999Z | 1969-12-31
+2025-12-25T10:20:30.5Z | 2025-12-25T10:20:30.5Z | 2025-12-25
+2262-01-01T00:00:00Z | 2262-01-01T00:00:00Z | 2262-01-01
+9999-12-31T23:59:59.5Z | 9999-12-31T23:59:59.5Z | 9999-12-31
+10000-01-01 00:00:00.000001+00 | 10000-01-01 00:00:00.000001 | 10000-01-01
+294276-12-31 23:59:59.999999+00 | 294276-12-31 23:59:59.999999 | 294276-12-31
+infinity | infinity | infinity
+-infinity | -infinity | -infinity
+[infinity, 0044-03-15 00:00:00 BC, 9999-12-31T00:00:00Z]
+";
+
 #[test]
 fn postgres() {
     check("postgres", "TONDO_TEST_POSTGRES", PROGRAM, EXPECTED);
     check("postgres-ends", "TONDO_TEST_POSTGRES", ENDS, "");
     check("postgres-fails", "TONDO_TEST_POSTGRES", FAILS, "");
     check("postgres-rows", "TONDO_TEST_POSTGRES", ROWS, ROWS_GIVEN);
+    check("postgres-times", "TONDO_TEST_POSTGRES", TIMES, TIMES_READ);
 }
 
 #[test]

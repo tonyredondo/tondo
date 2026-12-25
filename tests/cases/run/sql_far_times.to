@@ -1,0 +1,156 @@
+// The times of PostgreSQL go from 4713 BC to 294276, far past what a
+// `Duration` holds: each is read, as a text or as an error that says why a
+// `time.DateTime` does not hold it. A server that answers every query with
+// one row stands for it here.
+import std.console
+import std.net
+import std.sql
+import std.time
+
+fn big(value: Int, count: Int): Array[Byte] {
+    var out: Array[Byte] = []
+    for index in 0..count {
+        out.push(Byte(UInt8.wrapping(value >> ((count - 1 - index) * 8))))
+    }
+    out
+}
+
+fn message(kind: Char, body: Array[Byte]): Array[Byte] {
+    big(kind.code(), 1).concat(big(body.length() + 4, 4)).concat(body)
+}
+
+/// Every answer up to a row of a column of type `oid`, whatever is asked.
+fn answers(oid: Int, value: Array[Byte]): Array[Byte] {
+    let ready = message('Z', "I".bytes())
+    let column = big(1, 2)
+        .concat("t\0".bytes())
+        .concat(big(0, 6))
+        .concat(big(oid, 4))
+        .concat(big(0, 8))
+    var out = message('R', big(0, 4)).concat(ready)
+    out.extend(message('1', []).concat(message('T', column)).concat(ready))
+    out.extend(message('2', []))
+    out.extend(message('D', big(1, 2).concat(big(value.length(), 4)).concat(value)))
+    out.extend(message('C', "SELECT 1\0".bytes()).concat(ready))
+    out
+}
+
+fn serve(listener: net.Listener, script: Array[Byte]): !net.NetError {
+    for _ in 0..2 {
+        let stream = listener.accept()?
+        stream.writeBytes(script)?
+        stream.closeWrite()?
+        _ = stream.readAll()?
+    }
+}
+
+fn shown[T: Display](result: Array[T] ! sql.SqlError): String {
+    match result {
+        ok(rows) => "{rows.map(row => "{row}").join(", ")}"
+        err(error) => "{error.kind}: {error.message}"
+    }
+}
+
+fn read(what: String, oid: Int, value: Array[Byte]): !(net.NetError | sql.SqlError) {
+    let listener = net.listen("127.0.0.1", 0)?
+    let server = spawn serve(listener, answers(oid, value))
+    let url = "postgres://ada@127.0.0.1:{listener.address().port}/app"
+    let texts = sql.open(url)?
+    console.println("{what}: {shown(texts.query[String]("SELECT t"))}")
+    texts.close()
+    let times = sql.open(url)?
+    console.println("    {shown(times.query[time.DateTime]("SELECT t"))}")
+    times.close()
+    _ = server.wait()
+    listener.close()
+}
+
+fn main(): !(net.NetError | sql.SqlError) {
+    // Microseconds from 2000-01-01.
+    let moments = [
+        ("the first", -211813488000000000),
+        ("44 BC", -64464508800000000),
+        ("the last of 1 BC", -63082281600000001),
+        ("the first of 1", -63082281600000000),
+        ("1000", -31556908800000000),
+        ("the last of 1677", -10161244800000001),
+        ("1678", -10161244800000000),
+        ("just before 1970", -946684800000001),
+        ("1970", -946684800000000),
+        ("just before 2000", -1),
+        ("a fraction", 500000),
+        ("the last of 2261", 8267961599999999),
+        ("2262", 8267961600000000),
+        ("9999", 252455615999500000),
+        ("the last of 9999", 252455615999999999),
+        ("10000", 252455616000000000),
+        ("the last", 9223371331199999999),
+        ("infinity", Int.Max),
+        ("-infinity", Int.Min),
+    ]
+    for (what, micros) in moments {
+        read(what, 1184, big(micros, 8))?
+    }
+    for micros in [-64464508800000000, 252455615999500000, 252455616000000001] {
+        read("without a zone", 1114, big(micros, 8))?
+    }
+    // A `date` comes as its text.
+    for text in ["2025-12-25", "9999-12-31", "4713-01-01 BC", "5874897-12-31", "infinity"] {
+        read("a date", 1082, text.bytes())?
+    }
+}
+
+// expect-stdout: the first: 4714-11-24 00:00:00+00 BC
+// expect-stdout:     Decode: a row is not a value of the type: `4714-11-24 00:00:00+00 BC` is not a date and time from 1678 to 2261 at $
+// expect-stdout: 44 BC: 0044-03-15 00:00:00+00 BC
+// expect-stdout:     Decode: a row is not a value of the type: `0044-03-15 00:00:00+00 BC` is not a date and time from 1678 to 2261 at $
+// expect-stdout: the last of 1 BC: 0001-12-31 23:59:59.999999+00 BC
+// expect-stdout:     Decode: a row is not a value of the type: `0001-12-31 23:59:59.999999+00 BC` is not a date and time from 1678 to 2261 at $
+// expect-stdout: the first of 1: 0001-01-01T00:00:00Z
+// expect-stdout:     Decode: a row is not a value of the type: `0001-01-01T00:00:00Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout: 1000: 1000-01-01T00:00:00Z
+// expect-stdout:     Decode: a row is not a value of the type: `1000-01-01T00:00:00Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout: the last of 1677: 1677-12-31T23:59:59.999999Z
+// expect-stdout:     Decode: a row is not a value of the type: `1677-12-31T23:59:59.999999Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout: 1678: 1678-01-01T00:00:00Z
+// expect-stdout:     1678-01-01T00:00:00Z
+// expect-stdout: just before 1970: 1969-12-31T23:59:59.999999Z
+// expect-stdout:     1969-12-31T23:59:59.999999Z
+// expect-stdout: 1970: 1970-01-01T00:00:00Z
+// expect-stdout:     1970-01-01T00:00:00Z
+// expect-stdout: just before 2000: 1999-12-31T23:59:59.999999Z
+// expect-stdout:     1999-12-31T23:59:59.999999Z
+// expect-stdout: a fraction: 2000-01-01T00:00:00.5Z
+// expect-stdout:     2000-01-01T00:00:00.5Z
+// expect-stdout: the last of 2261: 2261-12-31T23:59:59.999999Z
+// expect-stdout:     2261-12-31T23:59:59.999999Z
+// expect-stdout: 2262: 2262-01-01T00:00:00Z
+// expect-stdout:     Decode: a row is not a value of the type: `2262-01-01T00:00:00Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout: 9999: 9999-12-31T23:59:59.5Z
+// expect-stdout:     Decode: a row is not a value of the type: `9999-12-31T23:59:59.5Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout: the last of 9999: 9999-12-31T23:59:59.999999Z
+// expect-stdout:     Decode: a row is not a value of the type: `9999-12-31T23:59:59.999999Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout: 10000: 10000-01-01 00:00:00+00
+// expect-stdout:     Decode: a row is not a value of the type: `10000-01-01 00:00:00+00` is not a date and time from 1678 to 2261 at $
+// expect-stdout: the last: 294276-12-31 23:59:59.999999+00
+// expect-stdout:     Decode: a row is not a value of the type: `294276-12-31 23:59:59.999999+00` is not a date and time from 1678 to 2261 at $
+// expect-stdout: infinity: infinity
+// expect-stdout:     Decode: a row is not a value of the type: `infinity` is not a date and time from 1678 to 2261 at $
+// expect-stdout: -infinity: -infinity
+// expect-stdout:     Decode: a row is not a value of the type: `-infinity` is not a date and time from 1678 to 2261 at $
+// expect-stdout: without a zone: 0044-03-15 00:00:00 BC
+// expect-stdout:     Decode: a row is not a value of the type: `0044-03-15 00:00:00 BC` is not a date and time from 1678 to 2261 at $
+// expect-stdout: without a zone: 9999-12-31T23:59:59.5Z
+// expect-stdout:     Decode: a row is not a value of the type: `9999-12-31T23:59:59.5Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout: without a zone: 10000-01-01 00:00:00.000001
+// expect-stdout:     Decode: a row is not a value of the type: `10000-01-01 00:00:00.000001` is not a date and time from 1678 to 2261 at $
+// expect-stdout: a date: 2025-12-25
+// expect-stdout:     2025-12-25T00:00:00Z
+// expect-stdout: a date: 9999-12-31
+// expect-stdout:     Decode: a row is not a value of the type: `9999-12-31` is not a date and time from 1678 to 2261 at $
+// expect-stdout: a date: 4713-01-01 BC
+// expect-stdout:     Decode: a row is not a value of the type: `4713-01-01 BC` is not a date and time from 1678 to 2261 at $
+// expect-stdout: a date: 5874897-12-31
+// expect-stdout:     Decode: a row is not a value of the type: `5874897-12-31` is not a date and time from 1678 to 2261 at $
+// expect-stdout: a date: infinity
+// expect-stdout:     Decode: a row is not a value of the type: `infinity` is not a date and time from 1678 to 2261 at $
