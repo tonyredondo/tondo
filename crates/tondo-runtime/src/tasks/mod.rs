@@ -705,7 +705,7 @@ pub(crate) fn allocations_made() -> (u64, u64) {
     })
 }
 
-/// The labels of the running task, which a signal handler may read.
+/// The labels of the running task.
 pub(crate) fn labels() -> u32 {
     unsafe { current().as_ref() }.map_or(0, |task| task.labels.load(Ordering::Relaxed))
 }
@@ -730,9 +730,14 @@ pub(crate) fn set_own_labels(set: u32) {
 /// The bounds of the running task's stack, above its guard: the thread's
 /// own for a call of C's that runs there.
 pub(crate) fn stack_bounds() -> Option<(usize, usize)> {
-    let task = unsafe { current().as_ref()? };
+    stack_bounds_of(current(), thread_stack)
+}
+
+/// Those of `task`, or of its thread, which `own` gives.
+fn stack_bounds_of(task: *mut Task, own: impl FnOnce() -> Option<(usize, usize)>) -> Option<(usize, usize)> {
+    let task = unsafe { task.as_ref()? };
     if task.native {
-        return thread_stack();
+        return own();
     }
     let stack = task.stack.as_ref()?;
     Some((stack.base as usize + GUARD, stack.top() as usize))

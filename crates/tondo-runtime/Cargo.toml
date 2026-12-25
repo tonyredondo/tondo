@@ -98,5 +98,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(tondo_staticlib)"] }
 
 # A library for C is a shared object, which musl's loader refuses when it
 # holds thread-local storage of the initial-exec model, mimalloc's default.
+# glibc's has little room for it: there a library links another build of
+# mimalloc alone (`vendor/libmimalloc-sys/build.rs`), and programs this one.
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { version = "0.1", default-features = false, features = ["local_dynamic_tls"] }

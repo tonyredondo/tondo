@@ -11,6 +11,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 // The archives the compiler carries, compressed; each is written to the
 // cache the first time a program links.
 const RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libtondo_runtime.a.gz"));
+/// The runtime's allocator as a library links it, in place of the runtime's
+/// own: it reaches its thread-local variables through the loader. Empty where
+/// the runtime's own does, or has none, as with musl and on macOS.
+const ALLOCATOR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libtondo_allocator.a.gz"));
 const RUNTIME_LINK_ARGS: &str = include_str!(concat!(env!("OUT_DIR"), "/runtime-link-args.txt"));
 const RUNTIME_HASH: &str = include_str!(concat!(env!("OUT_DIR"), "/runtime-hash.txt"));
 /// The runtime's source and the compiler's version, which a target's pack
@@ -1408,6 +1412,10 @@ pub fn library(analysis: &Analysis, object: &[u8], dir: &Path, name: &str) -> Re
     // With musl, the runtime's unwinder comes with the compiler.
     let mut runtime_args: Vec<String> = RUNTIME_LINK_ARGS.split_whitespace().map(String::from).collect();
     let mut archives = vec![path];
+    // Before the runtime, whose own allocator is then not wanted.
+    if !ALLOCATOR.is_empty() {
+        archives.insert(0, carried("libtondo_allocator", ALLOCATOR)?);
+    }
     if !UNWIND.is_empty() {
         runtime_args.retain(|a| a != "-lunwind");
         archives.push(carried("libunwind", UNWIND)?);
@@ -1428,7 +1436,12 @@ pub fn library(analysis: &Analysis, object: &[u8], dir: &Path, name: &str) -> Re
         for member in parsed.members() {
             let member = member.map_err(|e| e.to_string())?;
             let data = member.data(&content[..]).map_err(|e| e.to_string())?;
-            members.push((String::from_utf8_lossy(member.name()).into_owned(), data));
+            let member = String::from_utf8_lossy(member.name()).into_owned();
+            // The runtime's own allocator, of the same name, stays out.
+            if !ALLOCATOR.is_empty() && members.get(1).is_some_and(|(allocator, _)| *allocator == member) {
+                continue;
+            }
+            members.push((member, data));
         }
     }
     write_atomic(&dir.join(&archive), &crate::link::archive(&members, cfg!(target_os = "macos")))?;
@@ -4007,7 +4020,55 @@ pub fn link(object: &[u8], output: &Path, libraries: &[String], linking: Linking
 
 #[cfg(test)]
 mod tests {
+    use object::{Object, ObjectSection, ObjectSymbol};
+    use std::collections::BTreeSet;
+    use std::io::Read;
     use std::time::{Duration, SystemTime};
+
+    /// The names an archive's member defines for others, and whether its code
+    /// has thread-local variables of the initial-exec model.
+    fn defined(member: &[u8]) -> (BTreeSet<String>, bool) {
+        let file = object::File::parse(member).unwrap();
+        let names = file.symbols().filter(|symbol| symbol.is_global() && !symbol.is_undefined());
+        let fixed = file.sections().flat_map(|section| section.relocations()).any(|(_, relocation)| {
+            let object::RelocationFlags::Elf { r_type } = relocation.flags() else { return false };
+            match file.architecture() {
+                object::Architecture::X86_64 => r_type == object::elf::R_X86_64_GOTTPOFF,
+                _ => r_type == object::elf::R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21,
+            }
+        });
+        (names.map(|symbol| symbol.name().unwrap().to_string()).collect(), fixed)
+    }
+
+    /// With glibc a library links another build of the runtime's allocator,
+    /// which `library` puts in the place of the member of its name. The two
+    /// define the same, so that neither is left behind by an update of
+    /// mimalloc, and differ in how they reach their thread-local variables.
+    #[test]
+    fn a_library_links_the_runtimes_allocator_built_for_it() {
+        if !cfg!(all(target_os = "linux", target_env = "gnu")) {
+            return assert!(super::ALLOCATOR.is_empty());
+        }
+        let members = |compressed: &[u8], wanted: Option<&str>| {
+            let mut bytes = Vec::new();
+            flate2::read::GzDecoder::new(compressed).read_to_end(&mut bytes).unwrap();
+            let archive = object::read::archive::ArchiveFile::parse(&*bytes).unwrap();
+            let named = archive.members().map(|member| {
+                let member = member.unwrap();
+                (String::from_utf8_lossy(member.name()).into_owned(), member.data(&*bytes).unwrap().to_vec())
+            });
+            named.filter(|(name, _)| wanted.is_none_or(|wanted| name == wanted)).collect::<Vec<_>>()
+        };
+        let library = members(super::ALLOCATOR, None);
+        assert_eq!(library.len(), 1);
+        let program = members(super::RUNTIME, Some(&library[0].0));
+        assert_eq!(program.len(), 1, "the runtime has one {}", library[0].0);
+        let ((of_library, library_fixed), (of_program, program_fixed)) =
+            (defined(&library[0].1), defined(&program[0].1));
+        assert!(of_library.contains("mi_malloc"));
+        assert_eq!(of_library, of_program);
+        assert!(!library_fixed && program_fixed, "only the program's takes room the loader has little of");
+    }
 
     /// A revision's tree, as an archive gives it, has every file at its
     /// commit's time; touched, every one of them is newer than a build made

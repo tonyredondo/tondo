@@ -1030,7 +1030,7 @@ pub(crate) fn dump_on_signal() {
     let Some(writing) = Writing::start() else { return };
     let _ = crate::tasks::try_spawn_thread(Some(DUMPING_STACK), move || {
         let _writing = writing;
-        retire_here();
+        serve_here();
         let program = std::env::current_exe().ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
         let program = program.unwrap_or_else(|| "tondo".into());
         let path = PathBuf::from(dir).join(format!("{program}-{}-quit-{number}.dump.json.gz", std::process::id()));
@@ -1061,7 +1061,7 @@ pub(super) fn schedule_dumps() {
 }
 
 pub(super) fn dumps_on_schedule(schedule: Schedule, dir: PathBuf) {
-    retire_here();
+    serve_here();
     let tick = std::time::Duration::from_secs(1).min(schedule.every.unwrap_or(std::time::Duration::MAX));
     let least = std::time::Duration::from_secs(60);
     let program = std::env::current_exe().ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));

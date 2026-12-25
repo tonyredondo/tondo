@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use runtimes::{LIBRARY, LINK_ARGS, Shared, compiler, configurations, keep, shapes};
+use runtimes::{ALLOCATOR, LIBRARY, LINK_ARGS, Shared, compiler, configurations, keep, shapes, whole};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtimes").join(name);
@@ -97,7 +97,8 @@ fn built(tree: &Path, bytes: &str) -> PathBuf {
     let library = tree.join("built.a");
     std::fs::create_dir_all(tree).unwrap();
     std::fs::write(&library, bytes).unwrap();
-    keep(&own, &library, "-lm").unwrap();
+    keep(&own, &library, b"its allocator", "-lm").unwrap();
+    assert!(whole(&own));
     own
 }
 
@@ -138,6 +139,7 @@ fn a_tree_takes_the_runtime_another_built() {
     std::fs::remove_dir_all(dir.join("one/outputs")).unwrap();
     std::fs::remove_dir_all(dir.join("shared")).unwrap();
     assert_eq!(std::fs::read_to_string(own.join(LIBRARY)).unwrap(), "the runtime");
+    assert_eq!(std::fs::read_to_string(own.join(ALLOCATOR)).unwrap(), "its allocator");
     assert_eq!(std::fs::read_to_string(own.join(LINK_ARGS)).unwrap(), "-lm");
 }
 
@@ -181,21 +183,42 @@ fn a_build_does_not_wait_for_another_for_ever() {
     assert!(shared.lock(NAME, common::CAP).is_some());
 }
 
-/// What a removal cut short left is not taken, and the next build mends it.
+/// What a removal cut short left, or a disk that lost its power, in the shared
+/// place or in the tree's own, is not taken, and the next build mends it.
 #[test]
 fn half_a_runtime_is_built_again() {
     let dir = scratch("half");
     let shared = Shared::at(&dir.join("shared")).unwrap();
     let own = dir.join("two/outputs").join(NAME);
-    for left in [LIBRARY, LINK_ARGS] {
+    let parts = [LIBRARY, ALLOCATOR, LINK_ARGS];
+    for (lost, empty) in parts.into_iter().flat_map(|part| [(part, false), (part, true)]) {
+        let halve = |entry: &Path| {
+            // Its files may be the shared ones by another name.
+            let _ = std::fs::remove_dir_all(entry);
+            std::fs::create_dir_all(entry).unwrap();
+            for part in parts {
+                std::fs::write(entry.join(part), if part == lost { "" } else { "half" }).unwrap();
+            }
+            if !empty {
+                std::fs::remove_file(entry.join(lost)).unwrap();
+            }
+            assert!(!whole(entry), "without {lost}");
+        };
         let entry = dir.join("shared").join(NAME);
-        std::fs::create_dir_all(&entry).unwrap();
-        std::fs::write(entry.join(left), "half").unwrap();
-        assert!(!shared.take(&own), "only {left}");
+        halve(&entry);
+        assert!(!shared.take(&own), "without {lost}");
         assert!(!own.exists());
         shared.leave(&built(&dir.join("one"), "the runtime"), &[&dir.join("one")]);
         assert!(shared.take(&own));
         assert_eq!(std::fs::read_to_string(own.join(LIBRARY)).unwrap(), "the runtime");
+        // The tree's own, by what another tree built and by its own build.
+        halve(&own);
+        assert!(shared.take(&own) && whole(&own), "without {lost}");
+        assert_eq!(std::fs::read_to_string(own.join(LIBRARY)).unwrap(), "the runtime");
+        let first = dir.join("one/outputs").join(NAME);
+        halve(&first);
+        assert_eq!(built(&dir.join("one"), "the runtime"), first);
+        assert_eq!(std::fs::read_to_string(first.join(LIBRARY)).unwrap(), "the runtime");
         std::fs::remove_dir_all(&own).unwrap();
         std::fs::remove_dir_all(&entry).unwrap();
     }

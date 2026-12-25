@@ -77,25 +77,40 @@ pub fn found(program: impl AsRef<OsStr>) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|dir| dir.join(program)).find(|file| file.is_file())
 }
 
-/// What a kept runtime has: the archive, and the native libraries it needs as
-/// linker arguments.
+/// What a kept runtime has: the archive; its allocator as a library links it,
+/// `OWN` where the archive's own serves; and the native libraries it needs as
+/// linker arguments. None is ever empty, as a disk that lost its power may
+/// leave a file.
 pub const LIBRARY: &str = "libtondo_runtime.a";
+pub const ALLOCATOR: &str = "libtondo_allocator.a";
 pub const LINK_ARGS: &str = "link-args.txt";
+const PARTS: [&str; 3] = [LIBRARY, ALLOCATOR, LINK_ARGS];
+/// An archive with nothing in it.
+pub const OWN: &[u8] = b"!<arch>\n";
 
 /// Makes `entry` of the runtime in `library`, whole or not at all: written
-/// aside, on the disk, and then named. One that is there already stays.
-/// `bring` copies the archive or links it.
-fn place(entry: &Path, library: &Path, link_args: &str, bring: fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+/// aside, on the disk, and then named. One that is there already stays, if it
+/// is whole. `bring` copies the archive or links it.
+fn place(
+    entry: &Path,
+    library: &Path,
+    allocator: &[u8],
+    link_args: &str,
+    bring: fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let name = entry.file_name().unwrap_or_default().to_string_lossy();
     let aside = entry.with_file_name(format!(".{name}.{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&aside);
     let written = std::fs::create_dir_all(&aside)
         .and_then(|()| bring(library, &aside.join(LIBRARY)))
+        .and_then(|()| std::fs::write(aside.join(ALLOCATOR), allocator))
         .and_then(|()| std::fs::write(aside.join(LINK_ARGS), link_args))
-        .and_then(|()| File::open(aside.join(LIBRARY))?.sync_all())
-        .and_then(|()| match std::fs::rename(&aside, entry) {
-            Err(_) if entry.is_dir() => Ok(()),
-            renamed => renamed,
+        .and_then(|()| PARTS.iter().try_for_each(|part| File::open(aside.join(part))?.sync_all()))
+        .and_then(|()| {
+            if !whole(entry) {
+                let _ = std::fs::remove_dir_all(entry);
+            }
+            std::fs::rename(&aside, entry).or_else(|e| if whole(entry) { Ok(()) } else { Err(e) })
         });
     let _ = std::fs::remove_dir_all(&aside);
     written
@@ -110,10 +125,15 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::copy(from, to).map(drop)
 }
 
+/// Whether `entry` has a runtime, whole.
+pub fn whole(entry: &Path) -> bool {
+    PARTS.iter().all(|part| std::fs::metadata(entry.join(part)).is_ok_and(|file| file.is_file() && file.len() > 0))
+}
+
 /// Keeps in `entry` what cargo has just built at `library`, which its next
-/// build writes over.
-pub fn keep(entry: &Path, library: &Path, link_args: &str) -> io::Result<()> {
-    place(entry, library, link_args, copy)?;
+/// build writes over, with its allocator for libraries.
+pub fn keep(entry: &Path, library: &Path, allocator: &[u8], link_args: &str) -> io::Result<()> {
+    place(entry, library, allocator, link_args, copy)?;
     only(entry);
     Ok(())
 }
@@ -173,8 +193,12 @@ impl Shared {
     /// Makes `own` of the shared runtime of its name, if there is one, whole.
     pub fn take(&self, own: &Path) -> bool {
         let entry = self.0.join(own.file_name().unwrap_or_default());
+        if !whole(&entry) {
+            return false;
+        }
         let Ok(link_args) = std::fs::read_to_string(entry.join(LINK_ARGS)) else { return false };
-        if place(own, &entry.join(LIBRARY), &link_args, link).is_err() {
+        let Ok(allocator) = std::fs::read(entry.join(ALLOCATOR)) else { return false };
+        if place(own, &entry.join(LIBRARY), &allocator, &link_args, link).is_err() {
             return false;
         }
         only(own);
@@ -187,18 +211,18 @@ impl Shared {
     /// tree: it is not what another tree would build.
     pub fn leave(&self, own: &Path, paths: &[&Path]) {
         let Ok(bytes) = std::fs::read(own.join(LIBRARY)) else { return };
+        let Ok(allocator) = std::fs::read(own.join(ALLOCATOR)) else { return };
         let Ok(link_args) = std::fs::read_to_string(own.join(LINK_ARGS)) else { return };
         let holds = |path: &&Path| {
             let path = path.as_os_str().as_encoded_bytes();
-            bytes.windows(path.len()).any(|part| part[0] == path[0] && part == path)
+            let named = |bytes: &[u8]| bytes.windows(path.len()).any(|part| part[0] == path[0] && part == path);
+            named(&bytes) || named(&allocator)
         };
         if paths.iter().any(holds) {
             return;
         }
         let entry = self.0.join(own.file_name().unwrap_or_default());
-        // One that is there could not be taken: it is not whole.
-        let _ = std::fs::remove_dir_all(&entry);
-        let _ = place(&entry, &own.join(LIBRARY), &link_args, link);
+        let _ = place(&entry, &own.join(LIBRARY), &allocator, &link_args, link);
         self.prune();
     }
 

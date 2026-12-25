@@ -707,6 +707,8 @@ pub(crate) struct Kept {
     generation: Cell<usize>,
     /// The bounds of the thread's own stack, once looked up.
     own_stack: Cell<(usize, usize)>,
+    /// Its thread-locals that a handler of a signal reads.
+    here: Here,
     /// The block a call of C's on its stack is a task in, from one call to
     /// the next (`Task::native`), and whether one runs now on this thread,
     /// there or as a task that leaves it if it waits, as a library's do.
@@ -748,6 +750,8 @@ thread_local! {
 /// changes.
 static KEY: Mutex<Option<libc::pthread_key_t>> = Mutex::new(None);
 static GENERATION: AtomicUsize = AtomicUsize::new(1);
+/// The key and one more, for a handler of a signal, or 0 with none.
+static HANDLERS_KEY: AtomicUsize = AtomicUsize::new(0);
 /// Every thread's, for a library's end, which frees their spare stacks, and
 /// for a look for a deadlock (`known`).
 pub(super) static EVERY_KEPT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -766,6 +770,7 @@ pub(crate) fn kept() -> &'static Kept {
             ends: Cell::new(Vec::new()),
             generation: Cell::new(0),
             own_stack: Cell::new((0, 0)),
+            here: Here::of_thread(),
             call: Cell::new(std::ptr::null_mut()),
             calling: AtomicBool::new(false),
             ids: Cell::new((0, 0)),
@@ -792,6 +797,7 @@ pub(crate) fn kept() -> &'static Kept {
         let key = *key.get_or_insert_with(|| {
             let mut key = 0;
             unsafe { libc::pthread_key_create(&mut key, Some(thread_ended)) };
+            HANDLERS_KEY.store(key as usize + 1, Ordering::Release);
             key
         });
         unsafe { libc::pthread_setspecific(key, kept as *const Kept as *const libc::c_void) };
@@ -857,6 +863,7 @@ fn give_back(kept: *mut Kept) {
 pub(super) fn give_back_kept() {
     let own = KEPT.with(|cell| cell.replace(std::ptr::null_mut()));
     let key = KEY.lock().unwrap_or_else(|e| e.into_inner()).take();
+    HANDLERS_KEY.store(0, Ordering::Release);
     if !own.is_null() {
         if let Some(key) = key {
             unsafe { libc::pthread_setspecific(key, std::ptr::null()) };
@@ -882,11 +889,97 @@ pub(super) fn give_back_kept() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
+/// What a handler of a signal reads of the thread it runs on: its
+/// thread-locals, by address. In a library, a handler reaches a thread-local
+/// this way alone: glibc makes those of a library loaded with `dlopen` as each
+/// thread first touches them, and lets go of an unloaded one's at a later
+/// touch, with C's `malloc` and `free`, which the signal may have stopped in
+/// the middle with their lock held
+/// (`a_handler_of_a_library_allocates_nothing`).
+#[derive(Clone, Copy)]
+pub(crate) struct Here {
+    worker: *const Worker,
+    kept: *const Cell<*mut Kept>,
+    serves_tools: *const Cell<*const crate::diagnostics::Block>,
+    number: *const Cell<u32>,
+}
+
+impl Here {
+    #[inline(never)]
+    fn of_thread() -> Here {
+        Here {
+            worker: WORKER.with(std::ptr::from_ref),
+            kept: KEPT.with(std::ptr::from_ref),
+            serves_tools: crate::diagnostics::block_here(),
+            number: recorder::number_here(),
+        }
+    }
+
+    /// Those of the thread that a signal interrupted, for its handler. None,
+    /// in a library, on a thread that never came into its runtime.
+    pub(crate) fn interrupted() -> Option<Here> {
+        if !crate::library() {
+            return Some(Here::of_thread());
+        }
+        let key = HANDLERS_KEY.load(Ordering::Acquire).checked_sub(1)?;
+        let kept = unsafe { libc::pthread_getspecific(key as libc::pthread_key_t) as *const Kept };
+        unsafe { kept.as_ref() }.map(|kept| kept.here)
+    }
+
+    pub(crate) fn current(&self) -> *mut Task {
+        unsafe { (*self.worker).current.get() }
+    }
+
+    pub(super) fn runner(&self) -> Option<&'static Runner> {
+        unsafe { (*self.worker).runner.get() }
+    }
+
+    /// As `c_frame`.
+    pub(crate) fn c_frame(&self) -> Option<(usize, usize)> {
+        c_frame_of(self.runner(), self.in_c())
+    }
+
+    /// As `own_calls`, and none on a thread with no record.
+    pub(crate) fn own_calls(
+        here: Option<&Here>,
+        bounds: (usize, usize),
+    ) -> impl Iterator<Item = (usize, usize)> + Clone + use<> {
+        calls_of(here.map_or(std::ptr::null(), Here::in_c), bounds)
+    }
+
+    fn in_c(&self) -> *const InC {
+        unsafe { (*self.worker).in_c.get() }
+    }
+
+    /// As `stack_bounds`.
+    pub(crate) fn stack_bounds(&self) -> Option<(usize, usize)> {
+        stack_bounds_of(self.current(), || own_stack_of(unsafe { (*self.kept).get() }))
+    }
+
+    /// As `labels`.
+    pub(crate) fn labels(&self) -> u32 {
+        unsafe { self.current().as_ref() }.map_or(0, |task| task.labels.load(Ordering::Relaxed))
+    }
+
+    /// Whether it serves the tools (`diagnostics::serve_here`).
+    pub(crate) fn serves_tools(&self) -> bool {
+        crate::diagnostics::serves(unsafe { &*self.serves_tools })
+    }
+
+    /// As `recorder::thread`.
+    pub(crate) fn thread(&self) -> u32 {
+        recorder::number_of(unsafe { &*self.number })
+    }
+}
+
 /// The bounds of this thread's own stack, as `Kept::find_stack` found
 /// them, read without allocating, as in a signal's handler.
 pub(super) fn thread_stack() -> Option<(usize, usize)> {
-    let kept = unsafe { KEPT.with(Cell::get).as_ref()? };
-    Some(kept.own_stack.get()).filter(|bounds| bounds.1 != 0)
+    own_stack_of(KEPT.with(Cell::get))
+}
+
+fn own_stack_of(kept: *mut Kept) -> Option<(usize, usize)> {
+    Some(unsafe { kept.as_ref()? }.own_stack.get()).filter(|bounds| bounds.1 != 0)
 }
 
 #[cfg(not(target_os = "macos"))]

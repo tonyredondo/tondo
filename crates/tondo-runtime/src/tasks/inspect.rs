@@ -39,17 +39,16 @@ pub(crate) struct Shot {
 
 /// In the handler of `SIGPROF`: answers a dump that asked this thread where
 /// it is, from the instruction and frame the signal interrupted.
-pub(crate) fn answer_where(pc: usize, fp: usize) {
-    let Some(runner) = worker(|w| w.runner.get()) else { return };
+pub(crate) fn answer_where(here: &Here, pc: usize, fp: usize) {
+    let Some(runner) = here.runner() else { return };
     if !runner.asked.load(Ordering::Acquire) {
         return;
     }
-    runner.answers_for.store(current(), Ordering::Relaxed);
-    let bounds = stack_bounds().unwrap_or((0, 0));
+    runner.answers_for.store(here.current(), Ordering::Relaxed);
     let mut count = 0;
     // The place it runs at is kept one past it, as a return address is.
     for (slot, address) in
-        runner.answer.iter().zip(std::iter::once(pc + 1).chain(crate::trace::interrupted(pc, fp, bounds)))
+        runner.answer.iter().zip(std::iter::once(pc + 1).chain(crate::trace::interrupted_at(Some(here), pc, fp)))
     {
         slot.store(address, Ordering::Relaxed);
         count += 1;

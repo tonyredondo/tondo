@@ -174,7 +174,7 @@ fn keep_draining() {
         return;
     }
     let _ = super::tasks::try_spawn_thread(Some(128 * 1024), || {
-        super::diagnostics::retire_here();
+        super::diagnostics::serve_here();
         while !super::tasks::stopping() {
             std::thread::sleep(std::time::Duration::from_millis(50));
             // No copy of a recorded run is taken meanwhile.

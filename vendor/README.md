@@ -128,5 +128,7 @@ each time it grows, skips the division that finds where a block starts on a
 page that has no pointer inside a block, as 3.3 did, which made building a
 string of 100 parts 5% slower; and the build script compiles the C again when
 it changes. And one more, on x86-64 Linux: the map of its pages covers 48 bits
-of addresses, not 47, as qemu gives a program those of an arm64 host.
+of addresses, not 47, as qemu gives a program those of an arm64 host. The
+build script also compiles the C a second time for glibc, for the libraries that
+Tondo builds, with the thread-local model that `dlopen` always has room for.
 `c_src/mimalloc/v2` and the rest are as published.

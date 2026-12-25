@@ -178,7 +178,7 @@ pub(crate) fn listen_again() -> bool {
 }
 
 pub(super) fn serve(listener: UnixListener) {
-    retire_here();
+    serve_here();
     let _ = listener.set_nonblocking(true);
     let mut clients: Vec<(UnixStream, Vec<u8>)> = Vec::new();
     // Until it waits for a request, no copy of the program is taken.

@@ -2188,6 +2188,284 @@ fn main(): !ffi.LibraryError {{
     }
 }
 
+/// Loads each `<file>:<name>` of its arguments, one beside the others, calls
+/// its `<name>_sum`, which waits for a task, and then ends and unloads them.
+#[cfg(target_os = "linux")]
+const SEVERAL: &str = r#"#include <dlfcn.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+    void *libraries[16];
+    char name[64];
+    setvbuf(stdout, NULL, _IONBF, 0);
+    for (int i = 1; i < argc; i++) {
+        char *of = strchr(argv[i], ':');
+        *of++ = 0;
+        libraries[i] = dlopen(argv[i], RTLD_NOW | RTLD_LOCAL);
+        if (!libraries[i]) {
+            printf("library %d: %s\n", i, dlerror());
+            return 1;
+        }
+        argv[i] = of;
+    }
+    for (int round = 0; round < 2; round++) {
+        for (int i = 1; i < argc; i++) {
+            snprintf(name, sizeof name, "%s_sum", argv[i]);
+            printf("%s %lld\n", argv[i], ((long long (*)(long long))dlsym(libraries[i], name))(100 * i));
+        }
+    }
+    for (int i = 1; i < argc; i++) {
+        snprintf(name, sizeof name, "%s_stop", argv[i]);
+        ((void (*)(void))dlsym(libraries[i], name))();
+        printf("%s stopped, closed %d\n", argv[i], dlclose(libraries[i]));
+    }
+    return 0;
+}
+"#;
+
+/// A process loads several Tondo libraries as it runs, different ones and a
+/// copy of one, each with a runtime of its own (toolchain 7.7); and libraries
+/// of its own that link Tondo's static ones. glibc keeps little room for
+/// thread-local variables of the initial-exec model, which one library with
+/// any fills: the second was refused there, and of the host's own the first.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_loads_several_libraries() {
+    let dir = project("several", "");
+    for name in ["first", "second"] {
+        let source = format!(
+            "import std.time\n\n/// The sum of 1 to `n`, made by a task after a pause.\n\
+             pub extern fn {name}_sum(n: Int64): Int64 {{\n    let job = spawn total(n)\n    job.wait()\n}}\n\n\
+             fn total(n: Int64): Int64 {{\n    time.sleep(time.milliseconds(2))\n    n * (n + 1) / 2\n}}\n"
+        );
+        let built = tondo(&project(name, &source), &["build", "--library", "--output", "../several"]);
+        let said = String::from_utf8_lossy(&built.stdout).into_owned();
+        assert!(built.status.success(), "{said}{}", String::from_utf8_lossy(&built.stderr));
+        // A library of the host's, with Tondo's static one in it.
+        let host = format!(
+            "#include \"{name}.h\"\nlong long host_{name}_sum(long long n) {{ return {name}_sum(n); }}\n\
+             void host_{name}_stop(void) {{ {name}_stop(); }}\n"
+        );
+        std::fs::write(dir.join(format!("host_{name}.c")), host).unwrap();
+        let line = said.lines().find_map(|line| line.strip_prefix("or the static one: cc app.c ")).unwrap();
+        let compiled = common::command("cc")
+            .args(["-shared", "-fPIC", &format!("host_{name}.c"), "-o", &format!("libhost_{name}.so")])
+            .args(line.split(' '))
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    }
+    std::fs::copy(dir.join("libfirst.so"), dir.join("libcopy.so")).unwrap();
+    std::fs::write(dir.join("several.c"), SEVERAL).unwrap();
+    let compiled = common::command("cc").args(["several.c", "-o", "load", "-ldl"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let several = [
+        (
+            vec!["./libfirst.so:first", "./libsecond.so:second", "./libcopy.so:first"],
+            "first 5050\nsecond 20100\nfirst 45150\n",
+        ),
+        (
+            vec!["./libhost_first.so:host_first", "./libhost_second.so:host_second"],
+            "host_first 5050\nhost_second 20100\n",
+        ),
+    ];
+    for (libraries, sums) in several {
+        let run = common::command(dir.join("load")).args(&libraries).current_dir(&dir).output().unwrap();
+        let ends: String =
+            libraries.iter().map(|l| format!("{} stopped, closed 0\n", l.split_once(':').unwrap().1)).collect();
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            format!("{sums}{sums}{ends}"),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(run.status.success(), "{:?}", run.status);
+    }
+}
+
+/// The library of `a_handler_of_a_library_allocates_nothing`.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const PROFILED: &str = r#"import std.process
+import std.profile
+import std.time
+
+/// Profiles the process for `ms` milliseconds. The size of the profile.
+pub extern fn profiled_run(ms: Int64): Int64 {
+    let cpu = profile.startCpu()
+    time.sleep(time.milliseconds(ms))
+    cpu.stop().pprof().length()
+}
+
+fn hear(signals: Receiver[process.Signal]) {
+    for _ in signals {}
+}
+
+/// Brings the thread that calls it into the library, which hears SIGTERM from
+/// then on, rather than be cancelled by it.
+pub extern fn profiled_enter(): Int64 {
+    spawn detached hear(process.signals(process.Signal.Terminate))
+    1
+}
+"#;
+
+/// Its host, which does one of three things with it, by name.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const PROFILER: &str = r#"#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+static long long (*run)(long long), (*enter)(void);
+static volatile int done, touched, heard;
+static __thread volatile int in_handler;
+
+/* The libraries' own way to a thread-local on x86-64, which allocates at a
+   thread's first touch. */
+void *__tls_get_addr(size_t *where) {
+    static void *(*real)(size_t *);
+    if (!real) {
+        real = (void *(*)(size_t *))dlsym(RTLD_NEXT, "__tls_get_addr");
+    }
+    if (in_handler) {
+        touched++;
+    }
+    return real(where);
+}
+
+static __thread char *page;
+
+static void good(int signal) {
+    heard++;
+    if (signal == SIGSEGV) {
+        mprotect(page, 4096, PROT_READ | PROT_WRITE);
+    }
+}
+
+/* Each signal, over and over, while the library profiles. */
+static void *signals(void *enters) {
+    if (enters) {
+        enter();
+    }
+    page = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    while (!done) {
+        mprotect(page, 4096, PROT_NONE);
+        in_handler = 1;
+        raise(SIGPROF);
+        raise(SIGTERM);
+        raise(SIGABRT);
+        *(volatile char *)page = 1;
+        in_handler = 0;
+        usleep(100);
+    }
+    return NULL;
+}
+
+static void *allocates(void *nothing) {
+    void *kept[64] = { 0 };
+    unsigned random = 1;
+    for (int i = 0; i < 40000; i++) {
+        random = random * 1103515245 + 12345;
+        int at = (random >> 16) % 64;
+        free(kept[at]);
+        kept[at] = malloc(2000 + (random >> 8) % 60000);
+    }
+    for (int i = 0; i < 64; i++) {
+        free(kept[i]);
+    }
+    return nothing;
+}
+
+static void *starts(void *nothing) {
+    while (!done) {
+        pthread_t thread;
+        pthread_create(&thread, NULL, allocates, NULL);
+        pthread_join(thread, NULL);
+    }
+    return nothing;
+}
+
+/* C's own check of the heap aborts, with its lock held. */
+static void *breaks(void *nothing) {
+    char *a = malloc(3000), *b = malloc(3000), *c = malloc(3000);
+    memset(a, c != NULL, 3000);
+    *(size_t *)(b - 8) = 0x10000001;
+    free(a);
+    free(b);
+    return nothing;
+}
+
+int main(int argc, char **argv) {
+    void *(*does)(void *) = !strcmp(argv[1], "signals") ? signals : !strcmp(argv[1], "allocates") ? starts : breaks;
+    int signals_too[] = { SIGPROF, SIGTERM, SIGABRT, SIGSEGV };
+    for (int i = 0; does != breaks && i < 4; i++) {
+        signal(signals_too[i], good);
+    }
+    alarm(40);
+    void *library = dlopen("./libprofiled.so", RTLD_NOW);
+    run = (long long (*)(long long))dlsym(library, "profiled_run");
+    enter = (long long (*)(void))dlsym(library, "profiled_enter");
+    pthread_t threads[4];
+    enter();
+    for (long i = 0; i < 4; i++) {
+        pthread_create(&threads[i], NULL, does, i % 2 ? library : NULL);
+    }
+    printf("profiled %d", run(1000) > 0);
+    done = 1;
+    for (int i = 0; i < 4; i++) {
+        pthread_join(threads[i], NULL);
+    }
+    printf(" heard %d touched %d\n", heard > 0, touched);
+    return 0;
+}
+"#;
+
+/// A handler of a library's that `dlopen` loaded touches no thread-local as
+/// its other code does, in a thread that never called the library or in one
+/// that did: with glibc that may call C's `malloc` or `free`, whose lock the
+/// thread that the signal interrupted may hold, and it waits for itself for
+/// good. So do threads that only allocate while the library profiles, and an
+/// abort of C's own, whose heap is broken.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_handler_of_a_library_allocates_nothing() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = project("profiled", PROFILED);
+    let built = tondo(&dir, &["build", "--library", "--output", "."]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), PROFILER).unwrap();
+    let compiled = common::command("cc")
+        .args(["-rdynamic", "host.c", "-o", "host", "-lpthread", "-ldl"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let runs = [
+        ("signals", "profiled 1 heard 1 touched 0\n", None),
+        ("allocates", "profiled 1 heard 0 touched 0\n", None),
+        ("breaks", "", Some(libc::SIGABRT)),
+    ];
+    for (does, says, ends_by) in runs {
+        let child = common::command(dir.join("host"))
+            .arg(does)
+            .current_dir(&dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let run = common::ended(child, "a host whose library's handlers run");
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.signal(), ends_by, "{does}: {:?} {said}", run.status);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), says, "{does}: {:?} {said}", run.status);
+    }
+}
+
 /// Tells mimalloc of two pages where an arm64 host's kernel puts memory,
 /// the second at the end of its 48 bits, and looks them up.
 #[cfg(target_os = "linux")]

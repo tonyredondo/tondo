@@ -151,7 +151,12 @@ pub extern "C" fn tondo_rt_foreign_enter() {
 /// bounds, made, innermost first (`InC::calls_on`): it stays on its thread
 /// meanwhile, which keeps them.
 pub(crate) fn own_calls(bounds: (usize, usize)) -> impl Iterator<Item = (usize, usize)> + Clone {
-    unsafe { in_c_here().as_ref() }.into_iter().flat_map(move |state| state.calls_on(bounds))
+    calls_of(in_c_here(), bounds)
+}
+
+/// The same of the thread whose calls of C are `in_c`.
+pub(super) fn calls_of(in_c: *const InC, bounds: (usize, usize)) -> impl Iterator<Item = (usize, usize)> + Clone {
+    unsafe { in_c.as_ref() }.into_iter().flat_map(move |state| state.calls_on(bounds))
 }
 
 /// Whether this thread is in a call of C, or in what one called back.
@@ -175,11 +180,15 @@ pub(crate) fn innermost_call(bounds: (usize, usize)) -> usize {
 /// where that waits: only a call of C, and the return to it from such a
 /// function, leave Tondo code for C (`leave_for_c`).
 pub(crate) fn c_frame() -> Option<(usize, usize)> {
-    let runner = worker(|w| w.runner.get())?;
-    if runner.running.load(Ordering::Relaxed) != Runner::IN_C {
+    c_frame_of(worker(|w| w.runner.get()), in_c_here())
+}
+
+/// That of the thread of `runner`, with its calls of C.
+pub(super) fn c_frame_of(runner: Option<&Runner>, in_c: *const InC) -> Option<(usize, usize)> {
+    if runner?.running.load(Ordering::Relaxed) != Runner::IN_C {
         return None;
     }
-    let state = unsafe { in_c_here().as_ref()? };
+    let state = unsafe { in_c.as_ref()? };
     let depth = state.depth.load(Ordering::Relaxed).checked_sub(1)?;
     let frame = state.frames.get(depth)?.load(Ordering::Relaxed);
     let address = state.returns.get(depth)?.load(Ordering::Relaxed);

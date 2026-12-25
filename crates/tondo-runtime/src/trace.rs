@@ -679,8 +679,28 @@ pub(crate) fn in_c(pc: usize) -> Option<(usize, usize)> {
 /// it, at `pc` with the frame pointer `fp`: in C, which may keep no frame
 /// pointers, from where the program called it.
 pub(crate) fn interrupted(pc: usize, fp: usize, bounds: (usize, usize)) -> impl Iterator<Item = usize> + Clone {
-    let (fp, from) = in_c(pc).map_or((fp, None), |(called, from)| (called, Some(from)));
-    from.into_iter().chain(own(fp, bounds))
+    outside_c(in_c(pc), fp, bounds, crate::tasks::own_calls(bounds))
+}
+
+fn outside_c(
+    called: Option<(usize, usize)>,
+    fp: usize,
+    bounds: (usize, usize),
+    calls: impl Iterator<Item = (usize, usize)> + Clone,
+) -> impl Iterator<Item = usize> + Clone {
+    let (fp, from) = called.map_or((fp, None), |(called, from)| (called, Some(from)));
+    from.into_iter().chain(callers(fp, bounds, calls).map(|caller| caller.address))
+}
+
+/// The same for the handler of the signal, on the thread of `here`.
+pub(crate) fn interrupted_at(
+    here: Option<&crate::tasks::Here>,
+    pc: usize,
+    fp: usize,
+) -> impl Iterator<Item = usize> + Clone {
+    let called = here.and_then(|here| here.c_frame()).filter(|_| !compiled(pc));
+    let bounds = here.and_then(|here| here.stack_bounds()).unwrap_or((0, 0));
+    outside_c(called, fp, bounds, crate::tasks::Here::own_calls(here, bounds))
 }
 
 impl Iterator for Walk {
@@ -1320,6 +1340,7 @@ unsafe fn fault_registers(context: *const libc::c_void) -> [usize; 32] {
 }
 
 pub(crate) unsafe fn faulted(
+    #[cfg_attr(target_arch = "aarch64", allow(unused_variables))] here: Option<&crate::tasks::Here>,
     info: *const libc::siginfo_t,
     context: *const libc::c_void,
 ) -> (usize, usize, usize, usize) {
@@ -1332,7 +1353,7 @@ pub(crate) unsafe fn faulted(
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         let (pc, fp, link) = {
             let registers = &(*context).uc_mcontext.gregs;
-            let link = top_word(registers[libc::REG_RSP as usize] as usize, address);
+            let link = top_word(here, registers[libc::REG_RSP as usize] as usize, address);
             (registers[libc::REG_RIP as usize] as usize, registers[libc::REG_RBP as usize] as usize, link)
         };
         #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
@@ -1343,7 +1364,7 @@ pub(crate) unsafe fn faulted(
         #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
         let (pc, fp, link) = {
             let state = &(*(*context).uc_mcontext).__ss;
-            (state.__rip as usize, state.__rbp as usize, top_word(state.__rsp as usize, address))
+            (state.__rip as usize, state.__rbp as usize, top_word(here, state.__rsp as usize, address))
         };
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         let (pc, fp, link) = {
@@ -1359,8 +1380,8 @@ pub(crate) unsafe fn faulted(
 /// there before anything is written, and reading there would fault again
 /// inside the handler.
 #[cfg(target_arch = "x86_64")]
-unsafe fn top_word(sp: usize, address: usize) -> usize {
-    let readable = match crate::tasks::stack_bounds() {
+unsafe fn top_word(here: Option<&crate::tasks::Here>, sp: usize, address: usize) -> usize {
+    let readable = match here.and_then(|here| here.stack_bounds()) {
         Some((bottom, top)) => (bottom..top.saturating_sub(8)).contains(&sp),
         None => sp != 0 && sp.abs_diff(address) >= crate::tasks::GUARD,
     };
@@ -1443,8 +1464,9 @@ unsafe fn comes_once(signal: i32, info: *const libc::siginfo_t) -> bool {
 /// sent, as `kill` picks any thread of the process. Not that of an abort,
 /// which is sent too, by the code that aborts; nor on macOS, which does not
 /// tell a signal sent from a fault.
-unsafe fn hosts(signal: i32, info: *const libc::siginfo_t, pc: usize) -> bool {
-    let outside = || crate::tasks::current().is_null() && find(pc).is_none();
+unsafe fn hosts(here: Option<&crate::tasks::Here>, signal: i32, info: *const libc::siginfo_t, pc: usize) -> bool {
+    let no_task = || here.is_none_or(|here| here.current().is_null());
+    let outside = || no_task() && find(pc).is_none();
     let was_sent = !cfg!(target_os = "macos") && signal != libc::SIGABRT && unsafe { sent(info) };
     crate::library() && (was_sent || outside())
 }
@@ -1470,9 +1492,10 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
     // What it says and writes is the fault's, which a replay says too.
     let _outside = crate::replay::Outside::enter();
     unsafe {
-        let (address, pc, fp, link) = faulted(info, context);
+        let here = crate::tasks::Here::interrupted();
+        let (address, pc, fp, link) = faulted(here.as_ref(), info, context);
         // Uncounted before the host's handler runs, which may not return.
-        if hosts(signal, info, pc) {
+        if hosts(here.as_ref(), signal, info, pc) {
             drop(handling);
             forward(signal, info, context);
             return;

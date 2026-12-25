@@ -118,12 +118,19 @@ thread_local! {
 /// This thread's number in a trace, from 1, which the main thread takes
 /// first.
 pub(crate) fn thread() -> u32 {
-    THREAD.with(|thread| {
-        if thread.get() == 0 {
-            thread.set(THREADS.fetch_add(1, Ordering::Relaxed) + 1);
-        }
-        thread.get()
-    })
+    THREAD.with(number_of)
+}
+
+pub(crate) fn number_of(thread: &Cell<u32>) -> u32 {
+    if thread.get() == 0 {
+        thread.set(THREADS.fetch_add(1, Ordering::Relaxed) + 1);
+    }
+    thread.get()
+}
+
+/// Where this thread's number is, for `tasks::Here`.
+pub(crate) fn number_here() -> *const Cell<u32> {
+    THREAD.with(std::ptr::from_ref)
 }
 
 pub(crate) fn record(event: Event) {
@@ -210,9 +217,12 @@ extern "C" fn sample(_: i32, info: *mut libc::siginfo_t, context: *mut libc::c_v
     // Its calls come when the processor time says, which a recording does
     // not repeat: they are not the program's.
     let _outside = crate::replay::Outside::enter();
-    let (_, pc, fp, _) = unsafe { crate::trace::faulted(info, context) };
+    let here = crate::tasks::Here::interrupted();
+    let (_, pc, fp, _) = unsafe { crate::trace::faulted(here.as_ref(), info, context) };
     // A dump asks a thread that runs on where it is with this signal too.
-    crate::tasks::answer_where(pc, fp);
+    if let Some(here) = &here {
+        crate::tasks::answer_where(here, pc, fp);
+    }
     // On macOS a worker is signalled whether it runs or waits: only one
     // that runs a task makes a sample.
     if !SAMPLING.load(Ordering::Relaxed) {
@@ -220,7 +230,7 @@ extern "C" fn sample(_: i32, info: *mut libc::siginfo_t, context: *mut libc::c_v
         return;
     }
     HEARD.fetch_add(1, Ordering::Relaxed);
-    if cfg!(target_os = "macos") && crate::tasks::current().is_null() {
+    if cfg!(target_os = "macos") && here.is_none_or(|here| here.current().is_null()) {
         IDLE.fetch_add(1, Ordering::Relaxed);
         unsafe { *errno = saved };
         return;
@@ -228,16 +238,15 @@ extern "C" fn sample(_: i32, info: *mut libc::siginfo_t, context: *mut libc::c_v
     // On Linux the signal comes to whichever thread runs: one that serves
     // the tools, as the one that sends this profile to its tool, is not the
     // program, and its time is the profile's own.
-    if cfg!(target_os = "linux") && crate::diagnostics::serves_tools() {
+    if cfg!(target_os = "linux") && here.is_some_and(|here| here.serves_tools()) {
         IDLE.fetch_add(1, Ordering::Relaxed);
         unsafe { *errno = saved };
         return;
     }
-    let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
     // In C, which may keep no frame pointers, the trace goes on from where
     // the program called it. The place it stopped at is kept one past it,
     // as the return addresses after it are, which name the call before.
-    let stack = Stack::of(std::iter::once(pc + 1).chain(crate::trace::interrupted(pc, fp, bounds)));
+    let stack = Stack::of(std::iter::once(pc + 1).chain(crate::trace::interrupted_at(here.as_ref(), pc, fp)));
     let ring = ring();
     if ring.is_empty() {
         unsafe { *errno = saved };
@@ -248,10 +257,12 @@ extern "C" fn sample(_: i32, info: *mut libc::siginfo_t, context: *mut libc::c_v
     slot.written.store(BUSY, Ordering::Relaxed);
     std::sync::atomic::fence(Ordering::Release);
     unsafe {
-        *slot.thread.get() = thread();
+        // One that never came into a library's runtime has no number.
+        let number = || (libc::pthread_self() as usize >> 8) as u32 | 1 << 31;
+        *slot.thread.get() = here.map_or_else(number, |here| here.thread());
         *slot.at.get() = now();
         *slot.stack.get() = stack;
-        *slot.labels.get() = crate::tasks::labels();
+        *slot.labels.get() = here.map_or(0, |here| here.labels());
         *slot.cpu.get() = thread_time();
     }
     slot.written.store(sequence + 1, Ordering::Release);

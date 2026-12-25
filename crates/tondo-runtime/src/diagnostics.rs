@@ -420,7 +420,7 @@ pub(crate) static PROCESSES_STARTED: Count = Count::new();
 /// block. A block outlives its thread, and the next thread to start takes
 /// over a runtime thread's.
 #[repr(align(128))]
-struct Block {
+pub(crate) struct Block {
     allocated: AtomicU64,
     freed: AtomicU64,
     allocations: AtomicU64,
@@ -457,10 +457,15 @@ thread_local! {
     static BLOCK: Cell<*const Block> = const { Cell::new(std::ptr::null()) };
 }
 
-/// Whether this thread serves the tools, or the profile that samples the
-/// program, rather than running the program (`retire_here`).
-pub(crate) fn serves_tools() -> bool {
-    BLOCK.with(|cell| cell.get() == UNCOUNTED)
+/// Whether the thread of `block` serves the tools, or the profile that
+/// samples the program, rather than running the program (`serve_here`).
+pub(crate) fn serves(block: &Cell<*const Block>) -> bool {
+    block.get() == UNCOUNTED
+}
+
+/// Where this thread's block is, for `tasks::Here`.
+pub(crate) fn block_here() -> *const Cell<*const Block> {
+    BLOCK.with(std::ptr::from_ref)
 }
 
 fn block() -> Option<&'static Block> {
@@ -547,6 +552,15 @@ pub(crate) fn retire_here() {
             retired.spare.store(head.load(Ordering::Relaxed), Ordering::Relaxed);
             head.store(block as *mut Block, Ordering::Relaxed);
         });
+    }
+}
+
+/// From now on this thread serves the tools (`retire_here`), which in a
+/// library the profiler's handler reads by what is kept for it.
+pub(crate) fn serve_here() {
+    retire_here();
+    if crate::library() {
+        crate::tasks::kept();
     }
 }
 

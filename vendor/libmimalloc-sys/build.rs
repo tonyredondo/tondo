@@ -125,6 +125,15 @@ fn main() {
 
     build.compile("mimalloc");
 
+    // Tondo: the same once more, as the libraries that Tondo builds link it,
+    // for glibc, whose loader has little room for the thread-local variables
+    // of the initial-exec model that `dlopen` brings. The last model given
+    // counts. Nothing here links it: `crates/tondo/build.rs` takes it.
+    if target_os == "linux" && target_env == "gnu" && !dynamic_tls {
+        build.flag_if_supported("-ftls-model=local-dynamic");
+        build.cargo_metadata(false).compile("mimalloc-library");
+    }
+
     // on armv6 we need to link with libatomic
     if target_os == "linux" && target_arch == "arm" {
         // Embrace the atomic capability library across various platforms.

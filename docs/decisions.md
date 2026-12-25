@@ -1752,7 +1752,25 @@ Tondo libraries, each with its own runtime and none in another's way. The
 library reaches its thread-local variables through the loader, with
 `__tls_get_addr` on x86-64 and TLS descriptors on arm64, rather than in
 the block a program reserves when it starts, so `dlopen` loads it at any
-time. It holds itself loaded while its runtime runs, until its `<name>_stop` ends it (see "A
+time. So does its allocator's C, compiled twice with glibc, once for programs
+and once for libraries: mimalloc reads four variables of its own as a program
+does, and one such variable takes the library's whole thread-local block from
+the 512 bytes that glibc's loader keeps for libraries that come later, so the
+first library loaded and the second was refused, as was a host's own with the
+static one in it. Programs keep the C they had, since the other costs them
+about three instructions an allocation, up to 1.6% of the instructions of a
+benchmark. A block that is not kept from the start is made by C's `malloc` as
+each thread first touches it, and an unloaded library's is given to C's `free`
+at a later touch: a handler of a signal may do neither, as the signal may have
+stopped its thread in the middle of either, with the lock held. So a library's
+handlers read what the runtime keeps for the thread under its key of POSIX
+threads, which has the addresses of the thread-locals they need (`tasks::Here`),
+and take a thread with nothing there for one that never called the library. A
+test puts its own `__tls_get_addr` before the loader's and counts the calls
+from a handler, whichever thread-local they are for. The report of a fault of
+the library's own still touches them; the watchdog of the report ends the
+process if it does not finish. The library holds itself loaded while its runtime
+runs, until its `<name>_stop` ends it (see "A
 library that Tondo built ends, and is unloaded"). On macOS
 it is a `MH_DYLIB` whose install name is `@rpath/lib<name>.dylib`, with an
 export trie of what it publishes. The shared library of the example

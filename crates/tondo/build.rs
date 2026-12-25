@@ -20,7 +20,9 @@ use std::time::Duration;
 #[path = "build/runtimes.rs"]
 mod runtimes;
 
-use runtimes::{LIBRARY, LINK_ARGS, Shared, cargo_home, compiler, configurations, found, keep, shapes};
+use runtimes::{
+    ALLOCATOR, LIBRARY, LINK_ARGS, OWN, Shared, cargo_home, compiler, configurations, found, keep, shapes, whole,
+};
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -97,10 +99,15 @@ fn main() {
     }
     let root = runtime_root(&out_dir);
 
-    let (library, link_args) = build_runtime(&runtime, &root, &target, inputs);
-    std::fs::write(out_dir.join("runtime-link-args.txt"), link_args).unwrap();
-    let bytes = std::fs::read(&library).unwrap();
+    let kept = build_runtime(&runtime, &root, &target, inputs);
+    std::fs::copy(kept.join(LINK_ARGS), out_dir.join("runtime-link-args.txt")).unwrap();
+    let bytes = std::fs::read(kept.join(LIBRARY)).unwrap();
     compress(&bytes, &out_dir.join("libtondo_runtime.a.gz"));
+    let allocator = std::fs::read(kept.join(ALLOCATOR)).unwrap();
+    match allocator == OWN {
+        true => std::fs::write(out_dir.join("libtondo_allocator.a.gz"), b"").unwrap(),
+        false => compress(&allocator, &out_dir.join("libtondo_allocator.a.gz")),
+    }
 
     // With musl, Rust's runtime needs libunwind, which Rust ships for the
     // target and Alpine does not install: the compiler carries it.
@@ -126,15 +133,15 @@ fn main() {
             (true, Some(file)) => compress(&std::fs::read(self_contained(&musl).join(file)).unwrap(), &path),
             (true, None) if musl == target => compress(&bytes, &path),
             (true, None) => {
-                let (library, _) = build_runtime(&runtime, &root, &musl, inputs);
-                compress(&std::fs::read(library).unwrap(), &path);
+                let kept = build_runtime(&runtime, &root, &musl, inputs);
+                compress(&std::fs::read(kept.join(LIBRARY)).unwrap(), &path);
             }
         }
     }
 
-    // FNV-1a of the library and of the static parts identifies the runtime
-    // in compiler caches, which keep each part by it.
-    let mut hash = fnv(0xcbf2_9ce4_8422_2325, &bytes);
+    // FNV-1a of the library, its allocator and the static parts identifies
+    // the runtime in compiler caches, which keep each part by it.
+    let mut hash = fnv(fnv(0xcbf2_9ce4_8422_2325, &bytes), &allocator);
     for (name, _) in parts {
         hash = fnv(hash, &std::fs::read(out_dir.join(name)).unwrap());
     }
@@ -159,9 +166,9 @@ fn runtime_root(out_dir: &Path) -> PathBuf {
 }
 
 /// Builds the runtime for `target`, unless a build kept it for the same
-/// `inputs`: the archive, and the native libraries it needs as linker
-/// arguments.
-fn build_runtime(runtime: &Path, root: &Path, target: &str, inputs: u64) -> (PathBuf, String) {
+/// `inputs`, and gives where it is kept: the archive, its allocator for
+/// libraries, and the native libraries it needs as linker arguments.
+fn build_runtime(runtime: &Path, root: &Path, target: &str, inputs: u64) -> PathBuf {
     // `TONDO_RUNTIME_FAST=1`, while working on the toolchain: many codegen
     // units, incrementally, compile a change sooner, with a runtime that
     // runs as the real one but is not measured or shipped.
@@ -197,7 +204,7 @@ fn build_runtime(runtime: &Path, root: &Path, target: &str, inputs: u64) -> (Pat
     let mut command = Command::new(&cargo);
     command
         .args(["rustc", "--package", "tondo-runtime", "--lib", "--release", "--crate-type", "staticlib"])
-        .args(["--target", target, "--target-dir"])
+        .args(["--message-format", "json-render-diagnostics", "--target", target, "--target-dir"])
         .arg(&target_dir)
         .args(heap.then_some(["--features", "heap-checks"]).into_iter().flatten())
         // Frame pointers let a panic walk the stack through the runtime; one
@@ -248,20 +255,16 @@ fn build_runtime(runtime: &Path, root: &Path, target: &str, inputs: u64) -> (Pat
         key = fnv(key, value.map_or(&b""[..], |value| value.as_encoded_bytes()));
     }
     let kept = root.join("outputs").join(format!("{target}.{mode}.{key:016x}"));
-    let library = kept.join(LIBRARY);
-    let ready = || std::fs::read_to_string(kept.join(LINK_ARGS)).ok().filter(|_| library.is_file());
-    if let Some(link_args) = ready() {
-        return (library, link_args);
+    if whole(&kept) {
+        return kept;
     }
     // Another tree may have built it, or be building it now.
     let shared = Shared::of_user();
     let _building = shared
         .as_ref()
         .and_then(|shared| shared.lock(&kept.file_name().unwrap().to_string_lossy(), Duration::from_secs(10 * 60)));
-    if shared.as_ref().is_some_and(|shared| shared.take(&kept))
-        && let Some(link_args) = ready()
-    {
-        return (library, link_args);
+    if shared.as_ref().is_some_and(|shared| shared.take(&kept)) {
+        return kept;
     }
     let output = command.output().expect("failed to run cargo for the Tondo runtime");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -289,12 +292,28 @@ fn build_runtime(runtime: &Path, root: &Path, target: &str, inputs: u64) -> (Pat
             .expect("profiler_builtins in rustc's sysroot");
         link_args = format!("{} -Wl,-u,__llvm_profile_runtime {link_args}", profiler.display());
     }
-    keep(&kept, &target_dir.join(target).join("release").join(LIBRARY), &link_args).unwrap();
+    let library = target_dir.join(target).join("release").join(LIBRARY);
+    let allocator = match target.contains("linux-gnu") {
+        true => library_allocator(&String::from_utf8_lossy(&output.stdout)),
+        false => OWN.to_vec(),
+    };
+    keep(&kept, &library, &allocator, &link_args).unwrap();
     if let Some(shared) = shared {
         let tree = runtime.join("../..").canonicalize().unwrap();
         shared.leave(&kept, &[&tree, root]);
     }
-    (library, link_args)
+    kept
+}
+
+/// The allocator that the runtime's build compiled once more, for libraries
+/// (`vendor/libmimalloc-sys/build.rs`), where cargo says in `messages` that
+/// the script wrote: with the flags of the runtime's own, but the model of
+/// its thread-local variables.
+fn library_allocator(messages: &str) -> Vec<u8> {
+    let script = |line: &&str| line.contains("\"build-script-executed\"") && line.contains("/libmimalloc-sys#");
+    let out_dir = messages.lines().find(script).and_then(|line| line.split("\"out_dir\":\"").nth(1)?.split('"').next());
+    let archive = Path::new(out_dir.expect("cargo says where mimalloc was built")).join("libmimalloc-library.a");
+    std::fs::read(&archive).unwrap_or_else(|e| panic!("cannot read {}: {e}", archive.display()))
 }
 
 /// The C compiler for musl on a system that has one for each target.
