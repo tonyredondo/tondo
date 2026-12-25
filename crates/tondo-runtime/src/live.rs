@@ -44,8 +44,13 @@ pub unsafe extern "C" fn tondo_rt_live(info: *const Info) {
     DATA.store(tables.data_count, Ordering::Relaxed);
     let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     STARTED.store(started.map_or(0, |since| since.as_nanos() as u64), Ordering::Relaxed);
+    PARENT.store(unsafe { libc::getppid() }, Ordering::Relaxed);
     INFO.store(info as *mut Info, Ordering::Release);
 }
+
+/// The process that started the program: the tool, for one whose panics are
+/// held.
+static PARENT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// Whether the program is a live build.
 pub(crate) fn on() -> bool {
@@ -75,17 +80,36 @@ pub(crate) fn patches() -> u64 {
     PATCHES.load(Ordering::Acquire)
 }
 
-/// Waits for a patch: true when one came, false when the task is cancelled.
+/// Waits for a patch: true when one came, false when the task is cancelled, or
+/// the tool that holds the panic has gone, killed, and no fix will come.
 /// The program is not stuck meanwhile: the patch comes from outside.
 pub(crate) fn wait_for_patch(task: u64, at: String, message: String, frame: Option<super::tasks::Probe>) -> bool {
     let wait = super::tasks::Wait::new();
     let held = HeldPanic { wait: wait.clone(), task, at, message, frame };
     PANICKED.lock().unwrap_or_else(|e| e.into_inner()).push(held);
     super::tasks::HOST_WORK.fetch_add(1, Ordering::SeqCst);
+    let watched = wait.clone();
+    let _ = super::tasks::try_spawn_thread(Some(64 * 1024), move || until_the_tool_goes(watched));
     let fired = wait.block();
     super::tasks::HOST_WORK.fetch_sub(1, Ordering::SeqCst);
     PANICKED.lock().unwrap_or_else(|e| e.into_inner()).retain(|held| !Arc::ptr_eq(&held.wait, &wait));
     fired == 0
+}
+
+/// Ends the wait of a held panic once the process that started the program is
+/// gone, which nothing tells: it asks at a pace, for as long as the panic is
+/// held.
+fn until_the_tool_goes(wait: Arc<super::tasks::Wait>) {
+    let holds = || PANICKED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|held| Arc::ptr_eq(&held.wait, &wait));
+    while holds() {
+        if unsafe { libc::getppid() } != PARENT.load(Ordering::Relaxed) {
+            let said = "tondo: the tool that held the panic is gone: the panic ends the program\n";
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), said.as_bytes());
+            super::tasks::Wait::fire(wait, 1);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
 }
 
 /// The tasks a panic holds, as JSON, with the bindings of their frames.

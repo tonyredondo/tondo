@@ -4030,6 +4030,38 @@ fn a_frame_goes_to_another_line_only_from_where_a_statement_starts() {
     });
 }
 
+/// A panic held for a fix ends the program once its debugger is gone, killed,
+/// as no fix will come: it waited for one for good, with nobody to end it.
+#[test]
+fn a_held_panic_ends_the_program_once_its_debugger_is_killed() {
+    let dir = dir("live_debugger_killed");
+    std::fs::write(dir.join("work.to"), MIDDLE).unwrap();
+    let mut debugger = Running::start(&dir, &["debug", "--live", "--json", "work.to"]);
+    let said = |debugger: &Running, what: &str| loop {
+        if debugger.lines.recv_timeout(BUILDING).expect(what).contains(what) {
+            break;
+        }
+    };
+    said(&debugger, "\"why\":\"start\"");
+    writeln!(debugger.input, "continue").unwrap();
+    said(&debugger, "\"why\":\"panic[");
+    // Past the stop, the panic waits for a fix.
+    writeln!(debugger.input, "continue").unwrap();
+    let held = |line: String| line.contains("save a fix").then_some(());
+    common::until("the panic held", || debugger.errors.try_recv().ok().and_then(held));
+    debugger.child.child.kill().unwrap();
+    // Its error stream, which is the program's too, ends with the program.
+    let mut last = String::new();
+    loop {
+        match debugger.errors.recv_timeout(Duration::from_secs(60)) {
+            Ok(line) => last += &(line + "\n"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(_) => panic!("the program goes on: {last}"),
+        }
+    }
+    assert!(last.contains("the tool that held the panic is gone"), "{last}");
+}
+
 const RESTARTED: &str = r#"import std.console
 
 fn work(n: Int): Int {
