@@ -1649,6 +1649,8 @@ fn handle(
             program.ask("continue").map(|_| json!({ "allThreadsContinued": true }))
         }
         "next" | "stepIn" | "stepOut" => {
+            // A step before `configurationDone` goes on from the entry too.
+            program.until = Until::Told;
             program.forget();
             let target = arguments["targetId"].as_u64().and_then(|id| program.targets.get(id as usize));
             let asked = match (command, target) {

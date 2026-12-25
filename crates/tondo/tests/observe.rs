@@ -9290,6 +9290,34 @@ fn a_pause_before_main_holds_the_program_at_its_entry() {
     adapter.ask("disconnect", json!({ "terminateDebuggee": true }));
 }
 
+/// A step asked for before `configurationDone` goes on from the entry, and the
+/// program stands at its stop: `configurationDone` leaves it there, and a
+/// `pause` tells of no other entry.
+#[test]
+fn a_step_before_the_configuration_is_done_goes_on_from_the_entry() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("entry-step");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("steps.to");
+    std::fs::write(&source, "fn main() {\n    var n = 1\n    n += 1\n    n += 2\n    _ = n\n}\n").unwrap();
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "program": source, "cwd": dir }));
+    adapter.ask("next", json!({ "threadId": 1 }));
+    let step = adapter.until("stopped");
+    assert_eq!(step["reason"], "step", "{step}");
+    adapter.ask("pause", json!({ "threadId": 1 }));
+    adapter.ask("configurationDone", json!({}));
+    let stack = adapter.ask("stackTrace", json!({ "threadId": 1 }));
+    assert_eq!(stack["stackFrames"][0]["line"], 2, "{stack}");
+    let entry = |event: &Value| event["event"] == "stopped" && event["body"]["reason"] == "entry";
+    assert!(!adapter.events.iter().any(entry), "{:?}", adapter.events);
+    adapter.ask("disconnect", json!({ "terminateDebuggee": true }));
+}
+
 /// A program that the editor launched and that did not wait before `main`, as
 /// one the debugger came late to, runs: a `pause` before `configurationDone`
 /// stops it where it is, and is told once it did.
