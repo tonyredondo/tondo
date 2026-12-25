@@ -804,7 +804,9 @@ fn queue() -> MutexGuard<'static, Queue> {
 /// are, and once its thread is out of Tondo code no stop of the tasks waits for
 /// what it frees.
 fn leave_contexts(task: &mut Task) {
-    task.context = super::contexts::Held::NONE;
+    // Out of the task first: what they hold may wait as it is let go of, and a
+    // tool reads the contexts of a task that waits.
+    drop(std::mem::replace(&mut task.context, super::contexts::Held::NONE));
 }
 
 /// Where every task starts: runs its body, completes its `Join` and

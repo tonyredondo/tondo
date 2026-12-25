@@ -1,0 +1,49 @@
+// A task that ends as the last to hold its contexts lets go of them itself, so
+// what they hold may wait: here a `Join` whose task has not ended. The task is
+// one that waits meanwhile, and `a_dump_of_a_task_that_lets_go_of_its_contexts`
+// looks at it then.
+
+import std.console
+import std.sync
+import std.time
+
+context First = {
+    name: String = "none"
+}
+
+context Kept = {
+    jobs: sync.Mutex[Array[Join[Int]]] = sync.Mutex([])
+}
+
+fn long(gate: Receiver[Int]): Int {
+    gate.receive() ?? 0
+}
+
+fn last(go: Receiver[Int]): Int {
+    go.receive() ?? 0
+}
+
+fn start(gate: Receiver[Int], go: Receiver[Int]): Join[Int] {
+    let job = spawn long(gate)
+    with First { name: "name ".repeat(60) }
+    with Kept { jobs: sync.Mutex([job]) }
+    spawn last(go)
+}
+
+fn main() {
+    let (give, gate) = channel[Int](1)
+    let (release, go) = channel[Int](1)
+    let ends = start(gate, go)
+    // `last` alone has its contexts now.
+    release.send(2)
+    console.println("ready")
+    _ = console.flush()
+    _ = console.readLine()
+    // Time for `last` to end and wait.
+    time.sleep(time.milliseconds(50))
+    give.send(1)
+    console.println("ended {ends.wait()}")
+}
+
+// expect-stdout: ready
+// expect-stdout: ended 2

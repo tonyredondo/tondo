@@ -1188,6 +1188,42 @@ fn a_dump_keeps_the_bindings_of_a_task_that_waits() {
     assert_eq!(bindings, ["items: Array[String] = [\"a\", \"b\", \"c\"]", "job: Join[Int] = Join[Int]"], "{locals}");
 }
 
+/// A task that ends lets go of its contexts, which may wait: a dump meanwhile
+/// reads none of what is gone, where the heap's check ends the program.
+#[test]
+fn a_dump_of_a_task_that_lets_go_of_its_contexts() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dump-contexts");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let executable = dir.join("ends");
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "--debug"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cases/run/context_end_waits.to"))
+        .arg("--output")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut child = common::command(&executable)
+        .env("TONDO_DIAGNOSTICS", "1")
+        .env("TONDO_HEAP_CHECK", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut wrote = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    wrote.read_line(&mut line).unwrap();
+    // `main` for a line, `long` for its channel and `last` for `long`.
+    let tasks = until_waiting(child.id(), 3, &dir.join("ends.dump.json"));
+    assert!(!tasks.to_string().contains("name name"), "{tasks}");
+    child.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let mut rest = String::new();
+    wrote.read_to_string(&mut rest).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(rest, "ended 2\n");
+}
+
 /// A program in another file system, as another container's whose
 /// processes this one shares (`kubectl debug`, `docker run
 /// --pid=container:`), is reached through `/proc`: here, one in a

@@ -19539,9 +19539,16 @@ whose panic ends the program (`end_all`). Nothing else of the program's is left
 to the worker: the rest of a task is the runtime's, as its stack, its waits and
 the text of its panics.
 
+So what a context holds may wait as it goes, as the `Join` of a task that has
+not ended, where a worker that let go of it ended the program with "waiting
+outside a task". The contexts leave the task before that, as a dump or the
+debugger reads those of a task that waits. A task whose contexts hold its own
+`Join` waits for itself, as one that captures it does.
+
 Refused: to have a reload wait for the workers that free a task. The collector
 needs no such wait, as it takes a count that another thread is giving back for
 one held from outside; only what changes the values in place does.
 
 `a_reload_converts_nothing_that_the_end_of_a_task_frees` holds it, and a runtime
 that checks itself stops at a task that ended with its contexts.
+`context_end_waits` holds the wait, and a dump during it.
