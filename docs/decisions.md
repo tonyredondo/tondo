@@ -19222,9 +19222,10 @@ that do stop.
 A logpoint that ends is now off at once: a task that comes to its place goes
 by. One thread apart takes out all that are off. It tries for 200 ms, then
 leaves the program alone for a second, and twice as long after each try, up to
-a minute. The next logpoint or step takes them out too, as it stops the program
+a minute; a tool that leaves meanwhile has it try at once, and wait a second
+again. The next logpoint or step takes them out too, as it stops the program
 for its own. So does a library's end, which waits for that thread as for every
-other; a program's end waits for none.
+other and refuses a logpoint that comes after; a program's end waits for none.
 
 Until then the line pays for the call and a look at the list of logpoints each
 time a task goes by, about 95 ns. Refused: to leave the place written until another tool

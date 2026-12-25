@@ -109,6 +109,9 @@ struct Holding {
 
 static HOLDING: Mutex<Option<Holding>> = Mutex::new(None);
 
+/// What a library's end, which takes every logpoint out, answers a new one.
+const ENDING: &str = "the program is ending";
+
 const NOBODY_STANDS: &str = "no task stands at this breakpoint";
 
 /// `step <id> next|out|in`: the task logpoint `id` holds goes on to the next
@@ -149,6 +152,9 @@ pub(crate) fn step(rest: &str, client: &UnixStream) -> String {
         .map(|site| (site.address, site.length))
         .collect();
     let writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    if super::tasks::stopping() {
+        return error(ENDING);
+    }
     if !super::tasks::stop_world(std::time::Duration::from_secs(2)) {
         return error(&ran_on("step"));
     }
@@ -160,16 +166,19 @@ pub(crate) fn step(rest: &str, client: &UnixStream) -> String {
     if written.is_ok() {
         HOLDING.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
-    super::tasks::resume_world();
-    drop(writing);
     let sites = match written {
         Ok(sites) => sites,
-        Err(message) => return error(&message),
+        Err(message) => {
+            super::tasks::resume_world();
+            return error(&message);
+        }
     };
     let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // Into a call is deeper than the frame it left.
     let step = Some((held.id, held.task, if into { 0 } else { held.fp }));
     let (dump, stop) = (Some("-".to_string()), Some(held.seconds));
+    // In the list before the program goes on, or one that ends then would
+    // write back a place this one also has.
     lock().push(Logpoint {
         id: next,
         sites,
@@ -186,6 +195,8 @@ pub(crate) fn step(rest: &str, client: &UnixStream) -> String {
         followed: Vec::new(),
         pending: Vec::new(),
     });
+    super::tasks::resume_world();
+    drop(writing);
     go(&held.id.to_string());
     String::new()
 }
@@ -326,6 +337,9 @@ pub(crate) fn set(request: &str, client: &UnixStream) -> String {
         return error("the tool went away");
     };
     let writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    if super::tasks::stopping() {
+        return error(ENDING);
+    }
     if !super::tasks::stop_world(std::time::Duration::from_secs(2)) {
         return error(&ran_on("logpoint"));
     }
@@ -548,6 +562,12 @@ fn forget(ids: &[u64]) {
     }
 }
 
+/// The nap after `nap`, longer the longer the program does not stop, and not
+/// the more tools leave, each of which ends it early.
+fn nap_after(nap: std::time::Duration, woken: bool) -> std::time::Duration {
+    if woken { FIRST_NAP } else { (nap * 2).min(LONGEST_NAP) }
+}
+
 /// Takes out what is off, however long it takes the program to stop.
 fn take_out_in_time() {
     let mut nap = FIRST_NAP;
@@ -560,17 +580,20 @@ fn take_out_in_time() {
         }
         if !stopped {
             // Woken by one more that ends, whose program may stop by now.
-            drop(OFF.wait_timeout(set, nap));
-            nap = (nap * 2).min(LONGEST_NAP);
+            let woken = !OFF.wait_timeout(set, nap).unwrap_or_else(|e| e.into_inner()).1.timed_out();
+            nap = nap_after(nap, woken);
         }
     }
 }
 
 /// At a library's end, with no task left: its logpoints end, and so do the
 /// threads that take them out and that send what waited, which it waits for.
+/// A tool that sets one meanwhile has it in the list by now, or is refused.
 pub(crate) fn stop() {
+    let writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     lock().iter_mut().for_each(Logpoint::turn_off);
-    try_to_take_out();
+    take_out_soon();
+    drop(writing);
     waiters_changed();
     // With the list held, as the thread looks before it naps.
     let _set = lock();
@@ -580,6 +603,11 @@ pub(crate) fn stop() {
 /// Takes out what is off if the program stops soon; whether it did.
 fn try_to_take_out() -> bool {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    take_out_soon()
+}
+
+/// The same, with `WRITING` held.
+fn take_out_soon() -> bool {
     let stopped = super::tasks::stop_world(TRY);
     if stopped {
         take_out();
@@ -1116,6 +1144,31 @@ mod tests {
         // The next change of the code takes it out.
         assert!(try_to_take_out());
         assert_eq!((listed(1002), read()), (None, *b"code"));
+
+        // A library's end takes out one still in place, and refuses a step.
+        unsafe { libc::mprotect(code, page, protection) };
+        set(1003);
+        crate::tasks::say_stopping(true);
+        stop();
+        assert_eq!((listed(1003), read()), (None, *b"code"));
+        let holding = Holding { id: 1004, seconds: 1, task: 1, fp: 0, code: Vec::new(), tool: None };
+        *HOLDING.lock().unwrap() = Some(holding);
+        let refused = step("1004 next", &UnixStream::pair().unwrap().0);
+        assert!(refused.contains(ENDING), "{refused}");
+        assert!(lock().is_empty(), "a step set as the library ends");
+        crate::tasks::say_stopping(false);
         unsafe { libc::munmap(code, page) };
+    }
+
+    /// The waits between tries grow while no tool leaves, to a minute; one
+    /// that leaves starts them again.
+    #[test]
+    fn the_naps_grow_with_time_and_not_with_the_tools_that_leave() {
+        let naps = |woken: bool| {
+            let naps = std::iter::successors(Some(FIRST_NAP), |&nap| Some(nap_after(nap, woken)));
+            naps.take(9).map(|nap| nap.as_secs()).collect::<Vec<_>>()
+        };
+        assert_eq!(naps(false), [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+        assert_eq!(naps(true), [1; 9]);
     }
 }
