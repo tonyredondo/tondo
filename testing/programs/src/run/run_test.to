@@ -40,3 +40,9 @@ test whatAProgramIsJudgedByStaysWhole {
         assert(not holds(program.replace("{line}\n", ""), generate.Expect))
     }
 }
+
+/// Each write in its order, to each of the files it went to.
+test whatAFileMustHaveIsWhatTheProgramSaysItWrote {
+    let files = toFiles("opens a\nwrote f1 7 2\nwrote f2 7 2\nwrote f1 12 1\nmain ends\n")
+    assert(files == ["f1": "7;7;12;", "f2": "7;7;"])
+}

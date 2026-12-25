@@ -3,8 +3,10 @@
 /// first touch of memory that is gone.
 import programs.generate
 import std.fs
+import std.gzip
 import std.process
 import std.time
+import std.zstd
 
 /// What became of a program.
 pub enum Verdict {
@@ -31,6 +33,8 @@ type Outcome = {
     code: Int
     text: String
     errors: String
+    /// The first file that has not what the program says it wrote.
+    lost: String? = none
 }
 
 type Mode = {
@@ -57,8 +61,10 @@ pub fn Bench.judge(self, program: String): Verdict ! (fs.FsError | process.Proce
 /// Whether a program fails as `fault` does.
 pub fn Bench.fails(self, program: String, fault: Fault): Bool ! (fs.FsError | process.ProcessError) {
     // Without what tells a right end from a wrong one, any program could say
-    // wrong.
-    if fault.class.startsWith("ending") and not holds(program, generate.Expect) {
+    // wrong, and without what writes a file, that it wrote it.
+    let judge = if fault.class == "file" { generate.Files } else { generate.Expect }
+    let known = fault.class == "file" or fault.class.startsWith("ending")
+    if known and not holds(program, judge) {
         return false
     }
     match self.judged(program, modes().filter(mode => mode.name == fault.mode))? {
@@ -118,13 +124,65 @@ fn Bench.build(self, mode: Mode): Outcome ! process.ProcessError {
     outcome(self.tondo, arguments, [], time.seconds(120))
 }
 
-fn Bench.ran(self, mode: Mode): Outcome ! process.ProcessError {
-    let always = [
-        ("TONDO_RT_CHECK_LEAKS", "1"),
-        ("TONDO_DUMP", "off"),
-        ("TONDO_WORKERS", "2"),
-        ("TMPDIR", self.directory),
-    ]
+/// What it does, and what its files have then. That comes of a run of its own:
+/// the check of leaks collects as the program ends, and waits for what that
+/// closes.
+fn Bench.ran(self, mode: Mode): Outcome ! (fs.FsError | process.ProcessError) {
+    let first = self.once(mode, true)?
+    if first.class() != "output" or not first.text.endsWith("main ends\n") {
+        return first
+    }
+    let files = toFiles(first.text)
+    for (name, _) in files {
+        _ = fs.remove("{self.directory}/{name}")
+    }
+    if files.isEmpty() {
+        return first
+    }
+    let again = self.once(mode, false)?
+    for (name, right) in files {
+        match self.lost(name, right) {
+            some(why) => return again with { lost: why }
+            none => {}
+        }
+    }
+    again
+}
+
+/// What a program says it wrote to each file.
+fn toFiles(said: String): Map[String, String] {
+    var files: Map[String, String] = [:]
+    for line in said.lines() {
+        match line.split(" ") {
+            ["wrote", name, piece, times] => {
+                let more = "{piece};".repeat(Int.parse(times) ?? 0)
+                files[name] = "{files.get(name) ?? ""}{more}"
+            }
+            _ => {}
+        }
+    }
+    files
+}
+
+/// What a file lacks, if anything, of what was written to it.
+fn Bench.lost(self, name: String, right: String): String? {
+    let data = fs.readBytes("{self.directory}/{name}") ?? []
+    let whole = match data {
+        [0x1F, 0x8B, ..] => gzip.decompress(data) ?? []
+        [0x28, 0xB5, 0x2F, 0xFD, ..] => zstd.decompress(data) ?? []
+        _ => data
+    }
+    if whole == right.bytes() {
+        return none
+    }
+    "`{name}` has {data.length()} bytes, which are not the {right.length()} written to it"
+}
+
+fn Bench.once(self, mode: Mode, leaks: Bool): Outcome ! process.ProcessError {
+    var always = [("TONDO_DUMP", "off"), ("TONDO_WORKERS", "2"), ("TMPDIR", self.directory)]
+    if leaks {
+        always.push(("TONDO_RT_CHECK_LEAKS", "1"))
+    }
     outcome("{self.directory}/{mode.name}", [], always.concat(mode.variables), time.seconds(30))
 }
 
@@ -184,6 +242,8 @@ fn Outcome.class(self): String {
         if self.code == 0 { "ending" } else { "ending in a panic" }
     } else if misplaced(self.text) != none {
         "cleanup"
+    } else if self.lost != none {
+        "file"
     } else {
         "output"
     }
@@ -245,6 +305,10 @@ fn Mode.fault(self, class: String, seen: Outcome): Fault {
     match misplaced(seen.text) {
         some(line) => said.insert(0, "`{line}` is out of its place")
         none => {}
+    }
+    match seen.lost {
+        some(why) if class == "file" => said.insert(0, why)
+        _ => {}
     }
     Fault { mode: self.name, class, detail: said.take(6).join("\n") }
 }

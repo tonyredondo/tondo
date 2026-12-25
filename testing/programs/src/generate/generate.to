@@ -77,10 +77,14 @@ type Writer = {
 
 const Prologue: String = r"""
     import std.console
+    import std.env
     import std.fs
+    import std.gzip
+    import std.io
     import std.process
     import std.sync
     import std.time
+    import std.zstd
 
     fn quiet() {}
 
@@ -128,9 +132,13 @@ pub fn program(seed: Int): String {
     }
     var others = Writer { dice: random.Random.seeded(seed) }
     let calls = others.ends()
-    writer.main(calls, others.last())
+    let last = others.last()
+    let files = others.files()
+    // Half of them just before `main` ends.
+    let half = files.length() / 2
+    writer.main(calls.concat(files.take(half)), last.concat(files[half:]))
     let lines = others.lines.concat(writer.lines)
-    "{Prologue}\n{Expect}\n{EndsPrologue}\n{lines.join("\n")}\n"
+    "{Prologue}\n{Expect}\n{EndsPrologue}\n{Files}\n{FilesPrologue}\n{lines.join("\n")}\n"
 }
 
 fn Writer.roll(mut self, count: Int): Int {
@@ -580,6 +588,7 @@ fn Writer.main(mut self, first: Array[String], last: Array[String]) {
             for line in last {
                 writer.line(line)
             }
+            writer.line("console.println(\"main ends\")")
         },
     )
 }

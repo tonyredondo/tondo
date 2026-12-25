@@ -1,0 +1,206 @@
+/// Functions that write to files and then leave them to something, never closed
+/// nor flushed: once `main` ended, each file has what the program says it wrote.
+
+/// What opens files, writes to them and says so. The reducer leaves it whole, or
+/// a program could say that it wrote what it did not.
+pub const Files: String = r"""
+    /// What writes to files, by the names of all of them.
+    type Out = {
+        to: io.Writer
+        names: Array[String]
+    }
+
+    type Bare = {
+        file: fs.File
+        name: String
+    }
+
+    fn opened(name: String): fs.File {
+        let at = "{env.get("TMPDIR") ?? "."}/{name}"
+        fs.open(at, fs.OpenMode.Write) ?? panic("no file")
+    }
+
+    fn bare(name: String): Bare {
+        Bare { file: opened(name), name }
+    }
+
+    fn stream(name: String): Out {
+        Out { to: opened(name).writer(), names: [name] }
+    }
+
+    fn zipped(raw: Out): Out {
+        raw with { to: gzip.writer(raw.to) }
+    }
+
+    fn packed(raw: Out): Out {
+        raw with { to: zstd.writer(raw.to) }
+    }
+
+    fn both(one: Out, other: Out): Out {
+        Out { to: io.multiWriter(one.to, other.to), names: one.names.concat(other.names) }
+    }
+
+    fn Bare.puts(var self, n: Int, times: Int) {
+        self.file.write("{n};".repeat(times)) ?? panic("not written")
+        console.println("wrote {self.name} {n} {times}")
+    }
+
+    fn Out.puts(self, n: Int, times: Int) {
+        self.to.write("{n};".repeat(times)) ?? panic("not written")
+        for name in self.names {
+            console.println("wrote {name} {n} {times}")
+        }
+    }
+    """
+
+const FilesPrologue: String = r"""
+    context Kept = {
+        out: Out? = none
+    }
+
+    type Box[T] = {
+        held: T
+        n: Int
+    }
+
+    /// One of a cycle.
+    type Knot[T] = {
+        held: T?
+        next: sync.Mutex[Ref[Knot[T]]?]
+        calls: sync.Mutex[Array[fn(): Int]]
+    }
+
+    fn tied[T: ~Copy](held: T?): Ref[Knot[T]] {
+        Ref(Knot { held, next: sync.Mutex(none), calls: sync.Mutex([]) })
+    }
+
+    fn knot[T: ~Copy](held: T, more: Int) {
+        let first = tied(some(held))
+        var end = first
+        for _ in 0..more {
+            let next: Ref[Knot[T]] = tied(none)
+            end.value.next.set(next)
+            end = next
+        }
+        end.value.next.set(first)
+    }
+
+    /// In a cycle by a closure that holds it.
+    fn called[T: ~Copy](held: T) {
+        let one = tied(some(held))
+        one.value.calls.update(all => all.push(() => one.value.calls.get().length()))
+    }
+
+    fn stays[T: ~Copy](_held: T, ready: Sender[Unit], sleeps: Bool) {
+        ready.send(())
+        if sleeps {
+            time.sleep(time.minutes(5))
+        }
+    }
+
+    fn given[T: ~Copy](it: T): T {
+        it
+    }
+    """
+
+/// Writes such functions, in half of the programs, and gives the lines of `main`
+/// that call them.
+fn Writer.files(mut self): Array[String] {
+    if self.chance(50) {
+        return []
+    }
+    self.names = 0
+    for index in 0..1 + self.roll(2) {
+        self.nested("fn keeps{index}()", writer => writer.keeps())
+        "keeps{index}()"
+    }
+}
+
+fn Writer.keeps(mut self) {
+    let whole = self.chance(35)
+    let made = if whole { "bare(\"{self.name("f")}\")" } else { self.stream(2) }
+    self.line("{if whole { "var" } else { "let" }} it = {made}")
+    for _ in 0..1 + self.roll(3) {
+        self.puts("it")
+    }
+    let again = not whole and self.chance(40)
+    if again {
+        self.line("let same = it")
+    }
+    if not whole and self.chance(25) {
+        self.line("with Kept {{ out: it }}")
+    }
+    match self.roll(6) {
+        0 => {
+            let held = self.wrapped(true, true)
+            self.line("let _kept = {held}")
+        }
+        1 => {
+            let held = self.wrapped(true, false)
+            self.line("let one = Ref(Box {{ held: {held}, n: 3 }})")
+            self.line("let says: fn(): Int = () => one.value.n")
+            self.line("console.println(\"{{says()}}\")")
+        }
+        2 => {
+            let held = self.wrapped(false, false)
+            self.line("let (ready, gone) = channel[Unit](1)")
+            let long = self.chance(50)
+            self.line("spawn detached stays({held}, ready, {long})")
+            self.line("_ = gone.receive()")
+        }
+        3 => {
+            let held = self.wrapped(true, false)
+            self.line("called({held})")
+        }
+        _ => {
+            let held = self.wrapped(true, true)
+            let more = self.roll(3)
+            self.line("knot({held}, {more})")
+        }
+    }
+    if again {
+        self.puts("same")
+    }
+    if self.chance(20) {
+        // A collection may come, and close the file on another thread.
+        self.nested("for n in 0..300", writer => writer.line("knot(n, 0)"))
+    }
+}
+
+/// Less than the 64 KiB that a file keeps, more often.
+fn Writer.puts(mut self, name: String) {
+    let n = self.roll(90)
+    let times = if self.chance(10) { 40_000 } else { 1 + self.roll(9) }
+    self.line("{name}.puts({n}, {times})")
+}
+
+/// What writes to one file or several, `left` deep.
+fn Writer.stream(mut self, left: Int): String {
+    match self.roll(4) {
+        0 if left > 0 => "zipped({self.file()})"
+        1 if left > 0 => "packed({self.file()})"
+        2 if left > 0 => "both({self.stream(left - 1)}, {self.stream(left - 1)})"
+        _ => self.file()
+    }
+}
+
+fn Writer.file(mut self): String {
+    "stream(\"{self.name("f")}\")"
+}
+
+/// The file in other values, a `Ref` and what a task gave among them where the
+/// place takes them.
+fn Writer.wrapped(mut self, refs: Bool, joins: Bool): String {
+    var held = "it"
+    for _ in 0..self.roll(3) {
+        held = match self.roll(5) {
+            0 => "[{held}]"
+            1 => "some({held})"
+            2 => "Box {{ held: {held}, n: 1 }}"
+            3 if refs => "Ref({held})"
+            _ if joins and not held.contains("Ref(") => "spawn given({held})"
+            _ => held
+        }
+    }
+    held
+}

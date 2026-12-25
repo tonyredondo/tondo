@@ -19393,9 +19393,13 @@ The generator writes the shapes that a fault needed, and no others:
 - such an end given away: to a function, which has let go of it as it returns,
   or to a `for` that takes each from an array and is left with one in it;
 - such an end got through a `within`, whose block may fail, cannot, or gives no
-  result.
+  result;
+- a file written to and then left, with no `flush` nor `close`, in a local, a
+  closure, a context, a detached task or a cycle, itself or in a record, an array,
+  an option, a `Ref` or what a task gave, sometimes under a writer of gzip or zstd
+  or an `io.multiWriter` over two.
 
-The last four are functions of their own, from dice of their own, that `main`
+The last five are functions of their own, from dice of their own, that `main`
 calls first: a seed gives the rest of its program as before.
 
 Debug is no reference for those cleanups: a4321effd mended a fault of the MIR
@@ -19419,8 +19423,8 @@ tried of those that lose an object with 296c82076; and the 19 with c7ead5aa8,
 what `pop` takes out. The wrong result that 714c371a7 mended, of a closure over
 what a call was lent, is not among them.
 
-Those were counted before the last four shapes, each of which finds a fault of
-its own. With them, 160 of seeds 1 to 200 are wrong with 7157f07a5: 46 by another
+Those were counted before the last five shapes, each of which finds a fault of
+its own. With the first four, 160 of seeds 1 to 200 are wrong with 7157f07a5: 46 by another
 branch's cleanup, which Debug runs too; 61 by an end that comes early, and 25 that
 do not end, as a task was let go of before its time; and 28 that the compiler
 cannot build, with a `within` whose block cannot fail (f6296ebb0). A channel, a
@@ -19440,6 +19444,16 @@ only compared, as neither answer is one to hold a compiler to. The reducer keeps
 what the programs know of themselves, and all that it leans on, as it is, or it
 would make any program one that says it is wrong. A `with` stands in the branches
 as well, which must have gone once they are left: it has found no older fault.
+
+What is written to a file is told too, and the files are read once the program
+ended by the end of `main`: each has all of it, whatever still held the file. It
+is judged in a run of its own, with no check of leaks, which collects as the
+program ends and so closes what only a dead cycle holds. Without the mend of
+decision 524, 139 of 272 programs that only have such functions lose what they
+wrote, in Debug as well; with it, 233 of 233 are right. Of seeds 1 to 200 whole,
+37 are wrong without it and none with it. The reducer keeps whole what writes and
+says so. A pipe that nobody reads is left out, as it waits by
+design.
 
 A debug `tondo` checks the MIR after each pass, and a release one does not:
 to try a change to a pass, `--tondo` is better a debug one, which takes longer.
