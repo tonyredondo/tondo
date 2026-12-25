@@ -468,6 +468,12 @@ some(one) 2
 - A release that happens by itself cannot report a failure. When the
   failure matters, as for a file that was written to, call `close()` and
   handle what it gives.
+- A file keeps up to 64 KiB of what is written to it before it goes to the
+  system. When `main` ends, every file that no value holds any more has its
+  text, also one that only a cycle of values held; a pipe with a name that
+  nobody reads keeps the program there until somebody does. A program that
+  ends by `process.exit`, a panic nobody recovers or a signal may lose what a
+  file still kept, so call `flush()` after what must be there.
 - These values are among the few that [cannot be
   copied](#values-that-cannot-be-copied): a file has one owner, and
   `close()` takes it.
