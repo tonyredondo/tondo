@@ -300,19 +300,17 @@ impl<'a> Checker<'a> {
                     };
                     // With the names, and the imports, that this file has.
                     let arms = |missing: &[String]| {
-                        let (written, lacking): (Vec<_>, Vec<_>) =
-                            missing.iter().map(|missing| self.written_at(missing, span)).unzip();
                         let arm = |m: &String| format!("{indent}    {m} => panic(\"`{m}` is not handled yet\")\n");
-                        let mut lacking = lacking.concat();
-                        lacking.sort();
-                        lacking.dedup();
+                        let (arms, lacking) = self.written_at(&missing.iter().map(arm).collect::<String>(), span)?;
                         let mut edits = self.importing(&lacking, span);
-                        edits.push(at(written.iter().map(arm).collect()));
-                        edits
+                        edits.push(at(arms));
+                        Some(edits)
                     };
                     let one = arms(std::slice::from_ref(&missing));
-                    let every = (report.every_missing.len() > 1).then(|| arms(&report.every_missing));
-                    self.diags.fix(format!("add an arm for `{missing}`"), false, one);
+                    let every = (report.every_missing.len() > 1).then(|| arms(&report.every_missing)).flatten();
+                    if let Some(one) = one {
+                        self.diags.fix(format!("add an arm for `{missing}`"), false, one);
+                    }
                     if let Some(every) = every {
                         let title = format!("add an arm for each of the {} cases missing", report.every_missing.len());
                         self.diags.fix(title, false, every);

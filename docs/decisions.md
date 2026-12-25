@@ -20793,3 +20793,34 @@ is E1002, as it was for a module written in Tondo, and `tondo fix` takes its
 line out. Two modules by one name in a file are the same error whichever comes
 first, where one that the compiler implements could go unsaid before one that
 it does not, which took the name.
+
+## One function writes a name into a file
+
+A repair, a hint or a completion puts a type, a trait or a pattern into a file,
+where its name is what that file calls the module, `s.Shape` after `import
+app.shapes as s`, or a name alone in the module itself, and may need an import.
+Each place that did so worked it out from the text a message shows,
+`shapes.Shape`, which has lost where the name is declared. So one wrote an error
+of a dependency without its import, and most wrote the root's `Bad` alone in a
+module that has to say `app.Bad`: each time one was mended, another was not.
+
+The text now carries, between marks that no message shows, the module that
+declares each name (`Types::whole`, and `whole_trait` for a trait), and
+`Links::written` makes of it what a file writes and what it has to import. It
+asks who may import whom, which the linker knows: a name is not written where
+its import would be a cycle, in a module of a script, or by a package that does
+not depend on the other. A file under `tests/` is of a package of its own, so
+one called as the project is not taken for its root. Nor is what no file can
+write, as a closure's type or that of an expression with an error, `{error}`,
+which a repair wrote. The message then says the type and no repair is offered.
+Where the file calls another module so already, the import has a name of its
+own, `app.time as appTime`.
+
+The checker's repairs and advice, and the editor's hints, extractions,
+completions, tests and moves take names from there. `tests/fixes.rs` applies
+every repair offered in the projects of `tests/projects`, each alone, and asks
+for fewer errors after it.
+
+Refused: to read the shown text back, by the longest module's path that starts
+it, as was done. `app.time.Duration` and `time.Duration` are apart only for who
+knows the modules of the whole program, and a type's name is no path.

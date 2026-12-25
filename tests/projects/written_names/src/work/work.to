@@ -1,0 +1,9 @@
+import units
+
+pub fn go(n: Int): Int ! units.Bad {
+    units.risky(n)
+}
+
+pub fn kind(): units.Bad {
+    units.Bad.Low
+}

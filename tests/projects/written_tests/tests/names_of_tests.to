@@ -1,0 +1,15 @@
+// A file of tests writes the root's names after its import, and the names
+// of a module it does not import.
+import names_of_tests.work as w
+
+fn asks(n: Int): Int ! String {
+    w.go(n)?
+}
+
+test asks {
+    assert(asks(1).isOk())
+    let result = w.go(1)
+    assert(result.isOk())
+    match w.kind() {
+    }
+}

@@ -3496,7 +3496,7 @@ impl<'a> Checker<'a> {
         let givers = self.traits_with(first, &method.name);
         let named = givers.into_iter().find_map(|(giver, _)| self.written_trait(giver, span));
         let instead = match &named {
-            Some(giver) => format!("write `{giver}.{}`", method.name),
+            Some((giver, _)) => format!("write `{giver}.{}`", method.name),
             None => format!("write a closure, `(value) {{ ... }}`, that makes the `{owner}` it takes"),
         };
         let message = format!(
@@ -3504,28 +3504,19 @@ impl<'a> Checker<'a> {
             self.display(first)
         );
         self.diags.error("E1102", span, message);
-        if let Some(giver) = named {
+        if let Some((giver, lacking)) = named {
             let fix = format!("{giver}.{}", method.name);
-            self.diags.fix(format!("write `{fix}`"), false, vec![(span, fix)]);
+            let mut edits = self.importing(&lacking, span);
+            edits.push((span, fix.clone()));
+            self.diags.fix(format!("write `{fix}`"), false, edits);
         }
         Some(ast::Expr { kind: ast::ExprKind::Error, span })
     }
 
-    /// A trait as the file of `at` names it, when it may.
-    fn written_trait(&self, id: TraitId, at: Span) -> Option<String> {
-        let definition = &self.traits[id.0 as usize];
-        let name = definition.name.rsplit('.').next()?;
-        // The compiler's own have no module.
-        let Some(&module) = self.trait_modules.get(&id) else { return Some(name.to_string()) };
-        if module == self.module {
-            return Some(name.to_string());
-        }
-        let path = self.module_paths.get(module as usize)?.join(".");
-        match Some(module) == self.prelude {
-            _ if !definition.public => None,
-            true => Some(name.to_string()),
-            false => self.imported(at, &path).then(|| format!("{}.{name}", self.imported_as(at, &path))),
-        }
+    /// A trait as the file of `at` writes it, when it may, and its imports.
+    fn written_trait(&self, id: TraitId, at: Span) -> Option<(String, Vec<String>)> {
+        let own = self.trait_modules.get(&id).is_none_or(|&module| module == self.module);
+        (own || self.traits[id.0 as usize].public).then(|| self.written_at(&self.whole_trait(id), at)).flatten()
     }
 
     /// E1102: a value that is no function, given by its name where one goes:
@@ -4036,7 +4027,8 @@ impl<'a> Checker<'a> {
         // The arguments must meet the bounds of the parameters they replace.
         let asked = !self.left_out;
         for (&param, &actual) in signature.generics.iter().zip(&type_args).filter(|_| asked) {
-            if let Some(missing) = self.bound_holds(param, actual, &inference.map) {
+            if let Some(whole) = self.bound_holds(param, actual, &inference.map) {
+                let missing = crate::modules::shown(&whole);
                 // The traits the compiler implements by itself say why it did not.
                 let automatic = matches!(
                     missing.as_str(),
@@ -4129,7 +4121,7 @@ impl<'a> Checker<'a> {
                              `.mapErr({told}).context(\"...\")`"
                         )
                     }
-                    None => self.unpublished_bound(actual, &missing),
+                    None => self.unpublished_bound(actual, &whole),
                 };
                 let message = format!(
                     "{} does not implement {missing}, which `{}` requires of `{}`{why}",

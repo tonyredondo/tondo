@@ -57,6 +57,7 @@ impl<'a> Checker<'a> {
                     && channel != error
                     && channel != Ty::ERROR
                     && !self.types.has_error(error)
+                    && !self.types.has_error(channel)
                 {
                     // Widening into an error union is a closed set inclusion (15.3).
                     let produced = self.types.members(error).map_or(vec![error], <[Ty]>::to_vec);
@@ -78,24 +79,25 @@ impl<'a> Checker<'a> {
                                 "`?` would propagate {} but the function fails with {}. {}",
                                 self.display(error),
                                 self.display(channel),
-                                self.enum_instead(&declared, &members, error)
+                                self.enum_instead(&declared, &members, error, span)
                             );
                             self.diags.error("E1301", span, message);
                             return Self::mk(hir::ExprKind::Try(Box::new(value)), ok, span);
                         }
+                        // As the file writes it, if it can.
+                        let written = self.written_at(&self.types.whole(result), span);
+                        let shown = written.as_ref().map_or_else(|| self.display(result), |(w, _)| format!("`{w}`"));
                         let message = format!(
-                            "`?` would propagate {} but the function fails with {}; {} is missing: declare the result as {}",
+                            "`?` would propagate {} but the function fails with {}; {} is missing: declare the result as {shown}",
                             self.display(error),
                             self.display(channel),
-                            missing_text.join(", "),
-                            self.display(result)
+                            missing_text.join(", ")
                         );
                         self.diags.error("E1301", span, message);
                         // Widening a public function's errors changes its interface.
-                        if let Some((written, public)) = cx.result_span {
-                            let (widened, lacking) = self.written_at(&self.types.display(result), span);
+                        if let (Some((place, public)), Some((widened, lacking))) = (cx.result_span, written) {
                             let title = format!("declare the result as `{widened}`");
-                            let mut edits = vec![(written, widened)];
+                            let mut edits = vec![(place, widened)];
                             edits.extend(self.importing(&lacking, span));
                             self.diags.fix(title, !public, edits);
                         }
@@ -1494,32 +1496,55 @@ impl<'a> Checker<'a> {
     pub(super) fn unimported(&self, name: &str, at: Span) -> Option<String> {
         let file = self.sources.file_of(at.start);
         let package = |module: &str| module.split('.').next().map(str::to_string);
-        let called: Vec<String> = self
-            .module_paths
-            .iter()
-            .filter(|p| p.first().is_some_and(|first| first != "std") && p.last().is_some_and(|last| last == name))
-            .map(|p| p.join("."))
-            .filter(|path| *path != file.module)
-            .collect();
-        if let Some(own) = called.iter().find(|path| package(path) == package(&file.module)) {
-            return Some(own.clone());
+        let after = file.text[(at.start - file.base) as usize..].strip_prefix(name).and_then(|t| t.strip_prefix('.'));
+        let member = after.and_then(|text| text.split(|c: char| !(c.is_alphanumeric() || c == '_')).next());
+        // The modules it may import and would call so, its package's first.
+        let mut called: Vec<(bool, String)> = Vec::new();
+        for path in self.module_paths.iter().map(|p| p.join(".")).filter(|path| *path != file.module) {
+            match self.links.import_of(file, &path) {
+                Some((import, Reach::Import)) if import.rsplit('.').next() == Some(name) => {
+                    called.push((package(&path) != package(&file.module), import));
+                }
+                _ => {}
+            }
         }
-        let standard = format!("std.{name}");
-        if crate::api::standard_modules().contains(&standard) {
+        let own = called.iter().find(|(other, _)| !other).map(|(_, own)| own.clone());
+        let standard = Some(format!("std.{name}")).filter(|path| crate::api::standard_modules().contains(path));
+        let declares = |path: &str| {
+            let declared = member.zip(crate::api::standard(path));
+            declared.is_some_and(|(member, module)| crate::api::declared(&module, member).is_some())
+        };
+        // Of the package's and the standard one, that which has what follows.
+        if let Some(own) = own
+            && !(standard.as_deref().is_some_and(declares) && !self.declares(&own, member))
+        {
+            return Some(own);
+        }
+        if let Some(standard) = standard {
             let known = file.imports(&standard) && file.imported_as(&standard) == name;
             return (!known).then_some(standard);
         }
-        if let Some(other) = called.first() {
+        if let Some((_, other)) = called.first() {
             return Some(other.clone());
         }
-        let after = file.text[(at.start - file.base) as usize..].strip_prefix(name)?.strip_prefix('.')?;
-        let member = after.split(|c: char| !(c.is_alphanumeric() || c == '_')).next()?;
+        member?;
         let own = |f: &&crate::source::SourceFile| package(&f.module) == package(&file.module);
         let path = crate::api::standard_modules()
             .into_iter()
             .find(|path| self.sources.files().filter(own).any(|f| f.imports(path) && f.imported_as(path) == name))?;
-        crate::api::declared(&crate::api::standard(&path)?, member)?;
-        Some(format!("{path} as {name}"))
+        declares(&path).then(|| format!("{path} as {name}"))
+    }
+
+    /// Whether a module of the program declares `member`.
+    fn declares(&self, path: &str, member: Option<&str>) -> bool {
+        let paths = [Some(path), path.split_once('.').map(|(_, path)| path)];
+        member.is_none_or(|member| {
+            paths.into_iter().flatten().map(|path| format!("{path}.{member}")).any(|key| {
+                self.names.contains_key(&key)
+                    || self.type_names.contains_key(&key)
+                    || self.trait_names.contains_key(&key)
+            })
+        })
     }
 
     fn import_hint(name: &str, import: &str) -> String {
@@ -1551,15 +1576,17 @@ impl<'a> Checker<'a> {
         {
             return false;
         }
-        let Some((path, reach)) = self.root.imports.get(self.module as usize).cloned().flatten() else { return false };
-        let written = format!("{}.{name}", self.imported_as(span, &path));
-        let imported = self.imported(span, &path);
+        let root = self.module_paths[0].join(".");
+        let Some((path, reach)) = self.links.import_of(self.sources.file_of(span.start), &root) else { return false };
+        let (written, lacking) = self
+            .written_at(&crate::modules::placed(&root, name), span)
+            .unwrap_or_else(|| (format!("{}.{name}", self.imported_as(span, &path)), Vec::new()));
         let private = self.root.private.get(name).copied();
         let mut hint = format!("`{name}` is declared by `{path}`: ");
         hint += &match reach {
             Reach::Import => format!(
                 "write `{written}`{}{}",
-                if imported { String::new() } else { format!(", after `import {path}`") },
+                super::needs::after_imports(&lacking),
                 if private.is_none() { "" } else { ", and declare it `pub` there" }
             ),
             Reach::Cycle => format!(
@@ -1571,10 +1598,8 @@ impl<'a> Checker<'a> {
         };
         self.diags.error("E1001", span, format!("unknown {what} `{name}`; {hint}"));
         if reach == Reach::Import {
-            let mut edits = vec![(span, written.clone())];
-            if !imported {
-                edits.push((self.import_place(span, &path), format!("import {path}\n")));
-            }
+            let mut edits = self.importing(&lacking, span);
+            edits.push((span, written.clone()));
             if let Some(start) = private {
                 edits.push((Span::new(start.start, start.start), "pub ".to_string()));
             }
@@ -1590,6 +1615,8 @@ impl<'a> Checker<'a> {
         }
         let here = self.sources.file_of(span.start).module.clone();
         let unimported = self.unimported(name, span);
+        // What the file writes for it, when the hint says so, and its imports.
+        let mut read = None;
         let hint = match name {
             "Some" | "Ok" | "Err" => format!("Tondo writes `{}(...)`", name.to_lowercase()),
             "None" | "null" | "nil" | "undefined" | "NULL" | "nullptr" | "Nothing" => {
@@ -1680,13 +1707,19 @@ impl<'a> Checker<'a> {
             }
             // A variant written alone where its enum is not known.
             _ if let Some(owner) = self.enum_of_variant(name) => {
-                format!("`{name}` is a variant of `{owner}`: write `{owner}.{name}`")
+                read = self.known_at(&owner, span);
+                let written = read.as_ref().map_or(&owner, |(written, _)| written);
+                format!("`{name}` is a variant of `{owner}`: write `{written}.{name}`")
             }
             // A type's constant written alone, as a variant or a module's
             // constant is.
             _ if let Some(owners) = Some(self.constant_owners(name)).filter(|owners| !owners.is_empty()) => {
                 match owners.as_slice() {
-                    [owner] => format!("`{name}` is a constant of `{owner}`, read through it: write `{owner}.{name}`"),
+                    [owner] => {
+                        read = self.known_at(owner, span);
+                        let written = read.as_ref().map_or(owner, |(written, _)| written);
+                        format!("`{name}` is a constant of `{owner}`, read through it: write `{written}.{name}`")
+                    }
                     _ => {
                         let written: Vec<String> = owners.iter().map(|owner| format!("`{owner}.{name}`")).collect();
                         format!("a type's constant is read through it: {}", written.join(", "))
@@ -1741,10 +1774,17 @@ impl<'a> Checker<'a> {
                 format!("{found}{java}")
             }
             _ => {
-                // The bindings in sight and the module's names.
+                // The bindings in sight and the module's names, as it writes them.
                 let seen =
                     |key: &&String| crate::modules::marked(key).is_none_or(|(_, path)| self.imported(span, path));
-                let shown = self.names.keys().filter(seen).map(|key| crate::modules::shown(key)).collect::<Vec<_>>();
+                let own = &self.module_paths[self.module as usize];
+                let own = [format!("{}.", own.join(".")), format!("{}.", own[1..].join("."))];
+                let bare = |key: &String| {
+                    let key = crate::modules::shown(key);
+                    let key = own.iter().find_map(|own| key.strip_prefix(own.as_str())).unwrap_or(&key).to_string();
+                    (!key.contains('.')).then_some(key)
+                };
+                let shown = self.names.keys().filter(seen).filter_map(bare).collect::<Vec<_>>();
                 let mut names: Vec<&str> = shown.iter().map(String::as_str).collect();
                 let mut scope = Some(cx);
                 while let Some(found) = scope {
@@ -1768,9 +1808,7 @@ impl<'a> Checker<'a> {
             "True" | "TRUE" => Some((true, "true".into())),
             "False" | "FALSE" => Some((true, "false".into())),
             "this" => Some((false, "self".into())),
-            _ if hint.contains(" is a variant of `") || hint.contains(", read through it: write `") => {
-                hint.rsplit_once(": write `").map(|(_, written)| (true, written.trim_end_matches('`').to_string()))
-            }
+            _ if let Some((owner, _)) = &read => Some((true, format!("{owner}.{name}"))),
             _ => hint
                 .strip_prefix("did you mean `")
                 .and_then(|h| h.strip_suffix("`?"))
@@ -1780,18 +1818,19 @@ impl<'a> Checker<'a> {
         // A module of that name comes first, as in the hint: `json.encode`
         // wants `std.json` even where `cli.json` is a function.
         if let Some((safe, replacement)) = replacement {
-            self.diags.fix(format!("write `{replacement}`"), safe, vec![(span, replacement)]);
+            let mut edits = self.importing(&read.unwrap_or_default().1, span);
+            edits.push((span, replacement.clone()));
+            self.diags.fix(format!("write `{replacement}`"), safe, edits);
         } else if let Some(import) = unimported {
             self.fix_import(&import, span);
         } else if !owners.is_empty() {
             // Each module that declares it, with its import when the file
             // lacks it; the one meaning there is when only one does.
             for owner in owners.iter().take(6) {
-                let written = format!("{}.{name}", self.imported_as(span, owner));
-                let mut edits = vec![(span, written.clone())];
-                if !self.imported(span, owner) {
-                    edits.push((self.import_place(span, owner), format!("import {owner}\n")));
-                }
+                let shown = format!("{}.{name}", owner.strip_prefix("std.").unwrap_or(owner));
+                let Some((written, lacking)) = self.known_at(&shown, span) else { continue };
+                let mut edits = self.importing(&lacking, span);
+                edits.push((span, written.clone()));
                 self.diags.fix(format!("write `{written}`"), owners.len() == 1, edits);
             }
         }

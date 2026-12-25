@@ -5,7 +5,8 @@
 use crate::driver::{self, Analysis};
 use crate::index::{DefKind, Index};
 use crate::lexer::{Kw, Tok};
-use crate::source::{SourceFile, Span};
+use crate::modules::{self, shown};
+use crate::source::{SourceFile, SourceMap, Span};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
@@ -1938,7 +1939,7 @@ impl Server {
         let sources = &analyzed.analysis.sources;
         let file = sources.file_of(def.decl_span.start);
         let text = file.slice(def.decl_span);
-        let ty = def.ty.clone().unwrap_or_else(|| "?".into());
+        let ty = def.ty.as_deref().map_or_else(|| "?".into(), shown);
         let header = match def.kind {
             DefKind::Local => format!("let {}: {ty}", def.name),
             DefKind::Parameter if def.name == "self" => format!("self: {ty}"),
@@ -2393,7 +2394,9 @@ impl Server {
             }
             let place = |at: u32| position(&source.text, (at - source.base) as usize, self.units);
             let position = place(span.end);
-            let (ty, lacking) = written(&analyzed.analysis.sources, source, ty);
+            // One that this file cannot write is only shown.
+            let written = index.links.written(source, ty);
+            let ty = written.as_ref().map_or_else(|| shown(ty), |(ty, _)| ty.clone());
             let mut hint = json!({
                 "position": position,
                 "label": format!(": {ty}"),
@@ -2404,10 +2407,10 @@ impl Server {
             let head_end = after.find(')').map_or(after, |close| &after[close + 1..]);
             let arrow = after.trim_start().starts_with("=>")
                 || (after.trim_start().starts_with([',', ')']) && head_end.trim_start().starts_with("=>"));
-            if !arrow {
+            if let (false, Some((_, lacking))) = (arrow, written) {
                 let write = |at: Value, text: String| json!({ "range": { "start": at, "end": at }, "newText": text });
-                let import = |path: &String| write(place(source.import_place(path).start), format!("import {path}\n"));
-                let edits = lacking.iter().map(import).chain([write(position, format!(": {ty}"))]);
+                let imports = source.importing(&lacking).into_iter().map(|(at, line)| write(place(at.start), line));
+                let edits = imports.chain([write(position, format!(": {ty}"))]);
                 hint["textEdits"] = edits.collect();
             }
             hints.push(hint);
@@ -2824,55 +2827,48 @@ impl Server {
         }
         let sources = &analyzed.analysis.sources;
         let here = sources.file_of(offset);
-        let imported = imports(&here.text);
-        let mut after = crate::source::first_import(&here.text);
-        let mut at = 0;
-        for line in here.text.split_inclusive('\n') {
-            at += line.len();
-            if line.starts_with("import ") {
-                after = at;
-            }
-        }
-        let place = position(&here.text, after, self.units);
+        let Some(index) = analyzed.analysis.index.as_ref() else { return Vec::new() };
         let lower = typed.to_lowercase();
         let mut items = Vec::new();
         let mut offer = |name: &str, module: &str, kind: u64, detail: &str| {
-            let alias = imported.iter().find(|(_, m)| m.as_str() == module).map(|(a, _)| a.clone());
-            let shown = alias.clone().unwrap_or_else(|| module.rsplit('.').next().unwrap_or(module).to_string());
+            // A name of the library is shown with its module.
+            let shown = match module.strip_prefix("std.") {
+                Some(module) => format!("{module}.{name}"),
+                None => name.to_string(),
+            };
+            let Some((written, lacking)) = index.links.written(here, &modules::placed(module, &shown)) else {
+                return;
+            };
             let mut item = json!({
                 "label": name,
                 "kind": kind,
                 "labelDetails": { "description": module },
                 "detail": detail,
                 "filterText": name,
-                "insertText": format!("{shown}.{name}"),
+                "insertText": written,
                 "sortText": format!("~~{name}"),
             });
-            if alias.is_none() {
-                let edit =
-                    json!({ "range": { "start": place, "end": place }, "newText": format!("import {module}\n") });
-                item["additionalTextEdits"] = json!([edit]);
+            if !lacking.is_empty() {
+                item["additionalTextEdits"] = self.importing(here, &lacking);
             }
             items.push(item);
         };
-        if let Some(index) = analyzed.analysis.index.as_ref() {
-            for def in &index.defs {
-                let kind = match def.kind {
-                    DefKind::Function => 3,
-                    DefKind::Type => 22,
-                    DefKind::Enum => 13,
-                    DefKind::Trait => 8,
-                    DefKind::Const => 21,
-                    _ => continue,
-                };
-                let file = sources.file_of(def.decl_span.start);
-                let text = file.slice(def.decl_span);
-                let public = text.starts_with("pub ");
-                if !file.own || file.module == here.module || !public || !def.name.to_lowercase().starts_with(&lower) {
-                    continue;
-                }
-                offer(&def.name, &file.module, kind, text.lines().next().unwrap_or_default().trim_end_matches(" {"));
+        for def in &index.defs {
+            let kind = match def.kind {
+                DefKind::Function => 3,
+                DefKind::Type => 22,
+                DefKind::Enum => 13,
+                DefKind::Trait => 8,
+                DefKind::Const => 21,
+                _ => continue,
+            };
+            let file = sources.file_of(def.decl_span.start);
+            let text = file.slice(def.decl_span);
+            let public = text.starts_with("pub ");
+            if !file.own || file.module == here.module || !public || !def.name.to_lowercase().starts_with(&lower) {
+                continue;
             }
+            offer(&def.name, &file.module, kind, text.lines().next().unwrap_or_default().trim_end_matches(" {"));
         }
         for declared in crate::api::standard_declarations() {
             if declared.name.to_lowercase().starts_with(&lower) {
@@ -2888,6 +2884,15 @@ impl Server {
         }
         items.truncate(60);
         items
+    }
+
+    /// The edits that import `modules` in a file, as a completion adds them.
+    fn importing(&self, file: &SourceFile, modules: &[String]) -> Value {
+        let edit = |(at, line): (Span, String)| {
+            let at = position(&file.text, (at.start - file.base) as usize, self.units);
+            json!({ "range": { "start": at, "end": at }, "newText": line })
+        };
+        file.importing(modules).into_iter().map(edit).collect()
     }
 
     /// In the braces of a record written by its type's name, `User { ... }`,
@@ -3232,29 +3237,20 @@ impl Server {
             }
         }
         // The modules the file does not import yet, with their import.
-        let imported: HashSet<&str> =
-            here.text.lines().filter_map(|l| l.strip_prefix("import ")?.split_whitespace().next()).collect();
-        let mut after = crate::source::first_import(&here.text);
-        let mut offset = 0;
-        for line in here.text.split_inclusive('\n') {
-            offset += line.len();
-            if line.starts_with("import ") {
-                after = offset;
-            }
-        }
-        let place = position(&here.text, after, self.units);
         let mut modules: Vec<String> =
             crate::api::standard_modules().into_iter().filter(|m| m.starts_with("std.")).collect();
         modules.extend((0..sources.len()).filter(|&i| sources.file(i).own).map(|i| sources.file(i).module.clone()));
         modules.dedup();
         for module in modules {
-            let name = module.rsplit('.').next().unwrap_or_default().to_string();
-            if imported.contains(module.as_str()) || module == here.module || !seen.insert(name.clone()) {
+            let mut lacking = Vec::new();
+            let name = index.links.module_in(here, &module, &mut lacking);
+            let (Some(name), [import]) = (name, &lacking[..]) else { continue };
+            if module == here.module || !seen.insert(name.clone()) {
                 continue;
             }
             items.push(json!({
-                "label": name, "kind": 9, "detail": format!("import {module}"), "sortText": format!("~{name}"),
-                "additionalTextEdits": [{ "range": { "start": place, "end": place }, "newText": format!("import {module}\n") }],
+                "label": name, "kind": 9, "detail": format!("import {import}"), "sortText": format!("~{name}"),
+                "additionalTextEdits": self.importing(here, &lacking),
             }));
         }
         for keyword in KEYWORDS {
@@ -3292,7 +3288,7 @@ impl Server {
         }
         let file = analyzed.analysis.sources.file_of(def.decl_span.start);
         let detail = match def.kind {
-            DefKind::Local | DefKind::Parameter => def.ty.clone().unwrap_or_default(),
+            DefKind::Local | DefKind::Parameter => def.ty.as_deref().map(shown).unwrap_or_default(),
             DefKind::Function | DefKind::Method => header(&index.bounded(file, def.decl_span)),
             DefKind::Module => format!("module {}", file.module),
             _ => file.slice(def.decl_span).lines().next().unwrap_or_default().trim().to_string(),
@@ -3537,7 +3533,13 @@ impl Server {
             None => std::fs::read_to_string(&tests).ok(),
         };
         let name = &declared.name;
-        let test = unused_name(&format!("{name}Works"), existing.as_deref().unwrap_or_default());
+        let text = existing.clone().unwrap_or_default();
+        let test = unused_name(&format!("{name}Works"), &text);
+        let mut sources = SourceMap::default();
+        sources.add(&tests, text);
+        let file = sources.file_of(0);
+        let mut lacking = Vec::new();
+        let testing = modules::called(file, "std.testing", &mut lacking)?;
         let question = if fails { "?" } else { "" };
         let call = format!("{name}({}){question}", arguments.join(", "));
         let body = match gives {
@@ -3545,7 +3547,7 @@ impl Server {
             false => format!("    {call}\n"),
         };
         let written = format!(
-            "test {test} {{\n{body}    testing.failNow(\"write what `{name}` should do, with `assert`\")\n}}\n"
+            "test {test} {{\n{body}    {testing}.failNow(\"write what `{name}` should do, with `assert`\")\n}}\n"
         );
         let uri = self.uri(&tests);
         let zero = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } });
@@ -3557,10 +3559,7 @@ impl Server {
             }
             Some(text) => {
                 let end = position(text, text.len(), self.units);
-                let mut edits = Vec::new();
-                if !text.lines().any(|l| l.trim() == "import std.testing") {
-                    edits.push(json!({ "range": zero, "newText": "import std.testing\n" }));
-                }
+                let mut edits: Vec<Value> = self.importing(file, &lacking).as_array().cloned().unwrap_or_default();
                 let gap = if text.ends_with("\n\n") || text.is_empty() {
                     ""
                 } else if text.ends_with('\n') {
@@ -4228,7 +4227,6 @@ impl Server {
         if target.base == home.base {
             return Err(format!("`{}` is in that module already", declared.name));
         }
-        let last = target_module.rsplit('.').next().unwrap_or(&target_module);
         let (start, end) = declaration_lines(home, declared);
         let moved = home.text[start..end].trim_end();
         let name_line = (declared.name_span.start - home.base) as usize;
@@ -4241,33 +4239,19 @@ impl Server {
                 format!("{}pub {}", &moved[..at], &moved[at..])
             }
         };
-        let import_line = |module: &str| format!("import {module}\n");
-        let import_place = |text: &str| {
-            let last = text
-                .match_indices("\nimport ")
-                .map(|(at, _)| at + 1)
-                .chain(text.starts_with("import ").then_some(0))
-                .last();
-            last.map_or_else(
-                || crate::source::first_import(text),
-                |at| text[at..].find('\n').map_or(text.len(), |i| at + i + 1),
-            )
-        };
         let mut edits = vec![(Span::new(home.base + start as u32, home.base + end as u32), String::new())];
-        // The imports the moved code reads, which the module may lack.
+        // The modules the moved code reads, by the names they have there, with
+        // the imports it lacks.
         let mut needed = Vec::new();
-        for line in home.text.lines().filter_map(|line| line.strip_prefix("import ")) {
-            let module = line.split_whitespace().next().unwrap_or(line);
-            let short = module.rsplit('.').next().unwrap_or(module);
-            let already = target.text.lines().any(|l| l.trim() == format!("import {module}"));
-            if moved.contains(&format!("{short}.")) && !already && module != target_module {
-                needed.push(import_line(module));
+        let imports = imports(&home.text);
+        let written = requalified(&written, |name| {
+            let import = imports.get(name)?;
+            if *import == target_module {
+                return Some(String::new());
             }
-        }
-        if !needed.is_empty() {
-            let place = target.base + import_place(&target.text) as u32;
-            edits.push((Span::new(place, place), needed.concat()));
-        }
+            Some(format!("{}.", modules::called(target, import, &mut needed)?))
+        });
+        edits.extend(target.importing(&needed));
         let gap = if target.text.ends_with("\n\n") {
             ""
         } else if target.text.ends_with('\n') {
@@ -4279,6 +4263,7 @@ impl Server {
         edits.push((Span::new(target_end, target_end), format!("{gap}{written}\n")));
         // All that names it, but in what moves.
         let mut imported: Vec<u32> = Vec::new();
+        let whole = modules::placed(&target_module, &declared.name);
         for span in index.references(def).into_iter().filter(|span| *span != declared.name_span) {
             let file = sources.file_of(span.start);
             let offset = (span.start - file.base) as usize;
@@ -4296,14 +4281,14 @@ impl Server {
                         .sum::<usize>()
             });
             let from = file.base + qualifier.unwrap_or(offset) as u32;
-            let name = &declared.name;
-            let replacement = if file.base == target.base { name.clone() } else { format!("{last}.{name}") };
+            let (replacement, lacking) = index
+                .links
+                .written(file, &whole)
+                .ok_or_else(|| format!("{}, which names it, cannot import `{target_module}`", file.logical))?;
             edits.push((Span::new(from, span.end), replacement));
-            let has = file.text.lines().any(|line| line.trim() == format!("import {target_module}"));
-            if file.base != target.base && !has && !imported.contains(&file.base) {
+            if !imported.contains(&file.base) {
                 imported.push(file.base);
-                let place = file.base + import_place(&file.text) as u32;
-                edits.push((Span::new(place, place), import_line(&target_module)));
+                edits.extend(file.importing(&lacking));
             }
         }
         let path = uri_path(uri.as_str().unwrap_or_default()).ok_or("not a file")?;
@@ -4378,7 +4363,7 @@ impl Server {
         if let Some(edits) = extract_constant(index, &text, base, selected) {
             candidates.push(("Extract into a constant", edits));
         }
-        if let Some(edits) = extract_function(index, &analyzed.analysis.sources, source, selected) {
+        if let Some(edits) = extract_function(index, source, selected) {
             candidates.push(("Extract into a function", edits));
         }
         let before = errors_of(analyzed);
@@ -4897,6 +4882,31 @@ fn imports(text: &str) -> HashMap<String, String> {
             Some((alias.to_string(), path.to_string()))
         })
         .collect()
+}
+
+/// `text` with each `name.` that starts a path as `there` has it, if it does.
+fn requalified(text: &str, mut there: impl FnMut(&str) -> Option<String>) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let (mut written, mut rest, mut before) = (String::new(), text, ' ');
+    while let Some(first) = rest.chars().next() {
+        let length = rest.find(|c| !word(c)).unwrap_or(rest.len());
+        let (name, after) = rest.split_at(length.max(first.len_utf8()));
+        match after
+            .strip_prefix('.')
+            .filter(|_| length > 0 && before != '.')
+            .and_then(|after| Some((there(name)?, after)))
+        {
+            Some((qualifier, after)) => {
+                written.push_str(&qualifier);
+                (rest, before) = (after, '.');
+            }
+            None => {
+                written.push_str(name);
+                (rest, before) = (after, name.chars().last().unwrap_or(' '));
+            }
+        }
+    }
+    written
 }
 
 /// A completion item of a declaration as `tondo api` gives it: its kind,
@@ -5450,7 +5460,7 @@ impl Server {
         let found = &index.defs[def];
         let named = match found.kind {
             DefKind::Type | DefKind::Enum | DefKind::Trait => found.name.clone(),
-            _ => found.ty.clone()?,
+            _ => shown(found.ty.as_ref()?),
         };
         // `User`, of `Array[User]` or `User?` the type inside.
         let words: Vec<&str> =
@@ -5919,29 +5929,13 @@ fn extract_variable(index: &Index, text: &str, base: u32, selected: Span) -> Opt
     Some(vec![(at, format!("{indent}let {name} = {expression}\n")), (selected, name)])
 }
 
-/// The type `ty` as `source` writes it, and the modules it lacks for it.
-fn written(sources: &crate::source::SourceMap, source: &SourceFile, ty: &str) -> (String, Vec<String>) {
-    let package = source.module.split('.').next().unwrap_or_default();
-    let known = |path: &str| sources.files().any(|file| file.module == path);
-    source.writes(ty, |prefix| crate::modules::path_of(prefix, package, known))
-}
-
 /// The edits that move whole lines of a block into a new function, with
 /// the bindings they read as its parameters and those read after them as
 /// its result.
-fn extract_function(
-    index: &Index,
-    sources: &crate::source::SourceMap,
-    source: &SourceFile,
-    selected: Span,
-) -> Option<Vec<(Span, String)>> {
+fn extract_function(index: &Index, source: &SourceFile, selected: Span) -> Option<Vec<(Span, String)>> {
     // The types as this file writes them, with the imports they take.
     let mut lacking = Vec::new();
-    let mut write = |ty: &str| {
-        let (written, imports) = written(sources, source, ty);
-        lacking.extend(imports);
-        written
-    };
+    let mut write = |ty: &str| index.links.write(source, ty, &mut lacking);
     let (text, base) = (&source.text, source.base);
     let (a, b) = ((selected.start - base) as usize, (selected.end - base) as usize);
     let first = text[..a].rfind('\n').map_or(0, |at| at + 1);
@@ -6013,7 +6007,7 @@ fn extract_function(
     let mut receiver = None;
     for &(_, def) in &inputs {
         let declared = &index.defs[def];
-        let ty = &write(declared.ty.as_ref()?);
+        let ty = &write(declared.ty.as_ref()?)?;
         if declared.name == "self" {
             let method = enclosing.filter(|d| d.kind == DefKind::Method)?;
             let header =
@@ -6039,7 +6033,7 @@ fn extract_function(
     let mut results = Vec::new();
     for &def in &outputs {
         let declared = &index.defs[def];
-        results.push((declared.name.clone(), write(declared.ty.as_ref()?), var(declared)));
+        results.push((declared.name.clone(), write(declared.ty.as_ref()?)?, var(declared)));
     }
     if results.len() > 1 && results.iter().any(|(_, _, var)| *var) {
         return None;
@@ -6095,10 +6089,7 @@ fn extract_function(
     let question = if fails { "?" } else { "" };
     let call = format!("{indent}{binding}{callee}({}){question}", arguments.join(", "));
     let after = Span::new(scope.end, scope.end);
-    lacking.sort();
-    lacking.dedup();
-    let import = |path: &String| (source.import_place(path), format!("import {path}\n"));
-    Some(lacking.iter().map(import).chain([(block, call), (after, function)]).collect())
+    Some(source.importing(&lacking).into_iter().chain([(block, call), (after, function)]).collect())
 }
 
 /// Whether a binding can change: `var`, or a `mut` or `var` parameter.

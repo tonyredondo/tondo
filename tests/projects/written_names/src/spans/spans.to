@@ -1,0 +1,7 @@
+pub fn one(): time.Duration {
+    time.seconds(1)
+}
+
+pub fn own(): Int {
+    time.two()
+}

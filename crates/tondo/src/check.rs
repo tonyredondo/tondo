@@ -77,7 +77,10 @@ fn check_with<'a>(
     // program that has none does without.
     let deprecated = deprecated_names(module);
     let asked = index.is_some();
-    let index = index.or_else(|| (!deprecated.is_empty()).then(crate::index::Index::default));
+    let mut index = index.or_else(|| (!deprecated.is_empty()).then(crate::index::Index::default));
+    if let Some(index) = &mut index {
+        index.links = module.links.clone();
+    }
     // An editor, and a test of the standard library, see every body.
     let every_body =
         asked || ["TONDO_CHECK_STD", "TONDO_STD_WARNINGS"].iter().any(|name| std::env::var_os(name).is_some());
@@ -159,6 +162,7 @@ fn check_with<'a>(
         context_of: HashMap::new(),
         module_paths: Vec::new(),
         root: &module.root,
+        links: module.links.clone(),
         datetime_module: None,
         pacing_module: None,
         unrepeatable: HashMap::new(),
@@ -1150,6 +1154,8 @@ struct Checker<'a> {
     /// be the last part of.
     module_paths: Vec<Vec<String>>,
     root: &'a ast::Root,
+    /// Which module may import which, for what the compiler writes into a file.
+    links: std::sync::Arc<crate::modules::Links>,
     /// The module `std.datetime`, the part of `std.time` written in Tondo,
     /// which owns the types of `std.time` as their module would.
     datetime_module: Option<u32>,

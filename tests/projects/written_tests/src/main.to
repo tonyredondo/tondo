@@ -1,0 +1,21 @@
+// The files under `tests/` have errors of their own, which a build of the
+// program does not read: `tests/fixes.rs` applies the repair of each.
+import std.console
+
+pub enum Bad {
+    One
+    Two
+}
+
+pub fn root(n: Int): Int ! Bad {
+    if n > 3 {
+        fail Bad.One
+    }
+    n
+}
+
+fn main() {
+    console.println("{root(1).isOk()}")
+}
+
+// expect-stdout: true

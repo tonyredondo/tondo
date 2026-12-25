@@ -1,0 +1,11 @@
+pub enum Bad {
+    Low
+    High
+}
+
+pub fn risky(n: Int): Int ! Bad {
+    if n > 3 {
+        fail Bad.High
+    }
+    n
+}

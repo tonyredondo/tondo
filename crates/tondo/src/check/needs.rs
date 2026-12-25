@@ -124,7 +124,7 @@ fn bound_of(missing: &str) -> &str {
 }
 
 /// What advice adds for the modules a file does not import yet.
-fn after_imports(paths: &[String]) -> String {
+pub(super) fn after_imports(paths: &[String]) -> String {
     let imports: Vec<String> = paths.iter().map(|path| format!("`import {path}`")).collect();
     if imports.is_empty() { String::new() } else { format!(", after {}", imports.join(" and ")) }
 }
@@ -366,8 +366,8 @@ impl Checker<'_> {
             "Copy" => String::new(),
             bound if matches!(self.types.kind(ty), TyKind::Opaque(..)) => {
                 let declared = self.types.opaque(ty).and_then(|(def, _)| self.opaque_decls.get(&def.carrier));
-                let (bound, lacking) =
-                    declared.map_or((bound.to_string(), Vec::new()), |&at| self.written_at(bound, at));
+                let written = declared.and_then(|&at| self.written_at(bound, at));
+                let (bound, lacking) = written.unwrap_or_else(|| (bound.to_string(), Vec::new()));
                 let result = format!("{} + {bound}", self.types.display(ty));
                 format!("; if what it hides does, declare the result `{result}`{}", after_imports(&lacking))
             }
@@ -511,36 +511,54 @@ impl Checker<'_> {
         // Generic code writes the bound, unless it gave up `Copy`.
         let declared = self.param_decls.get(&actual).copied().filter(|_| self.types.param(actual).is_some());
         let bound = bound_of(missing);
-        let (bound, lacking) = declared.map_or((bound.to_string(), Vec::new()), |at| self.written_at(bound, at));
         let affine = |&span: &Span| bound == "Copy" && self.sources.slice(span).contains("~Copy");
-        let fix = declared.filter(|at| !affine(at)).map(|_| self.with_bound(actual, &bound));
+        let written = declared.filter(|at| !affine(at)).and_then(|at| self.written_at(bound, at));
+        let fix = written.map(|(bound, lacking)| (self.with_bound(actual, &bound), bound, lacking));
         match &fix {
-            Some((bounded, _)) => message.push_str(&format!(": write `{bounded}`{}", after_imports(&lacking))),
+            Some(((bounded, _), _, lacking)) => {
+                message.push_str(&format!(": write `{bounded}`{}", after_imports(lacking)))
+            }
             None => message.push_str(&self.unpublished_bound(actual, missing)),
         }
         self.diags.error("E1105", span, message);
         if let Some(&declared) = self.param_decls.get(&param) {
             self.diags.related(declared, format!("`{name}` asks it here"));
         }
-        if let Some((_, Some(edit))) = fix {
+        if let Some(((_, Some(edit)), bound, lacking)) = fix {
             let mut edits = self.importing(&lacking, edit.0);
             edits.push(edit.clone());
             self.diags.fix(format!("require `{bound}` of {shown}"), false, edits);
         }
     }
 
-    /// A bound or a pattern that names traits and types as the whole program
-    /// does, `shapes.Named`, as the file of `at` writes it, and the modules
-    /// that file does not import.
-    pub(super) fn written_at(&self, shown: &str, at: Span) -> (String, Vec<String>) {
-        self.sources.file_of(at.start).writes(shown, |prefix| self.module_path(prefix))
+    /// A type, a bound or a pattern as the file of `at` writes it, and what
+    /// that file has to import for it; none if it cannot write it. `whole` has
+    /// its names as `Types::whole` and `whole_trait` give them.
+    pub(super) fn written_at(&self, whole: &str, at: Span) -> Option<(String, Vec<String>)> {
+        self.links.written(self.sources.file_of(at.start), whole)
     }
 
-    /// The path of the module whose declarations the program names with
-    /// `prefix`: whole, or without `std` or the program's own package.
-    fn module_path(&self, prefix: &str) -> Option<String> {
+    /// The same of a name as the checker's tables have it, `models.load`.
+    pub(super) fn known_at(&self, key: &str, at: Span) -> Option<(String, Vec<String>)> {
+        let Some((prefix, _)) = key.rsplit_once('.') else { return Some((key.to_string(), Vec::new())) };
+        // Whole, or without `std` or the program's own package.
         let package = self.module_paths.first()?.first()?;
-        crate::modules::path_of(prefix, package, |path| self.module_paths.iter().any(|p| p.join(".") == path))
+        let paths = [format!("std.{prefix}"), prefix.to_string(), format!("{package}.{prefix}")];
+        let known = |path: &&String| {
+            self.module_paths.iter().any(|p| p.join(".") == **path) || crate::api::standard_modules().contains(path)
+        };
+        self.written_at(&crate::modules::placed(paths.iter().find(known)?, key), at)
+    }
+
+    /// The name of a trait with where it is declared, as `Types::whole` gives
+    /// that of a type.
+    pub(super) fn whole_trait(&self, id: TraitId) -> String {
+        let name = &self.traits[id.0 as usize].name;
+        let shown = name.strip_prefix("prelude.").unwrap_or(name);
+        match self.trait_modules.get(&id).and_then(|&module| self.module_paths.get(module as usize)) {
+            Some(path) => crate::modules::placed(&path.join("."), shown),
+            None => shown.to_string(),
+        }
     }
 
     /// The declaration of a type parameter with one bound more, and the edit

@@ -572,7 +572,7 @@ impl<'a> Checker<'a> {
             return;
         }
         if self.types.param(ty).is_some() {
-            let instead = match self.enum_of(members) {
+            let instead = match self.enum_of(members, span) {
                 Some((_, declared, used)) => format!(", `{declared}`, and write `{used}` here"),
                 None => String::new(),
             };
@@ -597,10 +597,10 @@ impl<'a> Checker<'a> {
     /// What to write for an `error` that reaches a function that fails with
     /// `declared`, whose errors would be `members`, a union with a type
     /// parameter among them (9.5): an enum, and how the error becomes one of it.
-    pub(super) fn enum_instead(&self, declared: &[Ty], members: &[Ty], error: Ty) -> String {
+    pub(super) fn enum_instead(&self, declared: &[Ty], members: &[Ty], error: Ty, at: Span) -> String {
         let parts = self.types.members(error).unwrap_or(std::slice::from_ref(&error));
         let part = parts.iter().copied().find(|&ty| self.types.param(ty).is_some()).unwrap_or(parts[0]);
-        let shown = self.types.display(part);
+        let shown = self.shown_at(part, at);
         let (error, pattern) = match parts.len() {
             1 => ("the error", "error".to_string()),
             _ => ("each error", format!("{shown}(error)")),
@@ -612,7 +612,10 @@ impl<'a> Checker<'a> {
             let AdtKind::Enum(variants) = &self.types.adt(*id).kind else { return None };
             let variant =
                 variants.iter().find(|v| matches!(&v.payload, Payload::Tuple(types) if types[..] == [held]))?;
-            Some(format!("{}.{}", self.types.pattern_name(*id), variant.name))
+            let whole = self.types.whole_name(*id);
+            let name =
+                self.written_at(&whole, at).map_or_else(|| self.types.pattern_name(*id).to_string(), |(name, _)| name);
+            Some(format!("{name}.{}", variant.name))
         };
         if let Some((has, variant)) = declared.iter().find_map(|&ty| Some((ty, holds(ty, part)?))) {
             let lacks = parts.iter().filter(|&&held| !declared.contains(&held) && holds(has, held).is_none());
@@ -623,7 +626,7 @@ impl<'a> Checker<'a> {
             };
             return format!("Turn {error} into it with `match`: `err({pattern}) => fail {variant}(error)`{add}");
         }
-        let (start, variant) = match (self.enum_of(members), self.variant_of(part)) {
+        let (start, variant) = match (self.enum_of(members, at), self.variant_of(part)) {
             (Some((name, written, used)), Some(variant)) => (
                 format!(
                     "Declare an enum with a variant for each, `{written}`, make `{used}` the error of the function, and turn"
@@ -639,10 +642,10 @@ impl<'a> Checker<'a> {
     /// free, how it is declared, and its type where they are. None when one of
     /// them does not say how to write its own: one made of a type parameter,
     /// whose bounds it may need, or without a name.
-    fn enum_of(&self, members: &[Ty]) -> Option<(String, String, String)> {
+    fn enum_of(&self, members: &[Ty], at: Span) -> Option<(String, String, String)> {
         let (mut params, mut used, mut variants) = (Vec::new(), Vec::new(), Vec::<(String, String)>::new());
         for &ty in members {
-            let (name, mut shown) = (self.variant_of(ty)?, self.types.display(ty));
+            let (name, mut shown) = (self.variant_of(ty)?, self.shown_at(ty, at));
             if self.types.param(ty).is_some() {
                 used.push(shown);
                 params.push(name.clone());
@@ -680,6 +683,11 @@ impl<'a> Checker<'a> {
     pub(super) fn unsupported_type(&mut self, span: Span, what: &str) -> Ty {
         self.diags.unsupported(span, what);
         Ty::ERROR
+    }
+
+    /// A type as the file of `at` writes it, for the code of a message.
+    fn shown_at(&self, ty: Ty, at: Span) -> String {
+        self.written_at(&self.types.whole(ty), at).map_or_else(|| self.types.display(ty), |(written, _)| written)
     }
 
     pub(super) fn display(&self, ty: Ty) -> String {

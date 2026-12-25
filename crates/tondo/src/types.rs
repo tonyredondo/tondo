@@ -765,6 +765,15 @@ impl Default for Types {
     }
 }
 
+/// A type of the library that the compiler has, `time.Duration`, with where it
+/// is declared.
+fn library(name: &str) -> String {
+    match name.split_once('.') {
+        Some((module, _)) => crate::modules::placed(&format!("std.{module}"), name),
+        None => name.to_string(),
+    }
+}
+
 impl Types {
     pub fn intern(&mut self, kind: TyKind) -> Ty {
         if let Some(&ty) = self.map.get(&kind) {
@@ -2411,8 +2420,32 @@ impl Types {
     }
 
     pub fn display(&self, ty: Ty) -> String {
+        self.render(ty, false)
+    }
+
+    /// The same with where each name is declared, which a file needs to write
+    /// it (`Links::written`); `modules::shown` takes that out.
+    pub fn whole(&self, ty: Ty) -> String {
+        self.render(ty, true)
+    }
+
+    /// The name of a type that a program declares, or an instance's template's,
+    /// with where it is declared.
+    pub fn whole_name(&self, id: AdtId) -> String {
+        let name = self.pattern_name(id);
+        let shown = name.strip_prefix(crate::modules::OWN_PREFIX).unwrap_or(name);
+        match self.adt(id).module {
+            Some(module) => crate::modules::placed(self.module_path(module), shown),
+            None => library(shown),
+        }
+    }
+
+    fn render(&self, ty: Ty, whole: bool) -> String {
+        let library = |name: &str| if whole { library(name) } else { name.to_string() };
+        // What no file can write.
+        let unwritable = |shown: String| if whole { crate::modules::placed("", &shown) } else { shown };
         match self.kind(ty) {
-            TyKind::Error => "{error}".into(),
+            TyKind::Error => unwritable("{error}".into()),
             TyKind::Unit => "Unit".into(),
             TyKind::Never => "Never".into(),
             TyKind::Bool => "Bool".into(),
@@ -2423,7 +2456,7 @@ impl Types {
             TyKind::Char => "Char".into(),
             TyKind::Byte => "Byte".into(),
             TyKind::Tuple(items) => {
-                let items: Vec<String> = items.iter().map(|&t| self.display(t)).collect();
+                let items: Vec<String> = items.iter().map(|&t| self.render(t, whole)).collect();
                 format!("({})", items.join(", "))
             }
             TyKind::Adt(id) => match &self.adt(*id).instance {
@@ -2431,9 +2464,14 @@ impl Types {
                 Some((template, _)) if self.closures.contains_key(template) => {
                     let info = &self.closures[template];
                     let signature =
-                        self.display_fn(&info.params, info.result, info.variadic, &info.modes, info.is_unsafe);
-                    format!("closure {signature}")
+                        self.render_fn(&info.params, info.result, info.variadic, &info.modes, info.is_unsafe, whole);
+                    unwritable(format!("closure {signature}"))
                 }
+                Some((_, args)) if whole => {
+                    let args: Vec<String> = args.iter().map(|&arg| self.render(arg, whole)).collect();
+                    format!("{}[{}]", self.whole_name(*id), args.join(", "))
+                }
+                None if whole => self.whole_name(*id),
                 // A type of the root module with a prelude's name is its own,
                 // under a prefix nobody wrote.
                 _ => {
@@ -2442,17 +2480,23 @@ impl Types {
                 }
             },
             TyKind::Option(inner) => match self.kind(*inner) {
-                TyKind::Option(_) | TyKind::Result(..) | TyKind::Union(_) => format!("({})?", self.display(*inner)),
-                _ => format!("{}?", self.display(*inner)),
+                TyKind::Option(_) | TyKind::Result(..) | TyKind::Union(_) => {
+                    format!("({})?", self.render(*inner, whole))
+                }
+                _ => format!("{}?", self.render(*inner, whole)),
             },
-            TyKind::Array(element) => format!("Array[{}]", self.display(*element)),
-            TyKind::Pointer(element) => format!("Pointer[{}]", self.display(*element)),
-            TyKind::CArray(element, count) => format!("{}[{count}]", self.display(*element)),
-            TyKind::Vector(width, lane) => format!("simd.{}[{}]", width.names().0, self.display(*lane)),
-            TyKind::Mask(width, lane) => format!("simd.{}[{}]", width.names().1, self.display(*lane)),
-            TyKind::Deque(element) => format!("Deque[{}]", self.display(*element)),
-            TyKind::Map(key, value) => format!("Map[{}, {}]", self.display(*key), self.display(*value)),
-            TyKind::Set(element) => format!("Set[{}]", self.display(*element)),
+            TyKind::Array(element) => format!("Array[{}]", self.render(*element, whole)),
+            TyKind::Pointer(element) => format!("Pointer[{}]", self.render(*element, whole)),
+            TyKind::CArray(element, count) => format!("{}[{count}]", self.render(*element, whole)),
+            TyKind::Vector(width, lane) => {
+                format!("{}[{}]", library(&format!("simd.{}", width.names().0)), self.render(*lane, whole))
+            }
+            TyKind::Mask(width, lane) => {
+                format!("{}[{}]", library(&format!("simd.{}", width.names().1)), self.render(*lane, whole))
+            }
+            TyKind::Deque(element) => format!("Deque[{}]", self.render(*element, whole)),
+            TyKind::Map(key, value) => format!("Map[{}, {}]", self.render(*key, whole), self.render(*value, whole)),
+            TyKind::Set(element) => format!("Set[{}]", self.render(*element, whole)),
             TyKind::Handle(handle, state) => {
                 let shown = match (handle, self.kind(*state)) {
                     (
@@ -2476,24 +2520,24 @@ impl Types {
                         | Handle::Owned,
                         _,
                     ) => {
-                        return handle.name().to_string();
+                        return library(handle.name());
                     }
                     (Handle::SyncMap, TyKind::Map(key, value)) => {
-                        format!("{}, {}", self.display(*key), self.display(*value))
+                        format!("{}, {}", self.render(*key, whole), self.render(*value, whole))
                     }
                     (
                         Handle::Once | Handle::SyncArray | Handle::SyncSet | Handle::SyncStack | Handle::SyncQueue,
                         TyKind::Option(t) | TyKind::Array(t) | TyKind::Set(t) | TyKind::Deque(t),
-                    ) => self.display(*t),
-                    _ => self.display(*state),
+                    ) => self.render(*t, whole),
+                    _ => self.render(*state, whole),
                 };
-                format!("{}[{shown}]", handle.name())
+                format!("{}[{shown}]", library(handle.name()))
             }
             TyKind::Result(ok, err) => {
                 // A union in either position is grouped (15.1).
                 let grouped = |t: Ty| match self.kind(t) {
-                    TyKind::Union(_) => format!("({})", self.display(t)),
-                    _ => self.display(t),
+                    TyKind::Union(_) => format!("({})", self.render(t, whole)),
+                    _ => self.render(t, whole),
                 };
                 if *ok == Ty::UNIT {
                     format!("!{}", grouped(*err))
@@ -2501,38 +2545,46 @@ impl Types {
                     format!("{} ! {}", grouped(*ok), grouped(*err))
                 }
             }
-            TyKind::Union(members) => members.iter().map(|&t| self.display(t)).collect::<Vec<_>>().join(" | "),
+            TyKind::Union(members) => members.iter().map(|&t| self.render(t, whole)).collect::<Vec<_>>().join(" | "),
             TyKind::Param(index) => self.params[*index as usize].name.clone(),
             TyKind::Opaque(id, _) => self.opaques[*id as usize].name.clone(),
             TyKind::CFn(params, result, variadic) => {
-                let mut shown: Vec<String> = params.iter().map(|&t| self.display(t)).collect();
+                let mut shown: Vec<String> = params.iter().map(|&t| self.render(t, whole)).collect();
                 if *variadic {
                     shown.push("...".into());
                 }
                 match *result {
                     Ty::UNIT => format!("extern fn({})", shown.join(", ")),
-                    _ => format!("extern fn({}): {}", shown.join(", "), self.display(*result)),
+                    _ => format!("extern fn({}): {}", shown.join(", "), self.render(*result, whole)),
                 }
             }
             TyKind::Fn(params, result, variadic, modes, is_unsafe) => {
-                self.display_fn(params, *result, *variadic, modes, *is_unsafe)
+                self.render_fn(params, *result, *variadic, modes, *is_unsafe, whole)
             }
         }
     }
 
     /// A function type's signature: `fn(Int, var Array[Int]): Bool`.
-    fn display_fn(&self, params: &[Ty], result: Ty, variadic: bool, modes: &[Mode], is_unsafe: bool) -> String {
+    fn render_fn(
+        &self,
+        params: &[Ty],
+        result: Ty,
+        variadic: bool,
+        modes: &[Mode],
+        is_unsafe: bool,
+        whole: bool,
+    ) -> String {
         let mut shown: Vec<String> = params
             .iter()
             .zip(modes)
             .map(|(&t, mode)| match mode {
-                Mode::Value => self.display(t),
-                mode => format!("{} {}", mode.keyword(), self.display(t)),
+                Mode::Value => self.render(t, whole),
+                mode => format!("{} {}", mode.keyword(), self.render(t, whole)),
             })
             .collect();
         if variadic && let Some(last) = shown.last_mut() {
             let element = match self.kind(*params.last().unwrap()) {
-                TyKind::Array(element) => self.display(*element),
+                TyKind::Array(element) => self.render(*element, whole),
                 _ => last.clone(),
             };
             *last = format!("...{element}");
@@ -2540,7 +2592,7 @@ impl Types {
         let keyword = if is_unsafe { "unsafe fn" } else { "fn" };
         match result {
             Ty::UNIT => format!("{keyword}({})", shown.join(", ")),
-            _ => format!("{keyword}({}): {}", shown.join(", "), self.display(result)),
+            _ => format!("{keyword}({}): {}", shown.join(", "), self.render(result, whole)),
         }
     }
 }

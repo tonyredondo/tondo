@@ -1,0 +1,18 @@
+import written.rules
+
+fn asks(n: Int): Int ! String {
+    rules.told(n)?
+}
+
+pub fn more(n: Int): Int {
+    asks(root(n) ?? Hidden { n }.n) ?? 0
+}
+
+pub fn kept(n: Int): Int {
+    let result = rules.told(n)
+    result ?? 0
+}
+
+pub fn first(): brush.Paint {
+    paint.kind()
+}

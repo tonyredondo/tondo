@@ -46,7 +46,7 @@ impl Checker<'_> {
         ty: Option<Ty>,
     ) -> Option<usize> {
         self.index.as_ref()?;
-        let ty = ty.filter(|&ty| ty != Ty::ERROR).map(|ty| self.types.display(ty));
+        let ty = ty.filter(|&ty| ty != Ty::ERROR).map(|ty| self.types.whole(ty));
         // A name the checker makes is in no place to lead to.
         let (_, name_span) = self.written(name)?;
         let simple = name.name.rsplit('.').next().unwrap_or_default().to_string();

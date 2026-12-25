@@ -2,6 +2,7 @@
 
 use crate::source::Span;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct Ident {
@@ -16,20 +17,17 @@ pub struct Root {
     /// and the name. No declaration has such a name: the checker's tables of
     /// names find the one meant.
     pub spelling: String,
-    /// What each module writes to import it, and whether it can, for those
-    /// whose package may name it.
-    pub imports: Vec<Option<(String, Reach)>>,
     /// Its declarations that are not `pub`, each with where that would go.
     pub private: HashMap<String, Span>,
 }
 
-/// Whether a module can import the root.
+/// Whether a module can import another.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Reach {
     Import,
-    /// The root uses the module: it would be a cycle.
+    /// The other uses the module: it would be a cycle.
     Cycle,
-    /// A script has no module to import.
+    /// The other is a script, which has no module to import.
     Script,
 }
 
@@ -46,6 +44,8 @@ pub struct Module {
     pub module_paths: Vec<Vec<String>>,
     /// After linking: the root module, as the others know it.
     pub root: Root,
+    /// After linking: which module may import which.
+    pub links: Arc<crate::modules::Links>,
     /// In a test build, the name of the package under test.
     pub test_package: Option<String>,
     /// Written by `tondo bind`, which keeps the names of C (toolchain 7.1).

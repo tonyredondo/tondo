@@ -70,6 +70,8 @@ pub struct Shape {
 #[derive(Default)]
 pub struct Index {
     pub defs: Vec<Def>,
+    /// Which module may import which, for what an editor writes into a file.
+    pub links: std::sync::Arc<crate::modules::Links>,
     /// The names of the declarations marked `@deprecated`.
     pub deprecated: std::collections::HashSet<Span>,
     /// Each name that refers to a declaration, its own included.

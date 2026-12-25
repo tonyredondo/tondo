@@ -1,0 +1,13 @@
+import names_of_tests
+
+pub enum Kind {
+    Low
+}
+
+pub fn kind(): Kind {
+    Kind.Low
+}
+
+pub fn go(n: Int): Int ! names_of_tests.Bad {
+    names_of_tests.root(n)
+}

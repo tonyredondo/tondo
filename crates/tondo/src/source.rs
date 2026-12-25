@@ -101,37 +101,32 @@ impl SourceFile {
         Span::new(place, place)
     }
 
-    /// `shown`, a type, a bound or a pattern with the names that the compiler
-    /// shows, `models.User`, as this file writes it: by the name of its import
-    /// here, and alone in its own module. With it, the modules it does not
-    /// import. `module` gives the path of what a name starts with, if it is a
-    /// module.
-    pub fn writes(&self, shown: &str, module: impl Fn(&str) -> Option<String>) -> (String, Vec<String>) {
-        let outside = |c: char| !(c.is_alphanumeric() || c == '_' || c == '.');
-        let package = |path: &str| path.split('.').next().map(str::to_string);
-        let mut lacking = Vec::new();
-        let mut written = String::new();
-        for piece in shown.split_inclusive(outside) {
-            let name = piece.trim_end_matches(outside);
-            let own = name.strip_prefix(crate::modules::OWN_PREFIX);
-            // The longest start that is a module: `models.Shape.Dot` has a
-            // variant after the type.
-            let ends = name.rmatch_indices('.').map(|(at, _)| at).filter(|_| own.is_none());
-            match ends.clone().find_map(|at| Some((module(&name[..at])?, &name[at + 1..]))) {
-                Some((path, bare)) if path == self.module => written.push_str(bare),
-                Some((path, bare)) => {
-                    written.push_str(&format!("{}.{bare}", self.imported_as(&path)));
-                    // A dependency is imported by the name its user gives it.
-                    let named = package(&path) == package(&self.module) || package(&path).as_deref() == Some("std");
-                    if named && !self.imports(&path) && !lacking.contains(&path) {
-                        lacking.push(path);
-                    }
-                }
-                None => written.push_str(own.unwrap_or(name)),
+    /// The edits that import each of `modules`, `app.time as appTime` or
+    /// without the alias; those that go in one place are one.
+    pub fn importing(&self, modules: &[String]) -> Vec<(Span, String)> {
+        let mut modules = modules.to_vec();
+        modules.sort();
+        let mut edits: Vec<(Span, String)> = Vec::new();
+        for module in &modules {
+            let (place, line) = (self.import_place(module), format!("import {module}\n"));
+            match edits.last_mut() {
+                Some((last, lines)) if *last == place => lines.push_str(&line),
+                _ => edits.push((place, line)),
             }
-            written.push_str(&piece[name.len()..]);
         }
-        (written, lacking)
+        edits
+    }
+
+    /// The names its imports give: each alias, or the last segment.
+    pub fn import_names(&self) -> impl Iterator<Item = &str> {
+        self.text.lines().filter_map(|line| {
+            let mut words = line.strip_prefix("import ")?.split_whitespace();
+            let path = words.next()?;
+            match (words.next(), words.next()) {
+                (Some("as"), Some(alias)) => Some(alias),
+                _ => path.rsplit('.').next(),
+            }
+        })
     }
 
     /// Whether it is the program's to change: not a dependency's, the

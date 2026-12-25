@@ -602,11 +602,10 @@ impl<'a> Checker<'a> {
             if provided.is_none() && !has_default {
                 let message = format!("`impl {trait_name} for {target_name}` is missing `{name}`");
                 self.diags.error("E1114", decl.span, message);
-                if let Some((edit, imports)) = self.method_stub(decl.span, name, signature, &map) {
-                    let edits = imports.iter().chain([&edit]).cloned().collect();
-                    self.diags.fix(format!("write `{name}`"), false, edits);
-                    stubs.push(edit);
-                    lacking.extend(imports);
+                if let Some(mut edits) = self.method_stub(decl.span, name, signature, &map) {
+                    self.diags.fix(format!("write `{name}`"), false, edits.clone());
+                    stubs.extend(edits.pop());
+                    lacking.extend(edits);
                 }
             }
         }
@@ -637,23 +636,17 @@ impl<'a> Checker<'a> {
 
     /// The edit that writes a trait's method into an `impl` before its
     /// closing brace, with the trait's signature for this type and a body
-    /// that says it is not written yet; and those of the imports it takes.
+    /// that says it is not written yet; after those of the imports it takes.
     pub(super) fn method_stub(
         &mut self,
         within: Span,
         name: &str,
         signature: &Signature,
         map: &HashMap<Ty, Ty>,
-    ) -> Option<((Span, String), Vec<(Span, String)>)> {
-        let mut lacking = Vec::new();
-        let mut write = |checker: &Self, shown: &str| {
-            let (written, imports) = checker.written_at(shown, within);
-            lacking.extend(imports);
-            written
-        };
-        let mut shown = |checker: &mut Self, ty: Ty| {
+    ) -> Option<Vec<(Span, String)>> {
+        let whole = |checker: &mut Self, ty: Ty| {
             let ty = checker.types.subst(ty, map);
-            write(checker, &checker.types.display(ty))
+            checker.types.whole(ty)
         };
         let own: Vec<Ty> = signature.generics.iter().copied().filter(|g| !map.contains_key(g)).collect();
         let mut generics = Vec::new();
@@ -675,8 +668,8 @@ impl<'a> Checker<'a> {
             }
             let last = index + 1 == signature.params.len();
             let ty = match (signature.variadic && last, self.types.kind(ty).clone()) {
-                (true, TyKind::Array(element)) => format!("...{}", shown(self, element)),
-                _ => shown(self, ty),
+                (true, TyKind::Array(element)) => format!("...{}", whole(self, element)),
+                _ => whole(self, ty),
             };
             let mode = match mode {
                 ast::Mode::Value => String::new(),
@@ -687,10 +680,12 @@ impl<'a> Checker<'a> {
         let returned = self.types.subst(signature.result, map);
         let result = match self.types.kind(returned).clone() {
             TyKind::Unit => String::new(),
-            TyKind::Result(Ty::UNIT, error) => format!(": !{}", shown(self, error)),
-            _ => format!(": {}", shown(self, signature.result)),
+            TyKind::Result(Ty::UNIT, error) => format!(": !{}", whole(self, error)),
+            _ => format!(": {}", whole(self, signature.result)),
         };
         let generics = if generics.is_empty() { String::new() } else { format!("[{}]", generics.join(", ")) };
+        let head = format!("{name}{generics}({}){result}", params.join(", "));
+        let (head, lacking) = self.written_at(&head, within)?;
         // At the `impl`'s indentation and one more, before its last brace.
         let file = self.sources.file_of(within.start);
         let text = &file.text[(within.start - file.base) as usize..(within.end - file.base) as usize];
@@ -701,8 +696,7 @@ impl<'a> Checker<'a> {
         let line = file.text[..(within.start - file.base) as usize].rfind('\n').map_or(0, |at| at + 1);
         let indent: String = file.text[line..].chars().take_while(|c| *c == ' ').collect();
         let method = format!(
-            "{indent}    fn {name}{generics}({}){result} {{\n{indent}        panic(\"`{name}` is not written yet\")\n{indent}    }}\n",
-            params.join(", ")
+            "{indent}    fn {head} {{\n{indent}        panic(\"`{name}` is not written yet\")\n{indent}    }}\n"
         );
         let last = file.text[..(close - file.base) as usize].rfind('\n').map_or(0, |at| at + 1);
         let before = &file.text[last..(close - file.base) as usize];
@@ -714,9 +708,9 @@ impl<'a> Checker<'a> {
             true => (Span::new(file.base + last as u32, file.base + last as u32), method),
             false => (Span::new(close, close), format!("\n{method}{indent}")),
         };
-        lacking.sort();
-        lacking.dedup();
-        Some((stub, self.importing(&lacking, within)))
+        let mut edits = self.importing(&lacking, within);
+        edits.push(stub);
+        Some(edits)
     }
 
     /// The bounds of a function's type parameter as they are written, in
@@ -738,13 +732,13 @@ impl<'a> Checker<'a> {
         }
         if let Some(&(protocol, signature)) = self.call_bounds.get(&param) {
             let signature = self.types.subst(signature, map);
-            shown.push(format!("{protocol:?}[{}]", self.types.display(signature)));
+            shown.push(format!("{protocol:?}[{}]", self.types.whole(signature)));
         }
         for (bound, args) in bounds {
             let args: Vec<Ty> = args.iter().map(|&arg| self.types.subst(arg, map)).collect();
-            let args: Vec<String> = args.iter().map(|&arg| self.types.display(arg)).collect();
-            let name = &self.traits[bound.0 as usize].name;
-            shown.push(if args.is_empty() { name.clone() } else { format!("{name}[{}]", args.join(", ")) });
+            let args: Vec<String> = args.iter().map(|&arg| self.types.whole(arg)).collect();
+            let name = self.whole_trait(bound);
+            shown.push(if args.is_empty() { name } else { format!("{name}[{}]", args.join(", ")) });
         }
         shown.sort_by_key(|bound| !bound.starts_with('~'));
         shown.join(" + ")
@@ -1199,8 +1193,8 @@ impl<'a> Checker<'a> {
         }
         let bounds = self.trait_bounds(param, map);
         let (trait_id, args) = bounds.into_iter().find(|(id, args)| !self.satisfies(actual, *id, args))?;
-        let name = &self.traits[trait_id.0 as usize].name;
-        let args: Vec<String> = args.iter().map(|&arg| self.types.display(arg)).collect();
+        let name = self.whole_trait(trait_id);
+        let args: Vec<String> = args.iter().map(|&arg| self.types.whole(arg)).collect();
         Some(match args.is_empty() {
             true => format!("`{name}`"),
             false => format!("`{name}[{}]`", args.join(", ")),

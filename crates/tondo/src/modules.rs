@@ -11,8 +11,9 @@
 
 use crate::ast::*;
 use crate::diag::Diagnostics;
-use crate::source::Span;
+use crate::source::{SourceFile, Span};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 pub struct ModuleSource {
     /// The module path, starting with the package name.
@@ -228,11 +229,12 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
         private.collect::<Vec<_>>()
     };
     let private = [&decls[root].types, &decls[root].values].into_iter().flat_map(unpublished).collect();
-    let imports = root_imports(&modules, &edges, packages, script);
+    let links = Arc::new(Links::new(&modules, &edges, packages, script));
     let mut merged = Module {
         imports: std_imports,
         module_paths,
-        root: Root { spelling: spelling.clone(), imports, private },
+        root: Root { spelling: spelling.clone(), private },
+        links,
         ..Module::default()
     };
     for (index, module) in modules.into_iter().enumerate() {
@@ -342,15 +344,19 @@ pub(crate) fn marked(name: &str) -> Option<(&str, &str)> {
     Some((alias, path.strip_suffix(MARK)?))
 }
 
-/// The path of the module whose declarations the compiler shows with `prefix`:
-/// whole, or without `std` or the program's own package. `known` says which
-/// modules the program has.
-pub(crate) fn path_of(prefix: &str, package: &str, known: impl Fn(&str) -> bool) -> Option<String> {
-    let standard = format!("std.{prefix}");
-    if crate::api::standard_modules().contains(&standard) {
-        return Some(standard);
+/// A name as the compiler shows it, `models.User`, with the module that
+/// declares it, which says what a file writes for it (`Links::written`):
+/// `MARK path bare MARK shown MARK MARK`. No path is of what no file writes.
+pub(crate) fn placed(path: &str, shown: &str) -> String {
+    let (prefix, bare) = shown.rsplit_once('.').unwrap_or(("", shown));
+    match path.starts_with("std.") {
+        // The prelude's.
+        true if prefix.is_empty() => shown.to_string(),
+        // A module of the library may be written in another that nobody
+        // imports: `time.DateTime`.
+        true => format!("{MARK}std.{prefix} {bare}{MARK}{shown}{MARK}{MARK}"),
+        false => format!("{MARK}{path} {bare}{MARK}{shown}{MARK}{MARK}"),
     }
-    [prefix.to_string(), standard, format!("{package}.{prefix}")].into_iter().find(|path| known(path))
 }
 
 /// `text` as a person reads it.
@@ -358,38 +364,155 @@ pub(crate) fn shown(text: &str) -> String {
     text.split(MARK).step_by(2).collect()
 }
 
-/// What each module writes to import the root, if its package may, and
-/// whether the root lets it: it cannot where the root uses that module, which
-/// would be a cycle, or is a script.
-fn root_imports(
-    modules: &[ModuleSource],
-    edges: &[Vec<(usize, Span)>],
-    packages: &[PackageInfo],
+/// Who may import whom, for what the compiler writes into a file: a name of
+/// another module goes there as that file writes it, with the import it lacks.
+#[derive(Debug, Default)]
+pub struct Links {
+    /// Each module's path, after its package's own name, and its package.
+    modules: Vec<(String, usize)>,
+    /// The modules each one imports.
+    imports: Vec<Vec<usize>>,
+    /// What the modules of each package call the packages they may import, and
+    /// whether only its tests may.
+    names: Vec<HashMap<usize, (String, bool)>>,
+    /// The package of the files under `tests/`, `app_tests`, if there are.
+    tests: Option<String>,
+    /// Whether the root is a script, which no module imports.
     script: bool,
-) -> Vec<Option<(String, Reach)>> {
-    let mut used = HashSet::from([0]);
-    let mut left = vec![0];
-    while let Some(module) = left.pop() {
-        left.extend(edges[module].iter().map(|&(target, _)| target).filter(|&target| used.insert(target)));
-    }
-    let named = |module: &ModuleSource| {
-        let package = &packages[module.package];
-        if module.package == modules[0].package {
-            return Some(package.name.clone());
+}
+
+impl Links {
+    fn new(modules: &[ModuleSource], edges: &[Vec<(usize, Span)>], packages: &[PackageInfo], script: bool) -> Links {
+        let names = packages.iter().enumerate().map(|(index, package)| {
+            // Of two names for one, the first by the alphabet.
+            let called = |of: &HashMap<String, usize>, tests: bool| {
+                let mut called: Vec<_> = of.iter().map(|(name, &of)| (of, (name.clone(), tests))).collect();
+                called.sort_by(|(_, a), (_, b)| b.cmp(a));
+                called
+            };
+            let (dev, all) = (called(&package.dev_dependencies, true), called(&package.dependencies, false));
+            dev.into_iter().chain(all).chain([(index, (package.name.clone(), false))]).collect()
+        });
+        let integration = |m: &&ModuleSource| m.files.iter().any(|(file, _)| file.class == SourceClass::Integration);
+        Links {
+            tests: modules.iter().find(integration).map(|m| m.path[0].clone()),
+            modules: modules.iter().map(|m| (m.path.join("."), m.package)).collect(),
+            imports: edges.iter().map(|edges| edges.iter().map(|&(target, _)| target).collect()).collect(),
+            names: names.collect(),
+            script,
         }
-        package.dependencies.iter().find(|&(_, &target)| target == modules[0].package).map(|(alias, _)| alias.clone())
-    };
-    let import = |(index, module): (usize, &ModuleSource)| {
-        let rest = modules[0].path[1..].iter().cloned();
-        let path = std::iter::once(named(module)?).chain(rest).collect::<Vec<_>>().join(".");
-        let reach = match (script, used.contains(&index)) {
-            (true, _) => Reach::Script,
-            (_, true) => Reach::Cycle,
-            _ => Reach::Import,
+    }
+
+    /// The path of a file's module: one under `tests/` has its package's name
+    /// too, `app_tests.start`, so that `tests/app.to` is not the root.
+    fn module_of(&self, file: &SourceFile) -> String {
+        match &self.tests {
+            Some(tests) if !file.own && !file.dependency && file.logical.starts_with("tests/") => {
+                format!("{tests}.{}", file.module)
+            }
+            _ => file.module.clone(),
+        }
+    }
+
+    /// What a file writes to import the module at `path`, and whether it can;
+    /// none where its package does not know the module's.
+    pub fn import_of(&self, file: &SourceFile, path: &str) -> Option<(String, Reach)> {
+        if path.starts_with("std.") {
+            return Some((path.to_string(), Reach::Import));
+        }
+        let own = self.module_of(file);
+        let here = self.modules.iter().position(|(module, _)| *module == own)?;
+        let package = self.modules[here].1;
+        // Two packages may have one name, and then a module's own comes first.
+        let named = |index: &usize| self.modules[*index].0 == path;
+        let found: Vec<usize> = (0..self.modules.len()).filter(named).collect();
+        let to = *found.iter().find(|&&index| self.modules[index].1 == package).or(found.first())?;
+        let (name, tests) = self.names[package].get(&self.modules[to].1)?;
+        let inside = path.split_once('.').map(|(_, rest)| rest);
+        let internal = inside.is_some_and(|rest| rest.split('.').any(|part| part == "internal"));
+        if *tests && (file.own || file.dependency) || internal && self.modules[to].1 != package {
+            return None;
+        }
+        let written = inside.map_or(name.clone(), |rest| format!("{name}.{rest}"));
+        let reach = match self.script && to == 0 {
+            true => Reach::Script,
+            false if self.uses(to, here) => Reach::Cycle,
+            false => Reach::Import,
         };
-        Some((path, reach))
+        Some((written, reach))
+    }
+
+    /// Whether a module imports another, itself or through what it imports.
+    fn uses(&self, module: usize, other: usize) -> bool {
+        let mut seen = HashSet::from([module]);
+        let mut left = vec![module];
+        while let Some(module) = left.pop() {
+            left.extend(self.imports[module].iter().copied().filter(|&target| seen.insert(target)));
+        }
+        seen.contains(&other)
+    }
+
+    /// `whole`, a type, a bound or a pattern whose names say where they are
+    /// declared (`placed`), as `file` writes it: by the name of its import
+    /// there, and alone in its own module. With it, what to import that the
+    /// file does not, `app.time as appTime` where it calls another module so.
+    /// None if it cannot be written there. Whatever writes a name into a file
+    /// takes it from here.
+    pub fn written(&self, file: &SourceFile, whole: &str) -> Option<(String, Vec<String>)> {
+        let mut lacking = Vec::new();
+        let written = self.write(file, whole, &mut lacking)?;
+        Some((written, lacking))
+    }
+
+    /// The same of one of several that go into the file together.
+    pub fn write(&self, file: &SourceFile, whole: &str, lacking: &mut Vec<String>) -> Option<String> {
+        let own = self.module_of(file);
+        let mut pieces = whole.split(MARK);
+        let mut written = pieces.next()?.to_string();
+        while let Some(placed) = pieces.next() {
+            let (path, bare) = placed.split_once(' ')?;
+            if path != own {
+                written.push_str(&self.module_in(file, path, lacking)?);
+                written.push('.');
+            }
+            written.push_str(bare);
+            // Past what is shown and the mark after it.
+            written.push_str(pieces.nth(2)?);
+        }
+        Some(written)
+    }
+
+    /// The name `file` has for the module at `path`, or takes with an import,
+    /// which goes in `lacking`.
+    pub fn module_in(&self, file: &SourceFile, path: &str, lacking: &mut Vec<String>) -> Option<String> {
+        if path.is_empty() {
+            return None;
+        }
+        let (import, reach) = self.import_of(file, path)?;
+        if file.imports(&import) || reach == Reach::Import { called(file, &import, lacking) } else { None }
+    }
+}
+
+/// The name `file` has for the module it imports as `import`, or takes with a
+/// line that goes in `lacking`: another than its own where that is taken.
+pub fn called(file: &SourceFile, import: &str, lacking: &mut Vec<String>) -> Option<String> {
+    if file.imports(import) {
+        return Some(file.imported_as(import));
+    }
+    let called = |line: &String| line.rsplit([' ', '.']).next().unwrap_or_default().to_string();
+    if let Some(line) = lacking.iter().find(|line| line.split(' ').next() == Some(import)) {
+        return Some(called(line));
+    }
+    let short = import.rsplit('.').next().unwrap_or(import).to_string();
+    let taken = file.import_names().any(|name| name == short) || lacking.iter().any(|line| called(line) == short);
+    let (Some(first), true) = (import.split('.').next().filter(|first| *first != short), taken) else {
+        lacking.push(import.to_string());
+        return (!taken).then_some(short);
     };
-    modules.iter().enumerate().map(import).collect()
+    let mut letters = short.chars();
+    let alias = letters.next().map(|c| format!("{first}{}{}", c.to_uppercase(), letters.as_str()))?;
+    lacking.push(format!("{import} as {alias}"));
+    Some(alias)
 }
 
 /// The name of a `pub` declaration.

@@ -1,0 +1,15 @@
+pub enum Paint {
+    Red
+    Blue
+}
+
+pub fn mix(n: Int): Int ! Paint {
+    if n > 3 {
+        fail Paint.Red
+    }
+    n
+}
+
+pub fn kind(): Paint {
+    Paint.Blue
+}

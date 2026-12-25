@@ -291,19 +291,21 @@ impl<'a> Checker<'a> {
                 "`{}` cannot fail, but this propagates {}. {}",
                 f.name.name,
                 self.display(error),
-                self.enum_instead(&[], &members, error)
+                self.enum_instead(&[], &members, error, at)
             );
             self.diags.error(code, at, message);
             return;
         }
         let result = self.types.intern(TyKind::Result(success, error));
-        let (declared, lacking) = self.written_at(&self.types.display(result), at);
+        let written = self.written_at(&self.types.whole(result), at);
+        let declared = written.as_ref().map_or_else(|| self.types.display(result), |(declared, _)| declared.clone());
         let message = format!(
             "`{}` cannot fail, but this propagates {}: declare its result as `{declared}`",
             f.name.name,
             self.display(error)
         );
         self.diags.error(code, at, message);
+        let Some((_, lacking)) = written else { return };
         let mut edits = match &f.result {
             Some(written) => vec![(written.span, declared.clone())],
             None => {
@@ -320,15 +322,12 @@ impl<'a> Checker<'a> {
         self.diags.fix(format!("declare the result as `{declared}`"), false, edits);
     }
 
-    /// The edits that import the modules `lacking` in the file of `at`, which
-    /// `written_at` gives with what it writes there.
+    /// The edits that import what the file of `at` lacks, which `written_at`
+    /// gives with what it writes there.
     pub(super) fn importing(&self, lacking: &[String], at: Span) -> Vec<(Span, String)> {
-        lacking.iter().map(|path| (self.import_place(at, path), format!("import {path}\n"))).collect()
+        self.sources.file_of(at.start).importing(lacking)
     }
 
-    /// Where an import of `path` goes in the file of `at`: before the first
-    /// import that sorts after it, as the formatter orders them, or after
-    /// the last one, or at the file's start.
     /// The standard modules that declare `name`, those the file of `at`
     /// imports first.
     pub(super) fn declaring(&self, at: Span, name: &str) -> Vec<String> {
@@ -399,12 +398,12 @@ impl<'a> Checker<'a> {
         );
         self.diags.warning("W1018", value.span, message);
         let (start, end) = (Span::new(value.span.start, value.span.start), Span::new(value.span.end, value.span.end));
-        let console = self.imported_as(value.span, "std.console");
-        let mut edits = vec![(start, format!("{console}.println(")), (end, ")".to_string())];
-        if !self.imported(value.span, "std.console") {
-            edits.push((self.import_place(value.span, "std.console"), "import std.console\n".to_string()));
+        let println = crate::modules::placed("std.console", "console.println");
+        if let Some((println, lacking)) = self.written_at(&println, value.span) {
+            let mut edits = vec![(start, format!("{println}(")), (end, ")".to_string())];
+            edits.extend(self.importing(&lacking, value.span));
+            self.diags.fix("write it with `console.println`", false, edits);
         }
-        self.diags.fix("write it with `console.println`", false, edits);
         self.diags.fix("discard it with `_ = ...`", false, vec![(start, "_ = ".into())]);
         false
     }

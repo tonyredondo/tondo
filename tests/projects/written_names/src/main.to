@@ -1,0 +1,70 @@
+// What a repair writes has the names of the file it goes to, and the imports
+// they need: of a dependency, of the root in the modules that may import it,
+// of a module under an alias. `tests/fixes.rs` applies each one.
+import std.console
+import written.paint as brush
+import written.work
+
+pub enum Bad {
+    One
+    Two
+}
+
+pub trait Named {
+    fn bad(self): Bad
+
+    fn all(self, others: Array[Bad]): Int
+}
+
+pub type Team[T: Named] = {
+    one: T
+}
+
+pub fn root(n: Int): Int ! Bad {
+    if n > 3 {
+        fail Bad.One
+    }
+    n
+}
+
+type Hidden = {
+    n: Int
+}
+
+fn asks(n: Int): Int ! String {
+    work.go(n)?
+}
+
+fn paints(n: Int): Int ! String {
+    brush.mix(n)?
+}
+
+fn main() {
+    let bad = work.kind()
+    match bad {
+    }
+    let colors = [brush.kind()]
+    match colors[0] {
+    }
+    console.println("{asks(1).isOk()} {paints(1).isOk()}")
+}
+
+// expect-error: E1301 `?` would propagate `units.Bad` but the function fails with `String`; `units.Bad` is missing: declare the result as `Int ! (String | units.Bad)`
+// expect-error: E1301 `?` would propagate `paint.Paint` but the function fails with `String`; `paint.Paint` is missing: declare the result as `Int ! (String | brush.Paint)`
+// expect-error: E1204 `match` is not exhaustive: `units.Bad.Low` is not covered
+// expect-error: E1204 `match` is not exhaustive: `paint.Paint.Red` is not covered
+// expect-error: E1301 `?` would propagate `Bad` but the function fails with `String`; `Bad` is missing: declare the result as `Int ! (written.Bad | String)`
+// expect-error: E1001 unknown name `root`; `root` is declared by `written`: write `written.root`, after `import written`
+// expect-error: E1001 unknown type `Hidden`; `Hidden` is declared by `written`: write `written.Hidden`, after `import written`, and declare it `pub` there
+// expect-error: E1001 unknown type `brush.Paint`
+// expect-error: E1001 unknown name `paint`; `paint` is the module `written.paint`: add `import written.paint` at the top of the file
+// expect-error: E1114 `impl Named for written.rules.Rule` is missing `all`
+// expect-error: E1114 `impl Named for written.rules.Rule` is missing `bad`
+// expect-error: E1204 `match` is not exhaustive: `Bad.Two` is not covered
+// expect-error: E1105 `T` does not implement `Named`, which `Team` requires of its `T`: write `T: written.Named`
+// expect-error: E1001 unknown type `Nope`
+// expect-error: E1001 unknown type `time.Duration`; `time` is a standard module: add `import std.time` at the top of the file
+// expect-error: E1001 unknown name `time`; `time` is a standard module: add `import std.time` at the top of the file
+// expect-error: E1001 unknown name `time`; `time` is the module `written.time`: add `import written.time` at the top of the file
+// expect-warning: W1006 unreachable statement
+// expect-warning: W1006 unreachable expression

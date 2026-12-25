@@ -1476,6 +1476,16 @@ fn writes_tests_completes_and_shows_more() {
         "import std.testing\n\ntest parseWorks {\n    let result = parse(\"\", 0)?\n    _ = result\n    testing.failNow(\"write what `parse` should do, with `assert`\")\n}\n"
     );
 
+    // In a file of tests with its own name for `std.testing`, by that name.
+    std::fs::write(dir.join("src/main_test.to"), "import std.testing as checks\n").unwrap();
+    let params = json!({ "textDocument": { "uri": uri }, "range": { "start": here, "end": here }, "context": { "diagnostics": [] } });
+    let found = editor.request("textDocument/codeAction", params);
+    let test = found.as_array().unwrap().iter().find(|a| a["title"] == "Write a test of `parse`").expect("a test");
+    let edits = test["edit"]["documentChanges"][0]["edits"].as_array().unwrap();
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert!(edits[0]["newText"].as_str().unwrap().contains("\n    checks.failNow("), "{edits:?}");
+    std::fs::remove_file(dir.join("src/main_test.to")).unwrap();
+
     // A binding read once in the next statement, written there instead.
     let here = at(SHOWN, "let count", "count");
     let params = json!({ "textDocument": { "uri": uri }, "range": { "start": here, "end": here }, "context": { "diagnostics": [], "triggerKind": 1 } });
@@ -1836,6 +1846,105 @@ fn writes_names_as_the_file_does() {
     );
     let function = action(11, 4, 20, "Extract into a function");
     assert!(function.iter().any(|text| text.contains("fn extracted(shape: s.Shape): s.Shape {")), "{function:?}");
+    editor.stop();
+}
+
+/// The type of each binding, as the editor writes it for a hint, goes into its
+/// file with no error more: a dependency's, the root's and one under an alias.
+#[test]
+fn every_hint_can_be_written() {
+    let written = hints_written(
+        "written_names",
+        &["src/main.to", "src/rules/rules.to", "src/plain/plain.to"],
+        &[
+            "src/work/work.to",
+            "src/paint/paint.to",
+            "src/time/time.to",
+            "src/spans/spans.to",
+            "libs/units/tondo.toml",
+            "libs/units/src/units.to",
+        ],
+    );
+    for label in [": units.Bad", ": Array[brush.Paint]", ": Int ! written.Bad"] {
+        assert!(written.iter().any(|w| w == label), "{label}: {written:?}");
+    }
+    // Under `tests/`, in a file called as the package and in another.
+    let tests = ["tests/names_of_tests.to", "tests/start.to"];
+    let written = hints_written("written_tests", &tests, &["src/main.to", "src/work/work.to"]);
+    assert_eq!(written, [": Int ! names_of_tests.Bad"; 2]);
+}
+
+/// The hints of `files`, each written into its file in turn and checked. The
+/// project has these files, `kept` and its `tondo.toml`.
+fn hints_written(name: &str, files: &[&str], kept: &[&str]) -> Vec<String> {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects").join(name);
+    let texts: Vec<(&str, String)> = files
+        .iter()
+        .chain(kept)
+        .chain(&["tondo.toml"])
+        .map(|file| (*file, std::fs::read_to_string(project.join(file)).unwrap()))
+        .collect();
+    let dir =
+        self::project(&format!("lsp-hints-{name}"), &texts.iter().map(|(p, t)| (*p, t.as_str())).collect::<Vec<_>>());
+    let errors = || {
+        let ran = common::command(env!("CARGO_BIN_EXE_tondo")).args(["check", "--json"]).current_dir(&dir).output();
+        let found: Value = serde_json::from_slice(&ran.unwrap().stdout).unwrap();
+        let list = found["diagnostics"].as_array().unwrap().iter().filter(|d| d["severity"] == "error");
+        list.map(|d| format!("{} {}", d["file"], d["message"])).collect::<Vec<_>>()
+    };
+    let before = errors();
+    let mut editor = Editor::start();
+    let mut written = Vec::new();
+    for &file in files {
+        let uri = editor.open(&dir.join(file));
+        let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 1000, "character": 0 } });
+        let hints = editor.request("textDocument/inlayHint", json!({ "textDocument": { "uri": uri }, "range": range }));
+        let text = &texts.iter().find(|(path, _)| *path == file).unwrap().1;
+        for hint in hints.as_array().unwrap().iter().filter(|hint| hint["textEdits"].is_array()) {
+            let mut changes = serde_json::Map::new();
+            changes.insert(uri.clone(), hint["textEdits"].clone());
+            let edited = applied(&json!({ "changes": changes }), &dir)[file].clone();
+            std::fs::write(dir.join(file), edited).unwrap();
+            let after = errors();
+            std::fs::write(dir.join(file), text).unwrap();
+            assert!(after.len() <= before.len(), "{hint}: {after:?}");
+            written.push(hint["label"].as_str().unwrap().to_string());
+        }
+    }
+    editor.stop();
+    written
+}
+
+/// What moves to another module takes the names it has there: a module under
+/// an alias, one that the target imports by another name, and the target's own.
+#[test]
+fn what_moves_is_written_as_its_new_module_does() {
+    let main = "import app.other as there\nimport app.tools as t\nimport std.console as out\n\nfn main() {\n    \
+        out.println(\"{t.size(\"ab\")} {there.one()}\")\n}\n";
+    let tools = "import app.other as others\nimport app.words as w\nimport std.console as out\n\npub fn size(text: String): Int {\n    \
+        out.println(text)\n    w.count(text) + others.one()\n}\n";
+    let other = "import app.words as sums\n\npub fn one(): Int {\n    sums.count(\"a\")\n}\n";
+    let words = "pub fn count(text: String): Int {\n    text.length()\n}\n";
+    let dir = project(
+        "lsp-move-names",
+        &[
+            ("tondo.toml", "[package]\nname = \"app\"\n"),
+            ("src/main.to", main),
+            ("src/tools/tools.to", tools),
+            ("src/other/other.to", other),
+            ("src/words/words.to", words),
+        ],
+    );
+    let mut editor = Editor::start();
+    let uri = editor.open(&dir.join("src/tools/tools.to"));
+    let at = json!({ "line": 4, "character": 7 });
+    let params = json!({ "command": "tondo.moveTo", "arguments": [uri, at, "app.other"] });
+    let answer = editor.request("workspace/executeCommand", params);
+    let edited = applied(&answer["edit"], &dir);
+    let moved = &edited["src/other/other.to"];
+    assert!(moved.contains("    console.println(text)\n    sums.count(text) + one()\n"), "{moved}");
+    assert!(moved.contains("import std.console\n"), "{moved}");
+    assert!(edited["src/main.to"].contains("{there.size(\"ab\")} {there.one()}"), "{edited:?}");
     editor.stop();
 }
 
