@@ -19925,3 +19925,6 @@ where it writes numbers to JSON, and 1,515 for 534 where it writes records to
 MessagePack. It is taken because there the write is most often a call of the
 system, beside which the check is nothing, and because without it a cancelled
 task writes on.
+Numbers written to JSON, and either kind of value written to MessagePack, are
+over the bar of 2%. No row of `bench/tondo` writes so, so no measure of the
+bench shows them: a later one that does is not to take them for a regression.
