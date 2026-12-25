@@ -28,7 +28,7 @@ struct Step {
     waits: bool,
 }
 
-/// The lines a run wrote (`TONDO_RT_ORDER_OUT`).
+/// The lines a run wrote (`shared::Ordered::did`).
 fn read(written: &str) -> (Vec<Choice>, Vec<Step>) {
     let (mut choices, mut steps) = (Vec::new(), Vec::<Step>::new());
     let mut choice = None;

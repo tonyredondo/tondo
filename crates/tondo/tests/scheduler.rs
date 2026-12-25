@@ -1308,6 +1308,8 @@ fn main(): !net.NetError {
 
 #[test]
 fn a_run_given_its_choices_asks_the_clock_once_a_pick_with_the_poller_there() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-clock-choices");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1319,10 +1321,15 @@ fn a_run_given_its_choices_asks_the_clock_once_a_pick_with_the_poller_there() {
     // The choices of the clock a run made: `d <choice> 2` with no tasks.
     let asked = |listen: &str| {
         let out = dir.join(format!("choices-{listen}.txt"));
+        let given = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&out).unwrap();
+        // The program inherits it, as the runner's processes theirs.
+        assert_eq!(unsafe { libc::fcntl(given.as_raw_fd(), libc::F_SETFD, 0) }, 0);
+        let found = given.metadata().unwrap();
+        let name = format!("fd:{}:{}:{}", given.as_raw_fd(), found.dev(), found.ino());
         let run = common::command(dir.join("clock"))
             .arg(listen)
             .env("TONDO_RT_ORDER", "0")
-            .env("TONDO_RT_ORDER_OUT", &out)
+            .env("TONDO_RT_ORDER_OUT", name)
             .env("TONDO_DUMP", "off")
             .output()
             .unwrap();

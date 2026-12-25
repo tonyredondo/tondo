@@ -5,6 +5,9 @@
 use super::*;
 use crate::config::config;
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::MetadataExt;
 
 /// `TONDO_RT_SCHEDULE`, a seed in hex (`tondo test --schedules`): the
 /// tasks run on one worker, the next one is the seed's choice among those
@@ -29,9 +32,9 @@ pub(super) fn exploring() -> Option<&'static AtomicU64> {
 /// `TONDO_RT_ORDER`, the choices to make, as `0.2.1`, for `tondo test
 /// --schedules all`, and after a `/` the tasks to run next, as `5.7`: the
 /// rest are the first of each. A task goes by its name, which unlike its
-/// number does not depend on the order. `TONDO_RT_ORDER_OUT`
-/// names where what the run did goes, so that the runner knows what else it
-/// could have done and which of that would differ: a line for each choice,
+/// number does not depend on the order. `TONDO_RT_ORDER_OUT` names the memory
+/// where what the run did goes (`Trace`), so that the runner knows what else
+/// it could have done and which of that would differ: a line for each choice,
 /// `d <choice> <count> <tasks>`, with the tasks it was among, for a choice of
 /// a task; `s <task>` as a task runs; `t <object>` for what it touches;
 /// `h <object>` for what it only comes after; `b` as it waits; `n <task>`
@@ -41,12 +44,95 @@ pub(super) struct Script {
     pub(super) made: usize,
     pub(super) next: VecDeque<u64>,
     pub(super) following: bool,
-    pub(super) out: Option<std::fs::File>,
+    out: Option<Trace>,
     /// The task chosen last when nothing said which, none for an arm of a
     /// `select`, and how many times in a row: a task that waits by spinning
     /// gives way after `FAIR` of them, and an arm to the next.
     pub(super) last: Option<u64>,
     pub(super) streak: usize,
+}
+
+impl Script {
+    /// A line of what the run did. With no memory for it, neither are those
+    /// after it, which say nothing without it.
+    fn says(&mut self, line: &str) {
+        if self.out.as_mut().is_some_and(|out| out.add(line.as_bytes()).is_none()) {
+            self.out = None;
+        }
+    }
+}
+
+/// What a run did, in memory that it shares with the runner: a line waits
+/// for no disk, and stays there however the process ends.
+struct Trace {
+    file: File,
+    /// The last piece of the file, the only one mapped, where that ends, and
+    /// how much of it is written.
+    piece: *mut u8,
+    end: usize,
+    used: usize,
+}
+
+/// The piece goes where the script does, under its lock.
+unsafe impl Send for Trace {}
+
+impl Trace {
+    const PIECE: usize = 256 * 1024;
+
+    /// The first piece is there from the start, which tells the runner that
+    /// the process came this far.
+    fn new(file: File) -> Option<Self> {
+        let mut trace = Self { file, piece: std::ptr::null_mut(), end: 0, used: 0 };
+        trace.grow()?;
+        Some(trace)
+    }
+
+    fn grow(&mut self) -> Option<()> {
+        self.file.set_len((self.end + Self::PIECE) as u64).ok()?;
+        let (access, file) = (libc::PROT_READ | libc::PROT_WRITE, self.file.as_raw_fd());
+        let at = self.end as libc::off_t;
+        let piece = unsafe { libc::mmap(std::ptr::null_mut(), Self::PIECE, access, libc::MAP_SHARED, file, at) };
+        if piece == libc::MAP_FAILED {
+            return None;
+        }
+        if !self.piece.is_null() {
+            unsafe { libc::munmap(self.piece.cast(), Self::PIECE) };
+        }
+        (self.piece, self.used) = (piece.cast(), 0);
+        self.end += Self::PIECE;
+        Some(())
+    }
+
+    fn add(&mut self, mut bytes: &[u8]) -> Option<()> {
+        while !bytes.is_empty() {
+            if self.used == Self::PIECE {
+                self.grow()?;
+            }
+            let (now, rest) = bytes.split_at(bytes.len().min(Self::PIECE - self.used));
+            unsafe { now.as_ptr().copy_to_nonoverlapping(self.piece.add(self.used), now.len()) };
+            self.used += now.len();
+            bytes = rest;
+        }
+        Some(())
+    }
+}
+
+/// The memory of the runner's that a variable names, as
+/// `fd:<descriptor>:<device>:<inode>`. None in a program that the test
+/// starts, which has the variable, and there nothing or a file of its own.
+fn inherited(name: &str) -> Option<File> {
+    let mut parts = name.strip_prefix("fd:")?.split(':').map(|part| part.parse::<u64>().ok());
+    let (descriptor, device, inode) = (parts.next()??, parts.next()??, parts.next()??);
+    let descriptor = libc::c_int::try_from(descriptor).ok()?;
+    // Not closed when it is not that file.
+    let file = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(descriptor) });
+    let found = file.metadata().ok()?;
+    if (found.dev(), found.ino()) != (device, inode) {
+        return None;
+    }
+    // Not for the programs that the test starts.
+    unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) };
+    Some(std::mem::ManuallyDrop::into_inner(file))
 }
 
 /// How many times in a row a run given its choices takes the same task, or
@@ -60,6 +146,12 @@ pub(super) fn script() -> Option<&'static Mutex<Script>> {
     SCRIPT
         .get_or_init(|| {
             let text = config().order.clone()?;
+            // Where a program that the test starts finds none, it makes the
+            // first of each choice.
+            let text = match text.starts_with("fd:") {
+                true => inherited(&text).and_then(|file| std::io::read_to_string(file).ok()).unwrap_or_default(),
+                false => text,
+            };
             let (given, next) = text.split_once('/').unwrap_or((&text, ""));
             // `2*5` is five choices of 2.
             let given = given
@@ -72,7 +164,7 @@ pub(super) fn script() -> Option<&'static Mutex<Script>> {
                 .collect();
             let next = next.split('.').filter_map(|task| task.parse().ok()).collect();
             crate::diagnostics::hook(crate::diagnostics::ORDERED);
-            let out = config().order_out.as_ref().and_then(|path| std::fs::File::create(path).ok());
+            let out = config().order_out.as_deref().and_then(inherited).and_then(Trace::new);
             Some(Mutex::new(Script { given, made: 0, next, following: false, out, last: None, streak: 0 }))
         })
         .as_ref()
@@ -86,11 +178,8 @@ pub(super) fn noting() -> bool {
 }
 
 pub(super) fn noted(line: String) {
-    use std::io::Write;
     let Some(script) = script() else { return };
-    if let Some(out) = &mut script.lock().unwrap_or_else(|e| e.into_inner()).out {
-        let _ = out.write_all(line.as_bytes());
-    }
+    script.lock().unwrap_or_else(|e| e.into_inner()).says(&line);
 }
 
 /// How many objects had each address before the one there now, of those that
@@ -208,10 +297,9 @@ pub(super) fn scripted(count: usize, tasks: &[u64]) -> Option<usize> {
         tasks.iter().position(|&task| Some(task) != first).unwrap_or(1)
     }) % count;
     script.made += 1;
-    if let Some(out) = &mut script.out {
-        use std::io::Write;
+    if script.out.is_some() {
         let tasks = tasks.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-        let _ = out.write_all(format!("d {choice} {count} {tasks}\n").as_bytes());
+        script.says(&format!("d {choice} {count} {tasks}\n"));
     }
     Some(choice)
 }
@@ -396,9 +484,47 @@ pub(super) fn give_way() {
 
 #[cfg(test)]
 mod tests {
-    use super::{FAIR, Fairness};
+    use super::{FAIR, Fairness, Trace, inherited};
     use std::collections::VecDeque;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
     use std::sync::atomic::AtomicU64;
+
+    /// What a run says is in the file as it says it, whole across its pieces,
+    /// and after it only zeros.
+    #[test]
+    fn what_a_run_did_is_in_the_file_across_its_pieces() {
+        let path = std::env::temp_dir().join(format!("tondo-trace-{}", std::process::id()));
+        let file = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        let mut trace = Trace::new(file).unwrap();
+        let mut said = String::new();
+        for step in 0..100_000 {
+            let line = format!("t {step}\n");
+            trace.add(line.as_bytes()).unwrap();
+            said.push_str(&line);
+        }
+        let there = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(said.len() > 3 * Trace::PIECE && there.len().is_multiple_of(Trace::PIECE));
+        assert_eq!(&there[..said.len()], said.as_bytes());
+        assert!(there[said.len()..].iter().all(|&byte| byte == 0));
+    }
+
+    /// A program that a test starts has the variable, and another file by
+    /// that number, or none.
+    #[test]
+    fn only_the_file_that_is_named_is_the_runners() {
+        let path = std::env::temp_dir().join(format!("tondo-inherited-{}", std::process::id()));
+        std::fs::write(&path, "0.1").unwrap();
+        let file = std::mem::ManuallyDrop::new(std::fs::File::open(&path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        let (number, found) = (file.as_raw_fd(), file.metadata().unwrap());
+        assert!(inherited(&format!("fd:{number}:{}:{}", found.dev(), found.ino() + 1)).is_none());
+        assert!(inherited(&format!("fd:9999:{}:{}", found.dev(), found.ino())).is_none());
+        assert!(inherited("0.1/5").is_none());
+        let ours = inherited(&format!("fd:{number}:{}:{}", found.dev(), found.ino())).unwrap();
+        assert_eq!(std::io::read_to_string(ours).unwrap(), "0.1");
+    }
 
     /// Two tasks take turns in front of three others. Each pick moves
     /// the task to the back as it gives way. No choice changes until

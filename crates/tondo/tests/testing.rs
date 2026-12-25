@@ -5573,6 +5573,142 @@ test loses {
     assert!(said.contains("in test loses") && said.contains("P0007"), "{said}");
 }
 
+/// An order whose choices do not fit in a variable of the environment, which
+/// Linux takes up to 128 KiB of, runs as any other.
+#[test]
+fn an_order_with_many_choices_starts() {
+    let dir = project("order-long", RACED);
+    let choices = "1.0.".repeat(131_056 / 4) + "1.0";
+    let at = format!("at:{choices}");
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", "ends", "--schedules", &at]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+}
+
+/// Two tasks that race for an atomic: `stops` ends its process with `SIGKILL`
+/// in the order where one loses, and `ends` does not mind.
+const RACED: &str = "import std.ffi
+import std.sync
+
+extern fn getpid(): ffi.CInt
+
+extern fn kill(process: ffi.CInt, signal: ffi.CInt): ffi.CInt
+
+fn raced(flag: sync.Atomic[Int]) {
+    if flag.load() == 0 {
+        flag.store(1)
+    }
+}
+
+fn both(): Int {
+    let flag = sync.Atomic(0)
+    let job = spawn raced(flag)
+    flag.store(2)
+    job.wait()
+    flag.load()
+}
+
+test ends {
+    assert(both() > 0)
+}
+
+test stops {
+    if both() != 2 {
+        _ = unsafe { kill(getpid(), 9) }
+    }
+}
+";
+
+/// What a run did is there though its process is killed, so that the order
+/// it says to run again is that one.
+#[test]
+fn an_order_that_is_killed_runs_again() {
+    let dir = project("order-killed", RACED);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", "stops", "--schedules", "all"]);
+    assert!(status == 1 && stdout.contains("stops: failed in order "), "{stdout}{stderr}");
+    let again = stdout.lines().find_map(|line| line.strip_prefix("again in that order: tondo ")).expect(&stdout);
+    let args: Vec<&str> = again.split(' ').collect();
+    for _ in 0..3 {
+        let (stdout, _, status) = tondo(&dir, &args);
+        assert!(status == 1 && stdout.contains("CRASHED"), "{stdout}");
+    }
+}
+
+/// An order whose process does not start has nothing to run again: not the
+/// order before it, which passed.
+#[test]
+fn an_order_that_does_not_start_is_not_another() {
+    let dir = project("order-unstarted", RACED);
+    let once = dir.join("once.sh");
+    let count =
+        "[ -n \"$TONDO_RT_ORDER\" ] || exec \"$@\"\necho >>\"$0.count\"\n[ $(wc -l <\"$0.count\") -ne 2 ] || exit 3\n";
+    std::fs::write(&once, format!("{count}exec \"$@\"\n")).unwrap();
+    let exec = format!("sh {}", once.display());
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", "ends", "--schedules", "all", "--exec", &exec]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("ends: failed in order 2, which its process did not come to run"), "{stdout}{stderr}");
+    assert!(!stdout.contains("in that order"), "{stdout}");
+}
+
+/// What a run does goes to the runner with no call of the system for each
+/// step, which a disk with work to do would hold.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_steps_of_an_order_are_not_written_one_by_one() {
+    let tests = "import std.fs
+import std.sync
+
+fn writes(): Int ! fs.FsError {
+    let line = fs.readText(\"/proc/self/io\")?.lines().filter(l => l.startsWith(\"syscw: \")).first()
+    Int.parse((line ?? \"\").replace(\"syscw: \", \"\")) ?? 0
+}
+
+fn counts(total: sync.Atomic[Int]) {
+    for _ in 0..2000 {
+        total.add(1)
+    }
+}
+
+test countsMuch {
+    let before = writes()?
+    let total = sync.Atomic(0)
+    let job = spawn counts(total)
+    counts(total)
+    job.wait()
+    let made = writes()? - before
+    assert(before > 0 and made < 200, \"{made} writes\")
+}
+";
+    let dir = project("order-writes", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all:1"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+}
+
+/// A program that a test starts gets neither memory of the order it runs in.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_of_an_order_has_not_its_memory() {
+    let tests = "import std.process
+import std.sync
+
+fn adds(total: sync.Atomic[Int]) {
+    total.add(1)
+}
+
+test starts {
+    let total = sync.Atomic(0)
+    let job = spawn adds(total)
+    let listed = process.shell(\"ls -l /proc/$PPID/fd; echo and; ls -l /proc/self/fd\").output()?.text()?
+    job.wait()
+    let own = listed.split(\"\\nand\\n\")
+    assert(own.length() == 2 and own[0].contains(\"tondo-order\"), listed)
+    assert(not own[1].contains(\"tondo-order\"), listed)
+}
+";
+    let dir = project("order-child", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all:3"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+}
+
 /// In `--schedules all` nothing waits for the clock, and a timer that comes
 /// before an answer is one more order.
 #[test]

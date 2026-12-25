@@ -19471,3 +19471,29 @@ itself, and its owner let go only of a job it had waited for or detached. Its
 task now waits for what may never come, and its owner may let go at once and be
 cancelled in either wait: without the cut, it finds the owner that waits for
 ever.
+
+## The runner and a test share the memory of an order
+
+`tondo test --schedules all` starts the process of a test once for each order,
+and gives it the choices to make and takes what it did. The choices were a
+variable of the environment, which Linux limits to 128 KiB, and what it did a
+file, with a small write for each step, which a busy disk makes wait: a test of
+0.3 s took up to 11.
+
+- **Both are memory now**, two files of no directory (`memfd_create`; where the
+  system has none so, a temporary file already removed) that the process
+  inherits. The process maps the one where it says what it did, 256 KiB at a
+  time, and a line there costs a copy. No last write is owed, however the
+  process ends: by a fault, a signal or the runner's kill.
+- **To write in larger pieces was not taken.** The last piece would then need a
+  write in every way a process ends, and of `SIGKILL` there is none.
+- **A new pair for each order.** The process makes the file longer as it starts,
+  so an empty one says that it did not come to run, and the runner then says
+  that rather than an order that is another's.
+- **Only the process of the test has it.** The variables name the descriptor and
+  which file it is, and the process closes it to what it starts (`FD_CLOEXEC`).
+  A program that the test starts has the variables too, and there no such file:
+  it takes the first of each choice and says nothing. A `fork` in C that starts
+  no program keeps the memory, as it keeps the rest.
+- **The debugger's `--schedule at:`** still gives its choices in the variable:
+  it is one order, which came to it as an argument with that same limit.

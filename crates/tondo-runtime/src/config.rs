@@ -116,10 +116,11 @@ pub(crate) struct Config {
     /// in hexadecimal.
     pub(crate) schedule: Option<String>,
     /// `TONDO_RT_ORDER`, set by `tondo test --schedules all`: the choices of
-    /// the run.
+    /// the run, or the memory they are in (`tasks::orders::inherited`).
     pub(crate) order: Option<String>,
-    /// `TONDO_RT_ORDER_OUT`: where the run says what it did, for the next.
-    pub(crate) order_out: Option<OsString>,
+    /// `TONDO_RT_ORDER_OUT`: the memory where the run says what it did, for
+    /// the next.
+    pub(crate) order_out: Option<String>,
     /// `TONDO_TEST_PLAN`, set by `tondo test`: the file of the tests to run.
     pub(crate) test_plan: Option<OsString>,
     /// `TONDO_TEST_NONCE`: what marks the lines of the test's report.
@@ -201,7 +202,7 @@ impl Config {
             shown_from: text("TONDO_RT_SHOWN_FROM"),
             schedule: text("TONDO_RT_SCHEDULE"),
             order: text("TONDO_RT_ORDER"),
-            order_out: os("TONDO_RT_ORDER_OUT"),
+            order_out: text("TONDO_RT_ORDER_OUT"),
             test_plan: os("TONDO_TEST_PLAN"),
             test_nonce: text("TONDO_TEST_NONCE"),
             test_snapshots: os("TONDO_TEST_SNAPSHOTS"),

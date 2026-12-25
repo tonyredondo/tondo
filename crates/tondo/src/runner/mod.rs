@@ -23,6 +23,7 @@ mod orders;
 mod owners;
 mod select;
 pub mod series;
+mod shared;
 mod store;
 mod worker;
 
@@ -1533,7 +1534,6 @@ fn explore(
     let (tree, options) = (run.tree, run.options);
     printer.begin(1, 0, plan);
     let context = Context { round: 0, iteration: 1, unit: None, target: None };
-    let out = std::env::temp_dir().join(format!("tondo-orders-{}", std::process::id()));
     let mut attempts = Vec::new();
     // Every order there is, to hold the reduction to it in the tests.
     let every = std::env::var_os("TONDO_ORDERS_EVERY").is_some();
@@ -1548,7 +1548,7 @@ fn explore(
         let mut classes = std::collections::HashSet::new();
         let mut pending: std::collections::VecDeque<orders::Order> = [first].into();
         let (mut ran, mut last) = (0, Vec::new());
-        let (mut left_out, mut failed_at, mut outside) = (false, None, false);
+        let (mut left_out, mut failed, mut failed_at, mut outside) = (false, false, None, false);
         let started = std::time::Instant::now();
         while let Some((given, next)) = pending.pop_front() {
             let spent = budget.is_some_and(|budget| started.elapsed() > budget);
@@ -1558,13 +1558,21 @@ fn explore(
             }
             let next: Vec<String> = next.iter().map(u64::to_string).collect();
             let text = format!("{}/{}", orders::dotted(&given), next.join("."));
-            let order = (text, out.clone());
-            let one = worker::Run { stores: worker::Stores { ..run.stores }, order: Some(&order), ..*run };
-            last = worker::execute(&one, vec![(vec![test], context)], |_| {});
+            let mut did = None;
+            last = match shared::Ordered::new(&text) {
+                Ok(order) => {
+                    let one = worker::Run { stores: worker::Stores { ..run.stores }, order: Some(&order), ..*run };
+                    let last = worker::execute(&one, vec![(vec![test], context)], |_| {});
+                    did = order.did();
+                    last
+                }
+                Err(e) => vec![Attempt::new(test, Status::Crashed(format!("cannot give it its order: {e}")), context)],
+            };
             ran += 1;
-            let written = std::fs::read_to_string(&out).unwrap_or_default();
+            let came = did.is_some();
+            let written = did.unwrap_or_default();
             // Another run of an order gives what the first did.
-            let another = classes.insert(orders::class(&written));
+            let another = came && classes.insert(orders::class(&written));
             // What reached outside is not run again by itself, nor taken
             // for a failure: that outside changed.
             if budget.is_some() && written.lines().any(|line| line == "t 0") {
@@ -1573,6 +1581,14 @@ fn explore(
                 break;
             }
             if last.iter().any(|attempt| attempt.status.failed()) {
+                failed = true;
+                pending.clear();
+                if !came {
+                    if !options.json {
+                        say!("{}: failed in order {ran}, which its process did not come to run", tree.id(test));
+                    }
+                    break;
+                }
                 let text = orders::dotted(&orders::path(&written));
                 if !options.json {
                     say!("{}: failed in order {ran}", tree.id(test));
@@ -1580,7 +1596,6 @@ fn explore(
                     say!("debug it in that order: tondo debug --test {} --schedule at:{text}", tree.id(test));
                 }
                 failed_at = Some(text);
-                pending.clear();
                 break;
             }
             // What a model never did, and the properties that said nothing:
@@ -1617,7 +1632,7 @@ fn explore(
             }
         }
         // A failure said where it stopped; by itself, only that.
-        if matches!(orders, Orders::All(_)) && failed_at.is_none() && budget.is_none() {
+        if matches!(orders, Orders::All(_)) && !failed && budget.is_none() {
             let how = if left_out { "not all of them: `--schedules all:<n>` tries more" } else { "all that differ" };
             let count = match classes.len() {
                 1 => "1 order".to_string(),
@@ -1636,14 +1651,13 @@ fn explore(
         }
         for mut attempt in last.drain(..) {
             let failed_at = failed_at.clone();
-            let complete = !left_out && failed_at.is_none() && !outside;
+            let complete = !left_out && !failed && !outside;
             attempt.explored = Some(Explored { orders: classes.len(), complete, failed_at });
             attempt.outside |= outside;
             printer.note(&worker::Note::Ended(Box::new(attempt.clone())));
             attempts.push(attempt);
         }
     }
-    let _ = std::fs::remove_file(&out);
     attempts
 }
 
