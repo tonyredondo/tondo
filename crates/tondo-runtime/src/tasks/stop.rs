@@ -272,6 +272,7 @@ pub(crate) fn out_of_tondo<R>(work: impl FnOnce() -> R) -> R {
 /// lock, whose holder may wait in its turn for the world to stop.
 pub(crate) fn exit(status: i32) -> ! {
     pause_here(crate::trace::frame_pointer());
+    super::checker::reported_first();
     std::process::exit(status)
 }
 

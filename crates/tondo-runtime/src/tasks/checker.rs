@@ -719,9 +719,27 @@ fn marks(pairs: &[(bool, bool)]) -> usize {
     pairs.iter().filter(|&&(held, free)| held && !free).count()
 }
 
+/// The process whose report began, which then ends it (`reported_first`): a
+/// copy made meanwhile has no thread that writes one.
+static REPORTS: AtomicU32 = AtomicU32::new(0);
+
+/// The program is about to end by itself, on a thread out of Tondo code: a
+/// report under way ends it instead, with its own status, as one that ended
+/// meanwhile with `main`'s hid a rule broken from whoever reads only that.
+pub(crate) fn reported_first() {
+    #[cfg(test)]
+    tests::ENDS.store(true, Ordering::SeqCst);
+    while REPORTS.load(Ordering::SeqCst) == std::process::id() {
+        std::thread::park();
+    }
+}
+
 /// Ends the program with `P0020`: the rule, the state under it, the dump.
 fn report(broken: &Broken, look: &Look) -> ! {
     use std::io::Write;
+    REPORTS.store(std::process::id(), Ordering::SeqCst);
+    #[cfg(test)]
+    tests::until_the_program_ends();
     crate::console::flush_before_errors();
     crate::terminal::give_back();
     let _ = writeln!(std::io::stderr(), "{}", report_text(broken, look, &named));
@@ -806,8 +824,9 @@ fn plural(count: u64) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Broken, Look, Place, Slot, Watch, judge, marks, report_text};
-    use std::time::Instant;
+    use super::{Broken, Look, Place, Slot, Watch, judge, marks, report, report_text};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
 
     fn name(task: usize) -> String {
         format!("task {task}")
@@ -1359,5 +1378,44 @@ mod tests {
         }
         // One look past, as a worker starts or retires, is no rule broken.
         assert_eq!(run(&look, 1, 2), None);
+    }
+
+    /// Set as the program is about to end, and whether a report waits for it.
+    pub(super) static ENDS: AtomicBool = AtomicBool::new(false);
+    static HELD: AtomicBool = AtomicBool::new(false);
+
+    /// A report that began, held until the program is about to end.
+    pub(super) fn until_the_program_ends() {
+        HELD.store(true, Ordering::SeqCst);
+        until("the program to end", &ENDS);
+    }
+
+    fn until(what: &str, flag: &AtomicBool) {
+        let since = Instant::now();
+        while !flag.load(Ordering::SeqCst) {
+            assert!(since.elapsed() < Duration::from_secs(60), "{what}");
+            std::thread::yield_now();
+        }
+    }
+
+    /// A program that ends by itself with 0 while the report of a broken rule
+    /// is being written ends with the report's status, once it is written: it
+    /// ended with its own, and a case that reads only that was green.
+    #[test]
+    fn a_program_that_ends_during_a_report_ends_with_it() {
+        let path = "tasks::checker::tests::a_program_that_ends_during_a_report_ends_with_it";
+        let read = |status: std::process::ExitStatus, _: &str, err: &str| {
+            assert_eq!(status.code(), Some(crate::PANIC_EXIT_CODE), "{err}");
+            assert!(err.contains("panic[P0020]: scheduler-rule: a rule broken by the test"), "{err}");
+        };
+        if !crate::alone_in_process(path, read) {
+            return;
+        }
+        std::thread::spawn(|| {
+            let headline = "a rule broken by the test".to_string();
+            report(&Broken { rule: "ready-while-idle", headline }, &Look::default())
+        });
+        until("the report to begin", &HELD);
+        super::super::exit(0)
     }
 }

@@ -274,7 +274,9 @@ pub unsafe extern "C" fn tondo_rt_main(
     debugger::start_stopped();
     replay::begin();
     let status = tasks::run_main(tondo_main);
-    end_main(status)
+    let status = end_main(status);
+    tasks::reported_first();
+    status
 }
 
 /// What `tondo_rt_main` does once the program's tasks ended, and the status

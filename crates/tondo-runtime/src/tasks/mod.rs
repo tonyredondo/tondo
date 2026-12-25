@@ -63,7 +63,8 @@ mod foreign;
 pub(crate) use foreign::*;
 
 mod checker;
-pub(crate) use checker::checks;
+#[cfg_attr(not(tondo_staticlib), allow(unused_imports))]
+pub(crate) use checker::{checks, reported_first};
 pub(crate) mod stalls;
 pub(crate) mod views;
 
