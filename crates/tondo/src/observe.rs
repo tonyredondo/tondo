@@ -3626,16 +3626,92 @@ pub(crate) fn serves(pid: u32) -> bool {
     directory().join(pid.to_string()).exists()
 }
 
+/// How long to wait for the answers of the programs that took too long: `each`,
+/// and for all of them `spare` more, which many that hang use up once.
+struct Patience {
+    each: Duration,
+    spare: std::sync::Mutex<Duration>,
+}
+
+static PATIENCE: Patience =
+    Patience { each: Duration::from_secs(3), spare: std::sync::Mutex::new(Duration::from_secs(17)) };
+
+impl Patience {
+    fn ask<T>(&self, asked: impl FnOnce(Duration) -> T) -> T {
+        let spare = || self.spare.lock().unwrap_or_else(|e| e.into_inner());
+        let limit = self.each + *spare();
+        let began = std::time::Instant::now();
+        let answer = asked(limit);
+        let past = began.elapsed().saturating_sub(self.each);
+        let mut spare = spare();
+        *spare = spare.saturating_sub(past);
+        answer
+    }
+}
+
+/// Where the threads of a process are by the system's account, which needs no
+/// answer of its own, and whether the machine waits for its disk: a line each.
+/// And whether it is stopped, so that nothing in it answers.
+#[cfg(target_os = "linux")]
+fn threads_of(pid: u32) -> (String, bool) {
+    let read = |path: String| std::fs::read_to_string(path).unwrap_or_default();
+    let (mut places, mut ticks, mut stopped) = (std::collections::BTreeMap::<String, u32>::new(), 0, true);
+    for thread in std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten() {
+        let at = thread.path().display().to_string();
+        let stat = read(format!("{at}/stat"));
+        // After its name, which may hold anything: its state is the first.
+        let fields: Vec<&str> = stat.rsplit_once(") ").map_or(Vec::new(), |(_, rest)| rest.split(' ').collect());
+        let Some(&state) = fields.first() else { continue };
+        ticks += [11, 12].iter().filter_map(|&at| fields.get(at)?.parse::<u64>().ok()).sum::<u64>();
+        stopped &= matches!(state, "T" | "t");
+        let place = Some(read(format!("{at}/wchan"))).filter(|name| !matches!(name.as_str(), "" | "0"));
+        let place = place.map_or(String::new(), |name| format!(" in {name}"));
+        let does = match state {
+            "R" => "running".to_string(),
+            "S" => format!("waiting{place}"),
+            "D" => format!("held by the system{place}"),
+            "T" | "t" => "stopped".to_string(),
+            _ => "ended".to_string(),
+        };
+        *places.entry(does).or_default() += 1;
+    }
+    if places.is_empty() {
+        return (String::new(), false);
+    }
+    let second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+    let places: Vec<String> = places.iter().map(|(does, count)| format!("{count} {does}")).collect();
+    let mut out = format!("\nits threads: {}; {:.2} s of processor", places.join(", "), ticks as f64 / second);
+    let pressure = read("/proc/pressure/io".to_string());
+    let waited = pressure.split_once("some avg10=").and_then(|(_, rest)| rest.split(' ').next()?.parse::<f64>().ok());
+    if let Some(waited) = waited.filter(|&waited| waited >= 10.0) {
+        out.push_str(&format!("\nthe machine: something waited for its disk {waited:.0}% of the last 10 s"));
+    }
+    (out, stopped)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn threads_of(_: u32) -> (String, bool) {
+    (String::new(), false)
+}
+
 /// Where the tasks of a running program are, as lines to add to what says it
-/// took too long; nothing when it does not answer.
+/// took too long, and where its threads are, which it says though the program
+/// does not answer. One with work, on a machine with more, takes seconds to,
+/// so the first ones may (`Patience`).
 pub(crate) fn where_tasks_are(pid: u32) -> String {
-    let answered = connect(&pid.to_string()).and_then(|mut program| {
-        let _ = program.reader.get_ref().set_read_timeout(Some(Duration::from_secs(3)));
-        program.ask("dump")
+    let (threads, stopped) = threads_of(pid);
+    if stopped {
+        return threads;
+    }
+    let answered = PATIENCE.ask(|limit| {
+        connect(&pid.to_string()).and_then(|mut program| {
+            let _ = program.reader.get_ref().set_read_timeout(Some(limit));
+            program.ask("dump")
+        })
     });
-    let Some(mut dump) = answered.ok().filter(|dump| dump.get("dump").is_some()) else { return String::new() };
+    let Some(mut dump) = answered.ok().filter(|dump| dump.get("dump").is_some()) else { return threads };
     name_frames(&mut dump);
-    let mut out = String::new();
+    let mut out = threads;
     for group in stacks(&tasks(&dump)) {
         out.push_str(&format!("\n{} task(s) {}:", group["count"], group["state"].as_str().unwrap_or_default()));
         for frame in group["stack"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -4293,6 +4369,21 @@ fn object_text(object: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Programs that answer take nothing from the time to spare; the first
+    /// that hang use it up, and those after them wait as long as each may.
+    #[test]
+    fn those_that_hang_use_up_the_time_to_spare_once() {
+        use std::time::Duration;
+        let of = Duration::from_millis;
+        let patience = super::Patience { each: of(20), spare: std::sync::Mutex::new(of(100)) };
+        assert_eq!(patience.ask(|limit| limit), of(120));
+        let hangs = |limit| {
+            std::thread::sleep(limit);
+            limit
+        };
+        assert_eq!([0; 3].map(|_| patience.ask(hangs)), [of(120), of(20), of(20)]);
+    }
+
     /// A program that ended does not run, though nobody collected it: what
     /// waits for it to listen says so at once.
     #[test]

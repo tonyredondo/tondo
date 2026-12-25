@@ -46,6 +46,8 @@ fn said(command: &mut std::process::Command) -> (String, String, i32) {
 fn untimed(report: &str) -> String {
     // Where a task that spins was is only known if it stops in time.
     let lines = report.lines().filter(|line| !line.contains(" task(s) ") && !line.starts_with("    src/"));
+    // Nor is where its threads were.
+    let lines = lines.filter(|line| !line.starts_with("its threads: ") && !line.starts_with("the machine: "));
     let report = lines.collect::<Vec<_>>().join("\n") + "\n";
     match report.rsplit_once("; ") {
         Some((head, time)) if time.trim_end().ends_with('s') => format!("{head}\n"),
@@ -5707,6 +5709,18 @@ test starts {
     let dir = project("order-child", tests);
     let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all:3"]);
     assert_eq!(status, 0, "{stdout}{stderr}");
+}
+
+/// A test past its time whose process answers nothing, as one stopped, says
+/// so by what the system knows of it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_test_that_times_out_says_where_its_threads_were() {
+    let tests = RACED.replace("if both() != 2 {", "if both() > 0 {").replace("getpid(), 9)", "getpid(), 19)");
+    let dir = project("timeout-stopped", &tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", "stops", "--timeout", "1"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("timed out after 1s\nits threads: ") && stdout.contains(" stopped; "), "{stdout}{stderr}");
 }
 
 /// In `--schedules all` nothing waits for the clock, and a timer that comes

@@ -19497,3 +19497,9 @@ file, with a small write for each step, which a busy disk makes wait: a test of
   no program keeps the memory, as it keeps the rest.
 - **The debugger's `--schedule at:`** still gives its choices in the variable:
   it is one order, which came to it as an argument with that same limit.
+
+A test that runs out of time says first where the threads of its process are,
+from `/proc` on Linux, which needs no answer of the process, and whether the
+machine waits for its disk. Then the runner asks for the dump, and waits 3 s
+for it and up to 17 more, which are for the whole run: many tests that hang
+take them once. It does not ask a process that is stopped.
