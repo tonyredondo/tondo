@@ -1,0 +1,31 @@
+// The compiler asks each type once whether a list ends in it, and not once for
+// each variant of each enum around it: these nine levels of ten variants would
+// be a thousand million questions, and the case would not end.
+import std.console
+
+enum Ten[T] {
+    A(T)
+    B(T)
+    C(T)
+    D(T)
+    E(T)
+    F(T)
+    G(T)
+    H(T)
+    I(T)
+    J(T)
+}
+
+fn nested(text: String): Ten[Ten[Ten[Ten[Ten[Ten[Ten[Ten[Ten[String]]]]]]]]] {
+    Ten.A(Ten.B(Ten.C(Ten.D(Ten.E(Ten.F(Ten.G(Ten.H(Ten.I(text)))))))))
+}
+
+fn main() {
+    let all = [
+        nested("a text long enough for the heap: {1}"),
+        nested("another, for the heap too: {2}"),
+    ]
+    console.println("{all.length()}")
+}
+
+// expect-stdout: 2

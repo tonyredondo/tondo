@@ -3853,7 +3853,10 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
     fn tail_of(&mut self, parts: &[Slot], root: Ty) -> Option<usize> {
         for (index, part) in parts.iter().enumerate().rev() {
             let same = part.boxed && self.cg.types().repr(part.ty) == root;
-            if same || !part.boxed && self.tail(part.ty, root).is_some() {
+            // `reaches` remembers its answers: without it each level of
+            // nested enums would be walked once for each variant around it.
+            let inner = !part.boxed && self.cg.types().reaches(part.ty, root);
+            if same || inner && self.tail(part.ty, root).is_some() {
                 return Some(index);
             }
             if self.cg.types().holds_outside(part.ty) {
