@@ -1798,6 +1798,47 @@ fn points_to_related_places_and_renames_unused() {
     editor.stop();
 }
 
+/// What the editor writes has the names that the file gives its modules, an
+/// alias here, and not those that a message shows; and an import that the file
+/// lacks comes with it.
+#[test]
+fn writes_names_as_the_file_does() {
+    let main = "import app.shapes as s\nimport app.stock\n\nfn size(shape: s.Shape): Float {\n    \
+        match shape {\n        s.Shape.Dot => 0.0\n    }\n}\n\nfn main() {\n    let shape = s.Shape.Dot\n    \
+        let same = shape\n    _ = size(same)\n    match stock.kind() {\n    }\n}\n";
+    let dir = project(
+        "lsp-written-names",
+        &[
+            ("tondo.toml", "[package]\nname = \"app\"\n"),
+            ("src/shapes/shapes.to", "pub enum Shape {\n    Dot\n    Circle(Float)\n}\n"),
+            ("src/kinds/kinds.to", "pub enum Kind {\n    Whole\n}\n"),
+            ("src/stock/stock.to", "import app.kinds\n\npub fn kind(): kinds.Kind {\n    kinds.Kind.Whole\n}\n"),
+            ("src/main.to", main),
+        ],
+    );
+    let mut editor = Editor::start();
+    let uri = editor.open(&dir.join("src/main.to"));
+    let mut action = |line: u32, from: u32, to: u32, title: &str| -> Vec<String> {
+        let range = json!({ "start": { "line": line, "character": from }, "end": { "line": line, "character": to } });
+        let params = json!({ "textDocument": { "uri": uri }, "range": range, "context": { "diagnostics": [], "triggerKind": 1 } });
+        let found = editor.request("textDocument/codeAction", params);
+        let action = found.as_array().unwrap().iter().find(|a| a["title"].as_str().unwrap().starts_with(title));
+        let edits = action.unwrap_or_else(|| panic!("{title}: {found}"))["edit"]["changes"][&uri].clone();
+        edits.as_array().unwrap().iter().map(|e| e["newText"].as_str().unwrap().to_string()).collect()
+    };
+    let arm = action(4, 4, 4, "add an arm");
+    assert_eq!(arm, ["        s.Shape.Circle(_) => panic(\"`s.Shape.Circle(_)` is not handled yet\")\n"]);
+    let mut arm = action(13, 4, 4, "add an arm");
+    arm.sort();
+    assert_eq!(
+        arm,
+        ["        kinds.Kind.Whole => panic(\"`kinds.Kind.Whole` is not handled yet\")\n", "import app.kinds\n"]
+    );
+    let function = action(11, 4, 20, "Extract into a function");
+    assert!(function.iter().any(|text| text.contains("fn extracted(shape: s.Shape): s.Shape {")), "{function:?}");
+    editor.stop();
+}
+
 #[test]
 fn runs_tests_from_lenses_and_formats_closed_blocks() {
     let dir = project(

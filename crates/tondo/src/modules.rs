@@ -347,6 +347,16 @@ pub(crate) fn marked(name: &str) -> Option<(&str, &str)> {
     Some((alias, path.strip_suffix(MARK)?))
 }
 
+/// The path of the module whose declarations the compiler shows with `prefix`:
+/// whole, or without `std` or the program's own package. `known` says which
+/// modules the program has.
+pub(crate) fn path_of(prefix: &str, package: &str, known: impl Fn(&str) -> bool) -> Option<String> {
+    let standard = format!("std.{prefix}");
+    let paths = [prefix.to_string(), standard.clone(), format!("{package}.{prefix}")];
+    let found = paths.into_iter().find(|path| known(path));
+    found.or_else(|| crate::api::standard_modules().contains(&standard).then_some(standard))
+}
+
 /// `text` as a person reads it.
 pub(crate) fn shown(text: &str) -> String {
     text.split(MARK).step_by(2).collect()

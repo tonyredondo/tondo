@@ -4371,7 +4371,7 @@ impl Server {
         if let Some(edits) = extract_constant(index, &text, base, selected) {
             candidates.push(("Extract into a constant", edits));
         }
-        if let Some(edits) = extract_function(index, source, selected) {
+        if let Some(edits) = extract_function(index, &analyzed.analysis.sources, source, selected) {
             candidates.push(("Extract into a function", edits));
         }
         let before = errors_of(analyzed);
@@ -5915,7 +5915,21 @@ fn extract_variable(index: &Index, text: &str, base: u32, selected: Span) -> Opt
 /// The edits that move whole lines of a block into a new function, with
 /// the bindings they read as its parameters and those read after them as
 /// its result.
-fn extract_function(index: &Index, source: &SourceFile, selected: Span) -> Option<Vec<(Span, String)>> {
+fn extract_function(
+    index: &Index,
+    sources: &crate::source::SourceMap,
+    source: &SourceFile,
+    selected: Span,
+) -> Option<Vec<(Span, String)>> {
+    // The types as this file writes them, with the imports they take.
+    let package = source.module.split('.').next().unwrap_or_default();
+    let known = |path: &str| sources.files().any(|file| file.module == path);
+    let mut lacking = Vec::new();
+    let mut write = |ty: &str| {
+        let (written, imports) = source.writes(ty, |prefix| crate::modules::path_of(prefix, package, known));
+        lacking.extend(imports);
+        written
+    };
     let (text, base) = (&source.text, source.base);
     let (a, b) = ((selected.start - base) as usize, (selected.end - base) as usize);
     let first = text[..a].rfind('\n').map_or(0, |at| at + 1);
@@ -5987,7 +6001,7 @@ fn extract_function(index: &Index, source: &SourceFile, selected: Span) -> Optio
     let mut receiver = None;
     for &(_, def) in &inputs {
         let declared = &index.defs[def];
-        let ty = declared.ty.as_ref()?;
+        let ty = &write(declared.ty.as_ref()?);
         if declared.name == "self" {
             let method = enclosing.filter(|d| d.kind == DefKind::Method)?;
             let header =
@@ -6013,7 +6027,7 @@ fn extract_function(index: &Index, source: &SourceFile, selected: Span) -> Optio
     let mut results = Vec::new();
     for &def in &outputs {
         let declared = &index.defs[def];
-        results.push((declared.name.clone(), declared.ty.clone()?, var(declared)));
+        results.push((declared.name.clone(), write(declared.ty.as_ref()?), var(declared)));
     }
     if results.len() > 1 && results.iter().any(|(_, _, var)| *var) {
         return None;
@@ -6069,7 +6083,10 @@ fn extract_function(index: &Index, source: &SourceFile, selected: Span) -> Optio
     let question = if fails { "?" } else { "" };
     let call = format!("{indent}{binding}{callee}({}){question}", arguments.join(", "));
     let after = Span::new(scope.end, scope.end);
-    Some(vec![(block, call), (after, function)])
+    lacking.sort();
+    lacking.dedup();
+    let import = |path: &String| (source.import_place(path), format!("import {path}\n"));
+    Some(lacking.iter().map(import).chain([(block, call), (after, function)]).collect())
 }
 
 /// Whether a binding can change: `var`, or a `mut` or `var` parameter.

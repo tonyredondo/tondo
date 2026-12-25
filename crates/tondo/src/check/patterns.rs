@@ -298,13 +298,24 @@ impl<'a> Checker<'a> {
                         true => (Span::new(file.base + line as u32, file.base + line as u32), arms),
                         false => (Span::new(close, close), format!("\n{arms}{indent}")),
                     };
-                    let arm =
-                        |missing: &str| format!("{indent}    {missing} => panic(\"`{missing}` is not handled yet\")\n");
-                    self.diags.fix(format!("add an arm for `{missing}`"), false, vec![at(arm(&missing))]);
-                    if report.every_missing.len() > 1 {
-                        let arms: String = report.every_missing.iter().map(|m| arm(m)).collect();
+                    // With the names, and the imports, that this file has.
+                    let arms = |missing: &[String]| {
+                        let (written, lacking): (Vec<_>, Vec<_>) =
+                            missing.iter().map(|missing| self.written_at(missing, span)).unzip();
+                        let arm = |m: &String| format!("{indent}    {m} => panic(\"`{m}` is not handled yet\")\n");
+                        let mut lacking = lacking.concat();
+                        lacking.sort();
+                        lacking.dedup();
+                        let import = |path: &String| (self.import_place(span, path), format!("import {path}\n"));
+                        let edits = lacking.iter().map(import).chain([at(written.iter().map(arm).collect())]);
+                        edits.collect::<Vec<_>>()
+                    };
+                    let one = arms(std::slice::from_ref(&missing));
+                    let every = (report.every_missing.len() > 1).then(|| arms(&report.every_missing));
+                    self.diags.fix(format!("add an arm for `{missing}`"), false, one);
+                    if let Some(every) = every {
                         let title = format!("add an arm for each of the {} cases missing", report.every_missing.len());
-                        self.diags.fix(title, false, vec![at(arms)]);
+                        self.diags.fix(title, false, every);
                     }
                 }
             }

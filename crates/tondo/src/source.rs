@@ -39,6 +39,73 @@ pub struct SourceFile {
 }
 
 impl SourceFile {
+    /// Whether it imports the module `path`.
+    pub fn imports(&self, path: &str) -> bool {
+        self.text
+            .lines()
+            .any(|line| line.strip_prefix("import ").and_then(|w| w.split_whitespace().next()) == Some(path))
+    }
+
+    /// The name it gives the module `path`: its alias, or its last segment.
+    pub fn imported_as(&self, path: &str) -> String {
+        let alias = self.text.lines().find_map(|line| {
+            let mut words = line.strip_prefix("import ")?.split_whitespace();
+            (words.next()? == path).then(|| (words.next() == Some("as")).then(|| words.next()).flatten()).flatten()
+        });
+        alias.map(str::to_string).unwrap_or_else(|| path.rsplit('.').next().unwrap_or(path).to_string())
+    }
+
+    /// Where an import of `path` goes, among those it has.
+    pub fn import_place(&self, path: &str) -> Span {
+        let mut place = None;
+        let mut offset = 0;
+        for line in self.text.split_inclusive('\n') {
+            if let Some(written) = line.strip_prefix("import ") {
+                if written.trim() > path {
+                    place = Some(offset);
+                    break;
+                }
+                place = Some(offset + line.len());
+            }
+            offset += line.len();
+        }
+        let place = self.base + place.unwrap_or(0) as u32;
+        Span::new(place, place)
+    }
+
+    /// `shown`, a type, a bound or a pattern with the names that the compiler
+    /// shows, `models.User`, as this file writes it: by the name of its import
+    /// here, and alone in its own module. With it, the modules it does not
+    /// import. `module` gives the path of what a name starts with, if it is a
+    /// module.
+    pub fn writes(&self, shown: &str, module: impl Fn(&str) -> Option<String>) -> (String, Vec<String>) {
+        let outside = |c: char| !(c.is_alphanumeric() || c == '_' || c == '.');
+        let package = |path: &str| path.split('.').next().map(str::to_string);
+        let mut lacking = Vec::new();
+        let mut written = String::new();
+        for piece in shown.split_inclusive(outside) {
+            let name = piece.trim_end_matches(outside);
+            let own = name.strip_prefix(crate::modules::OWN_PREFIX);
+            // The longest start that is a module: `models.Shape.Dot` has a
+            // variant after the type.
+            let ends = name.rmatch_indices('.').map(|(at, _)| at).filter(|_| own.is_none());
+            match ends.clone().find_map(|at| Some((module(&name[..at])?, &name[at + 1..]))) {
+                Some((path, bare)) if path == self.module => written.push_str(bare),
+                Some((path, bare)) => {
+                    written.push_str(&format!("{}.{bare}", self.imported_as(&path)));
+                    // A dependency is imported by the name its user gives it.
+                    let named = package(&path) == package(&self.module) || package(&path).as_deref() == Some("std");
+                    if named && !self.imports(&path) && !lacking.contains(&path) {
+                        lacking.push(path);
+                    }
+                }
+                None => written.push_str(own.unwrap_or(name)),
+            }
+            written.push_str(&piece[name.len()..]);
+        }
+        (written, lacking)
+    }
+
     /// Whether it is the program's to change: not a dependency's, the
     /// standard library's or the compiler's own.
     pub fn editable(&self) -> bool {

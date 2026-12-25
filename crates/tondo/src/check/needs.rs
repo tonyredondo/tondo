@@ -529,49 +529,18 @@ impl Checker<'_> {
         }
     }
 
-    /// A bound that names traits and types as the whole program does,
-    /// `shapes.Named`, as the file of `at` writes it: by the name of its
-    /// import there, and alone in its own module. With it, the modules the
-    /// file does not import.
-    fn written_at(&self, bound: &str, at: Span) -> (String, Vec<String>) {
-        let own = &self.sources.file_of(at.start).module;
-        let outside = |c: char| !(c.is_alphanumeric() || c == '_' || c == '.');
-        let mut lacking = Vec::new();
-        let mut written = String::new();
-        for piece in bound.split_inclusive(outside) {
-            let name = piece.trim_end_matches(outside);
-            let shown = match name.rsplit_once('.') {
-                Some((prefix, bare)) if format!("{prefix}.") == crate::modules::OWN_PREFIX => bare.to_string(),
-                Some((prefix, bare)) => match self.module_path(prefix) {
-                    Some(path) if path == *own => bare.to_string(),
-                    Some(path) => {
-                        let alias = self.imported_as(at, &path);
-                        // A dependency is imported by the name its user gives it.
-                        let named =
-                            [own.as_str(), "std"].map(|p| p.split('.').next()).contains(&path.split('.').next());
-                        if named && !self.imported(at, &path) && !lacking.contains(&path) {
-                            lacking.push(path);
-                        }
-                        format!("{alias}.{bare}")
-                    }
-                    None => name.to_string(),
-                },
-                None => name.to_string(),
-            };
-            written.push_str(&shown);
-            written.push_str(&piece[name.len()..]);
-        }
-        (written, lacking)
+    /// A bound or a pattern that names traits and types as the whole program
+    /// does, `shapes.Named`, as the file of `at` writes it, and the modules
+    /// that file does not import.
+    pub(super) fn written_at(&self, shown: &str, at: Span) -> (String, Vec<String>) {
+        self.sources.file_of(at.start).writes(shown, |prefix| self.module_path(prefix))
     }
 
     /// The path of the module whose declarations the program names with
     /// `prefix`: whole, or without `std` or the program's own package.
     fn module_path(&self, prefix: &str) -> Option<String> {
         let package = self.module_paths.first()?.first()?;
-        let standard = format!("std.{prefix}");
-        let paths = [prefix.to_string(), standard.clone(), format!("{package}.{prefix}")];
-        let known = |path: &String| self.module_paths.iter().any(|p| p.join(".") == *path);
-        paths.into_iter().find(known).or_else(|| crate::api::standard_modules().contains(&standard).then_some(standard))
+        crate::modules::path_of(prefix, package, |path| self.module_paths.iter().any(|p| p.join(".") == path))
     }
 
     /// The declaration of a type parameter with one bound more, and the edit

@@ -598,39 +598,17 @@ impl<'a> Checker<'a> {
 
     /// Whether the file of `at` imports the module `path`.
     pub(super) fn imported(&self, at: Span, path: &str) -> bool {
-        let file = self.sources.file_of(at.start);
-        file.text
-            .lines()
-            .any(|line| line.strip_prefix("import ").and_then(|w| w.split_whitespace().next()) == Some(path))
+        self.sources.file_of(at.start).imports(path)
     }
 
     /// The name the file of `at` gives the module `path`: its alias, or its
     /// last segment.
     pub(super) fn imported_as(&self, at: Span, path: &str) -> String {
-        let file = self.sources.file_of(at.start);
-        let alias = file.text.lines().find_map(|line| {
-            let mut words = line.strip_prefix("import ")?.split_whitespace();
-            (words.next()? == path).then(|| (words.next() == Some("as")).then(|| words.next()).flatten()).flatten()
-        });
-        alias.map(str::to_string).unwrap_or_else(|| path.rsplit('.').next().unwrap_or(path).to_string())
+        self.sources.file_of(at.start).imported_as(path)
     }
 
     pub(super) fn import_place(&self, at: Span, path: &str) -> Span {
-        let file = self.sources.file_of(at.start);
-        let mut place = None;
-        let mut offset = 0;
-        for line in file.text.split_inclusive('\n') {
-            if let Some(written) = line.strip_prefix("import ") {
-                if written.trim() > path {
-                    place = Some(offset);
-                    break;
-                }
-                place = Some(offset + line.len());
-            }
-            offset += line.len();
-        }
-        let place = file.base + place.unwrap_or(0) as u32;
-        Span::new(place, place)
+        self.sources.file_of(at.start).import_place(path)
     }
 
     /// `main` used as a value or called: where the program starts, whose
