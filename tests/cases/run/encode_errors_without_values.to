@@ -1,0 +1,51 @@
+// No error of a format that cannot write a value quotes it: its type may be
+// secret, and an error goes to a log. Each says what does not fit, and where.
+import std.cbor
+import std.console
+import std.messagepack
+import std.serialization
+import std.toml
+
+@secret
+type Count = UInt
+
+type Held = {
+    count: Count
+}
+
+/// A text the program gives as a date.
+type Moment = {
+    text: String
+}
+
+impl serialization.Encode for Moment {
+    fn encode[S: serialization.Sink](self, out: S) {
+        out.dateTime(self.text)
+    }
+}
+
+@secret
+type Wide = UInt128
+
+fn main() {
+    let held = Held { count: Count(UInt.Max) }
+    let wide = ["wide": Wide(UInt128.Max)]
+    let moments = ["at": Moment { text: "hunter2" }]
+    console.println("{toml.encode(held).map(_ => "written")}")
+    console.println(
+        "{recover { messagepack.encode(wide) }.map(_ => "written").mapErr(crash => crash.message)}",
+    )
+    console.println("{toml.encode(moments).map(_ => "written")}")
+    console.println(
+        "{recover { messagepack.encode(moments) }.map(_ => "written").mapErr(crash => crash.message)}",
+    )
+    console.println(
+        "{recover { cbor.encode(moments) }.map(_ => "written").mapErr(crash => crash.message)}",
+    )
+}
+
+// expect-stdout: err(an integer does not fit in TOML, whose integers have 64 bits with a sign at $.count)
+// expect-stdout: err(MessagePack cannot be written: an integer does not fit in MessagePack, whose integers have 64 bits)
+// expect-stdout: err(a text given as a date or a time is not one of TOML's at $.at)
+// expect-stdout: err(MessagePack cannot be written: a text given as a date and time is not one)
+// expect-stdout: err(CBOR cannot be written: a text given as a date and time is not one)

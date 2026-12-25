@@ -20342,6 +20342,10 @@ The path of the error names the keys that lead to the value, those of a map too,
 and the name of a variant that carries data, which is a key: without them it
 would not say where. A key given twice is told by the path alone.
 
+An error of writing says no more: that an integer does not fit in TOML, or a text
+given as a date is not one, and where. Those of MessagePack and CBOR end the
+program, so the value went to its standard error.
+
 Refused: to quote the value unless its type is secret. It takes a flag through
 every `Source`, or a second trait, for a text that helps little, as the line and
 the column say where to look.

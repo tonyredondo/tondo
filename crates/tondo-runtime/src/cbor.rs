@@ -715,7 +715,7 @@ pub unsafe extern "C" fn tondo_rt_cbor_write_datetime(object: *mut NativeObject,
     let value = unsafe { str_text(&value) };
     let Some((seconds, nanos)) = crate::civil::parse(value) else {
         if let Some(mut writer) = writer(object) {
-            writer.fail(format!("`{value}` is not a date and time"));
+            writer.fail("a text given as a date and time is not one".into());
         }
         return;
     };

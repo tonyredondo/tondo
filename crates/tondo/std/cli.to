@@ -475,6 +475,8 @@ fn members(
             fail CliError { message: recordHelp(specs.concat(shared), docs, path), help: true }
         }
         if not plain and arg == "--" {
+            // What follows may be the rest of a secret value all the same.
+            last = after
             match rest {
                 some(spec) => {
                     written[spec.field] = (written.get(spec.field) ?? []).concat(args.drop(index))
@@ -502,7 +504,7 @@ fn members(
                         let known = options.map(spec => "--{spec.name}")
                         fail usageError(
                             path,
-                            "unknown option `--{name}`{suggested("--{name}", known)}",
+                            "{unread("unknown option", "--{name}", after)}{suggested("--{name}", known)}",
                             usage,
                         )
                     }
@@ -549,7 +551,11 @@ fn members(
                     some(spec) => (spec, true)
                     none => match shared.find(spec => spec.short == some(letter)) {
                         some(spec) => (spec, false)
-                        none => fail usageError(path, "unknown option `-{letter}`", usage)
+                        none => fail usageError(
+                            path,
+                            unread("unknown option", "-{letter}", after),
+                            usage,
+                        )
                     }
                 }
                 last = secretName(spec)

@@ -420,7 +420,7 @@ pub unsafe extern "C" fn tondo_rt_toml_write_number(object: *mut NativeObject, d
         (Ok(value), _) => scalar(object, Value::from(value)),
         (Err(_), Some(_)) => {
             if let Some(mut writer) = writer(object) {
-                writer.fail(format!("{text} does not fit in TOML, whose integers have 64 bits with a sign"));
+                writer.fail("an integer does not fit in TOML, whose integers have 64 bits with a sign".into());
             }
         }
         (Err(_), None) => scalar(object, Value::from(crate::text::parse_float(text).unwrap_or(0.0))),
@@ -444,7 +444,7 @@ pub unsafe extern "C" fn tondo_rt_toml_write_datetime(object: *mut NativeObject,
         Ok(datetime) => scalar(object, Value::from(datetime)),
         Err(_) => {
             if let Some(mut writer) = writer(object) {
-                writer.fail(format!("`{written}` is not a TOML date or time"));
+                writer.fail("a text given as a date or a time is not one of TOML's".into());
             }
         }
     }
