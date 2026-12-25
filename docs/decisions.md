@@ -20299,10 +20299,12 @@ A server with a key made for the occasion opened it in a run.
 Now neither driver sends it so. The opening fails with `ErrorKind.Connection`
 before anything of the password leaves, and says what to write. It goes as
 before over TLS, which always verifies the server; to a server on this machine,
-which no network reaches; and where the URL says `sslmode=disable` or
-`ssl-mode=disabled`: who writes it trusts the network, and nobody on the way can
-write it. Our TLS refuses a certificate made by the server itself, as those of a
-MySQL in a private network, and without that way out they would need an authority.
+which no network reaches, and which is told by the address that the connection
+reached too, as the name `localhost` may lead elsewhere; and where the URL says
+`sslmode=disable` or `ssl-mode=disabled`: who writes it trusts the network, and
+nobody on the way can write it. Our TLS refuses a certificate made by the server
+itself, as those of a MySQL in a private network, and without that way out they
+would need an authority.
 
 The other methods send a hash made with a number of the server's, from which the
 password does not come out but by guessing: SCRAM-SHA-256 and MD5 in PostgreSQL,

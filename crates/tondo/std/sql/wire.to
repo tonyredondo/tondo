@@ -281,13 +281,19 @@ fn reached(settings: Settings): __net.Stream ! SqlError {
 
 /// Whether to ask for TLS: unless the URL says `disable`, and for a server
 /// on this machine, which no network reaches, only when it says `require`.
-fn tlsWanted(settings: Settings): Bool {
-    settings.tls == "require" or (settings.tls == "prefer" and not settings.isLocal())
+fn tlsWanted(settings: Settings, plain: __net.Stream): Bool {
+    settings.tls == "require" or (settings.tls == "prefer" and not settings.isLocal(plain))
 }
 
-/// Whether the server is on this machine, which no network reaches.
-fn Settings.isLocal(self): Bool {
-    self.host == "localhost" or (__net.ip(self.host).map(ip => ip.isLoopback()) ?? false)
+/// Whether the server is on this machine, which no network reaches: the URL
+/// says so and `plain` went there, as `localhost` may lead to another one, by
+/// a hosts file or by an answer of DNS that anyone on the way can forge.
+fn Settings.isLocal(self, plain: __net.Stream): Bool {
+    (self.host == "localhost" or loops(self.host)) and loops(plain.remoteAddress().ip)
+}
+
+fn loops(address: String): Bool {
+    __net.ip(address).map(ip => ip.isLoopback()) ?? false
 }
 
 /// Why the password does not go to this server without TLS, neither in clear
@@ -295,8 +301,8 @@ fn Settings.isLocal(self): Bool {
 /// send one too; `none` where it may: on this machine, or with a URL that
 /// gives TLS up. That a server refuses TLS is no reason, as anyone on the way
 /// can refuse it.
-fn Settings.exposed(self): SqlError? {
-    if self.tls == "disable" or self.isLocal() {
+fn Settings.exposed(self, plain: __net.Stream): SqlError? {
+    if self.tls == "disable" or self.isLocal(plain) {
         return none
     }
     lost(

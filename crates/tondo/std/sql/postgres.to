@@ -53,8 +53,8 @@ fn connectPostgres(url: String): Connection ! SqlError {
     let settings = settingsOf(url, 5432)?
     let plain = reached(settings)?
     var stream = plain
-    var exposed = settings.exposed()
-    if tlsWanted(settings) {
+    var exposed = settings.exposed(plain)
+    if tlsWanted(settings, plain) {
         // SSLRequest, 1234 5679, which the server answers with `S` or `N`.
         let asking = Wire.of(plain, settings.opening)
         asking.send(bigEndianBytes(8, 4).concat(bigEndianBytes(80877103, 4)))?
