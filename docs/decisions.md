@@ -20248,8 +20248,9 @@ each wait had ten seconds again.
 
 No limit of time stops a computation, so what the server says of its size is
 bounded by itself: up to 10,000,000 iterations of SCRAM, whose default in
-PostgreSQL is 4,096 and which take some two seconds. Past them the opening
-fails and says the limit and the number that the server asked for.
+PostgreSQL is 4,096 and which take some two seconds, and up to an RSA key of
+8,192 bits with an exponent of 64 in MySQL. Past them the opening fails and
+says the limit, with the number of iterations that the server asked for.
 
 A length, a count or an offset that does not fit in what the server sent is
 `ErrorKind.Connection`, "the server sent … that does not read", while it opens

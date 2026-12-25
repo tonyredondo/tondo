@@ -1115,6 +1115,11 @@ fn signedLittle(bytes: Array[Byte], at: Int, count: Int): Int {
     (unsigned(bytes, at, count) << spread) >> spread
 }
 
+/// The largest key of the server's that seals a password, in bytes.
+const MostModulusBytes: Int = 1024
+
+const MostExponentBytes: Int = 8
+
 /// The bytes sealed with RSA-OAEP and SHA-1 for the public key of a PEM, as
 /// MySQL takes a password without TLS.
 fn rsaSealed(pem: String, message: Array[Byte]): Array[Byte] ! SqlError {
@@ -1144,14 +1149,23 @@ fn rsaSealed(pem: String, message: Array[Byte]): Array[Byte] ! SqlError {
     at += modulusLength
     let exponentLength = derEntered(der, var at, 0x02)
     let exponentBytes = der.slice(at, at + exponentLength) ?? []
+    // Without the zero that keeps a number positive.
+    let sizeOf = (number: Array[Byte]): Int {
+        if number.get(0) == Byte(0u8) { number.length() - 1 } else { number.length() }
+    }
+    let size = sizeOf(modulusBytes)
+    // Nothing stops the power once it began.
+    if size > MostModulusBytes or sizeOf(exponentBytes) > MostExponentBytes {
+        fail lost(
+            "the server's RSA key is too large: tondo takes a modulus of up to {MostModulusBytes * 8} bits and an exponent of up to {MostExponentBytes * 8}",
+        )
+    }
+    if (modulusBytes.get(modulusBytes.length() - size) ?? Byte(0u8)) == Byte(0u8) {
+        fail unreadable
+    }
     let (modulus, exponent) = match (bigIntOf(modulusBytes), bigIntOf(exponentBytes)) {
         (some(n), some(e)) => (n, e)
         _ => fail unreadable
-    }
-    // The modulus without the zero that keeps it positive.
-    var size = modulusBytes.length()
-    if modulusBytes.get(0) == Byte(0u8) {
-        size -= 1
     }
     let hashLength = 20
     if message.length() > size - 2 * hashLength - 2 {
@@ -1204,6 +1218,9 @@ fn derEntered(der: Array[Byte], at: var Int, tag: Int): Int {
         return first
     }
     let count = first - 128
+    if count > 4 {
+        return -1
+    }
     let length = bigEndian(der, at, count) & 0xffffffff
     at += count
     length

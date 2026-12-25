@@ -3,6 +3,7 @@
 // for ever or ask for work without end. The bytes are sent whatever the
 // client says, but for the nonce of SCRAM.
 import std.console
+import std.encoding
 import std.net
 import std.sql
 
@@ -154,6 +155,21 @@ fn column(kind: Int): Array[Byte] {
     )
 }
 
+fn der(tag: Int, body: Array[Byte]): Array[Byte] {
+    joined([bytes([tag, 0x83]), big(body.length(), 3), body])
+}
+
+/// The server's answers up to its RSA key, of these numbers.
+fn sealing(modulus: Array[Byte], exponent: Array[Byte]): Array[Byte] {
+    let key = der(0x30, der(0x02, modulus).concat(der(0x02, exponent)))
+    let whole = der(0x30, der(0x30, []).concat(der(0x03, bytes([0]).concat(key))))
+    let pem =
+        "-----BEGIN PUBLIC KEY-----\n{encoding.base64Encode(whole)}\n-----END PUBLIC KEY-----\n"
+    joined(
+        [packet(0, greeting()), packet(2, bytes([1, 4])), packet(4, bytes([1]).concat(pem.bytes()))],
+    )
+}
+
 type Answer = {
     what: String
     sent: Array[Byte]
@@ -199,6 +215,24 @@ fn greetings(): Array[Answer] {
     all
 }
 
+fn keys(): Array[Answer] {
+    let modulus = bytes([0]).concat(bytes([0xc3]).repeat(256))
+    let exponent = bytes([1, 0, 1])
+    [
+        ("a modulus of 1,025 bytes", bytes([0]).concat(bytes([0xc3]).repeat(1025)), exponent),
+        ("an exponent of 9 bytes", modulus, bytes([0xc3]).repeat(9)),
+        ("a modulus of zeros", bytes([0]).repeat(256), exponent),
+        ("no modulus", bytes([]), exponent),
+        // It is sealed, and the server says no more.
+        ("a key that serves", modulus, exponent),
+    ].map(
+        (each) {
+            let (what, n, e) = each
+            Answer { what, sent: sealing(n, e) }
+        },
+    )
+}
+
 fn fromMysql(): Array[Answer] {
     let huge = joined([bytes([254]), little(Int.Max, 8)])
     let text = column(253)
@@ -231,7 +265,7 @@ fn main(): !net.NetError {
         tried(answer.what, "postgres", answer.sent)?
     }
     tried("iterations", "postgres", [], challenge: "s=c2FsdHNhbHQ=,i=4294967295")?
-    for answer in greetings().concat(fromMysql()) {
+    for answer in greetings().concat(keys()).concat(fromMysql()) {
         tried(answer.what, "mysql", answer.sent)?
     }
 }
@@ -260,6 +294,11 @@ fn main(): !net.NetError {
 // expect-stdout: a greeting of 28 bytes: Connection: the server sent a greeting that does not read
 // expect-stdout: a greeting of 40 bytes: Connection: server: the server closed the connection
 // expect-stdout: no nonce: Connection: the server sent an authentication that does not read
+// expect-stdout: a modulus of 1,025 bytes: Connection: the server's RSA key is too large: tondo takes a modulus of up to 8192 bits and an exponent of up to 64
+// expect-stdout: an exponent of 9 bytes: Connection: the server's RSA key is too large: tondo takes a modulus of up to 8192 bits and an exponent of up to 64
+// expect-stdout: a modulus of zeros: Connection: the server's public key does not read
+// expect-stdout: no modulus: Connection: the server's public key does not read
+// expect-stdout: a key that serves: Connection: server: the server closed the connection
 // expect-stdout: text: [fine]
 // expect-stdout: a column's name of 2^63: Connection: the server sent a packet that does not read
 // expect-stdout: a catalog of 2^63: Connection: the server sent a packet that does not read
