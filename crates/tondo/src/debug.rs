@@ -8,6 +8,7 @@ use crate::lexer::{self, CommandPiece, Kw, StrPart, Tok};
 use crate::observe::{self, Program, Whose};
 use crate::source::{SourceFile, SourceMap, Span};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -576,6 +577,7 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
         checkpoints: Vec::new(),
         piped: false,
         held,
+        last: HashMap::new(),
     });
     let attached = session.answer()?;
     if let Some(error) = attached["error"].as_str() {
@@ -1106,6 +1108,9 @@ pub(crate) struct Replaying {
     pub(crate) test: Option<u32>,
     /// The copy of the program a recording of the end of a run starts at.
     held: Option<Checkpoint>,
+    /// The last change of a binding before a probe, by its frame and its name, or that it
+    /// has none, and the last probe it is known for: it is the same from any between.
+    last: HashMap<(String, String), (u64, Option<Value>)>,
 }
 
 /// A process of a replay: one the debugger started, or one a checkpoint
@@ -1464,7 +1469,17 @@ impl Replaying {
     pub(crate) fn for_editor(dir: PathBuf, root: PathBuf) -> Replaying {
         let test = replayed_test(&dir);
         let held = held_copy(&dir).ok().flatten();
-        Replaying { dir, root, settings: Vec::new(), current: None, checkpoints: Vec::new(), piped: true, test, held }
+        Replaying {
+            dir,
+            root,
+            settings: Vec::new(),
+            current: None,
+            checkpoints: Vec::new(),
+            piped: true,
+            test,
+            held,
+            last: HashMap::new(),
+        }
     }
 
     /// The probes the checkpoints are at.
@@ -1552,15 +1567,38 @@ impl Replaying {
         let Ok(anchors) = read.iter().map(|name| anchor(here, name)).collect::<Result<Vec<_>, _>>() else {
             return Value::Array(Vec::new());
         };
+        // A line of a loop reads again what was set before it, as the end of its range,
+        // which is looked for once: what is known for a probe is for all from the change
+        // on, and for a later one if none is found from there on.
+        let bindings: Vec<(String, String)> = anchors.into_iter().zip(read).collect();
+        let known_from = |last: &HashMap<_, (u64, Option<Value>)>, index: usize, at: u64| {
+            let (until, change) = last.get(&bindings[index])?;
+            let from = change.as_ref().and_then(|c| c["tick"].as_u64()).unwrap_or(0);
+            (from < to && at <= *until).then(|| change.clone())
+        };
+        let mut found: Vec<Option<Option<Value>>> =
+            (0..bindings.len()).map(|index| known_from(&self.last, index, to)).collect();
+        let mut sent = None;
         // From the nearest checkpoint before the line; a binding whose last
-        // change came before that checkpoint, from the start.
-        let nearest = self.bases(to, false)[0];
-        let mut causes = Vec::new();
-        for base in std::iter::once(nearest).chain(nearest.map(|_| None)) {
+        // change came before that checkpoint, from one twice as far back or
+        // more, and so on to the start.
+        let mut back = 0;
+        for base in self.bases(to, false) {
+            if found.iter().all(Option::is_some) && (sent.is_some() || !receives) {
+                break;
+            }
+            if let Some((tick, _)) = base {
+                if to - tick < back * 2 {
+                    continue;
+                }
+                back = to - tick;
+            }
             let Ok((running, mut scan)) = self.start(base, u64::MAX, true) else { continue };
-            let found = (|| -> Result<Value, String> {
+            let missing: Vec<usize> = (0..bindings.len()).filter(|&index| found[index].is_none()).collect();
+            let tracked = (|| -> Result<Value, String> {
                 ask(&mut scan, "track")?;
-                for (name, anchor) in read.iter().zip(&anchors) {
+                for &index in &missing {
+                    let (anchor, name) = &bindings[index];
                     ask(&mut scan, &format!("track {anchor} {name}"))?;
                 }
                 ask(&mut scan, &format!("scan {to}"))?;
@@ -1576,39 +1614,38 @@ impl Replaying {
             })();
             running.end();
             self.gather_ended(&mut scan);
-            let found = found.unwrap_or_default();
+            let tracked = tracked.unwrap_or_default();
             // The last change of each before the line, by the line before it.
-            causes = found["tracked"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|followed| {
-                    known(followed).ok()?;
-                    let changes = followed["changes"].as_array()?;
-                    let change = changes.iter().rev().find(|c| c["tick"].as_u64().is_some_and(|t| t < to))?;
-                    Some(serde_json::json!({
-                        "name": followed["expression"], "value": change["value"], "at": change["at"], "tick": change["tick"],
-                    }))
-                })
-                .collect();
+            for (&index, followed) in missing.iter().zip(tracked["tracked"].as_array().into_iter().flatten()) {
+                let (Ok(_), Some(changes)) = (known(followed), followed["changes"].as_array()) else { continue };
+                let change = changes.iter().rev().find(|c| c["tick"].as_u64().is_some_and(|t| t < to));
+                found[index] = match (change, base) {
+                    (Some(change), _) => Some(Some(serde_json::json!({
+                        "name": bindings[index].1, "value": change["value"], "at": change["at"], "tick": change["tick"],
+                    }))),
+                    // What the line at the checkpoint changed, this replay does not tell.
+                    // One with no first value is of a frame that it could not follow.
+                    (None, Some((from, _))) => changes.first().and_then(|first| {
+                        known_from(&self.last, index, from + 1)
+                            .filter(|known| known.as_ref().is_none_or(|known| known["value"] == first["value"]))
+                    }),
+                    (None, None) => Some(None),
+                };
+                if let Some(change) = &found[index] {
+                    self.last.insert(bindings[index].clone(), (to, change.clone()));
+                }
+            }
             // What the line received: where it was sent from. A line that
             // waited for it started again once it came.
-            let received = found["received"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .rev()
-                .find(|r| r["at"] == at && r["tick"].as_u64().is_some_and(|t| t <= to));
-            if let Some(from) = received.map(|r| &r["from"]) {
-                causes.push(serde_json::json!({
+            sent = sent.or_else(|| {
+                let mut received = tracked["received"].as_array()?.iter().rev();
+                let from = &received.find(|r| r["at"] == at && r["tick"].as_u64().is_some_and(|t| t <= to))?["from"];
+                Some(serde_json::json!({
                     "name": "what it received", "received": true, "at": from["at"], "tick": from["tick"], "task": from["task"],
-                }));
-            }
-            if causes.len() == read.len() + usize::from(receives) {
-                break;
-            }
+                }))
+            });
         }
-        Value::Array(causes)
+        Value::Array(found.into_iter().flatten().flatten().chain(sent).collect())
     }
 
     /// `first <condition>` or `last <condition>` in a replay: the probe of
@@ -2154,13 +2191,33 @@ pub fn compared(first: &Path, second: &Path) -> Result<Value, String> {
     }))
 }
 
+/// The probe and the task of the last line that a recorded run ran.
+fn last_line(replaying: &Replaying) -> Result<(u64, u64), String> {
+    let (running, mut scan) = replaying.start(None, u64::MAX, true)?;
+    let found = ask(&mut scan, "trail").and_then(|_| scanned_to_end(&mut scan));
+    running.end();
+    let ended = &found?["ended"];
+    ended["tick"].as_u64().zip(ended["task"].as_u64()).ok_or("the end of the run has no lines of the program".into())
+}
+
+/// How many probes before the end of a run its report keeps a copy of the
+/// replay, from which it looks for where the values came from: most came from
+/// the last lines, and a replay from the start takes as long as the run. By
+/// probes and not by time, so that a recording always has the same report.
+const COPIES: [u64; 3] = [1 << 21, 1 << 18, 1 << 15];
+
 /// The program at the last probe of a recorded run, where `task` ended it:
 /// where it is, its moment, and the origins of the first bindings its line
 /// reads, each found by replays.
-fn end_at(dir: &Path, tick: u64, task: u64) -> Result<(String, Value, Vec<Value>), String> {
-    let mut replaying = Replaying::for_editor(dir.to_path_buf(), PathBuf::new());
+fn end_at(replaying: &mut Replaying, tick: u64, task: u64) -> Result<(String, Value, Vec<Value>), String> {
     let (running, mut there) = replaying.start(None, u64::MAX, true)?;
     let found = (|| {
+        let from = ask(&mut there, "tick")?["tick"].as_u64().unwrap_or(0);
+        for at in COPIES.iter().filter_map(|back| tick.checked_sub(*back)).filter(|&at| at > from) {
+            ask(&mut there, &format!("seek {at}"))?;
+            there.next_event()?;
+            replaying.keep(&mut |command| ask(&mut there, command));
+        }
         ask(&mut there, &format!("seek {tick}"))?;
         let stop = there.next_event()?;
         let at = stop["stopped"]["at"].as_str().unwrap_or_default().to_string();
@@ -2186,10 +2243,11 @@ fn end_at(dir: &Path, tick: u64, task: u64) -> Result<(String, Value, Vec<Value>
 /// `report.json` and `report.txt` of the recording.
 pub fn write_report(dir: &Path) -> Result<PathBuf, String> {
     read_sources_of(dir);
-    let trail = trail_of(dir)?;
-    let last = trail.iter().filter_map(|(&task, lines)| lines.last().map(|line| (line.0, task))).max();
-    let (tick, task) = last.ok_or("the end of the run has no lines of the program")?;
-    let (at, there, origins) = end_at(dir, tick, task)?;
+    let mut replaying = Replaying::for_editor(dir.to_path_buf(), PathBuf::new());
+    let (tick, task) = last_line(&replaying)?;
+    let ended = end_at(&mut replaying, tick, task);
+    replaying.end();
+    let (at, there, origins) = ended?;
     let report =
         serde_json::json!({ "task": task, "tick": tick, "at": at, "frames": there["frames"], "origins": origins });
     let mut text = format!("the run ended in task {task}, at {at} (probe {tick})\n");

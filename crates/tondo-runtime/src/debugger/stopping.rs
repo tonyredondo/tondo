@@ -1973,7 +1973,9 @@ pub(super) struct Tracked {
     /// Where each line of the program's code that runs goes: its task, its
     /// probe and its site, which another run of the program compares.
     pub(super) trail: Option<std::io::BufWriter<std::fs::File>>,
-    /// What went wrong writing it, which the scan says when it ends.
+    /// The last line of the program's code that ran: its probe and its task.
+    pub(super) ended: Option<(u64, u64)>,
+    /// What went wrong writing the trail, which the scan says when it ends.
     pub(super) trail_failed: Option<String>,
     /// The calls of a function, as `calls` asks.
     pub(super) calls: Option<Calls>,
@@ -2095,12 +2097,15 @@ pub(crate) fn joined(join: usize) {
 
 /// A frame as another replay of the same run finds it, where addresses
 /// may differ: its task, how far its frame is from the top of the task's
-/// stack, and its function; and where it is while it lives.
+/// stack, and its function; and where it is while it lives. One of a task whose
+/// stack did not read as the scan began may have been there already (`unread`): it is
+/// followed only once a line of the task shows that it is not.
 pub(super) struct Anchor {
     pub(super) task: u64,
     pub(super) depth: usize,
     pub(super) function: usize,
     pub(super) live: Option<usize>,
+    pub(super) unread: bool,
 }
 
 impl Anchor {
@@ -2111,7 +2116,21 @@ impl Anchor {
         else {
             return None;
         };
-        Some(Anchor { task, depth: depth as usize, function: function as usize, live: None })
+        Some(Anchor { task, depth: depth as usize, function: function as usize, live: None, unread: false })
+    }
+
+    /// Finds the frame where the program is stopped, as a scan begins: what it holds
+    /// there came before the scan, also when the first line that runs is of a call it
+    /// is in.
+    fn find(&mut self, table: &Table) {
+        let state = state();
+        let held = stop_of(&state, self.task);
+        self.unread = held.is_none() && state.stopped.is_some() && crate::tasks::alive_ids().contains(&self.task);
+        drop(state);
+        let Some(held) = held else { return };
+        let there =
+            |f: &Frame| f.function == Some(self.function) && held.bounds.1.checked_sub(f.pointer) == Some(self.depth);
+        self.live = frames(table, &held).iter().find(|frame| there(frame)).map(|frame| frame.pointer);
     }
 }
 
@@ -2213,12 +2232,16 @@ pub(super) fn tracking(table: &Table, here: Stop, tick: u64) {
         let depth = *depth
             .get_or_insert_with(|| crate::tasks::stack_bounds().map_or(0, |(_, high)| high).wrapping_sub(here.frame));
         if depth == anchor.depth && function == Some(anchor.function) {
+            if anchor.unread {
+                continue;
+            }
+            // Another call: what it holds is its own, though it is the same.
             if anchor.live.is_none() {
-                followed.current = 0;
+                (followed.current, followed.last) = (0, None);
             }
             anchor.live = Some(here.frame);
         } else if depth <= anchor.depth {
-            anchor.live = None;
+            (anchor.live, anchor.unread) = (None, false);
         }
     }
     // A value changes between two lines of the program's code, of any task:
@@ -2226,6 +2249,7 @@ pub(super) fn tracking(table: &Table, here: Stop, tick: u64) {
     if table.sites.get(site).is_none_or(Site::generated) {
         return;
     }
+    tracked.ended = Some((tick, task));
     if let Some(trail) = tracked.trail.as_mut() {
         let _outside = crate::replay::Outside::enter();
         let line = [task, tick, site as u64].map(u64::to_le_bytes).concat();
@@ -2288,6 +2312,11 @@ pub(super) fn tracking(table: &Table, here: Stop, tick: u64) {
 /// `track <frame> <expression>`, `count <file>:<line> [<expression>]` and
 /// `tracked`: what the next scan follows, and what it found.
 pub(super) fn track(table: &Table, word: &str, rest: &str) -> Result<String, String> {
+    // Found before the lock below, which a thread may hold as it asks for the state's.
+    let mut anchor = rest.split_once(' ').filter(|_| word == "track").and_then(|(anchor, _)| Anchor::parse(anchor));
+    if let Some(anchor) = anchor.as_mut() {
+        anchor.find(table);
+    }
     let mut tracked = TRACKED.lock().unwrap_or_else(|e| e.into_inner());
     match word {
         // Where the values tasks receive come from, as the next scan goes.
@@ -2297,9 +2326,9 @@ pub(super) fn track(table: &Table, word: &str, rest: &str) -> Result<String, Str
             Ok("{\"tracking\":true}".into())
         }
         "track" => {
-            let (anchor, text) =
+            let (_, text) =
                 rest.split_once(' ').ok_or("track takes a frame, as `anchor` gives it, and an expression")?;
-            let anchor = Anchor::parse(anchor).ok_or("track takes a frame first, as `anchor` gives it")?;
+            let anchor = anchor.ok_or("track takes a frame first, as `anchor` gives it")?;
             let expr = expression::parse(text.trim()).map_err(|m| format!("the expression: {m}"))?;
             tools::listen(tools::FOLLOWING, true);
             tracked.get_or_insert_with(Tracked::default).followed.push(Followed {
@@ -2312,6 +2341,11 @@ pub(super) fn track(table: &Table, word: &str, rest: &str) -> Result<String, Str
                 current: 0,
             });
             Ok("{\"tracking\":true}".into())
+        }
+        // With no file, the last line alone (`ended`).
+        "trail" if rest.is_empty() => {
+            tracked.get_or_insert_with(Tracked::default);
+            Ok("{\"trailing\":true}".into())
         }
         "trail" => {
             let _outside = crate::replay::Outside::enter();
@@ -2411,7 +2445,14 @@ pub(super) fn track(table: &Table, word: &str, rest: &str) -> Result<String, Str
                 let at = calls.found.as_ref().map_or("null".to_string(), call);
                 format!(",\"calls\":[{}],\"call_at\":{at}", listed.join(","))
             });
-            Ok(format!("{{\"tracked\":[{}]{line}{calls},\"received\":[{}]}}", followed.join(","), received.join(",")))
+            let ended = found
+                .ended
+                .map_or(String::new(), |(tick, task)| format!(",\"ended\":{{\"tick\":{tick},\"task\":{task}}}"));
+            Ok(format!(
+                "{{\"tracked\":[{}]{line}{calls}{ended},\"received\":[{}]}}",
+                followed.join(","),
+                received.join(",")
+            ))
         }
     }
 }

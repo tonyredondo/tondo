@@ -21738,3 +21738,44 @@ Keeping every box, it did 22% more.
 Refused: a number of levels, and a length of the text past which no cell is shown. Both
 were tried, and an array of 3,000 `Ref`s then had `...` for its elements and `origins`
 of one of them named the loop that filled it.
+
+## The report of a run looks for its values near the end
+
+The report that `tondo run --record --last` leaves says where the values of the last
+line came from, and where those did, as `origins` does. Each of up to 24 lines took two
+replays from the start of what the recording kept, or more. A loop of 10 million turns
+whose last line shows what it computed had its report after 966 s.
+
+One replay goes to the end, and leaves a copy of itself 2^21, 2^18 and 2^15 probes
+before it. A line looks for the last change of what it reads from the nearest copy,
+then from the others and then from the start, and so finds what the loop's last turns
+set in the nearest. By probes and not by time, so that a recording always has the same
+report.
+
+That was not enough by itself: each turn of `for n in 0..rounds` reads `rounds`, which was
+set before every copy, and each line that asked went to the start for it. What is found
+for a binding of a frame holds at every line from its change to the one that asked, and
+at a later one when a replay from a copy between them finds no other. So the start is
+gone to once for each. The debugger's `why` and `origins` in a replay have it too.
+
+The user instructions of the whole `tondo run`, before and after, with the same report:
+
+| the last line reads | 1,000 turns | 300,000 | 10,000,000 |
+| --- | --- | --- | --- |
+| nothing | 0.5 G, 0.5 G | 1.9 G, 1.6 G | 48.9 G, 37.1 G |
+| what the loop computes | 1.3 G, 1.3 G | 107.2 G, 10.1 G | 3,629 G, 174 G |
+| what was set before it | 0.5 G, 0.5 G | 5.3 G, 6.1 G | 171.6 G, 170.4 G |
+
+Of those with 300,000 turns, the second started the program 35 times and does 5, and the
+third does 15% more: it looks in the copies first, and what it looks for is in none.
+
+A copy is most often within a call. A scan from one finds the frames it follows on the
+stacks as it begins, so that what the callers hold there is what they had, and no line of
+the call gave it. Where a stack does not read, the frame is not followed, and the line is
+looked for further back. The debugger had this fault after a `seek` into a call. And
+another call of a function holds its own arguments, though they are the same as in the one
+before: they came from the line that made it, where the first call of all was named.
+
+Refused: a budget of probes or of time for the report, past the 24 lines that `origins`
+looks at. What is left is one replay from the start for each value set long before the
+end, and one that is cut names no line for it.

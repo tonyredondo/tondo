@@ -14664,6 +14664,94 @@ fn main() {
     assert!(!report.contains("where `end` came from"), "{report}");
 }
 
+/// The report of a run longer than the copy of its replay kept nearest to its end
+/// says where a value set near the end came from, and one set before every copy,
+/// which it looks for from the start, once.
+#[test]
+fn a_report_finds_what_was_set_before_its_copies() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("report-copies");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "fn main() {
+    var first = 1
+    first += 6
+    let rounds = 200_000
+    var turns = 0
+    for n in 0..rounds {
+        turns = (turns + n) % 1_000_003
+    }
+    panic(\"{first} {turns}\")
+}
+";
+    std::fs::write(dir.join("long.to"), source).unwrap();
+    // Longer than the run, which is kept whole.
+    let mut ran = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let ran = ran.args(["run", "--record", "long", "--last", "1h", "long.to"]).current_dir(&dir).output().unwrap();
+    assert!(!ran.status.success());
+    let report = std::fs::read_to_string(dir.join("long/report.txt")).unwrap();
+    let from = |what: &str| report.lines().any(|line| line.contains(what));
+    assert!(from("`first` came from: `first` became 7 on this line, at long.to:3 in main"), "{report}");
+    assert!(from("`turns` came from: `turns` became 840003 on this line, at long.to:7 in main"), "{report}");
+    // The end of the loop's range, which every turn of it reads.
+    assert!(from("`rounds` was 200000, from long.to:4 in main"), "{report}");
+}
+
+/// The copies of the replay may be within a call: what its callers hold came from
+/// their own lines, and not from the one of the call that ran first after the copy. An
+/// argument that is the same in each call came from the line of its own.
+#[test]
+fn a_report_finds_what_the_callers_of_its_copies_set() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("report-callers");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "fn spin(rounds: Int): Int {
+    var turns = 0
+    for n in 0..rounds {
+        turns = (turns + n) % 1_009
+    }
+    turns
+}
+
+fn step(k: Int, m: Int): Int {
+    k + m
+}
+
+fn main() {
+    let base = 7
+    let early = step(base, 1)
+    let spun = spin(100_000)
+    let twice = [1, 2].map(n => n * base + spin(20_000))
+    let last = step(base, early)
+    let total = spun + base + twice[1] + last
+    panic(\"total {total}\")
+}
+";
+    std::fs::write(dir.join("call.to"), source).unwrap();
+    let mut ran = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let ran = ran.args(["run", "--record", "call", "--last", "1h", "call.to"]).current_dir(&dir).output().unwrap();
+    assert!(!ran.status.success());
+    let report = std::fs::read_to_string(dir.join("call/report.txt")).unwrap();
+    // Each place that a value of `name` came from, as the report has them.
+    let places = |name: &str| {
+        let was = format!("`{name}` was ");
+        let causes = report.lines().filter(|line| line.contains(&was));
+        let mut places: Vec<&str> =
+            causes.filter_map(|line| line.split("from call.to:").nth(1)?.split(" (").next()).collect();
+        places.dedup();
+        places
+    };
+    assert_eq!(places("base"), ["14 in main"], "{report}");
+    assert_eq!(places("spun"), ["6 in spin"], "{report}");
+    assert_eq!(places("twice"), ["17 in main"], "{report}");
+    assert_eq!(places("k"), ["18 in main", "15 in main"], "{report}");
+}
+
 /// A cell that refers to itself is shown once, and `...` where it comes again:
 /// the report of a failed run has it, and a replay's `locals` and `call` answer.
 /// Showing it had no end, and ended the program. Many cells that refer to each
