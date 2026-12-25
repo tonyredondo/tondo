@@ -377,22 +377,14 @@ pub(crate) fn sending() -> std::sync::MutexGuard<'static, ()> {
 
 /// The probe where a line starts: stops the task when the debugger asked
 /// for it here. In a live build, whether the frame is to restart: the
-/// statement after the probe then returns and calls its function again.
+/// statement after the probe then returns and calls its function again;
+/// and `begins` says that a statement starts there, as a line may start in
+/// the middle of one, where a reload stops nobody: a word, as a `bool`
+/// takes the program one instruction more to pass. One probe for both, as
+/// with two copies of this code the calls it makes were not inlined, and a
+/// debug build ran up to 29% more instructions.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize, alive: *const u64) -> u8 {
-    unsafe { line(site, addresses, alive, false) }
-}
-
-/// The probe where a line starts with a statement, in a live build: a line
-/// may start in the middle of one, where a reload stops nobody.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tondo_rt_live_line(site: i64, addresses: *const usize, alive: *const u64) -> u8 {
-    unsafe { line(site, addresses, alive, true) }
-}
-
-/// Inlined into each probe, as the frame above it is the program's.
-#[inline(always)]
-unsafe fn line(site: i64, addresses: *const usize, alive: *const u64, begins: bool) -> u8 {
+pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize, alive: *const u64, begins: i64) -> u8 {
     // The probes the program passes place a replay's calls: not those of
     // the code the debugger runs, to show a value or make a call.
     if crate::replay::on() && !showing() && CALLING.load(Ordering::Relaxed) != crate::tasks::current_id() {
@@ -401,7 +393,7 @@ unsafe fn line(site: i64, addresses: *const usize, alive: *const u64, begins: bo
     // A reload that converts values with identity stops every task at a
     // statement first: the rest of one under way would go on with the old
     // code, over what the reload converted.
-    if begins && crate::live::barrier() {
+    if begins != 0 && crate::live::barrier() {
         crate::live::park(site);
     }
     // A stop of the world, as a dump's, takes the thread here, where the

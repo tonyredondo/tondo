@@ -147,8 +147,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             // function without points has nowhere better.
             let points = &self.body.points;
             let begins = points.is_empty() || points.iter().any(|p| p.begins.0 as usize == self.block);
-            let probe = if begins && self.e.cg.live() { Rt::LiveLine } else { Rt::DebugLine };
-            self.probed = self.e.call_rt(probe, &[site, addresses, alive]);
+            let begins = self.e.fb.ins().iconst(types::I64, (begins && self.e.cg.live()) as i64);
+            self.probed = self.e.call_rt(Rt::DebugLine, &[site, addresses, alive, begins]);
             self.site_now = Some((site, self.e.cg.site_base() + index as u32));
             if !statement.is_default() {
                 self.e.fb.set_srcloc(statement);
