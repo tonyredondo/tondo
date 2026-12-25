@@ -290,7 +290,7 @@ impl<'a> Checker<'a> {
                 "`{}` cannot fail, but this propagates {}. {}",
                 f.name.name,
                 self.display(error),
-                self.enum_instead(&members, error)
+                self.enum_instead(&[], &members, error)
             );
             self.diags.error(code, at, message);
             return;

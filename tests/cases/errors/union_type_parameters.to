@@ -38,13 +38,17 @@ type Beta = {
     name: String
 }
 
-enum Failed[E] {
+enum Known[E] {
     E(E)
     Third(Third)
 }
 
-fn declared[E](f: fn(): Int ! E): Int ! Failed[E] {
+fn declared[E](f: fn(): Int ! E): Int ! Known[E] {
     f()?
+}
+
+fn lacking[E](f: fn(): Int ! E): Int ! (Beta | Known[E]) {
+    (within time.seconds(1) { f() })?
 }
 
 fn three[A, B](a: Join[Int ! A], b: Join[Int ! B], c: Join[Int ! Beta]): Int {
@@ -66,6 +70,7 @@ fn main() {}
 // expect-error: E1102 `B` is a type parameter
 // expect-error: E1301 `?` would propagate `E` but the function fails with `Third`. Declare an enum with a variant for each, `enum Failed[E] { E(E), Third(Third) }`, make `Failed[E]` the error of the function, and turn the error into it with `match`: `err(error) => fail Failed.E(error)`
 // expect-error: E1301 `silent` cannot fail, but this propagates `E | time.TimedOut`. Declare an enum with a variant for each, `enum Failed[E] { E(E), TimedOut(time.TimedOut) }`, make `Failed[E]` the error of the function, and turn each error into it with `match`: `err(E(error)) => fail Failed.E(error)`
-// expect-error: E1301 `?` would propagate `E` but the function fails with `Failed[E]`. Turn the error into it with `match`: `err(error) => fail Failed.E(error)`
+// expect-error: E1301 `?` would propagate `E` but the function fails with `Known[E]`. Turn the error into it with `match`: `err(error) => fail Known.E(error)`
+// expect-error: E1301 Turn each error into it with `match`: `err(E(error)) => fail Known.E(error)`, once the enum has a variant for `time.TimedOut`
 // expect-error: E1301 `enum Failed[A, B] { A(A), B(B), Beta(Beta), TimedOut(time.TimedOut) }`, make `Failed[A, B]` the error of the function
 // expect-error: E1102 or another of its members. Declare an enum with a variant for each

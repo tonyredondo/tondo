@@ -76,7 +76,7 @@ impl<'a> Checker<'a> {
                                 "`?` would propagate {} but the function fails with {}. {}",
                                 self.display(error),
                                 self.display(channel),
-                                self.enum_instead(&members, error)
+                                self.enum_instead(&declared, &members, error)
                             );
                             self.diags.error("E1301", span, message);
                             return Self::mk(hir::ExprKind::Try(Box::new(value)), ok, span);

@@ -3188,7 +3188,7 @@ fn the_enum_said_for_a_union_of_type_parameters_compiles() {
         std::fs::write(dir.join("main.to"), format!("{start}{code}\n")).unwrap();
         let (_, err, status) = tondo(&dir, &["check", "main.to"]);
         assert_eq!(status, 1, "{code}\n{err}");
-        let line = err.lines().find(|line| line.contains("`enum Failed[")).unwrap_or_else(|| panic!("{code}\n{err}"));
+        let line = err.lines().find(|line| line.contains("`enum Failed")).unwrap_or_else(|| panic!("{code}\n{err}"));
         let parts = line.split_once("`enum ").unwrap().1.split('`').step_by(2).map(String::from).collect::<Vec<_>>();
         assert_eq!(parts.len(), count, "{line}");
         parts
@@ -3207,6 +3207,8 @@ fn the_enum_said_for_a_union_of_type_parameters_compiles() {
             "(Beta | E | String | time.TimedOut)",
         ),
         ("trait Odd { fn odd(self): Int ! (Self | Third) }", "(Self | Third)"),
+        // The name is one that is free.
+        ("enum Failed { Nothing }\n\nfn own[E](f: fn(): Int ! E): Int ! (E | Third) { 1 }", "(E | Third)"),
     ] {
         let parts = said(code, 2);
         compiles(&format!("enum {}\n{}", parts[0], code.replace(union, &parts[1])));

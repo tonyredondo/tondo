@@ -560,7 +560,7 @@ impl<'a> Checker<'a> {
         }
         if self.types.param(ty).is_some() {
             let instead = match self.enum_of(members) {
-                Some((declared, used)) => format!(", `{declared}`, and write `{used}` here"),
+                Some((_, declared, used)) => format!(", `{declared}`, and write `{used}` here"),
                 None => String::new(),
             };
             let message = format!(
@@ -581,10 +581,10 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// What to write for an `error` that reaches a function whose errors would
-    /// be `members`, a union with a type parameter among them (9.5): an enum,
-    /// and how the error becomes one of it.
-    pub(super) fn enum_instead(&self, members: &[Ty], error: Ty) -> String {
+    /// What to write for an `error` that reaches a function that fails with
+    /// `declared`, whose errors would be `members`, a union with a type
+    /// parameter among them (9.5): an enum, and how the error becomes one of it.
+    pub(super) fn enum_instead(&self, declared: &[Ty], members: &[Ty], error: Ty) -> String {
         let parts = self.types.members(error).unwrap_or(std::slice::from_ref(&error));
         let part = parts.iter().copied().find(|&ty| self.types.param(ty).is_some()).unwrap_or(parts[0]);
         let shown = self.types.display(part);
@@ -592,32 +592,41 @@ impl<'a> Checker<'a> {
             1 => ("the error", "error".to_string()),
             _ => ("each error", format!("{shown}(error)")),
         };
-        // The function may fail with such an enum already.
-        let has = members.iter().find_map(|&ty| {
+        // The function may fail with such an enum already, which may lack
+        // some of them.
+        let holds = |ty: Ty, held: Ty| {
             let TyKind::Adt(id) = self.types.kind(ty) else { return None };
-            let adt = self.types.adt(*id);
-            let AdtKind::Enum(variants) = &adt.kind else { return None };
+            let AdtKind::Enum(variants) = &self.types.adt(*id).kind else { return None };
             let variant =
-                variants.iter().find(|v| matches!(&v.payload, Payload::Tuple(types) if types[..] == [part]))?;
-            Some(format!("{}.{}", self.types.display(ty).split('[').next().unwrap(), variant.name))
-        });
-        let (start, variant) = match (has, self.enum_of(members), self.variant_of(part)) {
-            (Some(variant), ..) => ("Turn".to_string(), variant),
-            (None, Some((declared, used)), Some(variant)) => (
+                variants.iter().find(|v| matches!(&v.payload, Payload::Tuple(types) if types[..] == [held]))?;
+            Some(format!("{}.{}", self.types.pattern_name(*id), variant.name))
+        };
+        if let Some((has, variant)) = declared.iter().find_map(|&ty| Some((ty, holds(ty, part)?))) {
+            let lacks = parts.iter().filter(|&&held| !declared.contains(&held) && holds(has, held).is_none());
+            let lacks: Vec<String> = lacks.map(|&held| self.display(held)).collect();
+            let add = match lacks.is_empty() {
+                true => String::new(),
+                false => format!(", once the enum has a variant for {}", lacks.join(", ")),
+            };
+            return format!("Turn {error} into it with `match`: `err({pattern}) => fail {variant}(error)`{add}");
+        }
+        let (start, variant) = match (self.enum_of(members), self.variant_of(part)) {
+            (Some((name, written, used)), Some(variant)) => (
                 format!(
-                    "Declare an enum with a variant for each, `{declared}`, make `{used}` the error of the function, and turn"
+                    "Declare an enum with a variant for each, `{written}`, make `{used}` the error of the function, and turn"
                 ),
-                format!("Failed.{variant}"),
+                format!("{name}.{variant}"),
             ),
             _ => return "Declare an enum with a variant for each, and turn the error into it with `match`".to_string(),
         };
         format!("{start} {error} into it with `match`: `err({pattern}) => fail {variant}(error)`")
     }
 
-    /// An enum with a variant for each of `members`, and its type where they
-    /// are; none when one of them does not say how to write its own: one made
-    /// of a type parameter, whose bounds it may need, or without a name.
-    fn enum_of(&self, members: &[Ty]) -> Option<(String, String)> {
+    /// An enum with a variant for each of `members`: its name, one that is
+    /// free, how it is declared, and its type where they are. None when one of
+    /// them does not say how to write its own: one made of a type parameter,
+    /// whose bounds it may need, or without a name.
+    fn enum_of(&self, members: &[Ty]) -> Option<(String, String, String)> {
         let (mut params, mut used, mut variants) = (Vec::new(), Vec::new(), Vec::<(String, String)>::new());
         for &ty in members {
             let (name, mut shown) = (self.variant_of(ty)?, self.types.display(ty));
@@ -628,14 +637,22 @@ impl<'a> Checker<'a> {
             } else if self.types.has_params(ty) {
                 return None;
             }
-            if name == "Failed" || variants.iter().any(|(other, _)| *other == name) {
+            if variants.iter().any(|(other, _)| *other == name) {
                 return None;
             }
             variants.push((name, shown));
         }
+        let last = |path: &str, name: &str| path.rsplit('.').next() == Some(name);
+        let taken = |name: &str| {
+            variants.iter().any(|(variant, _)| variant == name)
+                || self.type_names.keys().chain(self.trait_names.keys()).any(|path| last(path, name))
+        };
+        let mut names = std::iter::once("Failed".to_string()).chain((2..).map(|n| format!("Failed{n}")));
+        let failed = names.find(|name| !taken(name))?;
         let variants: Vec<String> = variants.iter().map(|(name, ty)| format!("{name}({ty})")).collect();
-        let declared = format!("enum Failed[{}] {{ {} }}", params.join(", "), variants.join(", "));
-        Some((declared, format!("Failed[{}]", used.join(", "))))
+        let declared = format!("enum {failed}[{}] {{ {} }}", params.join(", "), variants.join(", "));
+        let used = format!("{failed}[{}]", used.join(", "));
+        Some((failed, declared, used))
     }
 
     /// The variant of `enum_of` for `ty`, by the name of its type. `Self` is
