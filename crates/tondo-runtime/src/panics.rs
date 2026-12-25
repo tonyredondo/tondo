@@ -302,6 +302,8 @@ pub(crate) struct Record {
     /// Of a `defer` that a cancellation ran, kept while the function's others
     /// run: how deep in cleanups that function is.
     kept: Option<u32>,
+    /// Of one that a task of a test ended with, whether anybody heard of it.
+    unheard: Option<Arc<crate::testing::Unheard>>,
 }
 
 impl Record {
@@ -318,7 +320,7 @@ impl Record {
 
     /// One of the code that runs.
     fn new(panic: Panic, frames: String, stack: String) -> Record {
-        Record { panic, stack, frames, deadline: None, owner: None, copy: false, kept: None }
+        Record { panic, stack, frames, deadline: None, owner: None, copy: false, kept: None, unheard: None }
     }
 
     fn report(&self) -> String {
@@ -336,9 +338,20 @@ impl Record {
     /// Tells a panic that nothing takes any more as the program ends: a test
     /// build tells `tondo test`, where it prevails over a skip.
     fn tell(&self, suppressed: bool) {
+        if let Some(unheard) = &self.unheard {
+            unheard.heard();
+        }
         crate::testing::panic_data(&self.panic);
         if !crate::testing::terminal(&self.text(suppressed)) {
             self.print(false, suppressed);
+        }
+    }
+
+    /// It stops at a `recover` that does not give it (15.9).
+    fn stops_unread(&self) {
+        self.print(false, true);
+        if let Some(unheard) = &self.unheard {
+            unheard.suppressed();
         }
     }
 
@@ -486,6 +499,9 @@ pub(crate) fn owner_of_new() -> Option<Arc<Owner>> {
 /// stops. What the task's `Join` holds of it, and whether the `recover` has
 /// it: then only a wait finds it there, as it has no value to give.
 pub(crate) fn deliver(task: &Task, mut panic: Box<Record>) -> (Box<Record>, bool) {
+    if panic.unheard.is_none() && panic.deadline.is_none() {
+        panic.unheard = crate::testing::ended_in(&panic.panic, || panic.report());
+    }
     let Some(owner) = task.owner.as_ref().filter(|_| belongs(task)) else { return (panic, false) };
     // It waited for another task of the same `recover`, or of one around it,
     // which has the panic.
@@ -1280,7 +1296,7 @@ pub extern "C" fn tondo_rt_recover_leave() {
     let delivered = task.recovers.pop().and_then(|recovering| recovering.owner?.close());
     calm(task);
     match delivered {
-        Some(panic) if cancelled => panic.print(false, true),
+        Some(panic) if cancelled => panic.stops_unread(),
         Some(panic) => rethrow(panic, false),
         None => {}
     }
@@ -1310,9 +1326,16 @@ pub extern "C" fn tondo_rt_recover_catch() -> u8 {
     let passes = matches!(task.paused.last(), Some(Some(record)) if passes(task, record));
     if !passes {
         task.caught = task.paused.pop().flatten();
+        if let Some(unheard) = task.caught.as_ref().and_then(|panic| panic.unheard.as_ref()) {
+            // Nobody reads what the code of a cancelled task recovers (15.9).
+            match crate::tasks::cancelled_itself() && task.deferring == 0 {
+                true => unheard.suppressed(),
+                false => unheard.heard(),
+            }
+        }
     }
     if let Some(other) = stopped.and_then(|recovering| recovering.owner?.close()) {
-        other.print(false, true);
+        other.stops_unread();
     }
     calm(task);
     // One that goes on past the function that C called ends the program.
@@ -1630,11 +1653,11 @@ pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: 
     if location.starts_with("<std>/") {
         location = trace::caller().unwrap_or(location);
     }
-    let suppressed = PANICKING.fetch_add(1, Ordering::SeqCst) > 0;
     // `testing.skip(reason)` ends a test as skipped, unless cleanup runs:
     // the compiler gives a `defer` that skips itself the code, and one that
     // calls a function that skips shows it here. The end of another task, by
-    // a skip or a panic, is no cleanup of this one.
+    // a skip or a panic, is no cleanup of this one. It is no panic: one that
+    // comes after it is what fails the test, and nothing suppresses that one.
     if code == testing::SKIP && tasks::in_defer() {
         code = 2001;
         // It is a panic from here, as any that ends the program.
@@ -1644,6 +1667,7 @@ pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: 
         run_cleanups();
         tasks::end_all(0)
     }
+    let suppressed = PANICKING.fetch_add(1, Ordering::SeqCst) > 0;
     // An assertion's data are its condition and the sides it compared.
     if code == 7
         && let Some(message) = &message

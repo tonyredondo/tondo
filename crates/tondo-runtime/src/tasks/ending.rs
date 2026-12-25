@@ -319,6 +319,10 @@ fn cut_short(status: i32) -> ! {
         std::thread::park();
     }
     crate::replay::ends_with_its_status();
+    // A task that goes on may hold what this needs.
+    if crate::testing::ACTIVE.load(Ordering::Relaxed) {
+        while_it_goes(|| 0, crate::testing::tell_unheard);
+    }
     flush_what_goes();
     crate::terminal::give_back();
     crate::process::cancel_live();
@@ -460,6 +464,7 @@ pub(crate) fn ending() -> Option<i32> {
         super::stalls::here(super::stalls::Point::Cleaned);
         CLEANED.store(true, Ordering::SeqCst);
     }
+    crate::testing::tell_unheard();
     Some(status as i32)
 }
 

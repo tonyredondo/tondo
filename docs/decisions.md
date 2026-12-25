@@ -20568,3 +20568,46 @@ task, one past a limit, one of a panic, a wait with a timeout and a sleep.
   at both ends it reads those at the end, which are never more than the others
   for long, as the queue drops them once they are most. It reads the whole list
   where nobody waits for any, which is the deadlock.
+
+## A skip tells the panics of other tasks that nobody had
+
+A test ended as skipped though another of its tasks had panicked, where a
+`recover` was around both. The panic was lost in three places: in the `Join` of
+a frame that never returns, as those of a task that skips; in the `recover` of
+such a frame, which had the panic and had not taken it; and in a `recover` that
+the skip cancels, which wrote it as suppressed on the standard error.
+
+Any panic of a child prevails over a skip (testing 7.4), and the language gives
+it to the `recover` or to whoever waits (15.9). The runtime of a test therefore
+keeps every panic that a task ended with until somebody has it: a `recover`
+gives it to its code, or it is told. Once a skip ended the test and the cleanups
+are over, or their time is, those left are told, and the test fails with them.
+Where a panic goes and whom a skip cancels are as they were, and a program that
+is no test keeps nothing.
+
+- One that was let go of before the skip is not told: it was reported as
+  suppressed, and a test with no skip passes with it. The record of a panic, its
+  copies and the list share one mark, so what is in the list alone is gone.
+  Those gone leave the list as it fills, so a test with many keeps none.
+- What a cancelled task recovers outside of its cleanups nobody reads (15.9),
+  so it is told. A cleanup that recovers one has it.
+- The deadline of a `within` travels as a panic does and is none, and each test
+  starts with an empty list.
+
+Refused: to mend each of the three places. Each needs to know that a skip ends
+the program, and the next way to lose a panic would be a fourth.
+
+A skip counts among the panics that end the program no more. A panic of another
+task that came after one was told as "suppressed while unwinding", so its code
+was missing from the JSON report and a debugger did not stop there, though it
+was what failed the test. One in a cleanup of the skip itself is told as any
+other too, as it prevails.
+
+The task created first, which gives the reason, is the first of those that
+skip. Among the children of one task that is the order of evaluation. Tasks of
+different parents, as two grandchildren of the test, are created in an order
+that changes from run to run, and so may the reason that is told.
+
+`a_skip_hides_no_panic_of_another_task`,
+`a_skip_tells_no_panic_that_somebody_had` and
+`a_panic_after_a_skip_is_told_as_any_other` hold it.

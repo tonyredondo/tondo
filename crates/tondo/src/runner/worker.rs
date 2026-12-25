@@ -943,7 +943,8 @@ impl Session<'_> {
             }
             "panic-data" => self.panic_data = Some(text),
             "skip" | "panic" => {
-                let data = self.panic_data.take();
+                // A skip of another task may come between a panic and its data.
+                let data = if kind == "panic" { self.panic_data.take() } else { None };
                 if let Some(entry) = self.running.iter_mut().rev().find(|(o, _, _)| o.node == node) {
                     // The first terminal counts, but of several skips the last told;
                     // a panic while it cleans up wins over a skip.

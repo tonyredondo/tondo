@@ -16,8 +16,8 @@ use crate::{ArrayHeader, MapObject, Str, str_bytes};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::Write;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// A node of the tree, as the compiler lays it out.
@@ -58,6 +58,8 @@ struct Runner {
     location: Option<String>,
     /// The task whose skip was told, which ends the worker.
     skipped: Option<u64>,
+    /// The panics that tasks of the entry ended with (`ended_in`).
+    unheard: Vec<Arc<Unheard>>,
     /// Suites whose setup reached their members.
     reached: Vec<bool>,
     /// The tags of each entry.
@@ -150,6 +152,7 @@ pub unsafe extern "C" fn tondo_rt_test_start(table: *const Node, count: usize) {
         error: None,
         location: None,
         skipped: None,
+        unheard: Vec::new(),
         tags: HashMap::new(),
     };
     *RUNNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(runner);
@@ -224,6 +227,7 @@ pub unsafe extern "C" fn tondo_rt_test_members(members: *const Member, count: us
             r.running.push(node);
             r.error = None;
             r.location = None;
+            r.unheard.clear();
             r.reached[node as usize] = false;
             r.frame("start", node, b"");
             Some((member, node))
@@ -625,14 +629,15 @@ pub(crate) fn virtual_time(now: u64, automatic: u64, explicit: u64, settles: u64
 /// Gives `tondo test` the data of the panic it is about to be told of, as
 /// JSON, when it has any (testing 15.3).
 pub(crate) fn panic_data(panic: &crate::panics::Panic) {
-    if panic.data.is_empty() {
-        return;
-    }
-    let json = panic.data_json();
+    let Some(json) = data_of(panic) else { return };
     with(|r| {
         let node = r.current();
         r.frame("panic-data", node, json.as_bytes());
     });
+}
+
+fn data_of(panic: &crate::panics::Panic) -> Option<String> {
+    (!panic.data.is_empty()).then(|| panic.data_json())
 }
 
 /// Reports the panic that ends the worker; whether the process runs tests.
@@ -651,10 +656,85 @@ pub(crate) fn terminal(text: &str) -> bool {
 pub(crate) fn skips(task: u64, text: &str) {
     crate::fuzz::interrupted();
     with(|r| {
+        if r.skipped.is_none() {
+            forget_gone(&mut r.unheard);
+        }
         if r.skipped.is_none_or(|first| task < first) {
             r.skipped = Some(task);
             let node = r.current();
             r.frame("skip", node, text.as_bytes());
+        }
+    });
+}
+
+/// A panic that a task of a test ended with, for a skip to hide none (testing
+/// 7.4): the frames that would hear of it may never return, or be cancelled.
+/// Its record and the copies of it share this.
+pub(crate) struct Unheard {
+    node: u32,
+    text: String,
+    data: Option<String>,
+    /// A `recover` stopped it, or it was told.
+    heard: AtomicBool,
+}
+
+impl Unheard {
+    pub(crate) fn heard(&self) {
+        self.heard.store(true, Ordering::SeqCst);
+    }
+
+    /// It was told as suppressed, which is enough unless a skip ended the test.
+    pub(crate) fn suppressed(&self) {
+        with(|r| {
+            if r.skipped.is_none() {
+                self.heard();
+            }
+        });
+    }
+}
+
+/// Lets go of the panics that are nowhere any more: a `recover` had them, or
+/// they were told as suppressed.
+fn forget_gone(unheard: &mut Vec<Arc<Unheard>>) {
+    unheard.retain(|panic| Arc::strong_count(panic) > 1);
+}
+
+/// Room for one more, from those gone first: a test whose tasks end so by the
+/// thousand, each recovered, keeps none of them.
+fn makes_room(unheard: &mut Vec<Arc<Unheard>>) {
+    if unheard.len() == unheard.capacity() {
+        forget_gone(unheard);
+        unheard.reserve(unheard.len() + 8);
+    }
+}
+
+/// A task ended with `panic`, whose report is `text`: what its record keeps
+/// of it, in a process that runs tests.
+pub(crate) fn ended_in(panic: &crate::panics::Panic, text: impl FnOnce() -> String) -> Option<Arc<Unheard>> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return None;
+    }
+    let (text, data) = (text(), data_of(panic));
+    with(|r| {
+        let unheard = Arc::new(Unheard { node: r.current(), text, data, heard: AtomicBool::new(false) });
+        if r.skipped.is_none() {
+            makes_room(&mut r.unheard);
+        }
+        r.unheard.push(unheard.clone());
+        unheard
+    })
+}
+
+/// Once a skip ended the test and its tasks cleaned up: tells the panics that
+/// nobody heard of, which prevail over it.
+pub(crate) fn tell_unheard() {
+    with(|r| {
+        let left = if r.skipped.is_some() { std::mem::take(&mut r.unheard) } else { Vec::new() };
+        for panic in left.iter().filter(|panic| !panic.heard.load(Ordering::SeqCst)) {
+            if let Some(data) = &panic.data {
+                r.frame("panic-data", panic.node, data.as_bytes());
+            }
+            r.frame("panic", panic.node, panic.text.as_bytes());
         }
     });
 }
@@ -670,4 +750,26 @@ pub extern "C" fn tondo_rt_model_recording() -> u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_model_report(json: *const crate::Str) {
     report("model", unsafe { crate::str_bytes(&json) });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The panics that a test's tasks ended with are kept while somebody may
+    /// have them, and not after: 200,000 recovered in one test took 93 MB.
+    #[test]
+    fn the_panics_of_a_test_go_once_they_are_nowhere() {
+        let (mut unheard, mut held) = (Vec::new(), Vec::new());
+        for n in 0..10_000 {
+            makes_room(&mut unheard);
+            let panic = Arc::new(Unheard { node: 0, text: n.to_string(), data: None, heard: AtomicBool::new(false) });
+            unheard.push(panic.clone());
+            if n % 1_000 == 0 {
+                held.push(panic);
+            }
+        }
+        assert!(unheard.capacity() < 100, "room for {} panics is kept", unheard.capacity());
+        assert!(held.iter().all(|panic| unheard.iter().any(|other| Arc::ptr_eq(panic, other))), "one held is gone");
+    }
 }

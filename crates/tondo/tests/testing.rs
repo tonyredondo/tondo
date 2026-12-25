@@ -378,8 +378,10 @@ test handledOfAJobGivenOut {
         let line = format!("app::unit::app::{name} ... skipped: later");
         assert!(stdout.contains(&line), "missing {line:?} in {stdout}");
     }
-    let told = "suppressed while unwinding: panic[P0008]: explicit-panic: the cleanup fails";
+    let told = "panic[P0008]: explicit-panic: the cleanup fails";
     assert_eq!(stdout.matches(told).count(), 5, "one of each that fails, in {stdout}");
+    let suppressed = stdout.matches(&format!("suppressed while unwinding: {told}")).count();
+    assert_eq!(suppressed, 1, "the one after `failNow`, and none after a skip, in {stdout}");
     assert!(stdout.contains("given up"), "{stdout}");
 }
 
@@ -528,7 +530,7 @@ test goesOnAfter {
     ] {
         assert!(stdout.contains(part), "missing {part:?} in {stdout}");
     }
-    let told = stdout.matches("suppressed while unwinding: panic[P0008]: explicit-panic: of a job").count();
+    let told = stdout.matches("panic[P0008]: explicit-panic: of a job").count();
     assert_eq!(told, 2, "one of each that fails, in {stdout}");
 }
 
@@ -752,6 +754,245 @@ test afterAPanic {
     }
     assert!(!stdout.contains("P2001"), "{stdout}");
     assert_eq!(stdout.matches(" cleaned").count(), 5, "one of each second task, in {stdout}");
+}
+
+/// A panic of another task that comes after a skip is what fails the test: it
+/// is told as any other, and its code and what it compared are in the report.
+#[test]
+fn a_panic_after_a_skip_is_told_as_any_other() {
+    let tests = "\
+import std.testing
+
+fn skips(says: Sender[Bool], hears: Receiver[Bool]) {
+    defer {
+        says.send(true)
+        _ = hears.receive()
+    }
+    testing.skip(\"later\")
+}
+
+fn compares(one: Int, says: Sender[Bool], hears: Receiver[Bool]) {
+    defer says.send(true)
+    _ = hears.receive()
+    assert(one == 2)
+}
+
+test bothAtOnce {
+    let (go, going) = channel[Bool](1)
+    let (end, ended) = channel[Bool](1)
+    let one = spawn skips(go, ended)
+    let two = spawn compares(1, end, going)
+    one.wait()
+    two.wait()
+}
+";
+    let dir = project("panic-after-skip", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--report", "json=report.json"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("panic[P0007]") && !stdout.contains("suppressed"), "{stdout}");
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("report.json")).unwrap()).unwrap();
+    let failure = &report["tests"][0]["attempts"][0]["failure"];
+    assert_eq!(failure["code"], "P0007", "{report}");
+    assert_eq!(failure["data"]["left"], "1", "{report}");
+}
+
+/// A skip hides no panic of another task that nobody recovered, where a
+/// `recover` is around both: of a task that the skip cancels, in its cleanup;
+/// of a job that ended before the skip, whose panic the `recover` had and had
+/// not taken; and of a child of the task that skips, which the `recover` of
+/// the test has as the test is cancelled (testing 7.4).
+#[test]
+fn a_skip_hides_no_panic_of_another_task() {
+    let tests = "\
+import std.testing
+import std.time
+
+fn cleans() {
+    panic(\"of another task\")
+}
+
+fn waits(ready: Sender[Bool]) {
+    defer cleans()
+    ready.send(true)
+    time.sleep(time.hours(1))
+}
+
+fn parent() {
+    let (ready, told) = channel[Bool](1)
+    let _child = spawn waits(ready)
+    _ = told.receive()
+    testing.skip(\"later\")
+}
+
+test ofACancelledTask {
+    _ = recover { parent() }
+}
+
+test ofAJobThatEnded {
+    _ =
+        recover {
+            let _job = spawn cleans()
+            // Neither this nor what follows waits or calls, which would take
+            // the panic: the job has this long to end.
+            var turns = 0
+            for n in 0..60_000_000 {
+                turns = (turns + n) % 1_000_003
+            }
+            if turns >= 0 {
+                testing.skip(\"later\")
+            }
+        }
+}
+
+test ofAChild {
+    _ =
+        recover {
+            let job = spawn parent()
+            job.wait()
+        }
+}
+
+fn goesOn(ready: Sender[Bool]) {
+    ready.send(true)
+    var n = 0
+    for true {
+        n = (n + 1) % 1_000
+    }
+}
+
+/// The five seconds of the cleanups end the program.
+test ofACancelledTaskWithOneThatGoesOn {
+    _ =
+        recover {
+            let (ready, told) = channel[Bool](1)
+            let _other = spawn goesOn(ready)
+            _ = told.receive()
+            parent()
+        }
+}
+
+test after {}
+";
+    let dir = project("skip-and-others", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    for name in ["ofACancelledTask", "ofAJobThatEnded", "ofAChild", "ofACancelledTaskWithOneThatGoesOn"] {
+        let line = format!("app::unit::app::{name} ... FAILED");
+        assert!(stdout.contains(&line), "missing {line:?} in {stdout}");
+    }
+    for part in ["app::unit::app::after ... ok", "1 passed; 4 failed; 0 skipped"] {
+        assert!(stdout.contains(part), "missing {part:?} in {stdout}");
+    }
+    let told = stdout.matches("panic[P0008]: explicit-panic: of another task").count();
+    assert_eq!(told, 4, "once for each, in {stdout}");
+}
+
+/// A panic of another task is not told for a skip where somebody had it, by a
+/// wait or as its `recover`, also after the skip and with another suppressed
+/// or going on from it; nor is the deadline of a `within`, nor what an earlier
+/// test of the worker left.
+#[test]
+fn a_skip_tells_no_panic_that_somebody_had() {
+    let tests = "\
+import std.testing
+import std.time
+
+fn fails(text: String): Int {
+    panic(text)
+}
+
+fn failsWhenTold(told: Receiver[Bool]): Int {
+    _ = told.receive()
+    panic(\"once told\")
+}
+
+fn resumes(): Int {
+    match recover { (spawn fails(\"first\")).wait() } {
+        ok(n) => n
+        err(p) => p.resume()
+    }
+}
+
+fn reads(job: Join[Int]) {
+    assert((recover { job.wait() }).isErr())
+}
+
+/// Two jobs panic: the `recover` gives one, and the other is suppressed.
+fn both(): Array[Join[Int]] {
+    let jobs = [spawn fails(\"one\"), spawn fails(\"two\")]
+    let given =
+        recover {
+            let three = spawn fails(\"three\")
+            let four = spawn fails(\"four\")
+            three.wait() + four.wait()
+        }
+    assert(given.isErr())
+    jobs
+}
+
+test earlier {
+    let outer = recover { both().length() }
+    assert(outer.isErr())
+}
+
+test ofAnEarlierTest {
+    testing.skip(\"later\")
+}
+
+test ofTheSameTest {
+    let outer = recover { both().length() }
+    assert(outer.isErr())
+    testing.skip(\"later\")
+}
+
+test theDeadline {
+    let cut =
+        within time.milliseconds(5) {
+            let job = spawn time.sleep(time.hours(1))
+            job.wait()
+        }
+    assert(cut.isErr())
+    testing.skip(\"later\")
+}
+
+test resumed {
+    assert((recover { (spawn resumes()).wait() }).isErr())
+    testing.skip(\"later\")
+}
+
+test resumedInACleanup {
+    defer {
+        assert((recover { (spawn resumes()).wait() }).isErr())
+    }
+    testing.skip(\"later\")
+}
+
+test readInACleanup {
+    _ =
+        recover {
+            let (tell, told) = channel[Bool](1)
+            let job = spawn failsWhenTold(told)
+            defer {
+                tell.send(true)
+                assert((recover { job.wait() }).isErr())
+            }
+            testing.skip(\"later\")
+        }
+}
+
+test readByItsCopy {
+    _ =
+        recover {
+            let job = spawn fails(\"a copy\")
+            defer reads(job)
+            testing.skip(\"later\")
+        }
+}
+";
+    let dir = project("skip-and-heard", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed; 0 failed; 7 skipped"), "{stdout}");
 }
 
 #[test]
