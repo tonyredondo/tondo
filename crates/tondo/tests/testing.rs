@@ -1237,48 +1237,69 @@ test deepens {
     }
 }
 
-/// A search that finds 4242, which hangs, while a simpler input does `late`
-/// once it was found: what it says hangs, and how many inputs it found late
-/// that then were not.
-fn found_beside_a_late_input(name: &str, late: &str) -> (serde_json::Value, u64) {
-    let tests = "import std.testing\n\ntest hangs {\n    testing.fuzz(\"hang\", [1], (n: Int) { _ = tried(n) })\n}\n";
-    let code = format!(
+/// The first input of those that a reduction tries in the process that asks,
+/// for the test of a project: what an input is to do is decided with it before
+/// any runs, as a slow disk can take the whole second that an input has only
+/// to make a file.
+const FIRST_TRIED: &str = "
+fn firstTried(): String? {
+    let told = env.get(\"TONDO_FUZZ_REPLAY\")?
+    fs.readText(told.split(\"\\t\")[2]).ok()?.lines()[0]
+}
+";
+
+/// A search that finds 4242, which hangs, while the simplest input that its
+/// reduction tries runs what `late`, the body of a function, gave before any
+/// input ran, and which makes the file `last` as it is late for the last time:
+/// what the search says hangs, how many inputs it found late that then were
+/// not, and its report.
+fn found_beside_a_late_input(name: &str, late: &str) -> (String, u64, serde_json::Value) {
+    let code = "\
+pub fn tried(n: Int): Int {
+    if n == 4242 {
+        var i = 0
+        for {
+            i = (i + 1) % 1000
+        }
+    }
+    n
+}
+
+fn main() {}
+";
+    let tests = format!(
         "\
+import std.env
 import std.fs
 import std.process
+import std.testing
 import std.time
 
-pub fn tried(n: Int): Int {{
-    if n == 4242 {{
-        _ = fs.writeText(\"found\", \"\")
-        var i = 0
-        for {{
-            i = (i + 1) % 1000
-        }}
-    }}
-    if fs.exists(\"found\") {{
-        late()
-    }}
-    n
+test hangs {{
+    let lose = if firstTried() == \"0\" {{ late() }} else {{ () {{}} }}
+    testing.fuzz(\"hang\", [1], (n: Int) {{
+        lose()
+        _ = tried(n)
+    }})
 }}
 
-fn late() {{
+fn late(): fn() {{
 {late}
 }}
-
-fn main() {{}}
-"
+{FIRST_TRIED}"
     );
-    let dir = project(name, tests);
+    let dir = project(name, &tests);
     std::fs::write(dir.join("src/main.to"), code).unwrap();
     // The cap only bounds a hang: the search ends as it finds 4242.
     let args = ["test", "--fuzz", "--fuzz-time", "120", "--fuzz-timeout", "1", "--jobs", "1", "--test-format", "json"];
     let (stdout, stderr, status) = tondo(&dir, &args);
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}{stderr}"));
     let attempt = &report["tests"][0]["attempts"][0];
-    assert_eq!((status, attempt["status"].as_str()), (1, Some("timeout")), "{report}");
+    assert_eq!((status, attempt["status"].as_str()), (1, Some("timeout")), "{report}{stderr}");
+    assert!(dir.join("last").exists(), "no input was late as it was to be: {report}");
     let call = &attempt["fuzz"][0];
-    (call["input"]["json"].clone(), call["search"]["timeouts_not_repeated"].as_u64().unwrap())
+    let input = call["input"]["json"].as_str().unwrap_or_else(|| panic!("{report}")).to_string();
+    (input, call["search"]["timeouts_not_repeated"].as_u64().unwrap(), report)
 }
 
 /// An input that a busy machine made late twice, in the reduction and as it
@@ -1287,27 +1308,41 @@ fn main() {{}}
 /// the one before it (testing 10.6).
 #[test]
 fn a_fuzz_input_late_twice_is_not_what_hangs() {
-    // Time is what is under test: past the second that an input has.
+    // Time is what is under test: past the second that an input has, however
+    // slowly it is counted.
     let late = "\
-    for mark in [\"once\", \"twice\"] {
+    for mark in [\"first\", \"last\"] {
         if not fs.exists(mark) {
-            _ = fs.writeText(mark, \"\")
-            time.sleep(time.seconds(3))
+            assert(fs.writeText(mark, \"\").isOk())
+            return () { time.sleep(time.hours(1)) }
         }
-    }";
-    let (input, in_time) = found_beside_a_late_input("fuzz-late-twice", late);
-    assert_eq!((input.as_str(), in_time), (Some("4242"), 1));
+    }
+    () {}";
+    let (input, in_time, report) = found_beside_a_late_input("fuzz-late-twice", late);
+    assert_eq!((input.as_str(), in_time), ("4242", 1), "{report}");
 }
 
 /// Nor is one whose process stood still, as on a machine that gives it no
-/// processor: that time is not the input's, however often it happens.
+/// processor: that time is not the input's, however often it happens. The
+/// shell that stops it waits already as the input runs, which only tells it
+/// and then goes on for a few looks of the thread that watches it, as one that
+/// has ended is late for nobody.
 #[cfg(unix)]
 #[test]
 fn a_fuzz_input_whose_process_stood_still_is_not_late() {
     // Time is what is under test: longer than the second that an input has.
-    let late = "    _ = process.command(\"sh\", \"-c\", \"kill -STOP $PPID; sleep 1.5; kill -CONT $PPID\").run()";
-    let (input, in_time) = found_beside_a_late_input("fuzz-stood-still", late);
-    assert_eq!((input.as_str(), in_time), (Some("4242"), 0));
+    let late = "\
+    let script = \"while read go; do kill -STOP $PPID; sleep 1.5; : > last; kill -CONT $PPID; echo went; done\"
+    let shell =
+        process.command(\"sh\", \"-c\", script).stdin(process.Input.Pipe).stdout(process.Output.Capture).start() ??
+            panic(\"no shell\")
+    () {
+        shell.stdin().writeLine(\"go\") ?? panic(\"the shell does not read\")
+        _ = shell.stdout().readLine()
+        time.sleep(time.milliseconds(200))
+    }";
+    let (input, in_time, report) = found_beside_a_late_input("fuzz-stood-still", late);
+    assert_eq!((input.as_str(), in_time), ("4242", 0), "{report}");
 }
 
 /// An input of the search that runs past `--fuzz-timeout` runs again alone
@@ -1319,40 +1354,37 @@ fn a_fuzz_input_whose_process_stood_still_is_not_late() {
 #[test]
 fn fuzz_search_runs_an_input_past_its_timeout_again_alone() {
     let code = "\
-import std.fs
 import std.time
 
-// Fails at 4242 only once the stop has happened, so the search can only
-// find it after.
-pub fn check(n: Int): Int {
-    if n == 4242 and fs.exists(\"stalled\") {
+// Fails at 4242 only in a process that starts once the stop has happened, so
+// the search can only find it after.
+pub fn check(n: Int, stalled: Bool): Int {
+    if n == 4242 and stalled {
         let empty: Array[Int] = []
         return empty[0]
     }
     n
 }
 
-// The first input past the seed waits past the limit, once.
-pub fn stallOnce(n: Int) {
-    if n != 1 and n != 4242 and not fs.exists(\"stalled\") {
-        _ = fs.writeText(\"stalled\", \"\")
+// The first input past the seed waits past the limit, in the process that
+// stalls.
+pub fn stall(n: Int, stalls: Bool) {
+    if n != 1 and n != 4242 and stalls {
         time.sleep(time.hours(1))
     }
 }
 
 // Past 100 it hangs; then, while it is reduced, an input under it waits
-// past the limit, once.
-pub fn hangs(n: Int): Int {
+// past the limit, in the process that stalls.
+pub fn hangs(n: Int, stalls: Bool): Int {
     if n > 100 {
-        _ = fs.writeText(\"found\", \"\")
         var i = 0
         for {
             i = (i + 1) % 1000
         }
     }
-    if fs.exists(\"found\") and not fs.exists(\"stalled\") {
-        _ = fs.writeText(\"stalled\", \"\")
-        time.sleep(time.seconds(3))
+    if stalls {
+        time.sleep(time.hours(1))
     }
     n
 }
@@ -1360,22 +1392,32 @@ pub fn hangs(n: Int): Int {
 fn main() {}
 ";
     let tests = "\
+import std.env
 import std.fs
 import std.testing
 
+// Whether this process stalls, which the first that searches does.
+fn isFirst(): Bool {
+    env.get(\"TONDO_FUZZ\") != none and not fs.exists(\"stalled\") and fs.writeText(\"stalled\", \"\").isOk()
+}
+
 test stalls {
+    let stalled = fs.exists(\"stalled\")
+    let stalls = isFirst()
     testing.fuzz(\"stall\", [1], (n: Int) {
-        stallOnce(n)
-        _ = check(n)
+        stall(n, stalls)
+        _ = check(n, stalled)
     })
 }
 
 test quiet {
-    testing.fuzz(\"quiet\", [1], (n: Int) { stallOnce(n) })
+    let stalls = isFirst()
+    testing.fuzz(\"quiet\", [1], (n: Int) { stall(n, stalls) })
 }
 
 test hangsPastHundred {
-    testing.fuzz(\"hang\", [1], (n: Int) { _ = hangs(n) })
+    let stalls = firstTried() == \"0\" and isFirst()
+    testing.fuzz(\"hang\", [1], (n: Int) { _ = hangs(n, stalls) })
 }
 
 // Searches until the runner said that the other call waits.
@@ -1383,12 +1425,10 @@ test steady {
     testing.fuzz(\"steady\", [1], (_: Int) { assert(not fs.exists(\"told\")) })
 }
 ";
-    let dir = project("fuzz-again", tests);
+    let dir = project("fuzz-again", &format!("{tests}{FIRST_TRIED}"));
     std::fs::write(dir.join("src/main.to"), code).unwrap();
     let run = |test: &str, time: &str| {
-        for marker in ["stalled", "found"] {
-            let _ = std::fs::remove_file(dir.join(marker));
-        }
+        let _ = std::fs::remove_file(dir.join("stalled"));
         let exact = format!("app::unit::app::{test}");
         let args = ["test", "--fuzz", "--fuzz-time", time, "--fuzz-timeout", "1", "--jobs", "1", "--exact", &exact];
         let (stdout, _, status) = tondo(&dir, &[&args[..], &["--test-format", "json"]].concat());
