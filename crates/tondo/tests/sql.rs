@@ -1510,6 +1510,14 @@ type Word = {
     word: String?
 }
 
+type Plan = {
+    extra: String
+}
+
+type Variable = {
+    variableName: String
+}
+
 type Day = {
     day: String
     beside: Int
@@ -1632,6 +1640,15 @@ fn main(): !sql.SqlError {
     said(db.rows[Int]("CALL opens()"))
     _ = db.execute("DROP PROCEDURE opens")?
     for _ in db.rows[Word]("SHOW TABLES LIKE 'none'")? {}
+    // With a cursor the server ends here, for all its clients.
+    for plan in db.rows[Plan]("EXPLAIN SELECT 1")? {
+        assert(plan?.extra == "No tables used")
+    }
+    // Its rows come by themselves, and leaving them leaves none behind.
+    for _ in db.rows[Variable]("SHOW VARIABLES")? {
+        break
+    }
+    assert(db.queryOne[Int]("SELECT 41 + 1")? == 42)
     console.println("{db.queryOne[Int]("SELECT count(*) FROM words")?} words")
     // The same text by the other way, whole and left early.
     for _ in 0..2 {

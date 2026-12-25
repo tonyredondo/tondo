@@ -1,0 +1,102 @@
+// `rows` asks MySQL for a cursor only for a text that begins as a query does:
+// MySQL 8.4 ends, for all its clients, as it runs `EXPLAIN SELECT 1` with one.
+// The server here says how each text was asked to run, and gives it no rows.
+import std.console
+import std.net
+import std.sql
+
+fn bytes(values: Array[Int]): Array[Byte] {
+    values.map(value => Byte(UInt8.wrapping(value)))
+}
+
+fn packet(sequence: Int, body: Array[Byte]): Array[Byte] {
+    bytes([body.length(), 0, 0, sequence]).concat(body)
+}
+
+fn serves(listener: net.Listener): Bool ! net.NetError {
+    let stream = listener.accept()?
+    stream.writeBytes(
+        packet(
+            0,
+            bytes([10])
+                .concat("8.4.0\0".bytes())
+                .concat(bytes([1, 0, 0, 0]))
+                .concat("abcdefgh\0".bytes())
+                .concat(bytes([0, 162, 45, 2, 0, 9, 0, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+                .concat("ijklmnopqrst\0caching_sha2_password\0".bytes()),
+        ),
+    )?
+    _ = stream.read()?
+    let done = bytes([0, 0, 0, 2, 0, 0, 0])
+    stream.writeBytes(packet(2, done))?
+    // It prepares the text, and runs it with the flags in the tenth byte.
+    _ = stream.read()?
+    stream.writeBytes(packet(1, bytes([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])))?
+    let asked = stream.read()? ?? []
+    stream.writeBytes(packet(1, done))?
+    _ = stream.readAll()?
+    asked.get(9) == Byte(1u8)
+}
+
+fn main(): !(net.NetError | sql.SqlError) {
+    let texts = [
+        "SELECT 1",
+        "\n \tselect(1)",
+        "((SELECT 1) UNION (SELECT 2))",
+        "/* EXPLAIN */ SELECT 1",
+        "-- EXPLAIN\nSELECT 1",
+        "# one\n# two\n/* three */ With n AS (SELECT 1) SELECT * FROM n",
+        "TABLE t",
+        "VALUES ROW(1)",
+        "EXPLAIN SELECT 1",
+        "explain select 1",
+        "/* SELECT */ EXPLAIN SELECT 1",
+        "-- SELECT\nDESC SELECT 1",
+        "DESCRIBE SELECT 1",
+        "/*!80000 EXPLAIN */ SELECT 1",
+        "/*M!100000 EXPLAIN */ SELECT 1",
+        "SHOW TABLES",
+        "CALL two()",
+        "SELECTED",
+        "select_all",
+        "/* SELECT 1",
+        "-- SELECT 1",
+        "",
+    ]
+    for text in texts {
+        let listener = net.listen("127.0.0.1", 0)?
+        let server = spawn serves(listener)
+        let url = "mysql://ada@127.0.0.1:{listener.address().port}/app"
+        let db = sql.open(url, connections: 1)?
+        for row in db.rows[Int](sql.raw(text))? {
+            _ = row?
+        }
+        db.close()
+        let how = if server.wait()? { "a cursor" } else { "no cursor" }
+        console.println("{how}: {text.replace("\n", "|")}".trim())
+        listener.close()
+    }
+}
+
+// expect-stdout: a cursor: SELECT 1
+// expect-stdout: a cursor: | 	select(1)
+// expect-stdout: a cursor: ((SELECT 1) UNION (SELECT 2))
+// expect-stdout: a cursor: /* EXPLAIN */ SELECT 1
+// expect-stdout: a cursor: -- EXPLAIN|SELECT 1
+// expect-stdout: a cursor: # one|# two|/* three */ With n AS (SELECT 1) SELECT * FROM n
+// expect-stdout: a cursor: TABLE t
+// expect-stdout: a cursor: VALUES ROW(1)
+// expect-stdout: no cursor: EXPLAIN SELECT 1
+// expect-stdout: no cursor: explain select 1
+// expect-stdout: no cursor: /* SELECT */ EXPLAIN SELECT 1
+// expect-stdout: no cursor: -- SELECT|DESC SELECT 1
+// expect-stdout: no cursor: DESCRIBE SELECT 1
+// expect-stdout: no cursor: /*!80000 EXPLAIN */ SELECT 1
+// expect-stdout: no cursor: /*M!100000 EXPLAIN */ SELECT 1
+// expect-stdout: no cursor: SHOW TABLES
+// expect-stdout: no cursor: CALL two()
+// expect-stdout: no cursor: SELECTED
+// expect-stdout: no cursor: select_all
+// expect-stdout: no cursor: /* SELECT 1
+// expect-stdout: no cursor: -- SELECT 1
+// expect-stdout: no cursor:

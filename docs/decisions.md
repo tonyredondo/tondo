@@ -17585,8 +17585,15 @@ the statement has closed.
   program holds as little, and waits as long as with `query`. Reading the
   socket at the loop's pace would give the first row sooner, and leaving the
   loop would then read all that is left or lose the connection with its
-  transaction. A statement for which it opens none, as `SHOW` or `CALL`, is
-  read as it comes. A statement that ran with a cursor gives no row when it
+  transaction. A statement for which it opens none, as `CALL`, is read as it
+  comes. One is asked for only where the text begins with `SELECT`, `WITH`,
+  `TABLE` or `VALUES`, after blanks, comments and `(`: MySQL 8.4.13 ends with
+  signal 11, for all its clients, as it runs with a cursor the traditional
+  `EXPLAIN` of some queries, as `SELECT 1`, by that name, `DESCRIBE` or `DESC`.
+  The fault is MySQL's. A list of what to leave out would wait for the next one. So
+  a `SHOW`, which MySQL gives a cursor when asked, comes by itself too, and
+  `ANALYZE TABLE` and `CHECKSUM TABLE`, which it refuses with one, can be read
+  by `rows`. A statement that ran with a cursor gives no row when it
   runs later without one, so a text has one prepared for each way.
 - **Leaving the loop has five seconds in all**, for the rows already asked for
   and for the close, as a cleanup has. Then the connection is dropped.
