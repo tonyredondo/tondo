@@ -374,6 +374,12 @@ fn rest_json(args: &[OsString]) -> bool {
 }
 
 fn test_command(args: &[OsString]) -> Result<ExitCode, String> {
+    tested(args, false)
+}
+
+/// `tondo test`, or with `only_read` what it refuses before it builds
+/// anything, for the options `--series` gives to every `tondo`.
+fn tested(args: &[OsString], only_read: bool) -> Result<ExitCode, String> {
     use tondo::runner::{self, Codeowners, Glob, Order, Selector};
     if args.iter().any(|arg| arg == "--series") {
         return series_command(args);
@@ -693,6 +699,14 @@ fn test_command(args: &[OsString]) -> Result<ExitCode, String> {
                 }
                 options.reports.push(report);
             }
+            // The option before it took its id; a project may come here.
+            other
+                if !other.starts_with('-')
+                    && seen.iter().rev().nth(1).is_some_and(|flag| flag == "--exact")
+                    && (path_given || !Path::new(other).exists()) =>
+            {
+                return Err(usage(format!("--exact takes one id: write it again for each, as `--exact {other}`")));
+            }
             other if !path_given && !other.starts_with('-') => (path, path_given) = (PathBuf::from(other), true),
             other => return Err(usage(format!("unknown option {other}"))),
         }
@@ -905,6 +919,9 @@ fn test_command(args: &[OsString]) -> Result<ExitCode, String> {
         options.order = Order::Random(seed, chosen);
     }
     options.schedules = schedules.map(|count| (count, seed, chosen));
+    if only_read {
+        return Ok(ExitCode::SUCCESS);
+    }
     // The build is reused while nothing it reads changes; a list needs
     // only the tests' tree.
     if !options.list {
@@ -1125,6 +1142,17 @@ fn series_command(args: &[OsString]) -> Result<ExitCode, String> {
         projects.push(PathBuf::from("."));
     }
     let range = range.ok_or_else(|| usage("--series needs <base>..<head>"))?;
+    // What the test command refuses, before a series builds or checks its
+    // compilers: each measures with these, the whole against another.
+    for project in &projects {
+        let given = ["--bench", "--compiler", &range].into_iter().map(OsString::from);
+        let options = measuring.iter().chain(&whole).map(OsString::from);
+        let args: Vec<OsString> = std::iter::once(project.into()).chain(given).chain(options).collect();
+        let read = tested(&args, true)?;
+        if read != ExitCode::SUCCESS {
+            return Ok(read);
+        }
+    }
     let series = tondo::runner::series::Series { range, projects, measuring, whole, fresh, json };
     tondo::runner::series::run(&series)
 }

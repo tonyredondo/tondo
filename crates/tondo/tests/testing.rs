@@ -3976,6 +3976,14 @@ test fibonacci {
         (vec!["test", "--bench", "--series", "HEAD..HEAD", "--compiler", "tondo"], "it does not go with --compiler"),
         (vec!["test", "--bench", "--series", "HEAD"], "--series takes <base>..<head>"),
         (vec!["test", "--bench", "--series", "nowhere..HEAD"], "nowhere is no revision of"),
+        // An id apart from its option, and in a series before anything is
+        // built, in the same words.
+        (vec!["test", ".", "--exact", "a", "b"], "--exact takes one id: write it again for each, as `--exact b`"),
+        (vec!["test", "--exact", "a", "b"], "as `--exact b`"),
+        (vec!["test", "--bench", "--series", "nowhere..HEAD", "--exact", "a", "b"], "as `--exact b`"),
+        (vec!["test", "--bench", "--series", "nowhere..HEAD", "--jobs", "2"], "it does not go with --jobs"),
+        (vec!["test", "--bench", "--series", "nowhere..HEAD", "--nothing"], "unknown option --nothing"),
+        (vec!["test", "--bench", "--series", "nowhere..HEAD", "--baseline", "none"], "cannot read the baseline"),
     ] {
         let (_, stderr, status) = tondo(&dir, &args);
         assert_ne!(status, 0);
