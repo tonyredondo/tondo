@@ -1126,15 +1126,16 @@ pub fn taken_once(body: &Body) -> Option<String> {
 }
 
 /// What in the MIR calls a function of the runtime that may rethrow a
-/// panic another task ended with: one that leaves the running task
-/// unwinding from it and returns, as `panics::rethrow` does, so that the
-/// code after the call must ask for the unwinding before it goes on
-/// (language 15.9).
+/// panic another task ended with, or start the unwinding to a `within` whose
+/// deadline ended its wait: one that leaves the running task unwinding and
+/// returns, as `panics::rethrow` does, so that the code after the call must
+/// ask for the unwinding before it goes on (language 15.9).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Rethrower {
     /// The release of a value that holds a handle of this kind, or may, as
     /// a function value or a reflected value may hold anything: the last
-    /// reference waits for the tasks no one waited for (11.11, 11.12).
+    /// reference waits for the tasks no one waited for (11.11, 11.12), or
+    /// for the process (19.2 of the library).
     Releasing(Handle),
     /// A call of the runtime's for the language.
     Std(hir::StdFn),
@@ -1153,6 +1154,7 @@ pub(crate) enum Rethrower {
 pub(crate) const RETHROWS: &[(&str, Rethrower)] = &[
     ("tondo_rt_join_release", Rethrower::Releasing(Handle::Join)),
     ("tondo_rt_group_release", Rethrower::Releasing(Handle::Group)),
+    ("tondo_rt_process_release", Rethrower::Releasing(Handle::Process)),
     ("tondo_rt_recover_end", Rethrower::Std(hir::StdFn::RecoverEnd)),
     ("tondo_rt_recover_leave", Rethrower::Std(hir::StdFn::RecoverLeave)),
     ("tondo_rt_join_wait", Rethrower::Task(hir::TaskOp::Wait)),
@@ -1218,9 +1220,9 @@ pub(crate) fn rethrower(
     })
 }
 
-/// What of a program may hold a task, beyond what its type shows: function
-/// values, when a closure of it captures a value that holds one, and
-/// reflected values, when it boxes such a value.
+/// What of a program may hold a task or a process, beyond what its type
+/// shows: function values, when a closure of it captures a value that holds
+/// one, and reflected values, when it boxes such a value.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Holders {
     pub(crate) functions: bool,
@@ -1228,8 +1230,8 @@ pub(crate) struct Holders {
 }
 
 /// What of the program's function values and reflected values may hold a
-/// `Join` or a `Group`: what a closure captures and what is boxed for
-/// reflection, until nothing more is found.
+/// `Join`, a `Group` or a `Process`: what a closure captures and what is boxed
+/// for reflection, until nothing more is found.
 pub(crate) fn holders(bodies: &[Body], types: &Types) -> Holders {
     let mut held = Holders::default();
     loop {
@@ -1256,22 +1258,25 @@ pub(crate) fn holders(bodies: &[Body], types: &Types) -> Holders {
     }
 }
 
-/// Whether letting go of a value of `ty` may let go of a `Join` or a
-/// `Group`: one it holds, or one a function value or a reflected value it
-/// holds may hold.
+/// Whether letting go of a value of `ty` may wait for a task or a process,
+/// as the last reference to a `Join`, a `Group` or a `Process` does: one it
+/// holds, or one a function value or a reflected value it holds may hold.
 pub(crate) fn holds_tasks(types: &Types, ty: Ty, held: Holders) -> bool {
-    releases(types, ty, Handle::Join, held) || releases(types, ty, Handle::Group, held)
+    [Handle::Join, Handle::Group, Handle::Process].iter().any(|&handle| releases(types, ty, handle, held))
 }
 
-/// Whether a statement may let go of a `Join` or a `Group`, and so wait for
-/// its tasks.
+/// Whether a statement may let go of a `Join`, a `Group` or a `Process`, and
+/// so wait for its tasks or for it.
 pub(crate) fn waits_for_tasks(
     types: &Types,
     held: Holders,
     statement: &Statement,
     place_ty: &dyn Fn(&Place) -> Ty,
 ) -> bool {
-    matches!(rethrower(types, held, statement, place_ty), Some("tondo_rt_join_release" | "tondo_rt_group_release"))
+    matches!(
+        rethrower(types, held, statement, place_ty),
+        Some("tondo_rt_join_release" | "tondo_rt_group_release" | "tondo_rt_process_release")
+    )
 }
 
 /// Whether letting go of a value of `ty` may let go of a handle of the

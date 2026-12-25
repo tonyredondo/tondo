@@ -1389,10 +1389,11 @@ pub unsafe extern "C" fn tondo_rt_process_detach(process: *mut ProcessObject) {
 }
 
 /// Releases a `Process`: the last reference closes its input and waits for
-/// it, unless it was detached. A release gives nothing back and starts no
-/// unwinding. Dropped by a panic's unwinding, or in a cancelled task, it
-/// ends the stages and waits for them, not for their pipes, and the job
-/// lets go of the process (19.2 of the library).
+/// it, unless it was detached. Dropped by a panic's unwinding, or in a task
+/// whose wait for it is cut, it ends the stages and waits for them, not for
+/// their pipes, and the job lets go of the process (19.2 of the library). A
+/// task whose wait was cut stops there, as after the release of a `Join`
+/// (`join::finish_owned`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_process_release(process: *mut ProcessObject) {
     if process.is_null() {
@@ -1422,12 +1423,22 @@ pub unsafe extern "C" fn tondo_rt_process_release(process: *mut ProcessObject) {
             });
             return;
         }
+        // Waited for already, it leaves no wait for a cancel to cut.
+        if Process(process).running().statuses.is_some() {
+            (*process).rc.store(1, Ordering::Relaxed);
+            return let_go(process);
+        }
         // An operation that panics lets go of what it was given before the
         // way of the panic begins, which is a drop by the panic too.
         let dropped = super::panics::cleaning_up() || super::panics::unwinds();
         // No count is left, and no job runs: `settle` gives its job the
         // only one, whose end lets go of the process.
-        let _ = settle(process, false, dropped, finish);
+        let gave = settle(process, false, dropped, finish);
+        // In a recorded run the job waits in the task itself, and gives what
+        // it has after a cut too.
+        if !dropped && (gave.is_none() || super::replay::on() && super::tasks::cancelled()) {
+            super::panics::start_noted();
+        }
     }
 }
 

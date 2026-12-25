@@ -1,0 +1,139 @@
+// A block waits as it ends for a `Process` that nobody else holds, and what
+// stops the task that waits ends the process (19.2 of the library) and stops
+// the task there (11.15), as for a `Join`: a cancel, the deadline of a
+// `within`, the panic of a `recover`'s task and the end of the program. The
+// task does not go on to the statement after the block, nor its caller to its
+// own. No child ends by itself, as each sleeps for an hour.
+import std.console
+import std.process
+import std.sync
+import std.time
+
+fn sleeping(): process.Process {
+    process.command("sleep", "3600").start() ?? panic("no `sleep`")
+}
+
+/// Waits until a child started, and gives its id.
+fn starts(child: sync.Atomic[Int]): Int {
+    for child.load() == 0 {
+        time.sleep(time.milliseconds(1))
+    }
+    child.swap(0)
+}
+
+/// Whether the process `id` is gone, asked through the shell's own `kill`.
+fn gone(id: Int): String {
+    match process.command("sh", "-c", "kill -0 {id} 2>/dev/null").status() {
+        ok(status) => "{not status.success}"
+        err(error) => "could not ask: {error}"
+    }
+}
+
+fn holds(child: sync.Atomic[Int]) {
+    {
+        let running = sleeping()
+        child.store(running.id())
+    }
+    console.println("  past the block")
+}
+
+fn holdsArray(child: sync.Atomic[Int]) {
+    {
+        let running = [sleeping()]
+        child.store(running[0].id())
+    }
+    console.println("  past the block")
+}
+
+/// A closure holds it, and is let go of through its function's type.
+fn holdsClosure(child: sync.Atomic[Int]) {
+    {
+        let running = sleeping()
+        let id: fn(): Int = () => running.id()
+        child.store(id())
+    }
+    console.println("  past the block")
+}
+
+/// The wait is of a `defer`, which ends there; the next one runs.
+fn holdsInADefer(child: sync.Atomic[Int]) {
+    defer {
+        console.println("  the next defer")
+    }
+    defer {
+        holds(child)
+        console.println("  past the call")
+    }
+}
+
+fn calls(way: fn(sync.Atomic[Int]), child: sync.Atomic[Int]) {
+    way(child)
+    console.println("  past the call")
+}
+
+fn stops(name: String, way: fn(sync.Atomic[Int]), child: sync.Atomic[Int]) {
+    console.println(name)
+    let job = spawn calls(way, child)
+    let id = starts(child)
+    job.cancel()
+    console.println("  the process gone {gone(id)}")
+}
+
+fn fails(started: sync.Atomic[Bool]) {
+    for not started.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    panic("of the recover")
+}
+
+/// `holds`, which tells the task that panics too.
+fn holdsAndTells(child: sync.Atomic[Int], started: sync.Atomic[Bool]) {
+    {
+        let running = sleeping()
+        child.store(running.id())
+        started.store(true)
+    }
+    console.println("  past the block")
+}
+
+fn main() {
+    let child = sync.Atomic(0)
+    stops("a process", holds, child)
+    stops("an array", holdsArray, child)
+    stops("a closure", holdsClosure, child)
+    stops("a defer", holdsInADefer, child)
+    console.println("a deadline")
+    let late = within time.milliseconds(200) { calls(holds, child) }
+    console.println("  {if late.isErr() { "stopped" } else { "not stopped" }}")
+    console.println("  the process gone {gone(starts(child))}")
+    console.println("a panic")
+    let started = sync.Atomic(false)
+    let failed =
+        recover {
+            spawn fails(started)
+            holdsAndTells(child, started)
+            console.println("  past the call")
+        }
+    console.println("  {if failed.isErr() { "stopped" } else { "not stopped" }}")
+    console.println("  the process gone {gone(starts(child))}")
+    console.println("the end of the program")
+    spawn detached calls(holds, child)
+    _ = starts(child)
+}
+
+// expect-stdout: a process
+// expect-stdout:   the process gone true
+// expect-stdout: an array
+// expect-stdout:   the process gone true
+// expect-stdout: a closure
+// expect-stdout:   the process gone true
+// expect-stdout: a defer
+// expect-stdout:   the next defer
+// expect-stdout:   the process gone true
+// expect-stdout: a deadline
+// expect-stdout:   stopped
+// expect-stdout:   the process gone true
+// expect-stdout: a panic
+// expect-stdout:   stopped
+// expect-stdout:   the process gone true
+// expect-stdout: the end of the program

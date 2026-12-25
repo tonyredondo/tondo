@@ -121,8 +121,11 @@ pub(crate) fn host_cancellable<R: Send + 'static>(
     );
     // Giving up, the task claims its wait itself, or, when the work claimed
     // it first, waits for its delivery, as any wait does.
-    let cancelled =
-        if give_up && wait.claim_own(super::tasks::CANCELLED) { true } else { wait.block() == super::tasks::CANCELLED };
+    let cancelled = if give_up && wait.claim_own(super::tasks::CANCELLED) {
+        true
+    } else {
+        super::tasks::blocked_on_host(&wait, || wait.block()) == super::tasks::CANCELLED
+    };
     if cancelled {
         on_cancel();
         return None;

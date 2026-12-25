@@ -73,8 +73,8 @@ fn main() {
   writes outward, as a print, a log line, a write, a `flush` or a `close`,
   stops it only when it had to wait and the cancel cut that wait, so a loop
   that only writes needs a `tasks.checkpoint()`.
-  A block that ends waits for its own tasks, and there too the cancel cuts
-  the wait, cancels them and stops the task.
+  A block that ends waits for its own tasks and processes, and there too the
+  cancel cuts the wait, ends them and stops the task.
 - A loop that computes without waiting is not interrupted, by a cancel or by
   the deadline of a `within`: call `tasks.checkpoint()` in it
   (`import std.tasks`), which stops the task there as a wait would and

@@ -15,8 +15,9 @@
 //! or a constant: not one called as a `fn` value, exported to C, called
 //! back from C, or with versions for wider vectors, whose callers the pass
 //! does not see, nor one that returns the parameter itself. Nor is one that
-//! may hold a task: letting go of it may give the task's panic, which the
-//! caller asks for after it lets go, and a function that returns does not.
+//! may hold a task or a process: letting go of it may give the task's panic,
+//! or end in a cut wait, which the caller asks for after it lets go, and a
+//! function that returns does not.
 
 use crate::hir::Callee;
 use crate::mir::*;
@@ -113,7 +114,9 @@ pub fn takes(bodies: &mut [Body], types: &Types, program: &crate::hir::Program) 
                     Kept::Versions => format!("as `{function}` has a version for wider vectors"),
                     Kept::ReadAfter => format!("as `{function}` reads `{name}` after copying it"),
                     Kept::Task => {
-                        format!("as `{name}` may hold a task, whose panic comes where the caller lets go of it")
+                        format!(
+                            "as `{name}` may hold a task or a process, which is waited for where the caller lets go of it"
+                        )
                     }
                     Kept::MadeInPlace => format!("as a call gives `{function}` a value made in place for `{name}`"),
                 };
@@ -157,7 +160,7 @@ enum Kept {
     Versions,
     /// It reads the parameter after every copy it changes.
     ReadAfter,
-    /// It may hold a task, whose panic its release gives.
+    /// It may hold a task or a process, whose release waits for it.
     Task,
     /// A call gives it a value made in place, not in a place.
     MadeInPlace,

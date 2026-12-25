@@ -20,8 +20,9 @@ pub(crate) fn wait_again(id: u64) -> bool {
             // sees the flag; a wait that ended first leaves no flag behind.
             lock_unseen(&t.waiting_lock);
             // A spawn waiting for a place already took its body.
-            // Its statement cannot start again with those captures.
-            let woken = if t.waiting.is_null() || t.blocked_kind.load(Ordering::Acquire) == PLACE {
+            // Its statement cannot start again with those captures. A process
+            // whose wait ends is ended with it.
+            let woken = if t.waiting.is_null() || matches!(t.blocked_kind.load(Ordering::Acquire), PLACE | HOST) {
                 None
             } else {
                 (*t.waiting).claim(CANCELLED)

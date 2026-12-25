@@ -1962,6 +1962,7 @@ mod tests {
             ("tondo_rt_spawn", true),
             ("tondo_rt_join_release", true),
             ("tondo_rt_group_release", true),
+            ("tondo_rt_process_release", true),
         ]
     }
 
@@ -1977,7 +1978,6 @@ mod tests {
         ("tondo_rt_fs_close", FILES),
         ("tondo_rt_fs_lock", FILES),
         ("tondo_rt_fs_try_lock", FILES),
-        ("tondo_rt_process_release", RELEASES),
         ("tondo_rt_group_take", "the group settled first, so the task whose result it takes has ended"),
         ("tondo_rt_process_start", "only the stages of a pipeline that did not start are waited for"),
         ("tondo_rt_process_exit", "it does not come back"),
@@ -1986,7 +1986,6 @@ mod tests {
         ("tondo_rt_test_members", "the tests' runner, which nothing cancels"),
     ];
     const FILES: &str = "a file waits on a thread of the host, which no cancel ends; its stream's code reaches both";
-    const RELEASES: &str = "a release ends what the task owned, and gives nothing";
 
     fn cancels_end_those_named(target: &str, runtime: &[u8]) {
         let (isa, _, functions, _) = read(runtime).unwrap();

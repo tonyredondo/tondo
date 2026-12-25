@@ -2736,6 +2736,55 @@ fn channels_and_std_sync_values_convert_in_place() {
     server.stop();
 }
 
+const HELD_PROCESS: &str = r#"import std.console
+import std.process
+
+type State = { count: Int }
+
+const Child: String = "touch up; while [ ! -e done ]; do sleep 0.02; done; touch ended"
+
+fn holder(inbox: Receiver[State]) {
+    let got = {
+        let _running = process.command("sh", "-c", Child).start() ?? panic("no `sh`")
+        inbox.receive()
+    }
+    console.println("got {got.isSome()}")
+}
+
+let (sender, receiver) = channel[State](0)
+spawn holder(receiver)
+for {
+    match console.readLine() {
+        some(line) => {
+            sender.send(State { count: line.length() })
+            console.println("sent")
+        }
+        none => break
+    }
+}
+"#;
+
+/// A block that ends waits for its process at the place of the call before
+/// it, whose wait would start again: the reload leaves the process running, as
+/// any wait for one (toolchain 7.10), where it ended the wait and the process
+/// with it. The child says that it ended by itself, once the test lets it.
+#[test]
+fn a_reload_leaves_the_process_a_block_waits_for() {
+    let dir = dir("live_held_process");
+    let file = dir.join("held.to");
+    std::fs::write(&file, HELD_PROCESS).unwrap();
+    let mut server = Running::start(&dir, &["run", "held.to", "--live"]);
+    assert_eq!(server.answer("ab"), "sent");
+    common::until("the child", || dir.join("up").exists().then_some(()));
+    edit(&file, "type State = { count: Int }", "type State = { count: Int, tag: String }");
+    edit(&file, "line.length() }", "line.length(), tag: line }");
+    let (_, said) = reload(&dir, &server.pid());
+    std::fs::write(dir.join("done"), "").unwrap();
+    assert_eq!(server.lines.recv_timeout(BUILDING).expect("the holder's line"), "got true", "{said}");
+    assert!(dir.join("ended").exists(), "the reload ended the process: {said}");
+    server.stop();
+}
+
 const BORROWED: &str = r#"import std.console
 
 type State = { count: Int }

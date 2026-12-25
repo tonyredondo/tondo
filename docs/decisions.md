@@ -19597,3 +19597,28 @@ of them, started the program. The test keeps its result, as Go's does, which
 says `Test I/O incomplete`. The command of an `--exec` may end before the tests
 that it started, so its end counts once they did. The program is not ended: what a test leaves is its own to end, and
 at a timeout the runner still ends the whole group.
+
+## A block's wait for its process ends with a cancel
+
+As decision 522, for a `Process`. The wait of a block for a process it still
+held already ended with a cancel, a deadline or an alarm, and ended the process
+(19.2 of the library), but the task went on to the statement after the block,
+and its caller to its own, where 11.15 of the language stops them. The release
+said nothing of a cut wait, and no check followed it. It now says so as that of
+a `Join` does, and has the same check after it: `Process` joins the handles
+whose release may wait (`verify::waits_for_tasks`), and starting a process, as
+starting a task, is what makes a program have such checks. The deadline and the
+alarm unwind from there, so the release is in `verify::RETHROWS` too.
+
+A process that was waited for already leaves nothing to wait for, and is let go
+of at once. Its release went through a thread of the host all the same, and a
+cancel that came between the two would now have cut that wait and lost what the
+process gave.
+
+A live build's reload ends the waits that may start again, by the place where
+their task is, and the release at a block's end is at the place of the call
+before it. It took the wait for the process for that call's and ended the
+process, which 7.10 of the toolchain says goes on. A wait that ends its work
+with it says what it is now (`HOST`), and the reload leaves it, as it leaves the
+wait for a place of a limit. Refused: to start the wait again after the reload,
+as `join::finish_owned` does, since the process had been ended by then.

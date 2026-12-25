@@ -589,7 +589,8 @@ struct Waits {
     /// The program may put a stream of its own in the console's place, in
     /// which a print can wait.
     console: bool,
-    /// The program starts tasks, which what it lets go of may hold.
+    /// The program starts tasks or processes, which what it lets go of may
+    /// hold.
     tasks: bool,
 }
 
@@ -599,7 +600,8 @@ impl Waits {
         self.functions.iter().any(|&stops| stops != Stops::Never)
     }
 
-    /// Whether a statement may let go of a task, and so wait for it (11.11).
+    /// Whether a statement may let go of a task or a process, and so wait for
+    /// it (11.11; 19.2 of the library).
     fn lets_go_of_tasks(
         &self,
         types: &Types,
@@ -624,10 +626,10 @@ impl Waits {
 /// Which functions may wait and end early when their task is cancelled
 /// (11.15): those that use such an operation, call a function value, or
 /// call a function that may. One that only gives something out, or lets go of
-/// a task it waits for, stops its caller where that wait was cut. In a live
-/// build, a frame of older code may be within a limit that the new code no
-/// longer enters, and calls the new code: its spawns may wait for a place as
-/// if the new code entered one.
+/// a task or a process it waits for, stops its caller where that wait was cut.
+/// In a live build, a frame of older code may be within a limit that the new
+/// code no longer enters, and calls the new code: its spawns may wait for a
+/// place as if the new code entered one.
 fn waiting(bodies: &[Body], types: &Types, held: crate::verify::Holders, live: bool) -> Waits {
     let calls_one = |is: fn(hir::StdFn) -> bool| {
         live || bodies.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(
@@ -643,7 +645,8 @@ fn waiting(bodies: &[Body], types: &Types, held: crate::verify::Holders, live: b
                 .iter()
                 .flat_map(|b| &b.blocks)
                 .flat_map(|b| &b.stmts)
-                .any(|s| matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Spawn(..)))),
+                .any(|s| matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Spawn(..))))
+            || calls_one(|f| matches!(f, hir::StdFn::Process(hir::ProcessFn::Start))),
     };
     let mut calls = vec![Vec::new(); bodies.len()];
     for (index, body) in bodies.iter().enumerate() {
@@ -1292,7 +1295,8 @@ impl Builder<'_> {
         if check {
             self.unwind_check();
         }
-        // The wait for the task let go of, which a cancel ends (11.15).
+        // The wait for the task or the process let go of, which a cancel ends
+        // (11.15).
         if releases {
             self.cancellation_point_after(Span::default(), Stops::WhenCut, false, |_| {});
         }
@@ -1300,7 +1304,8 @@ impl Builder<'_> {
 
     /// Whether a statement may give a panic another task ended with: it lets
     /// go of a task no one waited for, waits for one, or ends a `recover`
-    /// whose task panicked (15.9).
+    /// whose task panicked (15.9). So may what a deadline or an alarm that
+    /// ends its wait starts to unwind, as the release of a process.
     fn rethrows(&self, statement: &Statement) -> bool {
         // A `recover`'s end asks with its own result.
         let ends = matches!(statement, Statement::Assign(_, rvalue, _)

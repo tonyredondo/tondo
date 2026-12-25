@@ -491,6 +491,20 @@ pub(crate) const CHANGE: u8 = 11;
 pub(crate) const INITIAL: u8 = 12;
 /// A turn at a reader or a writer of a format (`sync::TaskLock`).
 pub(crate) const TURN: u8 = 13;
+/// Work on a thread of the host that ends with the wait, as a process's
+/// (`io::host_cancellable`): nothing of the program's, so it is shown as a
+/// wait for time or input, and only a live build's reload asks for it.
+pub(super) const HOST: u8 = 14;
+
+/// Waits with `wait`, by `block`, for what `HOST` is.
+pub(crate) fn blocked_on_host(wait: &Wait, block: impl FnOnce() -> usize) -> usize {
+    // The task may go on on another thread, whose current one is not asked.
+    let task = unsafe { &*wait.task };
+    task.blocked_kind.store(HOST, Ordering::Release);
+    let fired = block();
+    task.blocked_kind.store(0, Ordering::Release);
+    fired
+}
 
 /// Blocks the running task as `block` does, on `object` of the kind
 /// `kind`, which the debugger shows while it waits.
