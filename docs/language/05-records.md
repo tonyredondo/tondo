@@ -427,7 +427,9 @@ fn main(): !json.JsonError {
 writes: that of a record, of an enum, and of a `@secret type Token = String`,
 which is `<secret>` in an interpolation, a collection, an `assert`, a panic or
 the error of `main`. The program still sees it: a `Display` the type writes
-itself, `.value`, JSON and `==`. A program declares annotations of its own,
+itself, `.value`, JSON and `==`. So a text that has to carry the secret asks for
+it by name, `"Bearer {token.value}"`: `"Bearer {token}"` sends `<secret>`. A
+program declares annotations of its own,
 `@Check(min: 3)`, and reads them through reflection
 ([Metaprogramming](17-meta.md)).
 

@@ -20152,7 +20152,7 @@ function for each newtype that is shown inside another value.
 
 ## A secret newtype has no text but `<secret>`
 
-A `@secret` record or enum with no `impl Display` was `<secret>` in every text.
+A `@secret` record with no `impl Display` was `<secret>` in every text.
 A `@secret` newtype was its value: `"{token}"` wrote the token, and so did an
 array of them, a `join`, a record that held one, the sides of an `assert`, a
 panic's message and the error that ends `main` or a test. The checker took the
@@ -20171,9 +20171,8 @@ record beside it does, and a program that logs a value with a token in it would
 not compile until its author wrote a `Display`, whose first draft is the value.
 
 What reflection gives stays as it was: it reads a value for a program that asked
-for it, and says what is secret (`TypeInfo.secret()`). What the library shows
-through it asks: `cli.tree` and `table` did, and the help of `cli.parse` does
-now, which wrote the default of a `@secret` option.
+for it, and says what is secret (`TypeInfo.secret()`). The help of `cli.parse`
+asks that now, which wrote the default of a `@secret` option.
 
 So do the errors of `cli.parse`, which quoted what they could not read: `--pin`
 names the option, and `<secret>` stands for the value, from the line, the
@@ -20187,3 +20186,11 @@ be a secret one of another command.
 A release build keeps a record or a tuple by its parts, and its dump names them.
 It asked the record underneath whether to, so the parts of a `@secret` newtype
 of one were in the dump. It asks the type now, as the rest does.
+
+What still shows a secret: the text of a `reflect.Value`, and so a loaded
+template, `template.Set`, where the compiled one writes `<secret>`; the states
+and steps of `std.model`; and `cli.tree` and `cli.table`, which hide a secret
+field or element, for one inside an option, in a map's key or inside another
+newtype. JSON does by design, as it carries the value. The rest has its line in
+[what is pending](pending.md). The input that breaks a fuzz test is shown whole:
+it is generated, and whoever reads it has to be able to run it again.

@@ -1040,7 +1040,8 @@ its values: dumps, the debugger and its parts, and the `Display` the
 compiler gives a record, an enum or a `@secret` newtype. The rest of the program sees the value:
 an `impl Display` written for it, JSON and `==`. On a type it goes with the
 value; on a field it holds there only, so a binding it was copied to shows it:
-for a password or a token, prefer `@secret type Token = String`. A recording
+for a password or a token, prefer `@secret type Token = String`. A text that has to carry it
+says so, `"Bearer {token.value}"`: `"Bearer {token}"` sends `<secret>`. A recording
 still keeps the bytes the program read. `TONDO_DUMP_VALUES=off` in the program's
 environment leaves every value out of its dumps.
 
