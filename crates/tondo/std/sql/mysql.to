@@ -565,8 +565,9 @@ fn takesCursor(text: String): Bool {
         } else if rest.startsWith("/*") and
             not rest.startsWith("/*!") and
             not rest.startsWith("/*M!") {
-            // `/*!`, and `/*M!` in MariaDB, hold code that runs.
-            rest.splitOnce("*/").map(found => found.1)
+            // `/*!`, and `/*M!` in MariaDB, hold code that runs. The end is
+            // looked for past the start, as `/*/` does not close itself.
+            rest.removePrefix("/*").splitOnce("*/").map(found => found.1)
         } else {
             break
         }

@@ -44,6 +44,7 @@ fn main(): !(net.NetError | sql.SqlError) {
         "\n \tselect(1)",
         "((SELECT 1) UNION (SELECT 2))",
         "/* EXPLAIN */ SELECT 1",
+        "/*/ EXPLAIN */ SELECT 1",
         "-- EXPLAIN\nSELECT 1",
         "# one\n# two\n/* three */ With n AS (SELECT 1) SELECT * FROM n",
         "TABLE t",
@@ -51,6 +52,7 @@ fn main(): !(net.NetError | sql.SqlError) {
         "EXPLAIN SELECT 1",
         "explain select 1",
         "/* SELECT */ EXPLAIN SELECT 1",
+        "/*/ SELECT */ EXPLAIN SELECT 1",
         "-- SELECT\nDESC SELECT 1",
         "DESCRIBE SELECT 1",
         "/*!80000 EXPLAIN */ SELECT 1",
@@ -82,6 +84,7 @@ fn main(): !(net.NetError | sql.SqlError) {
 // expect-stdout: a cursor: | 	select(1)
 // expect-stdout: a cursor: ((SELECT 1) UNION (SELECT 2))
 // expect-stdout: a cursor: /* EXPLAIN */ SELECT 1
+// expect-stdout: a cursor: /*/ EXPLAIN */ SELECT 1
 // expect-stdout: a cursor: -- EXPLAIN|SELECT 1
 // expect-stdout: a cursor: # one|# two|/* three */ With n AS (SELECT 1) SELECT * FROM n
 // expect-stdout: a cursor: TABLE t
@@ -89,6 +92,7 @@ fn main(): !(net.NetError | sql.SqlError) {
 // expect-stdout: no cursor: EXPLAIN SELECT 1
 // expect-stdout: no cursor: explain select 1
 // expect-stdout: no cursor: /* SELECT */ EXPLAIN SELECT 1
+// expect-stdout: no cursor: /*/ SELECT */ EXPLAIN SELECT 1
 // expect-stdout: no cursor: -- SELECT|DESC SELECT 1
 // expect-stdout: no cursor: DESCRIBE SELECT 1
 // expect-stdout: no cursor: /*!80000 EXPLAIN */ SELECT 1
