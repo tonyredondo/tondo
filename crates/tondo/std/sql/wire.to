@@ -67,9 +67,14 @@ fn Wire.limit(self): __time.Duration? ! SqlError {
 }
 
 fn Wire.failed(self, error: __net.NetError): SqlError {
+    self.ended("{error}")
+}
+
+/// The error of a connection that was lost, with its server while it opens.
+fn Wire.ended(self, why: String): SqlError {
     match self.opening {
-        some(opening) => opening.failed(error)
-        none => lost("{error}")
+        some(opening) => lost("{opening.place}: {why}")
+        none => lost(why)
     }
 }
 
@@ -97,7 +102,7 @@ fn Wire.take(self, count: Int): Array[Byte] ! SqlError {
         let missing = count - self.inbox.update(inbox => inbox.bytes.length() - inbox.at)
         let chunk = match self.stream.read(max: missing.max(PartBytes), timeout: self.limit()?) {
             ok(some(bytes)) => bytes
-            ok(none) => fail lost("the server closed the connection")
+            ok(none) => fail self.ended("the server closed the connection")
             err(error) => fail self.failed(error)
         }
         self.inbox.update(
@@ -281,7 +286,7 @@ fn upgraded(plain: __net.Stream, settings: Settings): __net.Stream ! SqlError {
                 none => why
             }
             fail lost(
-                "TLS: {reason}: give the authority that signed the server's certificate as `sslrootcert=path` in the URL, or `sslmode=disable` for a server that no network reaches",
+                "{settings.opening.place}: TLS: {reason}: give the authority that signed the server's certificate as `sslrootcert=path` in the URL, or `sslmode=disable` for a server that no network reaches",
             )
         }
         err(error) => fail settings.opening.failed(error)
