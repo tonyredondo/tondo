@@ -11506,6 +11506,57 @@ fn a_loop_without_a_safe_point_says_why_it_takes_no_logpoint() {
     assert!(refused.contains("`tasks.checkpoint()` in it is one"), "{refused}");
 }
 
+/// A logpoint set before such a loop, whose tool goes while the loop runs,
+/// cannot be taken out then: the program still answers the tools, `ps`, a
+/// dump and another logpoint, which hears why it is refused.
+#[test]
+fn a_loop_without_a_safe_point_keeps_no_tool_waiting_for_one_that_left() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let program = "import std.console\nimport std.time\n\n\
+        fn main() {\n    console.eprintln(\"ready\")\n    let _ = console.readLine()\n    \
+        console.print(\"loops\\n\")\n    let _ = console.flush()\n    let start = time.now()\n    var turns = 0\n    \
+        for start.elapsed() < time.seconds(3600) {\n        turns += 1\n    }\n    \
+        console.println(\"{turns}\") // here\n}\n";
+    let mut stops = StopHere::start(&StopHere::build("stop-left", program), "4", Stdio::piped());
+    let pid = stops.program.id().to_string();
+    let line = format!("stops.to:{}", stops.line);
+    let tool = |args: &[&str]| common::command(env!("CARGO_BIN_EXE_tondo")).args(args).output().unwrap();
+    let mut left = Started::new(
+        common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["logpoint", &pid, &line, "--for", "3600"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut said = String::new();
+    BufReader::new(left.stderr.take().unwrap()).read_line(&mut said).unwrap();
+    assert!(said.contains("a logpoint on stops.to"), "{said}");
+    stops.program.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    let mut printed = BufReader::new(stops.program.stdout.take().unwrap());
+    said.clear();
+    printed.read_line(&mut said).unwrap();
+    assert_eq!(said, "loops\n");
+    // Killed, it closes its connection, which the program hears before what
+    // the next tool asks.
+    left.kill().unwrap();
+    left.wait().unwrap();
+    // Again and again, as a tool gives up soon on a program that a busy
+    // machine does not run.
+    until("the refusal", || {
+        let refused = tool(&["logpoint", &pid, &line, "--for", "1"]);
+        String::from_utf8_lossy(&refused.stderr).contains("did not stop for the logpoint").then_some(())
+    });
+    until("its row", || {
+        String::from_utf8_lossy(&tool(&["ps"]).stdout).lines().any(|r| r.starts_with(&pid)).then_some(())
+    });
+    let dump = stops.dir.join("left.json");
+    until("a dump", || tool(&["dump", &pid, "--output", dump.to_str().unwrap()]).status.success().then_some(()));
+    assert!(std::fs::read_to_string(&dump).unwrap().contains("stops.to"));
+}
+
 /// What a program printed before a breakpoint is out when the tool hears of
 /// the stop, with another task at work, which leaves no worker idle to
 /// deliver it (decision 464).

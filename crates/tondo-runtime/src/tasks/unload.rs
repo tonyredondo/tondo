@@ -13,7 +13,7 @@ pub(crate) fn stopping() -> bool {
 
 /// Says the runtime stops, or no longer does, for a test.
 #[cfg(test)]
-pub(super) fn say_stopping(on: bool) {
+pub(crate) fn say_stopping(on: bool) {
     STOPPING.store(on, Ordering::Release);
 }
 
@@ -105,6 +105,7 @@ pub(crate) fn stop_runtime() {
     crate::cycles::stop();
     crate::io::stop();
     crate::diagnostics::stop();
+    crate::logpoints::stop();
     // The host's handlers come back, and the thread that reads the signals
     // ends, so that nothing starts a thread after those are joined.
     crate::signals::stop();

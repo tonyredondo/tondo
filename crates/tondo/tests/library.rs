@@ -5,7 +5,7 @@
 
 mod common;
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -1488,6 +1488,88 @@ fn a_library_given_one_worker_ends_a_call_that_waits() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert!(run.status.success());
+}
+
+const LOGGED: &str = r#"import std.console
+
+fn half(n: Int64): Int64 {
+    let halved = n / 2
+    let more = halved + 1
+    console.println("{halved} {more}")
+    halved
+}
+
+pub extern fn logged_half(n: Int64): Int64 {
+    half(n)
+}
+"#;
+
+const LOGGED_HOST: &str = r#"#include <dlfcn.h>
+#include <stdio.h>
+
+int main(int argc, char **argv) {
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    long long (*half)(long long) = (long long (*)(long long))dlsym(library, "logged_half");
+    void (*stop)(void) = (void (*)(void))dlsym(library, "logged_stop");
+    half(4);
+    fprintf(stderr, "ready\n");
+    getchar();
+    stop();
+    fprintf(stderr, "stopped\n");
+    half(6);
+    stop();
+    return 0;
+}
+"#;
+
+/// A library ends with a tool's logpoint in it: the threads that send what
+/// its hits waited for and that take it out end too, as its end waits for
+/// every thread it started, and its code is back as it was for a next life.
+#[test]
+fn a_library_ends_with_a_logpoint_in_it() {
+    // Only Linux lets a program change its code.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let dir = project("logged", LOGGED);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), LOGGED_HOST).unwrap();
+    let compiled = common::command("cc").args(["host.c", "-o", "host"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let mut host = common::Started::new(
+        common::command(dir.join("host"))
+            .arg(dir.join("out/liblogged.so"))
+            .env("TONDO_DIAGNOSTICS", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut said = BufReader::new(host.stderr.take().unwrap());
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    let place = LOGGED.lines().position(|line| line.contains("let halved")).unwrap() + 1;
+    let mut tool = common::Started::new(
+        common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["logpoint", &host.id().to_string(), &format!("logged.to:{place}"), "--for", "3600"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut told = BufReader::new(tool.stderr.take().unwrap());
+    line.clear();
+    told.read_line(&mut line).unwrap();
+    assert!(line.contains("a logpoint on"), "{line}");
+    host.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    let run = common::ended(host.take(), "a host whose library had a logpoint as it ended");
+    line.clear();
+    said.read_line(&mut line).unwrap();
+    assert_eq!((line.as_str(), String::from_utf8_lossy(&run.stdout).as_ref()), ("stopped\n", "2 3\n3 4\n"));
+    assert!(run.status.success(), "{:?}", run.status);
 }
 
 const STOPPER: &str = r#"#include <dlfcn.h>

@@ -43,6 +43,17 @@ impl Logpoint {
     fn written(&self) -> impl Iterator<Item = &Site> {
         self.sites.iter().chain(&self.followed)
     }
+
+    /// Whether it ended, with no hit of it waiting to be sent: a task that
+    /// comes to its places goes by, until they are taken out.
+    fn off(&self) -> bool {
+        self.left == 0 && self.pending.is_empty()
+    }
+
+    fn turn_off(&mut self) {
+        self.left = 0;
+        self.pending.clear();
+    }
 }
 
 /// A site of a logpoint and the next of its block: where a binding its site
@@ -138,13 +149,10 @@ pub(crate) fn step(rest: &str, client: &UnixStream) -> String {
         .map(|site| (site.address, site.length))
         .collect();
     let writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    // The step before ended: what it wrote goes first, or taking it out later
-    // would take this one's out too.
-    let ended = lock().iter().filter(|logpoint| logpoint.step.is_some() && logpoint.left == 0).map(|l| l.id).collect();
     if !super::tasks::stop_world(std::time::Duration::from_secs(2)) {
         return error(&ran_on("step"));
     }
-    take_out(ended);
+    take_out();
     // Its time may have ended by now; while the program is stopped it stays
     // as it is, held or not.
     let still = HOLDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(stands);
@@ -321,6 +329,7 @@ pub(crate) fn set(request: &str, client: &UnixStream) -> String {
     if !super::tasks::stop_world(std::time::Duration::from_secs(2)) {
         return error(&ran_on("logpoint"));
     }
+    take_out();
     let mut all = places.clone();
     all.extend(follows.iter().map(|follow| (follow.next, follow.length)));
     let written = write_calls(&all);
@@ -372,6 +381,9 @@ pub(crate) fn set(request: &str, client: &UnixStream) -> String {
 fn send_when_waited(id: u64) {
     loop {
         let seen = *WAITERS.lock().unwrap_or_else(|e| e.into_inner());
+        if super::tasks::stopping() {
+            return;
+        }
         let (expired, client, wait) = {
             let mut set = lock();
             let Some(logpoint) = set.iter_mut().find(|logpoint| logpoint.id == id) else { return };
@@ -415,10 +427,10 @@ fn send_waited(id: u64, client: &mut UnixStream, pending: Pending, later: Option
     }
     let line = format!("{{\"hit\":{id},\"task\":{},\"values\":[{}]}}\n", pending.task, values.join(","));
     if client.write_all(line.as_bytes()).is_err() {
-        forget(id);
+        forget(&[id]);
     } else if pending.last {
         let _ = client.write_all(format!("{{\"done\":{id}}}\n").as_bytes());
-        forget(id);
+        forget(&[id]);
     }
 }
 
@@ -500,22 +512,90 @@ fn patch(edits: &[(usize, Vec<u8>)]) -> Result<(), String> {
     Ok(())
 }
 
-/// Takes out the logpoint `id`.
-fn remove(id: u64) {
-    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    if lock().iter().any(|logpoint| logpoint.id == id) {
-        while !super::tasks::stop_world(std::time::Duration::from_secs(2)) {}
-        take_out(vec![id]);
-        super::tasks::resume_world();
+/// How long each try to take out what is off waits for the program to stop,
+/// which holds the tasks that do; and how long the thread that tries leaves
+/// them between two, from the first wait to the longest. A loop with no safe
+/// point may run for hours, and the rest of the program with it.
+const TRY: std::time::Duration = std::time::Duration::from_millis(200);
+const FIRST_NAP: std::time::Duration = std::time::Duration::from_secs(1);
+const LONGEST_NAP: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether a thread takes out what is off, which changes with the list held;
+/// and what wakes it from its nap.
+static TAKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static OFF: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Ends the logpoints `ids`: off at once, and taken out by a thread apart, as
+/// that needs the program stopped, which a loop with no safe point keeps
+/// from. This thread may be the one that serves the tools, or in the code
+/// that stops, and waits for neither. With no thread to be had, the next
+/// logpoint or step takes them out.
+fn forget(ids: &[u64]) {
+    use std::sync::atomic::Ordering;
+    // As when a tool that set none leaves: nothing to try for again.
+    if ids.is_empty() {
+        return;
+    }
+    let mut set = lock();
+    set.iter_mut().filter(|logpoint| ids.contains(&logpoint.id)).for_each(Logpoint::turn_off);
+    OFF.notify_all();
+    if !set.iter().any(Logpoint::off) || TAKING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    drop(set);
+    if super::tasks::try_spawn_thread(None, take_out_in_time).is_err() {
+        TAKING.store(false, Ordering::Relaxed);
     }
 }
 
-/// Puts back what logpoints wrote, with the program stopped.
-fn take_out(ids: Vec<u64>) {
+/// Takes out what is off, however long it takes the program to stop.
+fn take_out_in_time() {
+    let mut nap = FIRST_NAP;
+    loop {
+        let stopped = try_to_take_out();
+        let set = lock();
+        if !set.iter().any(Logpoint::off) || super::tasks::stopping() {
+            TAKING.store(false, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        if !stopped {
+            // Woken by one more that ends, whose program may stop by now.
+            drop(OFF.wait_timeout(set, nap));
+            nap = (nap * 2).min(LONGEST_NAP);
+        }
+    }
+}
+
+/// At a library's end, with no task left: its logpoints end, and so do the
+/// threads that take them out and that send what waited, which it waits for.
+pub(crate) fn stop() {
+    lock().iter_mut().for_each(Logpoint::turn_off);
+    try_to_take_out();
+    waiters_changed();
+    // With the list held, as the thread looks before it naps.
+    let _set = lock();
+    OFF.notify_all();
+}
+
+/// Takes out what is off if the program stops soon; whether it did.
+fn try_to_take_out() -> bool {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let stopped = super::tasks::stop_world(TRY);
+    if stopped {
+        take_out();
+        super::tasks::resume_world();
+    }
+    stopped
+}
+
+/// Puts back what the logpoints that are off wrote, with the program stopped.
+fn take_out() {
     let mut set = lock();
-    let (gone, kept): (Vec<Logpoint>, Vec<Logpoint>) =
-        std::mem::take(&mut *set).into_iter().partition(|logpoint| ids.contains(&logpoint.id));
+    let (gone, kept): (Vec<Logpoint>, Vec<Logpoint>) = std::mem::take(&mut *set).into_iter().partition(Logpoint::off);
     *set = kept;
+    if gone.is_empty() {
+        return;
+    }
     // A place another logpoint also has stays as it is.
     let shared = |site: &&Site| set.iter().flat_map(Logpoint::written).any(|kept| kept.address == site.address);
     let sites = gone.iter().flat_map(Logpoint::written).filter(|site| !shared(site));
@@ -526,7 +606,7 @@ fn take_out(ids: Vec<u64>) {
     waiters_changed();
 }
 
-/// Takes out the logpoints of a tool that went away.
+/// Ends the logpoints of a tool that went away.
 pub(crate) fn tool_gone(client: i32) {
     use std::os::fd::AsRawFd;
     let same = |logpoint: &Logpoint| {
@@ -544,7 +624,7 @@ pub(crate) fn tool_gone(client: i32) {
         .filter(|h| gone.is_some() && h.tool == gone)
         .map(|h| h.id);
     ids.iter().chain(&holding).for_each(|id| drop(go(&id.to_string())));
-    ids.into_iter().for_each(remove);
+    forget(&ids);
 }
 
 /// What a descriptor is open on, which its copies share.
@@ -585,7 +665,10 @@ extern "C" fn hit(saved: *const usize) {
         let set = lock();
         set.iter().rev().find_map(|logpoint| {
             let site = logpoint.sites.iter().find(|site| site.address + site.length == address)?.address;
-            let client = logpoint.client.try_clone().ok().filter(|_| logpoint.left > 0)?;
+            if logpoint.left == 0 {
+                return None;
+            }
+            let client = logpoint.client.try_clone().ok()?;
             // A step is of its task, out of what it left.
             if logpoint.step.is_some_and(|(_, task, frame)| task != super::tasks::current_id() || fp < frame) {
                 return None;
@@ -681,13 +764,13 @@ extern "C" fn hit(saved: *const usize) {
     };
     if client.write_all(line.as_bytes()).is_err() {
         let_go();
-        forget(id);
+        forget(&[id]);
     } else if let Some(seconds) = stop {
         super::tasks::stalls::here(super::tasks::stalls::Point::Told);
         // It is not a step's to go on from: it is taken out next.
         if last {
             let _ = client.write_all(format!("{{\"done\":{id}}}\n").as_bytes());
-            forget(id);
+            forget(&[id]);
         }
         held(shown, seconds);
         let_go();
@@ -696,14 +779,8 @@ extern "C" fn hit(saved: *const usize) {
     }
     if last {
         let _ = client.write_all(format!("{{\"done\":{id}}}\n").as_bytes());
-        forget(id);
+        forget(&[id]);
     }
-}
-
-/// Takes a logpoint out from a thread of its own: this one is in the code
-/// that stops, and would wait for itself.
-fn forget(id: u64) {
-    let _ = super::tasks::try_spawn_thread(None, move || remove(id));
 }
 
 /// The registers `tondo_rt_site` saved, by the numbers the code generator
@@ -951,4 +1028,94 @@ fn a_refused_step_leaves_the_task_held() {
     assert!(refused.contains("did not stop for the step"), "{refused}");
     assert_eq!(stood, Some(id), "the refused step let go of the task");
     assert_eq!((taken.as_str(), left, went), ("", false, true));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    /// A logpoint that ends while a thread runs on without a safe point is off
+    /// at once, and whoever ended it goes on. Its place is written back once
+    /// the program stops; at a library's end the thread that waits for that
+    /// ends with the place as it is.
+    #[test]
+    fn a_logpoint_that_ends_beside_a_loop_waits_for_nothing() {
+        // It says the runtime stops: alone in a process of its own.
+        let alone = "logpoints::tests::a_logpoint_that_ends_beside_a_loop_waits_for_nothing";
+        if !cfg!(target_os = "linux") || !crate::passes_alone(alone, None) {
+            return;
+        }
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        let (flags, protection) = (libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, libc::PROT_READ | libc::PROT_WRITE);
+        let code = unsafe { libc::mmap(std::ptr::null_mut(), page, protection, flags, -1, 0) };
+        assert_ne!(code, libc::MAP_FAILED);
+        let read = || unsafe { *(code as *const [u8; 4]) };
+        let set = |id: u64| {
+            unsafe { *(code as *mut [u8; 4]) = *b"call" };
+            lock().push(Logpoint {
+                id,
+                sites: vec![Site { address: code as usize, length: 4, original: b"code".to_vec() }],
+                left: 3,
+                client: UnixStream::pair().unwrap().0,
+                condition: None,
+                dump: None,
+                stop: None,
+                request: None,
+                step: None,
+                hits: None,
+                count: 0,
+                follows: Vec::new(),
+                followed: Vec::new(),
+                pending: Vec::new(),
+            });
+        };
+        let listed = |id: u64| lock().iter().find(|logpoint| logpoint.id == id).map(Logpoint::off);
+        // A thread in a loop with no safe point, until told.
+        let loops = || {
+            let (inside, entered) = std::sync::mpsc::channel();
+            let (told, ends) = std::sync::mpsc::channel::<()>();
+            let runs = std::thread::spawn(move || {
+                crate::tasks::enter_tondo();
+                inside.send(()).unwrap();
+                ends.recv().unwrap();
+                crate::tasks::leave_tondo();
+            });
+            entered.recv().unwrap();
+            (told, runs)
+        };
+
+        let (told, runs) = loops();
+        set(1001);
+        forget(&[1001]);
+        assert_eq!(listed(1001), Some(true));
+        assert_eq!(read(), *b"call", "written back beside a thread that runs");
+        assert!(TAKING.load(Ordering::Relaxed), "a thread takes it out");
+        told.send(()).unwrap();
+        runs.join().unwrap();
+        // The thread that takes it out ends.
+        crate::tasks::join_threads();
+        assert!(!TAKING.load(Ordering::Relaxed));
+        assert_eq!((listed(1001), read()), (None, *b"code"));
+
+        // A library ends while the loop runs, which stands here for what
+        // keeps the program from stopping in time.
+        unsafe { libc::mprotect(code, page, protection) };
+        let (told, runs) = loops();
+        set(1002);
+        forget(&[1002]);
+        crate::tasks::say_stopping(true);
+        stop();
+        // The thread that takes it out ends.
+        crate::tasks::join_threads();
+        assert!(!TAKING.load(Ordering::Relaxed));
+        assert_eq!((listed(1002), read()), (Some(true), *b"call"));
+        crate::tasks::say_stopping(false);
+        told.send(()).unwrap();
+        runs.join().unwrap();
+        // The next change of the code takes it out.
+        assert!(try_to_take_out());
+        assert_eq!((listed(1002), read()), (None, *b"code"));
+        unsafe { libc::munmap(code, page) };
+    }
 }

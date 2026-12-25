@@ -196,7 +196,7 @@ pub(crate) fn enter_tondo() {
     }
 }
 
-pub(super) fn leave_tondo() {
+pub(crate) fn leave_tondo() {
     running_here().running.store(Runner::OUT, Ordering::SeqCst);
 }
 

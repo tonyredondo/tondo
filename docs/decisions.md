@@ -19209,3 +19209,28 @@ makes a copy live past its own scope, in a loop once for each turn. And to ask
 of a function value whether a closure of the program captures such a thing, as
 the check of the tasks does (`holders`): it saves a count where a program has
 none, and one closure with a channel takes it from all the others.
+
+## A logpoint that ends beside a loop is off before it is taken out
+
+Taking a logpoint out writes the program's code, with every thread stopped. A
+loop that calls nothing has no safe point, so the program does not stop while
+one runs. The thread that serves the tools waited for that stop when a tool
+left, for as long as the loop lasted. No other tool was answered meanwhile, and
+each of its tries, two seconds long and one right after another, held the tasks
+that do stop.
+
+A logpoint that ends is now off at once: a task that comes to its place goes
+by. One thread apart takes out all that are off. It tries for 200 ms, then
+leaves the program alone for a second, and twice as long after each try, up to
+a minute. The next logpoint or step takes them out too, as it stops the program
+for its own. So does a library's end, which waits for that thread as for every
+other; a program's end waits for none.
+
+Until then the line pays for the call and a look at the list of logpoints each
+time a task goes by, about 95 ns. Refused: to leave the place written until another tool
+came, which nobody may ever send; and to have the hit take it out, whose own
+thread is in the code that has to stop.
+
+`a_loop_without_a_safe_point_keeps_no_tool_waiting_for_one_that_left`,
+`a_logpoint_that_ends_beside_a_loop_waits_for_nothing` and
+`a_library_ends_with_a_logpoint_in_it` hold it.
