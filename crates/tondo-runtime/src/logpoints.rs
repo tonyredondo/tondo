@@ -109,8 +109,9 @@ struct Holding {
 
 static HOLDING: Mutex<Option<Holding>> = Mutex::new(None);
 
-/// What a library's end, which takes every logpoint out, answers a new one.
-const ENDING: &str = "the program is ending";
+/// What a library's end, which takes every logpoint out, answers a new one:
+/// the program that loaded it goes on, and may call it again.
+const ENDING: &str = "the library is ending: ask again once the program calls it again";
 
 const NOBODY_STANDS: &str = "no task stands at this breakpoint";
 
@@ -534,9 +535,10 @@ const TRY: std::time::Duration = std::time::Duration::from_millis(200);
 const FIRST_NAP: std::time::Duration = std::time::Duration::from_secs(1);
 const LONGEST_NAP: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Whether a thread takes out what is off, which changes with the list held;
-/// and what wakes it from its nap.
+/// Whether a thread takes out what is off, and how many times it was asked to
+/// try, which change with the list held; and what wakes it from its nap.
 static TAKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static OFF: std::sync::Condvar = std::sync::Condvar::new();
 
 /// Ends the logpoints `ids`: off at once, and taken out by a thread apart, as
@@ -552,7 +554,7 @@ fn forget(ids: &[u64]) {
     }
     let mut set = lock();
     set.iter_mut().filter(|logpoint| ids.contains(&logpoint.id)).for_each(Logpoint::turn_off);
-    OFF.notify_all();
+    ask(&set);
     if !set.iter().any(Logpoint::off) || TAKING.swap(true, Ordering::Relaxed) {
         return;
     }
@@ -560,6 +562,25 @@ fn forget(ids: &[u64]) {
     if super::tasks::try_spawn_thread(None, take_out_in_time).is_err() {
         TAKING.store(false, Ordering::Relaxed);
     }
+}
+
+/// Has the thread that takes out what is off try at once, with the list held:
+/// in its nap or, when it tries meanwhile, before the next.
+fn ask(_set: &[Logpoint]) {
+    ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    OFF.notify_all();
+}
+
+/// Naps between two tries, with the list held, unless it was asked since
+/// `seen`; gives the next nap and what was asked by now.
+fn nap_unless_asked(
+    set: std::sync::MutexGuard<Vec<Logpoint>>,
+    nap: std::time::Duration,
+    seen: u64,
+) -> (std::time::Duration, u64) {
+    let asked = || ASKED.load(std::sync::atomic::Ordering::Relaxed);
+    let _set = OFF.wait_timeout_while(set, nap, |_| asked() == seen).unwrap_or_else(|e| e.into_inner());
+    (nap_after(nap, asked() != seen), asked())
 }
 
 /// The nap after `nap`, longer the longer the program does not stop, and not
@@ -570,7 +591,7 @@ fn nap_after(nap: std::time::Duration, woken: bool) -> std::time::Duration {
 
 /// Takes out what is off, however long it takes the program to stop.
 fn take_out_in_time() {
-    let mut nap = FIRST_NAP;
+    let (mut nap, mut seen) = (FIRST_NAP, ASKED.load(std::sync::atomic::Ordering::Relaxed));
     loop {
         let stopped = try_to_take_out();
         let set = lock();
@@ -579,9 +600,9 @@ fn take_out_in_time() {
             return;
         }
         if !stopped {
-            // Woken by one more that ends, whose program may stop by now.
-            let woken = !OFF.wait_timeout(set, nap).unwrap_or_else(|e| e.into_inner()).1.timed_out();
-            nap = nap_after(nap, woken);
+            // One more that ends has it try at once, as the program may stop
+            // by now.
+            (nap, seen) = nap_unless_asked(set, nap, seen);
         }
     }
 }
@@ -595,9 +616,7 @@ pub(crate) fn stop() {
     take_out_soon();
     drop(writing);
     waiters_changed();
-    // With the list held, as the thread looks before it naps.
-    let _set = lock();
-    OFF.notify_all();
+    ask(&lock());
 }
 
 /// Takes out what is off if the program stops soon; whether it did.
@@ -1170,5 +1189,16 @@ mod tests {
         };
         assert_eq!(naps(false), [1, 2, 4, 8, 16, 32, 60, 60, 60]);
         assert_eq!(naps(true), [1; 9]);
+    }
+
+    /// A tool that leaves during a try, before the nap, has the next try
+    /// come at once too: a minute's nap that is not cut gives a minute again.
+    #[test]
+    fn a_tool_that_leaves_during_a_try_ends_the_nap_after_it() {
+        let seen = ASKED.load(Ordering::Relaxed);
+        ask(&lock());
+        let (nap, now) = nap_unless_asked(lock(), LONGEST_NAP, seen);
+        assert_eq!(nap, FIRST_NAP);
+        assert_ne!(now, seen);
     }
 }
