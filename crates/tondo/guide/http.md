@@ -192,10 +192,11 @@ fn find(id: Int): User? {
   after a panic too, but not on a signal, when the end of the program
   cancelled the handlers first. `app.listen()` drains the same way on Ctrl-C
   or `SIGTERM`, as a deploy sends, then ends the program; a second Ctrl-C
-  ends it at once, unless it comes within 200 ms of the first, as the two
-  signals that `timeout` sends. It is `app.start()` then `server.wait()`: a
-  program that needs its port, as one on port 0, or to say that it listens,
-  calls them.
+  ends it at once, unless it comes within 200 ms of when the server heard
+  the first, as the two signals that `timeout` sends. With several servers
+  it ends once the last has drained. It is `app.start()` then
+  `server.wait()`: a program that needs its port, as one on port 0, or to
+  say that it listens, calls them.
 - `app.files("/", Site)` serves the files of `const Site: fs.FileSystem =
   embed.files("public")`, kept in the executable, as it serves a directory
   of the disk; a folder answers with its `index.html` (`tondo guide stdlib`).

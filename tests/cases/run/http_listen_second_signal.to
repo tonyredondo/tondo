@@ -1,8 +1,10 @@
 // The signal that a server drained at is the first: another ends the program
 // at once, whatever time the `within` of a cleanup still has, as where no
-// server listened (language 11.11, 20.10).
+// server listened (language 11.11, 20.10). The first goes once every other
+// task waits, so as `wait` listens.
 
 import std.console
+import std.diagnostics
 import std.env
 import std.http
 import std.process
@@ -30,8 +32,28 @@ fn main(): !http.HttpError {
 }
 
 fn stop() {
+    for not othersWait() {
+        time.sleep(time.milliseconds(1))
+    }
     _ = process.signal(env.processId(), process.Signal.Terminate)
 }
 
+// Whether every other task waits: on one worker, none is ready to run. One
+// that runs where the machine stopped it is not ready, but has a worker put
+// beside its own.
+fn othersWait(): Bool {
+    var ready = 0
+    var workers = 0
+    for metric in diagnostics.metrics() {
+        match metric.name {
+            "tasks.ready" => ready = metric.value
+            "workers.total" => workers = metric.value
+            _ => {}
+        }
+    }
+    ready == 0 and workers == 1
+}
+
+// expect-env: TONDO_WORKERS=1
 // expect-exit: 143
 // expect-stdout: cleaning
