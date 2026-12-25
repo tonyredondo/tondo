@@ -608,6 +608,10 @@ tondo debug --via "ssh api-3" api
 tondo debug --via "docker exec -i box" 4721
 ```
 
+The program goes on while you write a command, and what happens to it shows as
+it comes: a stop at a breakpoint, a logged message, and its end, with which the
+debugger ends too.
+
 A program in a container whose image has no `tondo` is debugged from a
 container beside it: [A running program](observing.md#in-a-container) has
 the commands.

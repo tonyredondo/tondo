@@ -816,7 +816,10 @@ fn reads_dumps_sources_and_a_running_program() {
         let set = debug(&mut agent, "break runs.to:5");
         assert!(set["said"][0]["breakpoint"].is_object(), "{set}");
         let stopped = debug(&mut agent, "continue");
-        assert_eq!(stopped["said"][1]["stopped"]["why"], "breakpoint", "{stopped}");
+        // Before the answer comes the stop that the program made meanwhile, if
+        // the debugger told it as it came.
+        let last = |said: &Value| said["said"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last(&stopped)["stopped"]["why"], "breakpoint", "{stopped}");
         let locals = debug(&mut agent, "locals");
         assert_eq!(locals["said"][0]["locals"][0]["name"], "round", "{locals}");
         let stepped = debug(&mut agent, "next");

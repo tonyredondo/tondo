@@ -580,9 +580,10 @@ impl Server {
             }
         });
         let errors = drain(child.stderr.take().expect("piped"));
-        let mut session = Session { child, lines, errors: Some(errors), running: false, ended: false };
         // A program it starts waits before main; one it attaches to answers.
         let started = Path::new(&target).exists();
+        let attached = !started;
+        let mut session = Session { child, lines, errors: Some(errors), attached, running: false, ended: false };
         let heard = session.hear(
             |value| {
                 value.get("stopped").is_some()
@@ -648,8 +649,11 @@ impl Server {
                 }
                 // The first message answers: a value, `running` for a
                 // command that runs the program, or the stop itself, as a
-                // replay's `back`, `why` or `last` answers.
-                let mut heard = session.hear(|_| true, wait.max(Duration::from_secs(10)));
+                // replay's `back`, `why` or `last` answers. What a program it
+                // attached to said meanwhile comes with it.
+                let attached = session.attached;
+                let answers = |value: &Value| !(attached && event(value));
+                let mut heard = session.hear(answers, wait.max(Duration::from_secs(10)));
                 if heard.said.last().is_some_and(|answer| answer["running"] == true) {
                     let more = session.hear(event, wait);
                     heard.said.extend(more.said);
@@ -2186,6 +2190,9 @@ struct Session {
     child: Child,
     lines: mpsc::Receiver<String>,
     errors: Option<std::thread::JoinHandle<Vec<u8>>>,
+    /// It ran before, and says what happens to it also while no command waits
+    /// for an answer.
+    attached: bool,
     /// The program runs, and the debugger waits for it to stop.
     running: bool,
     ended: bool,

@@ -4062,6 +4062,44 @@ fn a_held_panic_ends_the_program_once_its_debugger_is_killed() {
     assert!(last.contains("the tool that held the panic is gone"), "{last}");
 }
 
+/// What happens to a program that a debugger attached to shows as it happens,
+/// with no command under way: it stops at a breakpoint, and it ends, with which
+/// the debugger ends too. They showed only at the next command.
+#[test]
+fn a_debugger_shows_what_happens_while_no_command_comes() {
+    let dir = dir("live_shows_meanwhile");
+    let echoes = "import std.console\n\nfn main() {\n    for {\n        let line = console.readLine() ?? break\n        \
+                  console.println(\"got {line}\")\n    }\n}\n";
+    std::fs::write(dir.join("echoes.to"), echoes).unwrap();
+    let next = |debugger: &Running, what: &str| -> serde_json::Value {
+        let line = debugger.lines.recv_timeout(BUILDING).unwrap_or_else(|e| panic!("{what}: {e}"));
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("{what}: {e}: {line}"))
+    };
+    let attached = || {
+        let mut program = Running::with(&dir, &["run", "--debug", "echoes.to"], &[("TONDO_DIAGNOSTICS", "1")]);
+        assert_eq!(program.answer("a"), "got a");
+        let debugger = Running::start(&dir, &["debug", "--json", &program.pid()]);
+        assert_eq!(next(&debugger, "the debugger")["debugging"], true);
+        (program, debugger)
+    };
+    let (program, mut debugger) = attached();
+    assert!(program.ended().is_empty());
+    assert_eq!(next(&debugger, "the end")["exited"], true);
+    let status = common::until("the debugger's end", || debugger.child.child.try_wait().unwrap());
+    assert!(status.success(), "{status}");
+
+    let (mut program, mut debugger) = attached();
+    writeln!(debugger.input, "break echoes.to:6").unwrap();
+    assert!(next(&debugger, "the breakpoint")["breakpoint"].is_object());
+    writeln!(program.input, "b").unwrap();
+    assert_eq!(next(&debugger, "the stop")["stopped"]["why"], "breakpoint 1");
+    writeln!(debugger.input, "continue").unwrap();
+    assert_eq!(next(&debugger, "the answer")["running"], true);
+    assert_eq!(program.lines.recv_timeout(BUILDING).unwrap(), "got b");
+    assert!(program.ended().is_empty());
+    assert_eq!(next(&debugger, "the end")["exited"], true);
+}
+
 const RESTARTED: &str = r#"import std.console
 
 fn work(n: Int): Int {

@@ -68,7 +68,8 @@ run {"path": "tax.to"}
 
 A program that runs in production is a Release build: `debug_start` on its
 process, with `TONDO_DIAGNOSTICS=1`, stops one task while the others go on and
-costs nothing until then. `logpoint` shows what a line holds, without stopping
+costs nothing until then. What such a program does between two commands, as a
+stop, comes before the answer to the next one. `logpoint` shows what a line holds, without stopping
 anything, through a `nop` the build leaves at the start of each line, which
 a build with `--no-logpoints`, or `logpoints = false` in the `[build]` of its
 `tondo.toml`, leaves out, and then takes no logpoint: `runbook-running`. `catch panic` stops where a panic starts, with all its

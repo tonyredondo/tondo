@@ -605,18 +605,10 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
     if terminal && !json {
         println!("type `help` for the commands");
     }
-    let stdin = std::io::stdin();
-    let mut input = stdin.lock();
+    let typed = typed();
     let mut quit = false;
     while !session.ended {
-        if terminal && !json {
-            print!("(tondo) ");
-            let _ = std::io::stdout().flush();
-        }
-        let mut line = String::new();
-        if input.read_line(&mut line).unwrap_or(0) == 0 {
-            break;
-        }
+        let Some(line) = session.command(&typed, terminal && !json, replaying.is_none()) else { break };
         INTERRUPTED.store(false, Ordering::SeqCst);
         let line = line.trim();
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -919,6 +911,20 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
     disown(-(child.id() as i32));
     shown_whole();
     Ok(status.code().unwrap_or(1))
+}
+
+/// The lines of the input, until it ends, read by a thread, so that what the
+/// program says shows also while no command comes.
+fn typed() -> mpsc::Receiver<String> {
+    let (lines, typed) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    typed
 }
 
 /// Talks to a program the debugger attaches to: what it says comes on the
@@ -2384,6 +2390,52 @@ impl Session {
                 return Ok(value);
             }
             self.checkpointed(&value);
+        }
+    }
+
+    /// The next command, or none once the input or the program ends. A program
+    /// that `runs`, as one attached to, or one that is killed, says so meanwhile,
+    /// and it shows as it comes: a stop at a breakpoint, a message, its end.
+    /// A replay stands still until it is told.
+    fn command(&mut self, typed: &mpsc::Receiver<String>, prompts: bool, runs: bool) -> Option<String> {
+        let prompt = || {
+            if prompts {
+                print!("(tondo) ");
+                let _ = std::io::stdout().flush();
+            }
+        };
+        prompt();
+        loop {
+            match typed.recv_timeout(Duration::from_millis(100)) {
+                Ok(line) => return Some(line),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(mpsc::RecvTimeoutError::Timeout) if !runs => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            let mut said = std::mem::take(&mut self.events);
+            loop {
+                match self.said.try_recv() {
+                    Ok(value) => said.push(value),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        if !said.iter().any(|value| value.get("exited").is_some()) {
+                            said.push(serde_json::json!({ "exited": true }));
+                        }
+                        break;
+                    }
+                }
+            }
+            if said.is_empty() {
+                continue;
+            }
+            if prompts {
+                println!();
+            }
+            said.iter().for_each(|value| self.show(value));
+            if self.ended {
+                return None;
+            }
+            prompt();
         }
     }
 
