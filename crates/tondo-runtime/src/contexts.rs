@@ -181,6 +181,11 @@ pub(crate) struct Held(*mut Table);
 
 impl Held {
     pub(crate) const NONE: Held = Held(std::ptr::null_mut());
+
+    #[cfg(any(debug_assertions, feature = "heap-checks"))]
+    pub(crate) fn is_none(&self) -> bool {
+        self.0.is_null()
+    }
 }
 
 impl Drop for Held {

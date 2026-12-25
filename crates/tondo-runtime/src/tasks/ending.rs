@@ -193,6 +193,7 @@ pub(crate) fn end_all(status: i32) -> ! {
         exit(status)
     }
     unsafe {
+        leave_contexts(&mut *me);
         let join = (*me).join;
         if (*me).main {
             MAIN_STATUS.store(status as usize, Ordering::SeqCst);

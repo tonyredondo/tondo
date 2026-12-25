@@ -3061,14 +3061,71 @@ fn main() {
 }
 "#;
 
+/// Tasks that end as the last to hold their contexts, which take long to let
+/// go of.
+const LAST_HELD: &str = r#"import std.console
+import std.time
+
+type State = {
+    count: Int
+}
+
+context Kept = {
+    states: Array[Ref[State]] = []
+}
+
+fn last() {
+    time.sleep(time.milliseconds(1))
+}
+
+fn start() {
+    var states: Array[Ref[State]] = []
+    for i in 0..300000 {
+        states.push(Ref(State { count: i }))
+    }
+    with Kept { states: states }
+    spawn detached last()
+}
+
+fn making() {
+    for time.unixTime().seconds() > 0 {
+        start()
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn main() {
+    let maker = spawn making()
+    for {
+        match console.readLine() {
+            some(line) => console.println("goes on {line}")
+            none => break
+        }
+    }
+    maker.cancel()
+}
+"#;
+
 /// A reload waits for the collection that runs before it converts what
 /// values with identity hold: it converted a `Ref` that the collector was
 /// freeing, and the program ended with the heap broken.
 #[test]
 fn a_reload_converts_nothing_that_the_collector_frees() {
-    let dir = dir("live_garbage");
+    converts_beside("live_garbage", GARBAGE);
+}
+
+/// A task lets go of its contexts before it ends, where a reload waits for
+/// it: its worker freed them after, while the reload converted what they held.
+#[test]
+fn a_reload_converts_nothing_that_the_end_of_a_task_frees() {
+    converts_beside("live_last_held", LAST_HELD);
+}
+
+/// Adds a field to `State` twelve times while `program` frees some.
+fn converts_beside(name: &str, program: &str) {
+    let dir = dir(name);
     let file = dir.join("kept.to");
-    std::fs::write(&file, GARBAGE).unwrap();
+    std::fs::write(&file, program).unwrap();
     let mut server = Running::with(&dir, &["run", "kept.to", "--live"], &[("TONDO_WORKERS", "2")]);
     assert_eq!(server.answer("0"), "goes on 0");
     let mut converted = 0;

@@ -737,6 +737,7 @@ unsafe fn run_here(inner: crate::compiled::Run, frame: *mut u8, kept: &Kept) {
         runner.native.store(true, Ordering::SeqCst);
     }
     unsafe { inner.call(frame) };
+    leave_contexts(unsafe { &mut *task });
     leave_tondo();
     worker(|w| w.current.set(std::ptr::null_mut()));
     tools::stopped(task, traced);

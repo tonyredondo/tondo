@@ -799,6 +799,14 @@ fn queue() -> MutexGuard<'static, Queue> {
     QUEUE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A task that ends lets go of its contexts: those it started with, and one of
+/// a `with` that a panic left. What they hold is the program's, as its captures
+/// are, and once its thread is out of Tondo code no stop of the tasks waits for
+/// what it frees.
+fn leave_contexts(task: &mut Task) {
+    task.context = super::contexts::Held::NONE;
+}
+
 /// Where every task starts: runs its body, completes its `Join` and
 /// switches back to its worker for good.
 pub(crate) extern "C" fn trampoline() -> ! {
@@ -808,10 +816,12 @@ pub(crate) extern "C" fn trampoline() -> ! {
         if !(*task).foreign.is_null() {
             let call = &*(*task).foreign;
             call.inner.call(call.frame);
+            leave_contexts(&mut *task);
             call.end();
         } else if (*task).main {
             MAIN_STATUS.store(super::compiled::main(code as usize) as usize, Ordering::SeqCst);
             super::panics::unheld(&mut *task);
+            leave_contexts(&mut *task);
             end_detached();
         } else {
             let starts = (*task).late.load(Ordering::SeqCst) & ending::NEVER == 0;
@@ -823,6 +833,7 @@ pub(crate) extern "C" fn trampoline() -> ! {
             }
             super::tondo_rt_fn_release(body as *mut super::FnObject);
             super::panics::unheld(&mut *task);
+            leave_contexts(&mut *task);
             // Before whoever waits for it hears: the request may end then.
             if (*task).flight != 0 {
                 super::diagnostics::step(

@@ -19523,3 +19523,25 @@ from `/proc` on Linux, which needs no answer of the process, and whether the
 machine waits for its disk. Then the runner asks for the dump, and waits 3 s
 for it and up to 17 more, which are for the whole run: many tests that hang
 take them once. It does not ask a process that is stopped.
+
+## A task lets go of its contexts before it ends
+
+A task shares the contexts of the one that started it, and may be the last to
+hold them. Its worker let go of them as it freed the task, once it had switched
+back from it. No stop of the tasks waits for a worker there, so a reload
+converted `Ref`s that the worker was freeing, and the program ended with its
+heap broken: with 300,000 of them in a context, at the first reload.
+
+The task lets go of them itself, after its captures and before whoever waits for
+it hears that it ended. So do `main` and a call from C, which start with none and
+have some left when a panic takes them out of a `with`, and so does the task
+whose panic ends the program (`end_all`). Nothing else of the program's is left
+to the worker: the rest of a task is the runtime's, as its stack, its waits and
+the text of its panics.
+
+Refused: to have a reload wait for the workers that free a task. The collector
+needs no such wait, as it takes a count that another thread is giving back for
+one held from outside; only what changes the values in place does.
+
+`a_reload_converts_nothing_that_the_end_of_a_task_frees` holds it, and a runtime
+that checks itself stops at a task that ended with its contexts.
