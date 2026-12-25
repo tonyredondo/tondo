@@ -600,11 +600,35 @@ fn room(iov: *const libc::iovec, count: c_int) -> usize {
     (0..count.max(0) as usize).map(|index| unsafe { (*iov.add(index)).iov_len }).sum()
 }
 
-/// Writing to the standard output or error shows in a replay too.
-fn shown(fd: c_int, write: impl FnOnce()) {
-    if (fd == 1 || fd == 2) && shows() {
-        inside(write);
+/// What a write to the standard output or error wrote in the run, `parts` of
+/// what the program gave it, shows in a replay too: all of it, whatever this
+/// output takes at once, and nothing of a write that failed. `errno` stays the
+/// recording's.
+fn shown(fd: c_int, parts: impl IntoIterator<Item = (*mut u8, usize)>) {
+    if (fd != 1 && fd != 2) || !shows() {
+        return;
     }
+    let error = unsafe { *errno() };
+    inside(|| {
+        for (at, length) in parts {
+            let mut written = 0;
+            while written < length {
+                match unsafe { write::real(fd, at.add(written).cast(), length - written) } {
+                    count @ 1.. => written += count as usize,
+                    0 => return,
+                    _ => match std::io::Error::last_os_error().kind() {
+                        std::io::ErrorKind::Interrupted => {}
+                        std::io::ErrorKind::WouldBlock => {
+                            let mut takes = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+                            unsafe { libc::poll(&mut takes, 1, -1) };
+                        }
+                        _ => return,
+                    },
+                }
+            }
+        }
+    });
+    unsafe { *errno() = error };
 }
 
 wrap!(read(fd: c_int, buf: *mut c_void, count: size_t) -> ssize_t, |r| [filled(buf, r, count)], |r| fits(
@@ -663,15 +687,11 @@ wrap!(recvmsg(fd: c_int, message: *mut libc::msghdr, flags: c_int) -> ssize_t, |
 });
 wrap!(write(fd: c_int, buf: *const c_void, count: size_t) -> ssize_t, |r| none(r), |r| {
     wrote(r, count);
-    shown(fd, || {
-        unsafe { real(fd, buf, count) };
-    })
+    shown(fd, [filled(buf.cast_mut(), r, count)])
 });
 wrap!(writev(fd: c_int, iov: *const libc::iovec, count: c_int) -> ssize_t, |r| none(r), |r| {
     wrote(r, room(iov, count));
-    shown(fd, || {
-        unsafe { real(fd, iov, count) };
-    })
+    shown(fd, spread(iov, count, r))
 });
 wrap!(pwrite(fd: c_int, buf: *const c_void, count: size_t, offset: libc::off_t) -> ssize_t, |r| none(r), |r| wrote(
     r, count

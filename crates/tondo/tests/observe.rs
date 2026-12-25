@@ -6914,6 +6914,121 @@ fn a_run_cut_as_it_prints_replays_its_last_line() {
     }
 }
 
+/// What the output took at once of a write is what its replay shows, as the
+/// program goes on from there: C that writes the rest had it twice, and one
+/// that failed showed all the same.
+#[test]
+fn a_replay_shows_what_a_write_wrote() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    const CODE: &str = "#include <stdlib.h>
+#include <string.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+static char *letters(void) {
+    char *bytes = malloc(1 << 20);
+    for (int at = 0; at < 1 << 20; at++) bytes[at] = 'a' + at % 23;
+    return bytes;
+}
+
+// The pipe takes a part of the first, and nothing of the second.
+void writes(void) {
+    char *bytes = letters();
+    ssize_t written = write(1, bytes, 1 << 20);
+    if (written > 0) write(1, bytes + written, (1 << 20) - written);
+}
+
+void gathers(void) {
+    char *bytes = letters();
+    struct iovec parts[2] = {{bytes, 1000}, {bytes + 1000, (1 << 20) - 1000}};
+    if (writev(1, parts, 2) > 0) writev(1, parts, 2);
+}
+";
+    for (name, call) in [("replay-part", "writes"), ("replay-parts", "gathers")] {
+        let program = format!("extern fn {call}()\n\nfn main() {{\n    unsafe {{ {call}() }}\n}}\n");
+        let Some(dir) = built_with_c(name, CODE, &program, &["--debug"]) else { return };
+        let command = |mode: &str| {
+            let mut program = common::command(dir.join("app"));
+            program.env(mode, dir.join("calls")).env("TONDO_RT_SCHEDULE", "7").env("TONDO_DUMP", "off");
+            program.stdin(Stdio::null()).stderr(Stdio::piped());
+            program
+        };
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let pipe = std::os::fd::AsRawFd::as_raw_fd(&writer);
+        assert_eq!(unsafe { libc::fcntl(pipe, libc::F_SETFL, libc::O_NONBLOCK) }, 0);
+        let mut run = command("TONDO_RT_RECORD");
+        let started = run.stdout(writer).spawn().unwrap();
+        drop(run);
+        // Read once it ended, so that the pipe had room for the first alone.
+        let ran = common::ended(started, name);
+        assert!(ran.status.success(), "{name}: {}", String::from_utf8_lossy(&ran.stderr));
+        let mut printed = Vec::new();
+        reader.read_to_end(&mut printed).unwrap();
+        assert!((1001..1 << 20).contains(&printed.len()), "{name}: the pipe took {} bytes", printed.len());
+        let replayed = common::ended(command("TONDO_RT_REPLAY").stdout(Stdio::piped()).spawn().unwrap(), name);
+        assert!(replayed.status.success(), "{name}: {}", String::from_utf8_lossy(&replayed.stderr));
+        assert!(
+            replayed.stdout == printed,
+            "{name}: {} bytes in the run, {} in its replay",
+            printed.len(),
+            replayed.stdout.len()
+        );
+    }
+}
+
+/// A replayed write leaves `errno` as the run's did, though the replay's own
+/// output, which does not wait, was full as it was shown.
+#[test]
+fn a_replayed_write_keeps_errno() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    const CODE: &str = "#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+void writes(void) {
+    char *bytes = calloc(200000, 1);
+    errno = 0;
+    ssize_t written = write(1, bytes, 200000);
+    int error = errno;
+    dprintf(2, \"wrote %zd, errno %d\\n\", written, error);
+}
+";
+    let program = "extern fn writes()\n\nfn main() {\n    unsafe { writes() }\n}\n";
+    let Some(dir) = built_with_c("replay-errno", CODE, program, &["--debug"]) else { return };
+    let command = |mode: &str, output: Stdio| {
+        let mut program = common::command(dir.join("app"));
+        program.env(mode, dir.join("calls")).env("TONDO_RT_SCHEDULE", "7").env("TONDO_DUMP", "off");
+        program.stdin(Stdio::null()).stdout(output).stderr(Stdio::piped());
+        program.spawn().unwrap()
+    };
+    let said = |ran: std::process::Output| String::from_utf8_lossy(&ran.stderr).into_owned();
+    let run = common::ended(command("TONDO_RT_RECORD", Stdio::piped()), "the run");
+    assert_eq!((run.stdout.len(), said(run).as_str()), (200000, "wrote 200000, errno 0\n"));
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let pipe = std::os::fd::AsRawFd::as_raw_fd(&writer);
+    assert_eq!(unsafe { libc::fcntl(pipe, libc::F_SETFL, libc::O_NONBLOCK) }, 0);
+    let mut replay = Started::new(command("TONDO_RT_REPLAY", writer.try_clone().unwrap().into()));
+    // Read a little each time that it is full, so that the replay finds it so.
+    let mut takes = libc::pollfd { fd: pipe, events: libc::POLLOUT, revents: 0 };
+    for _ in 0..4 {
+        until("a full pipe", || {
+            assert!(replay.try_wait().unwrap().is_none(), "the replay ended with its output full");
+            (unsafe { libc::poll(&mut takes, 1, 0) } == 0).then_some(())
+        });
+        reader.read_exact(&mut [0; 8192]).unwrap();
+    }
+    drop(writer);
+    let mut left = Vec::new();
+    reader.read_to_end(&mut left).unwrap();
+    assert_eq!(left.len(), 200000 - 4 * 8192);
+    assert_eq!(said(common::ended(replay.take(), "the replay")), "wrote 200000, errno 0\n");
+}
+
 /// The write under way as a signal ends a run is in its recording however late
 /// the thread that made it comes back, as on a machine that runs none of its
 /// threads for a while, and its replay shows it however late it makes it.

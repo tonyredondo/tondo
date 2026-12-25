@@ -12457,6 +12457,12 @@ C library's `exit`, which runs what the runtime registered for the end,
 where Rust's took that buffer again and panicked, `RefCell already
 borrowed`. A test replays a recording whose write of six bytes says 600.
 
+Since 2026-12-25 a replayed write to the standard output or error shows as many
+bytes as the recorded count, and none where the call failed. It showed all that
+the program gave: C that wrote the rest after a pipe took a part had it twice in
+its replay. The replay's own output may take them in parts, so it writes until
+all of them are out.
+
 ## A live process's manifest is known by when it started
 
 Once a patch went in, the toolchain kept the process's manifest as
