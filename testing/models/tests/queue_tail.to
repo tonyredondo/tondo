@@ -1,0 +1,147 @@
+// When a full segment of a queue is freed (crates/tondo-runtime/src/shared.rs:
+// SharedQueue::push, tondo_rt_shared_queue_pop, retire). A push links the next
+// segment and then moves the tail. A pop between the two takes the full one out
+// and retires it, and the tail names it still: one that reads by the tail finds
+// it, however long ago the pop was seen. It must not go while a reader is on it.
+//
+// Assumed of the code:
+// - Every store is seen at once: what a late one does is in epoch.to, as is why
+//   `pin` reads the epoch and pins it in two steps.
+// - The push is pinned until it moved the tail, and the pop reads the epoch for
+//   the segment's mark once it saw the link.
+// - The epoch moves by one, from the one that `try_advance` read, once no thread
+//   it looked at, one after another, holds another.
+import std.model
+
+/// The epochs it runs through.
+const Epochs: Int = 7
+
+const Push: Int = 0
+
+const Pop: Int = 1
+
+const Reader: Int = 2
+
+enum Pc {
+    Start
+    Pin
+    On
+    Within
+    Leave
+    Out
+    Done
+}
+
+type Queue = {
+    epoch: Int = 0
+    linked: Bool = false
+    tail: Bool = true
+    mark: Int = 0
+    freed: Bool = false
+    // Each thread: where it is, the epoch it read, and the one that it pins.
+    pc: Array[Pc] = [Pc.Start, Pc.Start, Pc.Start]
+    held: Array[Int] = [0, 0, 0]
+    pins: Array[Int?] = [none, none, none]
+    // `try_advance`: the epoch it read, and whom it looks at next.
+    from: Int? = none
+    next: Int = 0
+}
+
+fn to(queue: Queue, who: Int, at: Pc): Queue {
+    var pc = queue.pc
+    pc[who] = at
+    queue with { pc }
+}
+
+fn pins(queue: Queue, who: Int, epoch: Int?): Queue {
+    var each = queue.pins
+    each[who] = epoch
+    queue with { pins: each }
+}
+
+fn reads(queue: Queue, who: Int): Queue {
+    var each = queue.held
+    each[who] = queue.epoch
+    queue with { held: each }
+}
+
+fn act(queue: Queue, who: Int, more: Int): Array[model.Step[Queue]] {
+    match queue.pc[who] {
+        Pc.Start => [model.step("{who} reads the epoch", to(reads(queue, who), who, Pc.Pin))]
+        Pc.Pin => [model.step("{who} pins", to(pins(queue, who, queue.held[who]), who, Pc.On))]
+        Pc.On if who == Push => [
+            model.step("links the next", to(queue with { linked: true }, who, Pc.Within)),
+        ]
+        Pc.Within if who == Push => [
+            model.step("moves the tail", to(queue with { tail: false }, who, Pc.Leave)),
+        ]
+        Pc.On if who == Pop and queue.linked => [
+            model.step("retires", to(queue with { mark: queue.epoch + more }, who, Pc.Leave)),
+        ]
+        Pc.On if who == Reader => [
+            model.step(
+                "reads the tail",
+                to(queue, who, if queue.tail { Pc.Within } else { Pc.Leave }),
+            ),
+        ]
+        Pc.Within => [model.step("leaves the segment", to(queue, who, Pc.Leave))]
+        Pc.Leave => [model.step("{who} unpins", to(pins(queue, who, none), who, Pc.Out))]
+        Pc.Out if who == Pop and queue.epoch >= queue.mark + 2 => [
+            model.step("frees", to(queue with { freed: true }, who, Pc.Done)),
+        ]
+        _ => []
+    }
+}
+
+fn moves(queue: Queue): Array[model.Step[Queue]] {
+    let from = match queue.from {
+        some(from) => from
+        none if queue.epoch < Epochs => {
+            return [model.step("epoch read", queue with { from: some(queue.epoch), next: 0 })]
+        }
+        none => {
+            return []
+        }
+    }
+    if queue.next > Reader {
+        return [model.step("epoch moves", queue with { epoch: from + 1, from: none })]
+    }
+    let stops = match queue.pins[queue.next] {
+        some(epoch) => epoch != from
+        none => false
+    }
+    [
+        model.step(
+            "looks at {queue.next}",
+            if stops { queue with { from: none } } else { queue with { next: queue.next + 1 } },
+        ),
+    ]
+}
+
+fn check(more: Int): model.Checked ! model.Violation {
+    let safe = model.always(
+        (queue: Queue) { not (queue.freed and queue.pc[Reader] == Pc.Within) },
+        name: "NotUnderAReader",
+    )
+    model.check(
+        Queue {},
+        queue => act(queue, Push, more)
+            .concat(act(queue, Pop, more))
+            .concat(act(queue, Reader, more))
+            .concat(moves(queue)),
+        holds: [safe],
+        ends: some((queue: Queue) { queue.epoch == Epochs }),
+    )
+}
+
+test theEpochAndOneMore {
+    model.expect(check(1))
+}
+
+// As with a full fence before the read: every store is seen.
+test theEpochAsItSaysFindsAReader {
+    match check(0) {
+        ok(_) => panic("a segment freed under its reader went unseen")
+        err(broken) => assert(broken.property == "NotUnderAReader", "{broken}")
+    }
+}

@@ -1,0 +1,204 @@
+// When what a shared value took out is freed (crates/tondo-runtime/src/shared.rs:
+// pin, retire, let_go, try_advance, collect). A node is on a list; one thread
+// takes it out and retires it, one reads the list, one moves the epoch on. The
+// node must not go while the reader is on it.
+//
+// Assumed of the code:
+// - `pin` reads the epoch and then stores it as its own, with a full fence after,
+//   and does not look again: the thread may stop between the two, so the epoch
+//   that it holds may be one that the others left long ago.
+// - What takes the node out is a store that a later read may pass: a plain one on
+//   x86-64, as the map's, and on arm64 also that of an exchange. A thread that
+//   lets go of its pin has shown all its stores before.
+// - Once its removal is seen, none finds the node any more. The tail of a queue
+//   breaks this: queue_tail.to. Nor is a reader here that goes on from a node taken
+//   out to one taken out after it.
+// - The epoch moves by one, from the one that `try_advance` read, once no thread
+//   it looked at, one after another, holds another.
+import std.model
+
+/// The epochs that go by for nothing, enough to leave a thread that stopped in its
+/// `pin` behind. After them the epoch moves for a node that waits for it.
+const Idle: Int = 3
+
+enum Mark {
+    /// What the epoch says as the node is retired.
+    Read
+    /// The one that the thread holds, and one more.
+    Own
+    /// What the epoch says, and one more.
+    Next
+    /// What the epoch says after a full fence.
+    Fenced
+    /// What the epoch says once the thread let go of its pin, a full fence between:
+    /// `let_go`, which waits.
+    After
+}
+
+enum Pc {
+    Start
+    Pin
+    On
+    Read
+    Out
+    Due
+    Done
+}
+
+/// `try_advance`: what it read, and whom it looked at.
+enum Moves {
+    Rest
+    One(Int)
+    Both(Int)
+}
+
+type List = {
+    epoch: Int = 0
+    linked: Bool = true
+    freed: Bool = false
+    moves: Moves = Moves.Rest
+    // The thread that takes the node out: the epoch that it read and holds, the
+    // node's mark, and whether the others see its store and its pin.
+    writer: Pc = Pc.Start
+    held: Int = 0
+    mark: Int = 0
+    pinned: Bool = false
+    // The reader, the same.
+    reader: Pc = Pc.Start
+    seen: Int = 0
+    reads: Bool = false
+}
+
+fn writes(list: List, how: Mark, prompt: Bool): Array[model.Step[List]] {
+    match list.writer {
+        Pc.Start => [model.step("writer reads", list with { held: list.epoch, writer: Pc.Pin })]
+        Pc.Pin => [model.step("writer pins", list with { pinned: true, writer: Pc.On })]
+        // It takes the node out and reads the epoch for its mark: the others may
+        // see the first after the second, but with a fence between.
+        Pc.On => [
+            model.step(
+                "retires",
+                list with {
+                    mark: match how {
+                        Mark.Own => list.held + 1
+                        Mark.Next => list.epoch + 1
+                        _ => list.epoch
+                    }
+                    linked: match how {
+                        Mark.Fenced => false
+                        _ => list.linked
+                    }
+                    writer: Pc.Read
+                },
+            ),
+        ]
+        Pc.Read => {
+            var next = [
+                model.step("unpins", list with { linked: false, pinned: false, writer: Pc.Out }),
+            ]
+            if list.linked {
+                next.push(model.step("is seen", list with { linked: false }))
+            }
+            next
+        }
+        // `let_go` waits for no epoch with nobody pinned; else it reads its mark here.
+        Pc.Out if how == Mark.After => [
+            if list.reads {
+                model.step("reads its mark", list with { mark: list.epoch, writer: Pc.Due })
+            } else {
+                model.step("frees", list with { freed: true, writer: Pc.Done })
+            },
+        ]
+        // `collect`, and `let_go` with a mark read before.
+        Pc.Out | Pc.Due if list.epoch >= list.mark + 2 or prompt and not list.reads => [
+            model.step("frees", list with { freed: true, writer: Pc.Done }),
+        ]
+        _ => []
+    }
+}
+
+fn reads(list: List): Array[model.Step[List]] {
+    match list.reader {
+        Pc.Start => [model.step("reader reads", list with { seen: list.epoch, reader: Pc.Pin })]
+        Pc.Pin => [model.step("reader pins", list with { reads: true, reader: Pc.On })]
+        Pc.On => [
+            model.step("looks", list with { reader: if list.linked { Pc.Read } else { Pc.Out } }),
+        ]
+        Pc.Read => [model.step("leaves", list with { reader: Pc.Out })]
+        Pc.Out => [model.step("reader unpins", list with { reads: false, reader: Pc.Done })]
+        Pc.Due | Pc.Done => []
+    }
+}
+
+fn moves(list: List): Array[model.Step[List]] {
+    let waited = (list.writer == Pc.Out or list.writer == Pc.Due) and list.epoch < list.mark + 2
+    match list.moves {
+        Moves.Rest if list.epoch < Idle or waited => [
+            model.step("reads the epoch", list with { moves: Moves.One(list.epoch) }),
+        ]
+        Moves.Rest => []
+        Moves.One(at) => [
+            model.step(
+                "looks at the writer",
+                list with {
+                    moves: if list.pinned and list.held != at { Moves.Rest } else { Moves.Both(at) }
+                },
+            ),
+        ]
+        Moves.Both(at) => [
+            model.step(
+                "looks at the reader",
+                list with {
+                    moves: Moves.Rest
+                    epoch: if list.reads and list.seen != at { list.epoch } else { at + 1 }
+                },
+            ),
+        ]
+    }
+}
+
+fn check(how: Mark, prompt: Bool = false): model.Checked ! model.Violation {
+    let safe = model.always(
+        (list: List) { not (list.freed and list.reader == Pc.Read) },
+        name: "NotUnderAReader",
+    )
+    model.check(
+        List {},
+        list => writes(list, how, prompt).concat(reads(list)).concat(moves(list)),
+        holds: [safe],
+        ends: some((list: List) { list.writer == Pc.Done and list.reader == Pc.Done }),
+    )
+}
+
+fn goesUnderAReader(how: Mark, prompt: Bool = false) {
+    match check(how, prompt) {
+        ok(_) => panic("a node freed under its reader went unseen")
+        err(broken) => assert(broken.property == "NotUnderAReader", "{broken}")
+    }
+}
+
+test theEpochAndOneMore {
+    model.expect(check(Mark.Next))
+    model.expect(check(Mark.Next, prompt: true))
+}
+
+test letGoReadsItOnceUnpinned {
+    model.expect(check(Mark.After))
+}
+
+test aFenceFirst {
+    model.expect(check(Mark.Fenced))
+    model.expect(check(Mark.Fenced, prompt: true))
+}
+
+// The read passes the store: a reader that pinned the next epoch is on the node.
+test theEpochAsItSaysFindsAReader {
+    goesUnderAReader(Mark.Read)
+    goesUnderAReader(Mark.Read, prompt: true)
+}
+
+// The thread stopped in its `pin`, and the epoch went on: its own is long past.
+test itsOwnAndOneMoreFindsAReader {
+    goesUnderAReader(Mark.Own)
+    goesUnderAReader(Mark.Own, prompt: true)
+}

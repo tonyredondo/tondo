@@ -30,11 +30,10 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, AtomicU8, AtomicUsiz
 struct Participant {
     /// `epoch << 1 | 1` while pinned, 0 otherwise.
     state: AtomicUsize,
+    /// What it retired, each with the last epoch that a reader of it may pin.
     garbage: Mutex<Vec<(usize, Garbage)>>,
-    /// What to let go of as soon as no reader can see it, and the epoch from
-    /// which none can: two after the last retired.
+    /// What to let go of as soon as no reader can see it.
     prompt: Mutex<Vec<Garbage>>,
-    due: AtomicUsize,
     /// The participant registered before it; none is ever removed.
     next: *const Participant,
 }
@@ -68,7 +67,6 @@ thread_local! {
             state: AtomicUsize::new(0),
             garbage: Mutex::new(Vec::new()),
             prompt: Mutex::new(Vec::new()),
-            due: AtomicUsize::new(0),
             next: std::ptr::null(),
         }));
         let mut head = PARTICIPANTS.load(Ordering::Relaxed);
@@ -144,8 +142,23 @@ fn pin() -> Pin {
 
 impl Pin {
     /// Frees `garbage` once no thread can still see it.
+    ///
+    /// A reader may still find `garbage` once the epoch has moved by one, so it
+    /// is marked with the next. The tail of a queue names a segment already
+    /// retired until the push that linked the one after it, pinned meanwhile,
+    /// moves it. And the processor may read the epoch before the others see the
+    /// write that took `garbage` out: on arm64 any write, on x86-64 a plain one,
+    /// as the map's. A fence here would end the second and not the first.
+    ///
+    /// No reader pins a later one: what is read is at least the epoch at the
+    /// fence of the thread's outermost pin, which the epoch passes by one at most
+    /// while that pin lasts. For the tail that pin is the push's: the pop reads
+    /// the epoch once it saw the link, which was made under it. The epoch that the
+    /// thread holds would not do, as `pin` may have stopped before it stored what
+    /// it read, and the epoch gone on. Two models hold this:
+    /// testing/models/tests/epoch.to and queue_tail.to.
     fn retire(&self, garbage: impl FnOnce() + 'static) {
-        let epoch = EPOCH.load(Ordering::Relaxed);
+        let epoch = EPOCH.load(Ordering::Relaxed) + 1;
         self.participant.garbage.lock().unwrap_or_else(|e| e.into_inner()).push((epoch, Garbage(Box::new(garbage))));
     }
 
@@ -158,9 +171,7 @@ impl Pin {
 
     #[inline(never)]
     fn retire_prompt(&self, garbage: Garbage) {
-        let epoch = EPOCH.load(Ordering::Relaxed);
         self.participant.prompt.lock().unwrap_or_else(|e| e.into_inner()).push(garbage);
-        self.participant.due.store(epoch + 2, Ordering::Relaxed);
         DEPTH.with(|d| d.set(d.get() | PROMPT));
     }
 }
@@ -196,7 +207,9 @@ fn let_go(participant: &'static Participant) {
     // What a reader took a reference to before it unpinned comes first.
     fence(Ordering::SeqCst);
     if participants().any(|other| other.state.load(Ordering::Acquire) & 1 == 1) {
-        let due = participant.due.load(Ordering::Relaxed);
+        // Read after the fence, so after all see what was taken out: one that
+        // still reads it pinned this epoch at the latest.
+        let due = EPOCH.load(Ordering::Relaxed) + 2;
         let mut spins = 0;
         while EPOCH.load(Ordering::Acquire) < due {
             try_advance();
@@ -234,19 +247,24 @@ fn try_advance() {
     let _ = EPOCH.compare_exchange(global, global + 1, Ordering::Release, Ordering::Relaxed);
 }
 
-/// Frees what a participant retired two epochs ago or earlier, or all of
-/// it with `everything`.
+/// Frees what a participant retired that no reader can be on, once the epoch
+/// is two past its mark, or all of it with `everything`.
 fn collect(participant: &'static Participant, everything: bool) {
-    let ready: Vec<(usize, Garbage)> = {
+    let ready = {
         let mut garbage = participant.garbage.lock().unwrap_or_else(|e| e.into_inner());
         if !everything && garbage.len() < 64 {
             return;
         }
         try_advance();
         let global = EPOCH.load(Ordering::Acquire);
-        let (ready, keep) = std::mem::take(&mut *garbage).into_iter().partition(|(e, _)| everything || e + 2 <= global);
-        *garbage = keep;
-        ready
+        // Only its own thread retires here, so the epochs are in order: with none
+        // that goes yet, as most often in a batch's first looks, nothing is copied.
+        let ready = garbage.partition_point(|(epoch, _)| everything || epoch + 2 <= global);
+        if ready == 0 {
+            return;
+        }
+        let keep = garbage.split_off(ready);
+        std::mem::replace(&mut *garbage, keep)
     };
     for (_, garbage) in ready {
         crate::indirect::run(garbage.0);
@@ -1644,6 +1662,77 @@ pub(crate) unsafe fn clear_array(array: *mut u8) -> Option<Taken> {
 
 #[cfg(all(test, any(debug_assertions, feature = "heap-checks")))]
 mod tests {
+    use super::*;
+
+    /// A thread that pins the epoch, which it gives, until the end is called.
+    fn pinned() -> (usize, impl FnOnce()) {
+        let (tell, told) = std::sync::mpsc::channel();
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let pin = pin();
+            tell.send(pin.participant.state.load(Ordering::Relaxed) >> 1).unwrap();
+            let _ = ended.recv();
+        });
+        (told.recv().unwrap(), move || {
+            drop(end);
+            thread.join().unwrap();
+        })
+    }
+
+    /// A push links the next segment of a queue and then moves the tail. A pop
+    /// between the two retires the full one, which the tail names still: it
+    /// stays for one that pins the next epoch and finds it there.
+    #[test]
+    fn a_retired_segment_that_the_tail_names_stays_for_its_reader() {
+        static GONE: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn gone(_: *mut u8) {
+            GONE.fetch_add(1, Ordering::Relaxed);
+        }
+        let reach = |epoch: usize| {
+            while EPOCH.load(Ordering::Relaxed) < epoch {
+                try_advance();
+                std::thread::yield_now();
+            }
+        };
+        // More than a batch, so that what may go does.
+        let collects = || (0..65).for_each(|_| pin().retire(|| {}));
+        let full = Segment::new(FIRST_SEGMENT, 0, 8);
+        let mut queue = SharedQueue {
+            rc: AtomicUsize::new(1),
+            head: Padded(AtomicPtr::new(full)),
+            tail: Padded(AtomicPtr::new(full)),
+            size: 8,
+            retain: None,
+            release: Some(unsafe { std::mem::transmute::<unsafe extern "C" fn(*mut u8), Release>(gone) }),
+            visit: None,
+            prompt: false,
+        };
+        let mut value = 0u64;
+        let at = &raw mut value as *mut u8;
+        (0..FIRST_SEGMENT).for_each(|_| queue.push(at));
+
+        let (epoch, push_ends) = pinned();
+        let next = Segment::new(FIRST_SEGMENT, FIRST_SEGMENT, 8);
+        unsafe { (*full).next.store(next, Ordering::Release) };
+        while unsafe { tondo_rt_shared_queue_pop(&mut queue, at) } == 1 {}
+        assert_eq!(queue.head.0.load(Ordering::Relaxed), next);
+
+        reach(epoch + 1);
+        let (epoch, reader_ends) = pinned();
+        assert_eq!(queue.tail.0.load(Ordering::Relaxed), full);
+        queue.tail.0.store(next, Ordering::Release);
+        push_ends();
+        reach(epoch + 1);
+        collects();
+        assert_eq!(GONE.load(Ordering::Relaxed), 0, "the segment went under its reader");
+
+        reader_ends();
+        reach(epoch + 3);
+        collects();
+        assert_eq!(GONE.load(Ordering::Relaxed), FIRST_SEGMENT);
+        unsafe { free_empty_segment(next) };
+    }
+
     /// A wait while an operation of a shared value is pinned, or holds one
     /// of their spin locks, is a runtime fault where the runtime checks
     /// itself, and so is the program's code run there, whether it then
