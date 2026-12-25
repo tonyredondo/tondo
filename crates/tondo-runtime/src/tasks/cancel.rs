@@ -321,10 +321,14 @@ pub extern "C" fn tondo_rt_tasks_checkpoint() {
     }
     // A worker held while tasks wait: this task gives its own away, once
     // for each time the monitor asks, unless frames of C on its stack keep
-    // it on its thread, or one worker runs the tasks in the order given.
+    // it on its thread, or one worker runs the tasks in the order given. Nor
+    // on a thread with no slot, none of which the monitor judges held: the
+    // host's of a call into a library is no worker and takes no task after
+    // this one, which nobody would be told to run. The ask stays for another.
     if CHECKPOINT_ASKS.load(Ordering::Relaxed) & GIVE_WAY != 0
         && exploring().is_none()
         && !stays(task)
+        && own_next().is_some()
         && CHECKPOINT_ASKS.fetch_and(!GIVE_WAY, Ordering::SeqCst) & GIVE_WAY != 0
     {
         give_way_to_waiting(task);

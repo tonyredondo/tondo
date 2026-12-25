@@ -1633,6 +1633,69 @@ fn a_library_that_stops_ends_a_cleanup_that_waits_for_a_task() {
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
 }
 
+const GIVER: &str = r#"import std.tasks
+import std.time
+
+fn computes(millis: Int) {
+    let since = time.now()
+    var n = 0
+    for since.elapsed() < time.milliseconds(millis) {
+        for _ in 0..1000 { n = (n * 7 + 1) % 1_000_003 }
+    }
+    assert(n >= 0)
+}
+
+fn quick() {}
+
+/// Holds every worker with tasks that ask nothing while others wait, for which
+/// the runtime asks the next checkpoint to give its worker away.
+pub extern fn giver_hold() {
+    for _ in 0..8 { spawn detached computes(60) }
+    spawn detached quick()
+}
+
+/// Computes on the host's thread, with a checkpoint now and then.
+pub extern fn giver_compute() {
+    for _ in 0..20 {
+        computes(1)
+        tasks.checkpoint()
+    }
+}
+"#;
+
+const GIVES: &str = r#"#include <dlfcn.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    ((void (*)(void))dlsym(library, "giver_hold"))();
+    usleep(1500000);
+    ((void (*)(void))dlsym(library, "giver_compute"))();
+    ((void (*)(void))dlsym(library, "giver_stop"))();
+    return 0;
+}
+"#;
+
+/// A call of a library's goes on at a checkpoint on its host's thread, which is
+/// no worker and has no place to give, though the runtime asked for one before
+/// every worker came to rest: put in the queue, it was run by nobody. Time is
+/// what is under test: a worker is held after some milliseconds, and the host
+/// waits until they all rest.
+#[test]
+fn a_call_goes_on_at_a_checkpoint_while_the_workers_rest() {
+    let dir = project("giver", GIVER);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("gives.c"), GIVES).unwrap();
+    let compiled = common::command("cc").args(["gives.c", "-o", "gives"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libgiver.dylib" } else { "out/libgiver.so" });
+    let mut host = common::command(dir.join("gives"));
+    host.arg(&shared).env("TONDO_WORKERS", "2").stdout(Stdio::piped()).stderr(Stdio::piped());
+    let run = common::ended(host.spawn().unwrap(), "a host whose call asks at a checkpoint");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+}
+
 const ASKER: &str = r#"import std.console
 import std.time
 
