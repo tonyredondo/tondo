@@ -1590,7 +1590,8 @@ y cada evento como una línea de JSON, para una herramienta o un modelo:
   siga en la sentencia de esa línea de su función, sin ejecutar las de en
   medio, cuando lo que esa sentencia usa ya tiene valor: si no, un error
   dice qué binding no lo tiene. Se muestra ahí al momento y va ahí al
-  seguir.
+  seguir. Como `restart`, solo desde donde empieza una sentencia; en otro
+  punto se niega y dice en qué líneas puede.
 - `set <destino> [=] <expresión>` cambia un binding de la función donde paró
   la tarea, o una parte suya (`user.age`, `items[i]`, `pair.0`), al valor de
   la expresión: un número, `Bool`, `Char`, `Byte`, `String` o la variante de
@@ -2251,7 +2252,8 @@ vuelva ahí como con `return`, ejecutando sus `defer` y soltando sus
 bindings, y que su función se llame otra vez con los mismos argumentos, con
 el código que tiene ahora: el programa para en la primera línea de esa
 llamada. Lo que el frame ya hizo no se deshace. Solo reinicia el frame donde
-paró la tarea, y no el de una clausura. `tondo dap` lanza un build vivo con
+paró la tarea, donde empieza una de sus sentencias, y no el de una clausura; en
+otro punto se niega y dice en qué líneas puede. `tondo dap` lanza un build vivo con
 `"live": true`, atiende la petición propia `reload` y `restartFrame` del
 frame donde paró la tarea. La respuesta de `reload` tiene los campos de
 `tondo reload --json` (sección 7.12): si no se aplica, sin ser un error,

@@ -19405,11 +19405,11 @@ the clock, which each future would read.
 
 ## A frame restarts only where one of its statements starts
 
-In a live build the code after a probe does what the debugger answers only
-where a statement starts: the point there knows what the frame holds and what
-it gave away. `restart` asked anywhere else was taken and lost. The rest of the
-statement ran, the program stopped at the frame's next probe, and the debugger
-said that it had restarted.
+Decision 530. In a live build the code after a probe does what the debugger
+answers only where a statement starts: the point there knows what the frame
+holds and what it gave away. `restart` asked anywhere else was taken and lost.
+The rest of the statement ran, the program stopped at the frame's next probe,
+and the debugger said that it had restarted.
 
 The table of lines now says which probes a point follows. `restart` refuses at
 the others, and says at which lines the frame can restart. It refuses too where
@@ -19431,6 +19431,9 @@ takes the move, not before.
 
 The stop at the first line of the new call is not one at a line of the old
 frame, whose `defer`s run before that call.
+
+The maintainer approved on 2026-12-25 the sentences of the toolchain's 7.10 on
+`restart` and of its section 7 on `goto` that say where each refuses.
 
 `a_frame_restarts_only_where_a_statement_starts`,
 `a_task_that_waits_in_a_call_does_not_restart` and
