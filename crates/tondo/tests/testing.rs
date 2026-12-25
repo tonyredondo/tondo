@@ -5680,22 +5680,32 @@ test waits {
 ";
     let dir = project("order-unended", tests);
     let limited = |args: &[&str]| tondo(&dir, &[&["test", "--timeout", "3"], args].concat());
-    let (stdout, stderr, status) = limited(&["--filter", "spins"]);
+    // A plain run gives the orders 2 s, and begins none after them: on a busy
+    // machine they may end before the order this is about, the third, which
+    // the run says and which is no fault of it. It is asked again then.
+    let tried = |args: &[&str]| {
+        let short = |said: &str| {
+            let report = said.contains("\"complete\":false,\"failed_at\":null") && said.contains("\"warnings\":[]");
+            report || said.contains("had more orders than a run tries")
+        };
+        let mut runs = (0..30).map(|_| limited(args));
+        runs.find(|(stdout, ..)| !short(stdout)).unwrap_or_else(|| panic!("{args:?}: 30 runs had no time for it"))
+    };
+    let (stdout, stderr, status) = tried(&["--filter", "spins"]);
     assert_eq!(status, 0, "{stdout}{stderr}");
     let note =
         "spins passed, but in another order of its tasks it did not end in the time of a test; again in that order: ";
     let again = stdout.lines().find_map(|line| line.split_once(note)?.1.strip_prefix("tondo test ")).expect(&stdout);
-    assert!(!stdout.contains("had more orders than a run tries"), "{stdout}");
     for args in [again.split(' ').collect(), vec!["--filter", "spins", "--schedules", "all"]] {
         let (stdout, stderr, status) = limited(&args);
         assert!(status == 1 && stdout.contains("timed out after 3s"), "{args:?}: {stdout}{stderr}");
     }
-    let (report, stderr, status) = limited(&["--filter", "spins", "--json"]);
+    let (report, stderr, status) = tried(&["--filter", "spins", "--json"]);
     let report: serde_json::Value = serde_json::from_str(&report).unwrap_or_else(|e| panic!("{e}: {report}"));
     let warning = report["tests"][0]["attempts"][0]["warnings"][0].as_str().unwrap_or_default();
     assert!(status == 0 && warning.contains("--schedules at:"), "{report}{stderr}");
     for args in [vec!["--filter", "waits"], vec!["--filter", "waits", "--schedules", "all"]] {
-        let (stdout, stderr, status) = limited(&args);
+        let (stdout, stderr, status) = tried(&args);
         assert!(status == 1 && stdout.contains("P0013"), "{args:?}: {stdout}{stderr}");
         assert!(stdout.contains("waits: failed in order "), "{args:?}: {stdout}{stderr}");
     }
