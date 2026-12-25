@@ -107,7 +107,7 @@ fn connectMySql(url: String): Connection ! SqlError {
     let settings = settingsOf(url, 3306)?
     let plain = reached(settings)?
     let first = MySql {
-        wire: Wire.of(plain)
+        wire: Wire.of(plain, settings.opening)
         sequence: __sync.Mutex(0)
         kept: __sync.Map[(String, Bool), Kept]()
         okEnds: false
@@ -150,7 +150,7 @@ fn connectMySql(url: String): Connection ! SqlError {
             session.send(mysqlHeader(asked))?
             let sequence = session.sequence.get()
             session = session with {
-                wire: Wire.of(upgraded(plain, settings)?)
+                wire: Wire.of(upgraded(plain, settings)?, settings.opening)
                 sequence: __sync.Mutex(sequence)
             }
             secure = true
@@ -175,6 +175,7 @@ fn connectMySql(url: String): Connection ! SqlError {
             fail error
         }
     }
+    session = session with { wire: session.wire.opened() }
     Connection {
         run: (statement): Outcome ! SqlError { session.run(statement)? }
         rows: (statement): Cursor ! SqlError { session.rows(statement)? }

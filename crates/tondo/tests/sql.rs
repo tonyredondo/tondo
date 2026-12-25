@@ -928,6 +928,161 @@ fn a_cancelled_drain_waits_again() {
     passes("sql-drain", DRAIN, &[], &["cancelledWhileItDrains"]);
 }
 
+/// Servers that take a connection and do not finish opening it, all at once,
+/// as their ten seconds are real.
+const OPENING: &str = r#"
+import std.net
+import std.sql
+import std.sync
+import std.time
+
+fn message(kind: Char, body: Array[Byte]): Array[Byte] {
+    let length = body.length() + 4
+    [
+        Byte(UInt8.wrapping(kind.code())),
+        Byte(0u8),
+        Byte(0u8),
+        Byte(UInt8.wrapping(length / 256)),
+        Byte(UInt8.wrapping(length)),
+    ].concat(body)
+}
+
+/// Waits for the client's next message, and answers.
+fn answers(stream: net.Stream, bytes: Array[Byte]): !net.NetError {
+    _ = stream.read()?
+    stream.writeBytes(bytes)?
+}
+
+fn accepts(listener: net.Listener, serve: fn(net.Stream): !net.NetError): !net.NetError {
+    let stream = listener.accept()?
+    listener.close()
+    serve(stream)?
+}
+
+/// The URL of a server that gives its only connection to `serve`.
+fn served(
+    scheme: String,
+    options: String,
+    serve: fn(net.Stream): !net.NetError,
+): String ! net.NetError {
+    let listener = net.listen("127.0.0.1", 0)?
+    let port = listener.address().port
+    _ = spawn detached accepts(listener, serve)
+    "{scheme}://ada:word@127.0.0.1:{port}/app?{options}"
+}
+
+/// Until the client goes.
+fn silence(stream: net.Stream): !net.NetError {
+    _ = stream.readAll()?
+}
+
+const Ready: Array[Byte] = [Byte(73u8)]
+
+fn accepted(): Array[Byte] {
+    message('R', [Byte(0u8)].repeat(4))
+}
+
+fn refused(url: String) {
+    let place = url.split("@")[1].split("/")[0]
+    match sql.open(url) {
+        ok(_) => panic("{url} opened")
+        err(error) => {
+            assert(error.kind == sql.ErrorKind.Connection, "{url}: {error}")
+            assert(error.message == "{place}: the operation timed out", "{url}: {error}")
+        }
+    }
+}
+
+fn allRefused(urls: Array[String], ended: sync.Atomic[Bool]) {
+    let started = time.now()
+    let jobs = urls.map(url => spawn refused(url))
+    for job in jobs {
+        job.wait()
+    }
+    ended.store(true)
+    assert(started.elapsed() > time.seconds(9))
+}
+
+fn opensInItsDefer(url: String, inside: Sender[Unit]) {
+    defer {
+        _ = sql.open(url)
+    }
+    _ = inside.send(())
+    time.sleep(time.hours(1))
+}
+
+test tenSecondsToOpen {
+    // A connection that opened has no limit: its statement is answered once
+    // the ten seconds of those below, which began later, are over.
+    let (over, told) = channel[Unit](1)
+    let opens =
+        served(
+            "postgres",
+            "",
+            (stream): !net.NetError {
+                answers(stream, accepted().concat(message('Z', Ready)))?
+                _ = stream.read()?
+                _ = told.receive()
+                stream.writeBytes(message('C', "DONE 1\0".bytes()).concat(message('Z', Ready)))?
+                silence(stream)?
+            },
+        )?
+    let db = sql.open(opens)?
+    let slow = spawn db.execute("SLOW")
+
+    let silent = served("postgres", "", silence)?
+    let urls = [
+        silent,
+        served("mysql", "", silence)?,
+        served(
+            "postgres",
+            "sslmode=require",
+            (stream): !net.NetError {
+                // It agrees to TLS and does not begin it.
+                answers(stream, [Byte(83u8)])?
+                silence(stream)?
+            },
+        )?,
+        served(
+            "postgres",
+            "",
+            (stream): !net.NetError {
+                // Each of its messages comes soon after the one before.
+                answers(stream, accepted())?
+                for {
+                    // Time is what is under test.
+                    time.sleep(time.milliseconds(500))
+                    stream.writeBytes(message('N', [Byte(0u8)]))?
+                }
+            },
+        )?,
+    ]
+    let ended = sync.Atomic(false)
+    let opening = spawn allRefused(urls, ended)
+
+    // In a cleanup of a task that was cancelled the network does not wait.
+    let (inside, entered) = channel[Unit](1)
+    let another = net.listen("127.0.0.1", 0)?
+    let stopped =
+        spawn opensInItsDefer("postgres://ada@127.0.0.1:{another.address().port}/app", inside)
+    _ = entered.receive()
+    stopped.cancel()
+    assert(not ended.load(), "a cancelled task waited for the opening of its defer")
+
+    opening.wait()
+    _ = over.send(())
+    let done = slow.wait()?
+    assert(done.affected == 1, "{done.affected}")
+    db.close()
+    another.close()
+}
+"#;
+
+#[test]
+fn a_connection_opens_in_ten_seconds() {
+    passes("sql-opening", OPENING, &[], &["tenSecondsToOpen"]);
+}
+
 /// A file that ends the process between a migration and its row.
 const CUT: &str = r#"
 import std.env

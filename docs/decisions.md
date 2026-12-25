@@ -20222,3 +20222,31 @@ would not say where. A key given twice is told by the path alone.
 Refused: to quote the value unless its type is secret. It takes a flag through
 every `Source`, or a second trait, for a text that helps little, as the line and
 the column say where to look.
+
+`a_frame_restarts_only_where_a_statement_starts` and
+`a_task_that_waits_in_a_call_does_not_restart` hold it.
+
+## A connection of std.sql opens in ten seconds
+
+In PostgreSQL and MySQL ten seconds bounded the TCP connect, and ten more the
+start of TLS. Nothing bounded what the server says next: its greeting, the
+answer to the startup and the authentication. A server that took the connection
+and then said nothing held `sql.open` for good, and so it did each query that
+needed a new connection, with a place of the pool.
+
+The ten seconds are now of the whole opening, from the name of the server to
+its last answer. Each wait gets what is left, so a server that sends a little at
+a time gains nothing by it. The error is the one that a connect out of time gave
+already: `ErrorKind.Connection`, with the host, the port and "the operation timed
+out". Once a connection is open its statements have no limit, as before: a
+`within` of the program sets one. A driver of a package bounds its own `connect`.
+
+Refused:
+
+- **A `within` in the library, around the opening.** It is shorter, and in a
+  `defer` of a cancelled task it changes what a program does: there a wait of
+  the network ends at once, but those of a `within` go on to its deadline
+  (11.15). A program told to stop, whose cleanup writes to a database that is
+  gone, would take ten seconds more to end.
+- **An option in the URL or in `open`.** It would be new API, and this mends a
+  wait without end. A `within` around `open` gives less time; nothing gives more.

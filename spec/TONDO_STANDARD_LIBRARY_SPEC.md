@@ -7135,11 +7135,13 @@ Drivers:
   avanza según se piden sus filas, también en esas ejecuciones, donde salir
   del bucle la detiene tras las ya pedidas.
 - PostgreSQL (protocolo 3) y MySQL (protocolo 4.1, también MariaDB) están
-  escritos en Tondo sobre `std.net`. Cada conexión prepara una sentencia la
-  primera vez que la ve y la guarda, hasta 512; los parámetros van en texto
-  salvo los bytes, y las columnas en binario para los tipos que el driver
-  lee. En PostgreSQL, una sentencia guardada cuya tabla cambió se prepara de
-  nuevo una vez, fuera de una transacción.
+  escritos en Tondo sobre `std.net`. Abrir una conexión con cualquiera de los
+  dos tiene diez segundos en total, con TLS y la autenticación; después da
+  `ErrorKind.Connection`. Cada conexión prepara una sentencia la primera vez
+  que la ve y la guarda, hasta 512; los parámetros van en texto salvo los
+  bytes, y las columnas en binario para los tipos que el driver lee. En
+  PostgreSQL, una sentencia guardada cuya tabla cambió se prepara de nuevo una
+  vez, fuera de una transacción.
 - TLS: `sslmode` en PostgreSQL y `ssl-mode` en MySQL valen `disable`
   (`disabled`), `prefer` (`preferred`, por defecto) o `require`
   (`required`, y `verify-ca` y `verify-full`); `prefer` usa TLS cuando el

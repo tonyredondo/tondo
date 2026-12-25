@@ -181,7 +181,10 @@ pub fn open(url: String, connections: Int = 10, driver: Driver? = none): Databas
 The database of a URL, with up to `connections` at once:
 `sqlite:app.db`, `sqlite::memory:`, `postgres://user:secret@host/name`
 or `mysql://user:secret@host/name`, or another for `driver`. One
-connection opens now, so a wrong URL fails here.
+connection opens now, so a wrong URL fails here. A server of PostgreSQL
+or MySQL has ten seconds to open each connection, TLS and authentication
+included. After them `open`, or the call that needed the connection,
+fails with `ErrorKind.Connection`.
 If SQLite loses the only connection to a database in memory, later
 operations fail with `ErrorKind.Connection`. Open a new database.
 

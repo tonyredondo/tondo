@@ -54,7 +54,7 @@ fn connectPostgres(url: String): Connection ! SqlError {
     var stream = plain
     if tlsWanted(settings) {
         // SSLRequest, 1234 5679, which the server answers with `S` or `N`.
-        let asking = Wire.of(plain)
+        let asking = Wire.of(plain, settings.opening)
         asking.send(bigEndianBytes(8, 4).concat(bigEndianBytes(80877103, 4)))?
         if asking.take(1)? == [Byte(UInt8.wrapping('S'.code()))] {
             stream = upgraded(plain, settings)?
@@ -63,8 +63,8 @@ fn connectPostgres(url: String): Connection ! SqlError {
         }
     }
     let names: Array[String] = []
-    let session = Postgres {
-        wire: Wire.of(stream)
+    var session = Postgres {
+        wire: Wire.of(stream, settings.opening)
         prepared: __sync.Map[String, Prepared]()
         freed: __sync.Mutex(names)
         idle: __sync.Mutex(true)
@@ -77,6 +77,7 @@ fn connectPostgres(url: String): Connection ! SqlError {
             fail error
         }
     }
+    session = session with { wire: session.wire.opened() }
     Connection {
         run: (statement): Outcome ! SqlError { session.run(statement)? }
         close: () {

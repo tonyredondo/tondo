@@ -11,6 +11,8 @@ import std.url as __url
 type Wire = {
     stream: __net.Stream
     inbox: __sync.Mutex[Inbox]
+    /// While it opens: what bounds its waits.
+    opening: Opening?
 }
 
 type Inbox = {
@@ -20,8 +22,52 @@ type Inbox = {
 
 const PartBytes: Int = 8192
 
-fn Wire.of(stream: __net.Stream): Wire {
-    Wire { stream, inbox: __sync.Mutex(Inbox { bytes: [], at: 0 }) }
+/// The opening of a connection, which has ten seconds in all, from the name
+/// of the server to its last answer to the authentication. Each wait gets
+/// what is left of them. A `within` would bound them too, but in a `defer`
+/// of a cancelled task its waits go on to the deadline, where a wait of the
+/// network ends at once.
+type Opening = {
+    place: String
+    since: __time.Instant
+}
+
+fn Opening.left(self): __time.Duration ! SqlError {
+    let left = __time.seconds(10) - self.since.elapsed()
+    // Asked here too: a server that never stops sending gives no wait that
+    // could time out.
+    if left.milliseconds() < 1 {
+        fail self.failed(__net.NetError.TimedOut)
+    }
+    left
+}
+
+fn Opening.failed(self, error: __net.NetError): SqlError {
+    lost("{self.place}: {error}")
+}
+
+fn Wire.of(stream: __net.Stream, opening: Opening): Wire {
+    Wire { stream, inbox: __sync.Mutex(Inbox { bytes: [], at: 0 }), opening }
+}
+
+/// The connection once it is open, whose waits have no limit of their own.
+fn Wire.opened(self): Wire {
+    self with { opening: none }
+}
+
+/// How long the next wait may take.
+fn Wire.limit(self): __time.Duration? ! SqlError {
+    match self.opening {
+        some(opening) => opening.left()?
+        none => none
+    }
+}
+
+fn Wire.failed(self, error: __net.NetError): SqlError {
+    match self.opening {
+        some(opening) => opening.failed(error)
+        none => lost("{error}")
+    }
 }
 
 /// The next `count` bytes, as soon as they arrive.
@@ -46,10 +92,10 @@ fn Wire.take(self, count: Int): Array[Byte] ! SqlError {
         // holds on to the room of large ones, and a long result goes through
         // them all.
         let missing = count - self.inbox.update(inbox => inbox.bytes.length() - inbox.at)
-        let chunk = match self.stream.read(max: missing.max(PartBytes)) {
+        let chunk = match self.stream.read(max: missing.max(PartBytes), timeout: self.limit()?) {
             ok(some(bytes)) => bytes
             ok(none) => fail lost("the server closed the connection")
-            err(error) => fail lost("{error}")
+            err(error) => fail self.failed(error)
         }
         self.inbox.update(
             (inbox) {
@@ -84,14 +130,18 @@ fn Wire.hasPacket(self): Bool {
 }
 
 fn Wire.send(self, bytes: Array[Byte]): !SqlError {
-    match self.stream.writeBytes(bytes) {
+    match self.stream.writeBytes(bytes, timeout: self.limit()?) {
         ok(_) => {}
-        err(error) => fail lost("{error}")
+        err(error) => fail self.failed(error)
     }
 }
 
 fn Wire.close(self) {
-    _ = self.stream.close()
+    let limit = match self.limit() {
+        ok(limit) => limit
+        err(_) => __time.seconds(0)
+    }
+    _ = self.stream.close(timeout: limit)
 }
 
 fn lost(why: String): SqlError {
@@ -160,6 +210,7 @@ type Settings = {
     tls: String
     trust: String?
     options: __url.Url
+    opening: Opening
 }
 
 fn settingsOf(url: String, port: Int): Settings ! SqlError {
@@ -176,8 +227,10 @@ fn settingsOf(url: String, port: Int): Settings ! SqlError {
         mode if mode == "require" or mode == "required" or mode.startsWith("verify") => "require"
         other => fail lost("the TLS mode `{other}`: write `disable`, `prefer` or `require`")
     }
+    let host = if parsed.host.isEmpty() { "localhost" } else { parsed.host }
+    let place = "{host}:{parsed.port ?? port}"
     Settings {
-        host: if parsed.host.isEmpty() { "localhost" } else { parsed.host }
+        host
         port: parsed.port ?? port
         user: parsed.user
         password: parsed.password ?? ""
@@ -185,6 +238,7 @@ fn settingsOf(url: String, port: Int): Settings ! SqlError {
         tls
         trust: parsed.param("sslrootcert") ?? parsed.param("ssl-ca")
         options: parsed
+        opening: Opening { place, since: __time.now() }
     }
 }
 
@@ -198,9 +252,9 @@ fn placeOf(url: String): (String, String?) {
 
 /// A plain connection to the server of the settings.
 fn reached(settings: Settings): __net.Stream ! SqlError {
-    match __net.connect(settings.host, settings.port, timeout: __time.seconds(10)) {
+    match __net.connect(settings.host, settings.port, timeout: settings.opening.left()?) {
         ok(stream) => stream
-        err(error) => fail lost("{settings.host}:{settings.port}: {error}")
+        err(error) => fail settings.opening.failed(error)
     }
 }
 
@@ -216,7 +270,7 @@ fn tlsWanted(settings: Settings): Bool {
 /// The connection over TLS, always verified, against `sslrootcert` and the
 /// system's authorities, once the server agreed to it.
 fn upgraded(plain: __net.Stream, settings: Settings): __net.Stream ! SqlError {
-    match plain.startTls(settings.host, trust: settings.trust, timeout: __time.seconds(10)) {
+    match plain.startTls(settings.host, trust: settings.trust, timeout: settings.opening.left()?) {
         ok(stream) => stream
         err(__net.NetError.Tls(why)) => {
             let reason = match why.splitOnce("; ") {
@@ -227,7 +281,7 @@ fn upgraded(plain: __net.Stream, settings: Settings): __net.Stream ! SqlError {
                 "TLS: {reason}: give the authority that signed the server's certificate as `sslrootcert=path` in the URL, or `sslmode=disable` for a server that no network reaches",
             )
         }
-        err(error) => fail lost("{error}")
+        err(error) => fail settings.opening.failed(error)
     }
 }
 
