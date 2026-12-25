@@ -1260,7 +1260,9 @@ fn reloaded(name: &str, source: &str, first: &str, edits: &[(&str, &str)]) -> (b
     let dir = dir(name);
     let file = dir.join("old.to");
     std::fs::write(&file, source).unwrap();
-    let mut server = Running::start(&dir, &["run", "old.to", "--live"]);
+    // Eight tasks of one of them always run, and `main` needs a worker beside
+    // theirs, on a machine of one core too (language 16.14).
+    let mut server = Running::with(&dir, &["run", "old.to", "--live"], &[("TONDO_WORKERS", "10")]);
     assert_eq!(server.answer("a"), first, "{name}");
     edits.iter().for_each(|(old, new)| edit(&file, old, new));
     let (done, said) = reload(&dir, &server.pid());
