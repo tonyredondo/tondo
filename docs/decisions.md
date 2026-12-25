@@ -20755,3 +20755,26 @@ message, a trace or a profile shows. The others keep the short one. The
 library's own modules count too, `std.streams` or `std.datetime`, which no
 program imports and the checker asks for. A dependency called as a standard
 module is another matter, still open.
+
+## An import is its file's, of a module the compiler implements too
+
+"Imports are local to the file" (6.2 of the language's specification). The
+linker held to that every module written in Tondo, whose names it resolves,
+and not those the compiler implements: `std.time`, `std.sync`, `std.fs`,
+`std.env`, `std.process`, `std.console` and the rest went to the checker in
+one list for the whole program, the library's and the dependencies' too. So:
+
+- `time.milliseconds(7)` compiled in a file with no `import std.time` where
+  another file of the program had it, and stopped when that one took it out.
+- A function `time` in the root's module, or a binding, was refused, or read
+  as the module, where a dependency imported `std.time`.
+- One alias for two modules, each in its own package, was an error.
+
+The linker now resolves these too, by the imports of the file: what it gives
+the checker for `time` is the alias with the module's path, between marks that
+no message shows and no name of a program can have. A type is still shown
+after the name of the first import of its module, as before.
+
+A program that leaned on it stops compiling: E1001 says which import to add,
+the one another file has with its `as` too, for a value and now for a type,
+and `tondo fix` writes it.

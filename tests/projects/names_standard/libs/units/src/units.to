@@ -1,0 +1,6 @@
+import std.sync
+import std.time as t
+
+pub fn two(): String {
+    "{sync.Atomic(2).load()} {sync.Set[1, 1, 2].length()} {t.milliseconds(2)}"
+}

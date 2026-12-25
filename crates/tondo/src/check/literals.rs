@@ -1473,9 +1473,46 @@ impl<'a> Checker<'a> {
 
     /// Reports an unknown type.
     pub(super) fn report_unknown_type(&mut self, name: &str, span: Span) {
-        if !self.declared_by_root("type", name, span) {
-            self.diags.error("E1001", span, unknown_type(name));
+        if self.declared_by_root("type", name, span) {
+            return;
         }
+        // A type of a module the file does not import, `time.Duration`.
+        let module = name.split_once('.').and_then(|(module, _)| Some((module, self.unimported(module, span)?)));
+        let Some((module, import)) = module else {
+            self.diags.error("E1001", span, unknown_type(name));
+            return;
+        };
+        let message = format!("unknown type `{name}`; {}", Self::import_hint(module, &import));
+        self.diags.error("E1001", span, message);
+        self.fix_import(&import, span);
+    }
+
+    /// What to import for `name` to be a module in the file of `at`, which
+    /// has no such import: the standard module so called, or what another
+    /// file of the program imports by that name, `std.time as clock`.
+    pub(super) fn unimported(&self, name: &str, at: Span) -> Option<String> {
+        let standard = format!("std.{name}");
+        if crate::api::standard_modules().contains(&standard) {
+            let known = self.imported(at, &standard) && self.imported_as(at, &standard) == name;
+            return (!known).then_some(standard);
+        }
+        let elsewhere = self.names.keys().filter_map(|key| crate::modules::marked(key));
+        let path = elsewhere.filter(|&(alias, _)| alias == name).map(|(_, path)| path).min()?;
+        (!path.starts_with("std.internal.")).then(|| format!("{path} as {name}"))
+    }
+
+    fn import_hint(name: &str, import: &str) -> String {
+        match import.contains(' ') {
+            false => format!("`{name}` is a standard module: add `import {import}` at the top of the file"),
+            true => {
+                format!("another file imports `{name}`, for itself alone: add `import {import}` at the top of this one")
+            }
+        }
+    }
+
+    pub(super) fn fix_import(&mut self, import: &str, at: Span) {
+        let place = self.import_place(at, import);
+        self.diags.fix(format!("add `import {import}`"), true, vec![(place, format!("import {import}\n"))]);
     }
 
     /// Reports a name of the program's root module that another module writes
@@ -1537,6 +1574,7 @@ impl<'a> Checker<'a> {
             .filter(|p| p.first().is_some_and(|first| first != "std") && p.last().is_some_and(|last| last == name))
             .map(|p| p.join("."))
             .find(|path| *path != here);
+        let unimported = self.unimported(name, span);
         let hint = match name {
             "Some" | "Ok" | "Err" => format!("Tondo writes `{}(...)`", name.to_lowercase()),
             "None" | "null" | "nil" | "undefined" | "NULL" | "nullptr" | "Nothing" => {
@@ -1609,9 +1647,7 @@ impl<'a> Checker<'a> {
             "recover" | "catch_unwind" | "rescue" => {
                 "`recover { ... }` stops a panic of its block: `ok` with its value, or `err(p)` with the `Panic`".into()
             }
-            _ if crate::api::standard_modules().contains(&format!("std.{name}")) => {
-                format!("`{name}` is a standard module: add `import std.{name}` at the top of the file")
-            }
+            _ if let Some(import) = &unimported => Self::import_hint(name, import),
             _ if let Some(found) = self.elsewhere.iter().find(|e| e.name == name && e.module == here) => {
                 let target = crate::driver::target();
                 // The suffix of a file for this target, as precise as the
@@ -1698,7 +1734,10 @@ impl<'a> Checker<'a> {
             }
             _ => {
                 // The bindings in sight and the module's names.
-                let mut names: Vec<&str> = self.names.keys().map(String::as_str).collect();
+                let seen =
+                    |key: &&String| crate::modules::marked(key).is_none_or(|(_, path)| self.imported(span, path));
+                let shown = self.names.keys().filter(seen).map(|key| crate::modules::shown(key)).collect::<Vec<_>>();
+                let mut names: Vec<&str> = shown.iter().map(String::as_str).collect();
                 let mut scope = Some(cx);
                 while let Some(found) = scope {
                     names.extend(found.scopes.names());
@@ -1732,14 +1771,11 @@ impl<'a> Checker<'a> {
         let owners = self.declaring(span, name);
         // A module of that name comes first, as in the hint: `json.encode`
         // wants `std.json` even where `cli.json` is a function.
-        let standard = module
-            .clone()
-            .or_else(|| crate::api::standard_modules().contains(&format!("std.{name}")).then(|| format!("std.{name}")));
+        let import = module.or(unimported);
         if let Some((safe, replacement)) = replacement {
             self.diags.fix(format!("write `{replacement}`"), safe, vec![(span, replacement)]);
-        } else if let Some(path) = standard {
-            let place = self.import_place(span, &path);
-            self.diags.fix(format!("add `import {path}`"), true, vec![(place, format!("import {path}\n"))]);
+        } else if let Some(import) = import {
+            self.fix_import(&import, span);
         } else if !owners.is_empty() {
             // Each module that declares it, with its import when the file
             // lacks it; the one meaning there is when only one does.

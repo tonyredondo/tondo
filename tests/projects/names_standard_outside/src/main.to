@@ -1,0 +1,13 @@
+import outside.work
+import std.console
+import std.sync as clock
+import std.time
+
+fn main() {
+    console.println("{work.spent(time.milliseconds(1))} {clock.Atomic(1).load()}")
+}
+
+// An import is its file's alone (6.2).
+// expect-error: E1001 unknown type `time.Duration`; `time` is a standard module: add `import std.time` at the top of the file
+// expect-error: E1001 unknown name `time`; `time` is a standard module: add `import std.time` at the top of the file
+// expect-error: E1001 unknown name `clock`; another file imports `clock`, for itself alone: add `import std.sync as clock` at the top of this one

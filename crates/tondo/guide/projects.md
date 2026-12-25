@@ -39,6 +39,8 @@ fn main() {
   writes `app.limit`, after `import app`, for a `pub` one. A module that
   `main.to` imports cannot import it back: what both need goes in a third.
 - `import std.x` brings a standard module; there is nothing to install.
+- An import is its file's alone: each file writes those it uses, also in a
+  module of several. `tondo fix` adds a standard module's that is missing.
 - Modules cannot import each other in a cycle.
 - Code for one system or one architecture goes in its own files, which
   their names mark: `watch_linux.to`, `watch_macos.to`, and

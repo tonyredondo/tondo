@@ -105,10 +105,10 @@ impl Diagnostics {
         });
     }
 
-    /// Takes the mark that sets the root module's names apart from another
-    /// module's (`modules::ROOT_MARK`) out of every text.
+    /// Takes what sets a name apart in the checker's tables out of every text
+    /// (`modules::shown`).
     pub fn unmark(&mut self) {
-        let clean = |text: &mut String| text.retain(|c| c != crate::modules::ROOT_MARK);
+        let clean = |text: &mut String| *text = crate::modules::shown(text);
         for diagnostic in &mut self.list {
             clean(&mut diagnostic.message);
             diagnostic.related.iter_mut().for_each(|(_, text)| clean(text));

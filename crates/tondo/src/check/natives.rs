@@ -901,6 +901,9 @@ impl<'a> Checker<'a> {
             let message =
                 format!("`{}` is not `std.sync`; import it to write `sync.{}[...]`", path[0].name, path[1].name);
             self.diags.error("E1001", path[0].span, message);
+            if let Some(import) = self.unimported(&path[0].name, path[0].span).filter(|i| i.starts_with("std.sync")) {
+                self.fix_import(&import, path[0].span);
+            }
             return Self::error_expr(span);
         }
         let expected = expected.and_then(|e| match self.types.kind(e) {

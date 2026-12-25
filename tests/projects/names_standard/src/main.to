@@ -1,0 +1,35 @@
+import standard.clocks
+import standard.plain
+import std.console
+import std.env
+import std.process
+import std.sync as t
+import units
+
+// `time` and `fs` are modules in other files, which their imports name for
+// those files alone (6.2); here they are this module's.
+type Held = { load: Int }
+
+fn time(n: Int): Int {
+    n + 4
+}
+
+fn fs(n: Int): Int {
+    n * 2
+}
+
+fn main() {
+    let sync = Held { load: 7 }
+    console.println("root {time(1)} {fs(3)} {sync.load} {t.Atomic(9).load()} {t.Map["a": 1].length()}")
+    console.println("clocks {clocks.seven()} {clocks.missing("/none/of/it")} {clocks.tried(none) == err(clocks.unknown())}")
+    console.println("plain {plain.sum(1, 2)} {plain.wait()}")
+    console.println("dependency {units.two()}")
+    if env.args().length() > 9 {
+        process.exit(3)
+    }
+}
+
+// expect-stdout: root 5 6 7 9 1
+// expect-stdout: clocks 7 true true
+// expect-stdout: plain 4 3ms
+// expect-stdout: dependency 2 2 2ms

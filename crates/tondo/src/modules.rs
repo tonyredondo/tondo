@@ -93,11 +93,16 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
     // Each file's imports of this package's modules, by alias.
     let mut edges: Vec<Vec<(usize, Span)>> = vec![Vec::new(); modules.len()];
     let mut file_imports: Vec<Vec<HashMap<String, usize>>> = Vec::new();
+    // And of the standard modules the compiler implements, by alias, each as
+    // `Linker::hosted` spells it.
+    let mut file_hosted: Vec<Vec<HashMap<String, String>>> = Vec::new();
     let mut std_imports: Vec<Import> = Vec::new();
     for (index, module) in modules.iter().enumerate() {
         let mut per_file = Vec::new();
+        let mut hosted_per_file = Vec::new();
         for (file, _) in &module.files {
             let mut aliases = HashMap::new();
+            let mut hosted = HashMap::new();
             for import in &file.imports {
                 let path: Vec<&str> = import.path.iter().map(|i| i.name.as_str()).collect();
                 let alias = import.alias.as_ref().unwrap_or(import.path.last().unwrap());
@@ -136,14 +141,14 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
                     diags.error("E2003", import.span, message);
                 }
                 if path[0] == "std" {
-                    let duplicate = std_imports.iter().find(|i| i.alias_name() == alias.name);
-                    match duplicate {
-                        Some(other) if other.path_text() != import.path_text() => {
-                            let message = format!("`{}` names two different modules in this package", alias.name);
-                            diags.error("E1002", alias.span, message);
-                        }
-                        Some(_) => {}
-                        None => std_imports.push(import.clone()),
+                    let name = format!("{}{MARK}{}{MARK}", alias.name, import.path_text());
+                    if !std_imports.iter().any(|i| i.alias_name() == name) {
+                        let alias = Some(Ident { name: name.clone(), span: alias.span });
+                        std_imports.push(Import { alias, ..import.clone() });
+                    }
+                    if hosted.insert(alias.name.clone(), name).is_some() || aliases.contains_key(&alias.name) {
+                        let message = format!("`{}` is imported twice in this file", alias.name);
+                        diags.error("E1002", alias.span, message);
                     }
                     continue;
                 }
@@ -208,8 +213,10 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
                 edges[index].push((target, import.span));
             }
             per_file.push(aliases);
+            hosted_per_file.push(hosted);
         }
         file_imports.push(per_file);
+        file_hosted.push(hosted_per_file);
     }
     report_cycles(&modules, &edges, diags);
 
@@ -219,7 +226,7 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
     // as they are written, `app.next`, and a mark. No module's names start so,
     // nor those of the library that the checker asks its tables for, whether
     // the program has them or not: `regex.Regex`, and a root called `regex`.
-    let spelling = format!("{}{ROOT_MARK}", paths[root]);
+    let spelling = format!("{}{MARK}root{MARK}", paths[root]);
     let unpublished = |values: &HashMap<String, bool>| {
         let private =
             values.iter().filter(|&(_, public)| !public).map(|(name, _)| (name.clone(), decls[root].starts[name]));
@@ -249,7 +256,8 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
             let skeleton = skeleton(&name.name);
             outer.entry(skeleton.clone()).or_default().push((skeleton, name.name.clone()));
         }
-        for ((file, is_root), imports) in module.files.into_iter().zip(&file_imports[index]) {
+        let imported = file_imports[index].iter().zip(&file_hosted[index]);
+        for ((file, is_root), (imports, hosted)) in module.files.into_iter().zip(imported) {
             let class = file.class;
             let mut linker = Linker {
                 module: index,
@@ -258,6 +266,7 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
                 implementing: false,
                 written: None,
                 imports,
+                hosted,
                 decls: &decls,
                 prefixes: &prefixes,
                 root: &spelling,
@@ -326,9 +335,22 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
     merged
 }
 
-/// What sets apart the spelling of the root from another module's names, which
-/// `Diagnostics::unmark` takes out of what the checker says.
-pub(crate) const ROOT_MARK: char = '\0';
+/// Starts and ends what sets a name apart from another that a program writes
+/// the same: the root's `app.next`, and `time` in two files that import two
+/// modules by it. The tables of the checker have it, and nothing it says or
+/// gives (`shown`).
+const MARK: char = '\0';
+
+/// The alias and the path of a name that `Linker::hosted` spells.
+pub(crate) fn marked(name: &str) -> Option<(&str, &str)> {
+    let (alias, path) = name.split_once(MARK)?;
+    Some((alias, path.strip_suffix(MARK)?))
+}
+
+/// `text` as a person reads it.
+pub(crate) fn shown(text: &str) -> String {
+    text.split(MARK).step_by(2).collect()
+}
 
 /// What each module writes to import the root, if its package may, and
 /// whether the root lets it: it cannot where the root uses that module, which
@@ -623,6 +645,10 @@ struct Linker<'a> {
     written: Option<Vec<String>>,
     /// This file's imports of the package's modules.
     imports: &'a HashMap<String, usize>,
+    /// This file's imports of the standard modules the compiler implements,
+    /// each with the name it has in the checker's tables: an import is the
+    /// file's (6.2), and another file may give its alias to another module.
+    hosted: &'a HashMap<String, String>,
     decls: &'a [Declarations],
     /// What declarations of each module are renamed after; the root's keep
     /// their names.
@@ -671,10 +697,12 @@ impl Linker<'_> {
     /// whose names keep their spelling; elsewhere they are renamed by now.
     fn binding(&mut self, name: &Ident) {
         self.bound(name);
-        if self.prefixes[self.module].is_none() || name.name == "self" {
+        if name.name == "self" {
             return;
         }
-        if self.decls[self.module].values.contains_key(&name.name) || self.imports.contains_key(&name.name) {
+        let declared =
+            || self.decls[self.module].values.contains_key(&name.name) || self.imports.contains_key(&name.name);
+        if self.hosted.contains_key(&name.name) || self.prefixes[self.module].is_some() && declared() {
             let message =
                 format!("`{}` would shadow a visible binding with the same name: choose another name", name.name);
             self.diags.error("E1003", name.span, message);
@@ -783,6 +811,8 @@ impl Linker<'_> {
         };
         if declared {
             first.name = self.renamed(self.module, &first.name);
+        } else if let Some(hosted) = self.hosted.get(&first.name) {
+            first.name.clone_from(hosted);
         }
     }
 
@@ -1171,7 +1201,14 @@ impl Linker<'_> {
                     });
                 }
             }
-            ExprKind::SyncLiteral(_, literal) => self.expr(literal),
+            // `sync.Map["one": 1]`, of `std.sync` alone.
+            ExprKind::SyncLiteral(path, literal) => {
+                self.used.insert(path[0].name.clone());
+                if let Some(hosted) = self.hosted.get(&path[0].name) {
+                    path[0].name.clone_from(hosted);
+                }
+                self.expr(literal);
+            }
             ExprKind::Select(arms) => {
                 for arm in arms {
                     self.scoped(|linker| {

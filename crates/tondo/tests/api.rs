@@ -875,9 +875,7 @@ fn a_program_may_declare_any_name_the_library_uses() {
             }
         }
     }
-    // A module that the compiler implements has its name in the whole program.
-    let hosted = ["env", "fs", "memory", "native", "process", "time"];
-    values.retain(|name| tondo::lexer::Kw::lookup(name).is_none() && !hosted.contains(name));
+    values.retain(|name| tondo::lexer::Kw::lookup(name).is_none());
     types.remove("Self");
     assert!(values.contains("next") && types.contains("Request"), "{values:?} {types:?}");
 

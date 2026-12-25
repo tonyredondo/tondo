@@ -142,7 +142,10 @@ pub fn Cart.total(self): money.Cents {
   A name with a dot before it came from an import, and one without was
   declared in this module or is the language's. Reading a file never
   requires knowing what another one exports.
-- Imports go at the top of the file. One that is not used is a warning, and
+- Imports go at the top of the file, and are that file's alone: another of the
+  same module that uses `time` has its own `import std.time`, and one that does
+  not may call a value of its own `time`. `tondo fix` writes the import of a
+  standard module that a file lacks. One that is not used is a warning, and
   `tondo fmt` puts them in order.
 - Modules cannot import each other in a circle:
 

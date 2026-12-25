@@ -1,0 +1,21 @@
+import std.fs
+import std.time
+
+pub fn seven(): Int {
+    time.milliseconds(7).milliseconds()
+}
+
+pub fn missing(path: String): Bool {
+    match fs.readText(path) {
+        ok(_) => false
+        err(e) => e == fs.FsError.NotFound
+    }
+}
+
+pub fn tried(value: time.Duration?): time.Duration ! time.TimeError {
+    value ?? fail time.TimeError.InvalidDuration
+}
+
+pub fn unknown(): time.TimeError {
+    time.TimeError.InvalidDuration
+}

@@ -268,10 +268,11 @@ impl<'a> Checker<'a> {
         }
         let name = import.alias.as_ref().unwrap_or(import.path.last().unwrap());
         self.declare_module_name(name, ModuleName::Module(module), false);
+        let name = crate::modules::shown(&name.name);
         if module == StdModule::Sync && self.compare_exchange.is_none() {
             let param = self.types.declare_param("T".into());
             self.types.param_mut(param).copy = true;
-            let template = self.types.declare_template(format!("{}.CompareExchange", name.name), vec![param]);
+            let template = self.types.declare_template(format!("{name}.CompareExchange"), vec![param]);
             let variant = |name: &str| Variant { name: name.into(), payload: Payload::Tuple(vec![param]) };
             self.types.define_template(template, AdtKind::Enum(vec![variant("Exchanged"), variant("Mismatch")]));
             let generic = self.types.instantiate(template, vec![param]);
@@ -284,7 +285,7 @@ impl<'a> Checker<'a> {
         if module == StdModule::Fs && self.fs.is_none() {
             let unit = |name: &str| Variant { name: name.into(), payload: Payload::Unit };
             let declare_enum = |this: &mut Self, ty: &str, variants: &[&str]| {
-                let (id, ty) = this.types.declare_adt(format!("{}.{ty}", name.name));
+                let (id, ty) = this.types.declare_adt(format!("{name}.{ty}"));
                 this.types.define_adt(id, AdtKind::Enum(variants.iter().map(|v| unit(v)).collect()));
                 ty
             };
@@ -301,7 +302,7 @@ impl<'a> Checker<'a> {
             ];
             // `Host` holds the system's number of the error, and `TooLarge`
             // the bound a line passed.
-            let (id, error) = self.types.declare_adt(format!("{}.FsError", name.name));
+            let (id, error) = self.types.declare_adt(format!("{name}.FsError"));
             let variants = errors
                 .iter()
                 .map(|&v| match v {
@@ -360,7 +361,7 @@ impl<'a> Checker<'a> {
             self.types.intern(TyKind::Array(Ty::STRING));
         }
         if module == StdModule::Process && self.process.is_none() {
-            let prefix = &name.name;
+            let prefix = &name;
             let bytes = self.types.intern(TyKind::Array(Ty::BYTE));
             let writer = self.types.handle(Handle::Writer, Ty::UNIT);
             let reader = self.types.handle(Handle::Reader, Ty::UNIT);
@@ -429,7 +430,7 @@ impl<'a> Checker<'a> {
             self.process = Some(ProcessTypes { input, output, status, result, error, process, signal });
         }
         if module == StdModule::Env && self.env_error.is_none() {
-            let (id, ty) = self.types.declare_adt(format!("{}.EnvError", name.name));
+            let (id, ty) = self.types.declare_adt(format!("{name}.EnvError"));
             let variants = ["NotFound", "NotADirectory", "PermissionDenied", "Host"]
                 .map(|name| Variant { name: name.into(), payload: Payload::Unit })
                 .to_vec();
@@ -440,21 +441,21 @@ impl<'a> Checker<'a> {
             self.types.intern(TyKind::Array(Ty::STRING));
         }
         if module == StdModule::Time && self.duration.is_none() {
-            let (id, ty) = self.types.declare_adt(format!("{}.Duration", name.name));
+            let (id, ty) = self.types.declare_adt(format!("{name}.Duration"));
             self.types.define_adt(id, AdtKind::Newtype(Ty::INT));
             self.types.shown.insert(ty, Shown::Duration);
             self.duration = Some(ty);
-            let (id, ty) = self.types.declare_adt(format!("{}.Instant", name.name));
+            let (id, ty) = self.types.declare_adt(format!("{name}.Instant"));
             self.types.define_adt(id, AdtKind::Newtype(Ty::INT));
             self.instant = Some(ty);
-            let (id, ty) = self.types.declare_adt(format!("{}.DateTime", name.name));
+            let (id, ty) = self.types.declare_adt(format!("{name}.DateTime"));
             let fields = ["year", "month", "day", "hour", "minute", "second", "nanosecond"]
                 .map(|name| Field { name: name.into(), ty: Ty::INT, private: false, secret: false })
                 .to_vec();
             self.types.define_adt(id, AdtKind::Record(fields));
             self.types.shown.insert(ty, Shown::DateTime);
             self.datetime = Some(ty);
-            let (id, ty) = self.types.declare_adt(format!("{}.TimeError", name.name));
+            let (id, ty) = self.types.declare_adt(format!("{name}.TimeError"));
             let variants = ["InvalidDateTime", "InvalidDuration", "UnknownZone"]
                 .map(|name| Variant { name: name.into(), payload: Payload::Unit })
                 .to_vec();

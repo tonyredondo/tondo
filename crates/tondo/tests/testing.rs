@@ -1947,6 +1947,33 @@ fn a_package_called_as_a_name_of_the_toolchains() {
     }
 }
 
+/// An import of a standard module is its file's alone (6.2): a file that used
+/// one of another file's gets its own from `tondo fix`, once, in its place,
+/// and under the name the other gave it.
+#[test]
+fn fix_writes_the_import_another_file_has() {
+    let dir = project("own-imports", "");
+    let main = "import app.work\nimport std.console\nimport std.sync as cells\nimport std.time\n\nfn main() {\n    \
+        console.println(\"{work.spent(time.milliseconds(1))} {cells.Atomic(1).load()}\")\n}\n";
+    std::fs::write(dir.join("src/main.to"), main).unwrap();
+    std::fs::create_dir_all(dir.join("src/work")).unwrap();
+    let body = "pub fn spent(limit: time.Duration): String {\n    \
+        \"{time.milliseconds(7)} {limit} {cells.Atomic(2).load()} {cells.Set[1, 2].length()}\"\n}\n";
+    let work = dir.join("src/work/work.to");
+    std::fs::write(&work, body).unwrap();
+    let (_, stderr, status) = tondo(&dir, &["check"]);
+    assert_ne!(status, 0, "{stderr}");
+    assert!(stderr.contains("add `import std.time` at the top of the file"), "{stderr}");
+    assert!(stderr.contains("add `import std.sync as cells` at the top of this one"), "{stderr}");
+    let (stdout, stderr, status) = tondo(&dir, &["fix"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let fixed = std::fs::read_to_string(&work).unwrap();
+    assert!(fixed.contains("import std.sync as cells\nimport std.time\n"), "{fixed}");
+    assert!(fixed.ends_with(body) && fixed.matches("import ").count() == 2, "{fixed}");
+    let (stdout, stderr, status) = tondo(&dir, &["run"]);
+    assert_eq!((stdout.as_str(), status), ("7ms 1ms 2 2 1\n", 0), "{stderr}");
+}
+
 /// What a package declares is reached by its name whatever kind it is, a
 /// type called as one of the prelude's too.
 #[test]

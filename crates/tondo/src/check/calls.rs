@@ -3132,7 +3132,9 @@ impl<'a> Checker<'a> {
                         })
                     })
                     .collect();
-                let near = match (std_alias(module, member), closest(member, functions.iter().map(String::as_str))) {
+                let path = crate::modules::marked(module).map_or(*module, |(_, path)| path);
+                let standard = path.rsplit('.').next().unwrap();
+                let near = match (std_alias(standard, member), closest(member, functions.iter().map(String::as_str))) {
                     (alias, _) if !alias.is_empty() => alias,
                     (_, Some(near)) => format!("; did you mean `{near}`?"),
                     (alias, None) => alias,

@@ -1,0 +1,14 @@
+import std.time as fs
+
+// Names of modules that other files import, and here a constant's, a
+// parameter's and a binding's.
+const Env: Int = 1
+
+pub fn sum(time: Int, process: Int): Int {
+    let env = Env
+    time + process + env
+}
+
+pub fn wait(): fs.Duration {
+    fs.milliseconds(3)
+}
