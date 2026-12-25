@@ -688,7 +688,9 @@ rebuilding: broken
 - Recover at the edge of a unit of work: a request, a job, a message. A
   panic is still a bug to fix, and `recover` around each call would only hide
   it. `std.http` already answers 500 for a handler that panics and goes on.
-- A deadlock and a crash below the language are not stopped.
+- A deadlock and a crash below the language are not stopped. Nor is a panic
+  in a function that C called, when the `recover` is around the call of C:
+  put it inside that function.
 
 What must always run goes in a `defer`, not in the `err` arm of a `recover`
 that then resumes. That arm does not run when the block is left by the panic

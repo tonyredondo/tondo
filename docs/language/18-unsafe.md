@@ -353,6 +353,9 @@ callback the way C libraries expect, through a `void *`: `ffi.context(value)`
 makes one of any Tondo value, and `ffi.fromContext[T](pointer)` reads it
 back in the callback.
 
+A panic in a callback ends the program, as it cannot go through C's frames.
+A callback that may panic has its own `recover`, and gives C an answer.
+
 ## Interfaces of C
 
 An object of COM, or of .NET's profiling API, starts with a pointer to a

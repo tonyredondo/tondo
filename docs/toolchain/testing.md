@@ -116,6 +116,10 @@ looking for the marker
 FAILED. 1 passed; 1 flaky; 0 failed; 0 skipped; 0 blocked; 0.01s
 ```
 
+A program that a test starts and leaves running holds the test's output. The
+run does not wait for it: 2 seconds after the tests ended it stops reading,
+says which test started the program, and goes on.
+
 ## Choosing what runs
 
 ```text
@@ -205,6 +209,14 @@ turns in a loop until another stops it, asking with `tasks.checkpoint()` at
 each turn, then ends in every order, as it does in a run, and every order
 in which one task is fewer than a thousand steps ahead of another is still
 tried.
+
+An order may also not end, as that of a test that sleeps for another task to
+run and then loops while it has not. A plain run says so in a note, and the
+test passes, as it did in its own order; `--schedules all` fails it:
+
+```text
+note: waits::unit::waits::spins passed, but in another order of its tasks it did not end in the time of a test; again in that order: tondo test --exact waits::unit::waits::spins --schedules at:0.0.1*3.0
+```
 
 A test that reaches outside the program, to files, the network, a database
 or C, runs in one order in a plain run, since running it again would
