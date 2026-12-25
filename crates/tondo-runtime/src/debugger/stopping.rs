@@ -97,9 +97,9 @@ pub(super) struct State {
     pub(super) past: Option<usize>,
     /// The tasks that stay held while the program goes on.
     pub(super) frozen: Vec<u64>,
-    /// How many patches there were when the task that stopped panicked, if
-    /// its function waits for one, which starts it again.
-    pub(super) unmended: Option<u64>,
+    /// The task that stopped at a panic whose function waits for a patch,
+    /// which starts it again; and how many there were by then.
+    pub(super) unmended: Option<(u64, u64)>,
 }
 
 /// Some task is frozen: probes look.
@@ -573,7 +573,9 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
             Mode::Step { task: t, frame: f } => t == task && !(frame == f && goes_on),
             Mode::Next { task: t, frame: f } => t == task && frame >= f && !(frame == f && goes_on),
             Mode::Finish { task: t, frame: f } => t == task && frame > f,
-            // The first line of the call that restarted the frame.
+            // The first line of the call that restarted the frame, whose own
+            // cleanups run before it.
+            Mode::Restarted { task: t } if frame == RESTART_FRAME.load(Ordering::Relaxed) && t == task => false,
             Mode::Restarted { task: t } => {
                 let function = table.sites.get(site).map(|s| table.functions[s.function].name.as_str());
                 t == task && function == Some(RESTARTED.lock().unwrap_or_else(|e| e.into_inner()).as_str())
@@ -2585,15 +2587,14 @@ pub(crate) fn panicked(message: &str, patches: Option<u64>) {
     if !attached() || !CATCH.load(Ordering::Relaxed) || !caught_panic(message) {
         return;
     }
-    state().unmended = patches;
-    stop_here(message.to_string());
+    stop_here(message.to_string(), patches);
 }
 
 /// A panic a `recover` will stop, which ends nothing: a breakpoint on that
 /// stops where the program's code panicked.
 pub(crate) fn recovering(message: &str) {
     if attached() && EVENTS.load(Ordering::Relaxed) & ON_RECOVER != 0 && !calling_here() {
-        stop_here(message.to_string());
+        stop_here(message.to_string(), None);
     }
 }
 
@@ -2646,7 +2647,7 @@ pub(crate) fn channel_used(kind: u8, channel: usize) {
     let (count, capacity) = crate::tasks::channel_fill(channel);
     let filled = capacity.map_or(format!("{count}"), |capacity| format!("{count} of {capacity}"));
     let verb = if event == ON_SEND { "sends on" } else { "receives from" };
-    stop_here(format!("{verb} a channel that holds {filled}"));
+    stop_here(format!("{verb} a channel that holds {filled}"), None);
 }
 
 /// A task finds a lock taken: a breakpoint on that stops it, before it waits.
@@ -2656,7 +2657,7 @@ pub(crate) fn lock_taken(object: usize) {
     }
     let held: Vec<String> =
         crate::tasks::holders(object).iter().map(|(t, _, at)| format!("task {t} holds, taken at {at}")).collect();
-    stop_here(format!("wants a std.sync lock {}", held.join(" and ")));
+    stop_here(format!("wants a std.sync lock {}", held.join(" and ")), None);
 }
 
 /// A task takes a request to answer: a breakpoint on that stops it where
@@ -2691,7 +2692,7 @@ pub(crate) fn waited(task: u64, waited: std::time::Duration) {
         Some((GROUP | GROUP_NEXT, _)) => "for tasks of a group to end".to_string(),
         _ => waits_for(task).map_or("in a wait".into(), |(text, _)| format!("for {text}")),
     };
-    stop_here(format!("waited {} ms {what}", waited.as_millis()));
+    stop_here(format!("waited {} ms {what}", waited.as_millis()), None);
 }
 
 /// Whether the running task makes a call the debugger asked for, or runs
@@ -2723,7 +2724,7 @@ pub(crate) fn stop_for_good(why: String) -> ! {
 #[cfg_attr(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))), allow(dead_code))]
 pub(crate) fn stops_for_good(why: &str) {
     // Each stop holds the task until the debugger lets it go.
-    while attached() && stop_here(why.into()) {}
+    while attached() && stop_here(why.into(), None) {}
 }
 
 /// Stops the program in the call of C it is in, where it called, until the
@@ -2755,7 +2756,8 @@ pub(crate) fn says(why: &str) {
 /// Stops the running task, from inside the runtime, where the program's
 /// own code called it, `why` as why, and the others at their next probe;
 /// gives whether it did, which it cannot outside the program's code.
-pub(super) fn stop_here(why: String) -> bool {
+/// `patches` is as in `panicked`.
+pub(super) fn stop_here(why: String, patches: Option<u64>) -> bool {
     let Some(table) = table() else { return false };
     let task = crate::tasks::current_id();
     let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
@@ -2781,7 +2783,9 @@ pub(super) fn stop_here(why: String) -> bool {
     }
     drop(table);
     let Some(stop) = found else { return false };
-    hold(state(), stop, Some(why));
+    let mut state = state();
+    state.unmended = patches.map(|patches| (task, patches));
+    hold(state, stop, Some(why));
     true
 }
 
@@ -2930,6 +2934,14 @@ fn stands(table: std::sync::RwLockReadGuard<'static, Table>, stop: Stop) {
 pub(super) static RESTART_FRAME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 pub(super) static RESTART_TASK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(super) static RESTARTED: Mutex<String> = Mutex::new(String::new());
+
+/// The frame that panicked is gone, and its caller calls its function again:
+/// the new call may be where that one was, and is none to restart.
+pub(crate) fn called_again() {
+    if RESTART_TASK.load(Ordering::Relaxed) == crate::tasks::current_id() {
+        RESTART_FRAME.store(0, Ordering::Relaxed);
+    }
+}
 
 /// Whether the frame at a probe is the one to restart (1), or moves to new
 /// code (2).

@@ -282,8 +282,8 @@ pub(crate) fn command(line: &str) -> Option<String> {
             }
             // A function that panicked and has its fix starts again by itself, as
             // its caller calls it: only the stop at its first line is asked.
-            let unmended = state().unmended.filter(|_| stop.within);
-            let mended = unmended.is_some_and(|patches| patches != crate::live::patches());
+            let unmended = state().unmended.filter(|&(task, _)| stop.within && task == stop.task);
+            let mended = unmended.is_some_and(|(_, patches)| patches != crate::live::patches());
             if let Some(gone) = at.gone.get().filter(|_| !mended) {
                 let message = format!(
                     "the frame gave {gone} away, so it cannot restart: step out of it with `finish`, and restart its \
@@ -294,7 +294,7 @@ pub(crate) fn command(line: &str) -> Option<String> {
             if unmended.is_some() && !mended {
                 return Some(
                     "{\"error\":\"the function panicked, and waits for a fix: edit it and `reload`, and `restart` or \
-                     `continue` starts it again\"}"
+                     `continue` starts it again, if its caller has what it passed\"}"
                         .into(),
                 );
             }

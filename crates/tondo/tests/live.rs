@@ -3226,6 +3226,60 @@ fn a_task_that_waits_in_a_call_does_not_restart() {
     assert!(lines.iter().any(|l| l.contains("the task is inside a call")), "{lines:#?}");
 }
 
+const DEFERS: &str = r#"import std.console
+
+fn work(n: Int): Int {
+    console.println("start")
+    defer {
+        console.println("defer")
+    }
+    let total = 10
+    console.println("total {total}")
+    total / (n - 2)
+}
+
+fn main() {
+    let zero = work(2) - 20
+    console.println("zero {zero}")
+    console.println("done {1 / zero}")
+}
+"#;
+
+/// A frame that restarts runs its `defer`s, and stops at the first line of
+/// the new call, not at a line of theirs: from a statement, and after a
+/// reload mends a panic, of a function its caller calls again and of `main`.
+#[test]
+fn a_restarted_frame_stops_at_its_first_line_past_its_defers() {
+    let commands = [
+        ("break work.to:9", "breakpoint"),
+        ("continue", "work.to:9"),
+        ("delete 1", "deleted"),
+        ("restart", "\"stopped\""),
+        ("continue", "\"why\":\"panic["),
+        ("edit total / (n - 2)", "total * 2"),
+        ("reload", "reloaded"),
+        ("restart", "\"stopped\""),
+        ("continue", "\"why\":\"panic["),
+        ("edit 1 / zero", "1 + zero"),
+        ("reload", "reloaded"),
+        ("restart", "\"stopped\""),
+        ("continue", "exited"),
+    ];
+    let lines = answers("live_restart_defers", DEFERS, &commands);
+    // What is printed comes by another way than the stops, so each is
+    // looked at by itself.
+    let of = |text: &str| lines.iter().filter(|l| l.contains(text)).collect::<Vec<_>>();
+    let stops = of("\"why\":\"restart\"");
+    assert_eq!(stops.len(), 3, "{lines:#?}");
+    for (stop, at) in stops.iter().zip(["work.to:4 in work", "work.to:4 in work", "work.to:14 in main"]) {
+        assert!(stop.contains(at), "{at}: {lines:#?}");
+    }
+    // Its first call, one for each restart, and that of the `main` restarted.
+    let printed = |text: &str| lines.iter().filter(|l| *l == text).count();
+    assert_eq!((printed("start"), printed("defer")), (4, 4), "{lines:#?}");
+    assert!(lines.iter().any(|l| l == "done 1"), "{lines:#?}");
+}
+
 const RAISES: &str = r#"import std.console
 
 enum Broken {

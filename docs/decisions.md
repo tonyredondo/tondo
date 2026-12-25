@@ -19409,10 +19409,10 @@ said that it had restarted.
 The table of lines now says which probes a point follows. `restart` refuses at
 the others, and says at which lines the frame can restart. It refuses too where
 the task is past its probe: stopped at an error, or by a breakpoint on what the
-program waits for. At a panic that waits for a fix, it says to edit the function
-and `reload`: the program starts the function again once there is new code, and
-from then on `restart` stops it at its first line. A task that waits inside a call hears that, and
-no longer that the program has not started.
+program waits for. At a panic that waits for a fix, it says to edit the
+function and `reload`: the program starts the function again once there is new
+code, and from then on `restart` stops it at its first line. A task that waits
+inside a call hears that, and no longer that the program has not started.
 
 Refused: to keep the request until the frame's next statement starts, which
 runs the rest of this one first, with what it does; and to leave out why it
@@ -19423,6 +19423,9 @@ middle of a statement stays in docs/pending.md.
 with a stop told at the line asked for. It refuses there as `restart` does; and
 what the move gives away is marked in the build's manifest once the program
 takes the move, not before.
+
+The stop at the first line of the new call is not one at a line of the old
+frame, whose `defer`s run before that call.
 
 `a_frame_restarts_only_where_a_statement_starts`,
 `a_task_that_waits_in_a_call_does_not_restart` and

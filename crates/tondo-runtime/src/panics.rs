@@ -685,6 +685,8 @@ pub extern "C" fn tondo_rt_panic_held() -> u8 {
             task.retrying = true;
             return 0;
         }
+    } else {
+        crate::debugger::called_again();
     }
     task.unwinding = None;
     crate::tasks::attend(false);
