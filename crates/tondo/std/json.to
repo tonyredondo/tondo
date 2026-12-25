@@ -461,7 +461,7 @@ pub fn Reader.next(self): Event? ! JsonError {
         9 => Event.EndObject
         10 => Event.Key(self.native.text())
         _ => {
-            // A stream's read that a cancel cut fails here, and stops the task.
+            // A stream's read in a cancelled task fails here, and stops it.
             tasksNative.cutCheckpoint()
             let kind = if self.native.where(0).startsWith("cannot read") {
                 ErrorKind.Io

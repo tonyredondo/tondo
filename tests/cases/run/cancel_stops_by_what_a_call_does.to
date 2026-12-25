@@ -35,6 +35,18 @@ fn keepsLast(out: io.Writer) {
     }
 }
 
+/// The events of a document in a stream, all there, that a `defer` reads.
+fn countsLast(out: io.Writer) {
+    defer {
+        let reader = json.readerFrom(io.reader("[1, 2]"))
+        var events = 0
+        for (reader.next() ?? none).isSome() {
+            events += 1
+        }
+        _ = out.write("{events} events")
+    }
+}
+
 /// What the calls act on: each has room, or what it asks for, but `full`.
 type Things = {
     path: String
@@ -189,6 +201,19 @@ fn does(what: String, things: Things, after: sync.Atomic[Bool]) {
         "JSON of a stream" => {
             _ = json.decodeFrom[Array[Int]](io.reader("[1, 2]"))
         }
+        "JSON's next event of a stream" => {
+            _ = json.readerFrom(io.reader("[1, 2]")).next()
+        }
+        "JSON's next event of a text" => {
+            _ = json.reader("[1, 2]").next()
+        }
+        "JSON skipped in a stream" => {
+            _ = json.readerFrom(io.reader("[1, 2]")).skip(json.Event.BeginArray)
+        }
+        "JSON skipped in a text" => {
+            _ = json.reader("[1, 2]").skip(json.Event.BeginArray)
+        }
+        "JSON's events in a helper's defer" => countsLast(things.memory.writer())
         // Nothing comes to it, nor ends it.
         "JSON's next event of a silent stream" => {
             let (_silent, empty) = io.pipe()
@@ -290,6 +315,11 @@ fn main() {
         "a read",
         "a pipe's read",
         "JSON of a stream",
+        "JSON's next event of a stream",
+        "JSON's next event of a text",
+        "JSON skipped in a stream",
+        "JSON skipped in a text",
+        "JSON's events in a helper's defer",
         "JSON's next event of a silent stream",
         "JSON skipped in a silent stream",
         "an accept",
@@ -409,6 +439,12 @@ fn prints(started: sync.Atomic[Bool], after: sync.Atomic[Bool]) {
 // expect-stdout: a read: stops
 // expect-stdout: a pipe's read: stops
 // expect-stdout: JSON of a stream: stops
+// expect-stdout: JSON's next event of a stream: stops
+// expect-stdout: JSON's next event of a text: goes on
+// expect-stdout: JSON skipped in a stream: stops
+// expect-stdout: JSON skipped in a text: goes on
+// expect-stdout: JSON's events in a helper's defer: goes on
+// expect-stdout:   4 events
 // expect-stdout: JSON's next event of a silent stream: stops
 // expect-stdout: JSON skipped in a silent stream: stops
 // expect-stdout: an accept: stops

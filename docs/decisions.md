@@ -19861,3 +19861,22 @@ Refused: to keep the first reason told, which is less code. The reason would
 change from run to run with which of the two tasks came first.
 
 `of_two_skips_the_first_task_gives_the_reason` holds it.
+
+## An event read from a stream stops a cancelled task
+
+A cancelled task that read the events of a stream one by one, by
+`json.readerFrom(stream).next()`, read them all, where `readLine` stops at the
+first: 11.15 of the language says that a read stops the task at every call. The
+reader is the same over a text, which waits for nothing and stops nobody, so
+neither of the two questions compiled code asks fits it (decision 518). The
+runtime knows which of the two a reader has. It asks there, for a stream alone,
+and answers as a read whose wait was cut: with an error, at which `Reader.next`
+already asked whether to stop. `Reader.skip`, which reads the rest of a value,
+is asked the same.
+
+Over a text an event takes two instructions more, 0.3% of what it took, and over
+a stream 0.8% to 0.9%, as it reads the word that says whether anything asks
+before it looks at the task. `json.decode`, `json.decodeFrom` and what reads by
+`serialization.Source` take their events by another function, which asks
+nothing. Refused: a check in compiled code after each event, which a text would
+pay as a stream does, and would have stopped a task that only reads a text.

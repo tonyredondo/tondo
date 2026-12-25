@@ -750,6 +750,16 @@ impl Reader {
         }
     }
 
+    /// Whether what the program asks of the reader stops its task. It is a read
+    /// when the reader is over a stream, and stops a cancelled task though the
+    /// bytes had come (11.15); over a text nothing is to stop it. Only the
+    /// reader knows the two apart, so it answers here as a read whose wait was
+    /// cut does: with an error, at which the library stops the task.
+    #[inline]
+    fn stops(&self) -> bool {
+        self.source.is_some() && crate::tasks::attended() && stopped()
+    }
+
     /// Skips the rest of the value whose first event was `event`.
     fn skip(&mut self, event: i64) -> i64 {
         if event != BEGIN_ARRAY && event != BEGIN_OBJECT {
@@ -765,6 +775,19 @@ impl Reader {
             }
         }
     }
+}
+
+/// Whether the running task stops, which it then does as one whose wait was
+/// cut. Out of line, as nearly no event comes here: in place it had each event
+/// save two registers more.
+#[cold]
+#[inline(never)]
+fn stopped() -> bool {
+    let stops = crate::tasks::stops();
+    if stops {
+        crate::panics::start_noted();
+    }
+    stops
 }
 
 /// The reader, once no other task uses it: none if the task was cancelled as
@@ -822,9 +845,14 @@ fn reader_object(reader: Reader) -> *mut ReaderObject {
     }))
 }
 
+/// The next event for the program's own code (`Reader.next`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_json_next(object: *mut ReaderObject) -> i64 {
-    reader(object).map_or(ERROR, |mut reader| reader.next())
+    let Some(mut reader) = reader(object) else { return ERROR };
+    if reader.stops() {
+        return ERROR;
+    }
+    reader.next()
 }
 
 /// The next event as `next`, but `INTEGER` for a number that is an
@@ -869,10 +897,15 @@ pub unsafe extern "C" fn tondo_rt_json_text(
     r.pieces.as_mut().map_or_else(|| str_new(r.text.as_bytes()), |pieces| pieces.push(r.text.as_bytes()))
 }
 
-/// Skips the rest of a value whose first event was `event`; 0 or -1.
+/// Skips the rest of a value whose first event was `event`; 0 or -1. A value
+/// of one event has no rest to read.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_json_skip(object: *mut ReaderObject, event: i64) -> i64 {
-    reader(object).map_or(ERROR, |mut reader| reader.skip(event))
+    let Some(mut reader) = reader(object) else { return ERROR };
+    if matches!(event, BEGIN_ARRAY | BEGIN_OBJECT) && reader.stops() {
+        return ERROR;
+    }
+    reader.skip(event)
 }
 
 /// What `field` gives at the end of an object, and for a member none of

@@ -1699,8 +1699,10 @@ pub const STOP_WHEN_CUT: &[&str] = &[
 /// writes nothing more, and the library asks where a call of the program's ends
 /// (`json.encodeTo`, `finish`, `flush` and the writers' own methods, by
 /// `StdFn::CutCheckpoint`), and not in those of `Sink`, by which values are
-/// written. Those that make a reader or a writer may let go of a stream, whose close
-/// waits.
+/// written. An event that the program itself asks for is a read when its reader
+/// is over a stream, and the runtime, which knows, stops a cancelled task there
+/// (`json::Reader::stops`). Those that make a reader or a writer may let go of a
+/// stream, whose close waits.
 pub const STOP_IN_STD: &[&str] = &[
     "tondo_rt_json_fail",
     "tondo_rt_json_field",
