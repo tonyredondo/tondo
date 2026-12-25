@@ -19735,3 +19735,35 @@ knows the last stream of a `GOAWAY`, and repeats a request that it leaves out. I
 also repeats a request that was sent and whose connection closed with no answer,
 when its method is safe or it has an `Idempotency-Key`. The server may have done
 that one, so here it is still an error.
+
+## A panic does not go back into C
+
+The language says that a panic in a function that C called ends the program, as
+C's frames cannot unwind (8.13, 15.9). It held only where no `recover` was
+around the call of C. With one, compiled code returned from the function as it
+does from any other: C had an answer that nobody gave, went on, called the
+function again, and the panic stopped at the `recover` once C came back. A
+`qsort` whose comparison panicked gave an array in no order, and the program
+ended with 0.
+
+A `recover` now keeps how many calls of C its task was inside as it was
+entered, and a panic stops there only if the task is inside no more. The
+number is the thread's, which is the task's: a task with a call of C stays on
+its thread, which runs no other. A `recover` inside the function that C called
+stops its panics as any does, however many calls deep.
+
+A panic also comes to a task from another: from a wait for it, from a task of
+one of its `recover`s, or past a `recover` that is not its own. In a function
+that C called each of those ends the program too, when what would stop it is
+on the other side of C. For the panic of another task of a `recover` there was
+a choice, to hold it until C came back. It is not taken here, as a wait that
+this panic ended has nothing to give the code after it; a deadline and a cancel
+have the same question, which is open and which this does not touch.
+
+A panic below C is not held for a fix in `tondo run --watch` either: what
+would start again is the call of C.
+
+Refused: to look for C's frames by their addresses, as the runtime keeps where
+the first eight calls were made and no more, and a program whose C calls back
+into it may nest deeper. And to have the function that C calls note how many
+`recover`s there were, which every such call would pay.

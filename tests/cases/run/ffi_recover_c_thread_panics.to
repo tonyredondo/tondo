@@ -1,0 +1,40 @@
+// The panic of a function that a thread of C's own calls ends the program,
+// though main made the thread in a `recover`: the function is a task of its
+// own, of no `recover`.
+
+import std.console
+import std.ffi
+import std.sync
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+unsafe fn runs(_argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    defer console.println("the function ends")
+    panic("on a thread of C")
+}
+
+fn main() {
+    defer console.println("main ends")
+    let result =
+        recover {
+            let never = sync.Barrier(2)
+            unsafe {
+                let thread = ffi.allocate[UInt64](1)
+                _ = pthread_create(thread, none, runs, none)
+            }
+            _ = never.wait()
+        }
+    match result {
+        ok(_) => console.println("went on")
+        err(p) => console.println("recovered {p.message}")
+    }
+}
+
+// expect-stdout: the function ends
+// expect-stdout: main ends
+// expect-panic: P0008

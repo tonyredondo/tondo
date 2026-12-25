@@ -160,6 +160,13 @@ pub(crate) fn under_c() -> bool {
     unsafe { in_c_here().as_ref() }.is_some_and(|state| state.depth.load(Ordering::Relaxed) > 0)
 }
 
+/// The running task, and how many calls of C it is inside, one within another,
+/// in one read of the thread's own state.
+pub(crate) fn current_below_c() -> (*mut Task, u32) {
+    let calls = |state: &InC| state.depth.load(Ordering::Relaxed) as u32;
+    worker(|w| (w.current.get(), unsafe { w.in_c.get().as_ref() }.map_or(0, calls)))
+}
+
 /// Where a fault inside C goes back to: the frame of the code that made the
 /// running worker's innermost call of C, and the address it called from. None
 /// while a function that C called back runs, or the runtime for it, also

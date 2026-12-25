@@ -1,0 +1,50 @@
+// A panic in a function that C called ends the program, also with a `recover`
+// around the call of C (language 15.9): C's frames cannot unwind, and it went
+// back into C, which called the function again and again and sorted by what
+// nobody had answered.
+
+import std.console
+import std.ffi
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+unsafe fn compares(left: Pointer[ffi.Void], right: Pointer[ffi.Void]): ffi.CInt {
+    defer console.println("the function ends")
+    let (a, b) = (left.cast[Int]().read(), right.cast[Int]().read())
+    console.println("C asks")
+    if a != b {
+        panic("no order")
+    }
+    0
+}
+
+fn main() {
+    defer console.println("main ends")
+    let result =
+        recover {
+            defer console.println("the block ends")
+            unsafe {
+                let values = ffi.allocate[Int](4)
+                for i in 0..4 {
+                    values.offset(i).write(4 - i)
+                }
+                qsort(values, 4u64, 8u64, compares)
+            }
+            console.println("C came back")
+        }
+    match result {
+        ok(_) => console.println("sorted")
+        err(p) => console.println("recovered {p.message}")
+    }
+}
+
+// expect-stdout: C asks
+// expect-stdout: the function ends
+// expect-stdout: the block ends
+// expect-stdout: main ends
+// expect-panic: P0008

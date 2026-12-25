@@ -1,0 +1,50 @@
+// A cleanup of a panic that a `recover` stops has C call a function, which
+// waits for a task that panicked. The wait has nothing to give, and the function
+// has no way out but through C: the program ends with that panic.
+
+import std.console
+import std.ffi
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+fn fails() {
+    panic("the job")
+}
+
+unsafe fn compares(_left: Pointer[ffi.Void], _right: Pointer[ffi.Void]): ffi.CInt {
+    let job = spawn fails()
+    job.wait()
+    console.println("the function went on")
+    0
+}
+
+fn sorts() {
+    unsafe {
+        let values = ffi.allocate[Int](2)
+        values.write(2)
+        values.offset(1).write(1)
+        qsort(values, 2u64, 8u64, compares)
+    }
+    console.println("C came back")
+}
+
+fn main() {
+    defer console.println("main ends")
+    let result =
+        recover {
+            defer sorts()
+            panic("the block")
+        }
+    match result {
+        err(p) => console.println("recovered {p.message}")
+    }
+}
+
+// expect-stdout: main ends
+// expect-stderr: panic[P0008]: explicit-panic: the job
+// expect-panic: P0008

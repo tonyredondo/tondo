@@ -1,0 +1,59 @@
+// Another task of a `recover` panics while the block's own waits in a function
+// that C called. That wait ends with nothing to give, and there is no way out of
+// the function but through C: the program ends with that panic, where C got an
+// answer that nobody gave.
+
+import std.console
+import std.ffi
+import std.sync
+
+extern fn bsearch(
+    key: Pointer[ffi.Void],
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+): Pointer[ffi.Void]?
+
+type Shared = {
+    began: sync.Barrier
+    never: sync.Barrier
+}
+
+/// C gives it the key first, which is what the two tasks share.
+unsafe fn waits(key: Pointer[ffi.Void], _element: Pointer[ffi.Void]): ffi.CInt {
+    defer console.println("the function ends")
+    let shared = ffi.fromContext[Shared](key)
+    _ = shared.began.wait()
+    _ = shared.never.wait()
+    console.println("the function went on")
+    0
+}
+
+fn fails(shared: Shared) {
+    _ = shared.began.wait()
+    panic("the other task")
+}
+
+fn main() {
+    defer console.println("main ends")
+    let result =
+        recover {
+            let shared = Shared { began: sync.Barrier(2), never: sync.Barrier(2) }
+            let _job = spawn fails(shared)
+            unsafe {
+                let element = ffi.allocate[Int](1)
+                _ = bsearch(ffi.context(shared), element, 1u64, 8u64, waits)
+            }
+            console.println("C came back")
+        }
+    match result {
+        ok(_) => console.println("found")
+        err(p) => console.println("recovered {p.message}")
+    }
+}
+
+// expect-stdout: the function ends
+// expect-stdout: main ends
+// expect-stderr: panic[P0008]: explicit-panic: the other task
+// expect-panic: P0008

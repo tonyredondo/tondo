@@ -1,0 +1,48 @@
+// The panic of a function that C called in a job of a `recover` ends the
+// program, as one in the block's own code does (language 15.9): it does not
+// end the job, whose frames C's are among.
+
+import std.console
+import std.ffi
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+unsafe fn compares(_left: Pointer[ffi.Void], _right: Pointer[ffi.Void]): ffi.CInt {
+    defer console.println("the function ends")
+    panic("no order")
+}
+
+fn sorts() {
+    defer console.println("the job ends")
+    unsafe {
+        let values = ffi.allocate[Int](4)
+        for i in 0..4 {
+            values.offset(i).write(4 - i)
+        }
+        qsort(values, 4u64, 8u64, compares)
+    }
+    console.println("C came back")
+}
+
+fn main() {
+    defer console.println("main ends")
+    let result =
+        recover {
+            let job = spawn sorts()
+            job.wait()
+        }
+    match result {
+        ok(_) => console.println("sorted")
+        err(p) => console.println("recovered {p.message}")
+    }
+}
+
+// expect-stdout: the function ends
+// expect-stdout: the job ends
+// expect-stdout: main ends
+// expect-panic: P0008

@@ -1,0 +1,76 @@
+// A `recover` inside a function that C called stops the panics of what that
+// function runs, however many calls of C it is under: here each function that C
+// calls has C call the next one, twelve deep, and each stops its own panic
+// after the deeper ones stopped theirs. C gets what each one answers.
+
+import std.console
+import std.ffi
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+/// Has C compare two numbers that say how deep it is.
+fn goes(deep: Int) {
+    unsafe {
+        let values = ffi.allocate[Int](2)
+        defer {
+            unsafe { ffi.free(values) }
+        }
+        values.write(deep)
+        values.offset(1).write(deep)
+        qsort(values, 2u64, 8u64, compares)
+    }
+}
+
+unsafe fn compares(left: Pointer[ffi.Void], _right: Pointer[ffi.Void]): ffi.CInt {
+    let deep = left.cast[Int]().read()
+    let result =
+        recover {
+            if deep < 12 {
+                goes(deep + 1)
+            }
+            let job = spawn fails(deep)
+            job.wait()
+        }
+    match result {
+        ok(_) => console.println("{deep} went on")
+        err(p) => console.println("{p.message} stopped")
+    }
+    0
+}
+
+fn fails(deep: Int) {
+    panic("{deep}")
+}
+
+fn main() {
+    let result =
+        recover {
+            goes(1)
+            console.println("C came back")
+            fails(0)
+        }
+    match result {
+        ok(_) => console.println("went on")
+        err(p) => console.println("{p.message} stopped")
+    }
+}
+
+// expect-stdout: 12 stopped
+// expect-stdout: 11 stopped
+// expect-stdout: 10 stopped
+// expect-stdout: 9 stopped
+// expect-stdout: 8 stopped
+// expect-stdout: 7 stopped
+// expect-stdout: 6 stopped
+// expect-stdout: 5 stopped
+// expect-stdout: 4 stopped
+// expect-stdout: 3 stopped
+// expect-stdout: 2 stopped
+// expect-stdout: 1 stopped
+// expect-stdout: C came back
+// expect-stdout: 0 stopped

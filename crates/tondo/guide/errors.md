@@ -188,8 +188,9 @@ way, `defer`s run, what was held is released, `std.sync` locks are let go
 and the block's other tasks are cancelled; `p.resume()` lets the panic go
 on. Recover at the edge of a request or a job, not around each call: a
 panic is still a bug, and `std.http` already answers `500` for a handler
-that panics. A deadlock, a crash, `testing.skip` and `testing.failNow` are
-never stopped.
+that panics. A deadlock, a crash, `testing.skip`, `testing.failNow` and a
+panic in a function that C called, with the `recover` around the call of C,
+are never stopped: put the `recover` inside that function.
 
 ```tondo
 import std.console

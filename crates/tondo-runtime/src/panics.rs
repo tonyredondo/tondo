@@ -359,11 +359,19 @@ fn task<'a>() -> Option<&'a mut Task> {
 
 /// Whether a panic with `code` stops at a `recover` of the running task:
 /// one of the language's, but a deadlock and those of the test runner, in
-/// a task running a `recover` or belonging to one.
+/// a task running a `recover` or belonging to one, with no call of C between.
 fn recoverable(code: u32) -> bool {
-    code != 13
-        && code < 2000
-        && task().is_some_and(|task| crate::live::holds_panics() || !task.recovers.is_empty() || belongs(task))
+    let stops = |task: &Task| crate::live::holds_panics() || !task.recovers.is_empty() || belongs(task);
+    code != 13 && code < 2000 && task().is_some_and(|task| stops(task) && !below_c(task))
+}
+
+/// Whether the running task is in a function that C called since it entered
+/// its innermost `recover`, or since it started if it runs none. No panic
+/// unwinds from there: C's frames are in the way, and C would go on with what
+/// nobody gave it (language 15.9). A task with a call of C stays on its thread,
+/// which runs no other, so the calls of the thread are its own.
+fn below_c(task: &Task) -> bool {
+    crate::tasks::current_below_c().1 > task.recovers.last().map_or(0, |recovering| recovering.calls)
 }
 
 fn belongs(task: &Task) -> bool {
@@ -399,6 +407,8 @@ pub(crate) struct Recovering {
     within: usize,
     deferring: u32,
     paused: usize,
+    /// How many calls of C the task was inside as it entered it (`below_c`).
+    calls: u32,
 }
 
 impl Recovering {
@@ -523,8 +533,12 @@ fn take_alarm(task: &mut Task) {
 
 /// The running task unwinds from a panic of a task of one of its
 /// `recover`s, which that one stops, in the cleanups of another too, where
-/// it is reported as every panic is (15.7).
+/// it is reported as every panic is (15.7). In a function that C called it ends
+/// the program.
 fn unwind_from(task: &mut Task, panic: Box<Record>) {
+    if below_c(task) {
+        end_with(panic)
+    }
     if !task.paused.is_empty() {
         panic.print(false, true);
     }
@@ -724,6 +738,10 @@ pub(crate) fn taken() -> Option<String> {
 pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
     let code = record.panic.code.strip_prefix('P').and_then(|c| c.parse().ok()).unwrap_or(8);
     let Some(task) = task() else { return };
+    // The cleanup it would end may have called the C that called this.
+    if waited && task.unwinding.is_none() && !task.paused.is_empty() && below_c(task) {
+        end_with(record)
+    }
     if (task.unwinding.is_some() || !task.paused.is_empty()) && !record.copy {
         record.print(false, true);
     }
@@ -742,6 +760,11 @@ pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
         crate::tasks::attend(true);
         return;
     }
+    end_with(record)
+}
+
+/// The program ends in the running task with a panic that another ended with.
+fn end_with(record: Box<Record>) -> ! {
     crate::tasks::panics_for_good();
     tell_the_end(record);
     crate::tasks::ends_in_panic();
@@ -1050,9 +1073,10 @@ pub extern "C" fn tondo_rt_defers_ran() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_recover_enter() {
-    if let Some(task) = task() {
+    let (task, calls) = crate::tasks::current_below_c();
+    if let Some(task) = unsafe { task.as_mut() } {
         let (within, deferring, paused) = (task.withins.len(), task.deferring, task.paused.len());
-        task.recovers.push(Recovering { owner: None, within, deferring, paused });
+        task.recovers.push(Recovering { owner: None, within, deferring, paused, calls });
     }
 }
 
@@ -1130,6 +1154,13 @@ pub extern "C" fn tondo_rt_recover_catch() -> u8 {
         other.print(false, true);
     }
     calm(task);
+    // One that goes on past the function that C called ends the program.
+    if passes
+        && below_c(task)
+        && let Some(panic) = task.paused.pop_if(|held| held.as_ref().is_some_and(|panic| panic.deadline.is_none()))
+    {
+        end_with(panic.expect("a panic that passes"))
+    }
     u8::from(!passes)
 }
 
