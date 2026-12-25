@@ -20426,3 +20426,13 @@ to either screen, and stays so. It prints as the screen changes, and only the
 program can order the two, by waiting for that task first. Holding the
 terminal's lock over the delivery would order them no better, and would keep it
 through a wait for the host.
+
+## An authority in a URL of a database asks for TLS
+
+A URL with `sslrootcert` (`ssl-ca` in MySQL) and no mode took the default,
+`prefer`, which goes on without TLS where the server offers none and does not ask
+for it on this machine. Who writes the path of an authority wants the server
+verified, and nothing told them that it was not. Now it means `require`, on this
+machine too, and the error of a server without TLS names the parameter that asked
+for it. A mode in the URL is respected as it is written: `prefer` beside an
+authority verifies the server where TLS is used.

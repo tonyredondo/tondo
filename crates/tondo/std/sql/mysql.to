@@ -10,8 +10,8 @@ import std.time as __time
 
 /// MySQL, and MariaDB, over its protocol: `mysql://user:secret@host/name`,
 /// with `ssl-mode` (`disabled`, `preferred`, the default, or `required`)
-/// and `ssl-ca`. Its statements are prepared once per connection and kept,
-/// and run in the binary protocol.
+/// and `ssl-ca`, which with no mode means `required`. Its statements are
+/// prepared once per connection and kept, and run in the binary protocol.
 fn mysql(): Driver {
     Driver {
         system: "mysql"
@@ -164,7 +164,7 @@ fn connectMySql(url: String): Connection ! SqlError {
             secure = true
             exposed = none
         } else if settings.tls == "require" {
-            fail unoffered("ssl-mode=required")
+            fail settings.unoffered("ssl-mode=required")
         }
     }
     var response = mysqlHeader(asked)

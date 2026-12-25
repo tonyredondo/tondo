@@ -223,6 +223,8 @@ type Settings = {
     /// `disable`, `prefer` or `require`.
     tls: String
     trust: String?
+    /// The parameter of the authority, where it asks for TLS as no mode is said.
+    insisted: String?
     /// What the URL of this database calls the authority, and no TLS.
     named: (String, String)
     options: __url.Url
@@ -234,13 +236,20 @@ fn settingsOf(url: String, port: Int): Settings ! SqlError {
         ok(found) => found
         err(error) => fail lost("the URL of the database: {error}")
     }
-    let tls = match (parsed.param("sslmode") ?? parsed.param("ssl-mode") ?? "prefer").toLowerAscii() {
+    // Who names an authority and no mode asks for TLS.
+    let mode = parsed.param("sslmode") ?? parsed.param("ssl-mode")
+    let authority = ["sslrootcert", "ssl-ca"].find(name => parsed.param(name).isSome())
+    let insisted = if mode.isNone() { authority } else { none }
+    let unsaid = if insisted.isSome() { "require" } else { "prefer" }
+    let tls = match (mode ?? unsaid).toLowerAscii() {
         "disable" => "disable"
         "disabled" => "disable"
         "allow" => "prefer"
         "prefer" => "prefer"
         "preferred" => "prefer"
-        mode if mode == "require" or mode == "required" or mode.startsWith("verify") => "require"
+        "require" => "require"
+        "required" => "require"
+        other if other.startsWith("verify") => "require"
         other => fail lost("the TLS mode `{other}`: write `disable`, `prefer` or `require`")
     }
     let host = if parsed.host.isEmpty() { "localhost" } else { parsed.host }
@@ -253,6 +262,7 @@ fn settingsOf(url: String, port: Int): Settings ! SqlError {
         database: parsed.path.removePrefix("/")
         tls
         trust: parsed.param("sslrootcert") ?? parsed.param("ssl-ca")
+        insisted
         named: if port == 3306 {
             ("ssl-ca", "ssl-mode=disabled")
         } else {
@@ -280,7 +290,8 @@ fn reached(settings: Settings): __net.Stream ! SqlError {
 }
 
 /// Whether to ask for TLS: unless the URL says `disable`, and for a server
-/// on this machine, which no network reaches, only when it says `require`.
+/// on this machine, which no network reaches, only when it says `require` or
+/// names an authority and no mode.
 fn tlsWanted(settings: Settings, plain: __net.Stream): Bool {
     settings.tls == "require" or (settings.tls == "prefer" and not settings.isLocal(plain))
 }
@@ -328,8 +339,8 @@ fn upgraded(plain: __net.Stream, settings: Settings): __net.Stream ! SqlError {
     }
 }
 
-/// A server without TLS, which the URL asks for with `mode`, as its database
-/// writes it.
-fn unoffered(mode: String): SqlError {
-    lost("the server does not offer TLS, which the URL asks for with `{mode}`")
+/// A server without TLS, which the URL asks for with the authority's parameter
+/// or with `mode`, as its database writes it.
+fn Settings.unoffered(self, mode: String): SqlError {
+    lost("the server does not offer TLS, which the URL asks for with `{self.insisted ?? mode}`")
 }

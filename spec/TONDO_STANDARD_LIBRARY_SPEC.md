@@ -7144,9 +7144,10 @@ Drivers:
   vez, fuera de una transacción.
 - TLS: `sslmode` en PostgreSQL y `ssl-mode` en MySQL valen `disable`
   (`disabled`), `prefer` (`preferred`, por defecto) o `require`
-  (`required`, y `verify-ca` y `verify-full`); `prefer` usa TLS cuando el
-  servidor lo ofrece, salvo con un servidor en esta máquina (`localhost` o
-  una dirección de loopback), al que no llega ninguna red. TLS siempre
+  (`required`, y `verify-ca` y `verify-full`); con `sslrootcert` (`ssl-ca`)
+  y sin modo, `require`; `prefer` usa TLS cuando el servidor lo ofrece, salvo
+  con un servidor en esta máquina (`localhost` o una dirección de loopback),
+  al que no llega ninguna red. TLS siempre
   verifica el certificado y el nombre del servidor, con las autoridades del
   sistema y la de `sslrootcert` (`ssl-ca`); un certificado que no se
   verifica es un error que dice cuál de los dos dar.

@@ -10,7 +10,8 @@ import std.time as __time
 
 /// PostgreSQL, over its protocol: `postgres://user:secret@host/name`, with
 /// `sslmode` (`disable`, `prefer`, the default, or `require`) and
-/// `sslrootcert`. Its statements are prepared once per connection and kept.
+/// `sslrootcert`, which with no mode means `require`. Its statements are
+/// prepared once per connection and kept.
 fn postgres(): Driver {
     Driver {
         system: "postgresql"
@@ -62,7 +63,7 @@ fn connectPostgres(url: String): Connection ! SqlError {
             stream = upgraded(plain, settings)?
             exposed = none
         } else if settings.tls == "require" {
-            fail unoffered("sslmode=require")
+            fail settings.unoffered("sslmode=require")
         }
     }
     let names: Array[String] = []

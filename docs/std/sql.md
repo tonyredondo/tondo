@@ -187,6 +187,8 @@ included. After them `open`, or the call that needed the connection,
 fails with `ErrorKind.Connection`. So it does where the server of another
 machine asks for the password without TLS, as anyone on the way could read
 it, unless the URL says `sslmode=disable` (`ssl-mode=disabled` in MySQL).
+A URL that names an authority, `sslrootcert` (`ssl-ca`), and no mode takes
+only TLS, also on this machine.
 If SQLite loses the only connection to a database in memory, later
 operations fail with `ErrorKind.Connection`. Open a new database.
 
