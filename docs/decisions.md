@@ -20215,7 +20215,10 @@ others of. What the scheduler allocates between two tasks is the program's in bo
 Where the counts differ all the same, the replay ends there and says
 that it cannot tell which allocation it was, rather than go on with another's: they
 may where many tasks start and end, as a task's address, which is of each run, says
-which of the lists of tasks alive has to grow. The
+which of the lists of tasks alive has to grow. A block that finds no memory after a
+wait of the program's, where the scheduler allocated since the last probe, replayed
+right when it was made to fail once, by hand with gdb: no limit of memory gave that
+case, and it is in no test. The
 replay collects at that allocation, though memory is not short, and has no block
 where the run had none. It waits up to a minute for that collection, as its run had
 one, and ends there if none comes. The entry is written without an allocation: when the buffer has no room for it, the
