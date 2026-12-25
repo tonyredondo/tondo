@@ -20096,3 +20096,37 @@ runtime's own block lets go of the program's garbage at a place that its replay
 does not know. And where no block comes for the recording's own buffer, as it grows
 for an entry, the run ends and what the buffer had is lost: the file has the blocks
 written before it, and a replay ends where they do.
+
+## A cancelled task does not begin a call that brings something
+
+11.15 of the language stops a cancelled task as it comes back from a call that
+brings something or takes a turn. A channel, a lock, a group, a `spawn` under a
+limit and `App`'s accept looked at the task first, and did nothing in one that
+was to stop. A read did not: it took what was ready, and only then did its task
+stop, so the line of a pipe, the bytes of a connection, a datagram, a message of
+a WebSocket or a connection of `net` went with the task, and who read next found
+the one after. A request, a program or a statement of SQL that the task never
+heard of had begun.
+
+Now none of them begins, which the specification says in so many words. The
+runtime asks before each (`tasks::refused`), and what it gives then is what a
+call whose wait was cut gives, which the check after it lets go of. `io::bring`
+and `http::bring` ask for those that wait for a future; those that take
+something out before they wait, as the body of a request, ask before they take
+it. What only gives something out does not ask, as it goes on while there is
+room, and neither does a `defer`, which does what needs no wait.
+
+The machine code of the runtime holds it: every native that `STOP_AT_EACH_CALL`
+names must reach the question, or have its reason in `NOTHING_LOST`
+(`thread_locals::tests::the_functions_a_cancel_ends_are_those_named`). Refused: a
+check in compiled code before each call, beside the one after it, which every
+program that reads would carry. Refused: to put back what a read took, as a
+datagram or a connection has nowhere to go back to.
+
+It costs, in instructions, at most 0.2% on the rows that read, from files,
+connections, HTTP and JSON over streams, and 1.5% to start a program by its name
+and 0.7% by its path.
+
+A block whose deadline passed is another matter: its calls that need no wait go
+on, as before (`docs/pending.md`, "The deadline of a `within` does not stop a
+loop whose calls never wait").

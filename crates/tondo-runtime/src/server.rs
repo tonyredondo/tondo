@@ -8,7 +8,7 @@
 //! arrive.
 
 use super::confined::{self, Beside, Root};
-use super::http::{Failure, Source, blocking, runtime, socket, stream_of, strings, text, texts, wait};
+use super::http::{Failure, Source, blocking, bring, runtime, socket, stream_of, strings, text, texts, wait};
 use super::native::{self, NativeObject};
 use super::net::{Polled, Wire};
 use super::poll::{Direction, Registered};
@@ -841,7 +841,7 @@ pub unsafe extern "C" fn tondo_rt_http_listen(
         },
     };
     let address = format!("{}:{port}", text(host));
-    let listener = match wait(async move { blocking(false, move || bind(&address)).await }) {
+    let listener = match bring(async move { blocking(false, move || bind(&address)).await }) {
         Some(Ok(Ok(listener))) => listener,
         Some(Ok(Err(error)) | Err(error)) => return failed(error.to_string()),
         None if super::panics::unwinds() => return std::ptr::null_mut(),
@@ -1354,12 +1354,9 @@ pub extern "C" fn tondo_rt_http_accept(server: *mut NativeObject) -> *mut Native
     let closed = || native::new(Connection(Exchange::new()));
     let Some(server) = native::get::<Server>(server) else { return closed() };
     let Some(life) = server.life.clone() else { return closed() };
-    // Cancelled while it started the last one's task: it takes no other, as a
+    // Cancelled while it started the last one's task, it takes no other, as a
     // busy server always has a client at the door, and would never end.
-    if super::tasks::stops() {
-        return closed();
-    }
-    let accepted = super::io::wait_for(async {
+    let accepted = super::io::bring(async {
         let (mut phase, mut open) = (life.phase.subscribe(), life.open.subscribe());
         loop {
             let now = *phase.borrow_and_update();
@@ -1432,7 +1429,7 @@ pub extern "C" fn tondo_rt_http_connection_next(connection: *mut NativeObject) -
     let Some(Connection(exchange)) = native::get::<Connection>(connection) else {
         return native::new(Request::closed());
     };
-    let next = super::io::wait_for(std::future::poll_fn(|context| exchange.poll_next(context)));
+    let next = super::io::bring(std::future::poll_fn(|context| exchange.poll_next(context)));
     if next.is_none() && super::panics::unwinds() {
         return std::ptr::null_mut();
     }
@@ -1939,6 +1936,9 @@ pub extern "C" fn tondo_rt_http_request_read(
     region: *mut crate::regions::Region,
 ) -> *mut ArrayHeader {
     let r = request(object);
+    if crate::tasks::refused() {
+        return crate::arrays::byte_array_in(region, &[]);
+    }
     let Some(body) = r.take_body() else { return crate::arrays::byte_array_in(region, &[]) };
     match wait(async move { body.collect().await }) {
         Some(Ok(collected)) => crate::arrays::byte_array_in(region, &collected.to_bytes()),
@@ -2747,6 +2747,9 @@ fn saved_as(r: &Request, saved: Option<std::io::Result<u64>>) -> i64 {
 /// already that it is past its limit fails before a file is touched, and is
 /// left where it is, for the request's end to read (`REFUSED_BODY`).
 fn save_arriving(r: &Request, offset: i64, open: impl FnOnce(u64) -> std::io::Result<Landing> + Send + 'static) -> i64 {
+    if crate::tasks::refused() {
+        return -1;
+    }
     if r.past_limit() {
         r.taken.store(true, std::sync::atomic::Ordering::Release);
         r.answering.exceeded.store(true, std::sync::atomic::Ordering::Release);
@@ -2766,7 +2769,7 @@ fn save<B>(
 where
     B: hyper::body::Body<Data = Bytes, Error = Box<dyn std::error::Error + Send + Sync>> + Send + Unpin + 'static,
 {
-    let saved = wait(async move {
+    let saved = bring(async move {
         let offset = u64::try_from(offset).unwrap_or(0);
         let mut landing = blocking(false, move || -> std::io::Result<_> {
             use std::io::Seek;
@@ -2950,7 +2953,7 @@ fn upload(failure: Option<(&'static str, String)>, field: Option<multer::Field<'
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_form_next(form: *mut NativeObject) -> *mut NativeObject {
     let Some(reader) = native::get::<Form>(form).and_then(|f| f.reader.clone()) else { return upload(None, None) };
-    match wait(async move { reader.lock().await.next_field().await }) {
+    match bring(async move { reader.lock().await.next_field().await }) {
         Some(Ok(field)) => upload(None, field),
         Some(Err(error)) => upload(Some(("body", error.to_string())), None),
         None if super::panics::unwinds() => std::ptr::null_mut(),
@@ -2992,6 +2995,9 @@ pub extern "C" fn tondo_rt_http_upload_read(
     region: *mut crate::regions::Region,
 ) -> *mut ArrayHeader {
     let Some(u) = native::get::<Upload>(object) else { return crate::arrays::byte_array_in(region, &[]) };
+    if crate::tasks::refused() {
+        return crate::arrays::byte_array_in(region, &[]);
+    }
     let Some(field) = take_field(u) else { return crate::arrays::byte_array_in(region, &[]) };
     match wait(async move { field.bytes().await }) {
         Some(Ok(bytes)) => crate::arrays::byte_array_in(region, &bytes),
@@ -3033,6 +3039,9 @@ pub unsafe extern "C" fn tondo_rt_http_upload_save_below(
 /// says.
 fn upload_save(object: *mut NativeObject, open: impl FnOnce() -> std::io::Result<Landing> + Send + 'static) -> i64 {
     let Some(u) = native::get::<Upload>(object) else { return -1 };
+    if crate::tasks::refused() {
+        return -1;
+    }
     let Some(mut field) = take_field(u) else { return -1 };
     let saved = wait(async move {
         let (mut landing, mut total) = (blocking(false, open).await??, 0u64);
@@ -3071,6 +3080,9 @@ pub extern "C" fn tondo_rt_http_accept_websocket(object: *mut NativeObject) -> *
         let socket = super::http::Socket::failed("protocol", message.to_string());
         native::new(socket)
     };
+    if crate::tasks::refused() {
+        return failed("the task was cancelled");
+    }
     let (Some((upgrade, counted)), Some(key)) = (lock(&r.upgrade).take(), r.header("sec-websocket-key")) else {
         r.send(plain(400, "a WebSocket handshake was expected"));
         return failed("the request does not open a WebSocket");

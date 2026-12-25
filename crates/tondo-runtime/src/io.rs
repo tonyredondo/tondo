@@ -208,6 +208,17 @@ pub(crate) fn wait_for<T>(future: impl std::future::Future<Output = T>) -> Optio
     wait_in(true, future)
 }
 
+/// `wait_for`, for a call that brings something or takes a turn: `None`, with
+/// nothing begun, in a task that is to stop (`tasks::refused`). What only gives
+/// something out waits without it, as it goes on while there is room.
+pub(crate) fn bring<T>(future: impl std::future::Future<Output = T>) -> Option<T> {
+    if super::tasks::refused() { None } else { wait_for(future) }
+}
+
+/// The failure of a read that is not made (`tasks::refused`), which the check
+/// after it lets go of.
+const REFUSED: i64 = 3;
+
 /// `wait_for`, polling in the runtime's context or, where the future needs
 /// none, as our sockets' readiness, without entering it each time.
 fn wait_in<T>(context: bool, future: impl std::future::Future<Output = T>) -> Option<T> {
@@ -2002,6 +2013,9 @@ pub unsafe extern "C" fn tondo_rt_io_read_line(
     out: *mut *mut Str,
     region: *mut crate::regions::Region,
 ) -> i64 {
+    if super::tasks::refused() {
+        return REFUSED;
+    }
     let (region, most) = (WaitingRegion(region), most.max(0) as usize);
     // Fast path: scan the read-ahead buffer once under `try_lock` instead of
     // scanning once in `has_line` and a second time in `read_line`.
@@ -2035,6 +2049,9 @@ pub unsafe extern "C" fn tondo_rt_io_read(
     out: *mut *mut ArrayHeader,
     region: *mut crate::regions::Region,
 ) -> i64 {
+    if super::tasks::refused() {
+        return REFUSED;
+    }
     let max = max.max(0) as usize;
     let read = run_ready(stream, StreamState::has_bytes, move |s| s.read(max));
     status(read, |bytes| unsafe {
@@ -2048,6 +2065,9 @@ pub unsafe extern "C" fn tondo_rt_io_read_text(
     out: *mut *mut Str,
     region: *mut crate::regions::Region,
 ) -> i64 {
+    if super::tasks::refused() {
+        return REFUSED;
+    }
     let region = WaitingRegion(region);
     let read = run(stream, move |s| {
         while s.fill()? {}
@@ -2071,6 +2091,9 @@ pub unsafe extern "C" fn tondo_rt_io_read_bytes(
     out: *mut *mut ArrayHeader,
     region: *mut crate::regions::Region,
 ) -> i64 {
+    if super::tasks::refused() {
+        return REFUSED;
+    }
     let read = run(stream, |s| s.read_rest());
     status(read, |bytes| unsafe { *out = crate::arrays::byte_array_in(region, &bytes) })
 }
@@ -2291,6 +2314,9 @@ pub(crate) fn deliver_output() {
 /// the input.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_console_read_line(region: *mut crate::regions::Region) -> *mut Str {
+    if super::tasks::refused() {
+        return std::ptr::null_mut();
+    }
     let stream = console_stream(2);
     let region = WaitingRegion(region);
     // The program's own input, as a file read whole is: no bound.

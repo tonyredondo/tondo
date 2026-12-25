@@ -13,7 +13,7 @@ use super::native::{self, NativeObject};
 use super::poll::{Direction, Registered};
 use super::{ArrayHeader, Str, str_new};
 use crate::array_items;
-use crate::io::{Host, Mode, Ready, StreamObject, retain, run, run_until, wait_for};
+use crate::io::{Host, Mode, Ready, StreamObject, bring, retain, run, run_until, wait_for};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr};
 use std::pin::Pin;
@@ -103,9 +103,14 @@ async fn within<T>(deadline: Option<Instant>, work: impl Future<Output = Result<
     }
 }
 
-/// What a task gets for waiting on `work`: cancelling the task ends it.
+/// What a task gets for waiting on `work`, which brings something: cancelling
+/// the task ends it, and one that is to stop does not begin it.
 fn waited<T>(work: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
-    wait_for(work).unwrap_or_else(|| Err(failure(CLOSED, "the task was cancelled")))
+    bring(work).unwrap_or_else(cancelled)
+}
+
+fn cancelled<T>() -> Result<T, Failure> {
+    Err(failure(CLOSED, "the task was cancelled"))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1107,6 +1112,18 @@ fn connection_of<'a>(object: *mut NativeObject) -> Option<&'a Connection> {
     }
 }
 
+/// `on`, for a read, which a task that is to stop does not make.
+fn reads<R: Send + 'static>(
+    connection: &Connection,
+    timeout_ms: i64,
+    op: impl FnMut(&mut crate::io::StreamState) -> std::io::Result<R> + Send,
+) -> Result<R, Failure> {
+    if crate::tasks::refused() {
+        return cancelled();
+    }
+    on(&connection.reader, deadline(timeout_ms), op)
+}
+
 /// Runs an operation on a stream of a connection, until `deadline`.
 fn on<R: Send + 'static>(
     stream: &Held,
@@ -1131,7 +1148,7 @@ pub unsafe extern "C" fn tondo_rt_net_read(
 ) -> *mut ArrayHeader {
     let Some(connection) = connection_of(object) else { return crate::arrays::byte_array_in(region, &[]) };
     let max = max.max(1) as usize;
-    let (bytes, read) = match on(&connection.reader, deadline(timeout_ms), |s| s.read(max)) {
+    let (bytes, read) = match reads(connection, timeout_ms, |s| s.read(max)) {
         Ok(Some(bytes)) => (bytes, Ok(true)),
         Ok(None) => (Vec::new(), Ok(false)),
         Err(failure) => (Vec::new(), Err(failure)),
@@ -1150,14 +1167,13 @@ pub unsafe extern "C" fn tondo_rt_net_read_line(
 ) -> *mut Str {
     let Some(connection) = connection_of(object) else { return str_new(b"") };
     let (region, most) = (crate::io::WaitingRegion(region), most.max(0) as usize);
-    let (line, read) = match on(&connection.reader, deadline(timeout_ms), move |s| {
-        s.read_line(most, move |bytes| region.made_text(bytes))
-    }) {
-        Ok(Some(Some(line))) => (line.0, Ok(true)),
-        Ok(Some(None)) => (str_new(b""), Err(failure(IO, "a line that is not UTF-8"))),
-        Ok(None) => (str_new(b""), Ok(false)),
-        Err(failure) => (str_new(b""), Err(failure)),
-    };
+    let (line, read) =
+        match reads(connection, timeout_ms, move |s| s.read_line(most, move |bytes| region.made_text(bytes))) {
+            Ok(Some(Some(line))) => (line.0, Ok(true)),
+            Ok(Some(None)) => (str_new(b""), Err(failure(IO, "a line that is not UTF-8"))),
+            Ok(None) => (str_new(b""), Ok(false)),
+            Err(failure) => (str_new(b""), Err(failure)),
+        };
     note(connection, false, read);
     line
 }
@@ -1170,7 +1186,7 @@ pub unsafe extern "C" fn tondo_rt_net_read_all(
     region: *mut crate::regions::Region,
 ) -> *mut ArrayHeader {
     let Some(connection) = connection_of(object) else { return crate::arrays::byte_array_in(region, &[]) };
-    let (bytes, read) = match on(&connection.reader, deadline(timeout_ms), |s| s.read_rest()) {
+    let (bytes, read) = match reads(connection, timeout_ms, |s| s.read_rest()) {
         Ok(bytes) => (bytes, Ok(true)),
         Err(failure) => (Vec::new(), Err(failure)),
     };
@@ -1579,7 +1595,7 @@ fn send_datagram<S: mio::event::Source + Send + Sync + 'static>(
         let why = format!("a datagram of {} bytes; one holds at most {DATAGRAM}", data.len());
         return Err(failure(IO, why));
     }
-    waited(async move {
+    let sent = wait_for(async move {
         loop {
             match socket.attempt(Direction::Write, |s| send(s, &data)) {
                 Err(error) if error.kind() == ErrorKind::WouldBlock => socket.ready(Direction::Write).await,
@@ -1589,7 +1605,8 @@ fn send_datagram<S: mio::event::Source + Send + Sync + 'static>(
                 }
             }
         }
-    })
+    });
+    sent.unwrap_or_else(cancelled)
 }
 
 /// Notes how a socket's last `sendTo` ended, and gives its code.

@@ -1417,7 +1417,8 @@ pub enum Stops {
     /// stops only where the call had to wait and the cancel ended that wait.
     WhenCut,
     /// The call brings something or takes a turn, as a read, a receive or a
-    /// lock: the task stops there, though the call had nothing to wait for.
+    /// lock: the task stops there, though the call had nothing to wait for. One
+    /// cancelled before does not make it: the runtime asks first.
     AtEachCall,
 }
 
@@ -1626,7 +1627,8 @@ impl Native {
 
 /// The natives that bring something or take a turn, and may wait for it: a
 /// cancelled task stops as it comes back from each call, ready or not
-/// (`Stops::AtEachCall`). The machine code of the runtime says which natives
+/// (`Stops::AtEachCall`), and one cancelled before does not make it, which each
+/// asks first (`tasks::refused` in the runtime). The machine code of the runtime says which natives
 /// reach a wait that a cancel ends, or code of the program, which may hold
 /// one, and holds this list, `STOP_WHEN_CUT` and `STOP_IN_STD` both ways
 /// (`thread_locals::tests::the_functions_a_cancel_ends_are_those_named`). A

@@ -69,10 +69,12 @@ fn main() {
   with room, so shared state stays right. A wait a `defer` needs ends at
   once, and ends that `defer`. A call that brings something or takes a turn,
   as a read, a receive, a send to a channel, an accept or a lock, stops the
-  task as it returns, also when it had nothing to wait for. One that only
-  writes outward, as a print, a log line, a write, a `flush` or a `close`,
-  stops it only when it had to wait and the cancel cut that wait, so a loop
-  that only writes needs a `tasks.checkpoint()`.
+  task as it returns, also when it had nothing to wait for. A task cancelled
+  before such a call does not make it: what a read or a receive would bring
+  stays for the next one. One that only writes outward, as a print, a log
+  line, a write, a `flush` or a `close`, stops it only when it had to wait
+  and the cancel cut that wait, so a loop that only writes needs a
+  `tasks.checkpoint()`.
   A block that ends waits for its own tasks and processes, and there too the
   cancel cuts the wait, ends them and stops the task.
 - A loop that computes without waiting is not interrupted, by a cancel or by

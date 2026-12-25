@@ -5,7 +5,7 @@
 //! headers and status, which its task waits for without holding a worker.
 
 use crate::array_items;
-use crate::io::wait_for;
+use crate::io::{bring, wait_for};
 use crate::native::{self, NativeObject};
 use crate::{ArrayHeader, Str, str_bytes};
 use bytes::{Buf, Bytes, BytesMut};
@@ -879,7 +879,7 @@ pub extern "C" fn tondo_rt_grpc_close_send(object: *mut NativeObject) {
 pub extern "C" fn tondo_rt_grpc_next(object: *mut NativeObject) -> i64 {
     let Some(call) = call(object) else { return 0 };
     loop {
-        let Some(next) = wait_for(async { call.incoming.lock().await.recv().await }) else {
+        let Some(next) = bring(async { call.incoming.lock().await.recv().await }) else {
             call.task.abort();
             *lock(&call.status) = (CANCELLED, "the call was cancelled".into(), Vec::new());
             return -1;
@@ -1044,7 +1044,7 @@ pub extern "C" fn tondo_rt_grpc_ended(
     let Some(ended) = native::get::<Arc<Ended>>(object).cloned() else {
         return crate::arrays::string_array_in(region, &[]);
     };
-    let status = wait_for(async move {
+    let status = bring(async move {
         loop {
             let notified = ended.notify.notified();
             if let Some(status) = lock(&ended.status).clone() {
@@ -1067,7 +1067,7 @@ pub extern "C" fn tondo_rt_grpc_ended(
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_grpc_take(object: *mut NativeObject) -> *mut NativeObject {
     let Some(slot) = slot(object) else { return std::ptr::null_mut() };
-    let taken = wait_for(async {
+    let taken = bring(async {
         loop {
             let notified = slot.notify.notified();
             {
@@ -1218,6 +1218,9 @@ fn decoded(text: &mut Vec<u8>) -> Result<Vec<u8>, usize> {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_grpc_read_frame(object: *mut NativeObject) -> i64 {
     let Some(frames) = native::get::<Mutex<Frames>>(object) else { return -1 };
+    if crate::tasks::refused() {
+        return -1;
+    }
     let mut frames = lock(frames);
     loop {
         if frames.buffer.len() >= 5 {
@@ -1360,7 +1363,7 @@ pub extern "C" fn tondo_rt_grpc_signal_set(object: *mut NativeObject) {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_grpc_signal_wait(object: *mut NativeObject) -> u8 {
     let Some(signal) = native::get::<Arc<Signal>>(object).cloned() else { return 0 };
-    let waited = wait_for(async move {
+    let waited = bring(async move {
         loop {
             let notified = signal.notify.notified();
             if signal.set.load(std::sync::atomic::Ordering::SeqCst) {

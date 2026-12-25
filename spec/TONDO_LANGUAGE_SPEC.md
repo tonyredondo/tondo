@@ -4351,18 +4351,19 @@ de `group.wait()` cancelan tareas. La cancelación es cooperativa: la tarea se
 detiene en su siguiente espera, o al instante si ya está esperando. También se
 detiene al volver de una llamada que trae algo, toma un turno o inicia una tarea
 bajo un límite, aunque esa vez no haya esperado: una lectura, un `receive`, un
-`send` a un canal, un `accept`, un lock. Una que solo escribe hacia fuera, como
-`print`, `log`, o `write`, `flush` y `close` de un `io.Writer` o de una
-conexión, la detiene solo si tuvo que esperar y la cancelación cortó esa espera:
-así un cálculo que pregunta si está cancelado guarda entero lo que tiene. Una
-función detiene a quien la llama como las llamadas que hace; tras llamar a un
-valor de función, la tarea puede detenerse aunque ese valor no espere. La
-operación que esperaba no devuelve nada; la tarea termina ejecutando sus `defer`
-y liberando sus valores, y sus propios `Join` y grupos pendientes se cancelan
-también. Un cálculo que no espera no se interrumpe, salvo que lo pregunte:
-`tasks.checkpoint()` es un punto donde la tarea se detiene si está cancelada,
-como en una espera, y si no, no hace nada; `tasks.cancelled()` dice si lo está.
-Un `defer` de la tarea
+`send` a un canal, un `accept`, un lock. Una tarea que ya debe detenerse no
+llega a hacer esa llamada: ni envía, ni recibe, ni lee, ni toma el lock, ni
+inicia la tarea. Una que solo escribe hacia fuera, como `print`, `log`, o
+`write`, `flush` y `close` de un `io.Writer` o de una conexión, la detiene solo
+si tuvo que esperar y la cancelación cortó esa espera: así un cálculo que
+pregunta si está cancelado guarda entero lo que tiene. Una función detiene a
+quien la llama como las llamadas que hace; tras llamar a un valor de función, la
+tarea puede detenerse aunque ese valor no espere. La operación que esperaba no
+devuelve nada; la tarea termina ejecutando sus `defer` y liberando sus valores,
+y sus propios `Join` y grupos pendientes se cancelan también. Un cálculo que no
+espera no se interrumpe, salvo que lo pregunte: `tasks.checkpoint()` es un punto
+donde la tarea se detiene si está cancelada, como en una espera, y si no, no
+hace nada; `tasks.cancelled()` dice si lo está. Un `defer` de la tarea
 cancelada, y las funciones que llama, hacen lo que no necesita esperar:
 toman un lock libre, envían a un canal con sitio y reciben un valor que ya
 está, así que el estado compartido queda como debe. Una espera que sí

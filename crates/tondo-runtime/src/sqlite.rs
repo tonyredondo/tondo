@@ -433,6 +433,13 @@ fn on_host(
     let Some(Database::Open(connection, stop)) = native::get::<Database>(object) else {
         return crate::arrays::byte_array_in(region, &failed(0, "the database is not open", "", ""));
     };
+    let nothing = || match crate::panics::unwinds() {
+        true => std::ptr::null_mut(),
+        false => crate::arrays::byte_array_in(region, &failed(OTHER, "interrupted", "", "")),
+    };
+    if !whole && crate::tasks::refused() {
+        return nothing();
+    }
     let connection = lasting(connection);
     let run = move || {
         let mut connection = connection.lock().unwrap_or_else(|e| e.into_inner());
@@ -464,10 +471,7 @@ fn on_host(
     };
     let Some(out) = out else {
         crate::panics::start_noted();
-        if crate::panics::unwinds() {
-            return std::ptr::null_mut();
-        }
-        return crate::arrays::byte_array_in(region, &failed(OTHER, "interrupted", "", ""));
+        return nothing();
     };
     crate::arrays::byte_array_in(region, &out)
 }

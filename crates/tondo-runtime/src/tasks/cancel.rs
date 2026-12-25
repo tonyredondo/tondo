@@ -121,6 +121,27 @@ pub(crate) fn stops() -> bool {
     attended() && stops_task(current())
 }
 
+/// `stops`, before a call that brings something or takes a turn, as a read or
+/// a connect, by which it is not made (11.15): what it would bring stays for
+/// who reads next. The task then ends as one whose wait was cut, and the call
+/// gives back nothing.
+#[inline]
+pub(crate) fn refused() -> bool {
+    attended() && refused_apart()
+}
+
+/// Out of line, as nearly no call comes here: in place it had each event of
+/// JSON save two registers more.
+#[cold]
+#[inline(never)]
+fn refused_apart() -> bool {
+    let stops = stops();
+    if stops {
+        crate::panics::start_noted();
+    }
+    stops
+}
+
 /// `stops`, for the running task already read.
 pub(crate) fn stops_task(task: *mut Task) -> bool {
     attended() && unsafe { task.as_ref() }.is_some_and(|task| task.deferring == 0 && must_stop(task))

@@ -371,7 +371,11 @@ impl Reader {
             let owned = &mut self.input.owned;
             // A body of a known length says where it ends without another
             // read, and the texts of a short document take a short block.
-            let read = run(source.0, |s| s.read_into(owned, CHUNK).map(|more| more && !s.ended()));
+            let read = if crate::tasks::refused() {
+                Err(std::io::ErrorKind::Interrupted.into())
+            } else {
+                run(source.0, |s| s.read_into(owned, CHUNK).map(|more| more && !s.ended()))
+            };
             self.input.point();
             match read {
                 Ok(true) => {}
@@ -757,7 +761,7 @@ impl Reader {
     /// cut does: with an error, at which the library stops the task.
     #[inline]
     fn stops(&self) -> bool {
-        self.source.is_some() && crate::tasks::attended() && stopped()
+        self.source.is_some() && crate::tasks::refused()
     }
 
     /// Skips the rest of the value whose first event was `event`.
@@ -775,19 +779,6 @@ impl Reader {
             }
         }
     }
-}
-
-/// Whether the running task stops, which it then does as one whose wait was
-/// cut. Out of line, as nearly no event comes here: in place it had each event
-/// save two registers more.
-#[cold]
-#[inline(never)]
-fn stopped() -> bool {
-    let stops = crate::tasks::stops();
-    if stops {
-        crate::panics::start_noted();
-    }
-    stops
 }
 
 /// The reader, once no other task uses it: none if the task was cancelled as

@@ -350,6 +350,11 @@ fn block_outside<T>(runtime: &'static tokio::runtime::Runtime, future: impl Futu
     runtime.block_on(future)
 }
 
+/// `wait`, for a call that brings something, as `io::bring`.
+pub(crate) fn bring<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> Option<T> {
+    if super::tasks::refused() { None } else { wait(future) }
+}
+
 /// What a future gives when the current task waits for it on the HTTP
 /// runtime; `None` when the task is cancelled, which drops the future, or,
 /// on a thread that runs no task, once a library's end closed the runtime.
@@ -648,7 +653,7 @@ pub unsafe extern "C" fn tondo_rt_http_form_file(
 ) -> *mut Str {
     let path = std::path::PathBuf::from(text(path));
     let opening = path.clone();
-    let opened = super::io::wait_for(async move {
+    let opened = super::io::bring(async move {
         blocking(false, move || {
             let file = std::fs::File::open(&opening)?;
             let length = file.metadata()?.len();
@@ -756,6 +761,9 @@ pub unsafe extern "C" fn tondo_rt_http_send(
     body: *mut NativeObject,
     timeout_ms: i64,
 ) -> *mut NativeObject {
+    if super::tasks::refused() {
+        return native::new(Response::failed("protocol", "the task was cancelled".into()));
+    }
     super::diagnostics::HTTP_CLIENT_REQUESTS.add(1);
     let client = match native::get::<Result<Arc<super::client::Client>, String>>(client) {
         Some(Ok(client)) => client.clone(),
@@ -890,6 +898,9 @@ pub extern "C" fn tondo_rt_http_read_all(
     most: i64,
     region: *mut crate::regions::Region,
 ) -> *mut ArrayHeader {
+    if super::tasks::refused() {
+        return crate::arrays::byte_array_in(region, &[]);
+    }
     let response = response(object);
     let taken = response.body.lock().unwrap_or_else(|e| e.into_inner()).take();
     let Some(body) = taken.map(|body| body.bounded(most.max(0) as u64)) else {
@@ -1172,7 +1183,7 @@ pub unsafe extern "C" fn tondo_rt_http_ws_connect(
         let socket = connected.ok_or(Error::Io(last))?;
         tokio_tungstenite::client_async_tls_with_config(request, socket, None, Some(connector)).await
     };
-    let outcome = wait(async move {
+    let outcome = bring(async move {
         match timeout_ms {
             0 => connecting.await.map_err(ws_failure),
             limit => match tokio::time::timeout(Duration::from_millis(limit.max(0) as u64), connecting).await {
@@ -1230,7 +1241,7 @@ pub extern "C" fn tondo_rt_http_ws_receive(socket: *mut NativeObject) -> *mut Na
         return received(2, String::new(), Vec::new());
     };
     let stops = super::server::stops(socket);
-    let outcome = wait(async move {
+    let outcome = bring(async move {
         let mut stream = stream.lock().await;
         let mut stops = std::pin::pin!(stops);
         loop {

@@ -460,7 +460,7 @@ pub extern "C" fn tondo_rt_terminal_ended(object: *mut NativeObject) {
 pub extern "C" fn tondo_rt_terminal_key(object: *mut NativeObject) -> i64 {
     let Some(KeysOf(keys)) = native::get::<KeysOf>(object) else { return -1 };
     let keys = keys.clone();
-    super::http::wait(async move {
+    super::http::bring(async move {
         loop {
             {
                 let mut state = keys.state();

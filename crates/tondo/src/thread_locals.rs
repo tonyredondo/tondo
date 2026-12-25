@@ -1967,6 +1967,23 @@ mod tests {
         ]
     }
 
+    /// The functions that bring something from outside and are no native's. Those
+    /// of the tasks, as a channel's and a lock's, look at the task themselves.
+    const BRING: &[&str] = &[
+        "tondo_rt_console_read_line",
+        "tondo_rt_io_read_line",
+        "tondo_rt_io_read",
+        "tondo_rt_io_read_text",
+        "tondo_rt_io_read_bytes",
+        "tondo_rt_process_run",
+        "tondo_rt_process_output",
+        "tondo_rt_process_exec",
+    ];
+
+    /// Those that need not ask first, as nothing is lost: what a read said, and
+    /// a channel for what is to come.
+    const NOTHING_LOST: &[&str] = &["tondo_rt_http_body_passed", "tondo_rt_terminal_redraws"];
+
     /// Those after which it does not look, each with why.
     const NOT_CHECKED: &[(&str, &str)] = &[
         ("tondo_rt_console_set", "what the stream it lets go of had pending"),
@@ -2020,6 +2037,20 @@ mod tests {
              one that brings something or takes a turn, nor `hir::STOP_WHEN_CUT`, for one that only gives something \
              out, nor `hir::STOP_IN_STD`, for one after which the library asks, names:\n{}\nnatives they name that never wait, whose check costs for nothing: {idle:?}",
             missing.join("\n")
+        );
+        // Those that bring something ask before they begin.
+        let asks = |raw: &str| shown(raw) == "tondo_runtime::tasks::cancel::refused_apart";
+        assert!(callees.keys().any(|f| asks(f)), "the runtime of {target} has no `refused_apart`");
+        let asking: BTreeSet<String> = reaching(&functions, &callees, &returning, asks)
+            .iter()
+            .map(|f| shown(f).trim_start_matches('_').to_string())
+            .collect();
+        let brings = crate::hir::STOP_AT_EACH_CALL.iter().chain(BRING);
+        let silent: Vec<&&str> = brings.filter(|f| !asking.contains(**f) && !NOTHING_LOST.contains(f)).collect();
+        assert!(
+            silent.is_empty(),
+            "in the runtime of {target}, functions that bring something and begin in a task cancelled before them, \
+             where language 11.15 says that it makes no such call (`tasks::refused`, `io::bring`): {silent:?}"
         );
         // The functions that are no native's, which a list names one by one.
         let waiting = reaching(&functions, &callees, &returning, wait_ends);

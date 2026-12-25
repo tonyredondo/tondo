@@ -1000,6 +1000,9 @@ pub extern "C" fn tondo_rt_files_watch_next(
     };
     let lock = || watch.lock().unwrap_or_else(|e| e.into_inner());
     loop {
+        if crate::tasks::refused() {
+            return crate::arrays::string_array_in(region, &[]);
+        }
         let (receiver, roots, settle) = {
             let mut watch = lock();
             let Some(receiver) = watch.changes.take() else { return crate::arrays::string_array_in(region, &[]) };

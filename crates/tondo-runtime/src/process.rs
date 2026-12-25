@@ -1099,6 +1099,10 @@ fn plan_ref<'a>(plan: *mut PlanObject) -> &'a PlanObject {
 /// as code and success.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_process_run(plan: *mut PlanObject, quiet: u8, out: *mut i64) -> i64 {
+    if super::tasks::refused() {
+        unsafe { std::ptr::write_bytes(out, 0, 2) };
+        return 0;
+    }
     let defaults = if quiet != 0 { Defaults::Quiet } else { Defaults::Inherit };
     let mut running = match spawn(plan_ref(plan), defaults) {
         Ok(running) => running,
@@ -1133,6 +1137,10 @@ pub unsafe extern "C" fn tondo_rt_process_output(
 ) -> i64 {
     let layout = StatusLayout { size: size as usize, success: success_offset as usize };
     let run = check == 2;
+    if super::tasks::refused() {
+        unsafe { std::ptr::write_bytes(out, 0, 6) };
+        return 0;
+    }
     let mut running = match spawn(plan_ref(plan), if run { Defaults::Inherit } else { Defaults::Capture }) {
         Ok(running) => running,
         Err(error) => return error_status(&error),
@@ -1479,6 +1487,9 @@ pub unsafe extern "C" fn tondo_rt_process_text(
 /// the program goes on to its cleanups rather than to the command.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_process_exec(plan: *mut PlanObject, _out: *mut i64) -> i64 {
+    if super::tasks::refused() {
+        return HOST;
+    }
     let Some(stage) = plan_ref(plan).stages.first() else { return HOST };
     let mut command = std::process::Command::new(&stage.program);
     command.args(&stage.arguments);

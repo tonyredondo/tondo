@@ -1,0 +1,222 @@
+// A task that is cancelled already does not make a call that brings something
+// (11.15): what it would have brought stays, for who reads next, and what it
+// would have sent or started never is. Each task computes until it is
+// cancelled, which stops no computation, so that is there before the call, and
+// no time holds the case.
+// expect-stdout: a line: ok(some(one))
+// expect-stdout: a line read ahead: ok(some(two))
+// expect-stdout: bytes: ok(some([111, 110, 101, 10]))
+// expect-stdout: a text: [one, two]
+// expect-stdout: all its bytes: 8
+// expect-stdout: a document: ok(some(one))
+// expect-stdout: a connection's line: ok(some(one))
+// expect-stdout: its bytes: ok(some([116, 119, 111, 10]))
+// expect-stdout: its rest: ok(three)
+// expect-stdout: a datagram: [1, 2, 3]
+// expect-stdout: a request: [one], ok(heard)
+// expect-stdout: a message: ok(some(one))
+// expect-stdout: a program: never ran
+// expect-stdout: a defer: ok(ok(some(one))), then ok(some(two))
+import std.console
+import std.fs
+import std.http
+import std.io
+import std.json
+import std.net
+import std.process
+import std.sync
+import std.tasks
+import std.time
+
+fn computes(call: fn(), started: sync.Atomic[Bool]) {
+    started.store(true)
+    for not tasks.cancelled() {}
+    call()
+}
+
+/// `call`, in a task cancelled before it.
+fn cancelled(call: fn()) {
+    let started = sync.Atomic(false)
+    let job = spawn computes(call, started)
+    for not started.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    job.cancel()
+}
+
+/// A pipe with two lines in it, and no more to come.
+fn lines(): io.Reader {
+    let (out, input) = io.pipe()
+    _ = out.write("one\ntwo\n")
+    _ = out.close()
+    input
+}
+
+fn main() {
+    streams()
+    connections()
+    servers()
+    starts()
+    // Its `defer`s read, as they do what needs no wait.
+    let input = lines()
+    let first = io.Buffer()
+    cancelled(
+        () {
+            defer {
+                _ = first.writer().write("{input.readLine()}")
+            }
+        },
+    )
+    console.println("a defer: {first.text()}, then {input.readLine()}")
+}
+
+fn streams() {
+    let byLine = lines()
+    cancelled(
+        () {
+            _ = byLine.readLine()
+        },
+    )
+    console.println("a line: {byLine.readLine()}")
+    // The second line was read ahead with the first.
+    cancelled(
+        () {
+            _ = byLine.readLine()
+        },
+    )
+    console.println("a line read ahead: {byLine.readLine()}")
+    let bytes = lines()
+    cancelled(
+        () {
+            _ = bytes.read(4)
+        },
+    )
+    console.println("bytes: {bytes.read(4)}")
+    let text = lines()
+    cancelled(
+        () {
+            _ = text.readText()
+        },
+    )
+    console.println("a text: {(text.readText() ?? "").lines()}")
+    let whole = lines()
+    cancelled(
+        () {
+            _ = whole.readBytes()
+        },
+    )
+    console.println("all its bytes: {(whole.readBytes() ?? []).length()}")
+    let document = lines()
+    cancelled(
+        () {
+            _ = json.decodeFrom[Int](document)
+        },
+    )
+    console.println("a document: {document.readLine()}")
+}
+
+fn connections() {
+    let listener = net.listen("127.0.0.1", 0) ?? panic("no listener")
+    let client = net.connect("127.0.0.1", listener.address().port) ?? panic("no connection")
+    cancelled(
+        () {
+            _ = listener.accept()
+        },
+    )
+    let served = listener.accept() ?? panic("nobody to accept")
+    _ = client.write("one\ntwo\nthree")
+    _ = client.closeWrite()
+    cancelled(
+        () {
+            _ = served.readLine()
+        },
+    )
+    console.println("a connection's line: {served.readLine()}")
+    cancelled(
+        () {
+            _ = served.read(4)
+        },
+    )
+    console.println("its bytes: {served.read(4)}")
+    cancelled(
+        () {
+            _ = served.readAll()
+        },
+    )
+    console.println("its rest: {served.readText()}")
+    let to = net.bind("127.0.0.1", 0) ?? panic("no socket")
+    let from = net.bind("127.0.0.1", 0) ?? panic("no socket")
+    _ = from.sendTo([1, 2, 3], to.address())
+    cancelled(
+        () {
+            _ = to.receive()
+        },
+    )
+    let (data, _) = to.receive() ?? panic("no datagram")
+    console.println("a datagram: {data}")
+}
+
+fn servers() {
+    let heard = sync.Mutex(Array[String]())
+    var app = http.App()
+    app.post(
+        "/said",
+        (request) {
+            let text = request.text() ?? ""
+            heard.update(all => all.push(text))
+            http.Reply.text("heard")
+        },
+    )
+    app.websocket(
+        "/talk",
+        (_, socket) {
+            _ = socket.sendText("one")
+            for _ in socket {}
+        },
+    )
+    let server = app.start(0) ?? panic("no server")
+    let url = "http://{server.address()}/said"
+    cancelled(
+        () {
+            _ = http.post(url, http.Body.text("from a stopped task"))
+        },
+    )
+    let answer = http.post(url, http.Body.text("one")) ?? panic("no answer")
+    cancelled(
+        () {
+            _ = answer.text()
+        },
+    )
+    console.println("a request: {heard.get()}, {answer.text()}")
+    let socket = http.WebSocket.connect("ws://{server.address()}/talk") ?? panic("no socket")
+    cancelled(
+        () {
+            _ = socket.receive()
+        },
+    )
+    console.println("a message: {socket.receive()}")
+    _ = socket.close()
+    server.stop()
+}
+
+fn starts() {
+    let folder = fs.createTemporaryDirectory() ?? panic("no folder")
+    defer {
+        _ = fs.remove(folder, recursive: true)
+    }
+    let made = "{folder}/made"
+    cancelled(
+        () {
+            _ = process.command("touch", made).status()
+        },
+    )
+    cancelled(
+        () {
+            _ = process.command("touch", made).output()
+        },
+    )
+    console.println("a program: {if fs.exists(made) { "ran" } else { "never ran" }}")
+}
+
+// expect-no-replay: a recorded run has one worker, which the computation keeps from the task that cancels it
+// expect-no-schedule: an order has one worker, which the computation keeps from the task that cancels it
