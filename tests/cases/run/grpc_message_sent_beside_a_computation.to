@@ -1,0 +1,72 @@
+// A method of gRPC that sends a message and then computes until the client
+// has it. Its connection is a future too, over HTTP/2, which another worker
+// polls once the monitor is told, as in reply_sent_beside_a_computation.to.
+// There no worker was idle, and here one is: the computation begins once one
+// waits for the network's events and the other sleeps. The method sends each
+// message itself, with `ServerCall.send`; one given a `Sender` hands them to
+// a task of the library's, which waits for the next and so frees its worker.
+
+import std.console
+import std.diagnostics
+import std.grpc
+import std.http
+import std.protobuf
+import std.sync
+import std.time
+
+const Limit: time.Duration = time.seconds(60)
+
+pub type Line = {
+    @protobuf.Field(1)
+    text: String = ""
+}
+
+fn counted(name: String): Int {
+    diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? -1
+}
+
+fn work(call: grpc.ServerCall, go: Receiver[Unit], read: sync.Atomic[Bool]): !grpc.Status {
+    call.send(Line { text: "it began" })?
+    _ = go.receive()
+    for counted("workers.polling") == 0 or counted("workers.idle") == 0 {}
+    call.send(Line { text: "half of it is done" })?
+    let since = time.now()
+    for not read.load() and since.elapsed() < Limit {}
+    let last = if read.load() { "the client read it meanwhile" } else { "nobody read it" }
+    call.send(Line { text: last })?
+}
+
+fn told(lines: mut grpc.Stream[Line]): String ! grpc.Status {
+    match lines.next() {
+        some(line) => line?.text
+        none => "nothing"
+    }
+}
+
+fn main(): !(http.HttpError | grpc.Status) {
+    let read = sync.Atomic(false)
+    let (goes, go) = channel[Unit](1)
+    var app = http.App()
+    app.grpc(
+        grpc.Service {
+            name: "demo.Log"
+            methods: [grpc.Method { name: "Work", handler: call => work(call, go, read)? }]
+        },
+    )
+    let server = app.start()?
+    let link = grpc.connect(server.url())?
+    var lines = link.serverStream[Line, Line]("/demo.Log/Work", Line {})
+    console.println(told(mut lines)?)
+    goes.send(())
+    console.println(told(mut lines)?)
+    read.store(true)
+    console.println(told(mut lines)?)
+    server.stop()
+}
+
+// expect-env: TONDO_WORKERS=3
+// expect-no-schedule: the explorer runs one worker and adds none, so a computation that does not ask holds it, by design
+// expect-no-replay: a recorded run, too, runs its tasks on one worker that adds none
+// expect-stdout: it began
+// expect-stdout: half of it is done
+// expect-stdout: the client read it meanwhile

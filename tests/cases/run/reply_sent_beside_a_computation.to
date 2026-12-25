@@ -1,0 +1,66 @@
+// A reply written while it is sent, by a task that writes a line and then
+// computes until the client has read it, as one that tells how a long work
+// goes. The write wakes the future of the connection, which the worker of
+// the writer polls at its next turn, and that worker computes: the monitor
+// is told, which has another worker poll it (16.14). The other waits for
+// the network's events by then, so that no worker that still looks finds
+// the future. With nobody told, the line stayed in the program until the
+// computation ended, and here neither did: `Limit` ends such a run, and one
+// that passes never waits for it.
+
+import std.console
+import std.diagnostics
+import std.http
+import std.io
+import std.sync
+import std.time
+
+const Limit: time.Duration = time.seconds(60)
+
+fn counted(name: String): Int {
+    diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? -1
+}
+
+fn tells(out: io.Writer, go: Receiver[Unit], read: sync.Atomic[Bool]) {
+    _ = out.writeLine("it began")
+    _ = go.receive()
+    // The monitor watches for a moment after this task was woken, and would
+    // see the future: it computes until the monitor most likely sleeps. A run
+    // where it does not yet passes all the same.
+    let woken = time.now()
+    for counted("workers.polling") == 0 or woken.elapsed() < time.milliseconds(50) {}
+    _ = out.writeLine("half of it is done")
+    let since = time.now()
+    for not read.load() and since.elapsed() < Limit {}
+    _ = out.writeLine(if read.load() { "the client read it meanwhile" } else { "nobody read it" })
+    _ = out.close()
+}
+
+fn main(): !(http.HttpError | io.IoError) {
+    let read = sync.Atomic(false)
+    let (goes, go) = channel[Unit](1)
+    var app = http.App()
+    app.get(
+        "/work",
+        (_) {
+            let (out, body) = io.pipe()
+            spawn detached tells(out, go, read)
+            http.Reply.stream(body, contentType: "text/plain")
+        },
+    )
+    let server = app.start()?
+    let lines = http.Client(baseUrl: server.url()).get("/work")?.body()
+    console.println(lines.readLine()? ?? "nothing")
+    goes.send(())
+    console.println(lines.readLine()? ?? "nothing")
+    read.store(true)
+    console.println(lines.readLine()? ?? "nothing")
+    server.stop()
+}
+
+// expect-env: TONDO_WORKERS=2
+// expect-no-schedule: the explorer runs one worker and adds none, so a computation that does not ask holds it, by design
+// expect-no-replay: a recorded run, too, runs its tasks on one worker that adds none
+// expect-stdout: it began
+// expect-stdout: half of it is done
+// expect-stdout: the client read it meanwhile

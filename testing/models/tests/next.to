@@ -8,7 +8,9 @@
 // worker's own queue instead, which any worker that looks takes from once
 // the task is old enough. And a task that gives way at a checkpoint goes to
 // the queue every worker takes from (`run` in work.rs), while its worker
-// takes what waits beside it first, which computes.
+// takes what waits beside it first, which computes. And a future of the
+// host that the computing task makes ready goes to the host's list
+// (`poll_soon` in work.rs), which any worker that looks turns.
 // `schedule` tells one that sleeps unless a worker of the domain looks
 // already, or one was told within the last 100 µs, which this model leaves
 // to chance. With one worker there is no other until the watcher puts one
@@ -39,13 +41,22 @@
 //   sleeps unless one looks, and with none idle the monitor (`enqueue`, the
 //   parameter `gives`). Any worker that looks takes it at once, and none
 //   counts itself idle with a task there, as both are under one lock.
+// - A future of the host made ready by the task that computes tells no
+//   worker, only the monitor (`poll_soon`, the parameter `host`). Any worker
+//   that looks turns it at once, however young; one that read the list before
+//   it counted itself idle reads it no more, and sleeps. The monitor tells
+//   one that sleeps of it at its look, once no turn took it since the look
+//   before (`watch_nexts`, the parameter `reads`), which is `young` here.
 // - Only a worker told to look, or that napped, takes from another's next,
 //   and only a task older than NEXT_WAIT; one younger makes it nap first.
 // - The monitor looks once a millisecond while it watches; with a worker
 //   idle it tells one of a task in a next older than NEXT_WAIT
 //   (`watch_nexts`), and of none in an own queue; with none, it puts one
 //   beside the held worker after the watcher's interval, which counts here
-//   as one look. Asleep, it looks at nothing until something wakes it.
+//   as one look. Asleep, it looks at nothing until something wakes it. Once
+//   woken it never sleeps again here: that what lands as it goes back to
+//   sleep is seen is by reading, as it says that it sleeps before its last
+//   look (`MONITOR_ASLEEP`), and what lands is there before that is read.
 // - A thread that can act acts within a millisecond: a process the system
 //   stops is no part of the bound.
 // - A domain marked as sought (`SEEKING`) has a worker that seeks it; the
@@ -111,14 +122,21 @@ type Fixes = {
     /// A task that gives way beside another tells a worker that sleeps, and
     /// the monitor with none idle.
     gives: Bool = true
+    /// A future of the host made ready by the task that computes has the
+    /// monitor watch.
+    host: Bool = true
+    /// And the monitor's look with a worker idle reads the host's list.
+    reads: Bool = true
 }
 
 /// Where the task goes: woken next to its waker, started in its own queue,
-/// or in the shared queue, given way at a checkpoint.
+/// or in the shared queue, given way at a checkpoint. Or it is a future, in
+/// the host's list.
 enum Landing {
     Next
     Own
     Shared
+    Host
 }
 
 const Bound = 2
@@ -136,6 +154,7 @@ fn told(state: State): State {
 fn steps(state: State, fixes: Fixes, landing: Landing): Array[model.Step[State]] {
     let own = landing == Landing.Own
     let shared = landing == Landing.Shared
+    let host = landing == Landing.Host
     var next: Array[model.Step[State]] = []
     if state.phase == Phase.Choosing {
         let looking = state with { phase: Phase.Looking }
@@ -177,9 +196,17 @@ fn steps(state: State, fixes: Fixes, landing: Landing): Array[model.Step[State]]
             next.push(model.step("give way", landed))
         }
     }
+    // Or makes a future of the host ready, once, at any moment.
+    if not state.landed and host {
+        let watching = state.watching or fixes.host
+        next.push(model.step("make a future ready", state with { landed: true, young: true, watching }))
+    }
     match state.phase {
         Phase.Looking if state.landed and shared => {
             next.push(model.step("take from the queue", state with { phase: Phase.Runs }))
+        }
+        Phase.Looking if state.landed and host => {
+            next.push(model.step("turn it", state with { phase: Phase.Runs }))
         }
         Phase.Looking => {
             // Any worker that looks takes from an own queue a task old
@@ -222,7 +249,7 @@ fn steps(state: State, fixes: Fixes, landing: Landing): Array[model.Step[State]]
         let looked = state with { looked: true }
         let tells =
             (state.phase == Phase.Absent or
-                (state.phase == Phase.Asleep and landing == Landing.Next)) and
+                (state.phase == Phase.Asleep and (landing == Landing.Next or (host and fixes.reads)))) and
                 not state.young and
                 not state.seeking
         next.push(model.step("monitor", if tells { told(looked) } else { looked }))
@@ -351,6 +378,38 @@ test aTaskThatGivesWayToldToNobodyWaitsForItsWorker {
     let fixes = Fixes { sees: false, net: true, always: true, own: true, gives: false }
     match check(fixes, landing: Landing.Shared) {
         ok(_) => panic("a task that gave way ran with nobody told")
+        err(stopped) => assert(
+            stopped.property == "the woken task runs within two looks of the monitor",
+        )
+    }
+}
+
+// A future of the host that a computing task makes ready, as the connection
+// of a message it sends: the monitor tells a worker that sleeps, or puts one
+// beside with none (reply_sent_beside_a_computation.to).
+test aFutureOfTheHostIsTurnedSoonWithWhatTheCodeDoes {
+    let fixes = Fixes { sees: false, net: true, always: true, own: true }
+    assert(model.expect(check(fixes, landing: Landing.Host)).states == 24)
+}
+
+// The code before: it woke nobody, and the future waited until the task that
+// made it ready waited or ended.
+test aFutureOfTheHostToldToNobodyWaitsForItsWaker {
+    let fixes = Fixes { sees: false, net: true, always: true, own: true, host: false }
+    match check(fixes, landing: Landing.Host) {
+        ok(_) => panic("a future of the host was turned with nobody told")
+        err(stopped) => assert(
+            stopped.property == "the woken task runs within two looks of the monitor",
+        )
+    }
+}
+
+// The monitor told, but reading only the nexts while a worker is idle: it
+// finds nothing there, and the worker sleeps on.
+test aMonitorThatReadsOnlyTheNextsLeavesTheFuture {
+    let fixes = Fixes { sees: false, net: true, always: true, own: true, reads: false }
+    match check(fixes, landing: Landing.Host) {
+        ok(_) => panic("a future of the host was turned with the monitor reading only the nexts")
         err(stopped) => assert(
             stopped.property == "the woken task runs within two looks of the monitor",
         )

@@ -853,12 +853,16 @@ struct HostReady {
     /// queue's lock, which a wake on another thread than a worker's takes
     /// after it counts (`poll_soon`).
     count: AtomicUsize,
+    /// How many times a turn took the list, written under the lock: a look of
+    /// the monitor that reads the same as the last found what it found then.
+    taken: AtomicU64,
 }
 
 /// On a line of its own, the count beside its lock: on another, which every
 /// worker that looks reads, whoever writes it waits for that line with the
 /// lock held, and those that want the lock sleep.
-static HOST_READY: HostReady = HostReady { list: Mutex::new(Vec::new()), count: AtomicUsize::new(0) };
+static HOST_READY: HostReady =
+    HostReady { list: Mutex::new(Vec::new()), count: AtomicUsize::new(0), taken: AtomicU64::new(1) };
 
 /// The turns of the host's futures in a library, whose end closes it first:
 /// a turn let in polls in the runtime of HTTP and gives the pool what it
@@ -950,12 +954,15 @@ pub(super) fn drop_host_ready() {
 
 /// Polls `future` at a worker's turn: on a worker, its next, once the task
 /// it runs waits or ends, or after the events of the network it woke for,
-/// with no other worker woken; elsewhere, one woken for it. A task that
-/// keeps its worker without waiting keeps what it woke waiting too: the
-/// monitor counts it (`tasks_wait`) only while no worker is idle, and only
-/// if it is awake, so with a worker asleep, or the monitor parked, it may
-/// wait for good, as on main: owed first in the scheduler's follow-up
-/// series (docs/pending.md, the wakes for the host's futures).
+/// with no other worker woken; elsewhere, one woken for it. A task may
+/// compute for long before it waits, as one that sent a message and works on
+/// the next: the monitor is told, as for a task woken next (`watch_next`),
+/// and has another worker turn it, one that sleeps or waits for the
+/// network's events within two looks (testing/models/tests/next.to), and
+/// with every worker busy one put beside after `ADD_AFTER`, while there are
+/// fewer than twice as many as were given (language 16.14). What wakes it in
+/// no task is turned as soon as that ends: the events of the network
+/// (`poll`) and another turn (`turn_host`).
 pub(crate) fn poll_soon(future: Arc<dyn Turned>) {
     let mut list = HOST_READY.list.lock().unwrap_or_else(|e| e.into_inner());
     list.push(future);
@@ -963,6 +970,8 @@ pub(crate) fn poll_soon(future: Arc<dyn Turned>) {
     drop(list);
     if own_next().is_none() {
         wake_one(queue());
+    } else if !current().is_null() {
+        super::foreign::watch_next();
     }
 }
 
@@ -974,16 +983,20 @@ pub(super) fn host_waits() -> bool {
     HOST_READY.count.load(Ordering::SeqCst) > 0 && !HOST_TURNS.is_closed()
 }
 
+/// While something waits for a turn, how many turns took what was there
+/// before it, from 1; or 0.
+pub(super) fn host_waits_since() -> u64 {
+    if host_waits() { HOST_READY.taken.load(Ordering::Relaxed) } else { 0 }
+}
+
 /// Polls what the host has ready. A turn may queue another future, as
 /// HTTP/2's streams after their connection or a future that wakes itself,
 /// whose wake, on a worker, went to nobody (`poll_soon`); this worker may
-/// take a task before its next turn, which may compute, while another
-/// sleeps with the monitor watching no held worker: one that sleeps is
+/// take a task before its next turn, which may compute: one that sleeps is
 /// woken for it when the counts say one does (testing/models/tests/wake.to).
-/// That narrows the wait, and does not close it: the counts are read
-/// without the lock, so a worker about to sleep may pass the wake by, and
-/// with none idle neither the worker in the network's wait nor a parked
-/// monitor is woken (docs/pending.md, the wakes for the host's futures).
+/// They are read without the lock, so a worker about to sleep may pass the
+/// wake by, and with none idle it wakes nobody, not even the worker in the
+/// network's wait: the monitor is told besides, as by `poll_soon`.
 pub(super) fn turn_host() {
     if !host_waits() {
         return;
@@ -1014,6 +1027,7 @@ pub(super) fn turn_host() {
     let mut list = HOST_READY.list.lock().unwrap_or_else(|e| e.into_inner());
     std::mem::swap(&mut ready, &mut *list);
     HOST_READY.count.store(list.len(), Ordering::SeqCst);
+    HOST_READY.taken.store(HOST_READY.taken.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
     drop(list);
     let turned = !ready.is_empty();
     for future in ready.drain(..) {
@@ -1021,6 +1035,7 @@ pub(super) fn turn_host() {
     }
     unsafe { *turns = ready };
     if turned && host_waits() {
+        super::foreign::watch_next();
         wake_idle();
     }
 }

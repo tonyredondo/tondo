@@ -58,10 +58,10 @@
 //   queue another future, whose wake, on a worker, goes to nobody
 //   (`poll_soon`): a worker whose turns leave one queued wakes one that
 //   sleeps as they end (`turn_host`), its look at the counts and the wake
-//   one step here where the code reads the counts without the lock; that
-//   and the rest the model leaves out of these wakes, as a task that queues
-//   a future, are in docs/pending.md's row of the wakes for the host's
-//   futures. Every task a worker takes goes through what it passes on
+//   one step here where the code reads the counts without the lock, and
+//   tells the monitor besides, for the worker that passes the wake by. A
+//   task that computes may queue one too, and tells the monitor: next.to
+//   holds that. Every task a worker takes goes through what it passes on
 //   (`found`), from its next and its own as well, which the code also runs
 //   at the top of its loop, back from no wait and seeking nothing.
 // - Apart, with `computes`, a task may compute: it neither ends nor waits,
@@ -428,8 +428,8 @@ fn keepTimers(pool: Pool, change: Change): Array[Pool] {
 // does, once until it takes the word (`watch_held`, `tell_poller`). The
 // model's monitor looks while a worker is held in a call of C or a task
 // that computes, and with `monitorLooks` at any time; the code's may be
-// parked then too (`MONITOR_ASLEEP`), which the model leaves out
-// (docs/pending.md, the wakes for the host's futures).
+// parked then too (`MONITOR_ASLEEP`), which the model leaves out: what
+// makes a future of the host ready tells it (next.to).
 fn tells(pool: Pool, change: Change): Array[model.Step[Pool]] {
     let looks =
         change.monitorLooks or
@@ -1467,7 +1467,7 @@ test theNetworksWaitNeedPassNoWakeOn {
 // monitor, watching no worker held while one rests, never wakes: a worker
 // whose turns leave a future queued wakes one that sleeps as they end, in
 // a step of its own, which the code's reads of the counts without the lock
-// split further (docs/pending.md, the wakes for the host's futures). As
+// split further, with the monitor told for what they miss (next.to). As
 // the code was before, it did not, and the future waited.
 test aTurnThatQueuesAFutureWakesOne {
     let network = Change {

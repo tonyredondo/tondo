@@ -12842,9 +12842,9 @@ turn queued the future sleeps past the wake; with none idle it wakes
 neither the worker in the network's wait nor a parked monitor; and a
 future that a task queues, not a turn, still wakes nobody. Those, with
 what wake.to leaves out of them, are owed first in the scheduler's
-follow-up series (docs/pending.md, the wakes for the host's futures). A
-pass-on as the worker takes its next task, as the review proposed,
-carried whether it turned any through `work_loop` and the result of
+follow-up series; all three are closed since ("A future of the host tells
+the monitor"). A pass-on as the worker takes its next task, as the review
+proposed, carried whether it turned any through `work_loop` and the result of
 `poll`, which moved the loop's code: over four orders of the code,
 against "Pass no wake on from the network's wait" (1fb0247e, 696ec5cf…),
 that form ran 1.2% more instructions on `net echo 1x1000`, 1.3% more
@@ -19343,3 +19343,49 @@ tried.
 A run fails too when more than a tenth of the programs say nothing, as the
 compiler refuses them or they do not end in Debug within 30 s: a change to the
 language would otherwise leave it green with nothing tried.
+
+## A future of the host tells the monitor
+
+A task that sends a message and then computes, as a method of gRPC that streams
+its progress or a task that writes to the `io.pipe()` of a reply, wakes the
+future of its connection on its own worker. `poll_soon` listed it for that
+worker's next turn and told nobody. On a loaded server the next pick of any other
+worker turned it, or the next event of any connection. On a quiet one nobody
+came until the task waited or ended: the message stayed in the program for as
+long as the task computed, and for good when it computed until the client
+answered.
+
+A future that a task makes ready on a worker now tells the monitor, as a task
+woken next to its worker does (`watch_next`). While a worker is idle, the
+monitor's look reads the list of those futures beside the nexts (`watch_nexts`),
+and when no turn took the list since the look before it has one worker look. With
+none idle it read the list already, and tells the worker that waits for the
+network's events (`watch_held`). It goes on looking while a future waits. A turn
+that leaves another future queued tells it too: the wake it gave reads the counts
+without the lock, so a worker about to sleep could miss it, and it reached nobody
+with none idle.
+
+With a worker idle or in the network's wait, the future waits a look or two of the
+monitor, a millisecond each, as a task woken next does. With every worker busy it
+waits as any task does (16.14): for another worker, put beside after a tenth of a
+second (`ADD_AFTER`), and once twice as many as were given compute, until one of
+them ends or asks at a checkpoint.
+
+Nothing falls between what is told and what is looked at. The future is listed
+and counted before `MONITOR_ASLEEP` is read, and the monitor says that it sleeps
+before the look after which it parks: one of the two sees the other. That is by
+reading. testing/models/tests/next.to, whose monitor does not go back to sleep,
+has the future as one more thing that may land beside a computation. It runs
+within two looks, and the model finds the fault again with a future that tells
+nobody, and with a monitor that reads only the nexts.
+
+Refused: to wake a worker at once, under the queue's lock, as a thread that is
+no worker does. The worker that made the future ready nearly always turns it
+itself a moment later, so each message would pay a lock and a wake for nothing.
+And a monitor that wakes one for any future it finds, as this did first: it took
+some that their worker was about to turn, and their work to another thread. Over
+HTTP, one request after another, 40,000 ran up to 1.8% more instructions, never
+the same twice, and `hello 1x1000` 2.3% more. One that passes over what came since
+its last look runs 0.2% more, the same each time. It tells them apart by how many
+turns took the list, counted under the lock that a turn holds already, and not by
+the clock, which each future would read.

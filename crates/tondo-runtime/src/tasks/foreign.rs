@@ -486,15 +486,24 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
     Watched::Looking
 }
 
-/// While a worker is idle, the tasks woken next to workers that run others,
-/// which may compute for long: one there for longer than NEXT_WAIT has an
-/// idle worker told to look for it, as no other wake may come while its
-/// waker computes (testing/models/tests/next.to). The monitor watches while
-/// one waits there.
+/// While a worker is idle, what waits for one that computes: the tasks woken
+/// next to it, and the host's futures that its task made ready. A task there
+/// for longer than NEXT_WAIT, or futures that no turn took since the last
+/// look, have an idle worker told to look for them, as no other wake may come
+/// while their waker computes (testing/models/tests/next.to). One that came
+/// since is most often turned by its waker's worker a moment later: another
+/// woken for it at once takes its work to another thread, which cost up to 2%
+/// more instructions in a request of HTTP. The monitor watches while one waits
+/// there.
 fn watch_nexts() -> Watched {
     let now = nanos();
-    let mut waiting = false;
-    let mut told = false;
+    let futures = super::work::host_waits_since();
+    let mut waiting = futures != 0;
+    let mut told = waiting && FUTURES_SEEN.load(Ordering::Relaxed) == futures;
+    FUTURES_SEEN.store(futures, Ordering::Relaxed);
+    if told {
+        wake_idle();
+    }
     for next in nexts() {
         if next.task.load(Ordering::SeqCst).is_null() {
             continue;
@@ -508,10 +517,15 @@ fn watch_nexts() -> Watched {
     if waiting { Watched::Looking } else { Watched::Idle }
 }
 
-/// A task was woken next to a worker, whose task may compute for long: the
-/// monitor watches until it runs, asleep as it may be with every worker
-/// busy and nothing waiting before. With a worker idle it tells that one
-/// (`watch_nexts`); with none, it watches the worker held (`watch_held`).
+/// What `host_waits_since` gave at the monitor's last look, which alone reads
+/// and writes it.
+static FUTURES_SEEN: AtomicU64 = AtomicU64::new(0);
+
+/// A task was woken next to a worker, or a future of the host made ready
+/// there, whose task may compute for long: the monitor watches until it
+/// runs, asleep as it may be with every worker busy and nothing waiting
+/// before. With a worker idle it tells that one (`watch_nexts`); with none,
+/// it watches the worker held (`watch_held`).
 pub(super) fn watch_next() {
     watch_busy();
 }
