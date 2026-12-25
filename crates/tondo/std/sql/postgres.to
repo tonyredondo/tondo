@@ -965,9 +965,20 @@ fn postgresValue(oid: Int, bytes: Array[Byte]): Value ! SqlError {
                     sizes.push(bigEndian(bytes, 12 + index * 8, 4))
                 }
                 var at = 12 + dimensions * 8
-                if dimensions == 0 {
+                // One without values has no dimensions, or one of size 0 where
+                // it was an `int2vector` or `oidvector`. The dimensions around
+                // a size of 0 take no bytes, so nothing would bound them.
+                if sizes.isEmpty() or sizes.contains(0) {
                     Value.List([])
                 } else {
+                    let room = (bytes.length() - at) / 4
+                    var values = 1
+                    for count in sizes {
+                        if count < 0 or count > room / values {
+                            fail unread("an array")
+                        }
+                        values *= count
+                    }
                     arrayOf(bytes, var at, sizes, 0, element)?
                 }
             }
@@ -980,8 +991,8 @@ fn postgresValue(oid: Int, bytes: Array[Byte]): Value ! SqlError {
 const MostDimensions: Int = 6
 
 /// The values of a dimension of an array, from `at`. Each takes four bytes at
-/// least, so no size is over what is left. An array without values has no
-/// dimensions, or one of size 0 where it was an `int2vector` or `oidvector`.
+/// least, so all of them, the product of `sizes`, are no more than what is left
+/// holds; and no size is 0, so no dimension is without values.
 fn arrayOf(
     bytes: Array[Byte],
     at: var Int,
@@ -989,9 +1000,6 @@ fn arrayOf(
     dimension: Int,
     oid: Int,
 ): Value ! SqlError {
-    if sizes[dimension] < 0 or sizes[dimension] > (bytes.length() - at) / 4 {
-        fail unread("an array")
-    }
     var found: Array[Value] = []
     for _ in 0..sizes[dimension] {
         if dimension + 1 < sizes.length() {

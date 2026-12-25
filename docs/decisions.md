@@ -20293,6 +20293,10 @@ They go on, and a weak password can be guessed from any of them. The rule is of
 the password and not of the connection: without TLS whoever is on the way still
 reads and changes its statements.
 
+So a MySQL without TLS opens, with no mode in the URL, while its cache knows the
+account, as the quick round is enough, and is refused after `FLUSH PRIVILEGES` or
+a restart, which empty it. The guide says to choose from the start.
+
 The error of a certificate that does not verify gave `sslmode=disable` as a way
 out like any other, and a certificate of somebody else gives that same error. It
 says now that the server may not be the one expected.

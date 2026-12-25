@@ -1140,6 +1140,77 @@ fn a_connection_opens_in_any_order_of_the_tasks() {
     passes("sql-opens", OPENS, &["--schedules", "all:100"], &["itOpensBesideATaskThatSleeps"]);
 }
 
+/// A server that sends one array, of six dimensions of which the last has size
+/// 0: 220 bytes that say 40 to the fifth lists.
+const HOLLOW: &str = r#"
+import std.console
+import std.net
+import std.sql
+
+fn bytes(values: Array[Int]): Array[Byte] {
+    values.map(value => Byte(UInt8.wrapping(value)))
+}
+
+fn message(kind: Char, body: Array[Byte]): Array[Byte] {
+    bytes([kind.code(), 0, 0, 0, body.length() + 4]).concat(body)
+}
+
+fn serves(listener: net.Listener): !net.NetError {
+    let stream = listener.accept()?
+    var array = bytes([0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 23])
+    for size in [40, 40, 40, 40, 40, 0] {
+        array.extend(bytes([0, 0, 0, size, 0, 0, 0, 1]))
+    }
+    array.extend(bytes([0]).repeat(160))
+    let column = bytes([0, 1]).concat("n\0".bytes()).concat(bytes([0, 0, 0, 0, 0, 0, 0, 0, 3, 239]))
+    let ready = message('Z', "I".bytes())
+    let answers = [
+        message('R', bytes([0, 0, 0, 0])),
+        ready,
+        message('1', []),
+        message('t', bytes([0, 0])),
+        message('T', column.concat(bytes([0, 0, 0, 0, 0, 0, 0, 0]))),
+        ready,
+        message('2', []),
+        message('D', bytes([0, 1, 0, 0, 0, array.length()]).concat(array)),
+        message('C', "SELECT 1\0".bytes()),
+        ready,
+    ]
+    for answer in answers {
+        stream.writeBytes(answer)?
+    }
+    _ = stream.readAll()?
+}
+
+fn main(): !(net.NetError | sql.SqlError) {
+    let listener = net.listen("127.0.0.1", 0)?
+    let server = spawn serves(listener)
+    let db = sql.open("postgres://ada@127.0.0.1:{listener.address().port}/app", connections: 1)?
+    for row in db.rows[Array[Int]]("SELECT 1")? {
+        console.println("{row?}")
+    }
+    db.close()
+    _ = server.wait()
+}
+"#;
+
+/// Under a limit of memory, which a system without one for data leaves out: to
+/// go through those lists takes gigabytes.
+#[test]
+fn an_array_without_values_takes_no_memory() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sql-hollow");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hollow.to"), HOLLOW).unwrap();
+    let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let built = build.args(["build", "hollow.to", "-o", "hollow"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut limited = common::command("sh");
+    limited.args(["-c", "ulimit -d 2097152 2>/dev/null; exec ./hollow"]).current_dir(&dir);
+    let output = limited.output().unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success() && stdout == "[]\n", "{}: {stdout}{stderr}", output.status);
+}
+
 /// A file that ends the process between a migration and its row.
 const CUT: &str = r#"
 import std.env
@@ -1269,6 +1340,10 @@ fn main(): !sql.SqlError {
     for row in db.rows[Array[Int]]("SELECT ''::int2vector::int2[]")? {
         assert(row? == [])
     }
+    let types = "SELECT proargtypes::oid[] FROM pg_proc WHERE proname IN ('now', 'pg_sleep') ORDER BY proname"
+    assert(db.query[Array[Int]](sql.raw(types))? == [[], [701]])
+    let nested = db.query[Array[Array[Int?]]]("SELECT ARRAY[[1, NULL, 3], [4, 5, 6]]")?
+    assert(nested == [[[some(1), none, some(3)], [some(4), some(5), some(6)]]], "{nested}")
     defer db.close()
     let backend = db.queryOne[Int]("SELECT pg_backend_pid()")?
     _ = db.execute("DROP TABLE IF EXISTS words")?

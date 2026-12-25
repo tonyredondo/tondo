@@ -179,8 +179,10 @@ fn traced(db: sql.Database): sql.Database {
   authority as `sslrootcert=path` (`ssl-ca`). Without TLS the password goes to
   no other machine, neither in clear nor sealed with a key that the server
   sends: a server that asks for it so is `ErrorKind.Connection`, unless the URL
-  says `disable`, for a network you trust. PostgreSQL authenticates with SCRAM, MD5
-  or a password; MySQL with `caching_sha2_password` or
-  `mysql_native_password`.
+  says `disable`, for a network you trust. A MySQL without TLS opens without
+  that while its cache knows the account, and refuses after `FLUSH PRIVILEGES`
+  or a restart: write `ssl-mode=disabled`, or turn TLS on, from the start.
+  PostgreSQL authenticates with SCRAM, MD5 or a password; MySQL with
+  `caching_sha2_password` or `mysql_native_password`.
 - A driver for another database is a `sql.Driver`: `sql.open(url, driver:
   oracle.driver())`.
