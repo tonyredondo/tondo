@@ -1,0 +1,87 @@
+// `fs.writeText` and `fs.writeBytes` to a link write the file it names, also
+// when there is none yet: the file is made where the link says and the link
+// stays. Before, the file took the link's place.
+import std.console
+import std.fs
+
+/// What `result` says, with the system's number of an error left out.
+fn said(result: !fs.FsError): String {
+    match result {
+        ok(_) => "written"
+        err(fs.FsError.Host(_)) => "refused by the system"
+        err(error) => "{error}"
+    }
+}
+
+fn main(): !fs.FsError {
+    let dir = fs.createTemporaryDirectory()?
+    defer {
+        _ = fs.remove(dir, recursive: true)
+    }
+    let kind = (name: String): String {
+        match fs.metadata("{dir}/{name}") {
+            ok(found) => "{found.kind}"
+            err(error) => "{error}"
+        }
+    }
+    let text = (name: String): String { fs.readText("{dir}/{name}") ?? "nothing" }
+    fs.createDirectory("{dir}/sub")?
+
+    // To a name beside it, from another directory, through another link and
+    // by a whole path.
+    for (link, target, file) in [
+        ("plain", "file", "file"),
+        ("sub/up", "../above", "above"),
+        ("chain", "sub/next", "sub/end"),
+        ("whole", "{dir}/sub/whole", "sub/whole"),
+    ] {
+        if link == "chain" {
+            fs.createSymlink("end", "{dir}/sub/next")?
+        }
+        fs.createSymlink(target, "{dir}/{link}")?
+        let made = said(fs.writeText("{dir}/{link}", "text"))
+        console.println("{link}: {made}, {kind(link)}, {file} {kind(file)} {text(file)}")
+        let again = said(fs.writeBytes("{dir}/{link}", "bytes".bytes()))
+        console.println("{link}: {again}, {kind(link)}, {file} {kind(file)} {text(file)}")
+    }
+    fs.createSymlink("made", "{dir}/bytes")?
+    let bytes = said(fs.writeBytes("{dir}/bytes", "bytes".bytes()))
+    console.println("bytes: {bytes}, {kind("bytes")}, {text("made")}")
+
+    // Where no file can be made, the link stays too.
+    fs.createSymlink("missing/file", "{dir}/nowhere")?
+    fs.createSymlink("folder/", "{dir}/folded")?
+    fs.createSymlink("b", "{dir}/a")?
+    fs.createSymlink("a", "{dir}/b")?
+    for link in ["nowhere", "folded", "a"] {
+        let refused = said(fs.writeText("{dir}/{link}", "text"))
+        console.println("{link}: {refused}, {kind(link)}")
+    }
+
+    // And with no link, as before.
+    for name in ["new", "none/new", "sub", "sub/..", "file/new"] {
+        console.println("{name}: {said(fs.writeText("{dir}/{name}", "text"))}")
+    }
+    console.println("empty: {said(fs.writeText("", "text"))}")
+    console.println("{fs.list(dir)?.sorted()}")
+}
+
+// expect-stdout: plain: written, Symlink, file File text
+// expect-stdout: plain: written, Symlink, file File bytes
+// expect-stdout: sub/up: written, Symlink, above File text
+// expect-stdout: sub/up: written, Symlink, above File bytes
+// expect-stdout: chain: written, Symlink, sub/end File text
+// expect-stdout: chain: written, Symlink, sub/end File bytes
+// expect-stdout: whole: written, Symlink, sub/whole File text
+// expect-stdout: whole: written, Symlink, sub/whole File bytes
+// expect-stdout: bytes: written, Symlink, bytes
+// expect-stdout: nowhere: not found, Symlink
+// expect-stdout: folded: is a directory, Symlink
+// expect-stdout: a: refused by the system, Symlink
+// expect-stdout: new: written
+// expect-stdout: none/new: not found
+// expect-stdout: sub: is a directory
+// expect-stdout: sub/..: is a directory
+// expect-stdout: file/new: not a directory
+// expect-stdout: empty: invalid name
+// expect-stdout: [a, above, b, bytes, chain, file, folded, made, new, nowhere, plain, sub, whole]

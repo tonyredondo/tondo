@@ -126,10 +126,11 @@ fn finish<T>(outcome: Outcome<T>, store: impl FnOnce(T)) -> i64 {
 // ---------------------------------------------------------------------------
 
 /// Writes through a temporary file in the same directory and a rename: the
-/// file a link names, keeping the permissions of the one it replaces.
+/// file a link names, there yet or not, keeping the permissions of the one
+/// it replaces.
 fn write_atomically(path: &str, data: &[u8]) -> Outcome<()> {
-    let real = std::fs::canonicalize(path).ok();
-    let target = real.as_deref().unwrap_or(std::path::Path::new(path));
+    let real = |path: &std::path::Path| std::fs::canonicalize(path);
+    let target = &io(crate::confined::settled(path.as_ref(), real, |path| std::fs::read_link(path)))?;
     let permissions = std::fs::metadata(target).ok().map(|m| m.permissions());
     let name = target.file_name().ok_or(FsError::InvalidName)?;
     let temporary = target.with_file_name(crate::confined::temporary_name(name));
