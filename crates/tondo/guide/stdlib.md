@@ -1182,7 +1182,8 @@ it ran; an editor shows that beside the lines. Neither stops anything. A type ma
 fields and variants: the values running calls hold convert as the calls
 move, their parameters included, and what goes back to their callers, a
 result or a value lent, converts back, field by field, a new field starting
-with its default or empty (0, `""`, `[]`, `none`) and a number of another
+with its default or empty (0, `""`, `[]`, `none`), or a context's with its
+initial value, and a number of another
 numeric type converting as `T(x)` does, and a field, a variant or a type
 renamed keeping its values; reload says what it did to them. Closures follow
 too, when another closure comes before them or what they capture changes

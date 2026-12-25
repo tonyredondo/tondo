@@ -75,6 +75,22 @@ pub(crate) fn context(types: &crate::types::Types, fns: &crate::hir::ContextFns,
     (adt_name(types, id), fields)
 }
 
+/// Has the conversions give a context's new fields their initial values, as a
+/// type's new fields get their defaults: the constants, and for the computed
+/// ones the zeros that a record has until a task first reads them.
+fn initial_values(program: &mut crate::hir::Program) {
+    use crate::hir::{ExprKind, TaskOp};
+    for fns in &program.contexts {
+        // The maker gives `Ref(record)`.
+        let made = program.functions[fns.maker.0 as usize].body.tail.as_deref().map(|made| &made.kind);
+        let Some(ExprKind::TaskOp(TaskOp::RefNew, record)) = made else { unreachable!("a `Ref`") };
+        let ExprKind::Record(values) = &record[0].kind else { unreachable!("a record") };
+        let mut given = vec![None; values.len()];
+        values.iter().for_each(|(field, value)| given[*field as usize] = Some(value.clone()));
+        program.field_defaults.records.insert(record[0].ty, given);
+    }
+}
+
 /// Has the fields given a constant, whose first values the running program
 /// computed, computed still, each by a function that gives the constant. The
 /// record that a task may have read holds zeros for such a field, and the
@@ -1161,6 +1177,7 @@ fn patch(
         .collect();
     let program = analysis.program.as_mut().expect("a checked program");
     let latest = manifest["types"].as_object().unwrap_or(&empty);
+    initial_values(program);
     let migrated = migrate::add(program, structures, &wanted, &held, &closures, &renamed, latest);
     // A field keeps its number where the conversions keep its value.
     for (name, fields) in &mut build.contexts {

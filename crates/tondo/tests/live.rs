@@ -2228,6 +2228,40 @@ fn main() {{
     each_reloaded("live_context_number", &number, "a true", &[(edits, "b true")]);
 }
 
+/// A field that an edit adds to a context has its initial value, a constant
+/// or one computed, in the records made before: the initial one, and the one
+/// that a `with` gave another field.
+#[test]
+fn a_field_added_to_a_context_has_its_initial_value() {
+    let source = r#"import std.console
+
+context Work = {
+    n: Int = 3
+    s: String = "ada".toUpper()
+}
+
+fn main() {
+    WITH
+    for {
+        let line = console.readLine() ?? break
+        console.println("{line} {Work.n} {Work.s}")
+    }
+}
+"#;
+    let more = "    n: Int = 3\n    k: Int = 7\n    t: String = \"new\"\n    u: String = \"bob\".toUpper()\n";
+    let rounds: [(Edits, &str); 2] = [
+        (&[("    n: Int = 3\n", more), ("{Work.s}", "{Work.s} {Work.k} {Work.t} {Work.u}")], "N ADA 7 new BOB"),
+        // Nor does it lose it, nor get another, in the reload after.
+        (&[("k: Int = 7", "k: Int = 8"), ("{line} ", "{line}! ")], "N ADA 7 new BOB"),
+    ];
+    for (name, with, n) in [("initial", "", "3"), ("held", "with Work { n: 4 }", "4")] {
+        let source = source.replace("WITH", with);
+        let said = [format!("b {}", rounds[0].1.replace('N', n)), format!("b! {}", rounds[1].1.replace('N', n))];
+        let rounds = [(rounds[0].0, said[0].as_str()), (rounds[1].0, said[1].as_str())];
+        each_reloaded(&format!("live_context_added_{name}"), &source, &format!("a {n} ADA"), &rounds);
+    }
+}
+
 /// The record of a context has zeros for a field whose first value is
 /// computed, and one that a `with` gives another field has them too: they
 /// stay zeros where what they stand for changes, though a collection has a

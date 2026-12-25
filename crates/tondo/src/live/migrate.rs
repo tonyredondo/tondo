@@ -96,8 +96,17 @@ pub(super) fn add(
             }
         }
     }
+    let records: HashSet<Ty> = program
+        .contexts
+        .iter()
+        .filter_map(|fns| match *program.types.kind(program.functions[fns.maker.0 as usize].result) {
+            TyKind::Handle(_, record) => Some(record),
+            _ => None,
+        })
+        .collect();
     let mut plan = Plan {
         types: &program.types,
+        contexts: &records,
         defaults: &program.field_defaults,
         renamed,
         checked: HashMap::new(),
@@ -124,14 +133,6 @@ pub(super) fn add(
             lossless(plan.types, renamed, *new, *old, &mut HashSet::new()) && plan.check(*new, *old).kept()
         })
         .cloned()
-        .collect();
-    let records: HashSet<Ty> = program
-        .contexts
-        .iter()
-        .filter_map(|fns| match *plan.types.kind(program.functions[fns.maker.0 as usize].result) {
-            TyKind::Handle(_, record) => Some(record),
-            _ => None,
-        })
         .collect();
     for &(_, old, new) in pairs.iter().chain(&refused).filter(|(.., new)| records.contains(new)) {
         if let Some((context, fields)) = plan.fields_renamed(old, new) {
@@ -169,6 +170,13 @@ pub(super) fn add(
         }
     }
     migrations
+}
+
+/// Whether a field gets `default`, in place of a value that does not convert
+/// or as a new one: the zeros of a context's computed field are for a new one
+/// alone, which no `with` has set.
+fn gives(default: &Expr, replaces: bool) -> bool {
+    !(replaces && matches!(default.kind, ExprKind::TaskOp(TaskOp::Zeroed, _)))
 }
 
 /// Whether every value of `from` converts to `to` and nothing of it is
@@ -481,6 +489,8 @@ impl Fate {
 struct Plan<'a> {
     types: &'a Types,
     defaults: &'a crate::hir::FieldDefaults,
+    /// The records of the contexts, whose defaults are their initial values.
+    contexts: &'a HashSet<Ty>,
     renamed: &'a HashMap<String, String>,
     /// What becomes of each old type as each new one, and what to say of it.
     checked: HashMap<(Ty, Ty), (Fate, Vec<Said>)>,
@@ -795,6 +805,7 @@ impl Plan<'_> {
         let mut fate = Fate::Converts;
         for (index, (field, source)) in to.iter().zip(&found).enumerate() {
             let default = record.and_then(|record| self.defaults.given(self.types, record, index));
+            let default = default.filter(|default| gives(default, source.is_some()));
             let value = source.map(|i| self.fits(from[i].ty, field.ty)).filter(Fate::kept);
             let kept = value.is_some();
             // A capture has no default nor empty value: the closure would
@@ -819,6 +830,9 @@ impl Plan<'_> {
                 ));
             }
             let empty = match default {
+                Some(_) if record.is_some_and(|record| self.contexts.contains(&record)) => {
+                    Some("its initial value".to_string())
+                }
                 Some(_) => Some("its default".to_string()),
                 None => empty_text(self.types, field.ty),
             };
@@ -1171,6 +1185,7 @@ impl Generate<'_> {
             .enumerate()
             .map(|(index, (field, source))| {
                 let mut default = defaults.as_ref().and_then(|defaults| defaults.get(index).cloned().flatten());
+                default.take_if(|default| !gives(default, source.is_some()));
                 // A migration is synthetic. A copied default has no
                 // source site in this function either.
                 if let Some(value) = &mut default {
