@@ -19294,7 +19294,20 @@ The generator writes the shapes that a fault needed, and no others:
 - the payload of an option or an enum, used past a branch that chose it;
 - a record that holds others of its type, stored in itself;
 - an index past the end, under a `recover`, amid the parts of a new value;
-- code after an `if` that returns on both sides.
+- code after an `if` that returns on both sides;
+- branches with a `defer` each, one in another or in a loop, left by a panic
+  under a `recover` or by a deadline under a `within`;
+- what holds a channel's end, looked at by a `ref` binding or copied in a block,
+  and after each whether the end is closed.
+
+The last two are functions of their own, from dice of their own, that `main`
+calls first: a seed gives the rest of its program as before.
+
+Debug is no reference for those cleanups: a4321effd mended a fault of the MIR
+that both builds ran, the same wrong `defer` in each. So a line says that a
+cleanup is there before its `defer`, and the cleanup says its name: one that
+runs while another was the last to open is a fault in any mode. Most of the branches
+have nothing of their own to let go of, as two were taken for one only then.
 
 A larger one had tasks, mutexes, contexts, methods, tuples, sets, generic
 records, values that move, `within`, `map` and gathered arrays too. Its first
@@ -19311,13 +19324,21 @@ tried of those that lose an object with 296c82076; and the 19 with c7ead5aa8,
 what `pop` takes out. The wrong result that 714c371a7 mended, of a closure over
 what a call was lent, is not among them.
 
+Those were counted before the last two shapes. With them, 140 of seeds 1 to 200
+are wrong with 7157f07a5: 51 by another branch's cleanup, which Debug runs too
+in 50, and 89 by a channel that ends early. The first 346 are right with
+f50e508f3, which has both mends.
+
 A debug `tondo` checks the MIR after each pass, and a release one does not:
 to try a change to a pass, `--tondo` is better a debug one, which takes longer.
 
-Debug is trusted in what a program prints: a wrong value, or an index out of
-bounds, that Debug gives too is not found. Any other end but 0 is a fault there
-too. Of a hundred programs thirteen end with such an index, outside a
-`recover`, and what they have after it is not tried.
+Debug is trusted in the rest of what a program prints, and it runs the same
+lowering to MIR as Release: a wrong value that comes from there, or an index out
+of bounds, is the same in both and is not found. A shape whose fault may lie
+there needs a program that says by itself what is right, as with the cleanups.
+Any other end but 0 is a fault in Debug too. Of a hundred programs thirteen end
+with such an index, outside a `recover`, and what they have after it is not
+tried.
 
 A run fails too when more than a tenth of the programs say nothing, as the
 compiler refuses them or they do not end in Debug within 30 s: a change to the

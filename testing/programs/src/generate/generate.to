@@ -71,10 +71,13 @@ type Writer = {
     ending: Bool = false
     /// Whether an index may be past the end, under a `recover`.
     risky: Bool = false
+    /// The branches of the function being written that `at` chooses.
+    branches: Int = 0
 }
 
 const Prologue: String = r"""
     import std.console
+    import std.time
 
     fn quiet() {}
 
@@ -120,8 +123,11 @@ pub fn program(seed: Int): String {
     for index in 0..3 + writer.roll(5) {
         writer.function("f{index}")
     }
-    writer.main()
-    "{Prologue}\n{writer.lines.join("\n")}\n"
+    var others = Writer { dice: random.Random.seeded(seed) }
+    let calls = others.ends()
+    writer.main(calls)
+    let lines = others.lines.concat(writer.lines)
+    "{Prologue}\n{EndsPrologue}\n{lines.join("\n")}\n"
 }
 
 fn Writer.roll(mut self, count: Int): Int {
@@ -548,13 +554,16 @@ fn Writer.gives(mut self, word: String, kind: Int, left: Int) {
     self.line(text)
 }
 
-fn Writer.main(mut self) {
+fn Writer.main(mut self, first: Array[String]) {
     self.scope = []
     self.names = 0
     self.result = none
     self.nested(
         "fn main()",
         (writer) {
+            for line in first {
+                writer.line(line)
+            }
             for function in writer.functions {
                 for param in function.params {
                     writer.binding(param.kind, param.mode != Mode.Fixed)

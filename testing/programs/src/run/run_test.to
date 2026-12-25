@@ -1,0 +1,13 @@
+/// What tells a cleanup out of its place, which Debug may run too.
+test aCleanupThatIsNotTheLastToOpenIsOutOfPlace {
+    let right = "opens a\nopens b\ncleans b\ncleans a\nopens a\ncleans a"
+    assert(misplaced(right) == none)
+    // Another branch's, in the place of its own.
+    assert(misplaced("opens a\ncleans a\nopens b\ncleans a\ncleans b") == "cleans a")
+    // Both, in the wrong order; and one that did not run.
+    assert(misplaced("opens a\nopens b\ncleans a\ncleans b") == "cleans a")
+    assert(misplaced("opens a\nopens b\ncleans a\nopens b\ncleans b") == "cleans a")
+    // As the reducer leaves them.
+    assert(misplaced("opens a\ncleans b") == none)
+    assert(misplaced("opens a\nopens b\ncleans a") == none)
+}

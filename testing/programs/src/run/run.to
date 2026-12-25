@@ -88,7 +88,9 @@ fn Bench.judged(
         }
         let seen = self.ran(mode)?
         if seen.code != expected.code or seen.text != expected.text {
-            return Verdict.Wrong(mode.fault(seen.class(), seen))
+            let fault = mode.fault(seen.class(), seen)
+            let detail = "{differs(expected, seen)}\n{fault.detail}"
+            return Verdict.Wrong(fault with { detail })
         }
     }
     Verdict.Right
@@ -158,13 +160,56 @@ fn Outcome.class(self): String {
         "leak"
     } else if self.code != 0 and (self.code != 101 or not self.errors.contains("panic[P0001]: ")) {
         "exit"
+    } else if misplaced(self.text) != none {
+        "cleanup"
     } else {
         "output"
     }
 }
 
+/// The first line that a mode wrote and Debug did not.
+fn differs(debug: Outcome, seen: Outcome): String {
+    let (right, wrong) = (debug.text.lines(), seen.text.lines())
+    for index in 0..right.length().max(wrong.length()) {
+        let (one, other) = (right.get(index) ?? "nothing", wrong.get(index) ?? "nothing")
+        if one != other {
+            return "line {index + 1} is `{other}`, in Debug `{one}`"
+        }
+    }
+    "it ends with {seen.code}, in Debug with {debug.code}"
+}
+
+/// The first cleanup that ran while another was the last to open, by the lines
+/// `opens` and `cleans` of `generate`: the wrong one, or after one that never
+/// ran. What has only one of the two lines is not judged, as the reducer takes
+/// lines out.
+fn misplaced(written: String): String? {
+    let lines = written.lines()
+    let names = (word: String) {
+        lines.filter(line => line.startsWith(word)).map(line => line.removePrefix(word)).toSet()
+    }
+    let both = names("opens ").intersection(names("cleans "))
+    var open: Array[String] = []
+    for line in lines {
+        let name = line.removePrefix("opens ").removePrefix("cleans ")
+        if name == line or not both.contains(name) {
+            continue
+        }
+        if line.startsWith("opens ") {
+            open.push(name)
+        } else if open.pop() != name {
+            return line
+        }
+    }
+    none
+}
+
 fn Mode.fault(self, class: String, seen: Outcome): Fault {
     let words = ["fatal", "fault", "panic", "error", "freed", "leaked"]
-    let said = seen.errors.lines().filter(line => words.any(word => line.contains(word)))
+    var said = seen.errors.lines().filter(line => words.any(word => line.contains(word)))
+    match misplaced(seen.text) {
+        some(line) => said.insert(0, "`{line}` is out of its place")
+        none => {}
+    }
     Fault { mode: self.name, class, detail: said.take(6).join("\n") }
 }

@@ -1,0 +1,318 @@
+/// Functions whose output is the order in which things end: which `defer` runs
+/// as a panic or a deadline leaves a branch, and when what others see ends, as
+/// a channel. They come of dice of their own, so that a seed gives in the rest
+/// of the program what it gave before there were any.
+
+/// How a branch is left before its end.
+enum Leaves {
+    Panics
+    Waits
+}
+
+/// What a value that others see end is in.
+enum Holder {
+    Alone
+    Listed
+    Named
+    Optional
+    Variant
+    Record
+    Shared
+    ListShared
+    OptionShared
+    Closed
+}
+
+const EndsPrologue: String = r"""
+    type Own = {
+        alive: Sender[Unit]
+        n: Int
+    }
+
+    type Owns = {
+        first: Own
+        n: Int
+    }
+
+    enum Held {
+        Empty
+        One(Own)
+        Two(Own, Int)
+    }
+
+    fn owned(n: Int): (Own, Receiver[Unit]) {
+        let (alive, ends) = channel[Unit](1)
+        (Own { alive, n }, ends)
+    }
+
+    fn looked(own: ref Own): Int {
+        own.n
+    }
+
+    fn total(all: ref Array[Own]): Int {
+        var n = 0
+        for ref each in all {
+            n += each.n
+        }
+        n
+    }
+    """
+
+/// Writes the functions, and gives the lines of `main` that call them.
+fn Writer.ends(mut self): Array[String] {
+    var calls: Array[String] = []
+    for (name, leaves, stops) in [
+        ("panics", Leaves.Panics, "recover"),
+        ("waits", Leaves.Waits, "within time.milliseconds(20)"),
+    ] {
+        self.leaver(name, leaves)
+        calls.push("for at in 0..{self.branches + 1} {{")
+        calls.push("    let ran = {stops} {{ {name}(at) }}")
+        calls.push("    console.println(\"{name} {{at}} {{ran.isErr()}}\")")
+        calls.push("}}")
+    }
+    for index in 0..1 + self.roll(2) {
+        self.owner("owner{index}")
+        calls.push("owner{index}()")
+    }
+    calls
+}
+
+// Branches with a `defer`
+
+/// A function that leaves by one branch or another, each with cleanups of its
+/// own.
+fn Writer.leaver(mut self, name: String, leaves: Leaves) {
+    self.branches = 0
+    self.names = 0
+    self.nested(
+        "fn {name}(at: Int)",
+        (writer) {
+            writer.held()
+            if writer.chance(30) {
+                writer.cleanup(name)
+            }
+            for _ in 0..2 + writer.roll(3) {
+                writer.branch(name, leaves, 2)
+            }
+            writer.line("console.println(\"{name} {{at}} goes on\")")
+        },
+    )
+}
+
+/// What a scope has to let go of as it is left, or nothing, more often: two
+/// branches with nothing of their own are alike but for their `defer`.
+fn Writer.held(mut self) {
+    let name = self.name("h")
+    let value = match self.roll(12) {
+        0 => "long(at)"
+        1 => "Ref(told(at))"
+        2 => "[long(at), told(at)]"
+        3 => {
+            self.line("let ({name}, {name}b) = channel[Int](1)")
+            return
+        }
+        _ => return
+    }
+    self.line("let {name} = {value}")
+    if self.chance(50) {
+        self.line("_ = kept({name})")
+    }
+}
+
+/// A `defer` that says whose it is, after a line that says it is there: Debug
+/// may run another as Release does, and `run` holds each to its own. It says so
+/// first, as a wait in it ends it once the deadline passed.
+fn Writer.cleanup(mut self, function: String) {
+    let name = self.name("t")
+    let whose = "{function} {name}"
+    self.line("console.println(\"opens {whose}\")")
+    let more = match self.roll(5) {
+        0 => {
+            self.line("let {name} = long(at)")
+            "console.println({name})"
+        }
+        1 => "console.println(\"at {{at}}\")"
+        2 => "time.sleep(time.nanoseconds(1))"
+        _ => ""
+    }
+    self.nested(
+        "defer",
+        (writer) {
+            writer.line("console.println(\"cleans {whose}\")")
+            if more != "" {
+                writer.line(more)
+            }
+        },
+    )
+}
+
+/// A branch that `at` chooses, which cleans and is left, or has others.
+fn Writer.branch(mut self, name: String, leaves: Leaves, left: Int) {
+    let first = self.branches
+    if left > 0 and self.chance(25) {
+        // The bound is known once the branches inside are.
+        let head = self.lines.length()
+        self.nested(
+            "if",
+            (writer) {
+                writer.held()
+                if writer.chance(50) {
+                    writer.cleanup(name)
+                }
+                for _ in 0..2 {
+                    writer.branch(name, leaves, left - 1)
+                }
+            },
+        )
+        self.lines[head] = "{"    ".repeat(self.depth)}if at >= {first} and at < {self.branches} {{"
+        return
+    }
+    self.branches += 1
+    let turns = self.chance(20)
+    let head = if turns { "for turn in 0..2" } else { "if at == {first}" }
+    self.nested(
+        head,
+        (writer) {
+            writer.held()
+            for _ in 0..if writer.chance(25) { 2 } else { 1 } {
+                writer.cleanup(name)
+            }
+            if turns {
+                let turn = writer.roll(2)
+                writer.nested(
+                    "if at == {first} and turn == {turn}",
+                    inner => inner.leave(leaves),
+                )
+            } else {
+                writer.leave(leaves)
+            }
+        },
+    )
+}
+
+fn Writer.leave(mut self, leaves: Leaves) {
+    let how = match leaves {
+        Leaves.Waits => "time.sleep(time.minutes(1))"
+        Leaves.Panics if self.chance(60) => "panic(\"leaves\")"
+        Leaves.Panics if self.chance(50) => "panic(\"leaves {{at}}\")"
+        Leaves.Panics => "console.println([\"none\"][at + 1])"
+    }
+    self.line(how)
+}
+
+// What others see end
+
+/// A function that puts a channel's end in something, looks at that or copies
+/// it, and says after each whether the end is closed.
+fn Writer.owner(mut self, name: String) {
+    self.names = 0
+    let holder = match self.roll(10) {
+        0 => Holder.Alone
+        1 => Holder.Listed
+        2 => Holder.Named
+        3 => Holder.Optional
+        4 => Holder.Variant
+        5 => Holder.Record
+        6 => Holder.Shared
+        7 => Holder.ListShared
+        8 => Holder.OptionShared
+        _ => Holder.Closed
+    }
+    let holds = match holder {
+        Holder.Alone => "own"
+        Holder.Listed => "[own]"
+        Holder.Named => "[\"a\": own]"
+        Holder.Optional => "some(own)"
+        Holder.Variant => if self.chance(50) { "Held.One(own)" } else { "Held.Two(own, 2)" }
+        Holder.Record => "Owns {{ first: own, n: 1 }}"
+        Holder.Shared => "Ref(own)"
+        Holder.ListShared => "[Ref(own)]"
+        Holder.OptionShared => "some(Ref(own))"
+        Holder.Closed => "shared"
+    }
+    let (n, word) = (self.roll(9), if self.chance(40) { "var" } else { "let" })
+    self.nested(
+        "fn {name}()",
+        (writer) {
+            writer.line("let (own, ends) = owned({n})")
+            if holder == Holder.Closed {
+                writer.line("let one = Ref(own)")
+                writer.line("let shared: fn(): Int = () => one.value.n")
+            }
+            writer.line("{word} held = {holds}")
+            for index in 0..2 + writer.roll(3) {
+                writer.looks(holder)
+                writer.line("console.println(\"{name} {index} {{ends.isClosed()}}\")")
+            }
+        },
+    )
+}
+
+/// Looks at what holds the end, or at a copy of it in a block.
+fn Writer.looks(mut self, holder: Holder) {
+    match self.roll(4) {
+        0 => self.nested("if not ends.isClosed()", writer => writer.copied(holder))
+        1 => self.nested("for _ in 0..2", writer => writer.copied(holder))
+        _ => self.look(holder, "held")
+    }
+}
+
+/// Only what shares the end has a copy: the rest is looked at where it is.
+fn Writer.copied(mut self, holder: Holder) {
+    match holder {
+        Holder.Shared | Holder.ListShared | Holder.OptionShared | Holder.Closed => {
+            let name = self.name("c")
+            let given = if self.chance(30) { "kept(held)" } else { "held" }
+            self.line("let {name} = {given}")
+            self.look(holder, name)
+        }
+        _ => self.look(holder, "held")
+    }
+}
+
+fn Writer.look(mut self, holder: Holder, name: String) {
+    let item = self.name("x")
+    match holder {
+        Holder.Alone if self.chance(50) => self.line("console.println(\"{{looked(ref {name})}}\")")
+        Holder.Alone => self.line("console.println(\"{{{name}.n}}\")")
+        Holder.Listed if self.chance(30) => self.line("console.println(\"{{total(ref {name})}}\")")
+        Holder.Listed => self.nested(
+            "for ref {item} in {name}",
+            writer => writer.line("console.println(\"{{{item}.n}}\")"),
+        )
+        Holder.Named => self.nested(
+            "for (_, ref {item}) in {name}",
+            writer => writer.line("console.println(\"{{{item}.n}}\")"),
+        )
+        Holder.Optional => self.chosen(name, ["some(ref {item}) => console.println(\"{{{item}.n}}\")"])
+        Holder.Variant => self.chosen(
+            name,
+            [
+                "Held.One(ref {item}) => console.println(\"{{{item}.n}}\")",
+                "Held.Two(ref {item}, n) => console.println(\"{{{item}.n + n}}\")",
+            ],
+        )
+        Holder.Record => self.line("console.println(\"{{looked(ref {name}.first)}}\")")
+        Holder.Shared => self.line("console.println(\"{{{name}.value.n}}\")")
+        Holder.ListShared => self.nested(
+            "for {item} in {name}",
+            writer => writer.line("console.println(\"{{{item}.value.n}}\")"),
+        )
+        Holder.OptionShared =>
+            self.chosen(name, ["some({item}) => console.println(\"{{{item}.value.n}}\")"])
+        Holder.Closed => self.line("console.println(\"{{{name}()}}\")")
+    }
+}
+
+fn Writer.chosen(mut self, name: String, arms: Array[String]) {
+    self.nested(
+        "match {name}",
+        (writer) {
+            for arm in arms {
+                writer.line(arm)
+            }
+            writer.line("_ => {{}}")
+        },
+    )
+}
