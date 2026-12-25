@@ -1,12 +1,31 @@
 /// Functions whose output is the order in which things end: which `defer` runs
 /// as a panic or a deadline leaves a branch, and when what others see ends, as
-/// a channel. They come of dice of their own, so that a seed gives in the rest
-/// of the program what it gave before there were any.
+/// a channel or a task. They come of dice of their own, so that a seed gives
+/// in the rest of the program what it gave before there were any.
 
 /// How a branch is left before its end.
 enum Leaves {
     Panics
     Waits
+}
+
+/// What others see end, and how: a channel closes, a permit is free, a file has
+/// what was written, a task goes on until it is waited for.
+enum End {
+    Channel
+    Permit
+    Task
+    File
+}
+
+/// How a function that owns such an end is left: `Never` ends the program.
+enum Way {
+    Returns
+    Loops
+    Panics
+    Overflows
+    Misses
+    Never
 }
 
 /// What a value that others see end is in.
@@ -23,33 +42,125 @@ enum Holder {
     Closed
 }
 
+/// Says what is wrong of what a program knows of itself. The reducer leaves it
+/// whole, or it would make any program one that says so.
+pub const Expect: String = r"""
+    fn expect(place: String, right: Bool) {
+        if not right {
+            console.println("wrong: {place}")
+        }
+    }
+    """
+
 const EndsPrologue: String = r"""
-    type Own = {
-        alive: Sender[Unit]
+    context By = {
+        who: String = "nobody"
+    }
+
+    /// Whether something has ended, for who does not own it.
+    type Seen = {
+        ends: sync.Mutex[Array[fn(): Bool]]
+    }
+
+    fn Seen.add(self, ended: fn(): Bool) {
+        self.ends.update(all => all.push(ended))
+    }
+
+    fn Seen.says(self, place: String, right: Bool) {
+        let ended = self.ends.get()[0]()
+        console.println("{place} {ended}")
+        expect(place, ended == right)
+    }
+
+    type Own[E] = {
+        alive: E
         n: Int
     }
 
-    type Owns = {
-        first: Own
+    type Owns[E] = {
+        first: Own[E]
         n: Int
     }
 
-    enum Held {
+    enum Held[E] {
         Empty
-        One(Own)
-        Two(Own, Int)
+        One(Own[E])
+        Two(Own[E], Int)
     }
 
-    fn owned(n: Int): (Own, Receiver[Unit]) {
+    fn channeled(n: Int, seen: Seen): Own[Sender[Unit]] {
         let (alive, ends) = channel[Unit](1)
-        (Own { alive, n }, ends)
+        seen.add(() => ends.isClosed())
+        Own { alive, n }
     }
 
-    fn looked(own: ref Own): Int {
+    fn free(gate: sync.Semaphore): Bool {
+        match gate.tryAcquire() {
+            some(_) => true
+            none => false
+        }
+    }
+
+    fn permitted(n: Int, seen: Seen): Own[sync.Permit] {
+        let gate = sync.Semaphore(1)
+        seen.add(() => free(gate))
+        Own { alive: gate.acquire(), n }
+    }
+
+    /// Whether the file has what was written: the first to see it removes it.
+    fn complete(at: String): Bool {
+        match fs.readText(at) {
+            ok("") => false
+            ok(_) => {
+                _ = fs.remove(at)
+                true
+            }
+            err(_) => true
+        }
+    }
+
+    fn filed(n: Int, seen: Seen): Own[fs.File] {
+        let at = fs.createTemporaryFile() ?? panic("no file")
+        var alive = fs.open(at, fs.OpenMode.Write) ?? panic("no file")
+        alive.write("written") ?? panic("not written")
+        seen.add(() => complete(at))
+        Own { alive, n }
+    }
+
+    fn waiting(go: Receiver[Unit], done: Sender[Unit]) {
+        _ = go.receive()
+        _ = done.isClosed()
+    }
+
+    fn started(n: Int, seen: Seen): (Own[Join[Unit]], Sender[Unit]) {
+        let (gate, go) = channel[Unit](1)
+        let (done, ends) = channel[Unit](1)
+        seen.add(() => ends.isClosed())
+        (Own { alive: spawn waiting(go, done), n }, gate)
+    }
+
+    fn asked[T: ~Copy](it: T, at: Int): T ! String {
+        if at < 0 {
+            fail "none"
+        }
+        it
+    }
+
+    fn sure[T: ~Copy](it: T): T ! Never {
+        it
+    }
+
+    fn looked[E: ~Copy](own: ref Own[E]): Int {
         own.n
     }
 
-    fn total(all: ref Array[Own]): Int {
+    /// True: it has let go of what it was given, before its caller's line ends.
+    fn takes[T: ~Copy](_held: T, seen: Seen, place: String): Bool {
+        seen.says("{place} taken", false)
+        true
+    }
+
+    fn total[E: ~Copy](all: ref Array[Own[E]]): Int {
         var n = 0
         for ref each in all {
             n += each.n
@@ -69,13 +180,44 @@ fn Writer.ends(mut self): Array[String] {
         calls.push("for at in 0..{self.branches + 1} {{")
         calls.push("    let ran = {stops} {{ {name}(at) }}")
         calls.push("    console.println(\"{name} {{at}} {{ran.isErr()}}\")")
+        calls.push("    expect(\"{name} {{at}}\", By.who == \"nobody\")")
         calls.push("}}")
     }
     for index in 0..1 + self.roll(2) {
-        self.owner("owner{index}")
-        calls.push("owner{index}()")
+        let name = "owner{index}"
+        let way = self.way()
+        let called = self.owner(name, way, true)
+        calls.push("for at in 1..3 {{")
+        calls.push("    let seen = Seen {{ ends: sync.Mutex([]) }}")
+        calls.push("    let ran = recover {{ {called}(at, seen) }}")
+        calls.push("    seen.says(\"{name} {{at}} {{ran.isErr()}}\", true)")
+        calls.push("}}")
     }
     calls
+}
+
+/// Writes a function that ends the program, with nothing to stop its panic, and
+/// gives the lines of `main` that call it last: none, more often.
+fn Writer.last(mut self): Array[String] {
+    if self.chance(60) {
+        return []
+    }
+    let way = if self.chance(30) { Way.Never } else { self.way() }
+    let called = self.owner("last", way, false)
+    [
+        "console.println(\"leaves for good\")",
+        "_ = {called}(1, Seen {{ ends: sync.Mutex([]) }})",
+    ]
+}
+
+fn Writer.way(mut self): Way {
+    match self.roll(5) {
+        0 => Way.Returns
+        1 => Way.Loops
+        2 => Way.Panics
+        3 => Way.Overflows
+        _ => Way.Misses
+    }
 }
 
 // Branches with a `defer`
@@ -104,12 +246,16 @@ fn Writer.leaver(mut self, name: String, leaves: Leaves) {
 /// branches with nothing of their own are alike but for their `defer`.
 fn Writer.held(mut self) {
     let name = self.name("h")
-    let value = match self.roll(12) {
+    let value = match self.roll(14) {
         0 => "long(at)"
         1 => "Ref(told(at))"
         2 => "[long(at), told(at)]"
         3 => {
             self.line("let ({name}, {name}b) = channel[Int](1)")
+            return
+        }
+        4 => {
+            self.line("with By {{ who: told(at) }}")
             return
         }
         _ => return
@@ -127,13 +273,14 @@ fn Writer.cleanup(mut self, function: String) {
     let name = self.name("t")
     let whose = "{function} {name}"
     self.line("console.println(\"opens {whose}\")")
-    let more = match self.roll(5) {
+    let more = match self.roll(6) {
         0 => {
             self.line("let {name} = long(at)")
             "console.println({name})"
         }
         1 => "console.println(\"at {{at}}\")"
         2 => "time.sleep(time.nanoseconds(1))"
+        3 => "console.println(By.who)"
         _ => ""
     }
     self.nested(
@@ -203,10 +350,32 @@ fn Writer.leave(mut self, leaves: Leaves) {
 
 // What others see end
 
-/// A function that puts a channel's end in something, looks at that or copies
-/// it, and says after each whether the end is closed.
-fn Writer.owner(mut self, name: String) {
+/// Whether a copy of it is another owner.
+fn Holder.shares(self): Bool {
+    match self {
+        Holder.Shared | Holder.ListShared | Holder.OptionShared | Holder.Closed => true
+        _ => false
+    }
+}
+
+/// A function that puts such an end in something, looks at that or copies it,
+/// and says after each whether it has ended: not while the function runs, and
+/// always once it is left, but by a panic that nothing stops, which lets go of
+/// nothing. It gives the name to call.
+fn Writer.owner(mut self, name: String, way: Way, stopped: Bool): String {
     self.names = 0
+    // A panic that nothing stops lets go of nothing.
+    let leaves = match way {
+        Way.Panics | Way.Overflows | Way.Misses => stopped
+        _ => true
+    }
+    let end = match self.roll(4) {
+        0 => End.Permit
+        // One that is let go on, and not waited for, may have ended or not.
+        1 if leaves => End.Task
+        2 if stopped => End.File
+        _ => End.Channel
+    }
     let holder = match self.roll(10) {
         0 => Holder.Alone
         1 => Holder.Listed
@@ -217,11 +386,18 @@ fn Writer.owner(mut self, name: String) {
         6 => Holder.Shared
         7 => Holder.ListShared
         8 => Holder.OptionShared
+        // A task stays where it is, which a closure any task may call does not.
+        _ if end == End.Task => Holder.Shared
         _ => Holder.Closed
     }
     let holds = match holder {
         Holder.Alone => "own"
-        Holder.Listed => "[own]"
+        Holder.Listed => match end {
+            // With another before it, which nobody sees.
+            End.Channel => "[channeled(3, Seen {{ ends: sync.Mutex([]) }}), own]"
+            End.Permit => "[permitted(3, Seen {{ ends: sync.Mutex([]) }}), own]"
+            _ => "[own]"
+        }
         Holder.Named => "[\"a\": own]"
         Holder.Optional => "some(own)"
         Holder.Variant => if self.chance(50) { "Held.One(own)" } else { "Held.Two(own, 2)" }
@@ -231,28 +407,128 @@ fn Writer.owner(mut self, name: String) {
         Holder.OptionShared => "some(Ref(own))"
         Holder.Closed => "shared"
     }
-    let (n, word) = (self.roll(9), if self.chance(40) { "var" } else { "let" })
+    let gives = end != End.Task and not holder.shares() and self.chance(30)
+    let empties = gives and holder == Holder.Listed
+    let after = leaves or gives and not empties
+    let word = if self.chance(40) { "var" } else { "let" }
     self.nested(
-        "fn {name}()",
+        "fn {name}(at: Int, seen: Seen): Int",
         (writer) {
-            writer.line("let (own, ends) = owned({n})")
+            if writer.chance(40) {
+                writer.line("defer seen.says(\"{name} before\", {after})")
+            }
+            writer.end(end)
             if holder == Holder.Closed {
                 writer.line("let one = Ref(own)")
                 writer.line("let shared: fn(): Int = () => one.value.n")
             }
             writer.line("{word} held = {holds}")
+            if end == End.Task {
+                // The task ends as its owner does, and is waited for then.
+                writer.line("defer gate.send(())")
+            }
+            if not gives and writer.chance(40) {
+                writer.line("defer seen.says(\"{name} after\", false)")
+            }
             for index in 0..2 + writer.roll(3) {
                 writer.looks(holder)
-                writer.line("console.println(\"{name} {index} {{ends.isClosed()}}\")")
+                writer.line("seen.says(\"{name} {index}\", false)")
             }
+            if empties {
+                return writer.emptied(name, way)
+            }
+            if gives {
+                writer.line("seen.says(\"{name} gone\", takes(held, seen, \"{name}\"))")
+            }
+            writer.left(way)
         },
     )
+    if self.chance(50) {
+        return name
+    }
+    self.nested(
+        "fn {name}By(at: Int, seen: Seen): Int",
+        (writer) {
+            writer.line("defer seen.says(\"{name} by\", {after})")
+            writer.line("{name}(at, seen)")
+        },
+    )
+    "{name}By"
+}
+
+/// The end, as a call gives it or through a `within`, whose block may fail, or
+/// cannot.
+fn Writer.end(mut self, end: End) {
+    let (maker, given) = match end {
+        End.Channel => ("channeled", "own")
+        End.Permit => ("permitted", "own")
+        End.File => ("filed", "own")
+        End.Task => ("started", "(own, gate)")
+    }
+    let call = "{maker}({self.roll(9)}, seen)"
+    if self.chance(75) {
+        self.line("let {given} = {call}")
+        return
+    }
+    let inside = match self.roll(3) {
+        0 => call
+        1 => "asked({call}, at)"
+        _ => "sure({call})"
+    }
+    self.nested(
+        "let {given} = match within time.minutes(1) {{ {inside} }}",
+        (writer) {
+            writer.line("ok(all) => all")
+            writer.line("err(_) => panic(\"late\")")
+        },
+    )
+}
+
+/// Leaves from inside a loop that takes each from the array, and has one left.
+fn Writer.emptied(mut self, name: String, way: Way) {
+    self.nested(
+        "for one in held",
+        (writer) {
+            writer.line("defer seen.says(\"{name} turn\", false)")
+            writer.line("console.println(\"{{one.n}}\")")
+            let how = match way {
+                Way.Returns => "return at"
+                Way.Loops => "break"
+                Way.Panics => "panic(\"leaves\")"
+                Way.Overflows => "return at + 9_223_372_036_854_775_807"
+                Way.Misses => "return [1, 2][at * 9]"
+                Way.Never => "process.exit(0)"
+            }
+            writer.nested("if at > 0", inner => inner.line(how))
+        },
+    )
+    self.line("at")
+}
+
+/// The last of a function that gives a number: `at` is 1 or more.
+fn Writer.left(mut self, way: Way) {
+    match way {
+        Way.Returns => {
+            let more = self.roll(9)
+            self.line("at + {more}")
+        }
+        Way.Loops => self.nested(
+            "for",
+            (writer) {
+                writer.nested("if at > 0", inner => inner.line("return at"))
+            },
+        )
+        Way.Panics => self.line("panic(\"leaves\")")
+        Way.Overflows => self.line("at + 9_223_372_036_854_775_807")
+        Way.Misses => self.line("[1, 2][at * 9]")
+        Way.Never => self.line("process.exit(0)")
+    }
 }
 
 /// Looks at what holds the end, or at a copy of it in a block.
 fn Writer.looks(mut self, holder: Holder) {
     match self.roll(4) {
-        0 => self.nested("if not ends.isClosed()", writer => writer.copied(holder))
+        0 => self.nested("if at > 0", writer => writer.copied(holder))
         1 => self.nested("for _ in 0..2", writer => writer.copied(holder))
         _ => self.look(holder, "held")
     }
@@ -260,15 +536,13 @@ fn Writer.looks(mut self, holder: Holder) {
 
 /// Only what shares the end has a copy: the rest is looked at where it is.
 fn Writer.copied(mut self, holder: Holder) {
-    match holder {
-        Holder.Shared | Holder.ListShared | Holder.OptionShared | Holder.Closed => {
-            let name = self.name("c")
-            let given = if self.chance(30) { "kept(held)" } else { "held" }
-            self.line("let {name} = {given}")
-            self.look(holder, name)
-        }
-        _ => self.look(holder, "held")
+    if not holder.shares() {
+        return self.look(holder, "held")
     }
+    let name = self.name("c")
+    let given = if self.chance(30) { "kept(held)" } else { "held" }
+    self.line("let {name} = {given}")
+    self.look(holder, name)
 }
 
 fn Writer.look(mut self, holder: Holder, name: String) {

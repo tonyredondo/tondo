@@ -77,6 +77,9 @@ type Writer = {
 
 const Prologue: String = r"""
     import std.console
+    import std.fs
+    import std.process
+    import std.sync
     import std.time
 
     fn quiet() {}
@@ -125,9 +128,9 @@ pub fn program(seed: Int): String {
     }
     var others = Writer { dice: random.Random.seeded(seed) }
     let calls = others.ends()
-    writer.main(calls)
+    writer.main(calls, others.last())
     let lines = others.lines.concat(writer.lines)
-    "{Prologue}\n{EndsPrologue}\n{lines.join("\n")}\n"
+    "{Prologue}\n{Expect}\n{EndsPrologue}\n{lines.join("\n")}\n"
 }
 
 fn Writer.roll(mut self, count: Int): Int {
@@ -554,7 +557,7 @@ fn Writer.gives(mut self, word: String, kind: Int, left: Int) {
     self.line(text)
 }
 
-fn Writer.main(mut self, first: Array[String]) {
+fn Writer.main(mut self, first: Array[String], last: Array[String]) {
     self.scope = []
     self.names = 0
     self.result = none
@@ -574,6 +577,9 @@ fn Writer.main(mut self, first: Array[String]) {
             }
             writer.prints()
             writer.prints()
+            for line in last {
+                writer.line(line)
+            }
         },
     )
 }

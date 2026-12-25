@@ -11,3 +11,19 @@ test aCleanupThatIsNotTheLastToOpenIsOutOfPlace {
     assert(misplaced("opens a\ncleans b") == none)
     assert(misplaced("opens a\nopens b\ncleans a") == none)
 }
+
+/// What a program says of itself is a fault in Debug too, and a panic of its
+/// own only once it said that it leaves for good.
+test whatAProgramSaysOfItselfIsJudged {
+    let ended = (code: Int, wrote: String, errors: String) {
+        Outcome { code, text: wrote, errors }.class()
+    }
+    assert(ended(0, "owner0 1 true\n", "") == "output")
+    assert(ended(0, "owner0 1 true\nwrong: owner0 1\n", "") == "ending")
+    let overflow = "panic[P0005]: "
+    assert(ended(101, "", overflow) == "exit")
+    assert(ended(101, "leaves for good\n", overflow) == "output")
+    assert(ended(101, "leaves for good\nwrong: last by\n", overflow) == "ending in a panic")
+    // A deadlock is never right.
+    assert(ended(101, "leaves for good\n", "panic[P0013]: ") == "exit")
+}

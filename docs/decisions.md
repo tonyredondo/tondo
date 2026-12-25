@@ -19308,10 +19308,18 @@ The generator writes the shapes that a fault needed, and no others:
 - code after an `if` that returns on both sides;
 - branches with a `defer` each, one in another or in a loop, left by a panic
   under a `recover` or by a deadline under a `within`;
-- what holds a channel's end, looked at by a `ref` binding or copied in a block,
-  and after each whether the end is closed.
+- what others see end, a channel, a permit, a task or a file, held alone or in
+  another value, looked at by a `ref` binding or copied in a block, and after
+  each look, from the function or from a `defer`, whether it has ended. The
+  function is left by a return, from a loop that has no other end, by a panic, an
+  overflow, an index out of bounds or `process.exit`, under a `recover` or with
+  nothing to stop it;
+- such an end given away: to a function, which has let go of it as it returns,
+  or to a `for` that takes each from an array and is left with one in it;
+- such an end got through a `within`, whose block may fail, cannot, or gives no
+  result.
 
-The last two are functions of their own, from dice of their own, that `main`
+The last four are functions of their own, from dice of their own, that `main`
 calls first: a seed gives the rest of its program as before.
 
 Debug is no reference for those cleanups: a4321effd mended a fault of the MIR
@@ -19335,10 +19343,25 @@ tried of those that lose an object with 296c82076; and the 19 with c7ead5aa8,
 what `pop` takes out. The wrong result that 714c371a7 mended, of a closure over
 what a call was lent, is not among them.
 
-Those were counted before the last two shapes. With them, 140 of seeds 1 to 200
-are wrong with 7157f07a5: 51 by another branch's cleanup, which Debug runs too
-in 50, and 89 by a channel that ends early. The first 346 are right with
-f50e508f3, which has both mends.
+Those were counted before the last four shapes, each of which finds a fault of
+its own. With them, 160 of seeds 1 to 200 are wrong with 7157f07a5: 46 by another
+branch's cleanup, which Debug runs too; 61 by an end that comes early, and 25 that
+do not end, as a task was let go of before its time; and 28 that the compiler
+cannot build, with a `within` whose block cannot fail (f6296ebb0). A channel, a
+permit, a task and a file each come early there, by every way out. What is given
+to a function was let go of by its caller (54fb120e0): with the commit before, 49
+of 200 programs that only have such owners say so, in Debug. What a `for` had left
+went before the `defer`s of its body (ba6fa87c2): 2 of 200, in Debug as well. What
+is got through a `within` whose block may fail stopped a debug `tondo` alone
+(a3b6a9d62). The first 547 from 20,000,001 are right with a0c332551.
+
+Whether an end came in its place is not left to the comparison: the program
+knows it, as the end is open while its owner runs and has come once the owner is
+left, but by a panic that nothing stops, which lets go of nothing. It writes
+`wrong:` and the place when it is not so, and that is a fault in any mode, Debug
+too. The reducer keeps the function that writes it as it is, or it would make
+any program one that says so. A `with` stands in the branches as well, which must
+have gone once they are left: it has found no older fault.
 
 A debug `tondo` checks the MIR after each pass, and a release one does not:
 to try a change to a pass, `--tondo` is better a debug one, which takes longer.

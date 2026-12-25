@@ -1,6 +1,7 @@
 /// Runs a program in Debug and in Release: what Debug does is what Release
 /// must do, where the heap check and the check of regions stop it at the
 /// first touch of memory that is gone.
+import programs.generate
 import std.fs
 import std.process
 import std.time
@@ -55,6 +56,10 @@ pub fn Bench.judge(self, program: String): Verdict ! (fs.FsError | process.Proce
 
 /// Whether a program fails as `fault` does.
 pub fn Bench.fails(self, program: String, fault: Fault): Bool ! (fs.FsError | process.ProcessError) {
+    // Without what tells a right end from a wrong one, any program says wrong.
+    if fault.class.startsWith("ending") and not program.contains(generate.Expect) {
+        return false
+    }
     match self.judged(program, modes().filter(mode => mode.name == fault.mode))? {
         Verdict.Wrong(other) => other.mode == fault.mode and other.class == fault.class
         _ => false
@@ -107,7 +112,12 @@ fn Bench.build(self, mode: Mode): Outcome ! process.ProcessError {
 }
 
 fn Bench.ran(self, mode: Mode): Outcome ! process.ProcessError {
-    let always = [("TONDO_RT_CHECK_LEAKS", "1"), ("TONDO_DUMP", "off"), ("TONDO_WORKERS", "2")]
+    let always = [
+        ("TONDO_RT_CHECK_LEAKS", "1"),
+        ("TONDO_DUMP", "off"),
+        ("TONDO_WORKERS", "2"),
+        ("TMPDIR", self.directory),
+    ]
     outcome("{self.directory}/{mode.name}", [], always.concat(mode.variables), time.seconds(30))
 }
 
@@ -147,8 +157,10 @@ fn broken(built: Outcome): Bool {
     built.code == Slow or built.errors.contains("panicked") or not built.errors.contains("error[")
 }
 
-/// How it ended. The one panic a program may end with is that of an index:
-/// any other end but 0 is a fault, also when every mode does the same.
+/// How it ended. A program may end with the panic of an index, and with one of
+/// its own or of a sum once it said that it leaves for good: any other end but
+/// 0 is a fault, also when every mode does the same, and so is what the program
+/// itself says is wrong.
 fn Outcome.class(self): String {
     if self.code == Slow {
         "hang"
@@ -158,13 +170,26 @@ fn Outcome.class(self): String {
         "fatal"
     } else if self.errors.contains("leaked") {
         "leak"
-    } else if self.code != 0 and (self.code != 101 or not self.errors.contains("panic[P0001]: ")) {
+    } else if self.code != 0 and not self.panicked() {
         "exit"
+    } else if self.text.contains("wrong: ") {
+        // Apart, as what is right depends on it.
+        if self.code == 0 { "ending" } else { "ending in a panic" }
     } else if misplaced(self.text) != none {
         "cleanup"
     } else {
         "output"
     }
+}
+
+fn Outcome.panicked(self): Bool {
+    let codes = if self.text.contains("leaves for good\n") {
+        ["P0001", "P0005", "P0008"]
+    } else {
+        ["P0001"]
+    }
+    let errors = self.errors
+    self.code == 101 and codes.any(code => errors.contains("panic[{code}]: "))
 }
 
 /// The first line that a mode wrote and Debug did not.
@@ -206,7 +231,10 @@ fn misplaced(written: String): String? {
 
 fn Mode.fault(self, class: String, seen: Outcome): Fault {
     let words = ["fatal", "fault", "panic", "error", "freed", "leaked"]
-    var said = seen.errors.lines().filter(line => words.any(word => line.contains(word)))
+    let wrong = seen.text.lines().filter(line => line.startsWith("wrong: "))
+    var said = wrong.concat(
+        seen.errors.lines().filter(line => words.any(word => line.contains(word))),
+    )
     match misplaced(seen.text) {
         some(line) => said.insert(0, "`{line}` is out of its place")
         none => {}
