@@ -844,6 +844,12 @@ fn the_api_is_compared_on_every_target() {
     let (_, err, code) = tondo(&dir, &["check"]);
     assert!(code != 0 && err.contains("has no source file for macOS"), "{err}");
     assert!(err.contains("say in tondo.toml what the package runs on, with `systems = [\"linux\"]`"), "{err}");
+    // Files of two systems, each for one architecture, leave out a pair alone,
+    // which nothing in tondo.toml says.
+    std::fs::rename(dir.join("src/watch_linux.to"), dir.join("src/watch_linux_x64.to")).unwrap();
+    write("src/watch_macos_arm64.to", "pub fn name(): Int {\n    1\n}\n");
+    let (_, err, code) = tondo(&dir, &["check"]);
+    assert!(code != 0 && err.contains("has no source file for") && !err.contains("tondo.toml"), "{err}");
 }
 
 /// Whether `name` and what a program declares under it is no matter of the

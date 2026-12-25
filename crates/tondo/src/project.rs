@@ -245,14 +245,16 @@ pub fn sources(dir: &Path, name: &str, target: Option<Target>) -> Result<(Vec<Pr
         if archs.len() < Arch::ALL.len() {
             lines.push(format!("`architectures = [{}]`", named(archs)));
         }
-        if !lines.is_empty() {
-            return Err(format!(
-                "{} has no source file for {}, as the names of its files say others: say in tondo.toml what the package runs on, with {}",
-                root_dir.display(),
-                target.shown(),
-                lines.join(" and ")
-            ));
-        }
+        // Names that leave out a pair alone, as Linux on arm64, have no line.
+        let says = match lines.is_empty() {
+            true => String::new(),
+            false => format!(": say in tondo.toml what the package runs on, with {}", lines.join(" and ")),
+        };
+        return Err(format!(
+            "{} has no source file for {}, as the names of its files say others{says}",
+            root_dir.display(),
+            target.shown(),
+        ));
     }
     if paths.is_empty() {
         return Err(format!("{} has no source files", root_dir.display()));
