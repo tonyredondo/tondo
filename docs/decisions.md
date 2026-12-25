@@ -15224,7 +15224,10 @@ what follows the `within` of a `defer` is code as any other, and leaves no
 time. Nothing cancels a task whose own panic ends the program, but a signal
 and the report of a deadlock of a test's virtual clock: not the end of the
 function that started it, `main`'s too, nor another panic. It unwinds
-already, and time alone bounds its own waits. So a program in which one of
+already, and time alone bounds its own waits. That is so from the panic on,
+before its report, which with a dump is long enough for a second task to fail
+from the same cause: marked after it, the first was cancelled as any other,
+and its cleanups lost what they were saving. So a program in which one of
 them never ends may last five seconds past the last `within` of the others,
 where it could end as soon as they do: from outside, a cleanup that hangs and
 one that is about to go on look the same.

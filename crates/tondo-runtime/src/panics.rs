@@ -740,6 +740,7 @@ pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
         crate::tasks::attend(true);
         return;
     }
+    crate::tasks::panics_for_good();
     tell_the_end(record);
     crate::tasks::ends_in_panic();
     run_cleanups();
@@ -1422,6 +1423,10 @@ pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: 
     // `testing.failNow` reports as a failed assertion, which no `recover` stops.
     if code == panics::FAIL_NOW {
         code = 7;
+    }
+    // A test's skip is no panic: what ends the program cancels its cleanups.
+    if code != testing::SKIP {
+        tasks::panics_for_good();
     }
     flush_before_errors();
     terminal::give_back();

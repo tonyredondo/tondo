@@ -1743,6 +1743,124 @@ fn a_second_panic_leaves_the_cleanup_of_the_first() {
     assert!(lost.is_empty(), "{} runs lost what the cleanup saves: {lost:#?}", lost.len());
 }
 
+/// A task that panicked reports it, for as long as the test does not read it,
+/// and meanwhile the end of another's panic cancels the tasks.
+const REPORT_UNDER_WAY: &str = r#"import std.console
+import std.env
+import std.time
+
+/// Belongs to the `recover` it was started in, and panics once that ended.
+fn bad(gate: Receiver[Int], said: String): Int {
+    _ = gate.receive()
+    panic(said)
+}
+
+/// Panics, itself or with what a task it waits for panicked with. The report
+/// is longer than a pipe holds, and so lasts until the test reads it.
+fn held(go: Receiver[Int], saved: Sender[Int], own: Bool) {
+    let said = "the held one, ".repeat(100000)
+    let (give, gate) = channel[Int](1)
+    let jobs = if own { [] } else { recover { [spawn bad(gate, said)] } ?? [] }
+    _ = go.receive()
+    // Last: the program has the time that `tells` holds until then.
+    defer {
+        saved.send(1)
+    }
+    defer {
+        // A wait, where a cancel that came before lands.
+        time.sleep(time.milliseconds(1))
+        console.println("saved")
+    }
+    if own {
+        panic(said)
+    }
+    give.send(1)
+    _ = jobs.wait()
+}
+
+/// Says that the program cancels its tasks, as it is one of them, and the last
+/// that started, and leaves it the time that the others take.
+fn tells(ready: Sender[Int], saved: Receiver[Int]) {
+    defer {
+        _ =
+            within time.minutes(5) {
+                console.println("cancelled")
+                _ = console.flush()
+                _ = saved.receive()
+            }
+    }
+    ready.send(1)
+    time.sleep(time.minutes(10))
+}
+
+/// Panics first, and cancels the others once the test says so.
+fn main() {
+    let (go, gone) = channel[Int](1)
+    let (ready, started) = channel[Int](1)
+    let (saved, all) = channel[Int](1)
+    spawn detached held(gone, saved, env.args()[0] == "own")
+    spawn detached tells(ready, all)
+    _ = started.receive()
+    defer {
+        go.send(1)
+        _ = within time.minutes(5) { console.readLine() }
+    }
+    panic("the one that ends the program")
+}
+"#;
+
+/// The task ends with its panic from before the report, not from after it: the
+/// other's does not cancel it, and its cleanup goes on (language 11.11).
+#[test]
+fn a_panic_while_another_is_reported_leaves_its_cleanup() {
+    use std::io::{BufRead, Read, Write};
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-report-under-way");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("held.to"), REPORT_UNDER_WAY).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "held.to", "--output", "held"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut lost = Vec::new();
+    for whose in ["own", "waited"] {
+        for workers in ["2", "4"] {
+            let mut child = common::Started::new(
+                common::command(dir.join("held"))
+                    .arg(whose)
+                    .env("TONDO_WORKERS", workers)
+                    .env("TONDO_DUMP", "off")
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
+            let mut errors = child.stderr.take().unwrap();
+            let mut told = Vec::new();
+            while !String::from_utf8_lossy(&told).contains("the held one") {
+                let mut some = [0; 4096];
+                let read = errors.read(&mut some).unwrap();
+                assert!(read > 0, "{whose} {workers}: {}", String::from_utf8_lossy(&told));
+                told.extend_from_slice(&some[..read]);
+            }
+            child.stdin.take().unwrap().write_all(b"go\n").unwrap();
+            let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
+            let mut said = String::new();
+            output.read_line(&mut said).unwrap();
+            assert_eq!(said, "cancelled\n", "{whose} {workers}");
+            // The report goes on, and then the cleanup.
+            errors.read_to_end(&mut told).unwrap();
+            output.read_to_string(&mut said).unwrap();
+            assert_eq!(common::ended(child.take(), whose).status.code(), Some(101), "{whose} {workers}");
+            if said != "cancelled\nsaved\n" {
+                lost.push(format!("{whose} {workers}"));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} runs lost what the cleanup saves: {lost:#?}", lost.len());
+}
+
 /// A detached task gives a file whose last bytes the system does not take yet,
 /// alone or before the `Join` of a task that panicked.
 const GIVES: &str = r#"import std.console

@@ -231,12 +231,18 @@ pub(crate) fn end_all(status: i32) -> ! {
 }
 
 /// The panic of the running task ends the program: nothing but a signal
-/// cancels the task from here on, and its cleanups, which come next, have
-/// their time (`count_down`).
-pub(crate) fn ends_in_panic() {
+/// cancels the task from here on. Said before the panic is reported, which
+/// takes its time, as with a dump, and in which another's may end the program.
+pub(crate) fn panics_for_good() {
     if let Some(task) = unsafe { current().as_ref() } {
         task.ends.store(true, Ordering::SeqCst);
     }
+}
+
+/// The panic of the running task is reported, and its cleanups, which come
+/// next, have their time (`count_down`).
+pub(crate) fn ends_in_panic() {
+    panics_for_good();
     count_down(crate::PANIC_EXIT_CODE);
 }
 
