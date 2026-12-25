@@ -20174,3 +20174,12 @@ What reflection gives stays as it was: it reads a value for a program that asked
 for it, and says what is secret (`TypeInfo.secret()`). What the library shows
 through it asks: `cli.tree` and `table` did, and the help of `cli.parse` does
 now, which wrote the default of a `@secret` option.
+
+So do the errors of `cli.parse`, which quoted what they could not read: `--pin`
+names the option, and `<secret>` stands for the value, from the line, the
+environment or a default. One of an array is told by its place, `--pins[1]`, as
+its text is what told it from the others. What follows the value of a secret
+option and nothing reads may be the rest of that value, cut at a space the shell
+saw, so the error says after which option it is and not what it is; and an
+option where a command has none is named without the value it carries, as it may
+be a secret one of another command.

@@ -263,7 +263,7 @@ type Spec = {
     positional: Bool
     /// `@cli.Rest`: what the command does not read.
     rest: Bool
-    /// `@secret`, or of a secret type: the help hides its default.
+    /// `@secret`: neither the help nor an error shows a value of it.
     secret: Bool
     info: __reflect.TypeInfo
 }
@@ -334,6 +334,11 @@ fn element(spec: Spec): __reflect.TypeInfo {
     }
 }
 
+/// Whether its values are secret, by the field or by their type.
+fn hides(spec: Spec): Bool {
+    spec.secret or element(spec).secret()
+}
+
 /// Whether an enum is a choice of values: none of its variants has data.
 fn choices(info: __reflect.TypeInfo): Bool {
     info.variants().all(variant => variant.payloadKind() == __reflect.VariantPayloadKind.Unit)
@@ -348,7 +353,7 @@ fn valueOf(info: __reflect.TypeInfo, args: Array[String], path: String): __refle
     match info.kind() {
         __reflect.TypeKind.Enum => {
             var lifted: Map[String, Array[String]] = [:]
-            subcommand(info, args, path, [], var lifted)?
+            subcommand(info, args, path, [], var lifted, none)?
         }
         __reflect.TypeKind.Record => {
             var lifted: Map[String, Array[String]] = [:]
@@ -360,12 +365,14 @@ fn valueOf(info: __reflect.TypeInfo, args: Array[String], path: String): __refle
 
 /// The subcommand the arguments start with, and what it reads of the rest;
 /// the options of the commands around it that come after it go to `lifted`.
+/// `after` is the secret option right before it, if any.
 fn subcommand(
     info: __reflect.TypeInfo,
     args: Array[String],
     path: String,
     outer: Array[Spec],
     lifted: var Map[String, Array[String]],
+    after: String?,
 ): __reflect.Value ! CliError {
     let usage = commandsUsage(info, path)
     let first = match args.first() {
@@ -379,7 +386,10 @@ fn subcommand(
     let names = variants.map(variant => kebab(variant.name()))
     let chosen = match variants.find(variant => kebab(variant.name()) == first) {
         some(chosen) => chosen
-        none => fail usageError(path, "unknown command `{first}`{suggested(first, names)}", usage)
+        none => {
+            let unknown = unread("unknown command", first, after)
+            fail usageError(path, "{unknown}{suggested(first, names)}", usage)
+        }
     }
     let rest = args.drop(1)
     let inner = "{path} {first}"
@@ -391,7 +401,7 @@ fn subcommand(
             if not rest.isEmpty() {
                 fail usageError(
                     inner,
-                    "`{first}` takes nothing more, and found `{rest[0]}`",
+                    "`{first}` takes nothing more, and found `{withoutValue(rest[0])}`",
                     "Usage: {inner}\n",
                 )
             }
@@ -418,7 +428,8 @@ fn subcommand(
                         members(parts[0].fields(), docs, rest, inner, outer, var lifted)?,
                     )
                 }
-                __reflect.TypeKind.Enum => subcommand(parts[0], rest, inner, outer, var lifted)?
+                __reflect.TypeKind.Enum =>
+                    subcommand(parts[0], rest, inner, outer, var lifted, none)?
                 _ => panic(
                     "std.cli reads the payload of `{chosen.name()}` when it is one record or one enum",
                 )
@@ -451,9 +462,15 @@ fn members(
     var position = 0
     var index = 0
     var plain = false
+    // The secret option or argument whose value was the last thing read.
+    var last: String? = none
+    // The arguments read right after one.
+    var followed = Set[String]()
     for index < args.length() {
         let arg = args[index]
         index += 1
+        let after = last
+        last = none
         if not plain and (arg == "-h" or arg == "--help") {
             fail CliError { message: recordHelp(specs.concat(shared), docs, path), help: true }
         }
@@ -491,6 +508,7 @@ fn members(
                     }
                 }
             }
+            last = secretName(spec)
             let value = match (arityOf(spec), inline) {
                 (_, some(value)) => value
                 (Arity.Flag, none) => "true"
@@ -534,6 +552,7 @@ fn members(
                         none => fail usageError(path, "unknown option `-{letter}`", usage)
                     }
                 }
+                last = secretName(spec)
                 if arityOf(spec) == Arity.Flag {
                     if owner {
                         written[spec.field] = (written.get(spec.field) ?? []).concat(["true"])
@@ -569,7 +588,7 @@ fn members(
                 written[passed.field] = (written.get(passed.field) ?? []).concat([arg])
                 continue
             }
-            (none, none) => fail usageError(path, "unexpected argument `{arg}`", usage)
+            (none, none) => fail usageError(path, unread("unexpected argument", arg, after), usage)
         }
         if arityOf(spec) == Arity.Commands {
             // Its options may come after it too.
@@ -580,9 +599,16 @@ fn members(
                     path,
                     options.concat(shared),
                     var written,
+                    after,
                 )?
             index = args.length()
             continue
+        }
+        last = secretName(spec)
+        if after.isSome() {
+            followed.insert(spec.field)
+            // The next may be more of the same value.
+            last = after
         }
         written[spec.field] = (written.get(spec.field) ?? []).concat([arg])
         if arityOf(spec) != Arity.Many {
@@ -610,26 +636,32 @@ fn members(
         if texts.isEmpty() and spec.fallback.isSome() {
             continue
         }
-        let shown = if spec.positional { "<{spec.name}>" } else { "--{spec.name}" }
+        let shown = shownName(spec)
+        let hide = hides(spec) or spec.field in followed
         match arityOf(spec) {
             Arity.Flag => {
                 let value = texts.last() ?? "false"
-                found[spec.field] = typed(spec.info, value, shown, path, usage)?
+                found[spec.field] = typed(spec.info, value, hide, shown, path, usage)?
             }
             Arity.Optional => match texts.last() {
-                some(value) => found[spec.field] = typed(element(spec), value, shown, path, usage)?
+                some(value) => {
+                    found[spec.field] = typed(element(spec), value, hide, shown, path, usage)?
+                }
                 none => {}
             }
             Arity.Many => {
                 var items: Array[__reflect.Value] = []
-                for value in texts {
-                    items.push(typed(element(spec), value, shown, path, usage)?)
+                for (place, value) in texts.enumerate() {
+                    // The place of one whose value is not told.
+                    let at = if hide { "{shown}[{place}]" } else { shown }
+                    items.push(typed(element(spec), value, hide, at, path, usage)?)
                 }
                 found[spec.field] = __shapes.sequence(items)
             }
             Arity.Commands => fail usageError(path, "a command is missing", usage)
             Arity.One => match texts.last() {
-                some(value) => found[spec.field] = typed(spec.info, value, shown, path, usage)?
+                some(value) => found[spec.field] =
+                    typed(spec.info, value, hide, shown, path, usage)?
                 none => fail usageError(path, "`{shown}` is missing", usage)
             }
         }
@@ -643,18 +675,58 @@ fn members(
     found
 }
 
-/// The value of a type that a text of the command line writes.
+/// An option or an argument as an error names it.
+fn shownName(spec: Spec): String {
+    if spec.positional { "<{spec.name}>" } else { "--{spec.name}" }
+}
+
+/// That name, of a secret one.
+fn secretName(spec: Spec): String? {
+    if hides(spec) { shownName(spec) } else { none }
+}
+
+/// What to say of an argument nothing reads. After the value of a secret
+/// option it may be the rest of that value, cut at a space.
+fn unread(what: String, arg: String, after: String?): String {
+    match after {
+        some(name) => "{what} after `{name}`, whose value goes in quotes if it has spaces"
+        none => "{what} `{withoutValue(arg)}`"
+    }
+}
+
+/// An argument, or of an option in a place that has none so called, only its
+/// name: it may be a secret one of another command.
+fn withoutValue(arg: String): String {
+    let letter = arg.get(1).map(c => not c.isDigit()) ?? false
+    if arg.startsWith("--") {
+        arg.split("=")[0]
+    } else if arg.startsWith("-") and letter {
+        arg.slice(0, 2) ?? arg
+    } else {
+        arg
+    }
+}
+
+/// The value of a type that a text of the command line writes. An error does
+/// not show the text of one that is to `hide`, or of a secret type.
 fn typed(
     info: __reflect.TypeInfo,
     written: String,
+    hide: Bool,
     shown: String,
     path: String,
     usage: String,
 ): __reflect.Value ! CliError {
+    let hidden = hide or info.secret()
+    let found = if hidden { "<secret>" } else { written }
     match info.kind() {
         __reflect.TypeKind.Primitive(kind) => match __shapes.scalar(kind, written) {
             ok(value) => value
-            err(problem) => fail usageError(path, "{shown}: {problem}", usage)
+            err(_) => fail usageError(
+                path,
+                "{shown}: `{found}` is not {__shapes.primitive(kind)}",
+                usage,
+            )
         }
         __reflect.TypeKind.Enum if choices(info) => {
             let names = info.variants().map(variant => kebab(variant.name()))
@@ -662,20 +734,20 @@ fn typed(
                 some(variant) => __shapes.variant(variant.name(), [:], [])
                 none => fail usageError(
                     path,
-                    "{shown}: `{written}` is not one of {names.join(", ")}",
+                    "{shown}: `{found}` is not one of {names.join(", ")}",
                     usage,
                 )
             }
         }
         __reflect.TypeKind.Newtype => match info.underlying() {
-            some(inner) => typed(inner, written, shown, path, usage)?
+            some(inner) => typed(inner, written, hidden, shown, path, usage)?
             none => panic("std.cli cannot read a `{info}`")
         }
         _ if "{info}" == "time.Duration" => match __time.parseDuration(written) {
             ok(duration) => __reflect.valueOf(duration)
             err(_) => fail usageError(
                 path,
-                "{shown}: `{written}` is not a duration, as `30s`, `1m30s` or `250ms`",
+                "{shown}: `{found}` is not a duration, as `30s`, `1m30s` or `250ms`",
                 usage,
             )
         }
@@ -851,7 +923,7 @@ fn details(spec: Spec): String {
         (none, some(value)) if not spec.secret and "{value}" == "none" => {
             written = "{written} [default: none]"
         }
-        _ if spec.secret or values.secret() => written = "{written} [default: <secret>]"
+        _ if hides(spec) => written = "{written} [default: <secret>]"
         (some(value), _) => written = "{written} [default: {value}]"
         (none, some(value)) => written = "{written} [default: {asTyped(value)}]"
     }

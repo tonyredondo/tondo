@@ -55,6 +55,8 @@ error: unknown option `--port`; did you mean `--target`?
 - A field's default is the option's, and the help shows it, as `<secret>`
   when the field or its type is `@secret`. `env` names variables of the
   environment to read before the default.
+- An error names the option and quotes what it could not read, but for a
+  `@secret` one: ``--pin: `<secret>` is not an integer``.
 - [`parse`](#parse) reads the program's own arguments, prints the help for
   `-h`, and on a wrong line prints what is wrong and ends with status 2.
   [`parseArgs`](#parseargs) gives the error instead, as above.
