@@ -761,10 +761,10 @@ fn tell_the_end(record: Box<Record>) {
 /// more, as one that a dead cycle held (16.7): it ends the program, as it
 /// would where the `Join` was let go of, but in no task: the task that runs
 /// here, if one does, has nothing to do with it, and is cancelled as every
-/// other is.
+/// other is, or goes on where they do.
 pub(crate) fn nobodys(record: Box<Record>) {
     tell_the_end(record);
-    crate::tasks::abandon_all(crate::PANIC_EXIT_CODE);
+    crate::tasks::abandon_from_any(crate::PANIC_EXIT_CODE);
 }
 
 /// Whether the running task runs the cleanups of a frame a panic unwinds.

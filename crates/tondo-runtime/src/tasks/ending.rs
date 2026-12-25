@@ -422,6 +422,17 @@ pub(crate) fn abandon_all(status: i32) {
     }
 }
 
+/// Ends the program with `status` for what is not of the task that runs here,
+/// if one does: that one is cancelled as every other is, or goes on as those
+/// that started since another panic or signal ended the program (`end_with`).
+pub(crate) fn abandon_from_any(status: i32) {
+    let since = |task: &Task| task.late.load(Ordering::SeqCst) & NO_TIME != 0;
+    match unsafe { current().as_ref() } {
+        Some(task) if since(task) => abandon(status),
+        _ => abandon_all(status),
+    }
+}
+
 /// When the main task has finished after a panic: waits for the other
 /// tasks to run their cleanups, and gives the panic's exit status.
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
