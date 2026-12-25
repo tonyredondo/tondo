@@ -1,3 +1,3 @@
 pub fn spent(limit: time.Duration): String {
-    "{time.milliseconds(7)} {clock.now()} {limit}"
+    "{time.milliseconds(7)} {clock.Atomic(2).load()} {limit}"
 }

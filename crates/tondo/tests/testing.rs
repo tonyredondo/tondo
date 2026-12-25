@@ -2002,6 +2002,48 @@ fn fix_takes_out_a_second_import() {
     assert_eq!(std::fs::read_to_string(&script).unwrap(), format!("{imports}{body}"));
 }
 
+/// A module of the package comes before the standard one of its name, for a
+/// type as for a value, so that a file never gets both; and a name that is
+/// only another file's `as` is no import where the module has not what
+/// follows it.
+#[test]
+fn fix_imports_the_packages_own_module_first() {
+    let dir = project("own-first", "");
+    let write = |path: &str, text: &str| {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(path), text).unwrap();
+    };
+    let own = "pub type Value = { n: Int }\n\npub fn make(n: Int): Value {\n    Value { n }\n}\n";
+    write("src/json/json.to", own);
+    write("src/time/time.to", own);
+    write("src/typed/typed.to", "pub fn shown(v: time.Value): String {\n    \"{v.n}\"\n}\n");
+    let both = "pub fn shown(v: json.Value): String {\n    \"{v.n + json.make(1).n}\"\n}\n";
+    write("src/work/work.to", both);
+    let main = "import app.json\nimport app.time\nimport app.typed\nimport app.work\nimport std.console\n\n\
+                fn main() {\n    console.println(\"{work.shown(json.make(3))} {typed.shown(time.make(5))}\")\n}\n";
+    write("src/main.to", main);
+    let (_, stderr, _) = tondo(&dir, &["check"]);
+    assert!(
+        stderr.contains("unknown type `time.Value`; `time` is the module `app.time`: add `import app.time`"),
+        "{stderr}"
+    );
+    let (stdout, stderr, status) = tondo(&dir, &["fix"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let fixed = std::fs::read_to_string(dir.join("src/work/work.to")).unwrap();
+    assert_eq!(fixed.matches("import ").count(), 1, "{fixed}");
+    let (stdout, stderr, status) = tondo(&dir, &["run"]);
+    assert_eq!((stdout.as_str(), status), ("4 5\n", 0), "{stderr}");
+
+    write("src/work/work.to", "pub fn next(text: String): Int {\n    s.length()\n}\n");
+    let main = "import app.work\nimport std.console\nimport std.sync as s\n\nfn main() {\n    \
+                console.println(\"{s.Atomic(work.next(\"abc\")).load()}\")\n}\n";
+    write("src/main.to", main);
+    let (_, stderr, status) = tondo(&dir, &["fix"]);
+    assert_ne!(status, 0, "{stderr}");
+    let kept = std::fs::read_to_string(dir.join("src/work/work.to")).unwrap();
+    assert!(!kept.contains("import"), "{kept}");
+}
+
 /// What a package declares is reached by its name whatever kind it is, a
 /// type called as one of the prelude's too.
 #[test]

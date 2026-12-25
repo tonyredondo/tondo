@@ -1487,26 +1487,48 @@ impl<'a> Checker<'a> {
         self.fix_import(&import, span);
     }
 
-    /// What to import for `name` to be a module in the file of `at`, which
-    /// has no such import: the standard module so called, or what another
-    /// file of the program imports by that name, `std.time as clock`.
+    /// What to import for `name`, written at `at`, to be a module in its file,
+    /// which has no such import: the package's own module so called, the
+    /// standard one, or what another file of the package imports by that name,
+    /// `std.time as clock`, if it has what `name.` goes on with.
     pub(super) fn unimported(&self, name: &str, at: Span) -> Option<String> {
+        let file = self.sources.file_of(at.start);
+        let package = |module: &str| module.split('.').next().map(str::to_string);
+        let called: Vec<String> = self
+            .module_paths
+            .iter()
+            .filter(|p| p.first().is_some_and(|first| first != "std") && p.last().is_some_and(|last| last == name))
+            .map(|p| p.join("."))
+            .filter(|path| *path != file.module)
+            .collect();
+        if let Some(own) = called.iter().find(|path| package(path) == package(&file.module)) {
+            return Some(own.clone());
+        }
         let standard = format!("std.{name}");
         if crate::api::standard_modules().contains(&standard) {
-            let known = self.imported(at, &standard) && self.imported_as(at, &standard) == name;
+            let known = file.imports(&standard) && file.imported_as(&standard) == name;
             return (!known).then_some(standard);
         }
-        let elsewhere = self.names.keys().filter_map(|key| crate::modules::marked(key));
-        let path = elsewhere.filter(|&(alias, _)| alias == name).map(|(_, path)| path).min()?;
-        (!path.starts_with("std.internal.")).then(|| format!("{path} as {name}"))
+        if let Some(other) = called.first() {
+            return Some(other.clone());
+        }
+        let after = file.text[(at.start - file.base) as usize..].strip_prefix(name)?.strip_prefix('.')?;
+        let member = after.split(|c: char| !(c.is_alphanumeric() || c == '_')).next()?;
+        let own = |f: &&crate::source::SourceFile| package(&f.module) == package(&file.module);
+        let path = crate::api::standard_modules()
+            .into_iter()
+            .find(|path| self.sources.files().filter(own).any(|f| f.imports(path) && f.imported_as(path) == name))?;
+        crate::api::declared(&crate::api::standard(&path)?, member)?;
+        Some(format!("{path} as {name}"))
     }
 
     fn import_hint(name: &str, import: &str) -> String {
-        match import.contains(' ') {
-            false => format!("`{name}` is a standard module: add `import {import}` at the top of the file"),
-            true => {
-                format!("another file imports `{name}`, for itself alone: add `import {import}` at the top of this one")
-            }
+        if import.contains(' ') {
+            format!("another file imports `{name}`, for itself alone: add `import {import}` at the top of this one")
+        } else if import.starts_with("std.") {
+            format!("`{name}` is a standard module: add `import {import}` at the top of the file")
+        } else {
+            format!("`{name}` is the module `{import}`: add `import {import}` at the top of the file")
         }
     }
 
@@ -1566,14 +1588,7 @@ impl<'a> Checker<'a> {
         if self.declared_by_root("name", name, span) {
             return;
         }
-        // A module of the program this file does not import.
         let here = self.sources.file_of(span.start).module.clone();
-        let module = self
-            .module_paths
-            .iter()
-            .filter(|p| p.first().is_some_and(|first| first != "std") && p.last().is_some_and(|last| last == name))
-            .map(|p| p.join("."))
-            .find(|path| *path != here);
         let unimported = self.unimported(name, span);
         let hint = match name {
             "Some" | "Ok" | "Err" => format!("Tondo writes `{}(...)`", name.to_lowercase()),
@@ -1678,13 +1693,6 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            _ if module.is_some() => {
-                format!(
-                    "`{name}` is the module `{}`: add `import {}` at the top of the file",
-                    module.as_deref().unwrap_or_default(),
-                    module.as_deref().unwrap_or_default()
-                )
-            }
             _ if self.script_bindings.iter().any(|bound| bound == name) => match self.scripting {
                 true => format!("the script declares `{name}` further down: a binding is seen from its `let` on"),
                 false => format!(
@@ -1771,10 +1779,9 @@ impl<'a> Checker<'a> {
         let owners = self.declaring(span, name);
         // A module of that name comes first, as in the hint: `json.encode`
         // wants `std.json` even where `cli.json` is a function.
-        let import = module.or(unimported);
         if let Some((safe, replacement)) = replacement {
             self.diags.fix(format!("write `{replacement}`"), safe, vec![(span, replacement)]);
-        } else if let Some(import) = import {
+        } else if let Some(import) = unimported {
             self.fix_import(&import, span);
         } else if !owners.is_empty() {
             // Each module that declares it, with its import when the file

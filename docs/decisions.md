@@ -20783,8 +20783,10 @@ declared result, a method that an `impl` lacks or the type of a hint, has the
 name that file gives the module, and its import when it lacks it.
 
 A program that leaned on it stops compiling: E1001 says which import to add,
-the one another file has with its `as` too, for a value and now for a type,
-and `tondo fix` writes it.
+for a value and now for a type, and `tondo fix` writes it. A module of the
+package itself comes first, `app.json` before `std.json`. A name that is only
+another file's `as` is offered where that file is the package's and the module
+has what follows the dot.
 
 So does one with `import std.time` twice in a file, which compiled: the second
 is E1002, as it was for a module written in Tondo, and `tondo fix` takes its
