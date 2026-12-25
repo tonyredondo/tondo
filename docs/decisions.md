@@ -20183,3 +20183,7 @@ option and nothing reads may be the rest of that value, cut at a space the shell
 saw, so the error says after which option it is and not what it is; and an
 option where a command has none is named without the value it carries, as it may
 be a secret one of another command.
+
+A release build keeps a record or a tuple by its parts, and its dump names them.
+It asked the record underneath whether to, so the parts of a `@secret` newtype
+of one were in the dump. It asks the type now, as the rest does.

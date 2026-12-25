@@ -239,10 +239,10 @@ fn leaf_names(types: &Types, node: &Node, name: &str) -> Vec<(Local, String)> {
     match node {
         Node::Leaf(local) => vec![(*local, name.to_string())],
         Node::Enum(..) => Vec::new(),
+        Node::Record(ty, _) if types.secret(*ty) => Vec::new(),
         Node::Record(ty, fields) => {
             let names: Vec<Option<String>> = match types.kind(types.repr(*ty)) {
                 TyKind::Adt(id) => match &types.adt(*id).kind {
-                    _ if types.adt(*id).secret => return Vec::new(),
                     crate::types::AdtKind::Record(declared) => {
                         declared.iter().map(|field| (!field.secret).then(|| field.name.clone())).collect()
                     }
@@ -265,11 +265,7 @@ fn leaf_names(types: &Types, node: &Node, name: &str) -> Vec<(Local, String)> {
 /// a secret type, nor of an enum.
 fn records(types: &Types, node: &Node, name: &str, (local, scope): (Local, Option<u32>), out: &mut Vec<Split>) {
     let Node::Record(ty, fields) = node else { return };
-    let secret = match types.kind(types.repr(*ty)) {
-        TyKind::Adt(id) => types.adt(*id).secret,
-        _ => false,
-    };
-    if secret {
+    if types.secret(*ty) {
         return;
     }
     out.push(Split { name: name.to_string(), ty: *ty, scope, local });

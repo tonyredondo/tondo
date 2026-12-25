@@ -10392,23 +10392,49 @@ fn what_is_secret_stays_out_of_dumps_and_the_debugger() {
         @secret\ntype Pair[T] = { first: T, second: T }\n\n\
         type User = { name: String, @secret password: String, token: Token, tokens: Array[Token] }\n\n\
         enum Login {\n    Anonymous,\n    Named { user: String, @secret pin: Int },\n}\n\n\
+        type Held = { user: String, code: Int }\n\n@secret\ntype Cred = Held\n\n@secret\ntype Both = (String, Int)\n\n\
+        @secret\ntype Code = Int\n\ntype Over = Cred\n\n\
         context Auth = {\n    who: String = \"nobody\"\n    @secret session: String = \"\"\n}\n\n\
-        fn work(user: User, _wrapped: Wrapped, pair: Pair[Int], login: Login) {\n    \
+        fn work(user: User, _wrapped: Wrapped, pair: Pair[Int], login: Login, cred: Cred, over: Over) {\n    \
         with Auth { who: \"ximena\", session: \"s3cr3t\" }\n    console.println(user.password)\n    \
         console.println(\"{pair.first}\")\n    \
-        if user.tokens.length() > 0 {\n        panic(\"stop here\")\n    }\n}\n\n\
-        fn main() {\n    let tail = \"ter2\"\n    let user = User { name: \"ximena\", password: \"hun{tail}\", \
+        if user.tokens.length() > 0 {\n        panic(\"stop here\")\n    }\n    \
+        console.println(\"{cred.value.code} {over.value.value.code}\")\n}\n\n\
+        fn main() {\n    let tail = \"ter2\"\n    \
+        let cred = Cred(Held { user: \"own{tail}\", code: 987650001 })\n    \
+        let both = Both((\"two{tail}\", 987650002))\n    let code = Code(987650003)\n    \
+        let over = Over(Cred(Held { user: \"over{tail}\", code: 987650004 }))\n    \
+        let user = User { name: \"ximena\", password: \"hun{tail}\", \
         token: Token(\"abc{tail}\"), tokens: [Token(\"k1{tail}\")] }\n    \
+        for item in [Cred(Held { user: \"item{tail}\", code: 987650005 }), cred] {\n        \
         work(user, Wrapped(Token(\"xyz{tail}\")), Pair { first: 1, second: 2 }, \
-        Login.Named { user: \"ximena\", pin: 987654321 })\n}\n";
+        Login.Named { user: \"ximena\", pin: 987654321 }, item, over)\n        \
+        console.println(item.value.user)\n    }\n    \
+        console.println(\"{cred.value.user} {cred.value.code} {both.value.0} {both.value.1} {code.value} {over.value.value.user}\")\n}\n";
     std::fs::write(dir.join("secret.to"), program).unwrap();
     let tondo = env!("CARGO_BIN_EXE_tondo");
     // The program itself sees its values.
     let ran = common::command(tondo).args(["run", "secret.to"]).current_dir(&dir).output().unwrap();
     assert!(String::from_utf8_lossy(&ran.stdout).contains("hunter2\n1\n"), "{ran:?}");
-    let leaks = |text: &str| {
-        ["hunter2", "s3cr3t", "987654321", "xyzter2", "abcter2", "k1ter2"].iter().any(|s| text.contains(s))
-    };
+    // `cred`, `both`, `item` and `over` are kept by their parts in a release build.
+    let secrets = [
+        "hunter2",
+        "s3cr3t",
+        "987654321",
+        "xyzter2",
+        "abcter2",
+        "k1ter2",
+        "ownter2",
+        "twoter2",
+        "987650001",
+        "987650002",
+        "987650003",
+        "987650004",
+        "987650005",
+        "overter2",
+        "itemter2",
+    ];
+    let leaks = |text: &str| secrets.iter().any(|s| text.contains(s));
     // In every build, and in the texts of a debug build's objects.
     for (name, flags) in [("release", &[][..]), ("debug", &["--debug"][..])] {
         let built = common::command(tondo)
