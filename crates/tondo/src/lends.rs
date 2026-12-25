@@ -4,10 +4,16 @@
 //! after, two atomic operations on the mutex for each update. A parameter
 //! lives for the whole call, as does a field of one, which inlining binds
 //! to a local of its own when it passes it on, so a copy of either that
-//! only lends it, to calls, which borrow their arguments, and to operations
-//! that take nothing, needs no reference of its own: its retain and its
-//! releases go. Only the program's functions, `fn` values and locks count
-//! as lending: an operation of the runtime may take what it is given.
+//! only lends it, to calls and to operations that take nothing, needs no
+//! reference of its own: its retain and its releases go. Only the program's
+//! functions, `fn` values and locks count as lending: an operation of the
+//! runtime may take what it is given.
+//!
+//! A function owns an argument that is not `Copy`, and one that `takes`
+//! chose, and lets go of it itself. The caller then never releases what it
+//! gave: it clears the one, and makes the other a copy of its own right
+//! before the call. So a copy that is released, and changed nowhere, was
+//! only lent.
 //!
 //! What it copies must change nowhere in the function: neither written,
 //! released, cleared, moved nor lent, nor a loan of the caller's place. The
@@ -165,10 +171,10 @@ fn lends_in(body: &mut Body, types: &Types, loans: &[Vec<bool>]) {
                                 }
                             }
                         }
-                        // The program's functions and `fn` values borrow their
-                        // arguments, and a lock borrows what it locks; what the
-                        // runtime does with others, as a channel's send, may
-                        // take them.
+                        // The program's functions and `fn` values borrow the
+                        // arguments that their caller releases, and a lock
+                        // borrows what it locks; what the runtime does with
+                        // others, as a channel's send, may take them.
                         Rvalue::Call(crate::hir::Callee::Fn(callee), operands) => {
                             let loaned = loans.get(callee.0 as usize);
                             let written = |index: usize| loaned.is_none_or(|l| l.get(index).copied().unwrap_or(false));
