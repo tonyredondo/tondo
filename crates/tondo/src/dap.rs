@@ -222,7 +222,23 @@ fn frame_of(id: u64) -> (u64, u64) {
 }
 
 impl Debuggee {
-    /// Forgets the references, as the program goes on.
+    /// The program went on, or elsewhere in its run, as the editor asked: from
+    /// then on it no longer stands at its entry for `configurationDone`.
+    fn went(&mut self) {
+        self.until = Until::Told;
+        self.forget();
+    }
+
+    /// Asks the program to go on, by `command`. Refused, it stands where it
+    /// did, at its entry too.
+    fn go(&mut self, command: &str) -> Result<(), String> {
+        self.forget();
+        self.ask(command)?;
+        self.until = Until::Told;
+        Ok(())
+    }
+
+    /// Forgets the references, as what they lead to is another.
     fn forget(&mut self) {
         self.handles.clear();
         self.forgotten += 1;
@@ -284,7 +300,7 @@ impl Debuggee {
         if let Some(replaying) = self.replaying.as_mut() {
             replaying.take_over(running);
         }
-        self.forget();
+        self.went();
         let stop = &stop["stopped"];
         self.after = Some(json!({ "reason": "step", "threadId": stop["task"], "allThreadsStopped": true,
             "description": stop["why"], "text": stop["why"] }));
@@ -296,8 +312,7 @@ impl Debuggee {
         self.keep();
         let tick = self.ask("tick")?["tick"].as_u64().unwrap_or(0);
         if to > tick {
-            self.forget();
-            return self.ask(&format!("seek {to}")).map(drop);
+            return self.go(&format!("seek {to}"));
         }
         self.adopt();
         let replaying = self.replaying.as_mut().expect("a replay");
@@ -1643,15 +1658,8 @@ fn handle(
             Ok(json!({ "breakpoints": set }))
         }
         "configurationDone" if program.until == Until::Told => Ok(json!({})),
-        "configurationDone" | "continue" => {
-            program.until = Until::Told;
-            program.forget();
-            program.ask("continue").map(|_| json!({ "allThreadsContinued": true }))
-        }
+        "configurationDone" | "continue" => program.go("continue").map(|()| json!({ "allThreadsContinued": true })),
         "next" | "stepIn" | "stepOut" => {
-            // A step before `configurationDone` goes on from the entry too.
-            program.until = Until::Told;
-            program.forget();
             let target = arguments["targetId"].as_u64().and_then(|id| program.targets.get(id as usize));
             let asked = match (command, target) {
                 ("next", _) => "next".to_string(),
@@ -1659,7 +1667,7 @@ fn handle(
                 ("stepIn", None) => "step".to_string(),
                 _ => "finish".to_string(),
             };
-            program.ask(&asked).map(|_| json!({}))
+            program.go(&asked).map(|()| json!({}))
         }
         // A live build's frame goes on at another line of its function:
         // each line is a target, which the move checks.
@@ -1674,7 +1682,7 @@ fn handle(
             let place = stack["stack"][0].as_str().unwrap_or_default().to_string();
             let pid = program.pid;
             crate::live::goto(pid, &mut |request| program.answer(request), &place, line)?;
-            program.forget();
+            program.went();
             Ok(json!({}))
         }
         // Back in the history `record` keeps: a line, or to the last line
@@ -1826,9 +1834,8 @@ fn handle(
                 program.take_over(running, session, &stop);
                 return Ok(json!({ "why": stop["stopped"]["why"], "at": at, "causes": causes }));
             }
-            program.forget();
             let value = program.ask(&format!("print {expression}"))?["value"].as_str().unwrap_or_default().to_string();
-            program.ask(&format!("why {expression}"))?;
+            program.go(&format!("why {expression}"))?;
             let stack = program.ask(&format!("stack {task}"))?;
             let at = stack["stack"][0].as_str().unwrap_or_default().to_string();
             let root = program.root.clone();
@@ -1836,9 +1843,7 @@ fn handle(
             Ok(json!({ "why": format!("`{expression}` became {value} on this line"), "at": at, "causes": causes }))
         }
         "stepBack" | "reverseContinue" => {
-            program.forget();
-            let asked = if command == "stepBack" { "back" } else { "reverse" };
-            program.ask(asked).map(|_| json!({}))
+            program.go(if command == "stepBack" { "back" } else { "reverse" }).map(|()| json!({}))
         }
         // The calls of the line a frame is at, which `stepIn` goes into.
         "stepInTargets" => {
@@ -1977,7 +1982,7 @@ fn handle(
             Some((_, 0)) | None => {
                 program.ask("restart")?;
                 // Refused, it stays stopped, with what the editor shows.
-                program.forget();
+                program.went();
                 Ok(json!({}))
             }
             Some(_) => Err("only the frame where the task stopped restarts".into()),

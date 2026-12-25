@@ -9898,9 +9898,10 @@ fn a_pause_before_main_holds_the_program_at_its_entry() {
     adapter.ask("disconnect", json!({ "terminateDebuggee": true }));
 }
 
-/// A step asked for before `configurationDone` goes on from the entry, and the
-/// program stands at its stop: `configurationDone` leaves it there, and a
-/// `pause` tells of no other entry.
+/// A step asked for before `configurationDone`, or a place of a recording to go
+/// to, goes on from the entry, and the program stands at its stop:
+/// `configurationDone` leaves it there, and a `pause` tells of no other entry.
+/// After one that is refused it goes on from the entry.
 #[test]
 fn a_step_before_the_configuration_is_done_goes_on_from_the_entry() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -9923,6 +9924,31 @@ fn a_step_before_the_configuration_is_done_goes_on_from_the_entry() {
     assert_eq!(stack["stackFrames"][0]["line"], 2, "{stack}");
     let entry = |event: &Value| event["event"] == "stopped" && event["body"]["reason"] == "entry";
     assert!(!adapter.events.iter().any(entry), "{:?}", adapter.events);
+    adapter.ask("disconnect", json!({ "terminateDebuggee": true }));
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "program": source, "cwd": dir, "live": true }));
+    // What is refused at the entry leaves the program there.
+    adapter.refused("goto", json!({ "threadId": 1, "targetId": 4 }));
+    adapter.refused("stepBack", json!({ "threadId": 1 }));
+    adapter.ask("configurationDone", json!({}));
+    adapter.until("terminated");
+    adapter.stop();
+    let recorded = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "--record", "rec", "steps.to"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(recorded.status.success(), "{recorded:?}");
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "replay": "rec", "cwd": dir }));
+    adapter.ask("seek", json!({ "tick": 3 }));
+    adapter.until("stopped");
+    let there = adapter.ask("stackTrace", json!({ "threadId": 1 }));
+    adapter.ask("configurationDone", json!({}));
+    let stack = adapter.ask("stackTrace", json!({ "threadId": 1 }));
+    assert_eq!(stack["stackFrames"][0]["line"], there["stackFrames"][0]["line"], "{there} {stack}");
     adapter.ask("disconnect", json!({ "terminateDebuggee": true }));
 }
 
