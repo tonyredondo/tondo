@@ -1574,8 +1574,11 @@ fn renames_where_a_binding_is_assigned() {
 #[test]
 fn renames_a_name_of_the_root_in_other_modules() {
     let main = "import app.steps\n\npub fn next(n: Int): Int {\n    n + 1\n}\n\n\
-        fn main() {\n    _ = next(steps.run(1))\n}\n";
-    let rules = "import app\n\npub fn all(n: Int): Int {\n    app.next(app.next(n))\n}\n";
+        fn main() {\n    _ = next(steps.run(1))\n}\n\n\
+        pub type Point = { x: Int, y: Int }\n\npub alias Place = Point\n";
+    let rules = "import app\n\npub fn all(n: Int): Int {\n    app.next(app.next(n))\n}\n\n\
+        pub fn moved(): Int {\n    let point = app.Point { x: 1, y: 2 }\n    let far = point with { x: 3 }\n    \
+        let other = app.Place { x: 4, y: 5 }\n    let app.Point { x, .. } = far\n    x + point.x + other.x\n}\n";
     let steps = "type Step = { next: fn(Int): Int }\n\nfn next(n: Int): Int {\n    n + 2\n}\n\n\
         pub fn run(n: Int): Int {\n    let step = Step { next }\n    let call = step.next\n    call(n)\n}\n";
     let dir = project(
@@ -1600,6 +1603,15 @@ fn renames_a_name_of_the_root_in_other_modules() {
     assert_eq!(changed[&rules].as_array().unwrap().len(), 2, "{changed}");
     assert_eq!(changed[&rules][0]["range"]["start"], json!({ "line": 3, "character": 8 }), "{changed}");
     assert!(changed[&steps].is_null(), "{changed}");
+
+    // A field, in the literals too, by the type's name or an alias of it, and
+    // in a pattern, whose binding keeps its name.
+    let changed = rename(&main, 10, 19);
+    let mut lines: Vec<u64> =
+        changed[&rules].as_array().unwrap().iter().map(|e| e["range"]["start"]["line"].as_u64().unwrap()).collect();
+    lines.sort();
+    assert_eq!(lines, [7, 8, 9, 10, 11, 11], "{changed}");
+    assert_eq!(changed[&main].as_array().unwrap().len(), 1, "{changed}");
 
     let changed = rename(&steps, 2, 3);
     let edits = changed[&steps].as_array().unwrap();

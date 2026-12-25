@@ -1923,6 +1923,30 @@ fn a_tests_own_names_are_not_its_packages() {
     assert_eq!(status, 0, "{stdout}{stderr}");
 }
 
+/// A package called as a module of the library, `regex`, has its own `Regex`,
+/// which its tests reach by that name and the library's checks leave alone.
+/// And one called `root`, the word that sets a type of the root's apart from
+/// one of the prelude's, as `Command` and `Key` are.
+#[test]
+fn a_package_called_as_a_name_of_the_toolchains() {
+    let regex = "pub type Regex = { text: String }\n\npub fn Regex.compile(pattern: String): Regex {\n    \
+        Regex { text: pattern }\n}\n\nfn main() {\n    _ = Regex.compile(\"b(\")\n}\n";
+    let regex_test = "import regex\n\ntest one {\n    assert(regex.Regex.compile(\"a(\").text == \"a(\")\n}\n";
+    let root = "pub type Command = { n: Int }\n\npub type Key = Int\n\nfn main() {}\n";
+    let root_test = "import root\n\ntest one {\n    let command = root.Command { n: 1 }\n    \
+        assert(command.n == 1 and root.Key(4) == root.Key(4))\n}\n";
+    for (name, main, test) in [("regex", regex, regex_test), ("root", root, root_test)] {
+        let dir = project(&format!("package-{name}"), "");
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(dir.join("tondo.toml"), format!("[package]\nname = \"{name}\"\n")).unwrap();
+        std::fs::write(dir.join("src/main.to"), main).unwrap();
+        std::fs::write(dir.join("tests/out_test.to"), test).unwrap();
+        let (stdout, stderr, status) = tondo(&dir, &["test"]);
+        assert_eq!(status, 0, "{name}: {stdout}{stderr}");
+        assert!(stdout.contains("1 passed"), "{name}: {stdout}");
+    }
+}
+
 /// What a package declares is reached by its name whatever kind it is, a
 /// type called as one of the prelude's too.
 #[test]

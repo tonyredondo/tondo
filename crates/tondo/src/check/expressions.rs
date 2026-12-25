@@ -1115,7 +1115,7 @@ impl<'a> Checker<'a> {
                 self.diags.error("E1501", init.name.span, message);
             }
         }
-        self.index_fields(Some(name.name.clone()), inits.iter().map(|i| (&i.name, i.shorthand())));
+        self.index_fields(self.index_type_name(ty), inits.iter().map(|i| (&i.name, i.shorthand())));
         let (ty, mut values, mut seen) = self.generic_fields(cx, ty, &fields, inits, expected, span);
         if self.types.c_layout(ty).is_some_and(|l| l.union) {
             return self.union_literal(cx, ty, values, span);

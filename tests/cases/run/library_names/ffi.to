@@ -1,0 +1,14 @@
+import std.console
+
+// As `regex.to`, with `std.ffi`'s `Guid`.
+type Guid = { text: String }
+
+fn Guid.parse(text: String): Guid {
+    Guid { text }
+}
+
+fn main() {
+    console.println(Guid.parse("one").text)
+}
+
+// expect-stdout: one

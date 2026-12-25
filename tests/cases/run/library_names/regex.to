@@ -1,0 +1,15 @@
+import std.console
+
+// A program called as a module of the library, and its type as one of that
+// module's: the checks of `std.regex.Regex` are not for this one.
+type Regex = { text: String }
+
+fn Regex.compile(pattern: String): Regex {
+    Regex { text: pattern }
+}
+
+fn main() {
+    console.println(Regex.compile("a(").text)
+}
+
+// expect-stdout: a(

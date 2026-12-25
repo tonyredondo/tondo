@@ -211,7 +211,11 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
 
     let module_paths = modules.iter().map(|m| m.path.clone()).collect();
     let paths: Vec<String> = modules.iter().map(|m| m.path.join(".")).collect();
-    let spelling = root_spelling(&paths[root], &prefixes, &decls[root]);
+    // How other modules' references to the root's declarations start: its path,
+    // as they are written, `app.next`, and a mark. No module's names start so,
+    // nor those of the library that the checker asks its tables for, whether
+    // the program has them or not: `regex.Regex`, and a root called `regex`.
+    let spelling = format!("{}{ROOT_MARK}", paths[root]);
     let unpublished = |values: &HashMap<String, bool>| {
         let private =
             values.iter().filter(|&(_, public)| !public).map(|(name, _)| (name.clone(), decls[root].starts[name]));
@@ -318,20 +322,8 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
     merged
 }
 
-/// How other modules' references to the root's declarations start: its path,
-/// as they are written, `app.next`. Where another module's names could be the
-/// same, as those of a dependency also called `app`, a mark sets it apart,
-/// which `Diagnostics::unmark` takes out of what the checker says.
-fn root_spelling(path: &str, prefixes: &[Option<String>], root: &Declarations) -> String {
-    let same = prefixes.iter().flatten().any(|prefix| match prefix.strip_prefix(path) {
-        Some("") => true,
-        Some(rest) => rest.strip_prefix('.').is_some_and(|rest| root.get(rest.split('.').next().unwrap()).is_some()),
-        None => false,
-    });
-    if same { format!("{path}{ROOT_MARK}") } else { path.to_string() }
-}
-
-/// What sets apart the spelling of the root from another module's names.
+/// What sets apart the spelling of the root from another module's names, which
+/// `Diagnostics::unmark` takes out of what the checker says.
 pub(crate) const ROOT_MARK: char = '\0';
 
 /// What each module writes to import the root, if its package may, and

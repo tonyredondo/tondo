@@ -1,0 +1,9 @@
+// A program called as `std.json`, whose own `Value` is not `json.Value`.
+type Value = { n: Int }
+
+fn main() {
+    let value = Value { n: 1 }
+    _ = value["a"]
+}
+
+// expect-error: E1102 cannot be indexed

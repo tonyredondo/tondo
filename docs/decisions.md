@@ -20717,10 +20717,12 @@ checked, and every place that goes on in another module's does it through it.
 What the linker resolved to the root's is spelled after its module, `app.next`,
 which only the tables read: no declaration is renamed, so a trace, a
 profile, a breakpoint and an export have the names they had, and a program
-without the clash compiles to the same bytes. Where a dependency's
-module could have that spelling too, as one also called `app`, a mark sets it
-apart, which no message shows. A shorthand that names a declaration is given
-its value by the linker.
+without the clash compiles to the same bytes. A mark in that spelling, which
+no message shows, sets it apart from every module's names: a dependency's also
+called `app`, and the library's, as the checker asks the tables for
+`regex.Regex` whether the program has it or not, and a root may be called
+`regex`, as any file `regex.to` is. A shorthand that names a declaration is
+given its value by the linker.
 
 To give the root's declarations its path, as the others', was the other way.
 Every tool shows and takes those names, a function of a program of one file
