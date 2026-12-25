@@ -1,8 +1,8 @@
 //! A repair leaves its file better than it was. Each one that `tondo check`
 //! offers in the projects of `tests/projects` is applied alone to a copy: the
 //! program then has fewer errors or none, and one of a warning gives it no
-//! error. One that accepts a warning asks for its reason, which no repair
-//! knows, so it is left out.
+//! error. Nor does one write an import that is refused. One that accepts a
+//! warning asks for its reason, which no repair knows, so it is left out.
 //!
 //! In two projects a name is not written as a message shows it.
 //! `written_names` has a dependency, types of the root, an alias and inner
@@ -86,7 +86,11 @@ fn each_fix(project: &Path) -> (usize, Vec<String>) {
             let one_of = title.starts_with("add an arm for `") && gone && found["fixes"].as_array().unwrap().len() > 1;
             let same = found["severity"] != "error" || one_of;
             let fewer = after == 0 || after < before || same && after == before;
-            if !fewer {
+            // The linker refuses it, and the checker then says nothing of the rest.
+            let of_imports = |d: &&Value| ["E1002", "E1003", "E1006", "E1008"].contains(&d["code"].as_str().unwrap());
+            let refused =
+                left.iter().filter(of_imports).any(|d| !list.iter().any(|had| had["message"] == d["message"]));
+            if !fewer || refused {
                 let messages = |list: &[Value]| {
                     let errors = list.iter().filter(|d| d["severity"] == "error");
                     errors.map(|d| format!("\n    {} {}", d["file"], d["message"])).collect::<String>()

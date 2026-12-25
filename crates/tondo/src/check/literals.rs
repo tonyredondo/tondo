@@ -1484,9 +1484,9 @@ impl<'a> Checker<'a> {
             self.diags.error("E1001", span, unknown_type(name));
             return;
         };
-        let message = format!("unknown type `{name}`; {}", Self::import_hint(module, &import));
+        let message = format!("unknown type `{name}`; {}", self.import_hint(module, &import, span));
         self.diags.error("E1001", span, message);
-        self.fix_import(&import, span);
+        self.fix_import(module, &import, span);
     }
 
     /// What to import for `name`, written at `at`, to be a module in its file,
@@ -1547,8 +1547,22 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn import_hint(name: &str, import: &str) -> String {
-        if import.contains(' ') {
+    /// What `name`, written at `at`, has to be for the module `import` where
+    /// its file gives `name` to something else, and what to import for that.
+    fn called_elsewhere(&self, name: &str, import: &str, at: Span) -> Option<(String, Vec<String>)> {
+        let file = self.sources.file_of(at.start);
+        let mut lacking = Vec::new();
+        self.links.taken(file, name).then(|| {
+            let path = import.split(' ').next().unwrap_or(import);
+            (self.links.called(file, path, &mut lacking), lacking)
+        })
+    }
+
+    fn import_hint(&self, name: &str, import: &str, at: Span) -> String {
+        if let Some((written, lacking)) = self.called_elsewhere(name, import, at) {
+            let after = super::needs::after_imports(&lacking);
+            format!("for the module, write `{written}`{after}, as `{name}` is something else in this file")
+        } else if import.contains(' ') {
             format!("another file imports `{name}`, for itself alone: add `import {import}` at the top of this one")
         } else if import.starts_with("std.") {
             format!("`{name}` is a standard module: add `import {import}` at the top of the file")
@@ -1557,7 +1571,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub(super) fn fix_import(&mut self, import: &str, at: Span) {
+    /// The repair of `name`, written at `at`, which is the module `import`
+    /// says to import.
+    pub(super) fn fix_import(&mut self, name: &str, import: &str, at: Span) {
+        if let Some((written, lacking)) = self.called_elsewhere(name, import, at) {
+            let mut edits = self.importing(&lacking, at);
+            edits.push((Span::new(at.start, at.start + name.len() as u32), written.clone()));
+            return self.diags.fix(format!("write `{written}`"), true, edits);
+        }
         let place = self.import_place(at, import);
         self.diags.fix(format!("add `import {import}`"), true, vec![(place, format!("import {import}\n"))]);
     }
@@ -1689,7 +1710,7 @@ impl<'a> Checker<'a> {
             "recover" | "catch_unwind" | "rescue" => {
                 "`recover { ... }` stops a panic of its block: `ok` with its value, or `err(p)` with the `Panic`".into()
             }
-            _ if let Some(import) = &unimported => Self::import_hint(name, import),
+            _ if let Some(import) = &unimported => self.import_hint(name, import, span),
             _ if let Some(found) = self.elsewhere.iter().find(|e| e.name == name && e.module == here) => {
                 let target = crate::driver::target();
                 // The suffix of a file for this target, as precise as the
@@ -1752,16 +1773,18 @@ impl<'a> Checker<'a> {
             _ if !crate::api::declaring(name).is_empty() => {
                 let owners = self.declaring(span, name);
                 let first = &owners[0];
-                let written = format!("{}.{name}", self.imported_as(span, first));
-                let imported = self.imported(span, first);
+                let shown = format!("{}.{name}", first.strip_prefix("std.").unwrap_or(first));
+                let (written, lacking) = self.known_at(&shown, span).unwrap_or((shown, Vec::new()));
                 // Java's `System.out.println`.
                 let java = match name {
                     "System" => "; Java's `System.out.println(text)` is `console.println(text)`",
                     _ => "",
                 };
                 let found = match owners.len() {
-                    1 if imported => format!("`{name}` is declared by `{first}`: write `{written}`"),
-                    1 => format!("`{name}` is declared by `{first}`: write `{written}`, after `import {first}`"),
+                    1 => {
+                        let after = super::needs::after_imports(&lacking);
+                        format!("`{name}` is declared by `{first}`: write `{written}`{after}")
+                    }
                     count => {
                         let shown: Vec<String> = owners.iter().take(3).map(|o| format!("`{o}`")).collect();
                         let more = if count > 3 { format!(" and {} more", count - 3) } else { String::new() };
@@ -1822,7 +1845,7 @@ impl<'a> Checker<'a> {
             edits.push((span, replacement.clone()));
             self.diags.fix(format!("write `{replacement}`"), safe, edits);
         } else if let Some(import) = unimported {
-            self.fix_import(&import, span);
+            self.fix_import(name, &import, span);
         } else if !owners.is_empty() {
             // Each module that declares it, with its import when the file
             // lacks it; the one meaning there is when only one does.

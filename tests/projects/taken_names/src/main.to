@@ -1,0 +1,47 @@
+import std.console
+import taken.work
+
+// Lines of a text are no imports of the file, and none goes among them.
+const Program: String = """
+import std.json
+import zeta.other
+"""
+
+pub fn next(n: Int): Int {
+    n
+}
+
+fn paint(n: Int): Int {
+    n
+}
+
+fn go(n: Int): Int ! String {
+    work.go(n)?
+}
+
+fn host(text: String): Bool {
+    url.parse(text).isOk()
+}
+
+fn wait(): time.Duration {
+    time.seconds(1)
+}
+
+fn main() {
+    let fs = 3
+    for url in ["a", "b"] {
+        console.println("{url} {fs} {go(1).isOk()} {host(url)} {wait()}")
+    }
+    console.println("{Program} {paint(1)} {json.parse("1").isOk()}")
+    match work.pick() {
+    }
+}
+
+// An import takes no name that the module declares, as `paint`, or that the
+// file binds, as `fs` and `url` (7.4): the module has another there.
+// expect-error: E1301 `?` would propagate `fs.FsError` but the function fails with `String`; `fs.FsError` is missing: declare the result as `Int ! (String | stdFs.FsError)`
+// expect-error: E1001 unknown name `url`; for the module, write `stdUrl`, after `import std.url as stdUrl`, as `url` is something else in this file
+// expect-error: E1001 unknown type `time.Duration`; `time` is a standard module: add `import std.time` at the top of the file
+// expect-error: E1001 unknown name `time`; `time` is a standard module: add `import std.time` at the top of the file
+// expect-error: E1204 `match` is not exhaustive: `paint.Color.Red` is not covered
+// expect-error: E1001 unknown name `json`; `json` is a standard module: add `import std.json` at the top of the file

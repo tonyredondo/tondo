@@ -20814,7 +20814,9 @@ one called as the project is not taken for its root. Nor is what no file can
 write, as a closure's type or that of an expression with an error, `{error}`,
 which a repair wrote. The message then says the type and no repair is offered.
 Where the file calls another module so already, the import has a name of its
-own, `app.time as appTime`.
+own, `app.time as appTime`. So it has where the module declares the name or the
+file binds it, which 7.4 refuses of an import: `std.fs as stdFs` in a file with
+`let fs = 3`, and `app as appRoot` in a test that holds an `app`.
 
 What a file imports is read from its head, where its imports are, and no
 further. All its lines were read before, those of a text too, so one that holds

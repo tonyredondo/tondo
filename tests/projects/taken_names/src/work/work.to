@@ -1,0 +1,13 @@
+import std.fs
+import taken.paint
+
+pub fn pick(): paint.Color {
+    paint.Color.Red
+}
+
+pub fn go(n: Int): Int ! fs.FsError {
+    if n > 3 {
+        _ = fs.readText("none")?
+    }
+    n
+}

@@ -1,0 +1,13 @@
+// The file under `tests/` has an error of its own, which a build of the
+// program does not read: `tests/fixes.rs` applies its repair.
+import std.console
+
+pub fn next(n: Int): Int {
+    n
+}
+
+fn main() {
+    console.println("{next(1)}")
+}
+
+// expect-stdout: 1

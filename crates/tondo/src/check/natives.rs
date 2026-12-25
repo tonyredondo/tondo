@@ -902,7 +902,7 @@ impl<'a> Checker<'a> {
                 format!("`{}` is not `std.sync`; import it to write `sync.{}[...]`", path[0].name, path[1].name);
             self.diags.error("E1001", path[0].span, message);
             if let Some(import) = self.unimported(&path[0].name, path[0].span).filter(|i| i.starts_with("std.sync")) {
-                self.fix_import(&import, path[0].span);
+                self.fix_import(&path[0].name, &import, path[0].span);
             }
             return Self::error_expr(span);
         }

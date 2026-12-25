@@ -1,0 +1,6 @@
+// The test holds a value by the package's own name, which the import of its
+// root would take: the root has another there.
+test one {
+    let held = 3
+    assert(next(held) == 3)
+}

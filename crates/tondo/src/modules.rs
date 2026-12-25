@@ -25,7 +25,7 @@ pub struct ModuleSource {
 }
 
 /// The names a module declares, and whether each is `pub`.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Declarations {
     /// Types, enums, aliases and traits.
     types: HashMap<String, bool>,
@@ -229,12 +229,11 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
         private.collect::<Vec<_>>()
     };
     let private = [&decls[root].types, &decls[root].values].into_iter().flat_map(unpublished).collect();
-    let links = Arc::new(Links::new(&modules, &edges, packages, script));
+    let mut links = Links::new(&modules, &edges, packages, script);
     let mut merged = Module {
         imports: std_imports,
         module_paths,
         root: Root { spelling: spelling.clone(), private },
-        links,
         ..Module::default()
     };
     for (index, module) in modules.into_iter().enumerate() {
@@ -271,6 +270,7 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
                 used: HashSet::new(),
                 commands: false,
                 outer: &outer,
+                bindings: &mut links.bindings,
                 visible: Visible::default(),
                 templates: file.templates.iter().cloned().collect(),
                 diags,
@@ -329,6 +329,8 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
             }
         }
     }
+    links.declared = decls;
+    merged.links = Arc::new(links);
     merged
 }
 
@@ -379,6 +381,10 @@ pub struct Links {
     tests: Option<String>,
     /// Whether the root is a script, which no module imports.
     script: bool,
+    /// What each module declares.
+    declared: Vec<Declarations>,
+    /// Where each name is bound in a body.
+    bindings: HashMap<String, Vec<u32>>,
 }
 
 impl Links {
@@ -400,6 +406,7 @@ impl Links {
             imports: edges.iter().map(|edges| edges.iter().map(|&(target, _)| target).collect()).collect(),
             names: names.collect(),
             script,
+            ..Links::default()
         }
     }
 
@@ -489,31 +496,49 @@ impl Links {
             return None;
         }
         let (import, reach) = self.import_of(file, path)?;
-        if file.imports(&import) || reach == Reach::Import { called(file, &import, lacking) } else { None }
+        (file.imports(&import) || reach == Reach::Import).then(|| self.called(file, &import, lacking))
     }
-}
 
-/// The name `file` has for the module it imports as `import`, or takes with a
-/// line that goes in `lacking`: another than its own where that is taken.
-pub fn called(file: &SourceFile, import: &str, lacking: &mut Vec<String>) -> Option<String> {
-    if file.imports(import) {
-        return Some(file.imported_as(import));
+    /// Whether no import of `file` may give `name`: its module declares it, or
+    /// the file binds it (7.4).
+    pub fn taken(&self, file: &SourceFile, name: &str) -> bool {
+        let own = self.module_of(file);
+        let here = self.modules.iter().position(|(module, _)| *module == own);
+        let text = file.base..=file.base + file.text.len() as u32;
+        here.and_then(|here| self.declared.get(here)).is_some_and(|declared| declared.get(name).is_some())
+            || self.bindings.get(name).is_some_and(|bound| bound.iter().any(|at| text.contains(at)))
     }
-    let called = |line: &String| line.rsplit([' ', '.']).next().unwrap_or_default().to_string();
-    if let Some(line) = lacking.iter().find(|line| line.split(' ').next() == Some(import)) {
-        return Some(called(line));
+
+    /// The name `file` has for the module it imports as `import`, or takes
+    /// with a line that goes in `lacking`: another than its own where that is
+    /// taken, `stdFs` for `std.fs` and `appRoot` for `app`.
+    pub fn called(&self, file: &SourceFile, import: &str, lacking: &mut Vec<String>) -> String {
+        if file.imports(import) {
+            return file.imported_as(import);
+        }
+        let called = |line: &String| line.rsplit([' ', '.']).next().unwrap_or_default().to_string();
+        if let Some(line) = lacking.iter().find(|line| line.split(' ').next() == Some(import)) {
+            return called(line);
+        }
+        let imports = crate::source::imports(&file.text);
+        let free = |name: &String| {
+            !imports.iter().any(|import| import.name == name)
+                && !lacking.iter().any(|line| called(line) == *name)
+                && !self.taken(file, name)
+        };
+        let short = import.rsplit('.').next().unwrap_or(import).to_string();
+        if free(&short) {
+            lacking.push(import.to_string());
+            return short;
+        }
+        let first = import.split('.').next().unwrap_or(import);
+        let mut last = if first == short { "root".chars() } else { short.chars() };
+        let alias = format!("{first}{}{}", last.next().unwrap_or_default().to_uppercase(), last.as_str());
+        let numbered = (2..).map(|n| format!("{alias}{n}"));
+        let alias = std::iter::once(alias.clone()).chain(numbered).find(free).unwrap_or_default();
+        lacking.push(format!("{import} as {alias}"));
+        alias
     }
-    let short = import.rsplit('.').next().unwrap_or(import).to_string();
-    let imports = crate::source::imports(&file.text);
-    let taken = imports.iter().any(|import| import.name == short) || lacking.iter().any(|line| called(line) == short);
-    let (Some(first), true) = (import.split('.').next().filter(|first| *first != short), taken) else {
-        lacking.push(import.to_string());
-        return (!taken).then_some(short);
-    };
-    let mut letters = short.chars();
-    let alias = letters.next().map(|c| format!("{first}{}{}", c.to_uppercase(), letters.as_str()))?;
-    lacking.push(format!("{import} as {alias}"));
-    Some(alias)
 }
 
 /// The name of a `pub` declaration.
@@ -812,6 +837,8 @@ struct Linker<'a> {
     /// linker is, with their skeletons.
     /// The names of the module, by their skeleton.
     outer: &'a HashMap<String, Vec<(String, String)>>,
+    /// Where each name is bound (`Links::bindings`).
+    bindings: &'a mut HashMap<String, Vec<u32>>,
     visible: Visible,
     /// The code of the file's compiled templates, by where their text is.
     templates: HashMap<u32, Expr>,
@@ -867,6 +894,7 @@ impl Linker<'_> {
                 self.diags.warning("W1005", name.span, warning);
             }
             self.visible.push(skeleton, name.name.clone());
+            self.bindings.entry(name.name.clone()).or_default().push(name.span.start);
         }
     }
 

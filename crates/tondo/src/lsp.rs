@@ -3531,7 +3531,10 @@ impl Server {
         sources.add(&tests, text);
         let file = sources.file_of(0);
         let mut lacking = Vec::new();
-        let testing = modules::called(file, "std.testing", &mut lacking)?;
+        // What it binds, as it was checked last.
+        let sources = &analyzed.analysis.sources;
+        let checked = sources.files().find(|file| file.path == tests).unwrap_or(file);
+        let testing = index.links.called(checked, "std.testing", &mut lacking);
         let question = if fails { "?" } else { "" };
         let call = format!("{name}({}){question}", arguments.join(", "));
         let body = match gives {
@@ -4241,7 +4244,7 @@ impl Server {
             if *import == target_module {
                 return Some(String::new());
             }
-            Some(format!("{}.", modules::called(target, import, &mut needed)?))
+            Some(format!("{}.", index.links.called(target, import, &mut needed)))
         });
         edits.extend(target.importing(&needed));
         let gap = if target.text.ends_with("\n\n") {
