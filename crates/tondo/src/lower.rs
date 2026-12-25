@@ -4466,6 +4466,9 @@ impl Builder<'_> {
         let (head, body, done, exit) = (self.new_block(), self.new_block(), self.new_block(), self.new_block());
         self.goto(head);
         self.switch_to(head);
+        // Nothing else holds what was taken so far, and the panic of another
+        // task of the `recover` may come after each.
+        self.in_hand.push(values);
         let taken = self.new_local(option);
         let take = Rvalue::TaskOp(hir::TaskOp::GroupTake, vec![group, index], vec![false, false], span);
         self.assign(Place::local(taken), take, span);
@@ -4479,6 +4482,7 @@ impl Builder<'_> {
             let error = self.tag_is(&element, item, ERR, span);
             self.terminate(Terminator::Branch(error, failed, succeeded));
             self.switch_to(failed);
+            self.out_of_hand(values);
             let error = Rvalue::Variant(ERR, vec![Operand::Copy(element.variant_field(ERR, 0))]);
             self.assign(Place::local(result), error, span);
             if self.needs_drop(e.ty) {
@@ -4488,6 +4492,7 @@ impl Builder<'_> {
             self.out_of_hand(result);
             self.goto(exit);
             self.switch_to(succeeded);
+            self.in_hand.push(values);
             element = element.variant_field(OK, 0);
         }
         let push =
@@ -4495,6 +4500,7 @@ impl Builder<'_> {
         self.temp(Ty::UNIT, push, span);
         self.goto(head);
         self.switch_to(done);
+        self.out_of_hand(values);
         let all = if fallible {
             Rvalue::Variant(OK, vec![Operand::local(values)])
         } else {

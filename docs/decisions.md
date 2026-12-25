@@ -19581,15 +19581,15 @@ too, and which values may hold one is what the check for a panic already knew
 
 Such a release also comes while a value is on its way out, as a `return`'s or a
 branch's, which nothing owns yet. A cancel lets go of it as a panic does
-(`Builder::let_go_in_hand`), and a task in it is cancelled and waited for as
-any other. The same goes for what the arm of a `match` made, while the value
-that the `match` looked at is let go of. A closure called once goes after the
-part of an array that its call was lent is written back, as what the call did
-is done. Later passes take out the release of what was given away, and its
-check has then no wait before it. They also tell apart the ways to a check,
-some of which come straight from another. So the pass that takes out such
-checks runs once more after them, which leaves most programs smaller than they
-were without the checks of the releases.
+(`Builder::let_go_in_hand`), and a task in it is cancelled and waited for as any
+other. The same goes for what the arm of a `match` made, while the value that
+the `match` looked at is let go of, and for the array of results that a wait for
+a group fills. A closure called once goes after the part of an array that its
+call was lent is written back, as what the call did is done. Later passes take
+out the release of what was given away, and its check has then no wait before
+it. They also tell apart the ways to a check, some of which come straight from
+another. So the pass that takes out such checks runs once more after them, which
+leaves most programs smaller than they were without the checks of the releases.
 
 The model of a `Join` said nothing of it, as its task woke from any wait by
 itself, and its owner let go only of a job it had waited for or detached. Its

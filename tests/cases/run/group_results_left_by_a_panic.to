@@ -1,0 +1,52 @@
+// The panic of a task of a `recover` may come while `group.wait()` takes the
+// results of a group one by one: the array of those it took goes with what the
+// function holds. It is a race, so in each round the panic waits for more of
+// the group's tasks to have ended; without that, some of these rounds leave an
+// array behind, for which the runner fails the case.
+import std.console
+import std.sync
+import std.time
+
+fn collected(ended: sync.Atomic[Int]): Array[Int] {
+    var group = Group[Int]()
+    for n in 0..300 {
+        group.add(
+            spawn (() {
+                ended.add(1)
+                n
+            })(),
+        )
+    }
+    group.wait()
+}
+
+fn round(after: Int) {
+    let count = sync.Atomic(0)
+    // Each array is given away, so that it is on the heap.
+    let all: sync.Queue[Array[Int]] = sync.Queue[]
+    let ended =
+        recover {
+            let _job =
+                spawn (() {
+                    for count.load() < after {
+                        time.sleep(time.microseconds(50))
+                    }
+                    panic("told to")
+                })()
+            for {
+                all.push(collected(count))
+            }
+        }
+    match ended {
+        err(stopped) => assert(stopped.message == "told to")
+    }
+}
+
+fn main() {
+    for n in 0..200 {
+        round(100 + n * 7)
+    }
+    console.println("done")
+}
+
+// expect-stdout: done

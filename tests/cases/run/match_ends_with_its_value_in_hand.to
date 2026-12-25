@@ -2,7 +2,8 @@
 // a task in the one looked at is waited for: a cancel, a deadline or a panic
 // that ends that wait finds the arm's value given to nobody yet, and it goes
 // with the rest. So for an `if`, a block and a `?.`. The runner fails the case
-// for a value left behind. No job ends by itself, as each sleeps for an hour.
+// for a value left behind. But for the one that panics, no job ends by itself, as
+// each sleeps for an hour.
 import std.console
 import std.sync
 import std.time
@@ -10,6 +11,13 @@ import std.time
 fn waits(started: sync.Atomic[Bool]) {
     started.store(true)
     time.sleep(time.hours(1))
+}
+
+fn fails(started: sync.Atomic[Bool]) {
+    for not started.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    panic("of its own")
 }
 
 fn text(n: Int): String {
@@ -92,6 +100,25 @@ fn panicked(way: fn(sync.Atomic[Bool], sync.Queue[String]), kept: sync.Queue[Str
     }
 }
 
+// The task in the value looked at is the one that panics.
+fn failed(kept: sync.Queue[String]) {
+    let started = sync.Atomic(false)
+    let ended =
+        recover {
+            let made = match (spawn fails(started), 2) {
+                (_, n) => {
+                    started.store(true)
+                    text(n)
+                }
+            }
+            kept.push(made)
+        }
+    match ended {
+        ok(_) => console.println("went on")
+        err(stopped) => console.println(stopped.message)
+    }
+}
+
 fn main() {
     let kept: sync.Queue[String] = sync.Queue[]
     for way in [ofAMatch, ofAnIf, ofABlock, ofAnOption] {
@@ -99,6 +126,7 @@ fn main() {
         late(way, kept)
         panicked(way, kept)
     }
+    failed(kept)
     console.println("{kept.length()} kept")
 }
 
@@ -110,4 +138,5 @@ fn main() {
 // expect-stdout: told to
 // expect-stdout: ended 0
 // expect-stdout: told to
+// expect-stdout: of its own
 // expect-stdout: 0 kept
