@@ -38,7 +38,7 @@ pub(super) fn exploring() -> Option<&'static AtomicU64> {
 /// `d <choice> <count> <tasks>`, with the tasks it was among, for a choice of
 /// a task; `s <task>` as a task runs; `t <object>` for what it touches;
 /// `h <object>` for what it only comes after; `b` as it waits; `n <task>`
-/// for one it starts.
+/// for one it starts; and `e` last, when it did more than that memory takes.
 pub(super) struct Script {
     pub(super) given: Vec<usize>,
     pub(super) made: usize,
@@ -53,8 +53,8 @@ pub(super) struct Script {
 }
 
 impl Script {
-    /// A line of what the run did. With no memory for it, neither are those
-    /// after it, which say nothing without it.
+    /// A line of what the run did. With no room for it, neither are those after
+    /// it, which say nothing without it.
     fn says(&mut self, line: &str) {
         if self.out.as_mut().is_some_and(|out| out.add(line.as_bytes()).is_none()) {
             self.out = None;
@@ -75,6 +75,11 @@ struct Trace {
 
 impl Trace {
     const PIECE: usize = 256 * 1024;
+    /// All it takes, some half a million choices: an order that never ends
+    /// would fill the memory of the machine, the runner's first, which holds
+    /// several times as much of each.
+    const MOST: usize = 32 * 1024 * 1024;
+    const CUT: &[u8; 2] = b"e\n";
 
     /// The memory that `TONDO_RT_ORDER_OUT` names, for the test's process: the
     /// first of the executable `<device>:<inode>`, as a program that starts
@@ -118,19 +123,27 @@ impl Trace {
         self.used += bytes.len();
     }
 
-    /// The next piece takes the whole line, as one that names every task that
-    /// can run may be longer than `PIECE`.
+    /// The end of each piece has room to say that there is no other. The next
+    /// takes the whole line, as one that names every task that can run may be
+    /// longer than `PIECE`.
     fn add(&mut self, line: &[u8]) -> Option<()> {
-        let (now, rest) = line.split_at(line.len().min(self.piece.len() - self.used));
-        let next = match rest.len() {
-            0 => None,
-            left => Some(Self::piece(&self.file, self.end, left.next_multiple_of(Self::PIECE))?),
-        };
-        self.put(now);
-        if let Some(next) = next {
-            self.goes_to(next);
-            self.put(rest);
+        let left = self.piece.len() - self.used;
+        if line.len() + Self::CUT.len() <= left {
+            self.put(line);
+            return Some(());
         }
+        let size = (line.len() + Self::CUT.len()).next_multiple_of(Self::PIECE);
+        let next = (self.end + size <= Self::MOST).then(|| Self::piece(&self.file, self.end, size)).flatten();
+        let Some(next) = next else {
+            self.put(Self::CUT);
+            return None;
+        };
+        let (now, rest) = line.split_at(line.len().min(left));
+        self.put(now);
+        // With no gap before the next piece, as a zero there ends what is read.
+        self.put(&b"\n\n"[..self.piece.len() - self.used]);
+        self.goes_to(next);
+        self.put(rest);
         Some(())
     }
 
@@ -294,21 +307,23 @@ pub(crate) fn ahead() -> u64 {
 /// timeout that comes before an answer is an order like any other.
 pub(super) fn time_passes(queue: &mut Queue) {
     let Some(at) = queue.timers.peek().map(|timer| timer.at) else { return };
-    if queue.runnable.is_empty() || scripted(2, &[]) == Some(1) {
+    if queue.runnable.is_empty() || scripted(2, None) == Some(1) {
         let left = at.saturating_duration_since(clock_now());
         AHEAD.fetch_add(left.as_nanos() as u64, Ordering::Relaxed);
     }
 }
 
-/// A choice among `count` things, when the run is given its choices: which
-/// are `tasks`, if they are.
-pub(super) fn scripted(count: usize, tasks: &[u64]) -> Option<usize> {
+/// A choice among `count` things, when the run is given its choices: of
+/// tasks, `name` gives each one's. Only what is asked for is named, as a run
+/// with thousands that can run makes a choice among them at each step.
+pub(super) fn scripted(count: usize, name: Option<&dyn Fn(usize) -> u64>) -> Option<usize> {
     let mut script = script()?.lock().unwrap_or_else(|e| e.into_inner());
     let script = &mut *script;
     let given = script.given.get(script.made).copied();
     // They start at a choice: before it, a task that can run alone ran.
     let wanted = given.is_none() && (count > 1 || script.following);
-    let next = script.next.front().filter(|_| wanted).and_then(|name| tasks.iter().position(|task| task == name));
+    let wanted = script.next.front().copied().filter(|_| wanted).zip(name);
+    let next = wanted.and_then(|(task, name)| (0..count).position(|at| name(at) == task));
     if next.is_some() {
         script.next.pop_front();
         script.following = true;
@@ -318,18 +333,19 @@ pub(super) fn scripted(count: usize, tasks: &[u64]) -> Option<usize> {
     }
     let choice = given.or(next).unwrap_or_else(|| {
         // By itself the first, unless that one has gone too long.
-        let first = tasks.first().copied();
+        let first = name.map(|name| name(0));
         script.streak = if first == script.last { script.streak + 1 } else { 1 };
         script.last = first;
         if script.streak <= FAIR {
             return 0;
         }
         script.streak = 0;
-        tasks.iter().position(|&task| Some(task) != first).unwrap_or(1)
+        name.and_then(|name| (0..count).position(|at| Some(name(at)) != first)).unwrap_or(1)
     }) % count;
     script.made += 1;
     if script.out.is_some() {
-        let tasks = tasks.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        let names = |name: &dyn Fn(usize) -> u64| (0..count).map(|at| name(at).to_string()).collect::<Vec<_>>();
+        let tasks = name.map(names).unwrap_or_default().join(",");
         script.says(&format!("d {choice} {count} {tasks}\n"));
     }
     Some(choice)
@@ -359,7 +375,7 @@ pub(crate) fn may_lose_update() {
 pub(crate) fn window() {
     let Some(seed) = exploring() else { return };
     let lasts = match script() {
-        Some(_) => scripted(2, &[]) == Some(1),
+        Some(_) => scripted(2, None) == Some(1),
         None => seeded(seed).is_multiple_of(2),
     };
     if !lasts {
@@ -400,8 +416,7 @@ pub(crate) fn may_switch() {
 pub(super) fn prioritized(seed: &AtomicU64, queue: &mut Queue) -> usize {
     let runnable = &queue.runnable;
     if script().is_some() {
-        let tasks: Vec<u64> = runnable.iter().map(|&task| unsafe { (*task).name }).collect();
-        return scripted(runnable.len(), &tasks).unwrap_or(0);
+        return scripted(runnable.len(), Some(&|at| unsafe { (*runnable[at]).name })).unwrap_or(0);
     }
     let chosen = by_priority(seed, runnable);
     queue.fairness.fair(runnable.len(), chosen, |at| unsafe { ((*runnable[at]).name, (*runnable[at]).priority) })
@@ -527,7 +542,8 @@ mod tests {
     }
 
     /// What a run says is in the file as it says it, whole across its pieces,
-    /// and after it only zeros.
+    /// and after it only zeros; and what is past the most it takes is not,
+    /// which its last line says.
     #[test]
     fn what_a_run_did_is_in_the_file_across_its_pieces() {
         let (path, given) = file("trace");
@@ -535,12 +551,15 @@ mod tests {
         let mut said = Vec::new();
         // Lines of every length, so that they end everywhere in a piece.
         let mut steps = (0..).map(|step: usize| format!("t {step}{}\n", "0".repeat(step % 23)));
-        // The lines there, and the rest.
+        // The lines there, of which an empty one says nothing, and the rest.
         let there = || {
             let all = std::fs::read_to_string(&path).unwrap();
             let (lines, rest) = all.split_at(all.find('\0').unwrap_or(all.len()));
             assert!(rest.bytes().all(|byte| byte == 0));
-            (lines.lines().map(|line| format!("{line}\n")).collect::<Vec<_>>(), all.len())
+            (
+                lines.lines().filter(|line| !line.is_empty()).map(|line| format!("{line}\n")).collect::<Vec<_>>(),
+                all.len(),
+            )
         };
         while trace.end <= 3 * Trace::PIECE {
             said.extend(steps.next());
@@ -556,6 +575,14 @@ mod tests {
             trace.add(said.last().unwrap().as_bytes()).unwrap();
             assert!(there().0 == said, "a line of {length}");
         }
+        for line in steps {
+            if trace.add(line.as_bytes()).is_none() {
+                break;
+            }
+            said.push(line);
+        }
+        said.push("e\n".into());
+        assert!(there() == (said, Trace::MOST));
         std::fs::remove_file(&path).unwrap();
     }
 

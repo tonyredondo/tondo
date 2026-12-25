@@ -853,7 +853,7 @@ impl Case {
 /// seed's, while exploring orders.
 pub(super) fn random(bound: usize) -> usize {
     if let Some(seed) = exploring() {
-        return scripted(bound, &[]).unwrap_or_else(|| (seeded(seed) % bound as u64) as usize);
+        return scripted(bound, None).unwrap_or_else(|| (seeded(seed) % bound as u64) as usize);
     }
     static STATE: AtomicUsize = AtomicUsize::new(0x9e37_79b9_7f4a_7c15);
     let mut x = STATE.load(Ordering::Relaxed);

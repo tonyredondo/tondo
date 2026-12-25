@@ -5720,6 +5720,39 @@ fn a_recording_of_an_order_replays() {
     }
 }
 
+/// So many tasks that can run at once that naming them is longer than a piece
+/// of the memory: the process wrote past it and crashed, in a plain run too.
+#[test]
+fn an_order_with_thousands_of_tasks_that_can_run() {
+    let dir = project("order-wide", WOKEN);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("note: 1 test that starts tasks did more in an order than a run may say"), "{stdout}");
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all:1"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+}
+
+/// Tasks that all wait for the same channel, which closes.
+const WOKEN: &str = "fn waits(ready: Sender[Int], gate: Receiver[Int]) {
+    ready.send(1)
+    _ = gate.receive()
+}
+
+test allAtOnce {
+    let (ready, came) = channel[Int](1)
+    let (open, gate) = channel[Int](1)
+    let jobs = for _ in 0..14000 {
+        let job = spawn waits(ready.copy(), gate)
+        _ = came.receive()
+        job
+    }
+    open.close()
+    for job in jobs {
+        job.wait()
+    }
+}
+";
+
 /// What `tondo` says and its status, and the most memory that it, or a
 /// process it waited for, had, in MiB.
 #[cfg(target_os = "linux")]
@@ -5749,6 +5782,21 @@ fn the_orders_of_a_long_test_take_little_memory() {
     assert_eq!(status, 0, "{said}");
     assert!(said.contains("long: 10 orders, not all of them: `--schedules all:<n>` tries more"), "{said}");
     assert!(most < 500, "{most} MiB");
+}
+
+/// An order takes no more memory than a run may say things in, and the report
+/// says that what came after is not known.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_order_with_more_steps_than_a_run_may_say_is_told_of() {
+    let ends = "test ends {\n    adds(100_000)\n}\n\ntest fails {\n    adds(100_000)\n    assert(1 > 2)\n}\n";
+    let dir = project("order-endless", &format!("{ADDS}\n{ends}"));
+    let (said, status, most) = tondo_measured(&dir, &["test", "--schedules", "all:1"]);
+    assert_eq!(status, 1, "{said}");
+    assert!(said.contains("ends: 1 order, not all of them: one did more than a run may say"), "{said}");
+    assert!(said.contains("fails: failed in order 1\n"), "{said}");
+    assert!(said.contains("it did more than a run may say, and those are its first "), "{said}");
+    assert!(most < 700, "{most} MiB");
 }
 
 /// Two tasks that add to the same atomic, each time in some order.

@@ -337,6 +337,8 @@ pub struct Explored {
     pub failed_at: Option<String>,
     /// Its process did not take an order it was given.
     pub unread: bool,
+    /// One did more than a run may say.
+    pub cut: bool,
 }
 
 /// One run of a test, or of a suite's setup and teardown.
@@ -1555,7 +1557,7 @@ fn explore(
         let mut pending: std::collections::VecDeque<orders::Order> = [first].into();
         let (mut ran, mut last) = (0, Vec::new());
         let (mut left_out, mut failed, mut failed_at, mut outside) = (false, false, None, false);
-        let mut unread = false;
+        let (mut cut, mut unread) = (false, false);
         let started = std::time::Instant::now();
         while let Some(order) = pending.pop_front() {
             let spent = budget.is_some_and(|budget| started.elapsed() > budget);
@@ -1585,6 +1587,7 @@ fn explore(
                 }
             }
             let did = orders::read(&written);
+            cut |= did.cut;
             // Another run of an order gives what the first did.
             let another = taken && classes.insert(orders::class(&did));
             // What reached outside is not run again by itself, nor taken
@@ -1608,6 +1611,9 @@ fn explore(
                     say!("{}: failed in order {ran}", tree.id(test));
                     say!("again in that order: tondo test --exact {} --schedules at:{text}", tree.id(test));
                     say!("debug it in that order: tondo debug --test {} --schedule at:{text}", tree.id(test));
+                    if did.cut {
+                        say!("it did more than a run may say, and those are its first {} choices", did.choices());
+                    }
                 }
                 failed_at = Some(text);
                 break;
@@ -1649,7 +1655,11 @@ fn explore(
         }
         // A failure said where it stopped; by itself, only that.
         if matches!(orders, Orders::All(_)) && !failed && budget.is_none() {
-            let how = if left_out { "not all of them: `--schedules all:<n>` tries more" } else { "all that differ" };
+            let how = match (left_out, cut) {
+                (_, true) => "not all of them: one did more than a run may say, and what came after is not tried",
+                (true, false) => "not all of them: `--schedules all:<n>` tries more",
+                (false, false) => "all that differ",
+            };
             let count = match classes.len() {
                 1 => "1 order".to_string(),
                 count => format!("{count} orders"),
@@ -1667,8 +1677,8 @@ fn explore(
         }
         for mut attempt in last.drain(..) {
             let failed_at = failed_at.clone();
-            let complete = !left_out && !failed && !outside && !unread;
-            attempt.explored = Some(Explored { orders: classes.len(), complete, failed_at, unread });
+            let complete = !left_out && !failed && !outside && !cut && !unread;
+            attempt.explored = Some(Explored { orders: classes.len(), complete, failed_at, unread, cut });
             attempt.outside |= outside;
             printer.note(&worker::Note::Ended(Box::new(attempt.clone())));
             attempts.push(attempt);

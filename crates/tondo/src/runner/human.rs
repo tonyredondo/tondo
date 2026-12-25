@@ -515,7 +515,9 @@ pub(super) fn report(
     }
     let explored = |a: &Aggregate| decisive(a).explored.clone().filter(|_| options.orders.is_none());
     let tried = count(&|a| tasks(a) && explored(a).is_some_and(|e| e.complete));
-    let partly = count(&|a| tasks(a) && explored(a).is_some_and(|e| !e.complete && !e.unread) && !decisive(a).outside);
+    let partly =
+        count(&|a| tasks(a) && explored(a).is_some_and(|e| !e.complete && !e.unread && !e.cut) && !decisive(a).outside);
+    let cut = count(&|a| tasks(a) && explored(a).is_some_and(|e| e.cut) && !decisive(a).outside);
     let unread = count(&|a| tasks(a) && explored(a).is_some_and(|e| e.unread));
     let outside = count(&|a| tasks(a) && decisive(a).outside);
     // `1 test that starts`, `2 tests that start`.
@@ -528,6 +530,9 @@ pub(super) fn report(
     }
     if partly > 0 {
         say!("note: {} had more orders than a run tries: `--schedules all` tries them all", tests(partly, "start"));
+    }
+    if cut > 0 {
+        say!("note: {} did more in an order than a run may say, and what came after is not tried", tests(cut, "start"));
     }
     if unread > 0 {
         say!(

@@ -34,10 +34,18 @@ struct Step {
 pub(super) struct Did {
     choices: Vec<Choice>,
     steps: Vec<Step>,
+    /// It did more than its memory takes, and what is not in it.
+    pub(super) cut: bool,
+}
+
+impl Did {
+    pub(super) fn choices(&self) -> usize {
+        self.choices.len()
+    }
 }
 
 pub(super) fn read(written: &str) -> Did {
-    let (mut choices, mut steps) = (Vec::new(), Vec::<Step>::new());
+    let (mut choices, mut steps, mut cut) = (Vec::new(), Vec::<Step>::new(), false);
     let mut choice = None;
     for line in written.lines() {
         let mut words = line.split(' ');
@@ -76,16 +84,17 @@ pub(super) fn read(written: &str) -> Did {
                     step.waits = true;
                 }
             }
+            "e" => cut = true,
             _ => {}
         }
     }
-    Did { choices, steps }
+    Did { choices, steps, cut }
 }
 
 /// The order this run is one of: which step of which task came before which
 /// in what they touched, and what the other choices took. Runs that agree on
 /// that are the same order, whatever came first of what shares nothing.
-pub(super) fn class(Did { choices, steps }: &Did) -> u64 {
+pub(super) fn class(Did { choices, steps, .. }: &Did) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut count: HashMap<u64, u32> = HashMap::new();
     let mut last: HashMap<u64, (u64, u32)> = HashMap::new();
@@ -179,7 +188,7 @@ pub(super) fn others(
     given: usize,
     mut found: impl FnMut(Order, Key) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    let Did { choices, steps } = did;
+    let Did { choices, steps, .. } = did;
     let run: Rc<[u32]> = choices.iter().map(|choice| choice.made).collect();
     // The key of the choices before each, and how many are left of them
     // without the zeros at their end, which a run makes by itself.

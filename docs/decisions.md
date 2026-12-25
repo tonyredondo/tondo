@@ -19500,6 +19500,9 @@ file, with a small write for each step, which a busy disk makes wait: a test of
   `--schedules all` fails the test though it passed, and names no order. A plain
   `tondo test`, which tries the orders after a run that passed, keeps that pass
   and says that it tried none.
+- **What a run says has a limit**, 32 MiB, some half a million choices, as an
+  order that never ends would fill the machine's memory. The test goes on past
+  it, and the report says that not all the orders were tried and why.
 - **A recording keeps the choices**, so that it replays with no runner.
 - **The debugger's `--schedule at:`** still gives its choices in the variable:
   it is one order, which came to it as an argument with that same limit.
