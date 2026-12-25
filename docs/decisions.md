@@ -20374,3 +20374,32 @@ own keys and stops no other. The end wakes them all.
 A key can still be lost: one that its channel already has, or that comes as the
 channel is let go of. Over channels asked for and let go of every few
 milliseconds, 92 of 960 keys were, where 746 had been.
+
+## The alternate screen waits for its output, and the terminal does not
+
+A `cli.Terminal` with a screen of its own delivers the program's output before
+it leaves the screen, which came before its keys ended. Where the program
+replaced that output with a stream that waits for the very task that reads the
+keys, as a compressor over a pipe whose reader begins once they end, `release`
+never came back.
+
+With a replaced output the level now goes first: the mode is the shell's again
+and the keys end, while the screen stays until the output is delivered, or the
+delivery fails. `release` still returns with the terminal as it was, as 14.32
+says. Until then another `cli.Terminal` gives `TerminalError.Taken`, before it
+flushes anything, as the first one would take its screen away, and a program
+that ends or is stopped there leaves the screen as it does with a level held. A
+deadline or a cancel does not cut the flush of a compressor, there as anywhere:
+the screen is left once it ends.
+
+With the program's own output the order is as before, so that what a task prints
+as its keys end is on the main screen. With a replaced one that text may go with
+the screen, and more often than before: with an output to two streams that does
+not wait, 93 of 1,200 last texts did, against 27. Nothing tells beforehand an
+output that will wait for the keys from one that will not.
+
+What another task prints between that delivery and the change of screen may go
+to either screen, and stays so. It prints as the screen changes, and only the
+program can order the two, by waiting for that task first. Holding the
+terminal's lock over the delivery would order them no better, and would keep it
+through a wait for the host.

@@ -123,6 +123,9 @@ struct Stack {
     levels: Vec<Level>,
     /// The alternate screen is shown.
     screen: bool,
+    /// How many levels have ended whose text still goes to that screen, which
+    /// stays for it (`release`).
+    leaving: usize,
     next: u64,
     /// The program is ending, with the terminal given back: the levels its
     /// cleanups end take nothing again.
@@ -130,7 +133,7 @@ struct Stack {
 }
 
 static STACK: Mutex<Stack> =
-    Mutex::new(Stack { bottom: None, levels: Vec::new(), screen: false, next: 1, ended: false });
+    Mutex::new(Stack { bottom: None, levels: Vec::new(), screen: false, leaving: 0, next: 1, ended: false });
 
 fn stack() -> MutexGuard<'static, Stack> {
     STACK.lock().unwrap_or_else(|e| e.into_inner())
@@ -144,11 +147,21 @@ fn write_out(bytes: &[u8]) {
 }
 
 impl Stack {
+    /// Whether the terminal is not as the program found it.
+    fn held(&self) -> bool {
+        !self.levels.is_empty() || self.leaving > 0
+    }
+
+    /// Whether a `cli.Terminal` has it, or its screen.
+    fn taken(&self) -> bool {
+        self.leaving > 0 || self.levels.iter().any(|level| level.program)
+    }
+
     /// Sets the terminal to the mode of the top level, or to the bottom's.
     fn apply(&mut self) {
         let Some(bottom) = self.bottom.filter(|_| !self.ended) else { return };
         let mut settings = bottom;
-        let screen = self.levels.iter().any(|level| level.mode.screen);
+        let screen = self.leaving > 0 || self.levels.iter().any(|level| level.mode.screen);
         if let Some(top) = self.levels.last() {
             let signals = self.levels.iter().rev().find_map(|level| level.mode.signals).unwrap_or(true);
             let flags = &mut settings.c_lflag;
@@ -175,10 +188,17 @@ impl Stack {
         }
     }
 
+    /// Once nothing holds the terminal, Ctrl-Z is the system's again.
+    fn left(&self) {
+        if !self.held() {
+            unsafe { libc::signal(libc::SIGTSTP, libc::SIG_DFL) };
+        }
+    }
+
     /// The terminal as the program found it, the main screen shown, while
     /// a level holds it.
     fn restore(&mut self) {
-        if self.levels.is_empty() {
+        if !self.held() {
             return;
         }
         if let Some(bottom) = self.bottom {
@@ -211,7 +231,9 @@ impl Drop for Taken {
 /// changes the screen. Its output may be a stream that waits for the host, as
 /// a file is, and the task then switches out: so not in `Stack::apply`, but
 /// here, in Tondo code and with no lock held. A failure is the program's to
-/// know, at its next `flush` or its end.
+/// know, at its next `flush` or its end. What another task prints between this
+/// and the change may go to either screen: it prints as the screen changes, and
+/// nothing orders the two but the program, which can wait for that task first.
 fn written() {
     super::io::deliver_output();
 }
@@ -233,7 +255,8 @@ pub extern "C" fn tondo_rt_terminal_take(
 ) -> *mut NativeObject {
     let keys = Arc::new(Keys::default());
     let given = keys.clone();
-    if screen != 0 && input_is_terminal() {
+    // One that is taken is said at once: its own output may be what waits.
+    if screen != 0 && input_is_terminal() && !(program != 0 && out_of_tondo(|| stack().taken())) {
         written();
     }
     // Out of Tondo code with the lock taken there, as the terminal may take
@@ -251,7 +274,7 @@ fn take(keys: Arc<Keys>, echo: bool, lines: bool, screen: bool, signals: i64, pr
     let mut stack = stack();
     let status = if !input_is_terminal() {
         1
-    } else if program && stack.levels.iter().any(|level| level.program) {
+    } else if program && stack.taken() {
         2
     } else {
         0
@@ -292,6 +315,13 @@ pub extern "C" fn tondo_rt_terminal_release(object: *mut NativeObject) {
     }
 }
 
+/// Ends a level, its keys with it. What the program wrote on its screen goes
+/// there first. An output that the program replaced may wait for the very task
+/// that reads the keys, as a compressor over a pipe does whose reader begins
+/// once they end: there the level goes and its keys end, and the screen alone
+/// stays until the text is delivered, or that fails; no other `cli.Terminal`
+/// takes it before. With the program's own output the text goes first, so that
+/// what a task prints as its keys end is on the main screen.
 fn release(id: u64) {
     if id == 0 {
         return;
@@ -300,22 +330,32 @@ fn release(id: u64) {
         let stack = stack();
         !stack.ended && stack.levels.iter().any(|level| level.id == id && level.mode.screen)
     });
-    if screen {
+    let stays = screen && super::io::output_replaced();
+    if screen && !stays {
         written();
     }
     let released = out_of_tondo(|| {
         let mut stack = stack();
         let Some(at) = stack.levels.iter().position(|level| level.id == id) else { return false };
         let level = stack.levels.remove(at);
-        level.keys.end();
+        stack.leaving += usize::from(stays);
         stack.apply();
-        if stack.levels.is_empty() {
-            unsafe { libc::signal(libc::SIGTSTP, libc::SIG_DFL) };
-        }
+        level.keys.end();
+        stack.left();
         true
     });
-    if released {
-        WANTED.notify_waiters();
+    if !released {
+        return;
+    }
+    WANTED.notify_waiters();
+    if stays {
+        written();
+        out_of_tondo(|| {
+            let mut stack = stack();
+            stack.leaving -= 1;
+            stack.apply();
+            stack.left();
+        });
     }
 }
 
@@ -350,7 +390,7 @@ pub(crate) fn around<T>(f: impl FnOnce() -> T) -> T {
     let result = f();
     out_of_tondo(|| {
         let mut stack = stack();
-        if !stack.levels.is_empty() {
+        if stack.held() {
             stack.apply();
         }
     });
@@ -368,7 +408,7 @@ pub(crate) fn suspend() {
     // Running again, or never stopped, as a program no shell controls is
     // not; it may have let the terminal go meanwhile.
     let mut stack = stack();
-    if !stack.levels.is_empty() {
+    if stack.held() {
         stack.apply();
         super::signals::catch(libc::SIGTSTP);
     }
@@ -378,7 +418,7 @@ pub(crate) fn suspend() {
 /// mode again. The redraw comes after, at the worker's turn.
 pub(crate) fn resume() {
     let mut stack = stack();
-    if !stack.levels.is_empty() {
+    if stack.held() {
         stack.apply();
     }
 }

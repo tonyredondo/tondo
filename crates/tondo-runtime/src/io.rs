@@ -2369,6 +2369,13 @@ pub(crate) fn replaced_console(index: usize) -> Option<*mut StreamObject> {
     console.1[index].then(|| retain(console.0[index]))
 }
 
+/// Whether the console's output is now a stream of the program's, and not the
+/// console's own, which it may have put back.
+pub(crate) fn output_replaced() -> bool {
+    let console = console();
+    unsafe { (*console.as_ref().unwrap().0[0]).mode != Mode::Console }
+}
+
 /// Before another program takes the process: delivers what the console's
 /// output and error hold, and gives the output's failure that nobody observed.
 /// They stay, as this one goes on if the other cannot start.

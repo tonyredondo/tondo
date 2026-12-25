@@ -17,17 +17,23 @@ const PROGRAM: &str = r#"import std.cli
 import std.console
 import std.env
 import std.fs
+import std.gzip
+import std.io
+import std.process
 import std.time
 
-fn main(): Unit ! (cli.TerminalError | fs.FsError) {
+fn main(): Unit ! (cli.TerminalError | fs.FsError | io.IoError) {
     match env.args().get(0) ?? "" {
         "keys" => pressing()?
         "screen" => drawing()?
         "elsewhere" => elsewhere()?
         "lost" => lost()?
+        "waits" | "fails" | "late" | "panics" | "exits" | "stops" => waits(env.args()[0])?
         "secret" => console.println("got {cli.secret("Password")}")
         "raw" => raw()?
         "again" => again()?
+        "cancelled" => cancelled()?
+        "back" => back()?
         "live" => living()
         "search" => {
             let drinks = ["tea", "coffee", "water", "cocoa"]
@@ -132,6 +138,146 @@ fn elsewhere(): Unit ! (cli.TerminalError | fs.FsError) {
         console.println("inside {n}")
         terminal.release()
     }
+}
+
+/// What the task that reads the keys does once they have ended, in the gap:
+/// the terminal's screen stays until the output has gone, and the output waits
+/// for this task to read.
+fn afterTheKeys(
+    how: String,
+    keys: Receiver[cli.Key],
+    input: io.Reader,
+    own: io.Writer,
+): Unit ! io.IoError {
+    for _ in keys {}
+    match how {
+        "fails" => {
+            input.close()?
+            return
+        }
+        // Time is what is under test: past the deadline of the release, which
+        // began before the keys ended.
+        "late" => time.sleep(time.milliseconds(100))
+        "exits" => {
+            _ = spawn detached afterALine(input)
+            process.exit(3)
+        }
+        "stops" => {
+            own.write("gap\n")?
+            own.flush()?
+            // Until the program was stopped and is back.
+            _ = console.readLine()
+        }
+        _ => {
+            match cli.Terminal(screen: true) {
+                ok(_) => own.write("a second\n")?
+                err(error) => own.write("{error}\n")?
+            }
+            own.flush()?
+        }
+    }
+    _ = input.readBytes()?
+}
+
+/// The program's end delivers its output too, and waits for who reads it.
+fn afterALine(input: io.Reader): Unit ! io.IoError {
+    _ = console.readLine()
+    _ = input.readBytes()?
+}
+
+fn waits(how: String): Unit ! (cli.TerminalError | io.IoError) {
+    let own = console.stdout()
+    // The compressor keeps what is printed, and a flush of it waits until
+    // its first bytes, which are all that the pipe takes, are read.
+    let (writer, reader) = io.pipe(capacity: 1)
+    let output = gzip.writer(writer)
+    console.setOutput(output)
+    let outcome = recover {
+        let terminal = cli.Terminal(screen: true)?
+        _ = spawn detached afterTheKeys(how, terminal.keys(), reader, own)
+        console.print("kept")
+        match how {
+            "panics" => panic("with the terminal")
+            "late" => {
+                _ = within time.milliseconds(50) { terminal.release() }
+            }
+            _ => terminal.release()
+        }
+    }
+    if how == "exits" {
+        // The other task ends the program.
+        _ = console.readLine()
+    }
+    console.setOutput(own)
+    _ = output.close()
+    _ = writer.close()
+    console.println("left, panicked {outcome.isErr()}")
+}
+
+/// Takes the terminal and gives it back, for an output that waits.
+fn shows(output: io.Reader, ended: Sender[Unit], told: Receiver[Unit]): !cli.TerminalError {
+    let terminal = cli.Terminal(screen: true)?
+    _ = spawn detached readsOnceTold(terminal.keys(), output, ended, told)
+    console.print("kept")
+    terminal.release()
+}
+
+fn readsOnceTold(
+    keys: Receiver[cli.Key],
+    output: io.Reader,
+    ended: Sender[Unit],
+    told: Receiver[Unit],
+): Unit ! io.IoError {
+    for _ in keys {}
+    ended.send(())
+    _ = told.receive()
+    _ = output.readBytes()?
+}
+
+/// Lasts until it is cancelled, once the keys have ended.
+fn lasts(ended: Receiver[Unit], inTheGap: Sender[Unit], told: Sender[Unit]): !cli.TerminalError {
+    defer told.send(())
+    _ = ended.receive()
+    inTheGap.send(())
+    _ = ended.receive()
+}
+
+fn cancelled(): !io.IoError {
+    let own = console.stdout()
+    let (writer, reader) = io.pipe(capacity: 1)
+    let output = gzip.writer(writer)
+    console.setOutput(output)
+    let (ended, hearEnded) = channel[Unit](capacity: 1)
+    let (inTheGap, hearGap) = channel[Unit](capacity: 1)
+    let (told, hearTold) = channel[Unit](capacity: 1)
+    let tasks = [spawn shows(reader, ended, hearTold), spawn lasts(hearEnded, inTheGap, told)]
+    _ = hearGap.receive()
+    // Both are told before either is waited for, the one with the terminal
+    // first, and the cleanup of the other has the output read.
+    tasks.cancel()
+    console.setOutput(own)
+    _ = output.close()
+    _ = writer.close()
+    console.println("left")
+}
+
+/// The output that was replaced is the program's own again.
+fn back(): Unit ! (cli.TerminalError | io.IoError) {
+    let own = console.stdout()
+    console.setOutput(io.Buffer().writer())
+    console.setOutput(own)
+    // Which goes first, the screen or the word, shows only now and then.
+    for _ in 0..50 {
+        let terminal = cli.Terminal(screen: true)?
+        let last = spawn saysBye(terminal.keys())
+        terminal.release()
+        last.wait()
+    }
+}
+
+fn saysBye(keys: Receiver[cli.Key]) {
+    for _ in keys {}
+    console.println("bye")
 }
 
 fn lost(): Unit ! (cli.TerminalError | fs.FsError) {
@@ -449,6 +595,62 @@ fn what_an_output_of_its_own_holds_goes_to_its_screen() {
     for n in 0..100 {
         terminal.expect(&format!("before {n}\n\x1b[?1049hinside {n}\n\x1b[?1049l"));
     }
+}
+
+/// An output that waits for the task that reads the keys does not hold the
+/// terminal: the keys end, and the screen goes once the output has gone. No
+/// other `cli.Terminal` has it until then.
+#[test]
+fn an_output_that_waits_for_the_end_of_the_keys_gets_it() {
+    for (how, panicked) in [("waits", false), ("panics", true)] {
+        let mut terminal = Terminal::start(how, false);
+        terminal.expect("\x1b[?1049hanother cli.Terminal holds the terminal\n\x1b[?1049l");
+        terminal.expect(&format!("left, panicked {panicked}\n"));
+        assert_eq!(terminal.status(), 0, "{how}");
+    }
+}
+
+/// The screen goes too when that output fails, when a deadline passes or the
+/// task is cancelled as it waits, neither of which cuts the flush of a
+/// compressor, and when the program ends there.
+#[test]
+fn a_screen_whose_output_does_not_go_is_left() {
+    for how in ["fails", "late"] {
+        let mut terminal = Terminal::start(how, false);
+        terminal.expect("\x1b[?1049h\x1b[?1049lleft, panicked false\n");
+        assert_eq!(terminal.status(), 0, "{how}");
+    }
+    let mut terminal = Terminal::start("cancelled", false);
+    terminal.expect("\x1b[?1049h\x1b[?1049lleft\n");
+    assert_eq!(terminal.status(), 0);
+    let mut terminal = Terminal::start("exits", false);
+    terminal.expect("\x1b[?1049h\x1b[?1049l");
+    terminal.expect_mode(true, true);
+    terminal.send("\r");
+    assert_eq!(terminal.status(), 3);
+}
+
+/// What a task prints as its keys end is on the main screen, where the output
+/// is the program's own, one that it put back too.
+#[test]
+fn the_last_words_of_who_reads_the_keys_stay() {
+    let mut terminal = Terminal::start("back", false);
+    terminal.expect(&"\x1b[?1049h\x1b[?1049lbye\n".repeat(50));
+    assert_eq!(terminal.status(), 0);
+}
+
+/// Ctrl-Z while the screen waits for that output leaves the screen, and `fg`
+/// shows it again until the output has gone.
+#[test]
+fn ctrl_z_leaves_a_screen_that_waits_for_its_output() {
+    let mut terminal = Terminal::start("stops", true);
+    terminal.expect("\x1b[?1049hgap\n");
+    terminal.send("\x1a");
+    terminal.expect("\x1b[?1049l");
+    terminal.expect("\x1b[?1049h");
+    terminal.send("\r");
+    terminal.expect("\x1b[?1049lleft, panicked false\n");
+    assert_eq!(terminal.status(), 0);
 }
 
 /// The flush before the screen changes leaves the failure of the output for the
