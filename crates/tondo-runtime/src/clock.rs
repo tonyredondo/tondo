@@ -197,7 +197,7 @@ fn drive(number: u32) {
 /// Every task of the domain waits and nothing can wake them (`P2003`).
 fn deadlock() {
     let report = "panic[P2003]: test-virtual-time-deadlock: every task waits and no timer or other task of the virtual clock can wake them";
-    if !super::testing::terminal(2003, report) {
+    if !super::testing::terminal(report) {
         let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{report}\n").as_bytes());
     }
     super::tasks::abandon(super::PANIC_EXIT_CODE);

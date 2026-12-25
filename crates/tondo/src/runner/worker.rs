@@ -945,9 +945,11 @@ impl Session<'_> {
             "skip" | "panic" => {
                 let data = self.panic_data.take();
                 if let Some(entry) = self.running.iter_mut().rev().find(|(o, _, _)| o.node == node) {
-                    // The first terminal counts; a panic while it cleans up wins over a skip.
+                    // The first terminal counts, but of several skips the last told;
+                    // a panic while it cleans up wins over a skip.
                     entry.0.status = match (&entry.0.status, kind) {
-                        (Status::Passed, "skip") => Status::Skipped(text),
+                        (Status::Passed | Status::Skipped(_), "skip") => Status::Skipped(text),
+                        (other, "skip") => other.clone(),
                         (Status::Passed | Status::Skipped(_), _) => Status::Panic(text, data),
                         (Status::Panic(first, data), _) => Status::Panic(format!("{first}\n{text}"), data.clone()),
                         (other, _) => other.clone(),

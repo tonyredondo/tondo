@@ -660,6 +660,100 @@ suite torn {
     assert_eq!(panics, 6, "one of each that skips in a cleanup, in {stdout}");
 }
 
+/// Of two tasks of a test that skip, the one that started first gives the
+/// reason, whichever skips first (testing 7.4), and the test's own task before
+/// any other. The second skips while the first cleans up, which is no cleanup
+/// of its own, and its cleanups run. Nor is it a failure of its own once
+/// another task panicked, which fails the test.
+#[test]
+fn of_two_skips_the_first_task_gives_the_reason() {
+    let tests = "\
+import std.console
+import std.testing
+
+fn meets(says: Sender[Bool], hears: Receiver[Bool]) {
+    says.send(true)
+    _ = hears.receive()
+}
+
+fn first(reason: String, says: Sender[Bool], hears: Receiver[Bool]) {
+    defer meets(says, hears)
+    testing.skip(reason)
+}
+
+fn panics(says: Sender[Bool], hears: Receiver[Bool]) {
+    defer meets(says, hears)
+    panic(\"of a task\")
+}
+
+fn second(reason: String, says: Sender[Bool], hears: Receiver[Bool]) {
+    _ = hears.receive()
+    defer {
+        console.println(\"{reason} cleaned\")
+        says.send(true)
+    }
+    testing.skip(reason)
+}
+
+test inOrder {
+    let (go, going) = channel[Bool](1)
+    let (end, ended) = channel[Bool](1)
+    let one = spawn first(\"one\", go, ended)
+    let two = spawn second(\"two\", end, going)
+    one.wait()
+    two.wait()
+}
+
+test theOtherWay {
+    let (go, going) = channel[Bool](1)
+    let (end, ended) = channel[Bool](1)
+    let one = spawn second(\"one\", end, going)
+    let two = spawn first(\"two\", go, ended)
+    one.wait()
+    two.wait()
+}
+
+test ownFirst {
+    let (go, going) = channel[Bool](1)
+    let (end, ended) = channel[Bool](1)
+    let _job = spawn second(\"job\", end, going)
+    first(\"own\", go, ended)
+}
+
+test ownSecond {
+    let (go, going) = channel[Bool](1)
+    let (end, ended) = channel[Bool](1)
+    let _job = spawn first(\"job\", go, ended)
+    second(\"own\", end, going)
+}
+
+test afterAPanic {
+    let (go, going) = channel[Bool](1)
+    let (end, ended) = channel[Bool](1)
+    let one = spawn panics(go, ended)
+    let two = spawn second(\"two\", end, going)
+    one.wait()
+    two.wait()
+}
+";
+    let dir = project("two-skips", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--show-output"]);
+    assert_eq!(status, 1, "{stderr}");
+    for part in [
+        "app::unit::app::inOrder ... skipped: one",
+        "app::unit::app::theOtherWay ... skipped: one",
+        "app::unit::app::ownFirst ... skipped: own",
+        "app::unit::app::ownSecond ... skipped: own",
+        "app::unit::app::afterAPanic ... FAILED",
+        "explicit-panic: of a task",
+        "0 passed; 1 failed; 4 skipped",
+    ] {
+        assert!(stdout.contains(part), "missing {part:?} in {stdout}");
+    }
+    assert!(!stdout.contains("P2001"), "{stdout}");
+    assert_eq!(stdout.matches(" cleaned").count(), 5, "one of each second task, in {stdout}");
+}
+
 #[test]
 fn rejects_wrong_tests() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("testing-errors");

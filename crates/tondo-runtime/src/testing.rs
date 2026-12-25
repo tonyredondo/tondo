@@ -56,6 +56,8 @@ struct Runner {
     error: Option<String>,
     /// Where the last error left a test or a setup.
     location: Option<String>,
+    /// The task whose skip was told, which ends the worker.
+    skipped: Option<u64>,
     /// Suites whose setup reached their members.
     reached: Vec<bool>,
     /// The tags of each entry.
@@ -147,6 +149,7 @@ pub unsafe extern "C" fn tondo_rt_test_start(table: *const Node, count: usize) {
         running: Vec::new(),
         error: None,
         location: None,
+        skipped: None,
         tags: HashMap::new(),
     };
     *RUNNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(runner);
@@ -619,8 +622,6 @@ pub(crate) fn virtual_time(now: u64, automatic: u64, explicit: u64, settles: u64
     });
 }
 
-/// Reports the panic or the skip that ends the worker; whether the
-/// process runs tests.
 /// Gives `tondo test` the data of the panic it is about to be told of, as
 /// JSON, when it has any (testing 15.3).
 pub(crate) fn panic_data(panic: &crate::panics::Panic) {
@@ -634,13 +635,28 @@ pub(crate) fn panic_data(panic: &crate::panics::Panic) {
     });
 }
 
-pub(crate) fn terminal(code: u32, text: &str) -> bool {
+/// Reports the panic that ends the worker; whether the process runs tests.
+pub(crate) fn terminal(text: &str) -> bool {
     crate::fuzz::interrupted();
     with(|r| {
         let node = r.current();
-        r.frame(if code == SKIP { "skip" } else { "panic" }, node, text.as_bytes());
+        r.frame("panic", node, text.as_bytes());
     })
     .is_some()
+}
+
+/// Reports the skip of `task`, which ends the worker. Of several, that of the
+/// task that started first gives the reason (testing 7.4), and the test's own
+/// started before any of its: `tondo test` takes the last one told.
+pub(crate) fn skips(task: u64, text: &str) {
+    crate::fuzz::interrupted();
+    with(|r| {
+        if r.skipped.is_none_or(|first| task < first) {
+            r.skipped = Some(task);
+            let node = r.current();
+            r.frame("skip", node, text.as_bytes());
+        }
+    });
 }
 
 /// Whether `model.mark` records, which compiled code knows without asking:

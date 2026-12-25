@@ -337,7 +337,7 @@ impl Record {
     /// build tells `tondo test`, where it prevails over a skip.
     fn tell(&self, suppressed: bool) {
         crate::testing::panic_data(&self.panic);
-        if !crate::testing::terminal(8, &self.text(suppressed)) {
+        if !crate::testing::terminal(&self.text(suppressed)) {
             self.print(false, suppressed);
         }
     }
@@ -1551,13 +1551,14 @@ pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: 
     let suppressed = PANICKING.fetch_add(1, Ordering::SeqCst) > 0;
     // `testing.skip(reason)` ends a test as skipped, unless cleanup runs:
     // the compiler gives a `defer` that skips itself the code, and one that
-    // calls a function that skips shows it here.
-    if code == testing::SKIP && (suppressed || tasks::in_defer()) {
+    // calls a function that skips shows it here. The end of another task, by
+    // a skip or a panic, is no cleanup of this one.
+    if code == testing::SKIP && tasks::in_defer() {
         code = 2001;
         // It is a panic from here, as any that ends the program.
         tasks::panics_for_good();
     } else if code == testing::SKIP {
-        testing::terminal(code, &format!("{}\n --> {location}", message.unwrap_or_default()));
+        testing::skips(tasks::current_id(), &format!("{}\n --> {location}", message.unwrap_or_default()));
         run_cleanups();
         tasks::end_all(0)
     }
@@ -1597,7 +1598,7 @@ pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: 
     let report = format!("{prefix}{text}{}{stack}", panic.place());
     // A test build reports it to `tondo test` instead, with its data.
     testing::panic_data(&panic);
-    if !testing::terminal(code, &report) {
+    if !testing::terminal(&report) {
         match panics::json_reports() {
             true => {
                 let frames = frames.unwrap_or_else(trace::report_json);

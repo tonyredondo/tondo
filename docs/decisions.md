@@ -19839,3 +19839,25 @@ what a task printed does, for the program still has something to do.
   is meant so: a worker held in a call of C is not at rest either.
 - A worker that waits with its task inside a call of C looks every 100 ms, so
   what a thread of C prints meanwhile may take that long, well within the bound.
+
+## A skip once another task has ended the test is no cleanup's
+
+The runtime counted a skip among the panics that end the program, and took one
+that came after another for one in a cleanup. Of two tasks of a test that
+skipped at once, the second so ended with `P2001`, and the test failed. A task
+that skipped while another's panic ended the test told a `P2001` more.
+
+A skip is a cleanup's only when its own task runs a `defer`, or is part of one,
+which the task knows. Any other runs its task's cleanups and ends it, whatever
+ended the test before.
+
+The testing specification has the task created first give the reason, and the
+test's own before its children (7.4). The number of a task says which started
+first. A skip is told to `tondo test` when no task that started before had told
+one, and the last told is the reason. A panic prevails over all of them, as it
+did.
+
+Refused: to keep the first reason told, which is less code. The reason would
+change from run to run with which of the two tasks came first.
+
+`of_two_skips_the_first_task_gives_the_reason` holds it.
