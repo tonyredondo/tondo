@@ -3,7 +3,7 @@
 //! skipped, with every attempt and what it wrote.
 
 use super::worker::Note;
-use super::{Aggregate, Attempt, Options, Searched, Status, Tree};
+use super::{Aggregate, Attempt, Explored, Options, Searched, Status, Tree};
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
@@ -515,8 +515,10 @@ pub(super) fn report(
     }
     let explored = |a: &Aggregate| decisive(a).explored.clone().filter(|_| options.orders.is_none());
     let tried = count(&|a| tasks(a) && explored(a).is_some_and(|e| e.complete));
-    let partly =
-        count(&|a| tasks(a) && explored(a).is_some_and(|e| !e.complete && !e.unread && !e.cut) && !decisive(a).outside);
+    let partly = count(&|a| {
+        let more = |e: Explored| !e.complete && !e.unread && !e.cut && e.unended.is_none();
+        tasks(a) && explored(a).is_some_and(more) && !decisive(a).outside
+    });
     let cut = count(&|a| tasks(a) && explored(a).is_some_and(|e| e.cut) && !decisive(a).outside);
     let unread = count(&|a| tasks(a) && explored(a).is_some_and(|e| e.unread));
     let outside = count(&|a| tasks(a) && decisive(a).outside);
@@ -533,6 +535,11 @@ pub(super) fn report(
     }
     if cut > 0 {
         say!("note: {} did more in an order than a run may say, and what came after is not tried", tests(cut, "start"));
+    }
+    for a in aggregates.iter().filter(|a| tasks(a)) {
+        if let Some(unended) = explored(a).and_then(|e| e.unended) {
+            say!("note: {} passed, but {unended}", tree.id(a.node));
+        }
     }
     if unread > 0 {
         say!(

@@ -339,6 +339,9 @@ pub struct Explored {
     pub unread: bool,
     /// One did more than a run may say.
     pub cut: bool,
+    /// What to say of one that did not end in the time of a test, when the
+    /// test passed by itself: no failure (testing 8.10).
+    pub unended: Option<String>,
 }
 
 /// One run of a test, or of a suite's setup and teardown.
@@ -1513,9 +1516,11 @@ fn every_order(run: &worker::Run, attempts: &mut [Attempt]) {
     let mut silent = human::Printer::silent(tree, &tried, run.options);
     for explored in explore(run, &tried, &mut silent, &Orders::All(OWN_ORDERS), Some(OWN_TIME)) {
         let Some(at) = attempts.iter().position(|a| a.node == explored.node) else { continue };
-        match explored.status.failed() && !explored.outside {
+        let unended = matches!(explored.status, Status::Timeout(_));
+        match explored.status.failed() && !explored.outside && !unended {
             true => attempts[at] = explored,
             false => {
+                attempts[at].warnings.extend(explored.explored.iter().filter_map(|explored| explored.unended.clone()));
                 attempts[at].explored = explored.explored;
                 attempts[at].outside |= explored.outside;
             }
@@ -1530,7 +1535,8 @@ const UNREAD: &str = "its process did not take the order it was given";
 /// changes first, as most faults need few, until none is left or it fails.
 /// With a `budget`, as `tondo test` tries by itself: no longer than that for
 /// a test, none of it said but a failure, and no order after one that reached
-/// outside the program, which running again would change.
+/// outside the program, which running again would change, or that did not end
+/// in the time of a test.
 fn explore(
     run: &worker::Run,
     plan: &[u32],
@@ -1557,7 +1563,7 @@ fn explore(
         let mut pending: std::collections::VecDeque<orders::Order> = [first].into();
         let (mut ran, mut last) = (0, Vec::new());
         let (mut left_out, mut failed, mut failed_at, mut outside) = (false, false, None, false);
-        let (mut cut, mut unread) = (false, false);
+        let (mut cut, mut unread, mut unended) = (false, false, None);
         let started = std::time::Instant::now();
         while let Some(order) = pending.pop_front() {
             let spent = budget.is_some_and(|budget| started.elapsed() > budget);
@@ -1595,6 +1601,18 @@ fn explore(
             if budget.is_some() && written.lines().any(|line| line == "t 0") {
                 outside = true;
                 pending.clear();
+                break;
+            }
+            if budget.is_some() && last.iter().any(|attempt| matches!(attempt.status, Status::Timeout(_))) {
+                unended = taken.then(|| {
+                    format!(
+                        "in another order of its tasks it did not end in the time of a test; again in that order: \
+                         tondo test --exact {} --schedules at:{}",
+                        tree.id(test),
+                        orders::dotted(&orders::path(&did))
+                    )
+                });
+                left_out = true;
                 break;
             }
             if last.iter().any(|attempt| attempt.status.failed()) {
@@ -1678,7 +1696,8 @@ fn explore(
         for mut attempt in last.drain(..) {
             let failed_at = failed_at.clone();
             let complete = !left_out && !failed && !outside && !cut && !unread;
-            attempt.explored = Some(Explored { orders: classes.len(), complete, failed_at, unread, cut });
+            let unended = unended.clone();
+            attempt.explored = Some(Explored { orders: classes.len(), complete, failed_at, unread, cut, unended });
             attempt.outside |= outside;
             printer.note(&worker::Note::Ended(Box::new(attempt.clone())));
             attempts.push(attempt);

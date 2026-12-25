@@ -19574,3 +19574,14 @@ a byte written to one of them interrupted the run. The pipes by which a dump and
 the debugger read the values of a copy of the process were made so too, and a
 program started meanwhile kept one open until the dump's time passed. All are
 made with `std::io::pipe` now, which marks them.
+
+## An order that does not end is a note of a plain `tondo test`
+
+A plain run gives the orders of a test 2 s, looked at only between two of them,
+so an order that took long failed a test that had passed, after the time of a
+test. The specification says that a budget that is not enough is no failure
+(testing 8.10). Such an order is a note now, and a warning of the report, with
+the command that runs it again, since a test may also hang in that order alone,
+by spinning.
+`--schedules all` fails it as before, as it was asked for every order. An order
+in which no task can go on is a deadlock and not a lack of time, and fails both.

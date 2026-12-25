@@ -151,7 +151,9 @@ suite api {
 - A test that starts tasks, itself or through what it calls, and passes
   without reaching outside the program, `tondo test` runs again in every order
   of its tasks that differs, up to 200 orders or 2 seconds: a lost update
-  shows in a plain run, with the order to repeat it. One that reaches files,
+  shows in a plain run, with the order to repeat it. An order that does not end
+  in the time of a test is a note there, with the command that runs it again,
+  and a failure with `--schedules all`. A test that reaches files,
   the network, processes, a database or C runs once, as running it again
   would change them: `--schedules all` tries its orders when it leaves them as
   it found them. `--schedules 1` runs each test in one order.
