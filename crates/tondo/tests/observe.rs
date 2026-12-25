@@ -11803,6 +11803,36 @@ fn a_dropped_adapter_ends_the_program_it_launched() {
     }
 }
 
+/// A `launch` that the adapter refuses once the program runs, as that of a build
+/// without probes, ends the program: the editor has no session to end it with.
+#[test]
+fn a_refused_launch_ends_the_program_it_started() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("refused-launch");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // It ends by itself long past the cap, as in the test above.
+    let program = "import std.time\n\nfn main() {\n    let start = time.now()\n    \
+        for start.elapsed() < time.minutes(10) {\n        time.sleep(time.milliseconds(20))\n    }\n}\n";
+    std::fs::write(dir.join("waiting.to"), program).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "waiting.to", "--output", "waiting"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // It says its pid, which the program keeps.
+    common::script(&dir.join("waiting.sh"), "#!/bin/sh\necho $$ > pid\nexec ./waiting\n");
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    let refused = adapter.refused("launch", json!({ "program": "waiting.sh", "cwd": dir }));
+    assert!(refused.contains("is debugged in a build with --debug"), "{refused}");
+    let program = std::fs::read_to_string(dir.join("pid")).unwrap().trim().parse().unwrap();
+    soon("the end of the program", || ended(program));
+}
+
 /// A task a logpoint holds goes on as soon as the tool that holds it
 /// ends, even when the logpoint ended with its last time.
 #[test]

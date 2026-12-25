@@ -1177,7 +1177,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
         (crate::standing::connect(&name, arguments["via"].as_str())?, None, None)
     };
     let pid = program.pid;
-    let observe::Program { mut writer, reader, .. } = program;
+    let observe::Program { writer, reader, .. } = program;
     let _ = reader.get_ref().set_read_timeout(None);
     let (answer, answers) = mpsc::channel();
     let (events, editor_events) = (editor.clone(), editor.clone());
@@ -1215,7 +1215,6 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
         let streams = (Some(Box::new(out) as Box<dyn Read + Send>), Some(Box::new(error) as Box<dyn Read + Send>));
         forward(streams, &editor_events, &drained, tested);
     }
-    writeln!(writer, "debug").map_err(|e| e.to_string())?;
     if let Some(dir) = &replay {
         crate::debug::read_sources_of(dir);
     }
@@ -1244,6 +1243,20 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
         roots: Roots::default(),
         sources: Vec::new(),
     };
+    match begin(&mut debuggee, arguments, copy) {
+        Ok(()) => Ok(debuggee),
+        Err(message) => {
+            // What it started does not outlive a session that did not begin.
+            end(Some(debuggee));
+            Err(message)
+        }
+    }
+}
+
+/// Attaches to the program `start` reached, and asks of it what the editor's
+/// `arguments` say; `copy` is that of a held recording.
+fn begin(debuggee: &mut Debuggee, arguments: &Value, copy: bool) -> Result<(), String> {
+    writeln!(debuggee.writer, "debug").map_err(|e| e.to_string())?;
     let attached = debuggee.answers.recv_timeout(ANSWER_WAIT).map_err(|error| match error {
         mpsc::RecvTimeoutError::Timeout => "the program does not answer the debugger".to_string(),
         mpsc::RecvTimeoutError::Disconnected => ENDED.to_string(),
@@ -1257,7 +1270,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
     // past its five seconds. What answers for a build without probes has no
     // lines.
     debuggee.until = match debuggee.pumped.waits.load(std::sync::atomic::Ordering::SeqCst) {
-        true if entry => Until::Told,
+        true if arguments["stopOnEntry"] == true => Until::Told,
         waits if waits || copy => Until::Waits,
         _ if attached["lines"] == 0 => Until::Untold,
         _ => Until::Told,
@@ -1284,7 +1297,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
         Value::Number(lines) => drop(debuggee.ask(&format!("record {lines}"))?),
         _ => {}
     }
-    Ok(debuggee)
+    Ok(())
 }
 
 /// The calls a line of source makes, as `step into` names them: each name
