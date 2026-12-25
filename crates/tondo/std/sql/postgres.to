@@ -5,6 +5,7 @@ import std.encoding as __encoding
 import std.hash as __hash
 import std.random as __random
 import std.sync as __sync
+import std.tasks as __tasks
 import std.time as __time
 
 /// PostgreSQL, over its protocol: `postgres://user:secret@host/name`, with
@@ -377,6 +378,7 @@ fn Postgres.simple(self, statement: Statement): Outcome ! SqlError {
                     )
                 }
             }
+            'D' => __tasks.checkpoint()
             'G' => {
                 failure = uncopied()
                 self.wire.send(copyFail())?
@@ -487,6 +489,7 @@ fn Postgres.bound(
         match kind {
             '2' => bindingDone = true
             'D' => {
+                __tasks.checkpoint()
                 if statement.operation == Operation.QueryOne and not rows.isEmpty() {
                     continue
                 }

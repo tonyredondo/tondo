@@ -5,6 +5,7 @@ import std.hash as __hash
 import std.math as __math
 import std.random as __random
 import std.sync as __sync
+import std.tasks as __tasks
 import std.time as __time
 
 /// MySQL, and MariaDB, over its protocol: `mysql://user:secret@host/name`,
@@ -544,6 +545,7 @@ fn MySql.execute(self, kept: Kept, statement: Statement): Outcome ! SqlError {
 fn MySql.rest(self, first: Bool): !SqlError {
     var more = first
     for more {
+        __tasks.checkpoint()
         let (after, _) = self.result(none)?
         more = after
     }
@@ -779,6 +781,8 @@ fn Fetching.close(self): !SqlError {
     // rows that were read.
     var failure = self.late.update(cleared)
     for self.phase.load() != Closed and self.phase.load() != Suspended {
+        // Rows that are always here would never let the deadline end this.
+        __tasks.checkpoint()
         match self.advance() {
             err(error) if error.kind == ErrorKind.Connection => fail error
             err(error) if failure.isNone() => failure = error
@@ -833,6 +837,7 @@ fn MySql.result(self, binary: Operation?): (Bool, Outcome) ! SqlError {
     }
     var rows: Array[Array[Value]] = []
     for {
+        __tasks.checkpoint()
         let packet = self.packet()?
         if endsRows(packet) {
             let status = self.ended(packet)

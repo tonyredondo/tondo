@@ -120,6 +120,9 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   stops a statement, at its own deadline or at one around the `defer` that
   comes first. The wait for another connection's lock is not stopped: it
   takes up to five seconds.
+- In PostgreSQL and MySQL a cancel or a deadline stops the wait, also between
+  rows that never pause, and the pool drops the connection. The server may
+  finish the statement all the same.
 - The database can end the transaction before the closure does: SQLite
   with `OR ROLLBACK`, a trigger's `RAISE(ROLLBACK, ...)` or a write stopped
   by a `within` in the closure, inside a nested transaction too, MySQL on a

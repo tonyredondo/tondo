@@ -1211,6 +1211,184 @@ fn an_array_without_values_takes_no_memory() {
     assert!(output.status.success() && stdout == "[]\n", "{}: {stdout}{stderr}", output.status);
 }
 
+/// What a server or a driver does after the program wants no more of it.
+const LEAVING: &str = r#"
+import std.net
+import std.sql
+import std.sync
+import std.testing
+import std.time
+
+/// A driver whose cursor gives a row and then hangs, also as it closes.
+fn hanging(closed: sync.Atomic[Int]): sql.Driver {
+    sql.Driver {
+        system: "hanging"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("", none)
+        connect: _ => sql.Connection {
+            run: _ => sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+            close: () {
+                _ = closed.add(1)
+            }
+            rows: (_): sql.Cursor ! sql.SqlError {
+                let given = sync.Atomic(false)
+                sql.Cursor {
+                    columns: ["n"]
+                    next: () {
+                        if given.swap(true) {
+                            time.sleep(time.hours(1))
+                        }
+                        [[sql.Value.Int(1)]]
+                    }
+                    close: () => time.sleep(time.hours(1))
+                }
+            }
+        }
+    }
+}
+
+fn leaves(db: sql.Database): !sql.SqlError {
+    for row in db.rows[Int]("SELECT n")? {
+        assert(row? == 1)
+        break
+    }
+}
+
+test fiveSecondsForNextAndClose {
+    let result = testing.withVirtualTime(
+        (clock): !sql.SqlError {
+            let closed = sync.Atomic(0)
+            let db = sql.open("hanging:", driver: hanging(closed))?
+            let job = spawn leaves(db)
+            clock.settle()
+            clock.advance(time.milliseconds(4999))
+            assert(closed.load() == 0)
+            clock.advance(time.milliseconds(1))
+            assert(closed.load() == 1)
+            job.wait()?
+        },
+    )
+    assert(result.isOk())
+}
+
+fn accepts(listener: net.Listener, serve: fn(net.Stream): !net.NetError): !net.NetError {
+    let stream = listener.accept()?
+    listener.close()
+    serve(stream)?
+}
+
+/// A database whose server gives its only connection to `serve`.
+fn served(
+    scheme: String,
+    serve: fn(net.Stream): !net.NetError,
+): sql.Database ! (net.NetError | sql.SqlError) {
+    let listener = net.listen("127.0.0.1", 0)?
+    let port = listener.address().port
+    _ = spawn detached accepts(listener, serve)
+    sql.open("{scheme}://ada@127.0.0.1:{port}/app", connections: 1)?
+}
+
+/// Rows with no end, faster than anyone reads them, until the client goes.
+fn floods(stream: net.Stream, row: Array[Byte]): !net.NetError {
+    let many = row.repeat(20_000)
+    for {
+        stream.writeBytes(many)?
+    }
+}
+
+fn bytes(values: Array[Int]): Array[Byte] {
+    values.map(value => Byte(UInt8.wrapping(value)))
+}
+
+fn message(kind: Char, body: Array[Byte]): Array[Byte] {
+    let length = body.length() + 4
+    bytes([kind.code(), 0, 0, length / 256, length]).concat(body)
+}
+
+fn postgres(stream: net.Stream): !net.NetError {
+    let ready = message('Z', bytes([73]))
+    _ = stream.read()?
+    stream.writeBytes(message('R', bytes([0, 0, 0, 0])).concat(ready))?
+    let asked = stream.read()? ?? []
+    if asked.get(0) == Byte(80u8) {
+        // Parse and Describe: no parameters, and a column `n` of text.
+        let column = bytes([0, 1])
+            .concat("n\0".bytes())
+            .concat(bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 255, 255, 255, 255, 255, 255, 0, 0]))
+        stream.writeBytes(
+            message('1', [])
+                .concat(message('t', bytes([0, 0])))
+                .concat(message('T', column))
+                .concat(ready),
+        )?
+        _ = stream.read()?
+        stream.writeBytes(message('2', []))?
+    }
+    floods(stream, message('D', bytes([0, 1, 0, 0, 0, 1, 55])))?
+}
+
+fn packet(sequence: Int, body: Array[Byte]): Array[Byte] {
+    bytes([body.length(), 0, 0, sequence]).concat(body)
+}
+
+fn mysql(stream: net.Stream): !net.NetError {
+    let capabilities = 0x200 | 0x2000 | 0x8000 | 0x10000 | 0x80000
+    let greeting = bytes([10])
+        .concat("8.4.0\0".bytes())
+        .concat(bytes([1, 0, 0, 0]))
+        .concat("abcdefgh\0".bytes())
+        .concat(bytes([capabilities, capabilities >> 8, 45, 2, 0]))
+        .concat(bytes([capabilities >> 16, capabilities >> 24, 21]))
+        .concat(bytes([0]).repeat(10))
+        .concat("ijklmnopqrst\0mysql_native_password\0".bytes())
+    stream.writeBytes(packet(0, greeting))?
+    _ = stream.read()?
+    stream.writeBytes(packet(2, bytes([0, 0, 0, 2, 0, 0, 0])))?
+    // The statement: its id, and no columns nor parameters told yet.
+    _ = stream.read()?
+    stream.writeBytes(packet(1, bytes([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])))?
+    // A column `n` of one byte and, with no cursor, its rows.
+    _ = stream.read()?
+    let column = bytes([0, 0, 0, 0, 1])
+        .concat("n".bytes())
+        .concat(bytes([0, 12, 63, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0]))
+    stream.writeBytes(
+        packet(1, bytes([1])).concat(packet(2, column)).concat(packet(3, bytes([254, 0, 0, 2, 0]))),
+    )?
+    floods(stream, packet(4, bytes([0, 0, 1])))?
+}
+
+fn stopped[T](result: T ! time.TimedOut) {
+    assert(result.isErr(), "the statement ended before its deadline")
+}
+
+test aDeadlineEndsRowsThatNeverPause {
+    let limit = time.milliseconds(100)
+    let first = served("postgres", postgres)?
+    stopped(within limit { first.query[String]("SELECT n").isOk() })
+    let text = served("postgres", postgres)?
+    stopped(within limit { text.execute(sql.raw("SELECT n")).isOk() })
+    let second = served("mysql", mysql)?
+    stopped(within limit { second.query[Int]("CALL n").isOk() })
+}
+
+/// Its five seconds are real, as the rows leave the clock no pause.
+test rowsThatNeverPauseAreLeft {
+    leaves(served("mysql", mysql)?)?
+}
+"#;
+
+#[test]
+fn a_read_is_left_in_five_seconds() {
+    passes(
+        "sql-leaving",
+        LEAVING,
+        &[],
+        &["fiveSecondsForNextAndClose", "aDeadlineEndsRowsThatNeverPause", "rowsThatNeverPauseAreLeft"],
+    );
+}
+
 /// A file that ends the process between a migration and its row.
 const CUT: &str = r#"
 import std.env

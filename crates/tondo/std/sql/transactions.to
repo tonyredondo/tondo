@@ -163,12 +163,12 @@ fn Session.rested(self) {
     }
 }
 
-// Gives a cleanup five seconds of its own, also after a cancellation or
-// a deadline, and says whether it ended in them. Call it in a defer.
-fn cleaned(work: fn()): Bool {
+// Gives a cleanup five seconds of its own, or the `budget` that is left of
+// them, also after a cancellation or a deadline, and says whether it ended in
+// them. With none left it runs until it first waits. Call it in a defer.
+fn cleaned(work: fn(), budget: __time.Duration = __time.seconds(5)): Bool {
     let ended =
         recover {
-            let budget = __time.seconds(5)
             within budget {
                 sqlNative.cleanupDeadline(budget.nanoseconds())
                 work()

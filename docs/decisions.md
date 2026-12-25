@@ -17596,7 +17596,17 @@ the statement has closed.
   by `rows`. A statement that ran with a cursor gives no row when it
   runs later without one, so a text has one prepared for each way.
 - **Leaving the loop has five seconds in all**, for the rows already asked for
-  and for the close, as a cleanup has. Then the connection is dropped.
+  and for the close, as a cleanup has. Then the connection is dropped. A
+  driver that hangs in both is called to close with the time that is left: with
+  none, its `close` runs until it first waits.
+- **A deadline ends rows that never pause.** A deadline or a cancel stops a task
+  where it waits, and a read that finds its bytes here waits for nothing. With a
+  server faster than the program, a `query` under 300 ms could take all its
+  rows, and a `CALL` of MySQL was not left in five seconds. The loops over
+  rows of the two drivers ask at each (`tasks.checkpoint`), and so does MySQL's
+  over the results of a statement, for about 1% more instructions a row. Not at
+  each read of the connection: a cancel would then lose the answer to a
+  `COMMIT` that is already here.
 
 A million rows of a number and 100 bytes, read one at a time, hold about
 0.2 MiB of the heap at most, where `query` holds 139 MiB. The peak of the
