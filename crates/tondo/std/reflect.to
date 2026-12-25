@@ -597,7 +597,7 @@ fn listed(names: Array[String]): String {
 /// A field, element or key a value does not have.
 pub fn ReflectError.noField(typeName: String, name: String, fields: Array[String]): ReflectError {
     let message = if fields.length() == 0 {
-        "`{typeName}` has no fields, so it has no field `{name}`"
+        "`{typeName}` has no field `{name}`, and none that reflection gives"
     } else {
         "`{typeName}` has no field `{name}`; its fields are {listed(fields)}"
     }
@@ -607,7 +607,7 @@ pub fn ReflectError.noField(typeName: String, name: String, fields: Array[String
 /// A method a value does not have.
 pub fn ReflectError.noMethod(typeName: String, name: String, methods: Array[String]): ReflectError {
     let message = if methods.length() == 0 {
-        "`{typeName}` has no `pub` methods, so it has no method `{name}`"
+        "`{typeName}` has no `pub` method `{name}`, and none that reflection can call"
     } else {
         "`{typeName}` has no `pub` method `{name}`; its methods are {listed(methods)}"
     }

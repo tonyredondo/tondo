@@ -1,0 +1,42 @@
+// A name that a type does not have, where reflection leaves out all that it
+// has, is told without denying the rest (language 27.10).
+import std.console
+import std.ffi
+import std.reflect
+
+pub type Only = {
+    at: Pointer[Int]
+}
+
+pub type Held = {
+    only: Only
+}
+
+pub fn Held.give(self): Only {
+    self.only
+}
+
+fn main() {
+    let held = Held { only: Only { at: ffi.allocate[Int](1) } }
+    for name in ["only", "other"] {
+        let read: Int ! reflect.ReflectError = reflect.get(held, name)
+        console.println("{read}")
+    }
+    for name in ["give", "other"] {
+        let called: Int ! reflect.ReflectError = reflect.call(held, name)
+        console.println("{called}")
+    }
+    // A type that has none is told the same way.
+    let name = "other"
+    let read: Int ! reflect.ReflectError = reflect.get(7, name)
+    let called: Int ! reflect.ReflectError = reflect.call(7, name)
+    console.println("{read}")
+    console.println("{called}")
+}
+
+// expect-stdout: err(`Held.only` is not `Send`, and reflection leaves it out)
+// expect-stdout: err(`Held` has no field `other`, and none that reflection gives)
+// expect-stdout: err(`Held.give` gives what is not `Send`, and reflection leaves it out)
+// expect-stdout: err(`Held` has no `pub` method `other`, and none that reflection can call)
+// expect-stdout: err(`Int` has no field `other`, and none that reflection gives)
+// expect-stdout: err(`Int` has no `pub` method `other`, and none that reflection can call)
