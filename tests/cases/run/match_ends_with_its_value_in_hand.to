@@ -1,0 +1,113 @@
+// A `match` lets go of the value it looked at after its arm made its own, and
+// a task in the one looked at is waited for: a cancel, a deadline or a panic
+// that ends that wait finds the arm's value given to nobody yet, and it goes
+// with the rest. So for an `if`, a block and a `?.`. The runner fails the case
+// for a value left behind. No job ends by itself, as each sleeps for an hour.
+import std.console
+import std.sync
+import std.time
+
+fn waits(started: sync.Atomic[Bool]) {
+    started.store(true)
+    time.sleep(time.hours(1))
+}
+
+fn text(n: Int): String {
+    "a text made as the program runs, long enough for the heap: {n}"
+}
+
+fn held(started: sync.Atomic[Bool], n: Int): (Join[Unit], Int) {
+    (spawn waits(started), n)
+}
+
+type Named = {
+    job: Join[Unit]
+    name: String
+}
+
+fn perhaps(started: sync.Atomic[Bool], n: Int): Named? {
+    if n > 0 { Named { job: spawn waits(started), name: text(n) } } else { none }
+}
+
+fn ofAMatch(started: sync.Atomic[Bool], kept: sync.Queue[String]) {
+    let made = match held(started, 1) {
+        (_, n) => text(n)
+    }
+    kept.push(made)
+}
+
+fn ofAnIf(started: sync.Atomic[Bool], kept: sync.Queue[String]) {
+    let made = if held(started, 1).1 > 0 { text(1) } else { "none" }
+    kept.push(made)
+}
+
+fn ofABlock(started: sync.Atomic[Bool], kept: sync.Queue[String]) {
+    let made = {
+        let (_job, n) = held(started, 1)
+        text(n)
+    }
+    kept.push(made)
+}
+
+fn ofAnOption(started: sync.Atomic[Bool], kept: sync.Queue[String]) {
+    let made = perhaps(started, 1)?.name
+    kept.push(made ?? "none")
+}
+
+fn cancelled(way: fn(sync.Atomic[Bool], sync.Queue[String]), kept: sync.Queue[String]) {
+    let started = sync.Atomic(false)
+    let job = spawn way(started, kept)
+    for not started.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    job.cancel()
+}
+
+fn late(way: fn(sync.Atomic[Bool], sync.Queue[String]), kept: sync.Queue[String]) {
+    let started = sync.Atomic(false)
+    let ended =
+        within time.milliseconds(200) {
+            way(started, kept)
+            1
+        }
+    console.println("ended {ended ?? 0}")
+}
+
+fn panicked(way: fn(sync.Atomic[Bool], sync.Queue[String]), kept: sync.Queue[String]) {
+    let started = sync.Atomic(false)
+    let ended =
+        recover {
+            let _job =
+                spawn (() {
+                    for not started.load() {
+                        time.sleep(time.milliseconds(1))
+                    }
+                    panic("told to")
+                })()
+            way(started, kept)
+        }
+    match ended {
+        ok(_) => console.println("went on")
+        err(stopped) => console.println(stopped.message)
+    }
+}
+
+fn main() {
+    let kept: sync.Queue[String] = sync.Queue[]
+    for way in [ofAMatch, ofAnIf, ofABlock, ofAnOption] {
+        cancelled(way, kept)
+        late(way, kept)
+        panicked(way, kept)
+    }
+    console.println("{kept.length()} kept")
+}
+
+// expect-stdout: ended 0
+// expect-stdout: told to
+// expect-stdout: ended 0
+// expect-stdout: told to
+// expect-stdout: ended 0
+// expect-stdout: told to
+// expect-stdout: ended 0
+// expect-stdout: told to
+// expect-stdout: 0 kept

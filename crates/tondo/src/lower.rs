@@ -2308,9 +2308,13 @@ impl Builder<'_> {
         // Exhaustiveness was checked; no value reaches past the last arm.
         self.terminate(Terminator::Unreachable);
         self.switch_to(join);
+        // Letting go of the value the match looked at may wait for a task in
+        // it, which a cancel ends with the result given to nobody yet.
+        self.in_hand.extend(result.filter(|_| self.needs_drop(e.ty)));
         self.leave_scope();
         match result {
             Some(result) => {
+                self.out_of_hand(result);
                 self.own(result);
                 Operand::local(result)
             }
