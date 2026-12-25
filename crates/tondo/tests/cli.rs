@@ -300,6 +300,14 @@ fn manages_projects() {
     assert_eq!(status, 0);
     let fixed = std::fs::read_to_string(dir.join("imports.to")).unwrap();
     assert!(fixed.starts_with("import std.console\nimport std.json\nimport std.time\n\nfn main"), "{fixed}");
+    // One import for two names of a module, each written whole.
+    let program = "fn main() {\n    let a = Mutex(1)\n    let b = Mutex(2)\n    _ = (a, b)\n}\n";
+    std::fs::write(dir.join("imported.to"), program).unwrap();
+    let (_, status) = json(&dir, &["fix", "imported.to", "--json"]);
+    assert_eq!(status, 0);
+    let fixed = std::fs::read_to_string(dir.join("imported.to")).unwrap();
+    assert_eq!(fixed.matches("import std.sync\n").count(), 1, "{fixed}");
+    assert_eq!(fixed.matches("sync.Mutex(").count(), 2, "{fixed}");
     // A `some` that is not needed goes; the value keeps its parentheses
     // only as the operand of another operator.
     let program = "fn total(): Int? {\n    some(1 + 2)\n}\n\nfn main() {\n    let flag: Bool? = some(true)\n    _ = flag == some(true and false)\n    _ = total()\n}\n";

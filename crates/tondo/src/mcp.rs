@@ -941,7 +941,10 @@ fn fix(args: &Args) -> Result<Reply, String> {
         } else if fix.edits.iter().any(|(span, _)| clashes(span)) {
             skipped.push(json!({ "fix": entry, "why": "it overlaps another fix: `fix` again applies it" }));
         } else {
-            edits.extend(fix.edits.iter().map(|(span, text)| (*span, text.as_str())));
+            // One import, for as many names as lack it.
+            let mut wanted: Vec<(Span, &str)> = fix.edits.iter().map(|(span, text)| (*span, text.as_str())).collect();
+            wanted.retain(|edit| !(edit.1.starts_with("import ") && edits.contains(edit)));
+            edits.append(&mut wanted);
             applied.push(entry);
         }
     }
