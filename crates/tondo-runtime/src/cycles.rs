@@ -500,6 +500,19 @@ pub(crate) fn collect() -> Option<usize> {
     collect_then(|| {})
 }
 
+/// Lets go, by the rules of a collection, of what a reload took out of the
+/// program's values: on the thread of a tool, which has no task to wait in,
+/// while the program's tasks stand still. What was the last use of a job that
+/// runs leaves it to go on, and what closes does so on the host's threads,
+/// where the end of `main` waits for the files (`io::Closing`). No collection
+/// runs meanwhile (`without_collections_until`).
+pub(crate) fn let_go_apart(release: impl FnOnce()) {
+    let busy = Busy::enter();
+    let streams = super::io::letting_go(release);
+    drop(busy);
+    do_apart(left_apart(), streams);
+}
+
 /// `collect`, with what this thread does once the world goes on and before
 /// it lets the garbage go.
 fn collect_then(resumed: fn()) -> Option<usize> {

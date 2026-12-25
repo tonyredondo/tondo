@@ -589,7 +589,8 @@ fn stage(held: &[Held]) -> Result<Vec<Staged>, (&'static str, Option<usize>)> {
     Ok(staged)
 }
 
-/// Releases what `stage` made, which does not go in.
+/// Releases what `stage` made, which does not go in: never the last use of
+/// what the old values hold, as they stay.
 fn unstage(staged: Vec<Staged>, held: &[Held]) {
     for staged in staged {
         let (value, index, freed) = match &staged {
@@ -652,7 +653,8 @@ impl Old {
 /// Puts in what `stage` made: each value with identity holds its value of
 /// the new type. The old ones go once every new one is in and the table is
 /// let go of: an old value may hold the last count of another of the table,
-/// which then goes too.
+/// which then goes too, or of what a release waits for, as a job that runs,
+/// which it does not wait for here.
 fn commit(staged: Vec<Staged>, held: &[Held]) {
     let mut objects = objects();
     let mut olds = Vec::new();
@@ -685,7 +687,7 @@ fn commit(staged: Vec<Staged>, held: &[Held]) {
         }
     }
     drop(objects);
-    olds.into_iter().for_each(|old| unsafe { old.let_go() });
+    super::cycles::let_go_apart(|| olds.into_iter().for_each(|old| unsafe { old.let_go() }));
 }
 
 /// While a reload stops every task at a statement: the tasks there, each

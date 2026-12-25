@@ -2542,6 +2542,182 @@ fn a_reload_lets_go_of_a_ref_inside_what_it_converts() {
     server.stop();
 }
 
+/// Jobs that run, a group of them and a file, each held only by a closure
+/// that a value with identity holds.
+const HOLDS_JOBS: &str = r#"import std.console
+import std.fs
+import std.sync
+import std.time
+
+type State = {
+    n: Int
+    asks: fn(): Int
+}
+
+fn works(gate: Receiver[Int], done: sync.Atomic[Int]) {
+    _ = gate.receive()
+    _ = done.add(1)
+}
+
+let done = sync.Atomic(0)
+let (opens, gate) = channel[Int]()
+
+fn job(gate: Receiver[Int], done: sync.Atomic[Int]): fn(): Int {
+    let jobs = [spawn works(gate, done)]
+    () => jobs.length()
+}
+
+fn group(gate: Receiver[Int], done: sync.Atomic[Int]): fn(): Int {
+    var all = Group[Unit]()
+    all.add(spawn works(gate, done))
+    let held = [all]
+    () => held.length()
+}
+
+fn file(): (fn(): Int) ! fs.FsError {
+    var out = fs.open("held.txt", fs.OpenMode.Write)?
+    out.write("held")?
+    let held = [out]
+    () => held.length()
+}
+
+let shared = Ref(State { n: 1, asks: job(gate, done) })
+let locked = sync.Mutex(State { n: 2, asks: group(gate, done) })
+let kept = Ref(State { n: 3, asks: file()? })
+let (sending, waiting) = channel[State](4)
+sending.send(State { n: 4, asks: job(gate, done) })
+for {
+    match console.readLine() {
+        some(line) => {
+            var sent = 0
+            if line == "go" {
+                for _ in 0..3 {
+                    opens.send(1)
+                }
+                for done.load() < 3 {
+                    time.sleep(time.milliseconds(1))
+                }
+                sent = waiting.receive().map((s) => s.n) ?? 0
+            }
+            console.println("{line} {shared.value.n} {locked.get().n} {kept.value.n} {sent} {done.load()}")
+        }
+        none => break
+    }
+}
+fs.writeText("ended.txt", "")?
+"#;
+
+/// A value that a reload converts may hold the last use of what a release
+/// waits for, as a job that runs or a file with text to write, out of sight in
+/// a closure: the reload waits for none of it. The jobs go on to their end, and
+/// what was written is in the file.
+#[test]
+fn a_reload_lets_go_of_jobs_and_files_without_waiting() {
+    let dir = dir("live_lets_go_of_jobs");
+    let file = dir.join("holds.to");
+    std::fs::write(&file, HOLDS_JOBS).unwrap();
+    let mut server = Running::start(&dir, &["run", "holds.to", "--live"]);
+    assert_eq!(server.answer("a"), "a 1 2 3 0 0");
+    let mut text = HOLDS_JOBS.replace("    asks: fn(): Int\n", "");
+    for made in ["job(gate, done)", "group(gate, done)", "file()?"] {
+        text = text.replace(&format!(", asks: {made}"), "");
+    }
+    save(&file, &text);
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("`State.asks` is gone"), "{said}");
+    assert_eq!(server.answer("go"), "go 1 2 3 4 3");
+    // Another thread closes it.
+    let written = || std::fs::read_to_string(dir.join("held.txt")).is_ok_and(|text| text == "held");
+    common::until("the text of the file let go of", || written().then_some(()));
+    server.stop();
+}
+
+/// Files with text to write, writers of gzip over others, and the jobs whose
+/// results hold others yet, all in fields of one value; `goes` says whether `main` goes on.
+const HOLDS_FILES: &str = r#"import std.console
+import std.fs
+import std.gzip
+import std.io
+import std.time
+
+type State = {
+    n: Int
+    log: Array[fs.File]
+    packed: Array[io.Writer]
+    made: Array[Join[fs.File ! fs.FsError]]
+}
+
+fn goes(): Bool {
+    true
+}
+
+fn held(name: String): fs.File ! fs.FsError {
+    var out = fs.open(name, fs.OpenMode.Write)?
+    out.write("held")?
+    out
+}
+
+fn packs(name: String): io.Writer ! (fs.FsError | io.IoError) {
+    let out = gzip.writer(fs.open(name, fs.OpenMode.Write)?.writer())
+    out.write("held")?
+    out
+}
+
+fn main(): !(fs.FsError | io.IoError) {
+    var files: Array[fs.File] = []
+    var writers: Array[io.Writer] = []
+    var jobs: Array[Join[fs.File ! fs.FsError]] = []
+    for i in 0..100 {
+        files.push(held("f{i}.txt")?)
+        writers.push(packs("g{i}.gz")?)
+        jobs.push(spawn held("j{i}.txt"))
+    }
+    let state = Ref(State { n: 4, log: files, packed: writers, made: jobs })
+    files = []
+    writers = []
+    jobs = []
+    console.println("{console.readLine() ?? ""} {state.value.n}")
+    for goes() {
+        time.sleep(time.milliseconds(1))
+    }
+}
+"#;
+
+/// What a program wrote to a file is in it as `main` ends (8.10), also in one
+/// that a reload let go of a moment before, which closes on another thread:
+/// the end waits for it. Many files, and several runs, as one is most often
+/// closed in time by itself.
+#[test]
+fn a_file_that_a_reload_lets_go_of_is_whole_as_the_program_ends() {
+    for round in 0..4 {
+        let dir = dir(&format!("live_files_whole_{round}"));
+        let file = dir.join("files.to");
+        std::fs::write(&file, HOLDS_FILES).unwrap();
+        let mut program = Running::start(&dir, &["run", "files.to", "--live"]);
+        assert_eq!(program.answer("a"), "a 4");
+        let text = HOLDS_FILES
+            .replace(
+                "    log: Array[fs.File]\n    packed: Array[io.Writer]\n    made: Array[Join[fs.File ! fs.FsError]]\n",
+                "",
+            )
+            .replace(", log: files, packed: writers, made: jobs", "")
+            .replace("    true\n", "    false\n");
+        save(&file, &text);
+        let (done, said) = reload(&dir, &program.pid());
+        assert!(done && said.contains("`State.log` is gone"), "{said}");
+        let status = common::until("the end of the program", || program.child.child.try_wait().unwrap());
+        assert!(status.success(), "{status}: {:?}", program.errors.try_iter().collect::<Vec<_>>());
+        // The end of a gzip member is the length of what it holds.
+        let whole = |name: &String| {
+            let bytes = std::fs::read(dir.join(name)).unwrap_or_default();
+            if name.ends_with(".gz") { bytes.ends_with(&[4, 0, 0, 0]) } else { bytes == b"held" }
+        };
+        let names = (0..100).flat_map(|i| [format!("f{i}.txt"), format!("g{i}.gz"), format!("j{i}.txt")]);
+        let short: Vec<String> = names.filter(|name| !whole(name)).collect();
+        assert!(short.is_empty(), "round {round}: {} files without their text: {short:?}", short.len());
+    }
+}
+
 /// A payload's field renamed by the edit that gives its type a field nothing
 /// can fill: the value is neither converted nor taken for a new one's.
 const PAYLOAD: &str = r#"import std.console
