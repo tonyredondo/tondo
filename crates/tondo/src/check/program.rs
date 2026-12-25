@@ -36,7 +36,7 @@ impl<'a> Checker<'a> {
             .partition(|t| Some(t.module) == self.prelude && t.name.name.rsplit('.').next() == Some("Iterator"));
         for extension in &extensions {
             // Its module names it by its own path.
-            self.trait_names.insert(extension.name.name.clone(), ITERATOR);
+            self.trait_names.insert(extension.name.name.clone(), ITERATOR, false);
         }
         // The traits are named first: a type's parameters may be bounded
         // by any of them.
@@ -56,7 +56,7 @@ impl<'a> Checker<'a> {
                 let key = Some(crate::index::Key::Value(name.name.clone()));
                 self.index_define(key, crate::index::DefKind::Const, &decl.name, decl.span, None);
                 self.consts.push(ConstEntry { decl, value: None, resolving: false });
-                self.declare_module_name(&name, ModuleName::Const(self.consts.len() - 1));
+                self.declare_module_name(&name, ModuleName::Const(self.consts.len() - 1), decl.module == 0);
             }
         }
         let (externs, fns): (Vec<&ast::FnDecl>, Vec<&ast::FnDecl>) = module
@@ -119,7 +119,7 @@ impl<'a> Checker<'a> {
                     if f.public {
                         self.public_fns.insert(id);
                     }
-                    self.declare_module_name(&f.name, ModuleName::Fn(id))
+                    self.declare_module_name(&f.name, ModuleName::Fn(id), f.module == 0)
                 }
             }
         }

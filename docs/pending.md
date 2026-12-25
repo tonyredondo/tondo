@@ -158,6 +158,7 @@ when the round began landed first; what was not waits, under
 
 | What | Since | Detail |
 | --- | --- | --- |
+| `tondo fix` takes two runs for a record inside another whose types both lack their import: the checker says nothing of what a literal holds until it knows the literal's type, so the second name's error comes only once the first is mended. To check the values of a literal whose type is unknown, or `fix` going on while it mends something | 2026-12-25 | `record_literal` in `crates/tondo/src/check/expressions.rs`; `fix` in `crates/tondo/src/mcp.rs` |
 | What the review of the language's design at bb881b78 left for after the round, now that its twenty findings and its two notes are mended: a type that the compiler holds to a transaction's callback, where the runtime holds it today, and the whole model of an API, where `tondo api --diff` compares a public field's default beside the declarations' text | 2026-12-12 | Issue 64; [Tools and tests](#tools-and-tests) has what `tondo api --diff` misses |
 | main's red now and then: a library on arm64 still loaded after its stop, as a worker's turn built the runtime of HTTP again after it ended. A guard is in since 2026-12-12 (19207c63): a turn in a library enters the runtime of HTTP only while it runs, and otherwise lets its future go; the jobs on arm64 that failed pass since. The whole end of a library's runtime follows as red 1, its threads, its drains and the host's futures, in 32 commits after eight reviews | 2026-12-11 | The branch `http-end` |
 

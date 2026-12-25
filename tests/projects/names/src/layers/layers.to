@@ -1,0 +1,17 @@
+import names.steps
+
+// Closures that capture a parameter called as a function of the root's and of
+// `names.steps`, which this module imports, where a function that may fail is
+// expected.
+pub fn wrapped(next: fn(Int): Int ! String): fn(Int): Int ! String {
+    n => twice(n, next)?
+}
+
+// The parameter is not the function of `names.steps`, nor the other way.
+pub fn beside(next: fn(Int): Int ! String): fn(Int): Int ! String {
+    n => twice(steps.next(n), next)? + twice(n, steps.next)?
+}
+
+fn twice(n: Int, step: fn(Int): Int ! String): Int ! String {
+    step(step(n)?)?
+}

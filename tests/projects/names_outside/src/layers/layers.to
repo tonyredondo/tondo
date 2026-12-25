@@ -1,0 +1,11 @@
+pub fn sum(n: Int): Int {
+    helper(n) + Limit + Tuning.step
+}
+
+pub fn made(_: Item): Int {
+    1
+}
+
+pub fn sized[T: Sized](_: T): Int {
+    2
+}

@@ -1,0 +1,24 @@
+import std.console
+import std.http
+
+// The program's own `next`, which has nothing to do with the server's layers:
+// `std.http` has a parameter of that name, which its closures capture, and
+// this function takes and gives what that one does.
+fn next(request: http.Request): http.Reply {
+    http.Reply.text("the program's own next, asked for {request.path()}")
+}
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.get("/", _ => http.Reply.text("the route"))
+    app.get("/next", next)
+    let server = app.start()?
+    let client = http.Client(baseUrl: server.url())
+    for path in ["/", "/next"] {
+        console.println(client.get(path)?.text() ?? "no text")
+    }
+    server.stop()
+}
+
+// expect-stdout: the route
+// expect-stdout: the program's own next, asked for /next

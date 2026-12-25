@@ -1,0 +1,3 @@
+pub fn all(n: Int): Int {
+    shared(n) + helper(n)
+}

@@ -1,0 +1,41 @@
+import names.layers
+import names.paint
+import names.steps
+import std.console
+import units
+
+// Every module below has something of its own called `next`, `limit`, `Red`,
+// `Missing` or `Item`: these are only this module's (7.11).
+const limit: Int = 500
+
+type Red = { n: Int }
+
+type Missing = { n: Int }
+
+type Item = { n: Int }
+
+context Tuning = {
+    step: Int = 100
+}
+
+fn next(n: Int): Int {
+    n * 100
+}
+
+fn main() {
+    console.println("root {next(1)} {limit} {Red { n: 1 }.n} {Missing { n: 2 }.n} {Item { n: 3 }.n} {Tuning.step}")
+    let add = layers.wrapped(n => if n < 0 { fail "below" } else { n + 1 })
+    console.println("captured {add(1) ?? 0} {layers.beside(n => n * 10)(1) ?? 0}")
+    console.println("shorthand {steps.made()} {steps.updated()} {steps.tuned()}")
+    console.println("variants {paint.says(paint.Color.Red)} {paint.found(false) ?? -1}")
+    console.println("dependency {units.one(1)} {units.wrapped(n => n + 1)(1) ?? 0} {units.pairs(4)}")
+}
+
+// expect-stdout: root 100 500 1 2 3 100
+// expect-stdout: captured 3 203
+// expect-stdout: shorthand 2 3 2 3 7 1
+// expect-stdout: variants red -1
+// expect-stdout: dependency 1001 3 [4, 4]
+// A field of that name reads each of them, so they are not `Limit`.
+// expect-warning: W1004 `limit` should be `Limit`
+// expect-warning: W1004 `limit` should be `Limit`

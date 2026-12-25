@@ -688,13 +688,13 @@ impl<'a> Checker<'a> {
                 ast::TestNode::Test(t) => t.module,
                 ast::TestNode::Suite(s) => s.module,
             };
-            let outer_module = std::mem::replace(&mut self.module, module);
+            let outer_module = self.enter(module);
             let mut closure =
                 self.closure_with(cx, (&[], None), Some(unit), kind, node.span(), |this, inner, _| match node {
                     ast::TestNode::Test(t) => this.block(inner, &t.body, Some(Ty::UNIT)),
                     ast::TestNode::Suite(s) => this.suite_body(inner, s, index, &id),
                 });
-            self.module = outer_module;
+            self.enter(outer_module);
             self.measuring = outer;
             let Some((body, _, info)) = self.types.closure(closure.ty) else { continue };
             let erased = self.types.intern(TyKind::Fn(Vec::new(), info.result, false, Vec::new(), false));
@@ -770,7 +770,7 @@ impl<'a> Checker<'a> {
             return Self::error_expr(span);
         }
         self.consts[id].resolving = true;
-        let module = std::mem::replace(&mut self.module, decl.module);
+        let module = self.enter(decl.module);
         let naming = std::mem::replace(&mut self.naming, decl.name.name.clone());
         // Its types are known, though a generic record's default names it.
         let template = std::mem::take(&mut self.template_default);
@@ -796,7 +796,7 @@ impl<'a> Checker<'a> {
             let message = "a constant is evaluated in compilation: build it from literals, other constants, their operators and constructors, and the names of functions, methods, variants with data and newtypes";
             self.evaluated(&mut value, "E1901", message);
         }
-        self.module = module;
+        self.enter(module);
         self.naming = naming;
         self.template_default = template;
         self.type_params = outer_types;

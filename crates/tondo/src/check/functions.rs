@@ -71,7 +71,7 @@ impl<'a> Checker<'a> {
         let outer_types = std::mem::replace(&mut self.type_params, scope.types);
         let outer_self = std::mem::replace(&mut self.self_type, scope.self_type);
         let outer_implementing = std::mem::replace(&mut self.implementing, scope.implementing);
-        self.module = scope.module;
+        let outer_module = self.enter(scope.module);
         // An opaque result's witness is inferred from the body (12.8).
         let opaque = match self.types.kind(signature.result) {
             TyKind::Opaque(..) => Some(signature.result),
@@ -166,6 +166,7 @@ impl<'a> Checker<'a> {
             span: f.name.span,
         };
         self.ownership(&mut function, &cx.params);
+        self.enter(outer_module);
         function
     }
 
@@ -217,7 +218,7 @@ impl<'a> Checker<'a> {
         self.naming = "main".into();
         self.leaving = None;
         // The statements are the root module's, as its functions are.
-        self.module = 0;
+        self.enter(0);
         let mut cx = self.new_cx(Ty::UNIT);
         cx.infer_error = true;
         self.scripting = true;
@@ -638,8 +639,21 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Goes on in the code of `module`, and gives the one it leaves.
+    pub(super) fn enter(&mut self, module: u32) -> u32 {
+        let outside = module != 0;
+        (self.names.outside, self.type_names.outside, self.trait_names.outside) = (outside, outside, outside);
+        std::mem::replace(&mut self.module, module)
+    }
+
     pub(super) fn lookup(&self, cx: &FnCx, name: &str) -> Option<LocalId> {
         cx.scopes.find(name)
+    }
+
+    /// Whether `name` is a binding in sight, which comes before any
+    /// declaration of that name (7.11).
+    pub(super) fn bound(&self, cx: &FnCx, name: &str) -> bool {
+        self.lookup(cx, name).is_some() || self.visible_capture(cx, name)
     }
 
     /// Whether `name` is a binding of an enclosing function, which a

@@ -9,7 +9,7 @@ impl<'a> Checker<'a> {
     pub(super) fn annotation_declarations(&mut self) {
         let declared: Vec<(Ty, &'a ast::TypeDecl)> = self.annotation_decls.iter().map(|(&t, &d)| (t, d)).collect();
         for (ty, decl) in declared {
-            let module = std::mem::replace(&mut self.module, decl.module);
+            let module = self.enter(decl.module);
             let ast::TypeBody::Record(declared) = &decl.body else { unreachable!("an annotation is a record") };
             let fields = self.record_fields(ty, decl.span).unwrap_or_default();
             let mut cx = self.new_cx(Ty::UNIT);
@@ -45,7 +45,7 @@ impl<'a> Checker<'a> {
                 defaults.push(default);
             }
             self.annotation_defaults.insert(ty, defaults);
-            self.module = module;
+            self.enter(module);
         }
     }
 
@@ -136,7 +136,7 @@ impl<'a> Checker<'a> {
         if uses.is_empty() {
             return;
         }
-        let outer = std::mem::replace(&mut self.module, module);
+        let outer = self.enter(module);
         let mut cx = self.new_cx(Ty::UNIT);
         let mut values: Vec<hir::Expr> = Vec::new();
         for annotation in uses {
@@ -238,7 +238,7 @@ impl<'a> Checker<'a> {
             }
             values.push(value);
         }
-        self.module = outer;
+        self.enter(outer);
         self.annotation_values.push((annotated, values));
     }
 

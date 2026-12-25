@@ -9,6 +9,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn signature(&mut self, f: &ast::FnDecl, owner: Option<Ty>, outer: FnScope) -> Signature {
+        let outer_module = self.enter(f.module);
         let outer_count = outer.types.len();
         self.type_params.extend(outer.types.iter().cloned());
         let saved_self = std::mem::replace(&mut self.self_type, outer.self_type);
@@ -72,6 +73,7 @@ impl<'a> Checker<'a> {
         self.leave_generics(&f.owner_generics);
         self.type_params.truncate(self.type_params.len() - outer_count);
         self.self_type = saved_self;
+        self.enter(outer_module);
         let outer_generics: Vec<Ty> = outer.types.iter().map(|&(_, t)| t).collect();
         let generics = outer_generics.into_iter().chain(binders).chain(own).collect();
         let name = match &f.owner {
@@ -116,7 +118,7 @@ impl<'a> Checker<'a> {
             // The prelude's traits are everywhere, by their own name.
             let shown = match name.name.strip_prefix("prelude.") {
                 Some(bare) if Some(decl.module) == self.prelude => {
-                    self.trait_names.insert(bare.to_string(), id);
+                    self.trait_names.insert(bare.to_string(), id, false);
                     bare.to_string()
                 }
                 _ => name.name.clone(),
@@ -129,7 +131,7 @@ impl<'a> Checker<'a> {
                 methods: Vec::new(),
                 requires: Vec::new(),
             });
-            self.trait_names.insert(name.name.clone(), id);
+            self.trait_names.insert(name.name.clone(), id, decl.module == 0);
         }
         // The prelude's arithmetic (18.10).
         self.additive = self.trait_names.get("Additive").copied();
@@ -146,11 +148,13 @@ impl<'a> Checker<'a> {
             self.index_trait(id.0, decl);
             let (self_param, params) =
                 (self.traits[id.0 as usize].self_param, self.traits[id.0 as usize].params.clone());
+            let outer = self.enter(decl.module);
             self.enter_generics(&decl.generics, &params);
             self.apply_bounds(&decl.generics, &params);
             let requires: Vec<(TraitId, Vec<Ty>)> = decl.requires.iter().filter_map(|r| self.trait_ref(r)).collect();
             self.traits[id.0 as usize].requires = requires;
             self.leave_generics(&decl.generics);
+            self.enter(outer);
             // Inside the trait, `Self` implements it.
             self.bounds.entry(self_param).or_default().push((id, params));
         }
@@ -326,7 +330,7 @@ impl<'a> Checker<'a> {
     pub(super) fn outside_methods<'d>(&mut self, fns: &[&'d ast::FnDecl], bodies: &mut Vec<&'d ast::FnDecl>) {
         for f in fns {
             let owner = f.owner.as_ref().expect("a method");
-            let id = self.trait_names[&owner.name];
+            let id = *self.trait_names.get(&owner.name).expect("a trait's");
             let def = &self.traits[id.0 as usize];
             let (trait_name, count) = (def.name.clone(), def.params.len());
             // The intrinsic traits are the prelude's.
@@ -406,8 +410,9 @@ impl<'a> Checker<'a> {
             return None;
         };
         let Some(&id) = self.trait_names.get(&name.name) else {
-            let message = format!("unknown trait `{}`", name.name);
-            self.diags.error("E1001", name.span, message);
+            if !self.declared_by_root("trait", &name.name, name.span) {
+                self.diags.error("E1001", name.span, format!("unknown trait `{}`", name.name));
+            }
             return None;
         };
         self.index_refer(name, crate::index::Key::Trait(id.0));
@@ -436,11 +441,13 @@ impl<'a> Checker<'a> {
 
     /// Checks an implementation's header and registers its methods (12.4).
     pub(super) fn implementation<'d>(&mut self, decl: &'d ast::ImplDecl, bodies: &mut Vec<&'d ast::FnDecl>) {
+        let outer = self.enter(decl.module);
         let binders = self.declare_generics(&decl.generics, true, decl.module);
         self.enter_generics(&decl.generics, &binders);
         let resolved = self.trait_ref(&decl.trait_ref);
         let target = self.resolve_type(&decl.target);
         self.leave_generics(&decl.generics);
+        self.enter(outer);
         let Some((trait_id, trait_args)) = resolved else { return };
         if target == Ty::ERROR {
             return;

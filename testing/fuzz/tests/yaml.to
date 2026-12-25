@@ -1,3 +1,4 @@
+import fuzz
 import std.testing
 import std.yaml
 
@@ -25,7 +26,7 @@ test yamlReadsAnyText {
 test yamlReadsBackWhatItWrites {
     testing.fuzz(
         "roundTrip",
-        [sample()],
-        (value: Sample) { assert(yaml.decode[Sample](yaml.encode(value)) == ok(value)) },
+        [fuzz.sample()],
+        (value: fuzz.Sample) { assert(yaml.decode[fuzz.Sample](yaml.encode(value)) == ok(value)) },
     )?
 }

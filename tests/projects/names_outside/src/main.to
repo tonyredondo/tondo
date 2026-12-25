@@ -1,0 +1,39 @@
+import outside.layers
+import std.console
+import units
+
+const Limit: Int = 5
+
+type Item = { n: Int }
+
+pub trait Sized {
+    fn size(self): Int
+}
+
+context Tuning = {
+    step: Int = 100
+}
+
+fn helper(n: Int): Int {
+    n * 100
+}
+
+pub fn shared(n: Int): Int {
+    helper(n) + Limit + Tuning.step + Item { n }.n
+}
+
+fn main() {
+    console.println("{layers.sum(1)} {units.two(1)} {shared(1)}")
+}
+
+// The root's declarations are only its own (7.11): `layers`, which it
+// imports, cannot import it; `rules`, which it does not, can; and a
+// dependency knows nothing of the program.
+// expect-error: E1001 unknown name `helper`; `helper` is declared by `outside`: this module cannot import `outside`, which uses it, so move `helper` to a module that both import, or take it as a parameter
+// expect-error: E1001 unknown name `Limit`; `Limit` is declared by `outside`
+// expect-error: E1001 unknown type `Item`; `Item` is declared by `outside`
+// expect-error: E1001 unknown trait `Sized`; `Sized` is declared by `outside`
+// expect-error: E1001 unknown name `Tuning`
+// expect-error: E1001 unknown name `shared`; `shared` is declared by `outside`: write `outside.shared`, after `import outside`
+// expect-error: E1001 unknown name `helper`; `helper` is declared by `outside`: write `outside.helper`, after `import outside`, and declare it `pub` there
+// expect-error: E1001 unknown name `helper`

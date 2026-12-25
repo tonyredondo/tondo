@@ -1,11 +1,36 @@
 //! Syntax tree produced by the parser.
 
 use crate::source::Span;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 pub struct Ident {
     pub name: String,
     pub span: Span,
+}
+
+/// The root module as the program's other modules know it, after linking.
+#[derive(Debug, Default)]
+pub struct Root {
+    /// How their references to its declarations are spelled, before the `.`
+    /// and the name. No declaration has such a name: the checker's tables of
+    /// names find the one meant.
+    pub spelling: String,
+    /// What each module writes to import it, and whether it can, for those
+    /// whose package may name it.
+    pub imports: Vec<Option<(String, Reach)>>,
+    /// Its declarations that are not `pub`, each with where that would go.
+    pub private: HashMap<String, Span>,
+}
+
+/// Whether a module can import the root.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reach {
+    Import,
+    /// The root uses the module: it would be a cycle.
+    Cycle,
+    /// A script has no module to import.
+    Script,
 }
 
 #[derive(Debug, Default)]
@@ -19,6 +44,8 @@ pub struct Module {
     pub class: SourceClass,
     /// After linking: the path of each module, by its number.
     pub module_paths: Vec<Vec<String>>,
+    /// After linking: the root module, as the others know it.
+    pub root: Root,
     /// In a test build, the name of the package under test.
     pub test_package: Option<String>,
     /// Written by `tondo bind`, which keeps the names of C (toolchain 7.1).
@@ -409,6 +436,8 @@ pub struct AliasDecl {
     pub name: Ident,
     pub target: TypeExpr,
     pub span: Span,
+    /// After linking: the number of its module.
+    pub module: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -758,8 +787,16 @@ pub struct ClosureParam {
 #[derive(Clone, Debug)]
 pub struct FieldInit {
     pub name: Ident,
-    /// `None` for the shorthand `name`, which reads the binding `name`.
+    /// `None` for the shorthand `name`, which reads the binding `name`. One
+    /// that reads a declaration has it after linking, where the name is.
     pub value: Option<Expr>,
+}
+
+impl FieldInit {
+    /// Whether only its name is written.
+    pub fn shorthand(&self) -> bool {
+        self.value.as_ref().is_none_or(|value| value.span == self.name.span)
+    }
 }
 
 /// A stage of a command literal (20.5): the variables of its environment,

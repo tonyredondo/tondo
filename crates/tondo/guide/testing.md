@@ -10,6 +10,10 @@ src/parse_test.to      unit tests: they see what the module keeps private
 tests/api.to           an integration test: it sees only what is public
 ```
 
+An integration test imports the package and writes its names whole, those of
+`src/main.to` too: `import app`, and `app.parse("42")`. E1001 gives the missing
+import, and `tondo fix` writes it.
+
 ```text
 // src/parse_test.to
 import std.testing

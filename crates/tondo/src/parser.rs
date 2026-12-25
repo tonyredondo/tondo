@@ -1076,7 +1076,7 @@ impl Parser<'_> {
                 let target = self.type_expr()?;
                 let span = start.to(target.span);
                 self.end_of_statement()?;
-                Ok(Some(Item::Alias(AliasDecl { public, name, target, span })))
+                Ok(Some(Item::Alias(AliasDecl { public, name, target, span, module: 0 })))
             }
             Tok::Kw(kw) => {
                 let what = format!("`{}` declarations", kw.as_str());

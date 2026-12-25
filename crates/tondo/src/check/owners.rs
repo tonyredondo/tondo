@@ -186,7 +186,7 @@ impl<'a> Checker<'a> {
                 )
             }
             None => {
-                self.diags.error("E1001", owner.span, unknown_type(&owner.name));
+                self.report_unknown_type(&owner.name, owner.span);
                 return false;
             }
         };
@@ -246,7 +246,7 @@ impl<'a> Checker<'a> {
                 Ty::ERROR
             }
             None => {
-                self.diags.error("E1001", owner.span, unknown_type(&owner.name));
+                self.report_unknown_type(&owner.name, owner.span);
                 Ty::ERROR
             }
         }
@@ -434,8 +434,8 @@ impl<'a> Checker<'a> {
                 // A type of the module goes before a trait of the prelude, as
                 // a C union named `Number`.
                 if let [name] = names.as_slice()
-                    && self.trait_names.contains_key(*name)
-                    && !self.type_names.contains_key(*name)
+                    && self.trait_names.contains_key(name)
+                    && !self.type_names.contains_key(name)
                 {
                     let message = format!(
                         "a trait is not a type; take a type parameter bound by it: `fn name[T: {name}](value: T)`"
@@ -458,7 +458,7 @@ impl<'a> Checker<'a> {
                     ["Float32"] => Ty::F32,
                     ["Char"] => Ty::CHAR,
                     ["Byte"] => Ty::BYTE,
-                    [single] if self.type_names.contains_key(*single) => match self.type_names[*single] {
+                    [single] if let Some(&named) = self.type_names.get(single) => match named {
                         TypeName::Nominal(ty) => ty,
                         TypeName::Alias(index) => self.resolve_alias(index),
                         TypeName::Template(template) => {
@@ -470,7 +470,7 @@ impl<'a> Checker<'a> {
                         }
                     },
                     _ => {
-                        self.diags.error("E1001", t.span, unknown_type(&names.join(".")));
+                        self.report_unknown_type(&names.join("."), t.span);
                         Ty::ERROR
                     }
                 }

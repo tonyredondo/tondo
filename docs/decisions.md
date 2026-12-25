@@ -20686,3 +20686,52 @@ Refused:
   is known only as the program runs.
 - **A wider guard.** Any frame may pass it, and the one of a C thread is not
   ours.
+
+## The root's names are in sight of the root alone
+
+A module sees what it declares, what it imports, by the module's name, and the
+prelude (7.11 and 6.3 of the language's specification). An integration test is
+a consumer apart: it "only sees the public API that it imports" (4.5 of the
+testing specification), and "every import is explicit" (5.4).
+
+The linker held every module to that but the root. It renames a module's
+declarations after its path, `models.User`, and leaves the root's bare, as a
+program of one file has them; the checker then looks every name up in one
+table. So a bare name that another module did not declare found the root's, and
+the root's written whole became bare, and a binding took it:
+
+- `let next = app.next(1)` in a test, and then `app.next(next)`: "`Int` cannot
+  be called". With a parameter `next` that is a function of the same type, no
+  error: the test called its parameter and not the package's function.
+- `Step { next }`, in a module with a `next` of its own: the shorthand was not
+  renamed, and read the root's.
+- a closure of `std.http` that captures a parameter called `next`: a program
+  with a function of that name did not compile, by an error inside the library.
+- a module, or a dependency, that used a function, a constant, a type, a trait
+  or a context of the root's, private ones too, without importing it. It
+  compiled, and meant another thing in another program.
+
+Each declaration in the tables now says whether it is the root's, and code of
+another module does not find it there: `Checker::enter` says whose code is
+checked, and every place that goes on in another module's does it through it.
+What the linker resolved to the root's is spelled after its module, `app.next`,
+which only the tables read: no declaration is renamed, so a trace, a
+profile, a breakpoint and an export have the names they had, and a program
+without the clash compiles to the same bytes. Where a dependency's
+module could have that spelling too, as one also called `app`, a mark sets it
+apart, which no message shows. A shorthand that names a declaration is given
+its value by the linker.
+
+To give the root's declarations its path, as the others', was the other way.
+Every tool shows and takes those names, a function of a program of one file
+would be `tool.next` in a trace, and what compares names between two builds,
+as a reload, would have to know both.
+
+A program that leaned on it stops compiling: E1001 says which module declares
+the name and what to write, and `tondo fix` writes it with its import. Where
+the import would be a cycle, or the root is a script, it says to move the
+declaration to a module that both import. Where the module sees no such package,
+as a dependency, the name is unknown and nothing more.
+
+Of the repository's own code, only `testing/fuzz` did, in eight of its files,
+which used the package's `Sample` with no import.

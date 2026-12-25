@@ -1,3 +1,4 @@
+import fuzz
 import std.graphql
 import std.testing
 
@@ -7,10 +8,10 @@ import std.testing
 /// arguments, variables, fragments, directives and introspection.
 test graphqlRunsAnyDocument {
     let schema = graphql.schema(
-        Library {
+        fuzz.Library {
             books: [
-                Book { id: 1, title: "Tondo", pages: 300, tags: ["language"] },
-                Book { id: 2, title: "Go", pages: 250, tags: [] },
+                fuzz.Book { id: 1, title: "Tondo", pages: 300, tags: ["language"] },
+                fuzz.Book { id: 2, title: "Go", pages: 250, tags: [] },
             ]
         },
     )

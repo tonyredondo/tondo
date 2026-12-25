@@ -1568,6 +1568,47 @@ fn renames_where_a_binding_is_assigned() {
     editor.stop();
 }
 
+/// A declaration of the root's is one name wherever it is written, `next` in
+/// its own module and `app.next` in another, and a field that reads a
+/// function of its module, written alone, keeps its own name.
+#[test]
+fn renames_a_name_of_the_root_in_other_modules() {
+    let main = "import app.steps\n\npub fn next(n: Int): Int {\n    n + 1\n}\n\n\
+        fn main() {\n    _ = next(steps.run(1))\n}\n";
+    let rules = "import app\n\npub fn all(n: Int): Int {\n    app.next(app.next(n))\n}\n";
+    let steps = "type Step = { next: fn(Int): Int }\n\nfn next(n: Int): Int {\n    n + 2\n}\n\n\
+        pub fn run(n: Int): Int {\n    let step = Step { next }\n    let call = step.next\n    call(n)\n}\n";
+    let dir = project(
+        "lsp-root-names",
+        &[
+            ("tondo.toml", "[package]\nname = \"app\"\n"),
+            ("src/main.to", main),
+            ("src/rules/rules.to", rules),
+            ("src/steps/steps.to", steps),
+        ],
+    );
+    let mut editor = Editor::start();
+    let [main, rules, steps] =
+        ["src/main.to", "src/rules/rules.to", "src/steps/steps.to"].map(|file| editor.open(&dir.join(file)));
+    let mut rename = |uri: &str, line: u32, character: u32| {
+        let at = json!({ "line": line, "character": character });
+        let params = json!({ "textDocument": { "uri": uri }, "position": at, "newName": "after" });
+        editor.request("textDocument/rename", params)["changes"].clone()
+    };
+    let changed = rename(&main, 2, 7);
+    assert_eq!(changed[&main].as_array().unwrap().len(), 2, "{changed}");
+    assert_eq!(changed[&rules].as_array().unwrap().len(), 2, "{changed}");
+    assert_eq!(changed[&rules][0]["range"]["start"], json!({ "line": 3, "character": 8 }), "{changed}");
+    assert!(changed[&steps].is_null(), "{changed}");
+
+    let changed = rename(&steps, 2, 3);
+    let edits = changed[&steps].as_array().unwrap();
+    assert_eq!(edits.len(), 2, "{changed}");
+    assert!(edits.iter().any(|edit| edit["newText"] == "next: after"), "{changed}");
+    assert!(changed[&main].is_null() && changed[&rules].is_null(), "{changed}");
+    editor.stop();
+}
+
 const SHAPES: &str = "pub enum Shape {
     Dot
     Circle(Float)

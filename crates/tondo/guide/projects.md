@@ -35,6 +35,9 @@ fn main() {
 - A module under a directory `internal`, as `app.internal.pricing`, is its
   package's alone: other packages cannot import it, and it can change without
   breaking them. No annotation says so: where it lives does.
+- What `src/main.to` declares is its module's alone, as any module's: another
+  writes `app.limit`, after `import app`, for a `pub` one. A module that
+  `main.to` imports cannot import it back: what both need goes in a third.
 - `import std.x` brings a standard module; there is nothing to install.
 - Modules cannot import each other in a cycle.
 - Code for one system or one architecture goes in its own files, which

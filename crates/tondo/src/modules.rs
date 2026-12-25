@@ -4,8 +4,10 @@
 //! resolved: a declaration of a module other than the root is renamed after
 //! its module path (`User` in `app.models` becomes `models.User`), as are
 //! the paths that reach it (`models.User` through `import app.models`). The
-//! checker then sees a single namespace, in which those names display as
-//! written.
+//! root's declarations keep their bare names, which its own code alone sees:
+//! another module's reference to one is spelled apart (`Root::spelling`), so
+//! that no binding takes it. The checker then sees a single namespace, in
+//! which those names display as written.
 
 use crate::ast::*;
 use crate::diag::Diagnostics;
@@ -208,8 +210,21 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
     report_cycles(&modules, &edges, diags);
 
     let module_paths = modules.iter().map(|m| m.path.clone()).collect();
-    let mut merged = Module { imports: std_imports, module_paths, ..Module::default() };
     let paths: Vec<String> = modules.iter().map(|m| m.path.join(".")).collect();
+    let spelling = root_spelling(&paths[root], &prefixes, &decls[root]);
+    let unpublished = |values: &HashMap<String, bool>| {
+        let private =
+            values.iter().filter(|&(_, public)| !public).map(|(name, _)| (name.clone(), decls[root].starts[name]));
+        private.collect::<Vec<_>>()
+    };
+    let private = [&decls[root].types, &decls[root].values].into_iter().flat_map(unpublished).collect();
+    let imports = root_imports(&modules, &edges, packages, script);
+    let mut merged = Module {
+        imports: std_imports,
+        module_paths,
+        root: Root { spelling: spelling.clone(), imports, private },
+        ..Module::default()
+    };
     for (index, module) in modules.into_iter().enumerate() {
         let package = &packages[module.package].name;
         // The names the module declares and imports share its scope.
@@ -237,6 +252,7 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
                 imports,
                 decls: &decls,
                 prefixes: &prefixes,
+                root: &spelling,
                 paths: &paths,
                 used: HashSet::new(),
                 commands: false,
@@ -300,6 +316,56 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
         }
     }
     merged
+}
+
+/// How other modules' references to the root's declarations start: its path,
+/// as they are written, `app.next`. Where another module's names could be the
+/// same, as those of a dependency also called `app`, a mark sets it apart,
+/// which `Diagnostics::unmark` takes out of what the checker says.
+fn root_spelling(path: &str, prefixes: &[Option<String>], root: &Declarations) -> String {
+    let same = prefixes.iter().flatten().any(|prefix| match prefix.strip_prefix(path) {
+        Some("") => true,
+        Some(rest) => rest.strip_prefix('.').is_some_and(|rest| root.get(rest.split('.').next().unwrap()).is_some()),
+        None => false,
+    });
+    if same { format!("{path}{ROOT_MARK}") } else { path.to_string() }
+}
+
+/// What sets apart the spelling of the root from another module's names.
+pub(crate) const ROOT_MARK: char = '\0';
+
+/// What each module writes to import the root, if its package may, and
+/// whether the root lets it: it cannot where the root uses that module, which
+/// would be a cycle, or is a script.
+fn root_imports(
+    modules: &[ModuleSource],
+    edges: &[Vec<(usize, Span)>],
+    packages: &[PackageInfo],
+    script: bool,
+) -> Vec<Option<(String, Reach)>> {
+    let mut used = HashSet::from([0]);
+    let mut left = vec![0];
+    while let Some(module) = left.pop() {
+        left.extend(edges[module].iter().map(|&(target, _)| target).filter(|&target| used.insert(target)));
+    }
+    let named = |module: &ModuleSource| {
+        let package = &packages[module.package];
+        if module.package == modules[0].package {
+            return Some(package.name.clone());
+        }
+        package.dependencies.iter().find(|&(_, &target)| target == modules[0].package).map(|(alias, _)| alias.clone())
+    };
+    let import = |(index, module): (usize, &ModuleSource)| {
+        let rest = modules[0].path[1..].iter().cloned();
+        let path = std::iter::once(named(module)?).chain(rest).collect::<Vec<_>>().join(".");
+        let reach = match (script, used.contains(&index)) {
+            (true, _) => Reach::Script,
+            (_, true) => Reach::Cycle,
+            _ => Reach::Import,
+        };
+        Some((path, reach))
+    };
+    modules.iter().enumerate().map(import).collect()
 }
 
 /// The name of a `pub` declaration.
@@ -565,6 +631,8 @@ struct Linker<'a> {
     /// What declarations of each module are renamed after; the root's keep
     /// their names.
     prefixes: &'a [Option<String>],
+    /// What other modules' references to the root's declarations start with.
+    root: &'a str,
     /// The path of each module.
     paths: &'a [String],
     /// The first segments of the file's paths, which its imports must name.
@@ -703,7 +771,11 @@ impl Linker<'_> {
                 }
                 Some(true) => {}
             }
-            let joined = Ident { name: self.renamed(target, &name.name), span: alias.span.to(name.span) };
+            let named = match self.prefixes[target] {
+                Some(_) => self.renamed(target, &name.name),
+                None => format!("{}.{}", self.root, name.name),
+            };
+            let joined = Ident { name: named, span: alias.span.to(name.span) };
             segments.splice(0..2, [joined]);
             return;
         }
@@ -755,6 +827,7 @@ impl Linker<'_> {
                 }
             }
             Item::Alias(a) => {
+                a.module = module;
                 self.convention(&a.name, Case::Pascal);
                 self.declared(&mut a.name);
                 self.ty(&mut a.target);
@@ -992,9 +1065,24 @@ impl Linker<'_> {
             StmtKind::Defer(Defer::Block(block)) => self.block(block),
             StmtKind::With { path, fields } => {
                 self.path(path, Position::Any);
-                fields.iter_mut().filter_map(|f| f.value.as_mut()).for_each(|v| self.expr(v));
+                self.inits(fields);
             }
             StmtKind::Activate(captured) => self.expr(captured),
+        }
+    }
+
+    /// The fields of a record. A shorthand reads what its name says, which
+    /// may be a declaration of this module's: that is then its value.
+    fn inits(&mut self, fields: &mut [FieldInit]) {
+        for field in fields {
+            let Some(value) = &mut field.value else {
+                let mut read = Expr { kind: ExprKind::Path(vec![field.name.clone()]), span: field.name.span };
+                self.expr(&mut read);
+                let renamed = |segments: &Vec<Ident>| segments[0].name != field.name.name;
+                field.value = matches!(&read.kind, ExprKind::Path(segments) if renamed(segments)).then_some(read);
+                continue;
+            };
+            self.expr(value);
         }
     }
 
@@ -1021,11 +1109,11 @@ impl Linker<'_> {
             ExprKind::Record { path, type_args, fields } => {
                 self.path(path, Position::Any);
                 type_args.iter_mut().for_each(|t| self.ty(t));
-                fields.iter_mut().filter_map(|f| f.value.as_mut()).for_each(|v| self.expr(v));
+                self.inits(fields);
             }
             ExprKind::With { base, updates } => {
                 self.expr(base);
-                updates.iter_mut().filter_map(|f| f.value.as_mut()).for_each(|v| self.expr(v));
+                self.inits(updates);
             }
             ExprKind::Coalesce(value, fallback) | ExprKind::Navigate(value, fallback) => {
                 self.expr(value);

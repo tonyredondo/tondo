@@ -1,0 +1,8 @@
+// The root of the package has a `next` too, which is not in sight here.
+pub fn wrapped(next: fn(Int): Int ! String): fn(Int): Int ! String {
+    n => twice(n, next)?
+}
+
+fn twice(n: Int, step: fn(Int): Int ! String): Int ! String {
+    step(step(n)?)?
+}

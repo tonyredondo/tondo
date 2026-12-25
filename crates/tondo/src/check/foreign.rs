@@ -7,7 +7,7 @@ impl<'a> Checker<'a> {
     /// parameters and result cross to C, called inside `unsafe`.
     pub(super) fn declare_extern(&mut self, f: &ast::FnDecl) {
         self.meta_denied(f.span, "`extern fn`");
-        let module = std::mem::replace(&mut self.module, f.module);
+        let module = self.enter(f.module);
         let foreign = f.foreign.clone().expect("an extern fn");
         let (params, result) = self.c_parts(f).unwrap_or_else(|| (vec![Ty::ERROR; f.params.len()], Ty::ERROR));
         let by_value = |this: &Self, ty: Ty| matches!(this.types.kind(this.types.repr(ty)), TyKind::Adt(_));
@@ -25,18 +25,18 @@ impl<'a> Checker<'a> {
             variadic: foreign.variadic,
         });
         self.extern_names.push(f.params.iter().map(|p| p.name.name.clone()).collect());
-        self.declare_module_name(&f.name, ModuleName::Extern(id));
-        self.module = module;
+        self.declare_module_name(&f.name, ModuleName::Extern(id), f.module == 0);
+        self.enter(module);
     }
 
     /// An `extern fn` with a body: a function of Tondo that C calls by its
     /// symbol (16.16), with the parameters and result of a C function.
     pub(super) fn declare_export(&mut self, f: &ast::FnDecl, id: FnId, paths: &[Vec<String>]) {
         self.meta_denied(f.span, "`extern fn`");
-        let module = std::mem::replace(&mut self.module, f.module);
+        let module = self.enter(f.module);
         let foreign = f.foreign.clone().expect("an extern fn");
         let parts = self.c_parts(f);
-        self.module = module;
+        self.enter(module);
         if foreign.variadic {
             let message = "Tondo cannot read C's `...`: give the function fixed parameters";
             self.diags.error("E1704", f.name.span, message);

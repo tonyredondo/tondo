@@ -896,7 +896,7 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> hir::Expr {
         if !matches!(self.names.get(&path[0].name), Some(ModuleName::Module(StdModule::Sync)))
-            || self.lookup(cx, &path[0].name).is_some()
+            || self.bound(cx, &path[0].name)
         {
             let message =
                 format!("`{}` is not `std.sync`; import it to write `sync.{}[...]`", path[0].name, path[1].name);

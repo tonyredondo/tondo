@@ -1881,6 +1881,105 @@ fn a_test_asks_an_app_through_its_client() {
     assert!(stdout.contains("1 passed"), "{stdout}");
 }
 
+/// A test names a function of its package by the package (7.11), whatever
+/// the test calls its own values: `let next = app.next(1)` is the everyday
+/// one, and a parameter called `next` is not `app.next`, which was called
+/// in silence. The package's name written alone is not in sight, and `tondo
+/// fix` writes it whole, with its import.
+#[test]
+fn a_tests_own_names_are_not_its_packages() {
+    let dir = project("own-names", "test inside {\n    assert(next(1) == 2)\n}\n");
+    let main = "pub const Limit: Int = 5\n\npub type Item = { n: Int }\n\n\
+        pub fn next(n: Int): Int {\n    n + 1\n}\n\nfn main() {\n    _ = next(1)\n}\n";
+    std::fs::write(dir.join("src/main.to"), main).unwrap();
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    let outside = "import app\n\nfn through(next: fn(Int): Int): Int {\n    app.next(1) + next(1)\n}\n\n\
+        fn captured(next: fn(Int): Int): Int {\n    let both = () => app.next(1) + next(1)\n    both()\n}\n\n\
+        test values {\n    let next = app.next(1)\n    let limit = app.Limit + 1\n    \
+        assert(app.next(next) == 3)\n    assert(limit == 6 and app.Limit == 5)\n}\n\n\
+        test functions {\n    assert(through(n => n * 1000) == 1002)\n    \
+        assert(captured(n => n * 1000) == 1002)\n}\n";
+    std::fs::write(dir.join("tests/outside_test.to"), outside).unwrap();
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("3 passed"), "{stdout}");
+
+    let alone =
+        "test alone {\n    let six = next(Limit)\n    let item: Item = Item { n: six }\n    assert(item.n == 6)\n}\n";
+    std::fs::write(dir.join("tests/outside_test.to"), alone).unwrap();
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_ne!(status, 0, "{stdout}{stderr}");
+    for (what, name) in [("type", "Item"), ("name", "next"), ("name", "Limit")] {
+        let said =
+            format!("unknown {what} `{name}`; `{name}` is declared by `app`: write `app.{name}`, after `import app`");
+        assert!(stderr.contains(&said), "{said}\n{stdout}{stderr}");
+    }
+    let (stdout, stderr, status) = tondo(&dir, &["fix"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let fixed = std::fs::read_to_string(dir.join("tests/outside_test.to")).unwrap();
+    assert!(fixed.matches("import app\n").count() == 1, "{fixed}");
+    assert!(fixed.contains("let six = app.next(app.Limit)\n    let item: app.Item = app.Item {"), "{fixed}");
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+}
+
+/// What a package declares is reached by its name whatever kind it is, a
+/// type called as one of the prelude's too.
+#[test]
+fn a_test_reaches_every_kind_of_declaration() {
+    let dir = project("declared-kinds", "");
+    let main = r#"pub type Command = { n: Int }
+
+pub enum Outcome { Fine }
+
+pub trait Sized {
+    fn size(self): Int
+}
+
+pub alias Alias = Array[Command]
+
+pub const Command.Default: Command = Command { n: 7 }
+
+pub context Tuning = { step: Int = 100 }
+
+pub fn Command.twice(self): Int { self.n * 2 }
+
+pub fn boxed[T: Sized](value: T): Int { value.size() }
+
+fn main() {
+    _ = Command { n: 1 }
+}
+"#;
+    std::fs::write(dir.join("src/main.to"), main).unwrap();
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    let outside = r#"import app
+
+type Mine = { n: Int }
+
+impl app.Sized for Mine {
+    fn size(self): Int { self.n }
+}
+
+test all {
+    let command = app.Command { n: 3 }
+    let many: app.Alias = [command, app.Command.Default]
+    assert(many.length() == 2 and many[1].n == 7)
+    assert(command.twice() == 6 and app.Command.twice(command) == 6)
+    assert(app.boxed(Mine { n: 4 }) == 4 and app.boxed[Mine](Mine { n: 5 }) == 5)
+    assert(app.Tuning.step == 100)
+    with app.Tuning { step: 5 }
+    assert(app.Tuning.step == 5)
+    match app.Outcome.Fine {
+        app.Outcome.Fine => assert(true)
+    }
+}
+"#;
+    std::fs::write(dir.join("tests/outside_test.to"), outside).unwrap();
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+}
+
 fn project(name: &str, tests: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);

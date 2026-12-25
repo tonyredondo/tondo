@@ -1,3 +1,4 @@
+import fuzz
 import std.messagepack
 import std.testing
 
@@ -9,7 +10,7 @@ import std.testing
 test messagepackReadsAnyBytes {
     testing.fuzz(
         "parse",
-        [messagepack.encode(sample()), []],
+        [messagepack.encode(fuzz.sample()), []],
         (bytes: Array[Byte]) {
             _ = messagepack.parse(bytes)
         },
@@ -19,9 +20,9 @@ test messagepackReadsAnyBytes {
 test messagepackReadsBackWhatItWrites {
     testing.fuzz(
         "roundTrip",
-        [sample()],
-        (value: Sample) {
-            assert(messagepack.decode[Sample](messagepack.encode(value)) == ok(value))
+        [fuzz.sample()],
+        (value: fuzz.Sample) {
+            assert(messagepack.decode[fuzz.Sample](messagepack.encode(value)) == ok(value))
         },
     )?
 }

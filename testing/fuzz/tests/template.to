@@ -1,3 +1,4 @@
+import fuzz
 import std.template
 import std.testing
 
@@ -15,7 +16,7 @@ test templateReadsAnySource {
                 if set.add("page", source).isOk() and
                     not source.contains("..") and
                     not large(source) {
-                    _ = set.render("page", sample())
+                    _ = set.render("page", fuzz.sample())
                 }
             }
         },

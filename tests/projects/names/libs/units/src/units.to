@@ -1,0 +1,24 @@
+import units.inner
+
+type Step = {
+    next: fn(Int): Int
+}
+
+fn next(n: Int): Int {
+    n + 1000
+}
+
+pub fn one(n: Int): Int {
+    let step = Step { next }
+    let run = step.next
+    run(n)
+}
+
+pub fn wrapped(step: fn(Int): Int ! String): fn(Int): Int ! String {
+    inner.wrapped(step)
+}
+
+pub fn pairs[Item](item: Item): Array[Item] {
+    let both: Array[Item] = [item, item]
+    both
+}

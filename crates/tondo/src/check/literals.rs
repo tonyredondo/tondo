@@ -1471,8 +1471,64 @@ impl<'a> Checker<'a> {
         owners.next().is_none().then_some(owner)
     }
 
+    /// Reports an unknown type.
+    pub(super) fn report_unknown_type(&mut self, name: &str, span: Span) {
+        if !self.declared_by_root("type", name, span) {
+            self.diags.error("E1001", span, unknown_type(name));
+        }
+    }
+
+    /// Reports a name of the program's root module that another module writes
+    /// alone, as only the root's own code may (7.11), with the way to reach
+    /// it. False for any other name, and for a module of a package that knows
+    /// nothing of the root's.
+    pub(super) fn declared_by_root(&mut self, what: &str, name: &str, span: Span) -> bool {
+        if !(self.names.hidden(name) || self.type_names.hidden(name) || self.trait_names.hidden(name)) {
+            return false;
+        }
+        // `Item(1)` of a type of the module's own that has no such function.
+        let own = &self.module_paths[self.module as usize];
+        if [own.join("."), own[1..].join(".")].iter().any(|own| self.type_names.contains_key(&format!("{own}.{name}")))
+        {
+            return false;
+        }
+        let Some((path, reach)) = self.root.imports.get(self.module as usize).cloned().flatten() else { return false };
+        let written = format!("{}.{name}", self.imported_as(span, &path));
+        let imported = self.imported(span, &path);
+        let private = self.root.private.get(name).copied();
+        let mut hint = format!("`{name}` is declared by `{path}`: ");
+        hint += &match reach {
+            Reach::Import => format!(
+                "write `{written}`{}{}",
+                if imported { String::new() } else { format!(", after `import {path}`") },
+                if private.is_none() { "" } else { ", and declare it `pub` there" }
+            ),
+            Reach::Cycle => format!(
+                "this module cannot import `{path}`, which uses it, so move `{name}` to a module that both import, or take it as a parameter"
+            ),
+            Reach::Script => format!(
+                "this module cannot import `{path}`, which is a script, so move `{name}` to a module that both import, or take it as a parameter"
+            ),
+        };
+        self.diags.error("E1001", span, format!("unknown {what} `{name}`; {hint}"));
+        if reach == Reach::Import {
+            let mut edits = vec![(span, written.clone())];
+            if !imported {
+                edits.push((self.import_place(span, &path), format!("import {path}\n")));
+            }
+            if let Some(start) = private {
+                edits.push((Span::new(start.start, start.start), "pub ".to_string()));
+            }
+            self.diags.fix(format!("write `{written}`"), private.is_none(), edits);
+        }
+        true
+    }
+
     /// Reports `E1001`, pointing habits from other languages at the canonical form.
     pub(super) fn unknown_name(&mut self, cx: &FnCx, name: &str, span: Span) {
+        if self.declared_by_root("name", name, span) {
+            return;
+        }
         // A module of the program this file does not import.
         let here = self.sources.file_of(span.start).module.clone();
         let module = self

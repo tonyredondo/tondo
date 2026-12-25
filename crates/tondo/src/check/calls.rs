@@ -248,8 +248,8 @@ impl<'a> Checker<'a> {
             return self.generic_method_call(cx, &receiver, method, type_args, args, expected, span);
         }
         if let [trait_name, _] = names.as_slice()
-            && let Some(&trait_id) = self.trait_names.get(*trait_name)
-            && !self.names.contains_key(*trait_name)
+            && let Some(&trait_id) = self.trait_names.get(trait_name)
+            && !self.names.contains_key(trait_name)
             && !self.type_params.iter().any(|(name, _)| name == trait_name)
         {
             let explicit: Vec<Ty> = type_args.iter().map(|t| self.resolve_type(t)).collect();
@@ -257,8 +257,8 @@ impl<'a> Checker<'a> {
             return self.trait_call(cx, trait_id, &segments[1], explicit, args, expected, span);
         }
         if let [name] = names.as_slice()
-            && self.lookup(cx, name).is_none()
-            && let Some(ModuleName::Fn(id)) = self.names.get(*name).copied()
+            && !self.bound(cx, name)
+            && let Some(ModuleName::Fn(id)) = self.names.get(name).copied()
         {
             let explicit = type_args.iter().map(|t| self.resolve_type(t)).collect();
             let signature = self.signatures[id.0 as usize].clone();
@@ -282,8 +282,8 @@ impl<'a> Checker<'a> {
         }
         // `memory.take[T](pointer)`: the value, moved out of the memory.
         if let [module, "take"] = names.as_slice()
-            && self.lookup(cx, module).is_none()
-            && let Some(ModuleName::Module(StdModule::InternalMemory)) = self.names.get(*module)
+            && !self.bound(cx, module)
+            && let Some(ModuleName::Module(StdModule::InternalMemory)) = self.names.get(module)
         {
             let ([ty], [arg]) = (type_args, args) else {
                 self.diags.error("E1104", span, "`take` takes one type argument and a pointer");
@@ -300,8 +300,8 @@ impl<'a> Checker<'a> {
         }
         // `memory.sizeOf[T]()` and `memory.alignOf[T]()`, which `std.ffi` exposes.
         if let [module, query @ ("sizeOf" | "alignOf")] = names.as_slice()
-            && self.lookup(cx, module).is_none()
-            && let Some(ModuleName::Module(StdModule::InternalMemory)) = self.names.get(*module)
+            && !self.bound(cx, module)
+            && let Some(ModuleName::Module(StdModule::InternalMemory)) = self.names.get(module)
         {
             let [ty] = type_args else {
                 self.diags.error("E1104", span, format!("`{query}` takes one type argument"));
@@ -320,8 +320,8 @@ impl<'a> Checker<'a> {
         // `native.unbox[T](box)`, `native.is[T](box)` and `native.typeName[T]()`
         // of `std.internal.reflect`, which `std.reflect` is written on.
         if let [module, op @ ("unbox" | "is" | "typeName" | "identity" | "capabilities")] = names.as_slice()
-            && self.lookup(cx, module).is_none()
-            && let Some(ModuleName::Module(StdModule::InternalReflect)) = self.names.get(*module)
+            && !self.bound(cx, module)
+            && let Some(ModuleName::Module(StdModule::InternalReflect)) = self.names.get(module)
         {
             let boxed = self.types.handle(Handle::ReflectBox, Ty::UNIT);
             if let Some((op, result)) = match *op {
@@ -356,8 +356,8 @@ impl<'a> Checker<'a> {
         }
         if let [module, _] = names.as_slice()
             && args.is_empty()
-            && self.lookup(cx, module).is_none()
-            && let Some(ModuleName::Module(StdModule::Sync)) = self.names.get(*module)
+            && !self.bound(cx, module)
+            && let Some(ModuleName::Module(StdModule::Sync)) = self.names.get(module)
         {
             let types: Vec<Ty> = type_args.iter().map(|t| self.resolve_type(t)).collect();
             return self.sync_empty(&segments[1], types, args, span);
@@ -1057,7 +1057,7 @@ impl<'a> Checker<'a> {
     pub(super) fn specialization(&self, cx: &FnCx, e: &ast::Expr) -> Option<FnId> {
         let ast::ExprKind::Path(segments) = &e.kind else { return None };
         let [name] = segments.as_slice() else { return None };
-        if self.lookup(cx, &name.name).is_some() || self.visible_capture(cx, &name.name) {
+        if self.bound(cx, &name.name) {
             return None;
         }
         match self.names.get(&name.name) {
@@ -1283,7 +1283,7 @@ impl<'a> Checker<'a> {
     /// type of the program may have a `new` of its own.
     pub(super) fn retired_new(&mut self, cx: &FnCx, segments: &[ast::Ident], span: Span) -> Option<hir::Expr> {
         let [prefix @ .., owner, last] = segments else { return None };
-        if last.name != "new" || self.lookup(cx, &segments[0].name).is_some() {
+        if last.name != "new" || self.bound(cx, &segments[0].name) {
             return None;
         }
         let ty = match prefix {
@@ -2436,8 +2436,8 @@ impl<'a> Checker<'a> {
         }
         // `Trait.method(value, ...)` calls an implementation explicitly (12.7).
         if let [trait_name, _] = names.as_slice()
-            && let Some(&trait_id) = self.trait_names.get(*trait_name)
-            && !self.names.contains_key(*trait_name)
+            && let Some(&trait_id) = self.trait_names.get(trait_name)
+            && !self.names.contains_key(trait_name)
             && !self.type_params.iter().any(|(name, _)| name == trait_name)
         {
             self.index_refer(&segments[0], crate::index::Key::Trait(trait_id.0));
@@ -2445,7 +2445,7 @@ impl<'a> Checker<'a> {
         }
         // A method of a type of the language, with its receiver written first (11.5).
         if let [type_name, operation] = names.as_slice()
-            && !self.names.contains_key(*type_name)
+            && !self.names.contains_key(type_name)
             && let Some(owner) = self.intrinsic_owner(type_name)
             && self.number_kind(owner).is_none()
         {
@@ -2465,7 +2465,7 @@ impl<'a> Checker<'a> {
         // its receiver written first (11.5). Operations and variants never
         // share a name.
         if let [type_name, operation] = names.as_slice()
-            && matches!(self.names.get(*type_name), None | Some(ModuleName::Fn(_)))
+            && matches!(self.names.get(type_name), None | Some(ModuleName::Fn(_)))
             && let Some(owner) = self.type_named(type_name)
         {
             let integer = self.bound_by(owner, self.integer);
@@ -4445,7 +4445,7 @@ impl<'a> Checker<'a> {
             && matches!(self.types.kind(result), TyKind::Result(..))
             && let ast::ExprKind::Path(segments) = &arg.value.kind
             && let [name] = segments.as_slice()
-            && self.lookup(cx, &name.name).is_none()
+            && !self.bound(cx, &name.name)
             && let Some(ModuleName::Fn(id)) = self.names.get(&name.name).copied()
             && let Some(signature) = self.signatures.get(id.0 as usize)
             && signature.params.len() == params.len()

@@ -685,7 +685,7 @@ impl Checker<'_> {
     /// The parameters whose bounds must be written.
     fn written_parameters(&self, derived: &HashSet<Ty>) -> HashMap<Ty, Written> {
         let mut written = HashMap::new();
-        for named in self.type_names.values() {
+        for (_, named) in self.type_names.iter() {
             if let &TypeName::Template(template) = named {
                 let declared = self.types.template(template);
                 let owner = || Written::Type(declared.name.clone());

@@ -1,0 +1,38 @@
+const limit: Int = 3
+
+type Step = {
+    next: fn(Int): Int
+    limit: Int
+}
+
+context Tuning = {
+    next: fn(Int): Int = n => n * 7
+    limit: Int = 0
+}
+
+pub fn next(n: Int): Int {
+    n + 1
+}
+
+// A field written alone reads this module's declaration.
+pub fn made(): String {
+    let step = Step { next, limit }
+    run(step)
+}
+
+pub fn updated(): String {
+    let step = Step { next: n => n * 9, limit: 1 }
+    run(step with { next, limit })
+}
+
+pub fn tuned(): String {
+    let before = Tuning.next
+    with Tuning { next, limit }
+    let after = Tuning.next
+    "{before(1)} {after(1) - 1}"
+}
+
+fn run(step: Step): String {
+    let call = step.next
+    "{call(1)} {step.limit}"
+}

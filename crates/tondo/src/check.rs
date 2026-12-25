@@ -33,7 +33,7 @@ mod traits;
 use constants::{NotConstant, constant, constant_key, evaluate};
 use needs::{By, Relied};
 
-use crate::ast::{self, BinOp, UnaryOp};
+use crate::ast::{self, BinOp, Reach, UnaryOp};
 use crate::diag::Diagnostics;
 use crate::hir::{self, Callee, FnId, LocalId, Protocol, StdFn, TraitId, constant_parts};
 use crate::parser::CONTEXTUAL_CONSTRUCTORS;
@@ -93,8 +93,8 @@ fn check_with<'a>(
         types: Types::default(),
         diags,
         sources,
-        names: HashMap::new(),
-        type_names: HashMap::new(),
+        names: Names::new(&module.root.spelling),
+        type_names: Names::new(&module.root.spelling),
         misnamed: HashSet::new(),
         aliases: Vec::new(),
         signatures: Vec::new(),
@@ -103,7 +103,7 @@ fn check_with<'a>(
         self_type: None,
         implementing: None,
         traits: Vec::new(),
-        trait_names: HashMap::new(),
+        trait_names: Names::new(&module.root.spelling),
         dropped_calls: Vec::new(),
         tuple_waits: HashSet::new(),
         by_events: HashSet::new(),
@@ -158,6 +158,7 @@ fn check_with<'a>(
         annotation_values: Vec::new(),
         context_of: HashMap::new(),
         module_paths: Vec::new(),
+        root: &module.root,
         datetime_module: None,
         pacing_module: None,
         unrepeatable: HashMap::new(),
@@ -213,6 +214,7 @@ fn check_with<'a>(
     let program = checker.program(module);
     checker.index_finish();
     checker.lost_updates();
+    checker.diags.unmark();
     let bare = std::mem::take(&mut checker.bare_variants);
     checker.diags.list.retain(|d| !(d.code == Some("W1004") && d.span.is_some_and(|span| bare.contains(&span))));
     if let Some(index) = checker.index.as_ref().filter(|_| !meta && !deprecated.is_empty()) {
@@ -302,7 +304,71 @@ enum TypeName {
     Template(TemplateId),
 }
 
+/// What the program's modules declare, by name (6.1). A module's names have
+/// its path, `models.User`, but the root's, which are bare: they are the names
+/// of the root's own code alone (7.11), and another module's reference to one
+/// is spelled `Root::spelling`, a `.` and the name.
+struct Names<V> {
+    /// Each with whether it is the root's.
+    all: HashMap<String, (V, bool)>,
+    /// `Root::spelling` and the `.`.
+    root: String,
+    /// Whether the code being checked is another module's (`Checker::enter`).
+    outside: bool,
+}
+
+impl<V> Names<V> {
+    fn new(root: &str) -> Names<V> {
+        Names { all: HashMap::new(), root: format!("{root}."), outside: false }
+    }
+
+    /// The name the root declares, for the way another module refers to it.
+    fn referred(&self, name: &str) -> Option<&str> {
+        let bare = name.strip_prefix(&self.root)?;
+        let own = |name: &str| self.all.get_key_value(name).filter(|(_, (_, root))| *root).map(|(key, _)| key.as_str());
+        own(&format!("{}{bare}", crate::modules::OWN_PREFIX)).or_else(|| own(bare))
+    }
+
+    /// The name under which what `name` refers to is declared.
+    fn declared<'n>(&'n self, name: &'n str) -> &'n str {
+        self.referred(name).unwrap_or(name)
+    }
+
+    fn get(&self, name: &str) -> Option<&V> {
+        match self.all.get(name) {
+            Some((_, true)) if self.outside => None,
+            Some((value, _)) => Some(value),
+            None => self.referred(name).map(|name| &self.all[name].0),
+        }
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    /// Whether `name` is a declaration of the root that the code being
+    /// checked, another module's, does not see.
+    fn hidden(&self, name: &str) -> bool {
+        self.outside && self.all.get(name).is_some_and(|(_, root)| *root)
+    }
+
+    /// Declares `name`, and says whether it was declared already.
+    fn insert(&mut self, name: String, value: V, root: bool) -> bool {
+        self.all.insert(name, (value, root)).is_some()
+    }
+
+    /// The names the code being checked sees.
+    fn iter(&self) -> impl Iterator<Item = (&String, &V)> {
+        self.all.iter().filter(|(_, (_, root))| !(self.outside && *root)).map(|(name, (value, _))| (name, value))
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &String> {
+        self.iter().map(|(name, _)| name)
+    }
+}
+
 struct AliasEntry {
+    module: u32,
     target: ast::TypeExpr,
     span: Span,
     resolved: Option<Ty>,
@@ -941,8 +1007,8 @@ struct Checker<'a> {
     types: Types,
     diags: &'a mut Diagnostics,
     sources: &'a SourceMap,
-    names: HashMap<String, ModuleName>,
-    type_names: HashMap<String, TypeName>,
+    names: Names<ModuleName>,
+    type_names: Names<TypeName>,
     /// The names of the prelude's types that the program declared again, an
     /// error already (E1005): its uses of them are the prelude's, and what
     /// they lack is no news.
@@ -959,7 +1025,7 @@ struct Checker<'a> {
     /// The trait the `impl` being checked implements, if any.
     implementing: Option<(TraitId, Vec<Ty>)>,
     traits: Vec<TraitDef>,
-    trait_names: HashMap<String, TraitId>,
+    trait_names: Names<TraitId>,
     /// Calls whose result nothing uses, of functions not all known yet.
     dropped_calls: Vec<DroppedCall>,
     /// The `wait()`s of tuples of tasks that can fail, by where they are
@@ -1083,6 +1149,7 @@ struct Checker<'a> {
     /// The path of each module of the program, which an unknown name may
     /// be the last part of.
     module_paths: Vec<Vec<String>>,
+    root: &'a ast::Root,
     /// The module `std.datetime`, the part of `std.time` written in Tondo,
     /// which owns the types of `std.time` as their module would.
     datetime_module: Option<u32>,

@@ -1,3 +1,4 @@
+import fuzz
 import std.testing
 import std.toml
 
@@ -23,10 +24,10 @@ test tomlReadsAnyText {
 test tomlReadsBackWhatItWrites {
     testing.fuzz(
         "roundTrip",
-        [sample()],
-        (value: Sample) {
+        [fuzz.sample()],
+        (value: fuzz.Sample) {
             let written = toml.encode(value)?
-            assert(toml.decode[Sample](written) == ok(value))
+            assert(toml.decode[fuzz.Sample](written) == ok(value))
         },
     )?
 }

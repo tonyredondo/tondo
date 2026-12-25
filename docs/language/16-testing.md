@@ -75,6 +75,25 @@ shop/
   any user would, and sees only what is `pub`. It tests the package from
   outside, and so tests its API.
 
+```text
+// tests/checkout.to
+import shop.cart
+
+test aNewCartIsEmpty {
+    let empty = cart.Cart()              // the package's, by its module's name
+    assert(empty.total() == 0)
+}
+```
+
+A name of the package written alone, as `Cart()`, is not in sight there, nor
+is one of `src/main.to`, the module `shop`: that is `shop.version`, after
+`import shop`. The error says so, and `tondo fix` writes both the name and the
+import:
+
+```text
+error[E1001]: unknown name `version`; `version` is declared by `shop`: write `shop.version`, after `import shop`
+```
+
 `test`, `suite` and `import std.testing` are allowed only in those files.
 Test code is never part of what `tondo build` makes.
 

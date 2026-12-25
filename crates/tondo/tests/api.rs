@@ -845,3 +845,87 @@ fn the_api_is_compared_on_every_target() {
     assert!(code != 0 && err.contains("has no source file for macOS"), "{err}");
     assert!(err.contains("say in tondo.toml what the package runs on, with `systems = [\"linux\"]`"), "{err}");
 }
+
+/// Whether `name` and what a program declares under it is no matter of the
+/// standard library's code (7.11): a program that declares, one time as
+/// functions of each number of parameters and another as constants, every name
+/// that the library writes for a parameter or a field, and as types every one
+/// it writes for a type, compiles with every module imported.
+#[test]
+fn a_program_may_declare_any_name_the_library_uses() {
+    fn sources(dir: &Path, text: &mut String) {
+        for entry in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+            if entry.is_dir() {
+                sources(&entry, text);
+            } else if entry.extension().is_some_and(|e| e == "to") {
+                text.push_str(&std::fs::read_to_string(&entry).unwrap());
+            }
+        }
+    }
+    let mut text = String::new();
+    sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("std"), &mut text);
+    let (mut values, mut types) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    for line in text.lines().map(str::trim_start).filter(|line| !line.starts_with("//")) {
+        for word in line.split_inclusive(|c: char| !c.is_alphanumeric() && c != '_') {
+            let name = word.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
+            if name.starts_with(|c: char| c.is_ascii_lowercase()) && word.ends_with(':') {
+                values.insert(name);
+            } else if name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                types.insert(name);
+            }
+        }
+    }
+    // A module that the compiler implements has its name in the whole program.
+    let hosted = ["env", "fs", "memory", "native", "process", "time"];
+    values.retain(|name| tondo::lexer::Kw::lookup(name).is_none() && !hosted.contains(name));
+    types.remove("Self");
+    assert!(values.contains("next") && types.contains("Request"), "{values:?} {types:?}");
+
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("library-names");
+    let _ = std::fs::remove_dir_all(&dir);
+    // What it says of a program, as JSON.
+    let errors = |name: &str, program: &str| -> Vec<serde_json::Value> {
+        let path = dir.join(name);
+        write(path.clone(), program);
+        let (stdout, stderr, _) = tondo(&dir, &["check", "--json", path.to_str().unwrap()]);
+        let report: serde_json::Value =
+            serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{e}: {stdout}{stderr}"));
+        let found = report["diagnostics"].as_array().unwrap().iter().filter(|d| d["severity"] == "error");
+        found.cloned().collect()
+    };
+    // The lines a program may have: some it may not, as `assert`, or a module
+    // of another system.
+    let allowed = |name: &str, lines: &[String]| -> String {
+        let found = errors(name, &(lines.concat() + "\nfn main() {}\n"));
+        let refused: std::collections::HashSet<usize> =
+            found.iter().map(|error| error["range"]["start"]["line"].as_u64().unwrap() as usize).collect();
+        assert!(refused.len() * 4 < lines.len(), "{name}: {} refused", refused.len());
+        lines.iter().enumerate().filter(|(line, _)| !refused.contains(line)).map(|(_, text)| text.as_str()).collect()
+    };
+    let modules = tondo::api::standard_modules();
+    let modules = modules.iter().filter(|module| module.starts_with("std.") && *module != "std.testing");
+    let imports: Vec<String> =
+        modules.map(|module| format!("import {module} as the{}\n", module.replace('.', "_"))).collect();
+    let imports = allowed("imports.to", &imports);
+    let function = |count: usize| {
+        let params = vec!["_: Int"; count].join(", ");
+        move |name: &str| format!("fn {name}({params}): Int {{ {count} }}\n")
+    };
+    let kinds: Vec<(String, Vec<String>)> = (0..4)
+        .map(|count| (format!("functions{count}"), values.iter().map(|name| function(count)(name)).collect()))
+        .chain([
+            ("constants".into(), values.iter().map(|name| format!("const {name}: Int = 1\n")).collect()),
+            ("types".into(), types.iter().map(|name| format!("type {name} = {{ n: Int }}\n")).collect()),
+        ])
+        .collect();
+    std::thread::scope(|scope| {
+        for (kind, declarations) in &kinds {
+            let (errors, allowed, imports) = (&errors, &allowed, &imports);
+            scope.spawn(move || {
+                let kept = allowed(&format!("{kind}_alone.to"), declarations);
+                let found = errors(&format!("{kind}.to"), &format!("{imports}\n{kept}\nfn main() {{}}\n"));
+                assert!(found.is_empty(), "{kind}: {found:#?}");
+            });
+        }
+    });
+}

@@ -701,9 +701,7 @@ impl<'a> Checker<'a> {
             }
             ast::ExprKind::Generic { base, args } => match &base.kind {
                 // `identity[Int]`: a specialized generic function as a value (11.7).
-                ast::ExprKind::Path(segments)
-                    if segments.len() == 1 && self.lookup(cx, &segments[0].name).is_none() =>
-                {
+                ast::ExprKind::Path(segments) if segments.len() == 1 && !self.bound(cx, &segments[0].name) => {
                     match self.names.get(&segments[0].name).copied() {
                         Some(ModuleName::Fn(id)) => {
                             let explicit = args.iter().map(|a| self.resolve_type(a)).collect();
@@ -1037,7 +1035,7 @@ impl<'a> Checker<'a> {
             };
             let fields: Vec<(String, Ty)> = fields.into_iter().map(|f| (f.name, f.ty)).collect();
             let owner = self.index_type_name(ty).map(|e| format!("{e}.{}", path.last().unwrap().name));
-            self.index_fields(owner, inits.iter().map(|i| (&i.name, i.value.is_none())));
+            self.index_fields(owner, inits.iter().map(|i| (&i.name, i.shorthand())));
             let (ty, values, seen) = self.generic_fields(cx, ty, &fields, inits, expected, span);
             self.report_missing(&fields, &seen, inits, span);
             return Self::mk(hir::ExprKind::Variant(variant, values), ty, span);
@@ -1078,7 +1076,7 @@ impl<'a> Checker<'a> {
                 return Self::error_expr(span);
             }
             None => {
-                self.diags.error("E1001", name.span, unknown_type(&name.name));
+                self.report_unknown_type(&name.name, name.span);
                 return Self::error_expr(span);
             }
         };
@@ -1117,7 +1115,7 @@ impl<'a> Checker<'a> {
                 self.diags.error("E1501", init.name.span, message);
             }
         }
-        self.index_fields(Some(name.name.clone()), inits.iter().map(|i| (&i.name, i.value.is_none())));
+        self.index_fields(Some(name.name.clone()), inits.iter().map(|i| (&i.name, i.shorthand())));
         let (ty, mut values, mut seen) = self.generic_fields(cx, ty, &fields, inits, expected, span);
         if self.types.c_layout(ty).is_some_and(|l| l.union) {
             return self.union_literal(cx, ty, values, span);

@@ -105,6 +105,20 @@ impl Diagnostics {
         });
     }
 
+    /// Takes the mark that sets the root module's names apart from another
+    /// module's (`modules::ROOT_MARK`) out of every text.
+    pub fn unmark(&mut self) {
+        let clean = |text: &mut String| text.retain(|c| c != crate::modules::ROOT_MARK);
+        for diagnostic in &mut self.list {
+            clean(&mut diagnostic.message);
+            diagnostic.related.iter_mut().for_each(|(_, text)| clean(text));
+            for fix in &mut diagnostic.fixes {
+                clean(&mut fix.title);
+                fix.edits.iter_mut().for_each(|(_, text)| clean(text));
+            }
+        }
+    }
+
     pub fn has_errors(&self) -> bool {
         self.list.iter().any(|d| d.severity == Severity::Error)
     }

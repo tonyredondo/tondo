@@ -29,7 +29,7 @@ impl<'a> Checker<'a> {
             methods: vec![display],
             requires: Vec::new(),
         });
-        self.trait_names.insert("Display".into(), DISPLAY);
+        self.trait_names.insert("Display".into(), DISPLAY, false);
         self.bounds.insert(self_param, vec![(DISPLAY, Vec::new())]);
         // `trait Iterator[T] { fn next(mut self): T? }` (10.17).
         let self_param = self.types.declare_param("Self".into());
@@ -56,7 +56,7 @@ impl<'a> Checker<'a> {
             methods: vec![next],
             requires: Vec::new(),
         });
-        self.trait_names.insert("Iterator".into(), ITERATOR);
+        self.trait_names.insert("Iterator".into(), ITERATOR, false);
         self.bounds.insert(self_param, vec![(ITERATOR, vec![element])]);
         // The cursors of maps and sets: a collection and a position.
         for (kind, set) in [
@@ -114,7 +114,7 @@ impl<'a> Checker<'a> {
             .map(|name| Variant { name: name.into(), payload: Payload::Unit })
             .to_vec();
         self.types.define_adt(id, AdtKind::Enum(variants));
-        self.type_names.insert("NumericConversionError".into(), TypeName::Nominal(ty));
+        self.type_names.insert("NumericConversionError".into(), TypeName::Nominal(ty), false);
         self.conversion_error = ty;
         let (id, ty) = self.types.declare_adt("collections.CollectionError".into());
         let variants = ["InvalidCapacity", "InvalidIndex", "InvalidStep", "ResourceLimit"]
@@ -267,7 +267,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let name = import.alias.as_ref().unwrap_or(import.path.last().unwrap());
-        self.declare_module_name(name, ModuleName::Module(module));
+        self.declare_module_name(name, ModuleName::Module(module), false);
         if module == StdModule::Sync && self.compare_exchange.is_none() {
             let param = self.types.declare_param("T".into());
             self.types.param_mut(param).copy = true;
@@ -566,7 +566,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub(super) fn declare_module_name(&mut self, name: &ast::Ident, value: ModuleName) {
+    /// Declares a value of the program's, the root module's or not.
+    pub(super) fn declare_module_name(&mut self, name: &ast::Ident, value: ModuleName, root: bool) {
         if matches!(value, ModuleName::Fn(_)) && CONTEXTUAL_CONSTRUCTORS.contains(&name.name.as_str()) {
             let message = format!(
                 "a function cannot be named `{}`: `{}(...)` always constructs a `Result` or `Option`",
@@ -576,7 +577,7 @@ impl<'a> Checker<'a> {
         } else if INTRINSICS.contains(&name.name.as_str()) {
             let message = format!("`{}` is a reserved intrinsic name", name.name);
             self.diags.error("E1005", name.span, message);
-        } else if self.names.insert(name.name.clone(), value).is_some() {
+        } else if self.names.insert(name.name.clone(), value, root) {
             let message = format!("`{}` is declared more than once", name.name);
             self.diags.error("E1002", name.span, message);
             self.first_declared(name);
@@ -601,7 +602,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub(super) fn declare_type_name(&mut self, name: &ast::Ident, value: TypeName) {
+    pub(super) fn declare_type_name(&mut self, name: &ast::Ident, value: TypeName, root: bool) {
         if PRELUDE_TYPES.contains(&name.name.as_str()) {
             let message = format!(
                 "`{}` is a type of the prelude, which every module sees, and cannot be redeclared: give this type another name",
@@ -611,8 +612,8 @@ impl<'a> Checker<'a> {
             // The rest of the program checks against it, rather than
             // failing at each use.
             self.misnamed.insert(name.name.clone());
-            self.type_names.insert(name.name.clone(), value);
-        } else if self.type_names.insert(name.name.clone(), value).is_some() {
+            self.type_names.insert(name.name.clone(), value, false);
+        } else if self.type_names.insert(name.name.clone(), value, root) {
             let message = format!("type `{}` is declared more than once", name.name);
             self.diags.error("E1002", name.span, message);
             self.first_declared(name);
@@ -690,19 +691,20 @@ impl<'a> Checker<'a> {
                 ast::Item::Enum(decl) => &decl.name,
                 ast::Item::Alias(decl) => {
                     let entry = AliasEntry {
+                        module: decl.module,
                         target: decl.target.clone(),
                         span: decl.name.span,
                         resolved: None,
                         resolving: false,
                     };
                     self.aliases.push(entry);
-                    self.declare_type_name(&decl.name, TypeName::Alias(self.aliases.len() - 1));
+                    self.declare_type_name(&decl.name, TypeName::Alias(self.aliases.len() - 1), decl.module == 0);
                     // The prelude's aliases are everywhere, by their own name,
                     // as `Panic`.
                     if let Some(bare) = decl.name.name.strip_prefix("prelude.")
                         && PRELUDE_TYPES.contains(&bare)
                     {
-                        self.type_names.insert(bare.to_string(), TypeName::Alias(self.aliases.len() - 1));
+                        self.type_names.insert(bare.to_string(), TypeName::Alias(self.aliases.len() - 1), false);
                     }
                     continue;
                 }
@@ -728,11 +730,7 @@ impl<'a> Checker<'a> {
                     self.diags.unsupported(name.span, "generic newtypes");
                     continue;
                 }
-                let module = match item {
-                    ast::Item::Type(decl) => decl.module,
-                    ast::Item::Enum(decl) => decl.module,
-                    _ => unreachable!(),
-                };
+                let module = item_module(item);
                 let params = self.name_generics(generics, false, module);
                 let template = self.types.declare_template(self.shown_type_name(&name.name, module), params.clone());
                 if secret_type(item) {
@@ -740,15 +738,11 @@ impl<'a> Checker<'a> {
                 }
                 let declaring = self.declaring_module(module);
                 self.types.place_template(template, declaring);
-                self.declare_type_name(name, TypeName::Template(template));
+                self.declare_type_name(name, TypeName::Template(template), module == 0);
                 templates.push((item, name, template, generics, params));
                 continue;
             }
-            let module = match item {
-                ast::Item::Type(decl) => decl.module,
-                ast::Item::Enum(decl) => decl.module,
-                _ => unreachable!(),
-            };
+            let module = item_module(item);
             let renamed = |path: &Vec<String>| {
                 path == &["std", "panics"]
                     || matches!(path.as_slice(), [std, c] if std == "std" && crate::stdlib::completed(c).is_some())
@@ -788,18 +782,20 @@ impl<'a> Checker<'a> {
                 self.types.foreign.insert(id, layout);
                 self.c_decls.insert(id, decl);
             }
-            self.declare_type_name(name, TypeName::Nominal(ty));
+            self.declare_type_name(name, TypeName::Nominal(ty), module == 0);
             if let Some(bare) = everywhere {
-                self.type_names.insert(bare.to_string(), TypeName::Nominal(ty));
+                self.type_names.insert(bare.to_string(), TypeName::Nominal(ty), false);
             }
             if let ast::Item::Type(ast::TypeDecl { body: ast::TypeBody::Newtype(_), .. }) = item {
-                self.declare_module_name(name, ModuleName::Newtype(ty));
+                self.declare_module_name(name, ModuleName::Newtype(ty), module == 0);
             }
             declared.push((item, name, id));
         }
         // A bound may name any type, `T: Linked[Thing]`.
-        for &(_, _, _, generics, ref params) in &templates {
+        for &(item, _, _, generics, ref params) in &templates {
+            let outer = self.enter(item_module(item));
             self.bound_generics(generics, params);
+            self.enter(outer);
         }
         // What crosses to C, once every type is defined.
         self.deferred_c = Some(Vec::new());
@@ -970,7 +966,8 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn adt_kind(&mut self, item: &ast::Item) -> AdtKind {
-        {
+        let outer = self.enter(item_module(item));
+        let kind = {
             match item {
                 ast::Item::Type(ast::TypeDecl { body: ast::TypeBody::Newtype(inner), .. }) => {
                     AdtKind::Newtype(self.resolve_type(inner))
@@ -1026,7 +1023,9 @@ impl<'a> Checker<'a> {
                 }
                 _ => unreachable!(),
             }
-        }
+        };
+        self.enter(outer);
+        kind
     }
 
     /// The defaults of the fields of records: constants, as a parameter's,
@@ -1043,7 +1042,7 @@ impl<'a> Checker<'a> {
         let Some(index) = self.defaulted.iter().position(|d| d.0 == key) else { return };
         let (_, ty, decl, params) = self.defaulted.remove(index);
         let ast::TypeBody::Record(declared) = &decl.body else { return };
-        let module = std::mem::replace(&mut self.module, decl.module);
+        let module = self.enter(decl.module);
         self.enter_generics(&decl.generics, &params);
         let fields = self.record_fields(ty, decl.span).unwrap_or_default();
         let mut cx = self.new_cx(Ty::UNIT);
@@ -1065,7 +1064,7 @@ impl<'a> Checker<'a> {
         self.field_defaults.insert(key, defaults);
         self.template_default = template;
         self.leave_generics(&decl.generics);
-        self.module = module;
+        self.enter(module);
         self.naming = naming;
     }
 
@@ -1222,7 +1221,9 @@ impl<'a> Checker<'a> {
         }
         self.aliases[index].resolving = true;
         let target = self.aliases[index].target.clone();
+        let outer = self.enter(self.aliases[index].module);
         let ty = self.resolve_type(&target);
+        self.enter(outer);
         self.aliases[index].resolved.get_or_insert(ty);
         self.aliases[index].resolved.unwrap()
     }
@@ -1235,7 +1236,7 @@ impl<'a> Checker<'a> {
         if f.params.iter().all(|p| p.default.is_none()) {
             return;
         }
-        let module = std::mem::replace(&mut self.module, f.module);
+        let module = self.enter(f.module);
         // `same[T]` in a default names the function's own parameter.
         let scope = &self.fn_scopes[id.0 as usize];
         let outer_types = std::mem::replace(&mut self.type_params, scope.types.clone());
@@ -1270,7 +1271,7 @@ impl<'a> Checker<'a> {
         }
         self.type_params = outer_types;
         self.self_type = outer_self;
-        self.module = module;
+        self.enter(module);
         self.naming = naming;
         self.signatures[id.0 as usize].defaults = defaults;
     }
@@ -1282,5 +1283,14 @@ impl<'a> Checker<'a> {
             let message = "a trait method's parameters have no default values; declare an inherent method `fn Type.name(...)` with them";
             self.diags.error("E1102", default.span, message);
         }
+    }
+}
+
+/// The module that declares a type.
+fn item_module(item: &ast::Item) -> u32 {
+    match item {
+        ast::Item::Type(decl) => decl.module,
+        ast::Item::Enum(decl) => decl.module,
+        _ => unreachable!("a record, a newtype or an enum"),
     }
 }

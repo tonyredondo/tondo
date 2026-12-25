@@ -42,7 +42,7 @@ impl<'a> Checker<'a> {
         let mut makers = Vec::new();
         let mut reading = Vec::new();
         for (ty, decl) in self.contexts.clone() {
-            let module = std::mem::replace(&mut self.module, decl.module);
+            let module = self.enter(decl.module);
             let ast::TypeBody::Record(declared) = &decl.body else { unreachable!("a context is a record") };
             let fields = self.record_fields(ty, decl.span).unwrap_or_default();
             let types: Vec<Ty> = fields.iter().map(|&(_, ty)| ty).collect();
@@ -161,7 +161,7 @@ impl<'a> Checker<'a> {
             self.ownership(&mut maker, &[]);
             let log = self.context_shown(decl, "log");
             let label = self.context_shown(decl, "label");
-            self.module = module;
+            self.enter(module);
             makers.push(ContextMade { maker, log, label, initials });
         }
         self.initial_cycles(&reading);

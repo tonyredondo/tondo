@@ -61,6 +61,13 @@ impl Checker<'_> {
     /// Records that `name` refers to the declaration of `key`, and that the
     /// module alias written before it refers to its module.
     pub(super) fn index_refer(&mut self, name: &ast::Ident, key: Key) {
+        // By the name it is declared under, which the root's is not where
+        // another module refers to it.
+        let key = match key {
+            Key::Type(name) => Key::Type(self.type_names.declared(&name).to_string()),
+            Key::Value(name) => Key::Value(self.names.declared(&name).to_string()),
+            key => key,
+        };
         let Some(index) = self.index.as_mut() else { return };
         let Some(def) = index.of(&key) else { return };
         let Some((alias, member)) = self.written(name) else { return };

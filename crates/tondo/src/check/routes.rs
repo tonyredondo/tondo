@@ -159,7 +159,7 @@ impl Checker<'_> {
     /// The names and types a handler takes when it is typed: a closure whose
     /// parameters all have types, or a named function, other than one that
     /// takes just the request.
-    fn typed_handler(&mut self, handler: &ast::Expr, request: Ty) -> Option<Vec<ast::Ident>> {
+    fn typed_handler(&mut self, cx: &FnCx, handler: &ast::Expr, request: Ty) -> Option<Vec<ast::Ident>> {
         match &handler.kind {
             ast::ExprKind::Closure(closure) => {
                 let mut types = Vec::new();
@@ -168,7 +168,7 @@ impl Checker<'_> {
                 }
                 (types != [request]).then(|| closure.params.iter().map(|p| p.name.clone()).collect())
             }
-            ast::ExprKind::Path(segments) if segments.len() == 1 => {
+            ast::ExprKind::Path(segments) if segments.len() == 1 && !self.bound(cx, &segments[0].name) => {
                 let Some(&ModuleName::Fn(id)) = self.names.get(&segments[0].name) else { return None };
                 let signature = &self.signatures[id.0 as usize];
                 if signature.params == [request] || signature.receiver.is_some() {
@@ -227,7 +227,7 @@ impl Checker<'_> {
         };
         let mut doc = Operation::default();
         let mut prelude = None;
-        let adapter = match self.typed_handler(handler, request) {
+        let adapter = match self.typed_handler(cx, handler, request) {
             None => {
                 for name in &route_params {
                     doc.parameter(name, "path", true, "{\"type\":\"string\"}".into());
