@@ -625,7 +625,9 @@ fn indices<'a>(a: &'a Place, b: &'a Place) -> impl Iterator<Item = (Local, Local
 }
 
 fn read_after_move(body: &Body, known: &Indices, block: usize, from: usize, moved: &Place) -> Option<String> {
-    let mut seen: std::collections::HashSet<(usize, Local, bool)> = std::collections::HashSet::new();
+    // Each way whole: the same local comes to a block with another part moved,
+    // or is given another copy further on in it.
+    let mut seen: Vec<(usize, usize, Place)> = Vec::new();
     let mut ways = vec![(block, from, moved.clone())];
     while let Some((block, from, mut place)) = ways.pop() {
         let data = &body.blocks[block];
@@ -655,8 +657,15 @@ fn read_after_move(body: &Body, known: &Indices, block: usize, from: usize, move
                 && source.path[..place.path.len()] == place.path[..]
                 && target.path.is_empty()
             {
-                if seen.insert((block, target.local, false)) {
-                    ways.push((block, index + 1, Place::local(target.local)));
+                let way = (block, index + 1, Place::local(target.local));
+                if !seen.contains(&way) {
+                    seen.push(way.clone());
+                    ways.push(way);
+                }
+                // The local takes its own part, and what it was is gone.
+                if target.local == place.local {
+                    done = true;
+                    break;
                 }
                 continue;
             }
@@ -783,10 +792,10 @@ fn read_after_move(body: &Body, known: &Indices, block: usize, from: usize, move
             return Some(format!("b{block}'s end reads `l{}`", place.local.0));
         }
         for next in successors(&data.terminator) {
-            let passed =
-                place.path.iter().any(|p| matches!(p, Proj::Index(i, _) | Proj::InBounds(i) if i.0 & PASSED != 0));
-            if seen.insert((next, place.local, passed)) {
-                ways.push((next, 0, place.clone()));
+            let way = (next, 0, place.clone());
+            if !seen.contains(&way) {
+                seen.push(way.clone());
+                ways.push(way);
             }
         }
     }
@@ -1853,6 +1862,39 @@ mod tests {
         assert_eq!(part_replaced(true, false), None);
         assert!(part_replaced(true, true).is_some());
         assert!(part_replaced(false, false).is_some());
+    }
+
+    /// `r.0.0` moved out; one way takes `r.0` into a local and replaces `r`, the
+    /// other the part that is zero; and `old.1`, of which only the second
+    /// zeroed anything, is read where they join.
+    fn joined(part_first: bool) -> Option<String> {
+        let mut body = taking(|_, _, _| Vec::new());
+        let r = body.params[0];
+        let mut local = |ty| {
+            body.locals.push(ty);
+            Local(body.locals.len() as u32 - 1)
+        };
+        let (old, new, way) = (local(Ty::INT), local(Ty::INT), local(Ty::BOOL));
+        let part = |local, path: &[u32]| path.iter().fold(Place::local(local), |place, &at| place.field(at));
+        let copy = |to, place| {
+            Statement::Assign(Place::local(to), Box::new(Rvalue::Use(Operand::Copy(place))), Span::default())
+        };
+        let replaces = |path| vec![copy(old, part(r, path)), copy(r, Place::local(new))];
+        let mut ways = vec![replaces(&[0]), replaces(&[0, 0])];
+        if part_first {
+            ways.reverse();
+        }
+        let mut blocks = vec![block(vec![Statement::Moved(part(r, &[0, 0]))], branch(way, 1, 2))];
+        blocks.extend(ways.into_iter().map(|stmts| block(stmts, goto(3))));
+        blocks.push(block(vec![Statement::Retain(part(old, &[1])), Statement::Release(Place::local(old))], back()));
+        body.blocks = blocks;
+        moved_read(&body)
+    }
+
+    #[test]
+    fn each_way_that_joins_is_followed_with_the_part_it_zeroed() {
+        assert!(joined(false).is_some());
+        assert!(joined(true).is_some());
     }
 
     /// `values[first..]` moved out by a cursor, then `values[at]` read, or
