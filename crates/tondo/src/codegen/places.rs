@@ -170,18 +170,33 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         self.e.fb.switch_to_block(found);
         let element = self.element_at(sequence, ty, index);
         self.e.fb.ins().jump(next, &[element.into()]);
-        self.e.fb.set_cold_block(from_end);
         self.e.fb.switch_to_block(from_end);
+        let wrapped = self.counted_from_end(sequence, ty, index, length, span);
+        let element = self.element_at(sequence, ty, wrapped);
+        self.e.fb.ins().jump(next, &[element.into()]);
+        self.e.fb.switch_to_block(next);
+        address
+    }
+
+    /// The position of an index from the end, in the cold block that takes
+    /// what is not below the length, panicking with `P0001` out of bounds.
+    fn counted_from_end(
+        &mut self,
+        sequence: ir::Value,
+        ty: Ty,
+        index: ir::Value,
+        length: ir::Value,
+        span: Span,
+    ) -> ir::Value {
+        let cold = self.e.fb.current_block().unwrap();
+        self.e.fb.set_cold_block(cold);
         let (wrapped, inside) = self.position(sequence, index);
         let outside = self.e.fb.ins().bxor_imm_u(inside, 1);
         let deque = self.e.cg.sequence_parts(ty).1;
         self.panic_values_if(outside, 1, span, |_| ((deque as u32) << 17 | 0x140, index, length, ty));
         let rest = self.e.fb.current_block().unwrap();
         self.e.fb.set_cold_block(rest);
-        let element = self.element_at(sequence, ty, wrapped);
-        self.e.fb.ins().jump(next, &[element.into()]);
-        self.e.fb.switch_to_block(next);
-        address
+        wrapped
     }
 
     /// An index as a position, counting from the end when negative (10.3),
@@ -452,12 +467,29 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         }
     }
 
-    /// The bounds of an element of no size checked, where nothing else
-    /// would compute its address: its index is as wrong as any other's.
+    /// The bounds of a place checked, where nothing else would compute its
+    /// address: of an element of no size, whose index is as wrong as any
+    /// other's, or of one that is written once its value is known.
     pub(super) fn check_index(&mut self, place: &Place) {
-        if place.path.iter().any(|projection| matches!(projection, Proj::Index(..))) {
+        let Some(last) = place.path.iter().rposition(|step| matches!(step, Proj::Index(..))) else { return };
+        let Proj::Index(index, span) = place.path[last] else { unreachable!() };
+        let holder = Place { local: place.local, path: place.path[..last].to_vec() };
+        let ty = self.place_ty(&holder);
+        let types = self.e.cg.types();
+        if !matches!(types.kind(types.repr(ty)), TyKind::Array(_) | TyKind::Deque(_)) {
             self.pointer_to(place, false);
+            return;
         }
+        let sequence = self.scalar(&Operand::Copy(holder));
+        let index = self.scalar(&Operand::local(index));
+        let length = self.e.fb.ins().load(types::I64, flags(), sequence, 8);
+        let (from_end, next) = (self.e.fb.create_block(), self.e.fb.create_block());
+        let inside = self.e.fb.ins().icmp(IntCC::UnsignedLessThan, index, length);
+        self.e.fb.ins().brif(inside, next, &[], from_end, &[]);
+        self.e.fb.switch_to_block(from_end);
+        self.counted_from_end(sequence, ty, index, length, span);
+        self.e.fb.ins().jump(next, &[]);
+        self.e.fb.switch_to_block(next);
     }
 
     pub(super) fn write(&mut self, place: &Place, value: Val) {

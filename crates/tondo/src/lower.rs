@@ -3924,8 +3924,18 @@ impl Builder<'_> {
                 // The base first and then each value, as they are written (9.3).
                 let values = std::iter::once(&**base).chain(updates.iter().map(|(_, value)| value));
                 let mut values = self.in_order(values).into_iter();
-                let Some(Operand::Copy(base)) = values.next() else { unreachable!("records are places") };
+                let Some(mut base) = values.next() else { unreachable!("records are places") };
                 let count = self.types.components(e.ty).expect("record").len() as u32;
+                // An element is read here where a value may be out of bounds
+                // too, and where all its fields are replaced, which reads
+                // none of them.
+                let read = |(_, value): &(_, hir::Expr)| read_late(value, false);
+                if matches!(&base, Operand::Copy(place) if indexed(place))
+                    && (updates.len() as u32 == count || !updates.iter().all(read))
+                {
+                    base = self.copy_operand(base, e.ty, e.span);
+                }
+                let Operand::Copy(base) = base else { unreachable!("a record is read from a place") };
                 let mut components: Vec<Operand> = (0..count).map(|i| Operand::Copy(base.field(i))).collect();
                 for ((index, _), value) in updates.iter().zip(values) {
                     components[*index as usize] = value;
@@ -4100,13 +4110,27 @@ impl Builder<'_> {
             }
             hir::ExprKind::Mutate(mutation, place, values) => {
                 let place = self.place(place.local, &place.path);
+                // The bounds of what changes come before what its arguments
+                // do or fail with (5.12), an element out of bounds too: read
+                // into a value of no size, which only checks them. They
+                // cannot change it, so nothing of the place panics after.
+                let checked = *mutation != hir::Mutation::Put
+                    && indexed(&place)
+                    && !values.iter().all(|value| read_late(value, false));
+                if checked {
+                    self.temp(Ty::UNIT, Rvalue::Use(Operand::Copy(place.clone())), e.span);
+                }
                 let types: Vec<Ty> = values.iter().map(|v| v.ty).collect();
                 let operands: Vec<Operand> = self.in_order(values);
                 // Inserted values move into the collection; positions and
                 // looked-up keys do not.
                 let moves = mutation.moves(operands.len());
-                let (operands, flags) = self.taken(operands, &moves, &types, Some(&place), e.span);
-                self.temp(e.ty, Rvalue::Mutate(*mutation, place, operands, flags, e.span), e.span)
+                let (operands, flags) = self.taken(operands, &moves, &types, (!checked).then_some(&place), e.span);
+                let mutation = match mutation {
+                    hir::Mutation::Put => hir::Mutation::Insert,
+                    mutation => *mutation,
+                };
+                self.temp(e.ty, Rvalue::Mutate(mutation, place, operands, flags, e.span), e.span)
             }
             hir::ExprKind::Try(inner) => {
                 let value = self.expr(inner);

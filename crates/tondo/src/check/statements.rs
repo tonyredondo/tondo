@@ -890,7 +890,7 @@ impl<'a> Checker<'a> {
                     let _ = self.check_assign_origin(cx, (&place, Reach::Inserted), &key_value, "key")
                         || self.check_assign_origin(cx, (&place, Reach::Inserted), &new, "value");
                 }
-                let insert = hir::ExprKind::Mutate(hir::Mutation::Insert, place, vec![key_value, new]);
+                let insert = hir::ExprKind::Mutate(hir::Mutation::Put, place, vec![key_value, new]);
                 return Some(hir::Stmt::Expr(Self::mk(insert, result, span)));
             }
             let (local, path, ty) = self.index_place(cx, (local, path, ty), index, base.span)?;

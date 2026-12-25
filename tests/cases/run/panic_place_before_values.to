@@ -1,0 +1,20 @@
+import std.console
+
+// With no `recover` in the program, a place out of bounds still stops an
+// operation before its values run or are blamed (5.12).
+
+fn said(n: Int): Int {
+    console.println("runs")
+    n
+}
+
+fn main() {
+    let far = [1, 2]
+    var maps = [[1: 1]]
+    console.println("begins")
+    _ = maps[9].insert(said(1), far[8])
+}
+
+// expect-stdout: begins
+// expect-panic: P0001
+// expect-stderr: panic[P0001]: bounds: index 9 is out of bounds for an array of length 1: the only valid indices are 0 and -1

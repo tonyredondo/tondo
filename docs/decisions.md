@@ -19622,3 +19622,41 @@ process, which 7.10 of the toolchain says goes on. A wait that ends its work
 with it says what it is now (`HOST`), and the reload leaves it, as it leaves the
 wait for a place of a limit. Refused: to start the wait again after the reload,
 as `join::finish_owned` does, since the process had been ended by then.
+
+## The place an operation changes is checked before its values run
+
+`maps[9].insert(text(), all[8])`, with both indices out of bounds, ran `text`
+and then blamed index 8. The place of an operation done in place, `push`,
+`insert`, `removeAt` and the rest, was found first and its bounds checked last,
+by the statement that makes the change, once every value had run. A call that is
+lent the same place checks it at its turn, and 5.12 puts the receiver before the
+arguments of both. The bounds are now checked as soon as the place is found,
+unless every value is a literal, a binding or a field, which neither act nor
+fail.
+
+`with` already read its base first when a value could act. It did not when a value
+was an element out of bounds, `rows[9] with { a: all[8] }`, which blamed index 8,
+nor when all the fields were replaced, `rows[9] with { a: 1, b: 2 }`: that read
+nothing of the base and gave a record made from an element that is not there. In
+both the base is now read first.
+
+- **An index still runs before the bounds of what it indexes**: a place runs all
+  its indices, left to right, and then checks its steps, as `grid[99][mark()]`
+  does.
+- **An assignment is left as it is**: `rows[9] = value()` runs `value`, and 13.8
+  asks for the bounds only before the old value is replaced. So does
+  `maps[9]["k"] = value()`, which is an assignment too, though what makes it is an
+  `insert`: the HIR tells the two apart (`Mutation::Put`).
+- **A value that leaves comes after the check**: with nine out of bounds,
+  `rows[9].push(v?)` panics where a `none` in `v` left the function with no
+  panic, and `rows[9].push(if last { break } else { 1 })` where it left the loop.
+- **The bounds are checked once where the compiler sees it**: the check is a read
+  of the place into a value of no size, which compares the index with the length
+  and computes nothing else. It shows that the index is below the length, and the
+  change that follows needs no other check when the index is known not to be
+  negative, as `i & 1` now is. The first form was a loan, which makes what it
+  reaches the program's own and shows nothing: each push was some ten instructions
+  more.
+  Two are still checked twice: an index that nothing says is not negative, as one
+  read from an array, and one past the first step of its place, as the second of
+  `grid[a][b].push(n + 1)`, since what is known of a length is known of a local's.

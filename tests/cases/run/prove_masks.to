@@ -1,0 +1,68 @@
+import std.console
+
+// The bits of a constant that is not negative are 0 to that constant, whatever
+// the other side is, so `7 + (n & 3)` cannot overflow. A mask that is negative
+// or not a constant bounds nothing: the index may count from the end or be
+// outside, and the sum may not fit.
+
+fn even(all: Array[Int], n: Int): Int {
+    all[n & -2]
+}
+
+fn masked(all: Array[Int], n: Int, mask: Int): Int {
+    all[n & mask]
+}
+
+fn pushed(from: Array[Array[Int]], n: Int, mask: Int): Array[Array[Int]] {
+    var rows = from
+    rows[n & mask].push(n + 1)
+    rows[n & -2].push(n + 2)
+    rows
+}
+
+fn sum(n: Int, mask: Int): Int {
+    Int.Max - 3 + (n & mask)
+}
+
+fn told(outcome: Int ! Panic) {
+    match outcome {
+        ok(value) => console.println("{value}")
+        err(stopped) => console.println(stopped.message.split(":")[0])
+    }
+}
+
+fn main() {
+    let all = [10, 20, 30, 40]
+    for n in [-1, -4, -3, 6, Int.Min, Int.Max] {
+        console.println("{all[n & 3]} {all[3 & n]} {n & 3} {7 + (n & 3)} {-1 & n}")
+    }
+    // From the end: -2 and -1, and -4.
+    console.println("{even(all, -1)} {even(all, -4)} {even(all, 3)}")
+    console.println("{masked(all, -1, -1)} {masked(all, -3, -1)} {masked(all, 6, 3)}")
+    console.println("{pushed([[], [], []], -1, -1)} {pushed([[], [], []], 1, 7)}")
+    told(recover { even(all, 5) })
+    told(recover { even(all, -5) })
+    told(recover { masked(all, 6, 7) })
+    told(recover { masked(all, -5, -1) })
+    told(recover { sum(6, 3) })
+    told(recover { sum(6, 4) })
+    told(recover { sum(-1, -1) })
+}
+
+// expect-stdout: 40 40 3 10 -1
+// expect-stdout: 10 10 0 7 -4
+// expect-stdout: 20 20 1 8 -3
+// expect-stdout: 30 30 2 9 6
+// expect-stdout: 10 10 0 7 -9223372036854775808
+// expect-stdout: 40 40 3 10 9223372036854775807
+// expect-stdout: 30 10 30
+// expect-stdout: 40 20 30
+// expect-stdout: [[], [1], [0]] [[3], [2], []]
+// expect-stdout: index 4 is out of bounds for an array of length 4
+// expect-stdout: index -6 is out of bounds for an array of length 4
+// expect-stdout: index 6 is out of bounds for an array of length 4
+// expect-stdout: index -5 is out of bounds for an array of length 4
+// expect-stdout: 9223372036854775806
+// expect-stdout: 9223372036854775804 + 4 does not fit in Int (-9223372036854775808 to 9223372036854775807)
+// expect-stdout: 9223372036854775803
+// expect-optimization: 37:61 unchecked cannot overflow: no check

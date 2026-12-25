@@ -1,0 +1,44 @@
+import std.console
+
+// An operation on an element checks its place before the values run (5.12),
+// and the change that follows needs no second check, as nothing they do can
+// change the array: where the index is known not to be negative, as the bits
+// of a constant or a remainder of what is not.
+
+fn masked(rounds: Int): Array[Int] {
+    var rows: Array[Array[Int]] = [[], []]
+    for i in 0..rounds {
+        rows[i & 1].push(i + 1)
+    }
+    rows[1]
+}
+
+fn divided(rounds: Int): Array[Int] {
+    var rows: Array[Array[Int]] = [[], []]
+    for i in 0..rounds {
+        rows[i % 2].push(i * 3)
+    }
+    rows[1]
+}
+
+// The place is still checked first: `7 & 3` is no index of two rows.
+fn outside(rounds: Int): Array[Int] {
+    var rows: Array[Array[Int]] = [[], []]
+    for i in 0..rounds {
+        rows[(i + 7) & 3].push(rounds / (i - i))
+    }
+    rows[1]
+}
+
+fn main() {
+    console.println("{masked(4)} {divided(4)}")
+    match recover { outside(1) } {
+        ok(row) => console.println("{row}")
+        err(stopped) => console.println(stopped.message)
+    }
+}
+
+// expect-stdout: [2, 4] [3, 9]
+// expect-stdout: index 3 is out of bounds for an array of length 2: valid indices are 0 to 1, and -2 to -1 from the end
+// expect-optimization: 11:14 unchecked stays within its array: no bounds check
+// expect-optimization: 19:14 unchecked stays within its array: no bounds check

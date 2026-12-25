@@ -1633,6 +1633,9 @@ impl Prover<'_> {
                         let low = if facts.range(a).0 >= 0 { 0 } else { -(b.1 - 1) };
                         Some((low, b.1 - 1))
                     }
+                    // The bits of a constant that is not negative.
+                    BinOp::BitAnd if a.0 == Node::Zero && a.1 >= 0 => Some((0, a.1)),
+                    BinOp::BitAnd if b.0 == Node::Zero && b.1 >= 0 => Some((0, b.1)),
                     // A quotient by one grows with the dividend.
                     BinOp::Div if b.0 == Node::Zero && b.1 > 0 => {
                         let (low, high) = facts.range(a);

@@ -1808,7 +1808,7 @@ fn writes<'a>(
             );
             let (put, gives) = match kind {
                 Mutation::Push | Mutation::PushFront | Mutation::InsertAt => (inside(target, of()), What::Nothing),
-                Mutation::Insert => (inside(target, of()), taken()),
+                Mutation::Insert | Mutation::Put => (inside(target, of()), taken()),
                 Mutation::Pop | Mutation::PopFront | Mutation::RemoveAt | Mutation::Remove => {
                     (inside(target, What::Nothing), taken())
                 }

@@ -990,6 +990,9 @@ pub enum Mutation {
     Clear,
     /// Map: `V?` with the replaced value. Set: `true` when newly added.
     Insert,
+    /// `map[key] = value`: an `Insert`, which the MIR has for it, whose map
+    /// is checked after the key and the value, as the place of any assignment.
+    Put,
     /// Map: `V?` with the removed value. Set: `true` when it was present.
     Remove,
     /// Room for as many more elements of an array, before a loop that
@@ -1005,7 +1008,7 @@ impl Mutation {
     /// Which arguments move into the collection.
     pub fn moves(self, count: usize) -> Vec<bool> {
         match self {
-            Mutation::Push | Mutation::PushFront | Mutation::Insert => vec![true; count],
+            Mutation::Push | Mutation::PushFront | Mutation::Insert | Mutation::Put => vec![true; count],
             Mutation::InsertAt => vec![false, true],
             _ => vec![false; count],
         }

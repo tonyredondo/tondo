@@ -1,0 +1,118 @@
+import std.console
+
+// The place that an operation changes, and the element that `with` copies,
+// are reached before the values they take (5.12): when that place is out of
+// bounds, no value runs, and none of them is blamed. An assignment is not
+// so: its value runs before the place is checked (13.8).
+
+type Row = {
+    a: Int
+    b: Array[Int]
+}
+
+type Point = {
+    x: Int
+    y: Int
+}
+
+fn said(name: String, n: Int): Int {
+    console.println("runs {name}")
+    n
+}
+
+fn told(name: String, outcome: !Panic) {
+    match outcome {
+        ok(_) => console.println("{name}: ran")
+        err(stopped) => console.println("{name}: {stopped.message.split(" for ")[0]}")
+    }
+}
+
+fn main() {
+    let far = [1, 2]
+    var rows = [[1]]
+    var maps: Array[Map[String, Int]] = [["one": 1]]
+    var texts = [["a"]]
+    let points = [Point { x: 1, y: 2 }]
+    let records = [Row { a: 1, b: [1, 2] }]
+    told("push", recover { rows[9].push(said("value", 1)) })
+    told("push late", recover { rows[9].push(far[8]) })
+    told(
+        "insert",
+        recover {
+            _ = maps[9].insert("key {said("key", 1)}", far[8])
+        },
+    )
+    told("insert at", recover { rows[9].insert(said("at", 0), said("value", 1)) })
+    told(
+        "remove",
+        recover {
+            _ = rows[9].removeAt(said("at", 0))
+        },
+    )
+    told("text", recover { texts[9].push("made {said("text", 1)}") })
+    told(
+        "field",
+        recover {
+            _ = records[9] with { a: said("field", 1) }
+        },
+    )
+    told(
+        "field late",
+        recover {
+            _ = records[9] with { a: far[8] }
+        },
+    )
+    told(
+        "all fields",
+        recover {
+            _ = records[9] with { a: 1, b: [2] }
+        },
+    )
+    told(
+        "all literals",
+        recover {
+            _ = points[9] with { x: 3, y: 4 }
+        },
+    )
+    // In bounds, the values are the ones out of them.
+    told("value", recover { rows[0].push(far[8]) })
+    told(
+        "field value",
+        recover {
+            _ = records[0] with { a: far[8] }
+        },
+    )
+    told(
+        "assign",
+        recover {
+            rows[9] = [said("assigned", 1)]
+        },
+    )
+    told("assign entry", recover { maps[9]["key {said("entry", 1)}"] = said("assigned", 1) })
+    rows[0].push(said("pushed", 2))
+    _ = maps[0].insert("two", far[1])
+    texts[0].push("b{far[0]}")
+    let one = records[0] with { a: far[1] }
+    let all = records[0] with { a: 5, b: [6] }
+    console.println("{rows} {maps} {texts} {one.a} {one.b} {all.a} {all.b} {records[0].b}")
+}
+
+// expect-stdout: push: index 9 is out of bounds
+// expect-stdout: push late: index 9 is out of bounds
+// expect-stdout: insert: index 9 is out of bounds
+// expect-stdout: insert at: index 9 is out of bounds
+// expect-stdout: remove: index 9 is out of bounds
+// expect-stdout: text: index 9 is out of bounds
+// expect-stdout: field: index 9 is out of bounds
+// expect-stdout: field late: index 9 is out of bounds
+// expect-stdout: all fields: index 9 is out of bounds
+// expect-stdout: all literals: index 9 is out of bounds
+// expect-stdout: value: index 8 is out of bounds
+// expect-stdout: field value: index 8 is out of bounds
+// expect-stdout: runs assigned
+// expect-stdout: assign: index 9 is out of bounds
+// expect-stdout: runs entry
+// expect-stdout: runs assigned
+// expect-stdout: assign entry: index 9 is out of bounds
+// expect-stdout: runs pushed
+// expect-stdout: [[1, 2]] [[one: 1, two: 2]] [[a, b1]] 2 [1, 2] 5 [6] [1, 2]
