@@ -1,0 +1,145 @@
+// A tool or a prompt of MCP and a field of GraphQL hold their arguments to
+// the rules of their types, those of annotations and those a type has of its
+// own, wherever the value is. A value the program converts by reflection asks
+// nothing.
+import std.console
+import std.graphql
+import std.io
+import std.json
+import std.mcp
+import std.reflect
+import std.validate
+
+pub type Span = {
+    @validate.Min(1)
+    start: Int
+    end: Int
+}
+
+impl validate.Rules for Span {
+    fn violations(self): Array[validate.Violation] {
+        if self.end < self.start {
+            [validate.Violation { path: "end", message: "must not be before `start`" }]
+        } else {
+            []
+        }
+    }
+}
+
+pub type Even = Int
+
+impl validate.Rules for Even {
+    fn violations(self): Array[validate.Violation] {
+        if self.value % 2 == 0 {
+            []
+        } else {
+            [validate.Violation { path: "", message: "must be even" }]
+        }
+    }
+}
+
+/// Its rules are those of what it wraps.
+pub type Period = Span
+
+/// What a program has with the fields of a `Span`, and no rules.
+type Loose = {
+    start: Int
+    end: Int
+}
+
+pub type Desk = {}
+
+pub fn Desk.span(self, span: Span): Int {
+    span.end - span.start
+}
+
+pub fn Desk.spans(self, spans: Array[Span], last: Span?): Int {
+    spans.length() + if last.isSome() { 1 } else { 0 }
+}
+
+pub fn Desk.wraps(self, spans: Array[Period]): Int {
+    spans.length()
+}
+
+pub fn Desk.half(self, number: Even): Int {
+    number.value / 2
+}
+
+@mcp.Prompt
+pub fn Desk.ask(self, number: Even): String {
+    "half of {number.value}"
+}
+
+fn main(): !mcp.McpError {
+    let calls = [
+        r"""{"name":"span","arguments":{"start":2,"end":5}}""",
+        r"""{"name":"span","arguments":{"start":9,"end":2}}""",
+        r"""{"name":"span","arguments":{"start":0,"end":2}}""",
+        r"""{"name":"spans","arguments":{"spans":[{"start":1,"end":2},{"start":9,"end":2}]}}""",
+        r"""{"name":"spans","arguments":{"spans":[],"last":{"start":9,"end":2}}}""",
+        r"""{"name":"half","arguments":{"number":4}}""",
+        r"""{"name":"half","arguments":{"number":3}}""",
+        r"""{"name":"wraps","arguments":{"spans":[{"start":1,"end":2},{"start":0,"end":2}]}}""",
+    ]
+    var messages = calls
+        .enumerate()
+        .map(
+            call =>
+                "{{\"jsonrpc\":\"2.0\",\"id\":{call.0},\"method\":\"tools/call\",\"params\":{call.1}}}",
+        )
+    for number in [4, 3] {
+        messages.push(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{number + 10},\"method\":\"prompts/get\",\"params\":{{\"name\":\"ask\",\"arguments\":{{\"number\":{number}}}}}}}",
+        )
+    }
+    let output = console.stdout()
+    let protocol = io.Buffer()
+    console.setOutput(protocol.writer())
+    console.setInput(io.reader(messages.join("\n")))
+    mcp.serve(Desk {}, name: "desk")?
+    console.setOutput(output)
+    // Each request is answered in a task of its own, so in any order.
+    var replies: Array[(Int, json.Value)] = []
+    for line in (protocol.text() ?? "").lines() {
+        let reply = json.parse(line) ?? json.Value.Null
+        replies.push((reply.field("id").asInt() ?? 0, reply))
+    }
+    for (id, reply) in replies.sortedBy(reply => reply.0) {
+        let said =
+            reply.find("result.content[0].text") ??
+                reply.find("result.messages[0].content.text") ??
+                reply.field("error").field("message")
+        console.println("{id}: {said.asText() ?? "?"}")
+    }
+
+    let schema = graphql.schema(Desk {})
+    for document in [
+        "{{ span(span: {{start: 2, end: 5}}) }}",
+        "{{ span(span: {{start: 9, end: 2}}) }}",
+        "{{ span(span: {{start: 0, end: 2}}) }}",
+        "{{ half(number: 3) }}",
+        "{{ wraps(spans: [{{start: 0, end: 2}}]) }}",
+    ] {
+        console.println(json.encode[json.Value](schema.execute(document)).expect("a response"))
+    }
+
+    let made: Span ! reflect.ReflectError = reflect.valueOf(Loose { start: 9, end: 2 }).to()
+    console.println("{made}")
+}
+
+// expect-stdout: 0: 3
+// expect-stdout: 1: `arguments.end`: must not be before `start`
+// expect-stdout: 2: the arguments of `span` break their rules: start: must be at least 1
+// expect-stdout: 3: `spans[1].end`: must not be before `start`
+// expect-stdout: 4: `last.end`: must not be before `start`
+// expect-stdout: 5: 2
+// expect-stdout: 6: `number`: must be even
+// expect-stdout: 7: the arguments of `wraps` break their rules: [1].start: must be at least 1
+// expect-stdout: 13: `number`: must be even
+// expect-stdout: 14: half of 4
+// expect-stdout: {"data":{"span":3}}
+// expect-stdout: {"data":null,"errors":[{"message":"`span.end`: must not be before `start`","locations":[{"line":1,"column":3}],"path":["span"]}]}
+// expect-stdout: {"data":null,"errors":[{"message":"the argument `span` breaks its rules: start: must be at least 1","locations":[{"line":1,"column":3}],"path":["span"]}]}
+// expect-stdout: {"data":null,"errors":[{"message":"`number`: must be even","locations":[{"line":1,"column":3}],"path":["half"]}]}
+// expect-stdout: {"data":null,"errors":[{"message":"the argument `spans` breaks its rules: [0].start: must be at least 1","locations":[{"line":1,"column":3}],"path":["wraps"]}]}
+// expect-stdout: ok(Span { start: 9, end: 2 })

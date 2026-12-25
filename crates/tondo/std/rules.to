@@ -2,6 +2,7 @@
 // compiler writes for `Decode` and `validate.check` apply to a value.
 
 import std.internal.regex as regexNative
+import std.reflect as __reflect
 import std.serialization as __serialization
 
 /// The violations among the rules' outcomes.
@@ -60,6 +61,28 @@ pub fn email(path: String, text: String): __serialization.Violation? {
     } else {
         broken(path, "must be an email address")
     }
+}
+
+/// Refuses a value made from `given` that breaks the rules of its type's own,
+/// when `given` was read from outside: a shape of `std.shapes` that says where.
+/// Only here is there a value of the type to ask.
+pub fn kept(given: __reflect.Value, failures: Array[(String, String)]): !__reflect.ReflectError {
+    if failures.isEmpty() {
+        return
+    }
+    let place = match given.call("(place)") {
+        ok(place) => place
+        err(_) => return
+    }
+    let message = failures
+        .map(
+            (rule) {
+                let at = if rule.0.isEmpty() { "{place}" } else { "{place}.{rule.0}" }
+                "`{at}`: {rule.1}"
+            },
+        )
+        .join("; ")
+    fail __reflect.ReflectError { kind: __reflect.ReflectErrorKind.WrongType, path: "", message }
 }
 
 /// The valid addresses of the WHATWG's HTML.

@@ -12,9 +12,23 @@ pub type Shape = {
     variant: String?
     members: Map[String, __reflect.Value]
     items: Array[__reflect.Value]
+    /// Where the value was read, when the type it becomes has to keep its own
+    /// rules: `std.rules` asks for it.
+    place: String?
 }
 
 impl __reflect.Reflect for Shape {
+    fn reflectCall(
+        self,
+        method: String,
+        _args: Array[__reflect.Value],
+    ): __reflect.Value ! __reflect.ReflectError {
+        match self.place {
+            some(place) if method == "(place)" => __reflect.valueOf(place)
+            _ => fail __reflect.ReflectError.noMethod("shape", method, [])
+        }
+    }
+
     fn reflectGet(self, name: String): __reflect.Value ! __reflect.ReflectError {
         match self.members.get(name) {
             some(value) => value
@@ -55,9 +69,10 @@ impl __reflect.Reflect for Shape {
     }
 }
 
-/// A record, or a map, of these members.
-pub fn record(members: Map[String, __reflect.Value]): __reflect.Value {
-    __reflect.valueOf(Shape { variant: none, members, items: [] })
+/// A record, or a map, of these members; read at `place`, when the record has
+/// to keep the rules of its type's own.
+pub fn record(members: Map[String, __reflect.Value], place: String? = none): __reflect.Value {
+    __reflect.valueOf(Shape { variant: none, members, items: [], place })
 }
 
 /// A variant: its name, the members of a record payload, the items of a
@@ -67,19 +82,19 @@ pub fn variant(
     members: Map[String, __reflect.Value],
     items: Array[__reflect.Value],
 ): __reflect.Value {
-    __reflect.valueOf(Shape { variant: some(name), members, items })
+    __reflect.valueOf(Shape { variant: some(name), members, items, place: none })
 }
 
 /// A sequence of these items.
 pub fn sequence(items: Array[__reflect.Value]): __reflect.Value {
-    __reflect.valueOf(Shape { variant: none, members: [:], items })
+    __reflect.valueOf(Shape { variant: none, members: [:], items, place: none })
 }
 
 /// A newtype around the value it wraps. A type of the program makes itself
 /// from this one alone, as `to()` turns no value into a newtype of its type:
-/// the name is one that no variant can have.
-pub fn wrapped(value: __reflect.Value): __reflect.Value {
-    variant("(newtype)", [:], [value])
+/// the name is one that no variant can have. `place`, as a record's.
+pub fn wrapped(value: __reflect.Value, place: String? = none): __reflect.Value {
+    __reflect.valueOf(Shape { variant: some("(newtype)"), members: [:], items: [value], place })
 }
 
 /// The value of a primitive type that a text writes, or why it does not.
@@ -305,7 +320,7 @@ pub fn fromJson(
             if json.asObject().isNone() {
                 fail wrong("an object")
             }
-            record(fieldsOf(info.fields(), json, place)?)
+            record(fieldsOf(info.fields(), json, place)?, place)
         }
         __reflect.TypeKind.Enum => {
             // By the name outside the program, `@name`'s.
@@ -353,7 +368,7 @@ pub fn fromJson(
             fail "`{place}` should be one of {info.variants().map(v => v.externalName()).join(", ")}"
         }
         __reflect.TypeKind.Newtype => match info.underlying() {
-            some(underlying) => wrapped(fromJson(underlying, json, place)?)
+            some(underlying) => wrapped(fromJson(underlying, json, place)?, place)
             none => fail "`{place}`: a `{info}` is not read from JSON"
         }
         _ => fail "`{place}`: a `{info}` is not read from JSON"

@@ -1287,8 +1287,9 @@ impl Generator<'_> {
                     if !(self.opaque)(inner) {
                         let r = self.alias;
                         out.push_str(&format!(
-                            "    fn reflectFrom(__value: {r}.Value): {} ! {r}.ReflectError {{\n        match (__value.variant(), __value.elements().first()) {{\n            (some(\"(newtype)\"), some(__wrapped)) => {name}(__wrapped.to()?)\n            _ => fail {r}.ReflectError.wrongType({name:?}, __value)\n        }}\n    }}\n\n",
-                            self.target()
+                            "    fn reflectFrom(__value: {r}.Value): {} ! {r}.ReflectError {{\n        match (__value.variant(), __value.elements().first()) {{\n            (some(\"(newtype)\"), some(__wrapped)) => {{\n{}            }}\n            _ => fail {r}.ReflectError.wrongType({name:?}, __value)\n        }}\n    }}\n\n",
+                            self.target(),
+                            self.kept(&format!("{name}(__wrapped.to()?)"), "                ")
                         ));
                     }
                 }
@@ -1325,6 +1326,18 @@ impl Generator<'_> {
         }
         out.push_str("}\n\n");
         out
+    }
+
+    /// The value `made` from `__value` by reflection, which keeps the type's
+    /// own rules when `__value` was read from outside (`std.rules`).
+    fn kept(&self, made: &str, indent: &str) -> String {
+        match self.ruled {
+            true => format!(
+                "{indent}let __made: {} = {made}\n{indent}__rules.kept(__value, __made.reflectRules())?\n{indent}__made\n",
+                self.target()
+            ),
+            false => format!("{indent}{made}\n"),
+        }
     }
 
     /// The type's own rules after its fields', `validate.Rules`.
@@ -1607,7 +1620,8 @@ impl Generator<'_> {
         } else if let Some(field) = self.unbuilt(fields) {
             out.push_str(&format!("        {}\n", self.opaque_error(name, &field.name.name, &field.ty)));
         } else {
-            out.push_str(&format!("        {name} {{\n{}        }}\n", self.converted(fields, "            ")));
+            let made = format!("{name} {{\n{}        }}", self.converted(fields, "            "));
+            out.push_str(&self.kept(&made, "        "));
         }
         out.push_str("    }\n\n");
         out

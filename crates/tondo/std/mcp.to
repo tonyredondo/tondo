@@ -474,15 +474,9 @@ fn call(state: Served, params: __json.Value): String ! RpcFailure {
     }
     // An argument that breaks the rules of its type goes back to the model,
     // which corrects its call.
-    let parameters = method.function().parameters()
-    for (index, arg) in args.iter().enumerate() {
-        let info = parameters.get(index).map(parameter => parameter.typeInfo()) ?? arg.typeInfo()
-        match __validate.checkAs(arg, info) {
-            ok(_) => {}
-            err(invalid) => return errorResult(
-                "the arguments of `{name}` break their rules: {invalid}",
-            )
-        }
+    match keepRules(method, args) {
+        ok(_) => {}
+        err(problem) => return errorResult(problem)
     }
     match recover { state.target.call(name, ...args) } {
         err(crash) => errorResult("`{name}` panicked: {crash.message}")
@@ -497,6 +491,19 @@ fn call(state: Served, params: __json.Value): String ! RpcFailure {
                 _ => value
             }
             resultOf(success)
+        }
+    }
+}
+
+/// Whether the arguments of a method keep the rules that their types'
+/// annotations give; a type's own are asked as the method takes them.
+fn keepRules(method: __reflect.MethodInfo, args: Array[__reflect.Value]): !String {
+    let parameters = method.function().parameters()
+    for (index, arg) in args.iter().enumerate() {
+        let info = parameters.get(index).map(parameter => parameter.typeInfo()) ?? arg.typeInfo()
+        match __validate.checkAs(arg, info) {
+            ok(_) => {}
+            err(invalid) => fail "the arguments of `{method.name()}` break their rules: {invalid}"
         }
     }
 }
@@ -657,6 +664,10 @@ fn prompt(state: Served, params: __json.Value): String ! RpcFailure {
                 message: "the arguments of `{name}`: {problem}"
             }
         }
+    }
+    match keepRules(method, args) {
+        ok(_) => {}
+        err(problem) => fail RpcFailure { code: -32602, message: problem }
     }
     let text = match recover { state.target.call(name, ...args) } {
         ok(ok(value)) => "{value}"

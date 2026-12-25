@@ -32,6 +32,7 @@ import std.json as __json
 import std.reflect as __reflect
 import std.shapes as __shapes
 import std.sync as __sync
+import std.validate as __validate
 
 // ---------------------------------------------------------------------------
 // The schema
@@ -1246,7 +1247,18 @@ fn Run.called(
             .find(a => a.0 == parameter.name())
             .map(a => valueOf(a.1, variables))
         match __shapes.fromJson(parameter.typeInfo(), given ?? __json.Value.Null, parameter.name()) {
-            ok(value) => args.push(value)
+            ok(value) => {
+                match __validate.checkAs(value, parameter.typeInfo()) {
+                    ok(_) => {}
+                    err(invalid) => {
+                        let problem =
+                            "the argument `{parameter.name()}` breaks its rules: {invalid}"
+                        self.failed(problem, field, path)
+                        return none
+                    }
+                }
+                args.push(value)
+            }
             err(problem) => {
                 self.failed("the argument {problem}", field, path)
                 return none
