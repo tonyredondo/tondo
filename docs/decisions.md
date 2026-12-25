@@ -19391,3 +19391,27 @@ the same twice, and `hello 1x1000` 2.3% more. One that passes over what came sin
 its last look runs 0.2% more, the same each time. It tells them apart by how many
 turns took the list, counted under the lock that a turn holds already, and not by
 the clock, which each future would read.
+
+## A frame restarts only where one of its statements starts
+
+In a live build the code after a probe does what the debugger answers only
+where a statement starts: the point there knows what the frame holds and what
+it gave away. `restart` asked anywhere else was taken and lost. The rest of the
+statement ran, the program stopped at the frame's next probe, and the debugger
+said that it had restarted.
+
+The table of lines now says which probes a point follows. `restart` refuses at
+the others, and says at which lines the frame can restart. It refuses too where
+the task is past its probe: stopped at an error, or by a breakpoint on what the
+program waits for. At a panic that waits for a fix, it says to edit the function
+and `reload`: the program starts the function again once there is new code, and
+from then on `restart` stops it at its first line. A task that waits inside a call hears that, and
+no longer that the program has not started.
+
+Refused: to keep the request until the frame's next statement starts, which
+runs the rest of this one first, with what it does; and to leave out why it
+refuses, as the line may look like any other. That a frame restarts in the
+middle of a statement stays in docs/pending.md.
+
+`a_frame_restarts_only_where_a_statement_starts` and
+`a_task_that_waits_in_a_call_does_not_restart` hold it.

@@ -675,7 +675,7 @@ pub extern "C" fn tondo_rt_panic_held() -> u8 {
         let _ = std::io::Write::write_all(&mut std::io::stderr(), said.as_bytes());
         // A debugger stops here first, and a fix may come while it does.
         let patches = crate::live::patches();
-        crate::debugger::panicked(&text);
+        crate::debugger::panicked(&text, Some(patches));
         let frame = crate::tasks::probe_of(unsafe { *(fp as *const usize) });
         if patches == crate::live::patches() && !crate::live::wait_for_patch(task.id, place, text, frame) {
             return 0;
@@ -1476,7 +1476,7 @@ pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: 
     }
     // A debugger sees where the program's code panicked first.
     if !suppressed {
-        debugger::panicked(&text);
+        debugger::panicked(&text, None);
     }
     let frames = resumed.as_deref().map(panics::frames_of);
     let stack = resumed.unwrap_or_else(trace::report);

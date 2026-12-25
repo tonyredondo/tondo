@@ -71,6 +71,9 @@ pub(super) struct Stop {
     /// Where in the function of `frame` a task inside a call of C called
     /// it, which no probe's site says; 0 for a task stopped otherwise.
     pub(super) pc: usize,
+    /// Whether it stopped past its site's probe, in what the statement does,
+    /// as where it panicked: no answer of a probe comes for it.
+    pub(super) within: bool,
     pub(super) why: String,
 }
 
@@ -94,6 +97,9 @@ pub(super) struct State {
     pub(super) past: Option<usize>,
     /// The tasks that stay held while the program goes on.
     pub(super) frozen: Vec<u64>,
+    /// How many patches there were when the task that stopped panicked, if
+    /// its function waits for one, which starts it again.
+    pub(super) unmended: Option<u64>,
 }
 
 /// Some task is frozen: probes look.
@@ -274,6 +280,7 @@ pub(super) static STATE: Mutex<State> = Mutex::new(State {
     next_breakpoint: 1,
     past: None,
     frozen: Vec::new(),
+    unmended: None,
 });
 pub(super) static RESUMED: Condvar = Condvar::new();
 /// The tool that debugs the program, which hears when it stops, and the
@@ -455,6 +462,7 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
             addresses: addresses as usize,
             alive: alive as usize,
             pc: 0,
+            within: false,
             why: String::new(),
         };
         if let Some(stop) = periodic(&table, here, every) {
@@ -479,7 +487,7 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
     if recording {
         let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
         let (addresses, alive) = (addresses as usize, alive as usize);
-        record(&table, &Stop { task, site, frame, bounds, addresses, alive, pc: 0, why: String::new() });
+        record(&table, &Stop { task, site, frame, bounds, addresses, alive, pc: 0, within: false, why: String::new() });
     }
     let mut state = state();
     // A replay going to a probe (`seek`), or through the run to it, keeping
@@ -493,7 +501,17 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
         let at = (addresses as usize, alive as usize);
         tracking(
             &table,
-            Stop { task, site, frame, bounds: (0, 0), addresses: at.0, alive: at.1, pc: 0, why: String::new() },
+            Stop {
+                task,
+                site,
+                frame,
+                bounds: (0, 0),
+                addresses: at.0,
+                alive: at.1,
+                pc: 0,
+                within: false,
+                why: String::new(),
+            },
             tick,
         );
         if AIM.load(Ordering::Relaxed) == tick {
@@ -502,7 +520,7 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
             drop(table);
             let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
             let (addresses, alive) = (addresses as usize, alive as usize);
-            let stop = Stop { task, site, frame, bounds, addresses, alive, pc: 0, why: String::new() };
+            let stop = Stop { task, site, frame, bounds, addresses, alive, pc: 0, within: false, why: String::new() };
             drop(quiet);
             hold(state, stop, Some(if scanning { "scanned" } else { "replayed" }.to_string()));
             return restarting(frame, task, site);
@@ -573,6 +591,7 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
             addresses: addresses as usize,
             alive: alive as usize,
             pc: 0,
+            within: false,
             why: String::new(),
         };
         let stack = std::cell::OnceCell::new();
@@ -655,6 +674,7 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
         addresses: addresses as usize,
         alive: alive as usize,
         pc: 0,
+        within: false,
         why: String::new(),
     };
     drop(quiet);
@@ -1095,7 +1115,17 @@ pub(super) fn render(
         // Past the frames of the Rust library, which may have no pointers.
         let frame = if pc.is_none() { crate::trace::through(frame, bounds) } else { frame };
         if let Some(table) = table {
-            let stop = Stop { task, site: WAITING, frame, bounds, addresses: 0, alive: 0, pc: 0, why: String::new() };
+            let stop = Stop {
+                task,
+                site: WAITING,
+                frame,
+                bounds,
+                addresses: 0,
+                alive: 0,
+                pc: 0,
+                within: false,
+                why: String::new(),
+            };
             let mut stack = frames(table, &stop);
             stack.splice(0..0, pc.and_then(|pc| frame_at(table, pc, frame)));
             for at in 0..stack.len() {
@@ -1675,7 +1705,7 @@ pub(super) fn copied(site: usize, frame: usize, addresses: usize, alive: usize) 
         let debugger = kept(&table);
         crate::replay::replay_from(segment, debugger);
         let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
-        here = Some(Stop { task, site, frame, bounds, addresses, alive, pc: 0, why: String::new() });
+        here = Some(Stop { task, site, frame, bounds, addresses, alive, pc: 0, within: false, why: String::new() });
     });
     here
 }
@@ -2306,7 +2336,7 @@ pub(super) fn scanned(
         kept_last(&mut scan.2, tick);
     }
     let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
-    let here = Stop { task, site, frame, bounds, addresses, alive, pc: 0, why: String::new() };
+    let here = Stop { task, site, frame, bounds, addresses, alive, pc: 0, within: false, why: String::new() };
     let stack = std::cell::OnceCell::new();
     let stack = || stack.get_or_init(|| frames(table, &here));
     for breakpoint in state.breakpoints.iter_mut().filter(|b| b.log.is_none() && !b.capture && b.event.is_none()) {
@@ -2538,21 +2568,24 @@ pub unsafe extern "C" fn tondo_rt_debug_failed(
     let task = crate::tasks::current_id();
     let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
     let (addresses, alive) = (addresses as usize, alive as usize);
-    let stop = Stop { task, site: site as usize, frame, bounds, addresses, alive, pc: 0, why: String::new() };
+    let stop =
+        Stop { task, site: site as usize, frame, bounds, addresses, alive, pc: 0, within: true, why: String::new() };
     let why = format!("error: {}", clipped(&shown));
     hold(state(), stop, Some(why));
 }
 
 /// A task panics: with a debugger attached that catches panics, it stops
 /// where the program's own code panicked, before it unwinds, the panic's
-/// text as why, and the others at their next probe.
-pub(crate) fn panicked(message: &str) {
+/// text as why, and the others at their next probe. `patches` says how many
+/// there are when its function waits for one more.
+pub(crate) fn panicked(message: &str, patches: Option<u64>) {
     if calling_here() {
         return;
     }
     if !attached() || !CATCH.load(Ordering::Relaxed) || !caught_panic(message) {
         return;
     }
+    state().unmended = patches;
     stop_here(message.to_string());
 }
 
@@ -2703,7 +2736,10 @@ pub(crate) fn stops_in_c(why: &str) -> bool {
     }
     let calling = crate::tasks::staying().into_iter().find(|&(.., called, _)| called != 0);
     let (Some(table), Some((task, _, frame, pc, bounds))) = (table(), calling) else { return false };
-    stands(table, Stop { task, site: WAITING, frame, bounds, addresses: 0, alive: 0, pc, why: why.into() });
+    stands(
+        table,
+        Stop { task, site: WAITING, frame, bounds, addresses: 0, alive: 0, pc, within: false, why: why.into() },
+    );
     true
 }
 
@@ -2740,7 +2776,7 @@ pub(super) fn stop_here(why: String) -> bool {
             continue;
         }
         let (addresses, alive) = ((frame as isize + addressed) as usize, (frame as isize + living) as usize);
-        found = Some(Stop { task, site, frame, bounds, addresses, alive, pc: 0, why: String::new() });
+        found = Some(Stop { task, site, frame, bounds, addresses, alive, pc: 0, within: true, why: String::new() });
         break;
     }
     drop(table);
@@ -2866,7 +2902,10 @@ pub(crate) fn deadlocked(headline: &str) {
         Some(cycle) => format!("{headline}: {cycle}"),
         None => headline.to_string(),
     };
-    stands(table, Stop { task, site: WAITING, frame, bounds, addresses: 0, alive: 0, pc: 0, why: headline });
+    stands(
+        table,
+        Stop { task, site: WAITING, frame, bounds, addresses: 0, alive: 0, pc: 0, within: false, why: headline },
+    );
 }
 
 /// The program stops where a task that runs no line stands, until the debugger
@@ -2972,6 +3011,7 @@ pub(super) fn resume(mode: Mode) {
     state.stopped = None;
     state.selected = None;
     state.past = None;
+    state.unmended = None;
     HOLD.store(false, Ordering::Relaxed);
     STOPPED.store(false, Ordering::Relaxed);
     state.resumed += 1;

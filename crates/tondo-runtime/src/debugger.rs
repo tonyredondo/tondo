@@ -83,6 +83,9 @@ struct Site {
     /// Its line goes on here from the code before, which a stop at the line
     /// already stopped at.
     goes_on: bool,
+    /// Whether a statement of a live build starts here: the code after the
+    /// probe does what it answers, as to restart the frame.
+    restarts: bool,
     /// What its frame may have given away there of what it was called with,
     /// in words, in a live build; or before it moved to this code, which a
     /// reload tells.
@@ -200,7 +203,10 @@ fn held_frames(table: &Table, task: u64, probe: super::tasks::Probe) -> Vec<Fram
         addressed.store(addresses as isize - frame as isize, Ordering::Relaxed);
         living.store(alive as isize - frame as isize, Ordering::Relaxed);
     }
-    frames(table, &Stop { task, site, frame, bounds: (0, 0), addresses, alive, pc: 0, why: String::new() })
+    frames(
+        table,
+        &Stop { task, site, frame, bounds: (0, 0), addresses, alive, pc: 0, within: false, why: String::new() },
+    )
 }
 
 /// The bindings of a frame a panic holds, as JSON, each with its type.
@@ -257,7 +263,7 @@ fn line_values(site: usize, frame: usize, addresses: usize, alive: usize) {
         addressed.store(addresses as isize - frame as isize, Ordering::Relaxed);
         living.store(alive as isize - frame as isize, Ordering::Relaxed);
     }
-    let stop = Stop { task, site, frame, bounds: (0, 0), addresses, alive, pc: 0, why: String::new() };
+    let stop = Stop { task, site, frame, bounds: (0, 0), addresses, alive, pc: 0, within: false, why: String::new() };
     let frames = frames(&table, &stop);
     let bindings = visible(&table, &frames, 0).into_iter();
     let found = bindings.map(|(binding, address, _)| (binding.name.clone(), clipped(&show(binding.show, address))));
@@ -959,11 +965,12 @@ unsafe fn parse(raw: *const Raw, base: usize) -> (Vec<Function>, Vec<Site>, Vec<
                     _ => Layout::Other,
                 });
             }
-            ["S", file, line, function, goes_on, gone] => sites.push(Site {
+            ["S", file, line, function, goes_on, restarts, gone] => sites.push(Site {
                 file: file.to_string(),
                 line: line.parse().unwrap_or(0),
                 function: function.parse().unwrap_or(0),
                 goes_on: *goes_on == "1",
+                restarts: *restarts == "1",
                 gone: match *gone {
                     "" => OnceLock::new(),
                     gone => OnceLock::from(gone.to_string()),

@@ -28,6 +28,7 @@ pub(crate) fn attach(client: &UnixStream) -> String {
             addresses: 0,
             alive: 0,
             pc: 0,
+            within: false,
             why: "start".into(),
         };
         tell(&stopped_event(&stop));
@@ -264,7 +265,11 @@ pub(crate) fn command(line: &str) -> Option<String> {
         "restart" => {
             let Some(stop) = stopped() else { return Some(not_stopped()) };
             let Some(at) = table.sites.get(stop.site) else {
-                return Some("{\"error\":\"the program has not started: `continue` starts it\"}".into());
+                let error = match stop.site {
+                    WAITING => "the task is inside a call, where its frame does not restart",
+                    _ => "the program has not started: `continue` starts it",
+                };
+                return Some(format!("{{\"error\":{}}}", quoted(error)));
             };
             let function = table.functions[at.function].name.clone();
             if !crate::live::on() {
@@ -276,12 +281,28 @@ pub(crate) fn command(line: &str) -> Option<String> {
                         .into(),
                 );
             }
-            if let Some(gone) = at.gone.get() {
+            // A function that panicked and has its fix starts again by itself, as
+            // its caller calls it: only the stop at its first line is asked.
+            let unmended = state().unmended.filter(|_| stop.within);
+            let mended = unmended.is_some_and(|patches| patches != crate::live::patches());
+            if let Some(gone) = at.gone.get().filter(|_| !mended) {
                 let message = format!(
                     "the frame gave {gone} away, so it cannot restart: step out of it with `finish`, and restart its \
                      caller"
                 );
                 return Some(format!("{{\"error\":{}}}", quoted(&message)));
+            }
+            if unmended.is_some() && !mended {
+                return Some(
+                    "{\"error\":\"the function panicked, and waits for a fix: edit it and `reload`, and `restart` or \
+                     `continue` starts it again\"}"
+                        .into(),
+                );
+            }
+            // Only where a statement starts does the frame do what its probe
+            // answers.
+            if (stop.within || !at.restarts) && !mended {
+                return Some(format!("{{\"error\":{}}}", quoted(&restarts_at(table, at.function))));
             }
             RESTART_TASK.store(stop.task, Ordering::Relaxed);
             RESTART_FRAME.store(stop.frame, Ordering::Relaxed);
@@ -1308,7 +1329,7 @@ pub(super) fn stop_of(state: &State, task: u64) -> Option<Stop> {
             .find(|(id, ..)| *id == task)
             .map(|(_, why, frame, called, bounds)| (why, frame, called, bounds))
     })?;
-    Some(Stop { task, site: WAITING, frame, bounds, addresses: 0, alive: 0, pc, why: why.into() })
+    Some(Stop { task, site: WAITING, frame, bounds, addresses: 0, alive: 0, pc, within: false, why: why.into() })
 }
 
 /// The frame `locals` and `print` look at: the one `select` chose, or the
@@ -1748,6 +1769,31 @@ pub(super) fn event_breakpoint(table: &Table, text: &str) -> String {
     state.breakpoints.push(breakpoint);
     remark(table, &state);
     format!("{{\"breakpoint\":{{\"id\":{id},\"on\":{}}}}}", quoted(text.trim()))
+}
+
+/// Why a frame of `function` does not restart in the middle of a statement,
+/// and the lines where it does.
+fn restarts_at(table: &Table, function: usize) -> String {
+    let starts = |site: &&Site| site.function == function && site.restarts && site.gone.get().is_none();
+    let mut lines: Vec<u32> = table.sites.iter().filter(starts).map(|site| site.line).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    let runs = lines.chunk_by(|a, b| a + 1 == *b).map(|run| match run {
+        [line] => line.to_string(),
+        run => format!("{}–{}", run[0], run[run.len() - 1]),
+    });
+    let runs = runs.collect::<Vec<_>>().join(", ");
+    let at = match lines.as_slice() {
+        [] => {
+            return "the frame has no line where it can restart: step out of it with `finish`, and restart its caller"
+                .into();
+        }
+        [_] => "line",
+        _ => "lines",
+    };
+    format!(
+        "the frame is in the middle of a statement, where it does not restart: it restarts where one starts, at {at} {runs}"
+    )
 }
 
 pub(super) fn quoted(text: &str) -> String {

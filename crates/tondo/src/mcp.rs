@@ -3351,8 +3351,8 @@ length(), isEmpty(), isSome(), contains(), which read and never run the program'
 tasks, goto <line> (live: the stopped frame goes on at that line), call <expression> (live: one that calls the \
 program's code, run by the stopped task), reload (a program started with `live`: \
 its code as its files are now, even while it is stopped), restart (live: the stopped function returns and is \
-called again with the same arguments, from its start, as its code is now); and wait, which waits for a running \
-program to stop. Gives the debugger's answers and events, and what the program printed.",
+called again with the same arguments, from its start, as its code is now; only where a statement starts); and wait, \
+which waits for a running program to stop. Gives the debugger's answers and events, and what the program printed.",
         kind: Kind::Runs,
         params: &[
             ("session", "string!", "The session `debug_start` gave."),

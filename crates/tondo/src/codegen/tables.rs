@@ -373,10 +373,12 @@ impl Codegen<'_> {
             text.push_str("H\n");
         }
         let gone = self.live.as_ref().map(LiveCodegen::given_at).unwrap_or_default();
+        let restarts = self.live.as_ref().map(LiveCodegen::sited).unwrap_or_default();
         for (site, &(start, function, goes_on)) in (self.site_base()..).zip(&self.debug_sites) {
             let (file, line, _) = self.sources.position(start);
             let gone = gone.get(&site).copied().unwrap_or_default();
-            text.push_str(&format!("S\t{file}\t{line}\t{function}\t{}\t{gone}\n", u8::from(goes_on)));
+            let (goes_on, restarts) = (u8::from(goes_on), u8::from(restarts.contains(&site)));
+            text.push_str(&format!("S\t{file}\t{line}\t{function}\t{goes_on}\t{restarts}\t{gone}\n"));
         }
         let text = self.string(&text);
         let array = self.module.declare_data("tondo_debug_glue", Linkage::Local, false, false).expect("debug glue");

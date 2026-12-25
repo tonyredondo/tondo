@@ -201,6 +201,12 @@ impl LiveCodegen {
     pub(super) fn given_at(&self) -> HashMap<u32, &str> {
         self.given.iter().filter_map(|(point, name)| Some((*self.point_sites.get(point)?, name.as_str()))).collect()
     }
+
+    /// The sites whose probe a point follows, which restarts the frame when
+    /// the probe says so.
+    pub(super) fn sited(&self) -> HashSet<u32> {
+        self.point_sites.values().copied().collect()
+    }
 }
 
 /// Something `body` owns of what it was called with, in words.

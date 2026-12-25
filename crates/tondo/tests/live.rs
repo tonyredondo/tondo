@@ -3129,6 +3129,103 @@ fn a_stopped_frame_restarts() {
     debugger.stop();
 }
 
+/// What `debug --live` answers in turn to each of `commands`, up to the line
+/// that holds the text beside it, on `program` as `work.to`. `edit <text>`
+/// changes that text of the program to the one beside it.
+fn answers(name: &str, program: &str, commands: &[(&str, &str)]) -> Vec<String> {
+    let dir = dir(name);
+    std::fs::write(dir.join("work.to"), program).unwrap();
+    let mut debugger = Running::start(&dir, &["debug", "--live", "--json", "work.to"]);
+    let mut lines = Vec::new();
+    for (command, until) in [("", "\"start\"")].iter().chain(commands) {
+        if let Some(old) = command.strip_prefix("edit ") {
+            edit(&dir.join("work.to"), old, until);
+            continue;
+        }
+        if !command.is_empty() {
+            writeln!(debugger.input, "{command}").unwrap();
+            debugger.input.flush().unwrap();
+        }
+        loop {
+            let line = debugger.lines.recv_timeout(BUILDING);
+            lines.push(line.unwrap_or_else(|_| panic!("no {until:?} after {command:?}: {lines:#?}")));
+            if lines.last().unwrap().contains(until) {
+                break;
+            }
+        }
+    }
+    debugger.stop();
+    lines
+}
+
+const MIDDLE: &str = r#"import std.console
+
+fn next(n: Int): Int {
+    console.println("next {n}")
+    n
+}
+
+fn work(n: Int): Int {
+    let label = "work"
+    let total = [
+        next(1),
+        next(n),
+        next(3),
+    ]
+    console.println("{label} {total.length()}")
+    total[0] / (n - 2)
+}
+
+fn main() {
+    console.println("done {work(2)}")
+}
+"#;
+
+/// Where a frame cannot restart, `restart` says so and where it can, and the
+/// program stays stopped: on a line in the middle of a statement, and where a
+/// statement panicked, which the program is past the probe of. Once a reload
+/// brings a fix for the panic, the function starts again.
+#[test]
+fn a_frame_restarts_only_where_a_statement_starts() {
+    let refused = "it restarts where one starts, at lines 9–10, 15–16";
+    let commands = [
+        ("break work.to:12", "breakpoint"),
+        ("continue", "work.to:12"),
+        ("restart", "\"error\""),
+        ("next", "work.to:13"),
+        ("delete 1", "deleted"),
+        ("until 15", "work.to:15"),
+        ("restart", "\"stopped\""),
+        ("continue", "\"why\":\"panic["),
+        ("restart", "\"error\""),
+        ("edit total[0] / (n - 2)", "total[0] * 10"),
+        ("reload", "reloaded"),
+        ("restart", "\"stopped\""),
+        ("continue", "exited"),
+    ];
+    let lines = answers("live_restart_middle", MIDDLE, &commands);
+    assert_eq!(lines.iter().filter(|l| l.contains(refused)).count(), 1, "{lines:#?}");
+    assert_eq!(lines.iter().filter(|l| l.contains("waits for a fix: edit it and `reload`")).count(), 1, "{lines:#?}");
+    let restarted: Vec<&String> = lines.iter().filter(|l| l.contains("\"why\":\"restart\"")).collect();
+    assert_eq!(restarted.len(), 2, "{lines:#?}");
+    assert!(restarted.iter().all(|stop| stop.contains("work.to:9 in work")), "{lines:#?}");
+    // Once at first and once for each restart, and not by those refused.
+    for printed in ["next 1", "next 2", "next 3"] {
+        assert_eq!(lines.iter().filter(|l| *l == printed).count(), 3, "{lines:#?}");
+    }
+    assert!(lines.iter().any(|l| l == "done 10"), "{lines:#?}");
+}
+
+/// Nor inside a call the task waits in, which it says rather than that the
+/// program has not started.
+#[test]
+fn a_task_that_waits_in_a_call_does_not_restart() {
+    let waits = "fn main() {\n    let (kept, never) = channel[Int](1)\n    _ = never.receive()\n    kept.send(1)\n}\n";
+    let commands = [("continue", "P0013"), ("restart", "\"error\""), ("continue", "exited")];
+    let lines = answers("live_restart_waits", waits, &commands);
+    assert!(lines.iter().any(|l| l.contains("the task is inside a call")), "{lines:#?}");
+}
+
 const RESTARTED: &str = r#"import std.console
 
 fn work(n: Int): Int {

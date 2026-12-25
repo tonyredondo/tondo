@@ -1189,4 +1189,6 @@ move one frame of stack, which only reloading in the middle of very deep
 recursion notices. Under `tondo
 debug --live app.to`, `reload` works where the program stopped: edit the
 function, reload, continue; or `restart`, which runs the stopped function
-again from its first line, with its new code.
+again from its first line, with its new code. Stopped in the middle of a
+statement, it says at which lines the function can restart; at a panic, it
+asks for the `reload` of a fix first.

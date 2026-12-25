@@ -181,7 +181,8 @@ goto <line>                                     a live build: the stopped frame 
 call <expression>                               a live build: what an expression gives that calls the program's
                                                 code, run by the stopped task: total(items), user.describe()
 checkpoints [<ms>]                              a replay: the probes of the copies it keeps; how often it keeps one
-restart                                         a live build: the stopped function again, from its start
+restart                                         a live build: the stopped function again, from its start,
+                                                where a statement of it starts
 quit                                            end the program and the debugger (q)";
 
 /// The streams of tests still read, and those of them whose text is being
