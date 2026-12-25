@@ -1,0 +1,45 @@
+// What a function holds has not ended where a sum of it overflows, though its
+// last reader, the `for`, has: the caller's `defer` sees that.
+import std.console
+
+type Own = {
+    alive: Sender[Unit]
+    n: Int
+}
+
+// The only owner of its channel's end.
+fn made(n: Int, give: var Array[Sender[Unit]]): Ref[Own] {
+    match give.pop() {
+        some(alive) => Ref(Own { alive, n })
+        none => panic("none left")
+    }
+}
+
+fn total(n: Int, give: var Array[Sender[Unit]]): Int {
+    let own = [made(1, var give)]
+    var t = 0
+    for ref o in own {
+        t += o.value.n
+    }
+    t + n
+}
+
+fn say(ends: Receiver[Unit]) {
+    console.println("in the defer {ends.isClosed()}")
+}
+
+fn main() {
+    var give: Array[Sender[Unit]] = []
+    let ends = opened(var give)
+    defer say(ends)
+    console.println("{total(9_223_372_036_854_775_807, var give)}")
+}
+
+fn opened(give: var Array[Sender[Unit]]): Receiver[Unit] {
+    let (alive, ends) = channel[Unit](1)
+    give.push(alive)
+    ends
+}
+
+// expect-stdout: in the defer false
+// expect-panic: P0005

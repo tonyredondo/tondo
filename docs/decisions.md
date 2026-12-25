@@ -19142,3 +19142,46 @@ program then read an error as one of another type.
 `unions_fail_in_a_script.to`, `unions_fail_never.to`, `unions_constants.to`,
 `affine_guards_newtypes.to`, `union_type_parameters.to` and
 `union_type_argument_lent.to` hold it.
+
+## A copy does not take the end of what others see from its owner
+
+`moves` gives a copy its owner's reference when nothing reads the owner again
+before it is let go. For what only takes memory nobody can tell. But a value
+that holds a channel's end, a task, a permit, a lock, a file or a process ends
+where its owner's scope does, in the reverse order of the bindings (8.10,
+16.8), and a copy often ends before. In a release build, and not in a debug
+one, an array ended with the `for` whose `ref` bindings observed it, and so
+closed its channels there; a `Ref` that held a file ended with a copy of it in
+an inner block; and a task was waited for where a loop that looked at its
+`Join` ended, so a program that sent to it on the next line stopped with a
+deadlock.
+
+Such a value is moved now in two cases only: when the copy still holds it where
+the owner is let go, and when all that runs between the end of the copy and the
+owner's is what nobody sees, as comparing numbers and letting go of memory. A
+sum that may overflow or an index that may be out of range is not that: it
+stops the program there, and a `defer` of the caller sees the value ended. What
+the value holds ends where it did. A copy that is read before its owner is let
+go may have given its count to a call, which nothing in the MIR says. It holds
+the value still if some way on from there lets go of it or returns it. A way
+that ends in a panic, or goes round for ever, shows nothing, and when no way
+shows it the value keeps its count.
+
+What others see is what `Handle::outside` says, which the shared collections
+ask too. A function value and a reflected one count, as their types do not say
+what they hold. So do the plan of a process and a reader or writer of JSON,
+which may hold a stream and were not on the list. A `WeakRef` does not: when
+its reference goes is not promised (16.10).
+
+What it costs, over the examples and `bench/tondo`: of the moves the pass made,
+one in 24 is a count again. Of 25 programs, 8 compile to the same code. In the
+others the functions that changed are 2% larger; over half of them are of
+`std.cli` and `std.http`, whose values hold functions, streams and connections.
+No benchmark does over 2% more instructions, but for two that change by more
+than that from one run to the next.
+
+Refused: to move it and let go of the copy where the owner's scope ends, which
+makes a copy live past its own scope, in a loop once for each turn. And to ask
+of a function value whether a closure of the program captures such a thing, as
+the check of the tasks does (`holders`): it saves a count where a program has
+none, and one closure with a channel takes it from all the others.

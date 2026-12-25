@@ -1,0 +1,536 @@
+// What has an end that others see, a channel's, a task's, a permit's, a file's,
+// a pipe's, ends as its owner's scope does (8.10, 16.8), in a release build as
+// in a debug one: a `ref` binding that observes it, or a copy of the `Ref` or
+// the function value that holds it in an inner block, does not end it before,
+// though nothing reads the owner again, nor changes the order of the ends.
+import std.console
+import std.fs
+import std.io
+import std.path
+import std.process
+import std.sync
+import std.time
+
+type Own = {
+    alive: Sender[Unit]
+    n: Int
+}
+
+enum State {
+    Empty
+    Held(Own)
+    Two(Own, Int)
+}
+
+type Rows = {
+    all: Array[Own]
+    n: Int
+}
+
+type Shared = {
+    own: Ref[Own]
+    n: Int
+}
+
+fn say(form: String, ends: Receiver[Unit]) {
+    console.println("{form} {ends.isClosed()}")
+}
+
+fn look(own: ref Own): Int {
+    own.n
+}
+
+fn total(all: ref Array[Own]): Int {
+    var n = 0
+    for ref p in all {
+        n += p.n
+    }
+    n
+}
+
+fn sum(all: Array[Ref[Own]]): Int {
+    var next = all
+    next.push(all[0])
+    next.length()
+}
+
+fn pick(own: Ref[Own]): Ref[Own] {
+    own
+}
+
+fn numbered(own: Ref[Own]): Shared {
+    Shared { own, n: 1 }
+}
+
+fn made(): (Own, Receiver[Unit]) {
+    let (alive, ends) = channel[Unit](1)
+    (Own { alive, n: 1 }, ends)
+}
+
+fn forRef() {
+    let (own, ends) = made()
+    let all = [own]
+    for ref p in all {
+        console.println("{p.n}")
+    }
+    say("for ref", ends)
+}
+
+fn forRefPart() {
+    let (own, ends) = made()
+    let held = Rows { all: [own], n: 1 }
+    for ref p in held.all {
+        console.println("{p.n}")
+    }
+    say("for ref over a part", ends)
+}
+
+fn forRefMap() {
+    let (own, ends) = made()
+    let by = ["a": own]
+    for (_, ref p) in by {
+        console.println("{p.n}")
+    }
+    say("for ref over a map", ends)
+}
+
+fn forMut() {
+    let (own, ends) = made()
+    var all = [own]
+    for mut p in all {
+        p.n += 1
+    }
+    say("for mut", ends)
+}
+
+fn matchRef() {
+    let (own, ends) = made()
+    let maybe = some(own)
+    match maybe {
+        some(ref p) => console.println("{p.n}")
+        none => {}
+    }
+    say("match ref", ends)
+}
+
+fn matchRefEnum() {
+    let (own, ends) = made()
+    let state = State.Two(own, 3)
+    match state {
+        State.Two(ref p, n) => console.println("{p.n + n}")
+        State.Held(ref p) => console.println("{p.n}")
+        State.Empty => {}
+    }
+    say("match ref of an enum", ends)
+}
+
+fn matchRefRecord() {
+    let (own, ends) = made()
+    match own {
+        Own { alive: ref a, .. } => console.println("{a.isClosed()}")
+    }
+    say("match ref of a record", ends)
+}
+
+fn matchRefArray() {
+    let (own, ends) = made()
+    let all = [own]
+    match all {
+        [ref p, ..] => console.println("{p.n}")
+        _ => {}
+    }
+    say("match ref of an array", ends)
+}
+
+fn refArgument() {
+    let (own, ends) = made()
+    console.println("{look(ref own)}")
+    say("ref argument", ends)
+}
+
+fn refArgumentLoop() {
+    let (own, ends) = made()
+    let all = [own]
+    console.println("{total(ref all)}")
+    say("ref argument that loops", ends)
+}
+
+fn refCopied() {
+    let (own, ends) = made()
+    let kept = Ref(own)
+    if ends.isClosed() == false {
+        let again = kept
+        console.println("{again.value.n}")
+    }
+    say("Ref copied", ends)
+}
+
+fn refInArray() {
+    let (own, ends) = made()
+    let all = [Ref(own)]
+    for p in all {
+        console.println("{p.value.n}")
+    }
+    say("array of Ref in a for", ends)
+}
+
+fn refArrayCopied() {
+    let (own, ends) = made()
+    let all = [Ref(own)]
+    if ends.isClosed() == false {
+        var more = all
+        more.push(more[0])
+        console.println("{more.length()}")
+    }
+    say("array of Ref copied", ends)
+}
+
+fn refGiven() {
+    let (own, ends) = made()
+    let all = [Ref(own)]
+    console.println("{sum(all)}")
+    say("array of Ref given to who changes it", ends)
+}
+
+fn refPicked() {
+    let (own, ends) = made()
+    let kept = Ref(own)
+    console.println("{pick(kept).value.n}")
+    say("Ref given back", ends)
+}
+
+fn refInRecord() {
+    let (own, ends) = made()
+    let kept = Ref(own)
+    console.println("{numbered(kept).n}")
+    say("Ref put in a record", ends)
+}
+
+fn refMatched() {
+    let (own, ends) = made()
+    let maybe = some(Ref(own))
+    match maybe {
+        some(p) => console.println("{p.value.n}")
+        none => {}
+    }
+    say("Ref of an option matched", ends)
+}
+
+fn refElse() {
+    let (own, ends) = made()
+    let maybe = some(Ref(own))
+    let spare = maybe
+    if ends.isClosed() == false {
+        let p = maybe ?? Ref(Own { alive: channel[Unit](1).0, n: 2 })
+        console.println("{p.value.n}")
+    }
+    _ = spare.isSome()
+    say("Ref of an option with a default", ends)
+}
+
+fn refAssigned() {
+    let (own, ends) = made()
+    let (other, _) = made()
+    let kept = Ref(own)
+    var now = kept
+    console.println("{now.value.n}")
+    now = Ref(other)
+    console.println("{now.value.n}")
+    say("Ref in a var replaced", ends)
+}
+
+fn refClosure() {
+    let (own, ends) = made()
+    let kept = Ref(own)
+    if ends.isClosed() == false {
+        let f = () => kept.value.n
+        console.println("{f()}")
+    }
+    say("Ref captured", ends)
+}
+
+fn fnValue() {
+    let (own, ends) = made()
+    let kept = Ref(own)
+    let f: fn(): Int = () => kept.value.n
+    if ends.isClosed() == false {
+        let g = f
+        console.println("{g()}")
+    }
+    say("fn value copied", ends)
+}
+
+fn seen(own: Ref[Own]): Int {
+    own.value.n
+}
+
+fn refSpawned() {
+    let (own, ends) = made()
+    let kept = Ref(own)
+    let job = spawn seen(kept)
+    console.println("{job.wait()}")
+    say("Ref given to a task", ends)
+}
+
+type Named = {
+    own: Ref[Own]
+    name: String
+}
+
+fn refRenamed() {
+    let (own, ends) = made()
+    let first = Named { own: Ref(own), name: "a{1}" }
+    if ends.isClosed() == false {
+        var second = first
+        second.name = "b{second.own.value.n}"
+        console.println(second.name)
+    }
+    say("record of a Ref changed in part", ends)
+}
+
+fn refWrapped(kept: Ref[Own]?): (Ref[Own], Int)? {
+    match kept {
+        some(own) => some((own, own.value.n))
+        none => none
+    }
+}
+
+fn refInTuple() {
+    let (own, ends) = made()
+    let kept = some(Ref(own))
+    if ends.isClosed() == false {
+        match refWrapped(kept) {
+            some((_, n)) => console.println("{n}")
+            none => {}
+        }
+    }
+    say("Ref put in a tuple and an option", ends)
+}
+
+fn stateLoop() {
+    let (own, ends) = made()
+    let first = State.Held(own)
+    var n = 0
+    for _ in 0..2 {
+        match first {
+            State.Held(ref p) if p.n == 1 => {
+                n += p.n
+            }
+            _ => {}
+        }
+    }
+    say("match ref in a loop {n}", ends)
+}
+
+type Turn = {
+    permit: sync.Permit
+    n: Int
+}
+
+type Job = {
+    job: Join[Int]
+    n: Int
+}
+
+type Log = {
+    file: fs.File
+    n: Int
+}
+
+fn permit() {
+    let gate = sync.Semaphore(1)
+    let all = [Turn { permit: gate.acquire(), n: 1 }]
+    for ref t in all {
+        console.println("turn {t.n}")
+    }
+    match gate.tryAcquire() {
+        some(_) => console.println("free")
+        none => console.println("taken")
+    }
+}
+
+fn waiting(go: Receiver[Int]): Int {
+    let n = go.receive() ?? 0
+    console.println("told {n}")
+    n
+}
+
+fn task() {
+    let (tell, go) = channel[Int](1)
+    let all = [Job { job: spawn waiting(go), n: 1 }]
+    for ref j in all {
+        console.println("job {j.n}")
+    }
+    console.println("telling")
+    tell.send(1)
+}
+
+fn written(): !fs.FsError {
+    let dir = fs.createTemporaryDirectory()?
+    defer {
+        _ = fs.remove(dir, recursive: true)
+    }
+    let at = path.join(dir, "log")
+    var out = fs.open(at, fs.OpenMode.Write)?
+    out.write("written")?
+    let log = some(Log { file: out, n: 1 })
+    match log {
+        some(ref l) => console.println("log {l.n}")
+        none => {}
+    }
+    console.println("[{fs.readText(at)?}]")
+}
+
+type Plan = {
+    make: Command
+    n: Int
+}
+
+fn ended(from: io.Reader): Bool {
+    match within time.milliseconds(50) { from.read(1) } {
+        ok(_) => true
+        err(_) => false
+    }
+}
+
+fn planned(): (Command, io.Reader) {
+    let (to, from) = io.pipe()
+    (process.command("make").stdout(process.Output.Writer(to)), from)
+}
+
+fn command() {
+    let (make, from) = planned()
+    if "{1}" == "1" {
+        let plan = Plan { make, n: 1 }
+        console.println("plan {plan.n}")
+    }
+    // Time is what is under test: that the pipe does not end meanwhile.
+    console.println("the pipe has ended {ended(from)}")
+}
+
+// The ends of a scope come last binding first: the gate's lets the task go
+// on, and the task's is waited for before the first one's.
+fn watched(gate: Receiver[Unit], first: Receiver[Unit]): Int {
+    _ = gate.receive()
+    console.println("the first has ended {first.isClosed()}")
+    0
+}
+
+fn order() {
+    let (own, ends) = made()
+    let first = [own]
+    let (go, gate) = channel[Unit](1)
+    let second = [Job { job: spawn watched(gate, ends), n: 2 }]
+    let third = Ref(go)
+    if third.value.isClosed() == false {
+        let again = third
+        console.println("open {again == third}")
+    }
+    for ref j in second {
+        console.println("job {j.n}")
+    }
+    for ref p in first {
+        console.println("first {p.n}")
+    }
+    console.println("leaving")
+}
+
+fn main() {
+    forRef()
+    forRefPart()
+    forRefMap()
+    forMut()
+    matchRef()
+    matchRefEnum()
+    matchRefRecord()
+    matchRefArray()
+    refArgument()
+    refArgumentLoop()
+    refCopied()
+    refInArray()
+    refArrayCopied()
+    refGiven()
+    refPicked()
+    refInRecord()
+    refMatched()
+    refElse()
+    refAssigned()
+    refClosure()
+    fnValue()
+    refSpawned()
+    refRenamed()
+    refInTuple()
+    stateLoop()
+    permit()
+    match written() {
+        ok(_) => {}
+        err(e) => console.println("{e}")
+    }
+    task()
+    order()
+    command()
+}
+
+// expect-stdout: 1
+// expect-stdout: for ref false
+// expect-stdout: 1
+// expect-stdout: for ref over a part false
+// expect-stdout: 1
+// expect-stdout: for ref over a map false
+// expect-stdout: for mut false
+// expect-stdout: 1
+// expect-stdout: match ref false
+// expect-stdout: 4
+// expect-stdout: match ref of an enum false
+// expect-stdout: false
+// expect-stdout: match ref of a record false
+// expect-stdout: 1
+// expect-stdout: match ref of an array false
+// expect-stdout: 1
+// expect-stdout: ref argument false
+// expect-stdout: 1
+// expect-stdout: ref argument that loops false
+// expect-stdout: 1
+// expect-stdout: Ref copied false
+// expect-stdout: 1
+// expect-stdout: array of Ref in a for false
+// expect-stdout: 2
+// expect-stdout: array of Ref copied false
+// expect-stdout: 2
+// expect-stdout: array of Ref given to who changes it false
+// expect-stdout: 1
+// expect-stdout: Ref given back false
+// expect-stdout: 1
+// expect-stdout: Ref put in a record false
+// expect-stdout: 1
+// expect-stdout: Ref of an option matched false
+// expect-stdout: 1
+// expect-stdout: Ref of an option with a default false
+// expect-stdout: 1
+// expect-stdout: 1
+// expect-stdout: Ref in a var replaced false
+// expect-stdout: 1
+// expect-stdout: Ref captured false
+// expect-stdout: 1
+// expect-stdout: fn value copied false
+// expect-stdout: 1
+// expect-stdout: Ref given to a task false
+// expect-stdout: b1
+// expect-stdout: record of a Ref changed in part false
+// expect-stdout: 1
+// expect-stdout: Ref put in a tuple and an option false
+// expect-stdout: match ref in a loop 2 false
+// expect-stdout: turn 1
+// expect-stdout: taken
+// expect-stdout: log 1
+// expect-stdout: []
+// expect-stdout: job 1
+// expect-stdout: telling
+// expect-stdout: told 1
+// expect-stdout: open true
+// expect-stdout: job 2
+// expect-stdout: first 1
+// expect-stdout: leaving
+// expect-stdout: the first has ended false
+// expect-stdout: plan 1
+// expect-stdout: the pipe has ended false

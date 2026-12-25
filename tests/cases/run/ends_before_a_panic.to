@@ -1,0 +1,38 @@
+// What a call takes ends with its owner's scope, though all that comes after is
+// a panic, which lets go of nothing: no way on shows whether the call kept it.
+import std.console
+
+type Own = {
+    alive: Sender[Unit]
+    n: Int
+}
+
+fn quiet() {}
+
+// `defer` keeps the call a call, which takes a count that the MIR does not name.
+fn grown(all: Array[Ref[Own]]): Int {
+    defer quiet()
+    var next = all
+    next.push(next[0])
+    next.length()
+}
+
+fn say(form: String, ends: Receiver[Unit]) {
+    console.println("{form} {ends.isClosed()}")
+}
+
+fn main() {
+    let (alive, ends) = channel[Unit](1)
+    if not ends.isClosed() {
+        let all = [Ref(Own { alive, n: 1 })]
+        console.println("{grown(all)}")
+        say("given to a call", ends)
+    }
+    say("its owner gone", ends)
+    panic("the end")
+}
+
+// expect-stdout: 2
+// expect-stdout: given to a call false
+// expect-stdout: its owner gone true
+// expect-panic: P0008

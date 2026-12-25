@@ -1,0 +1,54 @@
+// What a call takes ends with its owner's scope, though all that comes after is
+// a loop that never ends, which shows no more than a panic whether the call kept
+// it; and an owner that is never let go keeps it.
+import std.console
+import std.process
+
+type Own = {
+    alive: Sender[Unit]
+    n: Int
+}
+
+fn quiet() {}
+
+// `defer` keeps the call a call, which takes a count that the MIR does not name.
+fn grown(all: Array[Ref[Own]]): Int {
+    defer quiet()
+    var next = all
+    next.push(next[0])
+    next.length()
+}
+
+fn say(form: String, ends: Receiver[Unit]) {
+    console.println("{form} {ends.isClosed()}")
+}
+
+fn main() {
+    let (alive, ends) = channel[Unit](1)
+    if not ends.isClosed() {
+        let all = [Ref(Own { alive, n: 1 })]
+        console.println("{grown(all)}")
+        say("given to a call", ends)
+    }
+    say("its owner gone", ends)
+    let (other, stays) = channel[Unit](1)
+    let own = [Ref(Own { alive: other, n: 1 })]
+    if not stays.isClosed() {
+        let copied = own
+        console.println("{grown(copied)}")
+    }
+    say("its owner never let go", stays)
+    var n = 0
+    for {
+        n += 1
+        if n == 3 {
+            process.exit(0)
+        }
+    }
+}
+
+// expect-stdout: 2
+// expect-stdout: given to a call false
+// expect-stdout: its owner gone true
+// expect-stdout: 2
+// expect-stdout: its owner never let go false

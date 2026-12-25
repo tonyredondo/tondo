@@ -384,7 +384,7 @@ impl Handle {
     /// part of the program or the system sees: a channel's end closes, a
     /// task's or a process's end is waited for, a permit or a lock is given
     /// back, a file or a descriptor is closed; a reflected value may hold any
-    /// of them.
+    /// of them, and a process's plan and a reader or writer of JSON, a stream.
     pub fn outside(self) -> bool {
         matches!(
             self,
@@ -397,7 +397,11 @@ impl Handle {
                 | Handle::File
                 | Handle::Writer
                 | Handle::Reader
+                | Handle::Command
+                | Handle::Pipeline
                 | Handle::Process
+                | Handle::JsonReader
+                | Handle::JsonWriter
                 | Handle::Native
                 | Handle::Owned
                 | Handle::ReflectBox

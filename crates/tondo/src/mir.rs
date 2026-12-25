@@ -16,7 +16,7 @@ pub struct BlockId(pub u32);
 
 /// One step of a place: a tuple element or record field, or a payload
 /// component of an enum value known to hold that variant.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Proj {
     Field(u32),
     Variant(u32, u32),
@@ -66,7 +66,7 @@ pub struct Remark {
 pub type By = (Span, Option<u32>);
 
 /// A local or a path inside it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Place {
     pub local: Local,
     pub path: Vec<Proj>,

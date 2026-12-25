@@ -1,0 +1,47 @@
+// What a function holds has not ended where it reads an array out of its
+// range, though its last reader, the `match`, has: the caller's `defer` sees
+// that.
+import std.console
+
+type Own = {
+    alive: Sender[Unit]
+    n: Int
+}
+
+// The only owner of its channel's end.
+fn made(n: Int, give: var Array[Sender[Unit]]): Ref[Own] {
+    match give.pop() {
+        some(alive) => Ref(Own { alive, n })
+        none => panic("none left")
+    }
+}
+
+fn read(n: Int, give: var Array[Sender[Unit]]): Int {
+    let few = [1, 2, 3]
+    let own = some(made(0, var give))
+    let t = match own {
+        some(o) => o.value.n
+        none => 0
+    }
+    few[t + n]
+}
+
+fn say(ends: Receiver[Unit]) {
+    console.println("in the defer {ends.isClosed()}")
+}
+
+fn main() {
+    var give: Array[Sender[Unit]] = []
+    let ends = opened(var give)
+    defer say(ends)
+    console.println("{read(9_223_372_036_854_775_807, var give)}")
+}
+
+fn opened(give: var Array[Sender[Unit]]): Receiver[Unit] {
+    let (alive, ends) = channel[Unit](1)
+    give.push(alive)
+    ends
+}
+
+// expect-stdout: in the defer false
+// expect-panic: P0001

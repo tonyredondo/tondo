@@ -144,7 +144,7 @@ impl Pairs<'_> {
                     Statement::Assign(place, rvalue, _)
                         if place.path.is_empty()
                             && !self.seen_elsewhere[place.local.0 as usize]
-                            && self.plain(rvalue) =>
+                            && plain(self.body, self.types, rvalue) =>
                     {
                         let named = copied(rvalue).is_some_and(|from| names.contains(&from));
                         names.retain(|&name| name != place.local);
@@ -200,7 +200,7 @@ impl Pairs<'_> {
                         _ => return false,
                     },
                     Statement::Retain(_) | Statement::Release(_) => {}
-                    Statement::Assign(_, rvalue, _) if self.plain(rvalue) => {}
+                    Statement::Assign(_, rvalue, _) if plain(self.body, self.types, rvalue) => {}
                     _ => {
                         let (mut used, mut defined) = (Vec::new(), Vec::new());
                         statement_locals(statement, &mut used, &mut defined);
@@ -222,26 +222,26 @@ impl Pairs<'_> {
         }
         true
     }
+}
 
-    /// Whether an operation only computes from locals and memory it reads:
-    /// it lets go of nothing, writes only its own result, neither waits nor
-    /// calls the program's code. One that panics may run the program's
-    /// `defer`s, and the program ends there; or it goes on to its cleanups
-    /// (`Unwinding`), statements of this body like the others.
-    fn plain(&self, rvalue: &Rvalue) -> bool {
-        let number = |operand: &Operand| match operand {
-            Operand::Copy(place) => !self.types.needs_drop(self.body.place_ty(self.types, place)),
-            Operand::Const(_) => true,
-        };
-        match rvalue {
-            Rvalue::Use(_) | Rvalue::Length(_) | Rvalue::Discriminant(_) | Rvalue::Unwinding => true,
-            Rvalue::Unary(_, operand) | Rvalue::Increment(operand) => number(operand),
-            Rvalue::Binary(_, left, right) | Rvalue::Exact(_, left, right) => number(left) && number(right),
-            // They only note, in the task, that a panic waits for the
-            // cleanups or goes on.
-            Rvalue::Call(Callee::Std(StdFn::UnwindHold | StdFn::UnwindResume), _) => true,
-            _ => false,
-        }
+/// Whether an operation only computes from locals and memory it reads:
+/// it lets go of nothing, writes only its own result, neither waits nor
+/// calls the program's code. One that panics may run the program's
+/// `defer`s, and the program ends there; or it goes on to its cleanups
+/// (`Unwinding`), statements of this body like the others.
+pub(crate) fn plain(body: &Body, types: &Types, rvalue: &Rvalue) -> bool {
+    let number = |operand: &Operand| match operand {
+        Operand::Copy(place) => !types.needs_drop(body.place_ty(types, place)),
+        Operand::Const(_) => true,
+    };
+    match rvalue {
+        Rvalue::Use(_) | Rvalue::Length(_) | Rvalue::Discriminant(_) | Rvalue::Unwinding => true,
+        Rvalue::Unary(_, operand) | Rvalue::Increment(operand) => number(operand),
+        Rvalue::Binary(_, left, right) | Rvalue::Exact(_, left, right) => number(left) && number(right),
+        // They only note, in the task, that a panic waits for the
+        // cleanups or goes on.
+        Rvalue::Call(Callee::Std(StdFn::UnwindHold | StdFn::UnwindResume), _) => true,
+        _ => false,
     }
 }
 

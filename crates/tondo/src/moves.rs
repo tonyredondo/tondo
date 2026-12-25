@@ -12,6 +12,12 @@
 //! every way on, before the function returns or the part is written, the
 //! local is released whole or by a part that holds this one. Nothing on
 //! the way may read the part, which is zero then.
+//!
+//! A value whose end others see, as a channel's end or a file, ends where
+//! its last owner's scope does (8.10, 16.8), and a move must not end it
+//! before: a copy in an inner block, or that of a `ref` binding, would.
+//! Such a one moves only when the copy still holds it where the local is
+//! released, or when all that runs between the two ends is what nobody sees.
 
 use crate::mir::*;
 
@@ -56,13 +62,24 @@ fn moves_in(body: &mut Body, types: &crate::types::Types) {
         for at in 0..body.blocks[block].stmts.len() {
             let Statement::Retain(place) = &body.blocks[block].stmts[at] else { continue };
             let Some(source) = copied_from(&body.blocks[block].stmts[..at], place) else { continue };
-            if foreign[source.local.0 as usize] || !exact(&source) || !given_up(body, block, at, &source) {
+            if foreign[source.local.0 as usize] || !exact(&source) {
+                continue;
+            }
+            let outlives = types.holds_outside(body.place_ty(types, &source)).then_some(place);
+            if !given_up(body, types, block, at, &source, outlives) {
                 continue;
             }
             body.blocks[block].stmts[at] = Statement::Moved(source);
         }
     }
     drop_released_moves(body, types);
+}
+
+/// Whether a statement reads, writes or lets go of `local` or a part of it.
+fn names(statement: &Statement, local: Local) -> bool {
+    let (mut used, mut defined) = (Vec::new(), Vec::new());
+    statement_locals(statement, &mut used, &mut defined);
+    used.contains(&local) || defined.contains(&local)
 }
 
 /// A place reached only through fields and variants, which a zero written
@@ -74,11 +91,6 @@ fn exact(place: &Place) -> bool {
 /// Where the value retained at `place` was read from, by the statement
 /// before that made it, with nothing in between naming either local.
 fn copied_from(before: &[Statement], place: &Place) -> Option<Place> {
-    let names = |statement: &Statement, local: Local| {
-        let (mut used, mut defined) = (Vec::new(), Vec::new());
-        statement_locals(statement, &mut used, &mut defined);
-        used.contains(&local) || defined.contains(&local)
-    };
     for (at, statement) in before.iter().enumerate().rev() {
         if let Statement::Assign(target, value, _) = statement
             && target.path.is_empty()
@@ -124,64 +136,226 @@ fn overlap(a: &Place, b: &Place) -> bool {
     true
 }
 
+/// How the count that a copy took stands, on a way from it, for a value
+/// whose end others see.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Count {
+    /// Nothing named the copy yet, so it has it.
+    Untouched,
+    /// A call may have taken it, which nothing says, and the value ended
+    /// there: the copy has it still if a way from here lets go of it.
+    Read,
+    /// The copy was released, and the local was not yet.
+    Ended,
+    /// The local was released after a `Read`.
+    Alone,
+}
+
+/// Where a way from the retain is: a block, the statement it goes on from,
+/// where `source` is held, and how the copy's count stands, with the places
+/// of the copy, where it was made and what was made of it.
+type Way = (usize, usize, Place, Option<(Count, Vec<Place>)>);
+
 /// Whether, on every way on from the retain at `at` in `block`, `source`
 /// is released, by itself or a place that holds it, before anything reads
 /// it, writes it or the function returns. A local copied whole into
 /// another that then takes its place, as `x = Variant(x, y)` keeps the old
 /// value of `x` to release it once the new one is in, hands the value on:
-/// what is followed then is that other local.
-fn given_up(body: &Body, block: usize, at: usize, source: &Place) -> bool {
-    // Each block once for each local followed into it.
-    let mut seen: std::collections::HashSet<(usize, Local)> = std::collections::HashSet::new();
-    let mut ways = vec![(block, at + 1, source.clone())];
+/// what is followed then is that other local. Of a value whose end others
+/// see, given with its copy, that end must not come before either.
+fn given_up(
+    body: &Body,
+    types: &crate::types::Types,
+    block: usize,
+    at: usize,
+    source: &Place,
+    copy: Option<&Place>,
+) -> bool {
+    // Each way once, those it came from, those where a call may have taken
+    // the copy's count, and those that show that none did.
+    let mut ways: Vec<Way> =
+        vec![(block, at + 1, source.clone(), copy.map(|copy| (Count::Untouched, vec![copy.clone()])))];
+    let mut known: std::collections::HashMap<Way, usize> = std::collections::HashMap::new();
+    let (mut from, mut asks, mut shows) = (vec![Vec::new()], Vec::new(), Vec::new());
     let mut steps = 0;
-    while let Some((block, start, mut source)) = ways.pop() {
+    let mut now = 0;
+    'ways: while let Some((block, start, mut source, mut count)) = ways.get(now).cloned() {
+        let way = now;
+        now += 1;
         let data = &body.blocks[block];
-        let mut released = false;
         for (index, statement) in data.stmts.iter().enumerate().skip(start) {
             steps += 1;
             if steps > REACH {
                 return false;
             }
+            if let Some((count, copies)) = &mut count {
+                let did = copy_step(body, types, statement, copies);
+                match (*count, did) {
+                    (Count::Alone, Step::Released) => {
+                        shows.push(way);
+                        continue 'ways;
+                    }
+                    (Count::Alone, Step::Conflict) => {
+                        asks.push(way);
+                        continue 'ways;
+                    }
+                    (Count::Alone, Step::Unrelated | Step::Read) => continue,
+                    (Count::Ended, _) if !releases(statement, &source) && !unseen(body, types, statement) => {
+                        return false;
+                    }
+                    (Count::Ended, _) => {}
+                    (_, Step::Released) => {
+                        shows.push(way);
+                        *count = Count::Ended;
+                    }
+                    (_, Step::Conflict) => return false,
+                    (_, Step::Read) => *count = Count::Read,
+                    (_, Step::Unrelated) => {}
+                }
+            }
             if let Some(holder) = handed_on(&data.stmts[index..], &source) {
                 source = holder;
                 continue;
             }
-            match step(statement, &source) {
-                Step::Released => {
-                    released = true;
-                    break;
-                }
-                Step::Conflict => return false,
-                Step::Unrelated => {}
+            match (step(statement, &source), &mut count) {
+                (Step::Released, Some((count @ Count::Read, _))) => *count = Count::Alone,
+                (Step::Released, _) => continue 'ways,
+                (Step::Conflict | Step::Read, _) => return false,
+                (Step::Unrelated, _) => {}
             }
         }
-        if released {
-            continue;
-        }
+        let stands = count.as_ref().map(|(count, _)| *count);
+        let alone = stands == Some(Count::Alone);
         let mut read = false;
         crate::inline::visit_terminator(&mut data.terminator.clone(), &mut |place: &mut Place| {
-            read |= overlap(place, &source);
+            read |= !alone && overlap(place, &source);
+            // An index out of bounds panics with the value ended.
+            read |= stands == Some(Count::Ended) && place.path.iter().any(|p| matches!(p, Proj::Index(..)));
         });
         if read {
             return false;
         }
-        let way = |to: usize, seen: &mut std::collections::HashSet<(usize, Local)>| {
-            seen.insert((to, source.local)).then(|| (to, 0, source.clone()))
-        };
+        // Nothing runs where a `match` that covers every case takes none of
+        // them, so it has nothing to show. After a call that never returns,
+        // the block of the call has.
+        let never = matches!(data.terminator, Terminator::Unreachable) && data.stmts.is_empty();
+        if matches!(stands, Some(Count::Read | Count::Alone)) && !never {
+            asks.push(way);
+        }
         match &data.terminator {
-            Terminator::Goto(to) => ways.extend(way(to.0 as usize, &mut seen)),
-            Terminator::Branch(_, then, otherwise) => {
-                ways.extend(way(then.0 as usize, &mut seen));
-                ways.extend(way(otherwise.0 as usize, &mut seen));
+            // The copy's count is what the function gives.
+            Terminator::Return(Operand::Copy(place))
+                if alone && count.iter().any(|(_, copies)| copies.iter().any(|copy| covers(place, copy))) =>
+            {
+                shows.push(way);
             }
+            Terminator::Return(_) if alone => {}
             // Its reference would leave with the function, or the local
             // never owned one.
             Terminator::Return(_) => return false,
-            Terminator::Panic { .. } | Terminator::Unreachable => {}
+            // The value ended before the panic that others hear of.
+            Terminator::Panic { .. } if stands == Some(Count::Ended) => return false,
+            terminator => {
+                for to in successors(terminator) {
+                    let next = (to, 0, source.clone(), count.clone());
+                    match known.get(&next) {
+                        // It may go round for ever, with the value ended.
+                        Some(_) if stands == Some(Count::Ended) => return false,
+                        Some(&next) => from[next].push(way),
+                        None => {
+                            known.insert(next.clone(), ways.len());
+                            ways.push(next);
+                            from.push(vec![way]);
+                        }
+                    }
+                }
+            }
         }
     }
-    true
+    // A count is there or not at a place of the code, whichever way led to
+    // it: one way on that lets go of it shows that it was.
+    let mut shown = vec![false; ways.len()];
+    while let Some(way) = shows.pop() {
+        if !std::mem::replace(&mut shown[way], true) {
+            shows.extend(&from[way]);
+        }
+    }
+    asks.iter().all(|&way| shown[way])
+}
+
+/// What a statement does with the count that one of `copies` has, which are
+/// the places of one value: nothing, though it may read it; lets go of it, or
+/// gives it to what is followed no more; or something else, as a loan of the
+/// copy or a write of it, after which it may be gone. What takes a copy whole
+/// is one from then on, or holds it, unless it counts it for itself.
+fn copy_step(body: &Body, types: &crate::types::Types, statement: &Statement, copies: &mut Vec<Place>) -> Step {
+    let named = |place: &Place, copies: &[Place]| copies.iter().any(|copy| overlap(place, copy));
+    match statement {
+        Statement::Release(place) if copies.iter().any(|copy| covers(place, copy)) => return Step::Released,
+        Statement::Retain(place) => {
+            if copies.len() > 1 {
+                copies.retain(|copy| copy != place);
+            }
+            return Step::Unrelated;
+        }
+        Statement::Moved(place) if copies.iter().any(|copy| !covers(place, copy)) => {
+            copies.retain(|copy| !covers(place, copy));
+            return if named(place, copies) { Step::Conflict } else { Step::Unrelated };
+        }
+        _ if !copies.iter().any(|copy| names(statement, copy.local)) => return Step::Unrelated,
+        _ => {}
+    }
+    let Statement::Assign(target, value, _) = statement else { return Step::Conflict };
+    // A part whose end nobody sees may change.
+    if named(target, copies) && types.holds_outside(body.place_ty(types, target)) {
+        return Step::Conflict;
+    }
+    let part = |projection: Proj| {
+        let mut path = target.path.clone();
+        path.push(projection);
+        Place { local: target.local, path }
+    };
+    let made: Vec<(&Operand, Place)> = match &**value {
+        Rvalue::Use(operand) | Rvalue::Erase(operand, _, false) => vec![(operand, target.clone())],
+        Rvalue::Array(operands, counted) => {
+            let given = operands.iter().zip(counted).filter(|&(_, &counted)| !counted);
+            given.map(|(operand, _)| (operand, target.clone())).collect()
+        }
+        Rvalue::Aggregate(operands) => (0..).zip(operands).map(|(at, o)| (o, part(Proj::Field(at)))).collect(),
+        Rvalue::Variant(of, operands) => (0..).zip(operands).map(|(at, o)| (o, part(Proj::Variant(*of, at)))).collect(),
+        Rvalue::Select(..) => return Step::Conflict,
+        Rvalue::Mutate(_, of, ..) | Rvalue::AssignSlice(of, ..) if named(of, copies) => return Step::Conflict,
+        _ => Vec::new(),
+    };
+    let new = exact(target) && !named(target, copies);
+    for (operand, holder) in made {
+        if let Operand::Copy(from) = operand
+            && new
+            && copies.iter().any(|copy| covers(from, copy))
+        {
+            copies.push(holder);
+        }
+    }
+    Step::Read
+}
+
+/// Whether a statement is the release of `source`, or of what holds it.
+fn releases(statement: &Statement, source: &Place) -> bool {
+    matches!(step(statement, source), Step::Released)
+}
+
+/// Whether nobody sees when a statement runs: it cannot panic, as a caller's
+/// `defer` would run, and it computes, or lets go of what only takes memory.
+fn unseen(body: &Body, types: &crate::types::Types, statement: &Statement) -> bool {
+    if crate::lower::may_panic(types, &|place| body.place_ty(types, place), statement) {
+        return false;
+    }
+    match statement {
+        Statement::Assign(_, value, _) => crate::pairs::plain(body, types, value),
+        Statement::Release(place) => !types.holds_outside(body.place_ty(types, place)),
+        Statement::Retain(_) | Statement::Moved(_) | Statement::Clear(_) => true,
+        _ => false,
+    }
 }
 
 /// Where `source` is held once the first of `statements` copies its local
@@ -209,6 +383,7 @@ fn handed_on(statements: &[Statement], source: &Place) -> Option<Place> {
 
 enum Step {
     Released,
+    Read,
     Conflict,
     Unrelated,
 }
@@ -418,11 +593,6 @@ fn dead_after(body: &Body, block: usize, from: usize, local: Local) -> bool {
 /// been moved out (or cleared) on every reachable path to the release, and
 /// drops zeroing moves whose local is dead on every path forward.
 fn drop_released_moves(body: &mut Body, types: &crate::types::Types) {
-    let names = |statement: &Statement, local: Local| {
-        let (mut used, mut defined) = (Vec::new(), Vec::new());
-        statement_locals(statement, &mut used, &mut defined);
-        used.contains(&local) || defined.contains(&local)
-    };
     // First keep the exact whole-local same-block removal (so dead single-use
     // whole-local moves + releases disappear together cleanly).
     for block in 0..body.blocks.len() {
