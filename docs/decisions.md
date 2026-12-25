@@ -20593,9 +20593,15 @@ is no test keeps nothing.
   so it is told. A cleanup that recovers one has it.
 - One suppressed after the skip goes with the panic it came after. Whoever has
   that one, by a `recover` that somebody reads or a wait for the task that ends
-  with it, has heard of both. Where nobody has it, both are told. To tell every
-  one suppressed after a skip failed a test whose cleanup recovered two jobs
-  that panic, and a group's from run to run.
+  with it, has heard of both. Where a `recover` stops it and nobody reads that,
+  both are told. Where the task ends with it and nobody has it, the test fails
+  by that one, and the one suppressed is on the standard error alone. So is one
+  let go of in a `defer` that a passed deadline runs in a cancelled task, where
+  the `recover` around has another, by which the test fails. To tell every one
+  suppressed after a skip failed a test whose cleanup recovered two jobs that
+  panic, and a group's from run to run.
+- One suppressed just before the skip cancels its task counts as one before the
+  skip, though the `recover` that follows is then read by nobody.
 - The deadline of a `within` travels as a panic does and is none, and each test
   starts with an empty list.
 
