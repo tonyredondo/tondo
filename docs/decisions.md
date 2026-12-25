@@ -20737,3 +20737,21 @@ as a dependency, the name is unknown and nothing more.
 
 Of the repository's own code, only `testing/fuzz` did, in eight of its files,
 which used the package's `Sample` with no import.
+
+## A module called as a standard one keeps its whole path
+
+The compiler names the modules of the program's package by their path inside
+it, `models.User`, and the library's without `std`, `json.Value`. A module
+`app.json` had the names of `std.json`'s, and the two were told apart only in a
+program that linked both, where every module took its whole path. In any other,
+the checker asked its tables for `regex.Regex`, to check a pattern, and found
+the program's: a call of its own `Regex.compile("a(")` was refused, and an index
+of its own `json.Value` ended the compiler. And an edit of a running program
+that imported `std.json` changed the names of its types, so the reload was
+refused.
+
+Such a module has its whole path always now, `app.json.Value`, in what a
+message, a trace or a profile shows. The others keep the short one. The
+library's own modules count too, `std.streams` or `std.datetime`, which no
+program imports and the checker asks for. A dependency called as a standard
+module is another matter, still open.

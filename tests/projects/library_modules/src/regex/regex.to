@@ -1,0 +1,5 @@
+pub type Regex = { text: String }
+
+pub fn Regex.compile(pattern: String): Regex {
+    Regex { text: pattern }
+}

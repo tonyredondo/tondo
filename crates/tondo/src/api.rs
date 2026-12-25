@@ -168,6 +168,11 @@ pub fn standard_modules() -> Vec<String> {
     names
 }
 
+/// Whether the library has a module `std.<name>`, its own ones included.
+pub fn of_library(name: &str) -> bool {
+    INTRINSIC.iter().any(|(n, _)| *n == name) || crate::stdlib::names().any(|n| n == name)
+}
+
 /// What a standard module is for, from the comment at its top: `the
 /// filesystem. Operations wait without blocking a worker.`
 pub fn summary(module: &str) -> Option<String> {

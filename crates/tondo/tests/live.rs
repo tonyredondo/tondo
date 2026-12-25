@@ -6176,3 +6176,42 @@ fn main() {
     assert_eq!(server.answer("c"), "v2 c bfalse 1");
     assert_eq!(server.ended(), ["done true"]);
 }
+
+/// A module of the package called as one of the library's has names of its
+/// own whatever the program imports, so an edit that imports the library's
+/// too does not make its types others.
+#[test]
+fn a_reload_that_imports_a_standard_module_renames_nothing() {
+    let dir = dir("live_own_json");
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("tondo.toml", "[package]\nname = \"app\"\n");
+    let own = "pub type Value = { n: Int }\n\npub fn Value.shown(self): String {\n    \"v1 {self.n}\"\n}\n";
+    write("src/json/json.to", own);
+    let main = r#"import app.json
+import std.console
+
+fn main() {
+    let held = Ref(json.Value { n: 7 })
+    for {
+        match console.readLine() {
+            some(line) => console.println("{line} {held.value.shown()}")
+            none => break
+        }
+    }
+}
+"#;
+    write("src/main.to", main);
+    let mut server = Running::start(&dir, &["run", ".", "--live"]);
+    assert_eq!(server.answer("a"), "a v1 7");
+    let file = dir.join("src/json/json.to");
+    edit(&file, "\"v1 {self.n}\"", "\"v2 {self.n} {wire.encode(self.n) ?? \"none\"}\"");
+    edit(&file, "pub type", "import std.json as wire\n\npub type");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    assert_eq!(server.answer("b"), "b v2 7 7");
+    assert_eq!(server.ended(), Vec::<String>::new());
+}

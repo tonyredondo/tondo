@@ -1,0 +1,13 @@
+import shelf.json
+import shelf.regex
+import shelf.streams
+import std.console
+
+// The package's modules, called as the library's `std.json` and `std.regex`,
+// which it does not import: their types are its own.
+fn main() {
+    let value = json.Value { n: 4 }
+    console.println("{value.twice()} {regex.Regex.compile("a(").text} {streams.IoLimits { most: 2 }.most}")
+}
+
+// expect-stdout: 8 a( 2

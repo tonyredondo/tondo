@@ -1,0 +1,9 @@
+import shelf.json
+
+// Its own `Value` is not `json.Value` of the library, which a key indexes.
+fn main() {
+    let value = json.Value { n: 4 }
+    _ = value["a"]
+}
+
+// expect-error: E1102 `shelf.json.Value` cannot be indexed

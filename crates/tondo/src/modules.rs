@@ -69,11 +69,15 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
     let decls: Vec<Declarations> = modules.iter().map(declarations).collect();
     // The root package's modules are named after their path inside it, and
     // other packages' after their whole path, unless that is ambiguous.
-    // Standard modules are named without `std`: `json.Value`.
+    // Standard modules are named without `std`: `json.Value`. So a module of
+    // the package called as one of them, `app.json`, has its whole path,
+    // whether the program imports `std.json` or not: the checker asks for the
+    // library's names in any program, and an import added to one that runs
+    // must not rename its types.
     let prefix = |module: &ModuleSource, whole: bool| match &module.path[..] {
         [package] => package.clone(),
         [_, rest @ ..] if packages[module.package].name == "std" => rest.join("."),
-        [_, rest @ ..] if module.package == 0 && !whole => rest.join("."),
+        [_, rest @ ..] if module.package == 0 && !whole && !crate::api::of_library(&rest.join(".")) => rest.join("."),
         path => path.join("."),
     };
     let mut prefixes: Vec<Option<String>> =

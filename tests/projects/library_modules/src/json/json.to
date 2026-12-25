@@ -1,0 +1,5 @@
+pub type Value = { n: Int }
+
+pub fn Value.twice(self): Int {
+    self.n * 2
+}

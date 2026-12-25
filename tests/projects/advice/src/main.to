@@ -19,8 +19,8 @@ fn main() {
     _ = w.Walk { chain: shapes.Chain { head: true } }
 }
 
-// expect-error: E1105 `T` does not implement `shapes.Named`, which `shapes.Team` requires of its `T`: write `T: shapes.Named`
-// expect-error: E1105 `T` does not implement `shapes.Named`, which `shapes.Team` requires of its `T`: write `T: Named`
-// expect-error: E1105 `T` does not implement `shapes.Linked[shapes.Thing]`, which `shapes.Chain` requires of its `T`: write `T: s.Linked[s.Thing]`
-// expect-error: E1105 `C` does not implement `shapes.Linked[shapes.Thing]`, which `walks.Way` requires of its `C`: write `C: shapes.Linked[shapes.Thing]`, after `import advice.shapes`
-// expect-error: E1105 `impl Display` does not implement `shapes.Named`, which `shapes.Team` requires of its `T`; if what it hides does, declare the result `impl Display + shapes.Named`, after `import advice.shapes`
+// expect-error: E1105 `T` does not implement `advice.shapes.Named`, which `advice.shapes.Team` requires of its `T`: write `T: shapes.Named`
+// expect-error: E1105 `T` does not implement `advice.shapes.Named`, which `advice.shapes.Team` requires of its `T`: write `T: Named`
+// expect-error: E1105 `T` does not implement `advice.shapes.Linked[advice.shapes.Thing]`, which `advice.shapes.Chain` requires of its `T`: write `T: s.Linked[s.Thing]`
+// expect-error: E1105 `C` does not implement `advice.shapes.Linked[advice.shapes.Thing]`, which `walks.Way` requires of its `C`: write `C: shapes.Linked[shapes.Thing]`, after `import advice.shapes`
+// expect-error: E1105 `impl Display` does not implement `advice.shapes.Named`, which `advice.shapes.Team` requires of its `T`; if what it hides does, declare the result `impl Display + shapes.Named`, after `import advice.shapes`

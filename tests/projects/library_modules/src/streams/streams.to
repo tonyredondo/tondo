@@ -1,0 +1,2 @@
+// `streams` is one of the library's own modules, which no program imports.
+pub type IoLimits = { most: Int }

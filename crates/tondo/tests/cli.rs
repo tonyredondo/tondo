@@ -2107,7 +2107,10 @@ fn a_types_constant_is_read_from_another_module() {
     std::fs::write(dir.join("src/main.to"), main("shapes.Point.Hidden.x")).unwrap();
     let (_, stderr, status) = tondo(&dir, &["check", "."]);
     assert_eq!(status, 1, "{stderr}");
-    assert!(stderr.contains("E1501") && stderr.contains("`shapes.Point.Hidden` is private to its module"), "{stderr}");
+    assert!(
+        stderr.contains("E1501") && stderr.contains("`app.shapes.Point.Hidden` is private to its module"),
+        "{stderr}"
+    );
     let (api, _, _) = tondo(&dir, &["api", "app.shapes.Point"]);
     assert!(api.contains("/// Where the axes cross.\npub const Point.Origin: Point"), "{api}");
 }
