@@ -176,6 +176,10 @@ optional, and `@omitNone` leaves it out when it is `none`, where JSON and YAML
 would write `null`; on a type, `@omitNone` does it for all its optional
 fields. Reading gives a missing field its default, or `none` when it is
 optional. `@name("in_progress")` on an enum's variant names it the same way.
+An error of reading says what it expected, what is wrong and where, and never
+quotes the value: "expected an integer that fits `Int8` (-128 to 127), found a
+larger number at $.age". An `impl Decode` of yours keeps to it with
+`input.mismatch(first, "a temperature, as `21C`")`.
 
 A tuple is a list, and a union is the member it holds, with no tag, so
 `Map[String, Int | String | Array[String]]` is a JSON object of mixed

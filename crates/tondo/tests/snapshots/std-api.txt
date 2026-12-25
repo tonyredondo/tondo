@@ -4066,7 +4066,9 @@ pub trait Source {
     /// The error of a value that breaks the rules of its type.
     fn invalid(self, violations: Array[Violation]): Error { ... }
 
-    /// An error for a value of the wrong kind.
+    /// An error for a value of the wrong kind, which it names; the value
+    /// itself is in no error, as an error is logged and a value may be
+    /// secret.
     fn mismatch(self, first: Event, expected: String): Error { ... }
 }
 pub type Bytes = Array[Byte]

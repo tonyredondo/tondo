@@ -602,7 +602,7 @@ impl __serialization.Decode for BigInt {
             ok(value) => value
             err(_) => fail input.failure(
                 __serialization.ErrorKind.Type,
-                "`{text}` is not an integer",
+                "expected an integer, as digits with no decimals or exponent",
             )
         }
     }
@@ -1148,7 +1148,7 @@ impl __serialization.Decode for Decimal {
             ok(value) => value
             err(_) => fail input.failure(
                 __serialization.ErrorKind.Type,
-                "`{text}` is not a decimal",
+                "expected a decimal, as `12.50`",
             )
         }
     }

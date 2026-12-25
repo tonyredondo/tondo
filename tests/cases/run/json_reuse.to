@@ -41,7 +41,7 @@ fn main(): !json.JsonError {
 // expect-stdout: {"a":2,"b":1}
 // expect-stdout: "\u003ctag\u003e"
 // expect-stdout: "<tag>"
-// expect-stdout: duplicate key "x" at $.x (line 1, column 14)
+// expect-stdout: duplicate key at $.x (line 1, column 14)
 // expect-stdout: 5 6
 // expect-stdout: 200001 100000
 // expect-stdout: {"x":7,"y":8}

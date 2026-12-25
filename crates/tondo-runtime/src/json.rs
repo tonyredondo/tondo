@@ -559,8 +559,8 @@ impl Reader {
                 *expect_key = false;
             }
             if repeated {
-                let message = format!("duplicate key {:?}", self.text);
-                return self.fail(message);
+                // The path that goes with it ends in the key.
+                return self.fail("duplicate key");
             }
             return KEY;
         }

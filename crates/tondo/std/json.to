@@ -62,12 +62,13 @@ pub type Number = {
 /// A number from its JSON text.
 pub fn number(text: String): Number ! JsonError {
     let input = Reader { native: jsonnative.reader(text, false, 1), rejectUnknown: false }
-    match input.value()? {
+    let first = input.value()?
+    match first {
         Event.Number(value) => {
             input.requireEnd()?
             value
         }
-        _ => fail input.failure(ErrorKind.Type, "`{text}` is not a JSON number")
+        _ => fail input.mismatch(first, "a JSON number")
     }
 }
 

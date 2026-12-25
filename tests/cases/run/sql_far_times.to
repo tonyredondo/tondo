@@ -101,17 +101,17 @@ fn main(): !(net.NetError | sql.SqlError) {
 }
 
 // expect-stdout: the first: 4714-11-24 00:00:00+00 BC
-// expect-stdout:     Decode: a row is not a value of the type: `4714-11-24 00:00:00+00 BC` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: 44 BC: 0044-03-15 00:00:00+00 BC
-// expect-stdout:     Decode: a row is not a value of the type: `0044-03-15 00:00:00+00 BC` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: the last of 1 BC: 0001-12-31 23:59:59.999999+00 BC
-// expect-stdout:     Decode: a row is not a value of the type: `0001-12-31 23:59:59.999999+00 BC` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: the first of 1: 0001-01-01T00:00:00Z
-// expect-stdout:     Decode: a row is not a value of the type: `0001-01-01T00:00:00Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: 1000: 1000-01-01T00:00:00Z
-// expect-stdout:     Decode: a row is not a value of the type: `1000-01-01T00:00:00Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: the last of 1677: 1677-12-31T23:59:59.999999Z
-// expect-stdout:     Decode: a row is not a value of the type: `1677-12-31T23:59:59.999999Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: 1678: 1678-01-01T00:00:00Z
 // expect-stdout:     1678-01-01T00:00:00Z
 // expect-stdout: just before 1970: 1969-12-31T23:59:59.999999Z
@@ -125,32 +125,32 @@ fn main(): !(net.NetError | sql.SqlError) {
 // expect-stdout: the last of 2261: 2261-12-31T23:59:59.999999Z
 // expect-stdout:     2261-12-31T23:59:59.999999Z
 // expect-stdout: 2262: 2262-01-01T00:00:00Z
-// expect-stdout:     Decode: a row is not a value of the type: `2262-01-01T00:00:00Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: 9999: 9999-12-31T23:59:59.5Z
-// expect-stdout:     Decode: a row is not a value of the type: `9999-12-31T23:59:59.5Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: the last of 9999: 9999-12-31T23:59:59.999999Z
-// expect-stdout:     Decode: a row is not a value of the type: `9999-12-31T23:59:59.999999Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: 10000: 10000-01-01 00:00:00+00
-// expect-stdout:     Decode: a row is not a value of the type: `10000-01-01 00:00:00+00` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: the last: 294276-12-31 23:59:59.999999+00
-// expect-stdout:     Decode: a row is not a value of the type: `294276-12-31 23:59:59.999999+00` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: infinity: infinity
-// expect-stdout:     Decode: a row is not a value of the type: `infinity` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: -infinity: -infinity
-// expect-stdout:     Decode: a row is not a value of the type: `-infinity` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: without a zone: 0044-03-15 00:00:00 BC
-// expect-stdout:     Decode: a row is not a value of the type: `0044-03-15 00:00:00 BC` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: without a zone: 9999-12-31T23:59:59.5Z
-// expect-stdout:     Decode: a row is not a value of the type: `9999-12-31T23:59:59.5Z` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: without a zone: 10000-01-01 00:00:00.000001
-// expect-stdout:     Decode: a row is not a value of the type: `10000-01-01 00:00:00.000001` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: a date: 2025-12-25
 // expect-stdout:     2025-12-25T00:00:00Z
 // expect-stdout: a date: 9999-12-31
-// expect-stdout:     Decode: a row is not a value of the type: `9999-12-31` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: a date: 4713-01-01 BC
-// expect-stdout:     Decode: a row is not a value of the type: `4713-01-01 BC` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: a date: 5874897-12-31
-// expect-stdout:     Decode: a row is not a value of the type: `5874897-12-31` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $
 // expect-stdout: a date: infinity
-// expect-stdout:     Decode: a row is not a value of the type: `infinity` is not a date and time from 1678 to 2261 at $
+// expect-stdout:     Decode: a row is not a value of the type: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $

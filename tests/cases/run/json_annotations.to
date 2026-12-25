@@ -45,4 +45,4 @@ fn main(): !json.JsonError {
 // expect-stdout: {"user_id":7,"display-name":"Ana","status":"in_progress"}
 // expect-stdout: 8 Bo none {"moved_to":{"place":"x"}}
 // expect-stdout: [{"Failed":"no"},"in_progress"]
-// expect-stdout: unknown variant `InProgress` of `Status` at $ (line 1, column 13)
+// expect-stdout: unknown variant of `Status`, which has `in_progress`, `Failed`, `moved_to` at $ (line 1, column 13)

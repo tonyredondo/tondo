@@ -675,7 +675,7 @@ pub fn JsonReader.enumValue[T: Enum](self, value: __json.Value, path: String): T
             none => fail jsonError(
                 serialization.ErrorKind.Unknown,
                 path,
-                "the enum has no value `{name}`",
+                "the enum has no value of that name",
             )
         }
         _ => Enum.fromNumber[T](self.int32(value, path)?)

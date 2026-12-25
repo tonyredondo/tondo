@@ -194,7 +194,7 @@ impl Builder {
             return Ok(());
         };
         if keys.iter().any(|&event| self.events[event].text == key) || (*merges && key == "<<") {
-            return Err(self.failure(format!("the key `{key}` appears twice in this map"), line, column));
+            return Err(self.failure("a key appears twice in this map", line, column));
         }
         let Some(Frame::Map { key: expecting, keys, merges, current, merge, .. }) = self.frames.last_mut() else {
             return Ok(());
@@ -387,10 +387,10 @@ impl Builder {
                     ".inf" | ".Inf" | ".INF" | ".nan" | ".NaN" | ".NAN"
                 ) =>
             {
-                return Err(self.failure(format!("`{value}` is not a finite number"), line, column));
+                return Err(self.failure("a number is not finite", line, column));
             }
             "" => self.push(TEXT, line, column)?.text = value.into_owned(),
-            _ => return Err(self.failure(format!("`{value}` is not a `!!{kind}`"), line, column)),
+            _ => return Err(self.failure(format!("a value tagged `!!{kind}` is not one"), line, column)),
         }
         Ok(())
     }

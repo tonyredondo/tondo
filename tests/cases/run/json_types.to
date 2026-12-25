@@ -83,6 +83,6 @@ fn main(): !json.JsonError {
 // expect-stdout: loose bo none
 // expect-stdout: missing field `age` at $ (line 1, column 53)
 // expect-stdout: unknown field `extra` at $.extra (line 1, column 74)
-// expect-stdout: unknown variant `Hexagon` of `Shape` at $.Hexagon (line 1, column 14)
+// expect-stdout: unknown variant of `Shape`, which has `Empty`, `Circle`, `Rect`, `Named` at $.Hexagon (line 1, column 14)
 // expect-stdout: "Madrid"
 // expect-stdout: ana

@@ -472,7 +472,9 @@ pub trait Source {
         error
     }
 
-    /// An error for a value of the wrong kind.
+    /// An error for a value of the wrong kind, which it names; the value
+    /// itself is in no error, as an error is logged and a value may be
+    /// secret.
     fn mismatch(self, first: Event, expected: String): Error {
         let found = match first {
             Event.Null => "null"
@@ -481,7 +483,7 @@ pub trait Source {
             Event.Float(_) => "a number"
             Event.Number(_) => "a number"
             Event.Text(_) => "a string"
-            Event.Untyped(text) => "`{text}`"
+            Event.Untyped(_) => "text"
             Event.DateTime(_) => "a date-time"
             Event.Bytes(_) => "bytes"
             Event.BeginList => self.listName()
@@ -694,7 +696,22 @@ fn encodeInteger[T: Integer, S: Sink](value: T, out: S) {
     }
 }
 
-/// An integer of `T`, named `name`, from an `Int` or a number's digits.
+/// What is wrong with a number, given as text, that a type does not take:
+/// the number itself is in no error.
+fn misfit(number: String): String {
+    if number.contains(".") {
+        "one with decimals"
+    } else if number.toLowerAscii().contains("e") {
+        "one with an exponent"
+    } else if number.startsWith("-") {
+        "a smaller number"
+    } else {
+        "a larger number"
+    }
+}
+
+/// An integer of `T`, named with its bounds in `name`, from an `Int` or a
+/// number's digits.
 fn decodeInteger[T: Integer, S: Source](input: S, first: Event, name: String): T ! Error {
     match first {
         Event.Int(value) => {
@@ -702,22 +719,28 @@ fn decodeInteger[T: Integer, S: Source](input: S, first: Event, name: String): T
             if Int.wrapping(narrow) == value and (narrow < 0) == (value < 0) {
                 return narrow
             }
-            fail input.failure(ErrorKind.Range, "{value} is not an integer that fits `{name}`")
+            fail input.failure(
+                ErrorKind.Range,
+                "expected an integer that fits {name}, found {misfit("{value}")}",
+            )
         }
         Event.Number(digits) => match T.parse(digits) {
             ok(value) => value
             err(_) => fail input.failure(
                 ErrorKind.Range,
-                "{digits} is not an integer that fits `{name}`",
+                "expected an integer that fits {name}, found {misfit(digits)}",
             )
         }
-        Event.Float(value) => fail input.failure(
+        Event.Float(_) => fail input.failure(
             ErrorKind.Range,
-            "{value} is not an integer that fits `{name}`",
+            "expected an integer that fits {name}, found a floating-point number",
         )
         Event.Untyped(text) => match T.parse(text.trim()) {
             ok(value) => value
-            err(_) => fail input.mismatch(first, "an integer that fits `{name}`")
+            err(_) => fail input.failure(
+                ErrorKind.Type,
+                "expected an integer that fits {name}, found text that is not one",
+            )
         }
         _ => fail input.mismatch(first, "an integer")
     }
@@ -731,7 +754,7 @@ impl Encode for Int {
 
 impl Decode for Int {
     fn decode[S: Source](input: S, first: Event): Int ! Error {
-        decodeInteger[Int, S](input, first, "Int")
+        decodeInteger[Int, S](input, first, "`Int` (-9223372036854775808 to 9223372036854775807)")
     }
 }
 
@@ -743,7 +766,7 @@ impl Encode for Int8 {
 
 impl Decode for Int8 {
     fn decode[S: Source](input: S, first: Event): Int8 ! Error {
-        decodeInteger[Int8, S](input, first, "Int8")
+        decodeInteger[Int8, S](input, first, "`Int8` (-128 to 127)")
     }
 }
 
@@ -755,7 +778,7 @@ impl Encode for Int16 {
 
 impl Decode for Int16 {
     fn decode[S: Source](input: S, first: Event): Int16 ! Error {
-        decodeInteger[Int16, S](input, first, "Int16")
+        decodeInteger[Int16, S](input, first, "`Int16` (-32768 to 32767)")
     }
 }
 
@@ -767,7 +790,7 @@ impl Encode for Int32 {
 
 impl Decode for Int32 {
     fn decode[S: Source](input: S, first: Event): Int32 ! Error {
-        decodeInteger[Int32, S](input, first, "Int32")
+        decodeInteger[Int32, S](input, first, "`Int32` (-2147483648 to 2147483647)")
     }
 }
 
@@ -779,7 +802,11 @@ impl Encode for Int128 {
 
 impl Decode for Int128 {
     fn decode[S: Source](input: S, first: Event): Int128 ! Error {
-        decodeInteger[Int128, S](input, first, "Int128")
+        decodeInteger[Int128, S](
+            input,
+            first,
+            "`Int128` (-170141183460469231731687303715884105728 to 170141183460469231731687303715884105727)",
+        )
     }
 }
 
@@ -791,7 +818,7 @@ impl Encode for UInt {
 
 impl Decode for UInt {
     fn decode[S: Source](input: S, first: Event): UInt ! Error {
-        decodeInteger[UInt, S](input, first, "UInt")
+        decodeInteger[UInt, S](input, first, "`UInt` (0 to 18446744073709551615)")
     }
 }
 
@@ -803,7 +830,7 @@ impl Encode for UInt8 {
 
 impl Decode for UInt8 {
     fn decode[S: Source](input: S, first: Event): UInt8 ! Error {
-        decodeInteger[UInt8, S](input, first, "UInt8")
+        decodeInteger[UInt8, S](input, first, "`UInt8` (0 to 255)")
     }
 }
 
@@ -815,7 +842,7 @@ impl Encode for UInt16 {
 
 impl Decode for UInt16 {
     fn decode[S: Source](input: S, first: Event): UInt16 ! Error {
-        decodeInteger[UInt16, S](input, first, "UInt16")
+        decodeInteger[UInt16, S](input, first, "`UInt16` (0 to 65535)")
     }
 }
 
@@ -827,7 +854,7 @@ impl Encode for UInt32 {
 
 impl Decode for UInt32 {
     fn decode[S: Source](input: S, first: Event): UInt32 ! Error {
-        decodeInteger[UInt32, S](input, first, "UInt32")
+        decodeInteger[UInt32, S](input, first, "`UInt32` (0 to 4294967295)")
     }
 }
 
@@ -839,7 +866,11 @@ impl Encode for UInt128 {
 
 impl Decode for UInt128 {
     fn decode[S: Source](input: S, first: Event): UInt128 ! Error {
-        decodeInteger[UInt128, S](input, first, "UInt128")
+        decodeInteger[UInt128, S](
+            input,
+            first,
+            "`UInt128` (0 to 340282366920938463463374607431768211455)",
+        )
     }
 }
 
@@ -855,7 +886,10 @@ impl Decode for Byte {
         let value = Decode.decode[Int](input, first)?
         match Byte(value) {
             ok(byte) => byte
-            err(_) => fail input.failure(ErrorKind.Range, "{value} is not a byte, from 0 to 255")
+            err(_) => fail input.failure(
+                ErrorKind.Range,
+                "expected a byte, from 0 to 255, found {misfit("{value}")}",
+            )
         }
     }
 }
@@ -907,7 +941,10 @@ impl Decode for Float32 {
         let value = Decode.decode[Float](input, first)?
         match Float32(value) {
             ok(single) => single
-            err(_) => fail input.failure(ErrorKind.Range, "{value} does not fit in `Float32`")
+            err(_) => fail input.failure(
+                ErrorKind.Range,
+                "expected a number that fits `Float32`, found one out of its range",
+            )
         }
     }
 }

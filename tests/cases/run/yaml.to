@@ -120,8 +120,8 @@ fn edges(): !yaml.YamlError {
 // expect-stdout: Syntax: while parsing a flow sequence, expected ',' or ']' at $.a[2] (line 2, column 1)
 // expect-stdout: Type: expected a string, found a number at $.name (line 1, column 7)
 // expect-stdout: Syntax: the tag `!!set` is not a core tag at $.a (line 1, column 10)
-// expect-stdout: Syntax: the key `a` appears twice in this map at $.a (line 2, column 1)
-// expect-stdout: Syntax: `.inf` is not a finite number at $.a (line 1, column 4)
+// expect-stdout: Syntax: a key appears twice in this map at $.a (line 2, column 1)
+// expect-stdout: Syntax: a number is not finite at $.a (line 1, column 4)
 // expect-stdout: Syntax: the text holds 2 documents; `decodeAll` reads every one at $ (line 1, column 1)
 // expect-stdout: Syntax: an alias refers to an anchor that is not complete before it at $.a[0] (line 1, column 8)
 // expect-stdout: a: "yes"

@@ -1,0 +1,200 @@
+// No error of a decoder quotes the value it could not read: the type may be
+// secret, and an error goes to a log. Each says what was expected and what is
+// wrong with what came, and where it is.
+import std.console
+import std.json
+import std.math
+import std.messagepack
+import std.serialization
+import std.time
+import std.toml
+import std.uuid
+import std.xml
+import std.yaml
+
+@secret
+type Pin = Int8
+
+@secret
+type Count = UInt
+
+@secret
+type Total = Int
+
+@secret
+type Part = Byte
+
+@secret
+type Ratio = Float32
+
+@secret
+type Rate = Float
+
+@secret
+type Big = math.BigInt
+
+@secret
+type Price = math.Decimal
+
+@secret
+type Wait = time.Duration
+
+@secret
+type When = time.DateTime
+
+@secret
+type Id = uuid.Uuid
+
+@secret
+type Raw = serialization.Bytes
+
+enum Status {
+    Active
+    @name("in progress")
+    InProgress
+    Closed { reason: String }
+}
+
+@secret
+type State = Status
+
+type Flag = {
+    on: Bool
+}
+
+fn said(error: String) {
+    let shows = error.contains("4242") or error.contains("hunter")
+    console.println(if shows { "SHOWS IT: {error}" } else { error })
+}
+
+fn fromJson[T: serialization.Decode](text: String) {
+    match json.decode[T](text) {
+        ok(_) => console.println("read")
+        err(error) => said("{error}")
+    }
+}
+
+fn fromYaml[T: serialization.Decode](text: String) {
+    match yaml.decode[T](text) {
+        ok(_) => console.println("read")
+        err(error) => said("{error}")
+    }
+}
+
+fn fromToml[T: serialization.Decode](text: String) {
+    match toml.decode[T](text) {
+        ok(_) => console.println("read")
+        err(error) => said("{error}")
+    }
+}
+
+fn fromXml[T: serialization.Decode](text: String) {
+    match xml.decode[T](text) {
+        ok(_) => console.println("read")
+        err(error) => said("{error}")
+    }
+}
+
+fn fromPack[T: serialization.Decode, V: serialization.Encode](value: V) {
+    match messagepack.decode[T](messagepack.encode(value)) {
+        ok(_) => console.println("read")
+        err(error) => said("{error}")
+    }
+}
+
+fn main() {
+    fromJson[Pin]("4242")
+    fromJson[Pin]("-4242")
+    fromJson[Pin]("4242.5")
+    fromJson[Pin]("4242e5")
+    fromJson[Pin]("\"hunter2\"")
+    fromJson[Count]("-4242")
+    fromJson[Total]("42424242424242424242424242")
+    fromJson[Part]("4242")
+    fromJson[Part]("-4242")
+    fromJson[Rate]("\"hunter2\"")
+    fromJson[Big]("4242.5")
+    fromJson[Big]("\"hunter2\"")
+    fromJson[Price]("\"hunter2\"")
+    fromJson[Wait]("\"hunter2\"")
+    fromJson[When]("\"hunter2\"")
+    fromJson[Id]("\"hunter2\"")
+    fromJson[Raw]("\"hunter-2!\"")
+    fromJson[State]("\"hunter2\"")
+    fromJson[Pin | Wait]("4242")
+    match json.number("\"hunter2\"") {
+        ok(_) => console.println("read")
+        err(error) => said("{error}")
+    }
+    console.println("-- yaml")
+    fromYaml[Pin]("4242")
+    fromYaml[Pin]("4242.5")
+    fromYaml[Total]("!!int hunter2")
+    fromYaml[Rate]("-.inf")
+    fromYaml[State]("hunter2")
+    console.println("-- toml")
+    fromToml[Map[String, Pin]]("a = 4242")
+    fromToml[Map[String, Pin]]("a = 4242.5")
+    fromToml[Map[String, When]]("a = 4242-12-25")
+    console.println("-- xml")
+    fromXml[Pin]("<a>4242</a>")
+    fromXml[Pin]("<a>hunter2</a>")
+    fromXml[Rate]("<a>hunter2</a>")
+    fromXml[Flag]("<a><on>hunter2</on></a>")
+    fromXml[When]("<a>hunter2</a>")
+    fromXml[State]("<a>hunter2</a>")
+    fromXml[Wait]("<a>my&hunter2;</a>")
+    fromXml[Wait]("<a>my&#4242424242;</a>")
+    console.println("-- messagepack")
+    fromPack[Pin, Int](4242)
+    fromPack[Pin, Float](4242.0)
+    fromPack[Part, Int](-4242)
+    fromPack[Ratio, Float](4242.0e300)
+    fromPack[State, String]("hunter2")
+}
+
+// expect-stdout: expected an integer that fits `Int8` (-128 to 127), found a larger number at $ (line 1, column 5)
+// expect-stdout: expected an integer that fits `Int8` (-128 to 127), found a smaller number at $ (line 1, column 6)
+// expect-stdout: expected an integer that fits `Int8` (-128 to 127), found one with decimals at $ (line 1, column 7)
+// expect-stdout: expected an integer that fits `Int8` (-128 to 127), found one with an exponent at $ (line 1, column 7)
+// expect-stdout: expected an integer, found a string at $ (line 1, column 10)
+// expect-stdout: expected an integer that fits `UInt` (0 to 18446744073709551615), found a smaller number at $ (line 1, column 6)
+// expect-stdout: expected an integer that fits `Int` (-9223372036854775808 to 9223372036854775807), found a larger number at $ (line 1, column 27)
+// expect-stdout: expected a byte, from 0 to 255, found a larger number at $ (line 1, column 5)
+// expect-stdout: expected a byte, from 0 to 255, found a smaller number at $ (line 1, column 6)
+// expect-stdout: expected a number, found a string at $ (line 1, column 10)
+// expect-stdout: expected an integer, as digits with no decimals or exponent at $ (line 1, column 7)
+// expect-stdout: expected an integer, as digits with no decimals or exponent at $ (line 1, column 10)
+// expect-stdout: expected a decimal, as `12.50` at $ (line 1, column 10)
+// expect-stdout: expected a duration, as `1h30m`, `1.5s` or `250ms`, found text that is not one at $ (line 1, column 10)
+// expect-stdout: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $ (line 1, column 10)
+// expect-stdout: a UUID is written `8-4-4-4-12` in hexadecimal at $ (line 1, column 10)
+// expect-stdout: expected bytes as base64, found text that is not at $ (line 1, column 12)
+// expect-stdout: unknown variant of `Status`, which has `Active`, `in progress`, `Closed` at $ (line 1, column 10)
+// expect-stdout: expected an integer that fits `Int8` (-128 to 127), found a larger number at $ (line 1, column 5)
+// expect-stdout: expected a JSON number, found a string at $ (line 1, column 10)
+// expect-stdout: -- yaml
+// expect-stdout: expected an integer that fits `Int8` (-128 to 127), found a larger number at $ (line 1, column 1)
+// expect-stdout: expected an integer that fits `Int8` (-128 to 127), found a floating-point number at $ (line 1, column 1)
+// expect-stdout: a value tagged `!!int` is not one at $ (line 1, column 7)
+// expect-stdout: a number is not finite at $ (line 1, column 1)
+// expect-stdout: unknown variant of `Status`, which has `Active`, `in progress`, `Closed` at $ (line 1, column 1)
+// expect-stdout: -- toml
+// expect-stdout: expected an integer that fits `Int8` (-128 to 127), found a larger number at $.a (line 1, column 5)
+// expect-stdout: expected an integer that fits `Int8` (-128 to 127), found a floating-point number at $.a (line 1, column 5)
+// expect-stdout: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at $.a (line 1, column 5)
+// expect-stdout: -- xml
+// expect-stdout: expected an integer that fits `Int8` (-128 to 127), found text that is not one at /a (line 1, column 1)
+// expect-stdout: expected an integer that fits `Int8` (-128 to 127), found text that is not one at /a (line 1, column 1)
+// expect-stdout: expected a number, found text at /a (line 1, column 1)
+// expect-stdout: expected a boolean, found text at /a (line 1, column 1)
+// expect-stdout: expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one at /a (line 1, column 1)
+// expect-stdout: unknown variant of `Status`, which has `Active`, `in progress`, `Closed` at /a (line 1, column 1)
+// expect-stdout: this is not an entity XML defines: write `&amp;` for `&` itself; only `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and numbers, as `&#233;`, are read (line 1, column 6)
+// expect-stdout: the number of a reference is not one of a character (line 1, column 6)
+// expect-stdout: -- messagepack
+// expect-stdout: expected an integer that fits `Int8` (-128 to 127), found a larger number at $
+// expect-stdout: expected an integer that fits `Int8` (-128 to 127), found a floating-point number at $
+// expect-stdout: expected a byte, from 0 to 255, found a smaller number at $
+// expect-stdout: expected a number that fits `Float32`, found one out of its range at $
+// expect-stdout: unknown variant of `Status`, which has `Active`, `in progress`, `Closed` at $

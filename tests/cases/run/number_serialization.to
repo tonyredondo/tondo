@@ -31,7 +31,7 @@ fn main(): Unit ! json.JsonError {
 
 // expect-stdout: {"trace":340282366920938463463374607431768211455,"span":18446744073709551615,"small":-5,"ratio":0.1,"delta":-170141183460469231731687303715884105728}
 // expect-stdout: true 18446744073709551615 -5 0.1 true
-// expect-stdout: err(256 is not an integer that fits `UInt8` at $ (line 1, column 4)) ok(-128) ok(18446744073709551615)
+// expect-stdout: err(expected an integer that fits `UInt8` (0 to 255), found a larger number at $ (line 1, column 4)) ok(-128) ok(18446744073709551615)
 // expect-stdout: ok(true) ok(true)
 // expect-stdout: ok(18446744073709551615)
 // expect-stdout: err(18446744073709551615 does not fit in TOML, whose integers have 64 bits with a sign at $.big)

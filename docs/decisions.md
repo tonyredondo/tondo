@@ -20194,3 +20194,27 @@ field or element, for one inside an option, in a map's key or inside another
 newtype. JSON does by design, as it carries the value. The rest has its line in
 [what is pending](pending.md). The input that breaks a fuzz test is shown whole:
 it is generated, and whoever reads it has to be able to run it again.
+
+## No error of a decoder quotes the value
+
+`json.decode` said "4242 is not an integer that fits `Int8`", also of a
+`@secret` type, and so did the decoders of dates, durations, decimals and
+variants, XML of any text it could not read, and YAML of a tagged one. An error
+goes to a log, or to whoever sent a request. The specification says of a
+`JsonError` that it does not copy the value of a field (14.10), and now no
+decoder does, for any type: what decodes a number does not know what type it is
+for, and a rule only for secret types would hold until one was forgotten.
+
+The error says what was expected, with the bounds of the type, what is wrong,
+as "a larger number", "one with decimals" or "text that is not one", and where.
+A variant's name is the value of an enum, so an unknown one is not repeated:
+the error lists those there are. The name of an unknown field stays, as it is
+the document's shape, and so do the names of XML's elements and attributes.
+
+The path of the error names the keys that lead to the value, those of a map too,
+and the name of a variant that carries data, which is a key: without them it
+would not say where. A key given twice is told by the path alone.
+
+Refused: to quote the value unless its type is secret. It takes a flag through
+every `Source`, or a second trait, for a text that helps little, as the line and
+the column say where to look.

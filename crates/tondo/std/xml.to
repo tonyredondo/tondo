@@ -518,7 +518,7 @@ fn Scanner.reference(mut self, until: Int): String ! XmlError {
         _ if entity.startsWith("#x") => self.numbered(entity.removePrefix("#x"), 16)?
         _ if entity.startsWith("#") => self.numbered(entity.removePrefix("#"), 10)?
         _ => fail self.error(
-            "`&{entity};` is not an entity XML defines: only `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and numbers, as `&#233;`, are read",
+            "this is not an entity XML defines: write `&amp;` for `&` itself; only `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and numbers, as `&#233;`, are read",
         )
     }
     self.at = semicolon + 1
@@ -529,7 +529,7 @@ fn Scanner.numbered(self, digits: String, radix: Int): String ! XmlError {
     let code = Int.parse(digits, radix: radix) ?? -1
     match Char.from(code) {
         some(c) if code > 0 => "{c}"
-        _ => fail self.error("`{digits}` is not the number of a character")
+        _ => fail self.error("the number of a reference is not one of a character")
     }
 }
 

@@ -55,7 +55,7 @@ fn main() {
 // expect-stdout: tri 1 1 some(red)
 // expect-stdout: expected an integer, found a string at $.points[1].x (line 1, column 54)
 // expect-stdout: expected a string, found a number at $["fill color"] (line 1, column 44)
-// expect-stdout: duplicate key "x" at $.x (line 1, column 14)
+// expect-stdout: duplicate key at $.x (line 1, column 14)
 // expect-stdout: 2 3
 // expect-stdout: 1 2
-// expect-stdout: duplicate key "k7" at $.k7 (line 1, column 223)
+// expect-stdout: duplicate key at $.k7 (line 1, column 223)

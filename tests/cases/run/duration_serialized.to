@@ -49,5 +49,5 @@ fn main(): !json.JsonError {
 // expect-stdout: {"name":"a","took":"2562047h47m16.854775807s","limit":null} true
 // expect-stdout: {"name":"a","took":"0s","limit":null} true
 // expect-stdout: 2m3.5s some(1h0m0s)
-// expect-stdout: `soon` is not a duration: write it as `1h30m`, `1.5s` or `250ms` at $.took (line 1, column 29)
+// expect-stdout: expected a duration, as `1h30m`, `1.5s` or `250ms`, found text that is not one at $.took (line 1, column 29)
 // expect-stdout: expected a duration, as `1h30m` or `250ms`, found a number at $.took (line 1, column 24)

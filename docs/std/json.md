@@ -53,7 +53,7 @@ fn main(): !json.JsonError {
 Write the manual, true, some(2026-12-01), [docs]
 {"title":"Write the manual","status":"Done","due_on":"2026-12-01","tags":["docs"]}
 missing field `title` at $ (line 1, column 19)
-unknown variant `Paused` of `Status` at $.status (line 1, column 34)
+unknown variant of `Status`, which has `in_progress`, `Done` at $.status (line 1, column 34)
 expected a string, found a number at $.title (line 1, column 12)
 ```
 
@@ -63,7 +63,7 @@ expected a string, found a number at $.title (line 1, column 12)
   `@ignore` leaves a field out, and `@omitNone` writes nothing for a `none`
   where `null` would be written.
 - A value of the wrong type is an error that says where: the path, the
-  line and the column.
+  line and the column. It never quotes the value, which may be secret.
 - `@validate` rules on a field are checked by `decode`
   ([`std.validate`](validate.md)).
 - The same types read and write [YAML](yaml.md), [TOML](toml.md),

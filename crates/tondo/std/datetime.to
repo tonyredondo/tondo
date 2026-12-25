@@ -119,7 +119,7 @@ impl serialization.Decode for __time.Duration {
             ok(value) => value
             err(_) => fail input.failure(
                 serialization.ErrorKind.Type,
-                "`{text}` is not a duration: write it as `1h30m`, `1.5s` or `250ms`",
+                "expected a duration, as `1h30m`, `1.5s` or `250ms`, found text that is not one",
             )
         }
     }
@@ -195,7 +195,7 @@ impl serialization.Decode for __time.DateTime {
             ok(value) => value
             err(_) => fail input.failure(
                 serialization.ErrorKind.Type,
-                "`{text}` is not a date and time from 1678 to 2261",
+                "expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one",
             )
         }
     }
@@ -436,7 +436,7 @@ impl serialization.Decode for ZonedDateTime {
             }
             err(_) => fail input.failure(
                 serialization.ErrorKind.Type,
-                "`{text}` is not a date and time from 1678 to 2261",
+                "expected a date and time from 1678 to 2261, as `2026-12-25T10:30:00Z`, found text that is not one",
             )
         }
     }

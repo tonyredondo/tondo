@@ -1182,9 +1182,10 @@ impl Generator<'_> {
                 ast::TypeBody::Opaque => unreachable!("extern types are not derived"),
             },
             ast::Item::Enum(e) => {
-                let unknown = format!(
-                    "fail __input.failure({s}.ErrorKind.Type, \"unknown variant `{{__variant}}` of `{name}`\")"
-                );
+                // The name it met is the value, which no error gives.
+                let names: Vec<String> = e.variants.iter().map(|v| format!("`{}`", variant_wire(v))).collect();
+                let message = format!("unknown variant of `{name}`, which has {}", names.join(", "));
+                let unknown = format!("fail __input.failure({s}.ErrorKind.Type, {})", literal(&message));
                 out.push_str("        match __first {\n");
                 out.push_str(&format!(
                     "            {s}.Event.Untyped(__untyped) => {s}.Decode.decode[{target}](__input, {s}.Event.Text(__untyped))?\n"

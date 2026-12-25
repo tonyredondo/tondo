@@ -135,12 +135,12 @@ fn main(): !json.JsonError {
 // expect-stdout: 2 some(next) /2 /3 2.5
 // expect-stdout: <Page><links rel="next">/2</links><links>/3</links><score>2.5</score></Page>
 // expect-stdout: missing field `views` at /rss/channel/item (line 1, column 43)
-// expect-stdout: expected an integer that fits `Int`, found `many` at /item (line 1, column 1)
+// expect-stdout: expected an integer that fits `Int` (-9223372036854775808 to 9223372036854775807), found text that is not one at /item (line 1, column 1)
 // expect-stdout: note some(Ada) none Café & tea <raw>  1
 // expect-stdout: <x:body>Café &amp; tea &lt;raw&gt; </x:body>
 // expect-stdout: `</a>` closes `<b>`: write `</b>` (line 1, column 10)
 // expect-stdout: the attribute `x` is twice in `<a>` (line 1, column 10)
-// expect-stdout: `&secret;` is not an entity XML defines: only `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and numbers, as `&#233;`, are read (line 1, column 4)
+// expect-stdout: this is not an entity XML defines: write `&amp;` for `&` itself; only `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and numbers, as `&#233;`, are read (line 1, column 4)
 // expect-stdout: `<a>` does not end: close it with `</a>` (line 1, column 1)
 // expect-stdout: expected nothing after the root element (line 1, column 5)
 // expect-stdout: expected a name (line 1, column 4)

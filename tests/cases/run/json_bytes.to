@@ -26,4 +26,4 @@ fn main(): !json.JsonError {
 // expect-stdout: {"kind":7,"data":[104,105]}
 // expect-stdout: 7 hi
 // expect-stdout: "aGk="
-// expect-stdout: 256 is not a byte, from 0 to 255 at $[2] (line 1, column 13)
+// expect-stdout: expected a byte, from 0 to 255, found a larger number at $[2] (line 1, column 13)
