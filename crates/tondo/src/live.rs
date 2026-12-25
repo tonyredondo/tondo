@@ -811,15 +811,15 @@ fn manifest_of(
     Ok((live, manifest))
 }
 
-/// `goto`: the move of the stopped frame at `place`, `file:line in
-/// function`, to the statement at `line` of its function, as the runtime's
-/// `goto` takes it, in hexadecimal; or why it does not go there.
+/// `goto`: has the stopped frame at `place`, `file:line in function`, go on
+/// at the statement at `line` of its function, by the move the runtime's
+/// `goto` takes, in hexadecimal; its answer, or why it does not go there.
 pub fn goto(
     pid: u32,
     ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>,
     place: &str,
     line: u64,
-) -> Result<String, String> {
+) -> Result<serde_json::Value, String> {
     let (live, mut manifest) = manifest_of(pid, ask)
         .map_err(|e| format!("{e}: a frame goes to another line in a live build, debugged with --live"))?;
     let stopped = "the program runs: `pause` stops it, or a breakpoint";
@@ -831,13 +831,20 @@ pub fn goto(
     };
     let slot = manifest["slots"][identity.as_str()].as_u64().ok_or(format!("`{function}` has no slot"))?;
     let (bytes, gone) = osr::goto(entry, slot as u32, from, line)?;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let answer = ask(&format!("goto {line} {hex}"))?;
+    if let Some(error) = answer["error"].as_str() {
+        return Err(error.to_string());
+    }
+    // Only a frame that goes gives away what it takes there.
     if !gone.is_empty() {
         let gone: Vec<_> = gone.into_iter().map(|key| (identity.clone(), key)).collect();
         osr::mark_gone(&mut manifest["points"], &gone);
         let file = process_manifest(live["build"].as_str().unwrap_or_default(), pid, &live);
-        std::fs::write(&file, manifest.to_string()).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        std::fs::write(&file, manifest.to_string())
+            .map_err(|e| format!("the frame goes to line {line}, but {} cannot be written: {e}", file.display()))?;
     }
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(answer)
 }
 
 /// `call`: what `expression` gives in the stopped frame at `place`, `file:line

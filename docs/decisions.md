@@ -19419,8 +19419,14 @@ runs the rest of this one first, with what it does; and to leave out why it
 refuses, as the line may look like any other. That a frame restarts in the
 middle of a statement stays in docs/pending.md.
 
-`a_frame_restarts_only_where_a_statement_starts` and
-`a_task_that_waits_in_a_call_does_not_restart` hold it.
+`goto` moves the frame by the same answer, so it was lost at the same places,
+with a stop told at the line asked for. It refuses there as `restart` does; and
+what the move gives away is marked in the build's manifest once the program
+takes the move, not before.
+
+`a_frame_restarts_only_where_a_statement_starts`,
+`a_task_that_waits_in_a_call_does_not_restart` and
+`a_frame_goes_to_another_line_only_from_where_a_statement_starts` hold it.
 
 ## A block's wait for its tasks ends with a cancel
 

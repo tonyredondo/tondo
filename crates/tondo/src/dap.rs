@@ -1633,9 +1633,9 @@ fn handle(
             let stack = program.ask(&format!("stack {task}"))?;
             let place = stack["stack"][0].as_str().unwrap_or_default().to_string();
             let pid = program.pid;
-            let hex = crate::live::goto(pid, &mut |request| program.answer(request), &place, line)?;
+            crate::live::goto(pid, &mut |request| program.answer(request), &place, line)?;
             program.forget();
-            program.ask(&format!("goto {line} {hex}")).map(|_| json!({}))
+            Ok(json!({}))
         }
         // Back in the history `record` keeps: a line, or to the last line
         // at a breakpoint.

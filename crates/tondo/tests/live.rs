@@ -3226,6 +3226,85 @@ fn a_task_that_waits_in_a_call_does_not_restart() {
     assert!(lines.iter().any(|l| l.contains("the task is inside a call")), "{lines:#?}");
 }
 
+const RAISES: &str = r#"import std.console
+
+enum Broken {
+    Odd
+}
+
+fn half(n: Int): Int ! Broken {
+    if n % 2 == 1 {
+        fail Broken.Odd
+    }
+    n / 2
+}
+
+fn main() {
+    match half(3) {
+        ok(value) => console.println("ok {value}")
+        err(_) => console.println("failed")
+    }
+}
+"#;
+
+const CALLS: &str = r#"import std.console
+
+fn next(n: Int): Int {
+    n + 1
+}
+
+fn work(n: Int): Int {
+    let first = n
+    console.println("first {first}")
+    let sum = next(first) + next(first)
+    console.println("sum {sum} of {first}")
+    sum
+}
+
+fn main() {
+    console.println("done {work(1)}")
+}
+"#;
+
+/// `commands` on `program` are `refused` once, and tell of `went` stops of a
+/// `goto`.
+fn refuses_once(name: &str, program: &str, commands: &[(&str, &str)], refused: &str, went: usize) {
+    let lines = answers(name, program, commands);
+    let of = |text: &str| lines.iter().filter(|l| l.contains(text)).count();
+    assert_eq!((of(refused), of("\"why\":\"goto\"")), (1, went), "{name}: {lines:#?}");
+}
+
+/// Nor does a frame go to another line but from where a statement starts:
+/// `goto` says so, and tells of no stop there, where the statement panicked,
+/// failed or waits, and in the rest of a line after its call; from the next
+/// line it goes.
+#[test]
+fn a_frame_goes_to_another_line_only_from_where_a_statement_starts() {
+    let waits = "import std.console\n\nfn main() {\n    let (kept, never) = channel[Int](1)\n    console.println(\"on\")\n    \
+                 _ = never.receive()\n    kept.send(1)\n}\n";
+    let refused = "does not move: it moves where one starts, at line";
+    let panics = [("continue", "\"why\":\"panic["), ("goto 15", "}")];
+    let fails = [("catch error", "catch"), ("continue", "\"why\":\"error"), ("goto 8", "}"), ("continue", "exited")];
+    let calls = [
+        ("break work.to:4", "breakpoint"),
+        ("continue", "\"stopped\""),
+        ("delete 1", "deleted"),
+        ("finish", "work.to:10"),
+        ("goto 9", "}"),
+        ("until 11", "work.to:11"),
+        ("goto 9", "\"stopped\""),
+        ("continue", "exited"),
+    ];
+    let held = [("continue", "\"why\":\"panic[P0013]"), ("goto 5", "}"), ("continue", "exited")];
+    let inside = "the task is inside a call, where its frame does not move";
+    std::thread::scope(|scope| {
+        scope.spawn(|| refuses_once("live_goto_panic", MIDDLE, &panics, refused, 0));
+        scope.spawn(|| refuses_once("live_goto_error", RAISES, &fails, refused, 0));
+        scope.spawn(|| refuses_once("live_goto_call", CALLS, &calls, refused, 1));
+        scope.spawn(|| refuses_once("live_goto_waits", waits, &held, inside, 0));
+    });
+}
+
 const RESTARTED: &str = r#"import std.console
 
 fn work(n: Int): Int {

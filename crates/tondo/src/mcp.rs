@@ -3348,8 +3348,8 @@ program as it was, why to the line of whichever function or task changed the val
 (bindings, their parts as user.name or items[i + 1], literals, arithmetic, comparisons, and, or, not, and \
 length(), isEmpty(), isSome(), contains(), which read and never run the program's code), children <path> \
 [<start> <count>], set <target> <expression> (a binding or a part, as user.age or items[i]), stack, frame <n>, \
-tasks, goto <line> (live: the stopped frame goes on at that line), call <expression> (live: one that calls the \
-program's code, run by the stopped task), reload (a program started with `live`: \
+tasks, goto <line> (live: the stopped frame goes on at that line, from where a statement starts), \
+call <expression> (live: one that calls the program's code, run by the stopped task), reload (a program started with `live`: \
 its code as its files are now, even while it is stopped), restart (live: the stopped function returns and is \
 called again with the same arguments, from its start, as its code is now; only where a statement starts); and wait, \
 which waits for a running program to stop. Gives the debugger's answers and events, and what the program printed.",

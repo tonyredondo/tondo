@@ -177,7 +177,8 @@ frame <n>                                       look at frame n of the stack: lo
 task <id>                                       look at another stopped task, from its innermost frame
 tasks                                           where each stopped task is
 reload                                          a live build: its code as its files are now (r)
-goto <line>                                     a live build: the stopped frame goes on at that line of its function
+goto <line>                                     a live build: the stopped frame goes on at that line of its function,
+                                                from where a statement of it starts
 call <expression>                               a live build: what an expression gives that calls the program's
                                                 code, run by the stopped task: total(items), user.describe()
 checkpoints [<ms>]                              a replay: the probes of the copies it keeps; how often it keeps one
@@ -693,9 +694,7 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
                 };
                 let place =
                     ask("stack").ok().and_then(|s| s["stack"][0].as_str().map(String::from)).unwrap_or_default();
-                let moved =
-                    crate::live::goto(pid, &mut ask, &place, line).and_then(|hex| ask(&format!("goto {line} {hex}")));
-                match moved {
+                match crate::live::goto(pid, &mut ask, &place, line) {
                     // Where it goes on, which the debugger tells next.
                     Ok(answer) if answer["running"] == true => {
                         session.show(&answer);

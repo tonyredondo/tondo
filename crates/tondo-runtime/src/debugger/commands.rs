@@ -265,11 +265,10 @@ pub(crate) fn command(line: &str) -> Option<String> {
         "restart" => {
             let Some(stop) = stopped() else { return Some(not_stopped()) };
             let Some(at) = table.sites.get(stop.site) else {
-                let error = match stop.site {
-                    WAITING => "the task is inside a call, where its frame does not restart",
-                    _ => "the program has not started: `continue` starts it",
-                };
-                return Some(format!("{{\"error\":{}}}", quoted(error)));
+                return Some(match stop.site {
+                    WAITING => inside_a_call("restart"),
+                    _ => "{\"error\":\"the program has not started: `continue` starts it\"}".into(),
+                });
             };
             let function = table.functions[at.function].name.clone();
             if !crate::live::on() {
@@ -299,10 +298,9 @@ pub(crate) fn command(line: &str) -> Option<String> {
                         .into(),
                 );
             }
-            // Only where a statement starts does the frame do what its probe
-            // answers.
             if (stop.within || !at.restarts) && !mended {
-                return Some(format!("{{\"error\":{}}}", quoted(&restarts_at(table, at.function))));
+                let lines = |site: &Site| site.gone.get().is_none();
+                return Some(only_where_one_starts(table, at.function, "restart", lines));
             }
             RESTART_TASK.store(stop.task, Ordering::Relaxed);
             RESTART_FRAME.store(stop.frame, Ordering::Relaxed);
@@ -349,6 +347,13 @@ pub(crate) fn command(line: &str) -> Option<String> {
                     "{\"error\":\"a frame goes to another line in a live build: debug the program with --live\"}"
                         .into(),
                 );
+            }
+            match table.sites.get(stop.site) {
+                None => return Some(inside_a_call("move")),
+                Some(at) if stop.within || !at.restarts => {
+                    return Some(only_where_one_starts(table, at.function, "move", |_| true));
+                }
+                Some(_) => {}
             }
             let (line, hex) = rest.split_once(' ').unwrap_or((rest, ""));
             let bytes: Option<Vec<u8>> = (0..hex.len())
@@ -1771,10 +1776,16 @@ pub(super) fn event_breakpoint(table: &Table, text: &str) -> String {
     format!("{{\"breakpoint\":{{\"id\":{id},\"on\":{}}}}}", quoted(text.trim()))
 }
 
-/// Why a frame of `function` does not restart in the middle of a statement,
-/// and the lines where it does.
-fn restarts_at(table: &Table, function: usize) -> String {
-    let starts = |site: &&Site| site.function == function && site.restarts && site.gone.get().is_none();
+/// Why a frame does not `act`, as restart, with its task inside a call it made.
+fn inside_a_call(act: &str) -> String {
+    format!("{{\"error\":\"the task is inside a call, where its frame does not {act}\"}}")
+}
+
+/// Why a frame of `function` does not `act`, as restart, in the middle of a
+/// statement, whose code does not do what the debugger answers its probes; and
+/// the lines where it does, those of the sites that `can`.
+fn only_where_one_starts(table: &Table, function: usize, act: &str, can: impl Fn(&Site) -> bool) -> String {
+    let starts = |site: &&Site| site.function == function && site.restarts && can(site);
     let mut lines: Vec<u32> = table.sites.iter().filter(starts).map(|site| site.line).collect();
     lines.sort_unstable();
     lines.dedup();
@@ -1783,17 +1794,17 @@ fn restarts_at(table: &Table, function: usize) -> String {
         run => format!("{}–{}", run[0], run[run.len() - 1]),
     });
     let runs = runs.collect::<Vec<_>>().join(", ");
-    let at = match lines.as_slice() {
+    let why = match lines.as_slice() {
         [] => {
-            return "the frame has no line where it can restart: step out of it with `finish`, and restart its caller"
-                .into();
+            format!("the frame has no line where it can {act}: step out of it with `finish`, and {act} its caller")
         }
-        [_] => "line",
-        _ => "lines",
+        lines => format!(
+            "the frame is in the middle of a statement, where it does not {act}: it {act}s where one starts, at line{} \
+             {runs}",
+            if lines.len() == 1 { "" } else { "s" }
+        ),
     };
-    format!(
-        "the frame is in the middle of a statement, where it does not restart: it restarts where one starts, at {at} {runs}"
-    )
+    format!("{{\"error\":{}}}", quoted(&why))
 }
 
 pub(super) fn quoted(text: &str) -> String {
