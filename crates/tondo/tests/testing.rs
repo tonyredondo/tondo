@@ -5732,17 +5732,22 @@ fn an_order_with_thousands_of_tasks_that_can_run() {
     assert_eq!(status, 0, "{stdout}{stderr}");
 }
 
-/// Tasks that all wait for the same channel, which closes.
-const WOKEN: &str = "fn waits(ready: Sender[Int], gate: Receiver[Int]) {
+/// Tasks that all wait for the same channel, which closes, and then add to the
+/// same atomic.
+const WOKEN: &str = "import std.sync
+
+fn waits(ready: Sender[Int], gate: Receiver[Int], total: sync.Atomic[Int]) {
     ready.send(1)
     _ = gate.receive()
+    _ = total.add(1)
 }
 
 test allAtOnce {
+    let total = sync.Atomic(0)
     let (ready, came) = channel[Int](1)
     let (open, gate) = channel[Int](1)
     let jobs = for _ in 0..14000 {
-        let job = spawn waits(ready.copy(), gate)
+        let job = spawn waits(ready.copy(), gate, total)
         _ = came.receive()
         job
     }
@@ -5750,6 +5755,7 @@ test allAtOnce {
     for job in jobs {
         job.wait()
     }
+    assert(total.load() == 14000)
 }
 ";
 
@@ -5777,7 +5783,7 @@ fn tondo_measured(dir: &Path, args: &[&str]) -> (String, i32, i64) {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_orders_of_a_long_test_take_little_memory() {
-    let dir = project("order-memory", &format!("{ADDS}\ntest long {{\n    adds(1000)\n}}\n"));
+    let dir = project("order-memory", &format!("{ADDS}\ntest long {{\n    adds(5000)\n}}\n"));
     let (said, status, most) = tondo_measured(&dir, &["test", "--schedules", "all:10"]);
     assert_eq!(status, 0, "{said}");
     assert!(said.contains("long: 10 orders, not all of them: `--schedules all:<n>` tries more"), "{said}");
@@ -5789,7 +5795,7 @@ fn the_orders_of_a_long_test_take_little_memory() {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_order_with_more_steps_than_a_run_may_say_is_told_of() {
-    let ends = "test ends {\n    adds(100_000)\n}\n\ntest fails {\n    adds(100_000)\n    assert(1 > 2)\n}\n";
+    let ends = "test ends {\n    adds(400_000)\n}\n\ntest fails {\n    adds(400_000)\n    assert(1 > 2)\n}\n";
     let dir = project("order-endless", &format!("{ADDS}\n{ends}"));
     let (said, status, most) = tondo_measured(&dir, &["test", "--schedules", "all:1"]);
     assert_eq!(status, 1, "{said}");
@@ -5953,6 +5959,26 @@ fn an_order_lets_every_task_and_arm_go() {
         let (stdout, stderr, status) = tondo(&dir, &args);
         assert_eq!(status, 0, "{schedules:?}: {stdout}{stderr}");
     }
+}
+
+/// To add to an atomic is one step, so that three tasks that do have as many
+/// orders as ways to come one after another. As a reading and a writing it had
+/// 209, and thousands of tasks took the square of their number.
+#[test]
+fn an_atomic_is_added_to_in_one_step() {
+    let tests = "import std.sync
+
+test threeAdd {
+    let total = sync.Atomic(0)
+    let jobs = [spawn total.add(1), spawn total.add(1), spawn total.add(1)]
+    let seen = for job in jobs { job.wait() }
+    assert(seen.sorted() == [1, 2, 3])
+}
+";
+    let dir = project("order-adds", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "all"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("threeAdd: 6 orders, all that differ"), "{stdout}");
 }
 
 /// Only orders that turn around two steps that touch the same thing are

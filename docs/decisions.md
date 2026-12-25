@@ -19555,3 +19555,12 @@ one held from outside; only what changes the values in place does.
 `a_reload_converts_nothing_that_the_end_of_a_task_frees` holds it, and a runtime
 that checks itself stops at a task that ended with its contexts.
 `context_end_waits` holds the wait, and a dump during it.
+
+## `add` of an `Atomic` is one step of an order
+
+While orders were explored, `add` read as `load` does, which gives way after it,
+and wrote as `compareExchange` does, which gives way before it. So of the tasks
+that add to the same cell all read it before the first wrote, and all but that
+one began again: 4,000 of them took 11 s in one order, and 14,000 more than the
+60 s of a test. It gives way once now, before it reads and writes in one step, as
+no task can come in between: three tasks that add have six orders.

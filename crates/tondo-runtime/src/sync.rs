@@ -1221,23 +1221,25 @@ pub unsafe extern "C" fn tondo_rt_atomic_add(
     let (low, high) =
         if signed != 0 { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) };
     let delta = decode(delta);
-    loop {
-        let current = unsafe { tondo_rt_atomic_load(object, width) };
+    let next = |current: u64| {
         let next = decode(current) + delta;
-        if next < low || next > high {
-            let name = match (signed != 0, bits) {
-                (true, 64) => "Int".to_string(),
-                (true, _) => format!("Int{bits}"),
-                (false, _) => format!("UInt{bits}"),
-            };
-            let message =
-                format!("the atomic {} + {} does not fit in {name} ({low} to {high})", decode(current), delta);
-            super::raise(5, &message, location);
-            return current;
-        }
-        let next = next as u64 & (u64::MAX >> (64 - bits));
-        if unsafe { tondo_rt_atomic_exchange(object, width, current, next) } == current {
-            return next;
-        }
-    }
+        (low..=high).contains(&next).then_some(next as u64 & (u64::MAX >> (64 - bits)))
+    };
+    // One step: nothing gives way between its reading and its writing, or of
+    // the tasks that add to the same cell each would do it again for each other.
+    let seen = word!(object, width, |a| {
+        let (Ok(seen) | Err(seen)) =
+            a.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |seen| next(seen as _).map(|next| next as _));
+        seen
+    });
+    next(seen).unwrap_or_else(|| {
+        let name = match (signed != 0, bits) {
+            (true, 64) => "Int".to_string(),
+            (true, _) => format!("Int{bits}"),
+            (false, _) => format!("UInt{bits}"),
+        };
+        let message = format!("the atomic {} + {} does not fit in {name} ({low} to {high})", decode(seen), delta);
+        super::raise(5, &message, location);
+        seen
+    })
 }
