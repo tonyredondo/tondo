@@ -20524,3 +20524,13 @@ library's package, and every module of it was then missing: tens of errors in
 alone, so its package is called `script` there and the file may have any name. A
 package can be imported, so one called `std` is refused, where it is made and
 where it is read.
+
+## A type of more than 2 GiB is an error that names it
+
+A type stores its fields in itself, so records of a few fields, each of the one
+before, double or worse at each step, and thirty of them pass what 32 bits
+hold. The size was cut to them without a word, and the build most often ended
+with `ImplLimitExceeded`. An offset reaches 2 GiB, so a size past that is now an
+error with the type's name, and what to write: one of its fields in an `Array`.
+The build finds it as it lays the types out and ends there, whatever was made of
+the rest.

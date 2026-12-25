@@ -2606,6 +2606,24 @@ fn main() {
     }
 }
 
+/// A type stores its fields in itself, so a few of them in one another reach
+/// a size that no offset holds: the build names the type, where it went on
+/// with the size cut to 32 bits.
+#[test]
+fn a_type_too_large_is_named() {
+    let dir = scratch("too-large");
+    let mut source = String::from("type A0 = {\n    a: Int\n    b: Int\n}\n");
+    for depth in 1..32 {
+        let part = depth - 1;
+        source += &format!("\ntype A{depth} = {{\n    a: A{part}?\n    b: A{part}?\n}}\n");
+    }
+    source += "\nfn main() {\n    _ = A31 { a: none, b: none }\n}\n";
+    std::fs::write(dir.join("main.to"), source).unwrap();
+    let (_, stderr, status) = tondo(&dir, &["build", "main.to"]);
+    assert_ne!(status, 0);
+    assert!(stderr.contains("a value of `A26?`") && stderr.contains("takes more than 2 GiB"), "{stderr}");
+}
+
 /// The standard library's name is not given to a package, which would hide it;
 /// a file alone may have it, as nothing imports one (`named/std.to`).
 #[test]

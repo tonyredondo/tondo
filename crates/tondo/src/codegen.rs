@@ -360,6 +360,17 @@ pub struct Options<'o> {
 
 /// Compiles the program to an object file.
 pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options: Options) -> Result<Vec<u8>, String> {
+    let built = generate(program, bodies, sources, options);
+    match program.types.too_large.get() {
+        Some(&ty) => Err(format!(
+            "a value of `{}` takes more than 2 GiB, as a type stores its fields in itself: keep one of them in an `Array`, which holds its elements apart",
+            program.types.display(ty)
+        )),
+        None => built,
+    }
+}
+
+fn generate(program: &Program, bodies: &[Body], sources: &SourceMap, options: Options) -> Result<Vec<u8>, String> {
     let building = crate::times::part("IR");
     let Options { meta, debug, target, cpu, mut live, coverage, fuzz, roots, logpoints } = options;
     let mut flags = settings::builder();
@@ -1524,6 +1535,19 @@ impl<'t> Shapes<'t> {
         }
     }
 
+    /// The size of a `ty`: past what an offset reaches, the build ends with an
+    /// error that names the type, whatever is made of this one.
+    fn bounded(&self, ty: Ty, size: u64) -> u32 {
+        match i32::try_from(size + 15) {
+            // With room to round it up to where the next one may begin.
+            Ok(_) => size as u32,
+            Err(_) => {
+                self.types.too_large.get_or_init(|| ty);
+                8
+            }
+        }
+    }
+
     fn fields(&mut self, container: Ty, components: &[Ty]) -> (Fields, u32, u32) {
         let (mut size, mut align, mut fields) = (0u32, 1u32, Fields::default());
         for &component in components {
@@ -1537,7 +1561,7 @@ impl<'t> Shapes<'t> {
             let offset = size.next_multiple_of(component_align);
             fields.offsets.push(offset);
             fields.boxed.push(boxed);
-            size = offset + component_size;
+            size = self.bounded(container, offset as u64 + component_size as u64);
             align = align.max(component_align);
         }
         (fields, size, align)
@@ -1556,7 +1580,8 @@ impl<'t> Shapes<'t> {
             Layout { size: width.bits() / 8, align: 8, shape: Shape::Scalar }
         } else if let TyKind::CArray(element, count) = *self.types.kind(ty) {
             let element = self.layout(element);
-            Layout { size: element.size * count, align: element.align, shape: Shape::Scalar }
+            let size = self.bounded(ty, element.size as u64 * count as u64);
+            Layout { size, align: element.align, shape: Shape::Scalar }
         } else if let Some(c) = self.types.c_layout(ty) {
             // An `extern type`: C's layout, without padding when packed.
             let (mut size, mut align, mut fields) = (0u32, 1u32, Fields::default());
@@ -1569,7 +1594,7 @@ impl<'t> Shapes<'t> {
                 let offset = if c.union { 0 } else { size.next_multiple_of(component_align) };
                 fields.offsets.push(offset);
                 fields.boxed.push(false);
-                size = size.max(offset + layout.size);
+                size = size.max(self.bounded(ty, offset as u64 + layout.size as u64));
                 align = align.max(component_align);
             }
             let align = align.max(c.align);
@@ -1588,7 +1613,10 @@ impl<'t> Shapes<'t> {
             }
             let payload = tag.bytes().next_multiple_of(payload_align);
             let align = payload_align.max(tag.bytes());
-            let size = if payload_size == 0 { tag.bytes() } else { (payload + payload_size).next_multiple_of(align) };
+            let size = match payload_size {
+                0 => tag.bytes(),
+                _ => self.bounded(ty, (payload as u64 + payload_size as u64).next_multiple_of(align as u64)),
+            };
             Layout { size, align, shape: Shape::Enum { tag, payload, variants: placed } }
         } else {
             let size = match self.class(ty) {
@@ -1726,7 +1754,8 @@ impl<'t> Shapes<'t> {
         let (key, value) = self.map_parts(ty);
         let (key, value) = (self.layout(key), self.layout(value));
         let offset = key.size.next_multiple_of(value.align);
-        ((offset + value.size).next_multiple_of(key.align.max(value.align)), offset)
+        let size = (offset as u64 + value.size as u64).next_multiple_of(key.align.max(value.align) as u64);
+        (self.bounded(ty, size), offset)
     }
 }
 

@@ -622,6 +622,9 @@ pub struct Types {
     /// What these ask of a type, kept; the code generator asks them on
     /// every core.
     reaches: RwLock<HashMap<(Ty, Ty), bool>>,
+    /// A type whose values are larger than code can reach into, which the
+    /// build found as it laid them out.
+    pub too_large: std::sync::OnceLock<Ty>,
     needs_drop: RwLock<HashMap<Ty, bool>>,
     can_cycle: RwLock<HashMap<Ty, bool>>,
     holds_outside: RwLock<HashMap<Ty, bool>>,
@@ -735,6 +738,7 @@ impl Default for Types {
             stopped: false,
             slack: 1,
             reaches: RwLock::default(),
+            too_large: std::sync::OnceLock::new(),
             needs_drop: RwLock::default(),
             can_cycle: RwLock::default(),
             holds_outside: RwLock::default(),
