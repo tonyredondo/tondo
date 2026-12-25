@@ -2,6 +2,7 @@
 //! the diagnostics socket, and their answers in JSON.
 
 use super::*;
+use std::os::fd::IntoRawFd;
 
 /// Attaches the tool on `client` as the debugger: it hears when the
 /// program stops.
@@ -1033,8 +1034,8 @@ pub(super) struct Pipe([i32; 2]);
 
 impl Pipe {
     pub(super) fn new() -> Option<Pipe> {
-        let mut ends = [0; 2];
-        (unsafe { libc::pipe(ends.as_mut_ptr()) } == 0).then_some(Pipe(ends))
+        let (reader, writer) = std::io::pipe().ok()?;
+        Some(Pipe([reader.into_raw_fd(), writer.into_raw_fd()]))
     }
 }
 

@@ -19564,3 +19564,13 @@ that add to the same cell all read it before the first wrote, and all but that
 one began again: 4,000 of them took 11 s in one order, and 14,000 more than the
 60 s of a test. It gives way once now, before it reads and writes in one step, as
 no task can come in between: three tasks that add have six orders.
+
+## The pipes of the tools are not of what a program starts
+
+`tondo test` learns of a Ctrl-C through a pipe, and so does the runtime of each
+program of a signal. Both were made without close-on-exec, so every program that
+a test started had the four ends, and every program that any other started, two:
+a byte written to one of them interrupted the run. The pipes by which a dump and
+the debugger read the values of a copy of the process were made so too, and a
+program started meanwhile kept one open until the dump's time passed. All are
+made with `std::io::pipe` now, which marks them.

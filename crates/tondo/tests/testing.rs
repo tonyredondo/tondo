@@ -5883,6 +5883,33 @@ test starts {
     assert_eq!(status, 0, "{stdout}{stderr}");
 }
 
+/// A program that a test starts gets its input and its output, and none of the
+/// pipes of the runner nor of the runtime: by one of them it could interrupt
+/// the run, and it would hold another open that a dump waits for.
+#[cfg(unix)]
+#[test]
+fn a_program_of_a_test_gets_no_pipe_of_the_tools() {
+    let tests = "import std.process
+
+test starts {
+    let look = \"n=3; while [ $n -lt 60 ]; do [ ! -e /dev/fd/$n ] || echo $n; n=$((n+1)); done\"
+    assert(process.shell(look).output()?.text()? == \"\")
+}
+";
+    let dir = project("test-descriptors", tests);
+    let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+    command.arg("test").current_dir(&dir);
+    // Nor does it get those that this process has from others.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+            (3..1024).for_each(|fd| _ = libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC));
+            Ok(())
+        });
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+}
+
 /// A test past its time whose process answers nothing, as one stopped, says
 /// so by what the system knows of it.
 #[cfg(target_os = "linux")]

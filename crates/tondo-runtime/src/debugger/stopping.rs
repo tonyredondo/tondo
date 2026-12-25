@@ -935,7 +935,7 @@ pub(super) fn rendered(
     locks: std::time::Duration,
 ) -> (Vec<String>, Option<Missing>) {
     use std::io::Read;
-    use std::os::fd::FromRawFd;
+    use std::os::fd::{FromRawFd, IntoRawFd};
     let table = table();
     if table.is_none() && DUMP_TABLE.load(Ordering::Relaxed).is_null() {
         return (Vec::new(), None);
@@ -948,12 +948,15 @@ pub(super) fn rendered(
     let mut deadline = std::time::Instant::now() + DUMPING;
     let (mut lines, mut skipped, mut missing) = (Vec::new(), 0, None);
     for _ in 0..BROKEN {
-        let mut ends = [0; 2];
-        if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
-            let why = crate::diagnostics::no_pipe_text(&std::io::Error::last_os_error());
-            missing = Some(Missing::LeftOut(crate::diagnostics::missing_text(why, skipped > 0)));
-            break;
-        }
+        // Not of what the program starts meanwhile, which would keep it open.
+        let ends = match std::io::pipe() {
+            Ok((reader, writer)) => [reader.into_raw_fd(), writer.into_raw_fd()],
+            Err(error) => {
+                let why = crate::diagnostics::no_pipe_text(&error);
+                missing = Some(Missing::LeftOut(crate::diagnostics::missing_text(why, skipped > 0)));
+                break;
+            }
+        };
         // What the copy takes before its first line or at a free, held
         // while it is made so that it finds them free. A logpoint's copy
         // shows its own frame alone, and waits for none of the lists: what it

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::tasks::wakes::{Did, waiting_on, woken_by};
+use std::os::fd::IntoRawFd;
 
 /// The contexts of a dump's task with a field a `with` set, with those
 /// fields.
@@ -729,10 +730,9 @@ fn leave(reason: &str, message: &str, here: Vec<usize>, stop: bool) -> (String, 
 /// waits for it until `within` has passed, then ends it: its end closes a
 /// pipe, which says so.
 fn in_a_copy(work: impl FnOnce(), within: std::time::Duration) {
-    let mut ends = [0; 2];
-    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
-        return;
-    }
+    // Not of what the program starts meanwhile, which would keep it open.
+    let Ok((reader, writer)) = std::io::pipe() else { return };
+    let ends = [reader.into_raw_fd(), writer.into_raw_fd()];
     match crate::debugger::copy() {
         -1 => unsafe {
             libc::close(ends[0]);

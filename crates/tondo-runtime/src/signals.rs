@@ -8,6 +8,7 @@
 
 use super::tasks::{ChannelObject, SenderObject, tondo_rt_channel_new, tondo_rt_sender_new, tondo_rt_sender_release};
 use super::{ArrayHeader, element};
+use std::os::fd::IntoRawFd;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -375,12 +376,9 @@ pub(crate) fn watch() -> bool {
         return started.watches;
     }
     let _outside = super::replay::Outside::enter();
-    let mut fds = [0; 2];
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return false;
-    }
-    PIPE.store(fds[1], Ordering::Relaxed);
-    let reader = fds[0];
+    let Ok((reader, writer)) = std::io::pipe() else { return false };
+    PIPE.store(writer.into_raw_fd(), Ordering::Relaxed);
+    let reader = reader.into_raw_fd();
     // A thread of the runtime, which a library's end joins.
     let watching = super::tasks::try_spawn_thread(Some(64 * 1024), move || {
         loop {
@@ -442,9 +440,8 @@ pub(crate) fn watch() -> bool {
     } else {
         unsafe {
             libc::close(reader);
-            libc::close(fds[1]);
+            libc::close(PIPE.swap(-1, Ordering::Relaxed));
         }
-        PIPE.store(-1, Ordering::Relaxed);
     }
     started.watches
 }

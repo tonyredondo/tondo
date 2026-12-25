@@ -77,15 +77,9 @@ fn listening() {
         let byte = 1u8;
         unsafe { libc::write(PIPE.load(Ordering::Relaxed), (&raw const byte).cast(), 1) };
     }
-    let mut fds = [0; 2];
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return;
-    }
-    PIPE.store(fds[1], Ordering::Relaxed);
-    let next = move || {
-        let mut byte = 0u8;
-        while unsafe { libc::read(fds[0], (&raw mut byte).cast(), 1) } != 1 {}
-    };
+    let Ok((mut reader, writer)) = std::io::pipe() else { return };
+    PIPE.store(std::os::fd::IntoRawFd::into_raw_fd(writer), Ordering::Relaxed);
+    let mut next = move || while std::io::Read::read_exact(&mut reader, &mut [0]).is_err() {};
     let signal = |signal: i32| {
         for &pid in workers().iter() {
             // The second time, its group: what the worker started.
