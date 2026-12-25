@@ -772,18 +772,32 @@ pub(super) unsafe fn cancel_join(join: *mut JoinObject) {
 /// cancelled task cancels the tasks it still owns (11.15), and so does one
 /// that unwinds from a panic (language 15.9), also when it already waits
 /// here: what ends the wait cancels the task, and the owner stops there, as
-/// after a write whose wait was cut.
+/// after a write whose wait was cut. A panic that waits until C has returned
+/// (`panics::held_by_c`) stops neither: the owner waits on, until the task is
+/// done or something else ends the wait.
 pub(super) unsafe fn finish_owned(join: *mut JoinObject) {
     unsafe {
         if crate::panics::cleaning() || crate::panics::unwinds() {
             return cancel_join(join);
         }
-        while !finish(join, false) {
-            // A live build's reload ends the wait too, which starts again.
-            if !reload_ended_it() {
-                crate::panics::start_noted();
-                return cancel_join(join);
+        let task = current();
+        let lets_go = |on| {
+            if let Some(task) = task.as_mut() {
+                task.lets_go = on;
             }
+        };
+        lets_go(true);
+        let mut done = finish(join, false);
+        // A live build's reload ends the wait too, which starts again.
+        while !done && (reload_ended_it() || only_held_here()) {
+            done = finish(join, false);
+        }
+        if !done {
+            crate::panics::start_noted();
+        }
+        lets_go(false);
+        if !done {
+            cancel_join(join);
         }
     }
 }

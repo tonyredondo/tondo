@@ -19746,24 +19746,73 @@ function again, and the panic stopped at the `recover` once C came back. A
 `qsort` whose comparison panicked gave an array in no order, and the program
 ended with 0.
 
-A `recover` now keeps how many calls of C its task was inside as it was
-entered, and a panic stops there only if the task is inside no more. The
-number is the thread's, which is the task's: a task with a call of C stays on
-its thread, which runs no other. A `recover` inside the function that C called
-stops its panics as any does, however many calls deep.
+A task now counts the functions that C called and that it is inside of, and a
+`recover` keeps that number as it is entered: a panic stops there only if the
+task is inside no more. A `recover` inside the function that C called stops its
+panics as any does, however many calls deep.
+
+The count is the task's and not its thread's. A thread has its own, of the calls
+of C it is inside, and a task with a call of C stays on its thread, so the two
+agree until a panic below C ends the program: the task then leaves its worker
+for good, and the worker goes on with the cleanups of the others. The first form
+of this compared the thread's count, which was left as it was, and their
+`recover`s no longer stopped their panics. The thread's is put right there as
+well, as what a worker runs stays on it while it seems to be in C.
 
 A panic also comes to a task from another: from a wait for it, from a task of
-one of its `recover`s, or past a `recover` that is not its own. In a function
-that C called each of those ends the program too, when what would stop it is
-on the other side of C. For the panic of another task of a `recover` there was
-a choice, to hold it until C came back. It is not taken here, as a wait that
-this panic ended has nothing to give the code after it; a deadline and a cancel
-have the same question, which is open and which this does not touch.
+one of its `recover`s, or past a `recover` that is not its own. What ends the
+program is a panic with no way on but through C. So a wait below C that such a
+panic ended ends it, having nothing to give the code after it. While the
+function that C called goes on, the panic of another task of a `recover` around
+the call waits until C has returned, and the `recover` stops it then: "as soon
+as it can" (15.9), with every answer of C's a true one.
 
-A panic below C is not held for a fix in `tondo run --watch` either: what
-would start again is the call of C.
+The function was not cancelled meanwhile. What needs no wait it does, as a
+`defer` of a cancelled task does, and the tasks that it lets go of, in a `Join`
+or a `Group`, go on to their end. One question answers for all of these
+(`cancel::only_held`), as the first form had each ask whether a panic had come: a
+job that the function let go of was cancelled in silence, and C got what half of
+it had counted. A cancel ends the wait of such a letting go, and so did a panic
+held by C: that wait goes on, whether the panic came before it or comes in it,
+and what else ends it still does: a cancel, a deadline, the panic of a `recover`
+that the function itself entered.
 
-Refused: to look for C's frames by their addresses, as the runtime keeps where
-the first eight calls were made and no more, and a program whose C calls back
-into it may nest deeper. And to have the function that C calls note how many
-`recover`s there were, which every such call would pay.
+Two things are waits here though the task does not park, as the language has
+them: a `swap` or a `compareExchange` that changes nothing (15.9), and
+`tasks.checkpoint()` (11.15), which the library calls too, as once it has read
+JSON from a stream. The panic ends the program there.
+
+Open, for the language to say:
+
+- Whether a wait below C should go on as well, and what a deadline and a cancel
+  do there.
+- A loop that only reads what the task that panicked would have changed.
+  Without C on the stack the panic ends it, at the check after the read. Below C
+  a read is no wait, so the panic waits for C, C for the loop, and the program
+  does not end by itself:
+
+      unsafe fn asked(key: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+          let flag = ffi.fromContext[sync.Atomic[Bool]](key)
+          for not flag.load() {}
+          0
+      }
+
+- A task that the function lets go of, and that waits for what only the task that
+  panicked would have done. Letting go of it waits for its end, as ever, and it
+  has none: the program ends as a deadlock, whose report names the panic that
+  waits, or not at all while another task runs. A `wait()` for the same task is a
+  wait, and ends the program with that panic.
+
+  To end the program at the letting go would end it as well for a task that has
+  only to finish, whose work is part of what C asked for.
+
+Under `tondo run --watch` a panic below C waits for a fix as any other
+(toolchain 7.10), and what starts again is on this side of C: the statement that
+called the function that panicked or, where C called that one, its own. The
+runtime keeps where the first eight calls of C that are in progress were made.
+Deeper than that it cannot tell which frames are on this side, and the panic
+ends the program under `--watch` as well.
+
+Refused: to look for C's frames by their addresses at every panic, as those
+eight calls are all that it keeps, and a program whose C calls back into it may
+nest deeper.

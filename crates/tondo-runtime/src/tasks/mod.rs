@@ -162,6 +162,9 @@ pub(crate) struct Task {
     /// and whether a lock, a channel to receive from or send to, or a task
     /// to finish (`LOCK`…), 0 when it runs.
     blocked_kind: AtomicU8,
+    /// How many functions that C called it is inside, one within another:
+    /// each has frames of C under it, which nothing unwinds.
+    pub(crate) callbacks: u32,
     blocked: AtomicUsize,
     /// Where the set of tasks alive keeps it.
     slot: usize,
@@ -278,6 +281,11 @@ pub(crate) struct Task {
     /// A task of one of its `recover`s ended with a panic, which stops it
     /// as a cancellation would, without cancelling it.
     pub(crate) alarm: AtomicBool,
+    /// The panic of a task of one of its `recover`s ended a wait, or what may
+    /// wait, since the last check: it gave nothing (`ends_early`).
+    pub(crate) ended_early: bool,
+    /// It waits for a task that it lets go of (`join::finish_owned`).
+    lets_go: bool,
     /// The panic it unwinds from: compiled code returns until a `recover`
     /// stops it.
     pub(crate) unwinding: Option<Box<super::panics::Record>>,
@@ -973,6 +981,9 @@ fn new_task(
         expired: false,
         inherited: AtomicU64::new(inherited),
         recovers: Vec::new(),
+        callbacks: 0,
+        ended_early: false,
+        lets_go: false,
         // A task started inside a `recover` belongs to it, until detached.
         owner,
         free: AtomicBool::new(detached),

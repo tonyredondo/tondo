@@ -1,0 +1,88 @@
+// The panic of another task of a `recover`, while C runs a function that goes
+// on, waits until C has returned (language 15.9): C has every answer it asked
+// for, a `recover` inside the function works as ever, and the one around the
+// call then stops the panic.
+
+import std.console
+import std.ffi
+import std.sync
+
+extern fn bsearch(
+    key: Pointer[ffi.Void],
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+): Pointer[ffi.Void]?
+
+type Search = {
+    wanted: Int
+    called: sync.Barrier
+    meets: Receiver[Int]
+    asked: sync.Atomic[Int]
+    stopped: sync.Atomic[Int]
+    met: sync.Atomic[Bool]
+}
+
+/// C gives it the key first, which is the search.
+unsafe fn compares(key: Pointer[ffi.Void], element: Pointer[ffi.Void]): ffi.CInt {
+    let search = ffi.fromContext[Search](key)
+    if search.asked.add(1) == 1 {
+        // The other task waits for this, and panics as soon as it gave its own.
+        _ = search.called.wait()
+        assert(search.meets.receive() == 7)
+    }
+    let inside = recover { panic("inside") }
+    if inside.isErr() {
+        _ = search.stopped.add(1)
+    }
+    let found = element.cast[Int]().read()
+    if search.wanted == found {
+        search.met.store(true)
+        return 0
+    }
+    if search.wanted < found { -1 } else { 1 }
+}
+
+fn fails(called: sync.Barrier, gives: Sender[Int]) {
+    _ = called.wait()
+    gives.send(7)
+    panic("the other task")
+}
+
+fn main() {
+    let count = 1024
+    let values = unsafe { ffi.allocate[Int](count) }
+    for i in 0..count {
+        unsafe { values.offset(i).write(i * 3) }
+    }
+    let called = sync.Barrier(2)
+    let (gives, meets) = channel[Int]()
+    let search = Search {
+        wanted: 3000
+        called
+        meets
+        asked: sync.Atomic(0)
+        stopped: sync.Atomic(0)
+        met: sync.Atomic(false)
+    }
+    let result =
+        recover {
+            let _job = spawn fails(called, gives)
+            unsafe {
+                let key = ffi.context(search)
+                defer ffi.freeContext[Search](key)
+                _ = bsearch(key, values, 1024u64, 8u64, compares)
+            }
+        }
+    match result {
+        ok(_) => console.println("nobody panicked")
+        err(p) => console.println("recovered {p.message}")
+    }
+    console.println("C met it: {search.met.load()}")
+    console.println("stopped inside: {search.stopped.load() == search.asked.load()}")
+}
+
+// expect-stdout: recovered the other task
+// expect-stdout: C met it: true
+// expect-stdout: stopped inside: true

@@ -1,0 +1,155 @@
+// While C runs a function, the panic of another task of the `recover` around
+// the call waits until C has returned (language 15.9), and stops nothing of the
+// function's own: the tasks that it lets go of, in a `Join` or in a `Group`, end
+// as ever, and what needs no wait is done. C has the answer that it asked for.
+// What is the function's own still ends such a wait: the deadline of a `within`
+// that it entered, and the panic of a task of its own `recover`.
+import std.console
+import std.ffi
+import std.sync
+import std.time
+
+extern fn bsearch(
+    key: Pointer[ffi.Void],
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+): Pointer[ffi.Void]?
+
+type Asked = {
+    does: fn(): String
+    began: sync.Barrier
+    panicked: sync.Barrier
+}
+
+fn fails(began: sync.Barrier) {
+    _ = began.wait()
+    panic("the other task")
+}
+
+/// Outside the `recover`, it tells when the other task has ended.
+fn watches(other: Join[Unit], panicked: sync.Barrier) {
+    _ = recover { other.wait() }
+    _ = panicked.wait()
+}
+
+fn meets(barrier: sync.Barrier) {
+    _ = barrier.wait()
+}
+
+/// C gives it the key first.
+unsafe fn called(key: Pointer[ffi.Void], _element: Pointer[ffi.Void]): ffi.CInt {
+    let asked = ffi.fromContext[Asked](key)
+    _ = asked.began.wait()
+    // Letting go of a task waits for its end, which no panic cuts short.
+    if true {
+        let _until = spawn meets(asked.panicked)
+    }
+    console.println(asked.does())
+    0
+}
+
+fn trial(does: fn(): String) {
+    let asked = Asked { does, began: sync.Barrier(2), panicked: sync.Barrier(2) }
+    let result =
+        recover {
+            let other = spawn fails(asked.began)
+            spawn detached watches(other, asked.panicked)
+            unsafe {
+                let key = ffi.context(asked)
+                defer ffi.freeContext[Asked](key)
+                let element = ffi.allocate[Int](1)
+                defer ffi.free(element)
+                _ = bsearch(key, element, 1u64, 8u64, called)
+            }
+        }
+    match result {
+        ok(_) => console.println("nobody panicked")
+        err(p) => console.println("recovered {p.message}")
+    }
+}
+
+/// It gives way at each turn, where a cancel would stop it.
+fn counts(counted: sync.Atomic[Int]) {
+    let cell = sync.Barrier(1)
+    for _ in 0..20 {
+        _ = cell.wait()
+        _ = counted.add(1)
+    }
+}
+
+fn joined(): String {
+    let counted = sync.Atomic(0)
+    if true {
+        let _job = spawn counts(counted)
+    }
+    "the job counted {counted.load()}"
+}
+
+fn grouped(): String {
+    let counted = sync.Atomic(0)
+    if true {
+        var group = Group[Unit]()
+        group.add(spawn counts(counted))
+        group.add(spawn counts(counted))
+    }
+    "the group counted {counted.load()}"
+}
+
+fn free(): String {
+    let cell = sync.Mutex(1)
+    let permits = sync.Semaphore(1)
+    let _permit = permits.acquire()
+    let alone = sync.Barrier(1).wait()
+    let (gives, takes) = channel[Int](1)
+    gives.send(7)
+    "locked {cell.get()}, alone {alone}, took {takes.receive() ?? 0}"
+}
+
+/// The job would wait for ever.
+fn late(): String {
+    let never = sync.Barrier(2)
+    let done =
+        within time.milliseconds(20) {
+            let _job = spawn meets(never)
+        }
+    "too late {done.isErr()}"
+}
+
+fn falls() {
+    panic("inside")
+}
+
+/// The second job, which it lets go of first, would wait for ever.
+fn inside(): String {
+    let never = sync.Barrier(2)
+    let stopped =
+        recover {
+            let _falls = spawn falls()
+            let _waits = spawn meets(never)
+        }
+    match stopped {
+        ok(_) => "nobody panicked inside"
+        err(p) => "stopped {p.message}"
+    }
+}
+
+fn main() {
+    trial(joined)
+    trial(grouped)
+    trial(free)
+    trial(late)
+    trial(inside)
+}
+
+// expect-stdout: the job counted 20
+// expect-stdout: recovered the other task
+// expect-stdout: the group counted 40
+// expect-stdout: recovered the other task
+// expect-stdout: locked 1, alone true, took 7
+// expect-stdout: recovered the other task
+// expect-stdout: too late true
+// expect-stdout: recovered the other task
+// expect-stdout: stopped inside
+// expect-stdout: recovered the other task

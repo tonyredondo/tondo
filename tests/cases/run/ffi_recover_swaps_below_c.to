@@ -1,0 +1,76 @@
+// A function that C called waits on an atomic, with a `swap` that changes
+// nothing, for a task of the `recover` around the call. That task panics, which
+// ends the wait (language 15.9); there is nothing to give C, so the program
+// ends there.
+import std.console
+import std.ffi
+import std.sync
+
+extern fn bsearch(
+    key: Pointer[ffi.Void],
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+): Pointer[ffi.Void]?
+
+type Flags = {
+    began: sync.Barrier
+    panicked: sync.Barrier
+    flag: sync.Atomic[Bool]
+}
+
+fn fails(flags: Flags) {
+    _ = flags.began.wait()
+    panic("before it sets the flag")
+}
+
+/// Outside the `recover`, it tells when the other task has ended.
+fn watches(other: Join[Unit], panicked: sync.Barrier) {
+    _ = recover { other.wait() }
+    _ = panicked.wait()
+}
+
+fn meets(barrier: sync.Barrier) {
+    _ = barrier.wait()
+}
+
+unsafe fn waits(key: Pointer[ffi.Void], _element: Pointer[ffi.Void]): ffi.CInt {
+    let flags = ffi.fromContext[Flags](key)
+    defer console.println("the function ends")
+    _ = flags.began.wait()
+    // Letting go of a task waits for its end, which no panic cuts short.
+    if true {
+        let _until = spawn meets(flags.panicked)
+    }
+    for not flags.flag.swap(false) {}
+    console.println("the flag was set")
+    0
+}
+
+fn main() {
+    defer console.println("main ends")
+    let flags = Flags {
+        began: sync.Barrier(2)
+        panicked: sync.Barrier(2)
+        flag: sync.Atomic(false)
+    }
+    let result =
+        recover {
+            let other = spawn fails(flags)
+            spawn detached watches(other, flags.panicked)
+            unsafe {
+                let element = ffi.allocate[Int](1)
+                _ = bsearch(ffi.context(flags), element, 1u64, 8u64, waits)
+            }
+            console.println("C came back")
+        }
+    match result {
+        ok(_) => console.println("nobody panicked")
+        err(p) => console.println("recovered {p.message}")
+    }
+}
+
+// expect-stdout: the function ends
+// expect-stdout: main ends
+// expect-panic: P0008

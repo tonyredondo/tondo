@@ -4134,6 +4134,172 @@ fn a_panic_waits_for_a_fix() {
     server.stop();
 }
 
+const BELOW_C: &str = r#"import std.console
+import std.ffi
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+fn order(a: Int, b: Int): ffi.CInt {
+    if a == 1 or b == 1 {
+        panic("no order below")
+    }
+    if a < b { -1 } else { 1 }
+}
+
+unsafe fn compares(left: Pointer[ffi.Void], right: Pointer[ffi.Void]): ffi.CInt {
+    let (a, b) = (left.cast[Int]().read(), right.cast[Int]().read())
+    console.println("asked")
+    assert(a != 2 and b != 2)
+    order(a, b)
+}
+
+fn main() {
+    let values = unsafe { ffi.allocate[Int](2) }
+    unsafe {
+        values.write(2)
+        values.offset(1).write(1)
+        qsort(values, 2u64, 8u64, compares)
+        console.println("sorted {values.read()} {values.offset(1).read()}")
+    }
+}
+"#;
+
+/// A panic in a function that C called waits for a fix too, and what starts
+/// again is on this side of C: the function's own statement, or the one that
+/// called the function that panicked. C asks once, and has a true answer.
+#[test]
+fn a_panic_below_c_waits_for_a_fix() {
+    let dir = dir("live_below_c");
+    let file = dir.join("below.to");
+    std::fs::write(&file, BELOW_C).unwrap();
+    let server = Running::start(&dir, &["run", "below.to", "--watch"]);
+    let waits = |server: &Running| {
+        (0..600)
+            .find_map(|_| server.errors.recv_timeout(Duration::from_secs(1)).ok().filter(|l| l.contains("waits here")))
+    };
+    assert_eq!(server.lines.recv_timeout(BUILDING).unwrap(), "asked");
+    assert!(waits(&server).is_some(), "the function that C called did not wait");
+    edit(&file, "a != 2 and b != 2", "a != b");
+    assert!(waits(&server).is_some(), "the function it called did not wait");
+    edit(&file, "a == 1 or b == 1", "a == b");
+    assert_eq!(server.lines.recv_timeout(BUILDING).unwrap(), "sorted 1 2");
+    server.stop();
+}
+
+const LETS_GO_BELOW_C: &str = r#"import std.console
+import std.ffi
+import std.sync
+
+extern fn bsearch(
+    key: Pointer[ffi.Void],
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+): Pointer[ffi.Void]?
+
+type Asked = {
+    began: sync.Barrier
+    panicked: sync.Barrier
+    gate: sync.Barrier
+}
+
+fn fails(began: sync.Barrier) {
+    _ = began.wait()
+    panic("the other task")
+}
+
+fn watches(other: Join[Unit], panicked: sync.Barrier) {
+    _ = recover { other.wait() }
+    _ = panicked.wait()
+}
+
+fn meets(barrier: sync.Barrier) {
+    _ = barrier.wait()
+}
+
+fn letsGo(barrier: sync.Barrier) {
+    let _job = spawn meets(barrier)
+}
+
+unsafe fn called(key: Pointer[ffi.Void], _element: Pointer[ffi.Void]): ffi.CInt {
+    let asked = ffi.fromContext[Asked](key)
+    _ = asked.began.wait()
+    letsGo(asked.panicked)
+    letsGo(asked.gate)
+    console.println("the function ends")
+    0
+}
+
+fn trial(gate: sync.Barrier): String {
+    let asked = Asked { began: sync.Barrier(2), panicked: sync.Barrier(2), gate }
+    let result =
+        recover {
+            let other = spawn fails(asked.began)
+            spawn detached watches(other, asked.panicked)
+            unsafe {
+                let key = ffi.context(asked)
+                defer ffi.freeContext[Asked](key)
+                let element = ffi.allocate[Int](1)
+                defer ffi.free(element)
+                _ = bsearch(key, element, 1u64, 8u64, called)
+            }
+        }
+    match result {
+        ok(_) => "nobody panicked"
+        err(p) => "recovered {p.message}"
+    }
+}
+
+fn main() {
+    let gate = sync.Barrier(2)
+    let job = spawn trial(gate)
+    for {
+        let line = console.readLine() ?? break
+        console.println(line)
+    }
+    _ = gate.wait()
+    console.println(job.wait())
+}
+"#;
+
+/// A reload that ends the wait of a function that C called, for a task that it
+/// lets go of, leaves nothing for what comes after to take for the panic that
+/// waits until C has returned: the wait is made again, and the function ends.
+#[test]
+fn a_reload_ends_no_letting_go_below_c() {
+    let dir = dir("live_lets_go_below_c");
+    std::fs::write(dir.join("below.to"), LETS_GO_BELOW_C).unwrap();
+    let mut server = Running::with(&dir, &["run", "below.to", "--live"], &WORKERS);
+    assert_eq!(server.answer("a"), "a");
+    let mut tool = Tool::of(&server);
+    // Where it waits, by its line: the first letting go ends once the panic is
+    // there.
+    let waits = |tool: &mut Tool| {
+        common::until("the wait for the second task let go of", || {
+            let report = tool.ask("barrier");
+            assert_eq!(tool.ask("release")["released"], true);
+            let tasks = report["tasks"].as_array().unwrap_or_else(|| panic!("{report}"));
+            let line = LETS_GO_BELOW_C.lines().position(|line| line == "    letsGo(asked.gate)").unwrap() + 1;
+            let here = |task: &&serde_json::Value| {
+                let frames = task["frames"].as_array().map_or(&[][..], Vec::as_slice);
+                task["state"] == "waits" && frames.iter().any(|frame| frame["line"] == line)
+            };
+            tasks.iter().find(here).map(|task| task["id"].clone())
+        })
+    };
+    let id = waits(&mut tool);
+    assert!(tool.ask(&format!("again {id}"))["tasks"].is_array());
+    assert_eq!(waits(&mut tool), id);
+    drop(tool);
+    assert_eq!(server.ended(), ["the function ends", "recovered the other task"]);
+}
+
 /// The deadline of a `within` that passes is no panic to fix: the task goes on
 /// to its `within`, and does not wait at the statement whose wait it ended.
 #[test]

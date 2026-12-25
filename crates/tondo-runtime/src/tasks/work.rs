@@ -1086,6 +1086,9 @@ pub(super) fn deadlock() -> ! {
         report.push_str(&format!("\ntask {task} ended with an error nobody read: {result}"));
         crate::trace::write_stack(&mut report, "it was spawned at", || spawned.iter().copied(), None);
     }
+    for panic in tasks().iter().flat_map(|&t| crate::panics::untaken(unsafe { &*(t as *const Task) })) {
+        report.push_str(&format!("\na panic waits for its recover: {panic}"));
+    }
     let _ = writeln!(std::io::stderr(), "{report}");
     crate::diagnostics::crash_dump(
         "deadlock",

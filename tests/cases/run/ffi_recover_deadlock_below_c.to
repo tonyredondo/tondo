@@ -1,0 +1,73 @@
+// A function that C called lets go of a task of its own, which waits for what
+// a task of the `recover` around the call would have done. That one panicked:
+// its panic waits until C has returned (language 15.9), the function for its own
+// task, and nothing ends that wait. The report of the deadlock names the panic,
+// as it is why.
+import std.console
+import std.ffi
+import std.sync
+
+extern fn bsearch(
+    key: Pointer[ffi.Void],
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+): Pointer[ffi.Void]?
+
+type Flags = {
+    began: sync.Barrier
+    panicked: sync.Barrier
+    never: sync.Barrier
+}
+
+fn needs(flags: Flags) {
+    _ = flags.never.wait()
+}
+
+fn fails(flags: Flags) {
+    _ = flags.began.wait()
+    panic("before it comes to the barrier")
+}
+
+/// Outside the `recover`, it tells when the other task has ended.
+fn watches(other: Join[Unit], panicked: sync.Barrier) {
+    _ = recover { other.wait() }
+    _ = panicked.wait()
+}
+
+fn meets(barrier: sync.Barrier) {
+    _ = barrier.wait()
+}
+
+unsafe fn starts(key: Pointer[ffi.Void], _element: Pointer[ffi.Void]): ffi.CInt {
+    let flags = ffi.fromContext[Flags](key)
+    _ = flags.began.wait()
+    // Letting go of a task waits for its end, which no panic cuts short.
+    if true {
+        let _until = spawn meets(flags.panicked)
+    }
+    let _own = spawn needs(flags)
+    0
+}
+
+fn main() {
+    let flags = Flags { began: sync.Barrier(2), panicked: sync.Barrier(2), never: sync.Barrier(2) }
+    let result =
+        recover {
+            let other = spawn fails(flags)
+            spawn detached watches(other, flags.panicked)
+            unsafe {
+                let element = ffi.allocate[Int](1)
+                _ = bsearch(ffi.context(flags), element, 1u64, 8u64, starts)
+            }
+            console.println("C came back")
+        }
+    match result {
+        ok(_) => console.println("nobody panicked")
+        err(p) => console.println("recovered {p.message}")
+    }
+}
+
+// expect-panic: P0013
+// expect-stderr: a panic waits for its recover: panic[P0008]: explicit-panic: before it comes to the barrier

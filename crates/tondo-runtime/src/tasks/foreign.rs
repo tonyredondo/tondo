@@ -160,11 +160,13 @@ pub(crate) fn under_c() -> bool {
     unsafe { in_c_here().as_ref() }.is_some_and(|state| state.depth.load(Ordering::Relaxed) > 0)
 }
 
-/// The running task, and how many calls of C it is inside, one within another,
-/// in one read of the thread's own state.
-pub(crate) fn current_below_c() -> (*mut Task, u32) {
-    let calls = |state: &InC| state.depth.load(Ordering::Relaxed) as u32;
-    worker(|w| (w.current.get(), unsafe { w.in_c.get().as_ref() }.map_or(0, calls)))
+/// The frame of the code of the running task, whose stack has these bounds,
+/// that made its innermost call of C in progress; 0 when it was not kept.
+pub(crate) fn innermost_call(bounds: (usize, usize)) -> usize {
+    match unsafe { in_c_here().as_ref() }.filter(|state| !state.deeper()) {
+        Some(state) => state.calls_on(bounds).next().map_or(0, |(frame, _)| frame),
+        None => 0,
+    }
 }
 
 /// Where a fault inside C goes back to: the frame of the code that made the
@@ -624,11 +626,17 @@ pub unsafe extern "C" fn tondo_rt_callback(
     frame: *mut u8,
     library: Option<crate::compiled::Start>,
 ) {
-    if !current().is_null() {
+    let task = current();
+    if !task.is_null() {
         // A call back from C on a worker: Tondo code again until it returns.
         let _held = crate::replay::held();
         enter_tondo();
-        unsafe { inner.call(frame) };
+        // The task stays on this thread, and returns here or never.
+        unsafe {
+            (*task).callbacks += 1;
+            inner.call(frame);
+            (*task).callbacks -= 1;
+        }
         leave_for_c();
         return;
     }

@@ -4,9 +4,10 @@
 
 use super::*;
 
-/// Whether the current task is cancelled.
+/// Whether the current task has to stop: it is cancelled, past a deadline or
+/// alarmed by a `recover`, whose panic nothing holds.
 pub(crate) fn cancelled() -> bool {
-    unsafe { current().as_ref() }.is_some_and(halted)
+    unsafe { current().as_ref() }.is_some_and(must_stop)
 }
 
 /// Whether the current task itself is cancelled, not only past a deadline
@@ -19,10 +20,27 @@ pub(crate) fn cancelled_itself() -> bool {
 /// `within` its cleanup entered, or a deadline of its passed (11.15). Where
 /// a `defer` of it is cut short, that one's end too, inside a `within`.
 pub(super) fn halted(task: &Task) -> bool {
-    let cancelled = task.cancelled.load(Ordering::Acquire);
-    ((cancelled || task.alarm.load(Ordering::Acquire)) && task.grace.is_none())
-        || (cancelled && task.is_cut())
-        || task.expired
+    halted_itself(task) || (task.alarm.load(Ordering::Acquire) && task.grace.is_none())
+}
+
+/// `halted`, by a cancel or a deadline.
+fn halted_itself(task: &Task) -> bool {
+    task.expired || (task.cancelled.load(Ordering::Acquire) && (task.grace.is_none() || task.is_cut()))
+}
+
+/// Whether a task whose waits end at once also has to stop where it waits for
+/// nothing, and to cancel the tasks that it lets go of. Not where all that ends
+/// them is a panic that a call of C holds (`panics::held_by_c`), as in a
+/// `defer`: the task was not cancelled, and gives C what it asked for.
+fn must_stop(task: &Task) -> bool {
+    halted(task) && !only_held(task)
+}
+
+/// Whether all that ends the waits of the task is a panic that a call of C
+/// holds. Never asked under the lock of its wait, which whoever gives a panic to
+/// a `recover` takes after the one that this takes.
+pub(super) fn only_held(task: &Task) -> bool {
+    !halted_itself(task) && crate::panics::held_by_c(task)
 }
 
 /// A `within` that a task runs (11.17).
@@ -94,8 +112,9 @@ pub(super) fn withins_left() {
 }
 
 /// Whether an operation that may wait ends at once without being done: in
-/// a cancelled task, but not in its `defer`s, which do what needs no wait,
-/// and whose waits `Wait::block` ends at once (11.15).
+/// a cancelled task, but not in its `defer`s, nor while C holds the panic that
+/// stops it. Those do what needs no wait, and `Wait::block` ends their waits at
+/// once (11.15).
 pub(crate) fn stops() -> bool {
     // Nearly always nothing asks for attention, and the running task, which
     // costs a call to find, is not read.
@@ -104,7 +123,17 @@ pub(crate) fn stops() -> bool {
 
 /// `stops`, for the running task already read.
 pub(crate) fn stops_task(task: *mut Task) -> bool {
-    attended() && unsafe { task.as_ref() }.is_some_and(|task| halted(task) && task.deferring == 0)
+    attended() && unsafe { task.as_ref() }.is_some_and(|task| task.deferring == 0 && must_stop(task))
+}
+
+/// A wait of the running task ends with nothing to give, or a turn of a loop
+/// that waits (`tasks.checkpoint()`, `sync::changed_nothing`): whether the
+/// panic of a task of a `recover` may be why, for the check that comes next
+/// (`panics::take_alarm`). Never of a wait for a task let go of, which one that
+/// C holds does not end: the panic of a `recover` on this side of C goes on with
+/// no mark.
+pub(crate) fn ends_early(task: &mut Task) {
+    task.ended_early |= !task.lets_go && task.alarm.load(Ordering::Acquire);
 }
 
 /// A wait of the running task ended with nothing to give. In a `defer` the
@@ -112,6 +141,10 @@ pub(crate) fn stops_task(task: *mut Task) -> bool {
 /// inside the `defer` and goes only that far: the panic of a task of a
 /// `recover` there, or the deadline of a `within`.
 pub(super) fn cuts(task: &mut Task) {
+    if task.lets_go && only_held(task) {
+        return;
+    }
+    ends_early(task);
     if task.deferring == 0 {
         return;
     }
@@ -119,6 +152,12 @@ pub(super) fn cuts(task: &mut Task) {
     if around || crate::panics::alarmed_around(task) {
         task.cut |= 1;
     }
+}
+
+/// Whether all that ends the waits of the running task is a panic that a call of
+/// C holds: a wait of `finish_owned` goes on then.
+pub(super) fn only_held_here() -> bool {
+    unsafe { current().as_ref() }.is_some_and(only_held)
 }
 
 impl Task {
@@ -346,6 +385,7 @@ pub extern "C" fn tondo_rt_tasks_checkpoint() {
     if !task.expired && past_deadline(task) {
         expire(task);
     }
+    ends_early(task);
 }
 
 /// Switches the running task out to its worker, as a wait does, to run

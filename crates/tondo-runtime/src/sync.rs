@@ -1164,7 +1164,10 @@ pub unsafe extern "C" fn tondo_rt_atomic_swap(object: *mut SyncObject, width: u8
 /// undo, so the panic goes on here: the check after the operation asks only
 /// whether the task unwinds.
 fn changed_nothing() {
-    if super::tasks::attended() {
+    if super::tasks::attended()
+        && let Some(task) = unsafe { current().as_mut() }
+    {
+        super::tasks::ends_early(task);
         super::panics::tondo_rt_unwinding();
     }
 }

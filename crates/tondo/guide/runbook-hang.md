@@ -118,6 +118,10 @@ run {"path": "report.to"}
 There is no file, the load failed, and `main` waits for a word that will not
 come. Read a task's result before waiting for what only its success sends.
 
+It may have ended with a panic instead, which the `recover` around it has not had
+yet: that one waits while C runs a function of the program's, or for a cleanup to
+end. The report gives that panic whole, as `a panic waits for its recover`.
+
 ## What else there is
 
 A program no tool can reach, without `TONDO_DIAGNOSTICS`, still answers

@@ -214,8 +214,9 @@ impl Wait {
         if late {
             tests::past_the_deadline(self);
         }
+        let held = task.lets_go && only_held(task);
         lock_unseen(&task.waiting_lock);
-        let stopped = halted(task) || late;
+        let stopped = (halted(task) && !held) || late;
         let fired = if stopped && self.claim_own(CANCELLED) {
             unlock(&task.waiting_lock);
             CANCELLED
@@ -225,9 +226,12 @@ impl Wait {
             // A panic that grace does not hold ends the wait as it would
             // outside (15.9). One delivered from now on claims the wait
             // (`alarm`); one delivered before, while there was no wait to
-            // end, is seen here.
-            let alarmed = task.grace.is_some() && crate::panics::alarmed_in_grace(task);
-            let fired = if alarmed && self.claim_own(CANCELLED) { CANCELLED } else { self.block_fully() };
+            // end, is seen here. So is all that came since C alone held it.
+            let ended = match held {
+                true => !only_held(task),
+                false => task.grace.is_some() && crate::panics::alarmed_in_grace(task),
+            };
+            let fired = if ended && self.claim_own(CANCELLED) { CANCELLED } else { self.block_fully() };
             lock_unseen(&task.waiting_lock);
             task.waiting = std::ptr::null();
             unlock(&task.waiting_lock);
