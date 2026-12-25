@@ -52,12 +52,14 @@ fn connectPostgres(url: String): Connection ! SqlError {
     let settings = settingsOf(url, 5432)?
     let plain = reached(settings)?
     var stream = plain
+    var exposed = settings.exposed()
     if tlsWanted(settings) {
         // SSLRequest, 1234 5679, which the server answers with `S` or `N`.
         let asking = Wire.of(plain, settings.opening)
         asking.send(bigEndianBytes(8, 4).concat(bigEndianBytes(80877103, 4)))?
         if asking.take(1)? == [Byte(UInt8.wrapping('S'.code()))] {
             stream = upgraded(plain, settings)?
+            exposed = none
         } else if settings.tls == "require" {
             fail unoffered()
         }
@@ -70,7 +72,7 @@ fn connectPostgres(url: String): Connection ! SqlError {
         idle: __sync.Mutex(true)
         ended: __sync.Atomic(false)
     }
-    match session.start(settings) {
+    match session.start(settings, exposed) {
         ok(_) => {}
         err(error) => {
             session.wire.close()
@@ -117,8 +119,9 @@ fn Postgres.next(self): (Char, Array[Byte]) ! SqlError {
     (Char.from(Int(head[0])) ?? ' ', body)
 }
 
-/// The startup and the authentication, by password, MD5 or SCRAM-SHA-256.
-fn Postgres.start(self, settings: Settings): !SqlError {
+/// The startup and the authentication, by password, MD5 or SCRAM-SHA-256. The
+/// password itself is not sent where it is `exposed`.
+fn Postgres.start(self, settings: Settings, exposed: SqlError?): !SqlError {
     var startup = bigEndianBytes(196608, 4)
     var named = [
         ("user", settings.user),
@@ -147,7 +150,10 @@ fn Postgres.start(self, settings: Settings): !SqlError {
         match kind {
             'R' => match bigEndian(body, 0, 4) {
                 0 => {}
-                3 => self.wire.send(framed('p', cstring(settings.password)))?
+                3 => match exposed {
+                    some(error) => fail error
+                    none => self.wire.send(framed('p', cstring(settings.password)))?
+                }
                 5 => {
                     let inner = __hash.md5("{settings.password}{settings.user}".bytes()).hex()
                     let salted = inner.bytes().concat(body.slice(4, 8) ?? [])

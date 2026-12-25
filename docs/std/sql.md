@@ -184,7 +184,9 @@ or `mysql://user:secret@host/name`, or another for `driver`. One
 connection opens now, so a wrong URL fails here. A server of PostgreSQL
 or MySQL has ten seconds to open each connection, TLS and authentication
 included. After them `open`, or the call that needed the connection,
-fails with `ErrorKind.Connection`.
+fails with `ErrorKind.Connection`. So it does where the server of another
+machine asks for the password without TLS, as anyone on the way could read
+it, unless the URL says `sslmode=disable` (`ssl-mode=disabled` in MySQL).
 If SQLite loses the only connection to a database in memory, later
 operations fail with `ErrorKind.Connection`. Open a new database.
 

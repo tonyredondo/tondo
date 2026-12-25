@@ -7153,7 +7153,9 @@ Drivers:
 - PostgreSQL se autentica con SCRAM-SHA-256, MD5 o contraseña; MySQL con
   `caching_sha2_password`, que sin TLS sella la contraseña con RSA-OAEP y la
   clave pública del servidor, `mysql_native_password` y
-  `mysql_clear_password`.
+  `mysql_clear_password`. Sin TLS, ninguno de los dos envía a otra máquina la
+  contraseña, ni sellada con una clave que manda el servidor, salvo que la URL
+  diga `sslmode=disable` o `ssl-mode=disabled`: es un `ErrorKind.Connection`.
 - Los errores llevan su clase por el SQLSTATE de PostgreSQL, el número de
   MySQL o el código extendido de SQLite, que `code` da, y `constraint` la
   restricción o la columna que nombran.

@@ -175,8 +175,11 @@ fn traced(db: sql.Database): sql.Database {
 
 - TLS: `?sslmode=require` (`ssl-mode=required` in MySQL) insists on it;
   the default uses it when the server offers it, except on this machine;
-  `disable` never. TLS always verifies the server: give its authority as
-  `sslrootcert=path` (`ssl-ca`). PostgreSQL authenticates with SCRAM, MD5
+  `disable` (`disabled`) never. TLS always verifies the server: give its
+  authority as `sslrootcert=path` (`ssl-ca`). Without TLS the password goes to
+  no other machine, neither in clear nor sealed with a key that the server
+  sends: a server that asks for it so is `ErrorKind.Connection`, unless the URL
+  says `disable`, for a network you trust. PostgreSQL authenticates with SCRAM, MD5
   or a password; MySQL with `caching_sha2_password` or
   `mysql_native_password`.
 - A driver for another database is a `sql.Driver`: `sql.open(url, driver:

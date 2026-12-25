@@ -223,6 +223,8 @@ type Settings = {
     /// `disable`, `prefer` or `require`.
     tls: String
     trust: String?
+    /// What the URL of this database calls the authority, and no TLS.
+    named: (String, String)
     options: __url.Url
     opening: Opening
 }
@@ -251,6 +253,11 @@ fn settingsOf(url: String, port: Int): Settings ! SqlError {
         database: parsed.path.removePrefix("/")
         tls
         trust: parsed.param("sslrootcert") ?? parsed.param("ssl-ca")
+        named: if port == 3306 {
+            ("ssl-ca", "ssl-mode=disabled")
+        } else {
+            ("sslrootcert", "sslmode=disable")
+        }
         options: parsed
         opening: Opening { place, until: netNative.clock() + __time.seconds(10).nanoseconds() }
     }
@@ -275,10 +282,26 @@ fn reached(settings: Settings): __net.Stream ! SqlError {
 /// Whether to ask for TLS: unless the URL says `disable`, and for a server
 /// on this machine, which no network reaches, only when it says `require`.
 fn tlsWanted(settings: Settings): Bool {
-    let local =
-        settings.host == "localhost" or
-            (__net.ip(settings.host).map(ip => ip.isLoopback()) ?? false)
-    settings.tls == "require" or (settings.tls == "prefer" and not local)
+    settings.tls == "require" or (settings.tls == "prefer" and not settings.isLocal())
+}
+
+/// Whether the server is on this machine, which no network reaches.
+fn Settings.isLocal(self): Bool {
+    self.host == "localhost" or (__net.ip(self.host).map(ip => ip.isLoopback()) ?? false)
+}
+
+/// Why the password does not go to this server without TLS, neither in clear
+/// nor sealed with a key that the server sends, as whoever is on the way can
+/// send one too; `none` where it may: on this machine, or with a URL that
+/// gives TLS up. That a server refuses TLS is no reason, as anyone on the way
+/// can refuse it.
+fn Settings.exposed(self): SqlError? {
+    if self.tls == "disable" or self.isLocal() {
+        return none
+    }
+    lost(
+        "{self.opening.place}: the server asks for the password and this connection has no TLS, so anyone on the way could read it: turn on TLS in the server, with `{self.named.0}=path` in the URL if its authority is your own, or write `{self.named.1}` if you trust the network",
+    )
 }
 
 /// The connection over TLS, always verified, against `sslrootcert` and the
@@ -292,7 +315,7 @@ fn upgraded(plain: __net.Stream, settings: Settings): __net.Stream ! SqlError {
                 none => why
             }
             fail lost(
-                "{settings.opening.place}: TLS: {reason}: give the authority that signed the server's certificate as `sslrootcert=path` in the URL, or `sslmode=disable` for a server that no network reaches",
+                "{settings.opening.place}: TLS: {reason}: the server may not be the one you expect. If its authority is your own, give it as `{settings.named.0}=path` in the URL; write `{settings.named.1}` only if you trust the network",
             )
         }
         err(error) => fail settings.opening.failed(error)

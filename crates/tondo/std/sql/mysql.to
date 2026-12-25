@@ -150,6 +150,7 @@ fn connectMySql(url: String): Connection ! SqlError {
     }
     var session = first with { okEnds: asked & MysqlDeprecateEof != 0 }
     var secure = false
+    var exposed = settings.exposed()
     if tlsWanted(settings) {
         if capabilities & MysqlSsl != 0 {
             asked = asked | MysqlSsl
@@ -160,13 +161,14 @@ fn connectMySql(url: String): Connection ! SqlError {
                 sequence: __sync.Mutex(sequence)
             }
             secure = true
+            exposed = none
         } else if settings.tls == "require" {
             fail unoffered()
         }
     }
     var response = mysqlHeader(asked)
     response.extend(cstring(settings.user))
-    let answer = mysqlAnswer(plugin, settings.password, nonce)
+    let answer = mysqlAnswer(plugin, settings.password, nonce, exposed)?
     response.extend(lengthEncoded(answer.length()))
     response.extend(answer)
     if not settings.database.isEmpty() {
@@ -174,7 +176,7 @@ fn connectMySql(url: String): Connection ! SqlError {
     }
     response.extend(cstring(plugin))
     session.send(response)?
-    match session.authenticate(settings.password, plugin, nonce, secure) {
+    match session.authenticate(settings.password, plugin, nonce, secure, exposed) {
         ok(_) => {}
         err(error) => {
             session.wire.close()
@@ -260,8 +262,14 @@ fn mysqlHeader(capabilities: Int): Array[Byte] {
     out
 }
 
-/// The password as a plugin proves it: scrambled with the nonce.
-fn mysqlAnswer(plugin: String, password: String, nonce: Array[Byte]): Array[Byte] {
+/// The password as a plugin proves it: scrambled with the nonce, or itself
+/// where it is not `exposed`.
+fn mysqlAnswer(
+    plugin: String,
+    password: String,
+    nonce: Array[Byte],
+    exposed: SqlError?,
+): Array[Byte] ! SqlError {
     if password.isEmpty() {
         return []
     }
@@ -272,7 +280,10 @@ fn mysqlAnswer(plugin: String, password: String, nonce: Array[Byte]): Array[Byte
             let twice = __hash.sha256(once).bytes()
             xored(once, __hash.sha256(twice.concat(nonce)).bytes())
         }
-        "mysql_clear_password" => cstring(password)
+        "mysql_clear_password" => match exposed {
+            some(error) => fail error
+            none => cstring(password)
+        }
         _ => {
             // SHA1(password) XOR SHA1(nonce, SHA1(SHA1(password))).
             let once = __hash.sha1(password.bytes()).bytes()
@@ -292,13 +303,14 @@ fn xored(bytes: Array[Byte], mask: Array[Byte]): Array[Byte] {
 
 /// Ends the authentication: an OK; a switch to another plugin; or, for
 /// `caching_sha2_password` the first time, the password itself, over TLS,
-/// or sealed with the server's RSA key.
+/// or sealed with the server's RSA key where it is not `exposed`.
 fn MySql.authenticate(
     self,
     password: String,
     plugin: String,
     nonce: Array[Byte],
     secure: Bool,
+    exposed: SqlError?,
 ): !SqlError {
     var current = plugin
     var scramble = nonce
@@ -311,13 +323,17 @@ fn MySql.authenticate(
                 var at = 1
                 current = cstringAt(packet, var at)
                 scramble = packet.slice(at, packet.length() - 1) ?? []
-                self.send(mysqlAnswer(current, password, scramble))?
+                self.send(mysqlAnswer(current, password, scramble, exposed)?)?
             }
             1 if packet.get(1) == Byte(3u8) => {}
             1 if packet.get(1) == Byte(4u8) => {
                 if secure {
                     self.send(cstring(password))?
                 } else {
+                    match exposed {
+                        some(error) => fail error
+                        none => {}
+                    }
                     if scramble.isEmpty() {
                         fail unread("an authentication")
                     }

@@ -20269,3 +20269,37 @@ Refused:
 - **`time.now()` for the end of the ten seconds.** It is the program's clock, as
   said above. The network's is a native that only the standard library reaches,
   and says there what it is for.
+
+## The password goes to no other machine without TLS
+
+`prefer`, the default, goes on without TLS where the server offers none, and
+anyone on the way can say that it offers none. They could then ask for the
+password: PostgreSQL's in clear, and MySQL's by `mysql_clear_password` or by
+`caching_sha2_password`, which seals it with an RSA key that the server sends.
+A server with a key made for the occasion opened it in a run.
+
+Now neither driver sends it so. The opening fails with `ErrorKind.Connection`
+before anything of the password leaves, and says what to write. It goes as
+before over TLS, which always verifies the server; to a server on this machine,
+which no network reaches; and where the URL says `sslmode=disable` or
+`ssl-mode=disabled`: who writes it trusts the network, and nobody on the way can
+write it. Our TLS refuses a certificate made by the server itself, as those of a
+MySQL in a private network, and without that way out they would need an authority.
+
+The other methods send a hash made with a number of the server's, from which the
+password does not come out but by guessing: SCRAM-SHA-256 and MD5 in PostgreSQL,
+`mysql_native_password` and the quick round of `caching_sha2_password` in MySQL.
+They go on, and a weak password can be guessed from any of them. The rule is of
+the password and not of the connection: without TLS whoever is on the way still
+reads and changes its statements.
+
+The error of a certificate that does not verify gave `sslmode=disable` as a way
+out like any other, and a certificate of somebody else gives that same error. It
+says now that the server may not be the one expected.
+
+Refused:
+
+- **To refuse only `mysql_clear_password` and PostgreSQL's plain password.** The
+  sealed one opens for whoever sent the key.
+- **To refuse it with `disable` too.** It leaves a server of a private network
+  with no way in but an authority of one's own.
