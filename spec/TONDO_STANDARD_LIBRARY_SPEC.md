@@ -6895,8 +6895,10 @@ pub fn Writer.finish(self): Unit ! ArchiveError
   enlace; comparten así contenido y permisos. Un enlace duro a otra cosa no
   está en `entries`, y detiene `extract` antes de escribir nada.
 - `files` da las entradas como un árbol en memoria de `std.fs` (10.5). De dos
-  entradas con el mismo nombre, `readBytes`, `readText` y `files` dan la
-  última, la que `extract` escribe, en un tar y en un zip.
+  entradas con el mismo path, lo escriba cada una como lo escriba (`a`,
+  `./a`), `readBytes`, `readText` y `files` dan la última, la que `extract`
+  escribe, en un tar y en un zip; si es una carpeta o un enlace simbólico, ahí
+  no hay archivo.
 - Un `Writer` escribe un archivo entrada a entrada en un stream, comprimido si
   el formato lo es; `finish` lo termina: el directorio central de un zip, o
   los dos bloques vacíos de un tar.
