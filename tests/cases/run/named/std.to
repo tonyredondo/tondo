@@ -1,0 +1,13 @@
+import std.console
+import std.json
+
+// A file alone may be called as the standard library is: nothing imports it.
+type Point = {
+    x: Int
+}
+
+fn main() {
+    console.println("{json.encode(Point { x: 1 })}")
+}
+
+// expect-stdout: ok({"x":1})

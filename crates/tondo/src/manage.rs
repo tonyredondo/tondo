@@ -25,6 +25,9 @@ pub fn create(dir: &Path, name: &str, new: bool) -> Result<Vec<PathBuf>, String>
     if !crate::project::is_identifier(name) || crate::lexer::Kw::lookup(name).is_some() {
         return Err(format!("`{name}` cannot name a package: a package's name is an identifier, as `my_app`"));
     }
+    if name == "std" {
+        return Err("`std` cannot name a package: it is the standard library's name".into());
+    }
     if new && dir.read_dir().is_ok_and(|mut entries| entries.next().is_some()) {
         return Err(format!("{} is not empty: `tondo init` makes a project of an existing directory", dir.display()));
     }

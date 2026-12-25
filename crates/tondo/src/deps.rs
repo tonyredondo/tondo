@@ -203,6 +203,15 @@ pub fn directive(line: &str) -> Option<(&str, &str)> {
     Some((&rest[..end], rest[end..].trim()))
 }
 
+/// The package of a file alone, which is called after it. One called `std.to`
+/// is not called `std`, which is the standard library; nothing imports it.
+pub fn named_after(file: &Path) -> String {
+    match file.file_stem().unwrap_or_default().to_string_lossy() {
+        name if name == "std" => "script".into(),
+        name => name.into_owned(),
+    }
+}
+
 /// Whether the file at `path` is a script that declares something with
 /// `// tondo:` in its header, but `allow`: then it is a package of its own,
 /// with its dependencies (toolchain 2).
@@ -695,7 +704,7 @@ impl Resolver<'_> {
         };
         let name = match (manifest.name, &script) {
             (Some(name), _) => name,
-            (None, Some(file)) => file.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+            (None, Some(file)) => named_after(file),
             (None, None) => {
                 let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
                 if !is_identifier(&name) {
@@ -708,6 +717,12 @@ impl Resolver<'_> {
                 name
             }
         };
+        if name == "std" {
+            return Err(format!(
+                "the package in {} is named `std`, which is the standard library's name: give it another, as `[package] name = \"app\"`",
+                dir.display()
+            ));
+        }
         let index = self.packages.len();
         self.packages.push(Package {
             name: name.clone(),

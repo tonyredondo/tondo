@@ -2105,7 +2105,7 @@ fn a_types_constant_is_read_from_another_module() {
 }
 
 /// The library's modules call the private operations of each other's types,
-/// and a program does not, whatever its package and its modules are called.
+/// and a program does not, whatever its modules are called.
 #[test]
 fn a_private_operation_of_the_library_is_not_a_programs() {
     let reads = |package: &str| {
@@ -2124,18 +2124,12 @@ fn a_private_operation_of_the_library_is_not_a_programs() {
     std::fs::create_dir_all(dir.join("<std>")).unwrap();
     std::fs::write(dir.join("<std>/http.to"), reads("")).unwrap();
     refused(&dir, &["check", "<std>/http.to"]);
-    for package in ["app", "std"] {
-        let dir = scratch(&format!("library-private-{package}"));
-        std::fs::create_dir_all(dir.join("src/http")).unwrap();
-        std::fs::write(dir.join("tondo.toml"), format!("[package]\nname = \"{package}\"\n")).unwrap();
-        std::fs::write(
-            dir.join("src/main.to"),
-            format!("import {package}.http\n\nfn main() {{\n    http.shown()\n}}\n"),
-        )
-        .unwrap();
-        std::fs::write(dir.join("src/http/http.to"), reads("").replace("fn main()", "pub fn shown()")).unwrap();
-        refused(&dir, &["check", "."]);
-    }
+    let dir = scratch("library-private-app");
+    std::fs::create_dir_all(dir.join("src/http")).unwrap();
+    std::fs::write(dir.join("tondo.toml"), "[package]\nname = \"app\"\n").unwrap();
+    std::fs::write(dir.join("src/main.to"), "import app.http\n\nfn main() {\n    http.shown()\n}\n").unwrap();
+    std::fs::write(dir.join("src/http/http.to"), reads("").replace("fn main()", "pub fn shown()")).unwrap();
+    refused(&dir, &["check", "."]);
 }
 
 #[test]
@@ -2610,6 +2604,20 @@ fn main() {
         let (stdout, stderr, status) = tondo(&dir, mode);
         assert_eq!((stdout.as_str(), status), ("1499999 12 1499999\n1499999 12 1499999\n", 0), "{mode:?}: {stderr}");
     }
+}
+
+/// The standard library's name is not given to a package, which would hide it;
+/// a file alone may have it, as nothing imports one (`named/std.to`).
+#[test]
+fn no_package_is_called_std() {
+    let dir = scratch("called-std");
+    let (_, stderr, status) = tondo(&dir, &["new", "std"]);
+    assert_eq!((stderr.contains("it is the standard library's name"), status != 0), (true, true), "{stderr}");
+    std::fs::create_dir_all(dir.join("app/src")).unwrap();
+    std::fs::write(dir.join("app/tondo.toml"), "[package]\nname = \"std\"\n").unwrap();
+    std::fs::write(dir.join("app/src/main.to"), "fn main() {}\n").unwrap();
+    let (_, stderr, status) = tondo(&dir, &["check", "app"]);
+    assert_eq!((stderr.contains("is named `std`"), status != 0), (true, true), "{stderr}");
 }
 
 /// `tondo asm --rules` lists the ISLE rules Cranelift applied, Tondo's own

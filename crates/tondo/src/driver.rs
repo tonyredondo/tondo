@@ -1006,7 +1006,7 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
         drop(parsing);
         if stdlib::needed(&module) {
             // The file links with the standard modules it imports.
-            let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let name = deps::named_after(path);
             let mut modules =
                 vec![modules::ModuleSource { path: vec![name.clone()], package: 0, files: vec![(module, true)] }];
             let mut packages = vec![modules::PackageInfo {

@@ -20515,3 +20515,12 @@ matches what is expected with its success when both are results. One that gives
 an option keeps what it did, as a value goes in an option by itself. In a chain,
 `box.more()?.to()?`, that call is the last one; where the chain goes on with an
 option, what it gives is what the option holds, as before.
+
+## `std` names the standard library alone
+
+A script in `std.to`, or a package called `std`, took the name of the standard
+library's package, and every module of it was then missing: tens of errors in
+`math.to`, and `tondo new std` made such a project. Nothing can import a file
+alone, so its package is called `script` there and the file may have any name. A
+package can be imported, so one called `std` is refused, where it is made and
+where it is read.
