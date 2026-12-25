@@ -1,0 +1,260 @@
+// A function of type `Never` gives nothing, but it comes back when its task is
+// cancelled, as a loop for ever that waits does: the task leaves from the call
+// as from any other, however it is made and wherever it stands, letting go of
+// what it holds and running its `defer`s (11.15). It ended the program with an
+// illegal instruction.
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+type Loop = {
+    running: sync.Atomic[Int]
+}
+
+trait Runs {
+    fn run(self): Never
+}
+
+impl Runs for Loop {
+    fn run(self): Never {
+        forever(self.running)
+    }
+}
+
+fn Loop.turn(self): Never {
+    self.run()
+}
+
+fn runs[R: Runs](loops: R): Never {
+    loops.run()
+}
+
+fn applied[T](f: fn(sync.Atomic[Int]): T, running: sync.Atomic[Int]): T {
+    f(running)
+}
+
+fn forever(running: sync.Atomic[Int]): Never {
+    _ = running.add(1)
+    for {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn again(running: sync.Atomic[Int]): Never {
+    forever(running)
+}
+
+fn chosen(first: Bool): fn(sync.Atomic[Int]): Never {
+    if first { forever } else { again }
+}
+
+fn text(name: String): String {
+    "{name}, too long to be held in its place"
+}
+
+fn nothing(): Int? {
+    none
+}
+
+fn slow(name: String, running: sync.Atomic[Int]): Int {
+    defer console.println("  {name} ends")
+    _ = running.add(1)
+    time.sleep(time.hours(1))
+    1
+}
+
+fn takes(made: String, job: Join[Int], n: Int): String {
+    "{made} {job.wait()} {n}"
+}
+
+/// Cancels `work` once `count` of what it starts are running, and says whether
+/// it let go of what it had. Each adds one to the `running` it is given.
+fn cancels(name: String, count: Int, work: fn(sync.Atomic[Int])) {
+    console.println(name)
+    let (held, input) = channel[Unit](1)
+    let running: sync.Atomic[Int] = sync.Atomic(0)
+    let job =
+        spawn (() {
+            let own = held
+            defer console.println("  defer")
+            work(running)
+            _ = own.isClosed()
+        })()
+    for running.load() < count {
+        time.sleep(time.milliseconds(1))
+    }
+    job.cancel()
+    assert(input.isClosed())
+}
+
+fn main() {
+    // Each way to call one.
+    cancels("a function", 1, running => forever(running))
+    cancels(
+        "a closure",
+        1,
+        running => (() {
+            _ = running.add(1)
+            for {
+                time.sleep(time.milliseconds(1))
+            }
+        })(),
+    )
+    cancels(
+        "a closure that holds something",
+        1,
+        (running) {
+            let kept = text("kept")
+            ((): Never {
+                _ = running.add(1)
+                for {
+                    _ = kept.byteLength()
+                    time.sleep(time.milliseconds(1))
+                }
+            })()
+        },
+    )
+    cancels("a function value", 1, running => chosen(true)(running))
+    cancels("a method", 1, running => Loop { running: running }.turn())
+    cancels("a trait's method", 1, running => runs(Loop { running: running }))
+    cancels("a type argument", 1, running => applied[Never](forever, running))
+
+    // Each place where one stands.
+    cancels(
+        "an argument",
+        2,
+        (running) {
+            let made = text("made")
+            console.println(takes(made, spawn slow("a task in hand", running), forever(running)))
+        },
+    )
+    cancels(
+        "an element",
+        1,
+        (running) {
+            let all = [text("one"), text("two"), forever(running)]
+            console.println("{all}")
+        },
+    )
+    cancels(
+        "a binding",
+        1,
+        (running) {
+            let n = if nothing().isSome() { 1 } else { forever(running) }
+            console.println("{n}")
+        },
+    )
+    cancels(
+        "an operand",
+        1,
+        (running) {
+            let n = 1 + forever(running)
+            console.println("{n}")
+        },
+    )
+    cancels(
+        "an arm of a match",
+        1,
+        (running) {
+            let said = match some(text("some")) {
+                some(own) if own.byteLength() == 0 => own
+                some(own) => {
+                    console.println("  {own}")
+                    again(running)
+                }
+                none => text("none")
+            }
+            console.println(said)
+        },
+    )
+    cancels(
+        "a branch",
+        1,
+        (running) {
+            let kept = text("kept")
+            if kept.byteLength() > 0 { forever(running) } else { console.println(kept) }
+        },
+    )
+    cancels(
+        "the right of `??`",
+        1,
+        (running) {
+            let n = nothing() ?? forever(running)
+            console.println("{n}")
+        },
+    )
+    cancels(
+        "a loop",
+        1,
+        (running) {
+            for n in 0..3 {
+                let kept = text("turn {n}")
+                console.println("  {kept}")
+                forever(running)
+            }
+        },
+    )
+    cancels(
+        "the end of a limit",
+        2,
+        running =>
+            within tasks.limit(1) {
+                console.println(
+                    takes(
+                        text("made"),
+                        spawn slow("a task of the block", running),
+                        forever(running),
+                    ),
+                )
+            },
+    )
+    cancels(
+        "a `defer` before it",
+        1,
+        (running) {
+            defer console.println("  inner defer")
+            again(running)
+        },
+    )
+}
+
+// expect-stdout: a function
+// expect-stdout:   defer
+// expect-stdout: a closure
+// expect-stdout:   defer
+// expect-stdout: a closure that holds something
+// expect-stdout:   defer
+// expect-stdout: a function value
+// expect-stdout:   defer
+// expect-stdout: a method
+// expect-stdout:   defer
+// expect-stdout: a trait's method
+// expect-stdout:   defer
+// expect-stdout: a type argument
+// expect-stdout:   defer
+// expect-stdout: an argument
+// expect-stdout:   a task in hand ends
+// expect-stdout:   defer
+// expect-stdout: an element
+// expect-stdout:   defer
+// expect-stdout: a binding
+// expect-stdout:   defer
+// expect-stdout: an operand
+// expect-stdout:   defer
+// expect-stdout: an arm of a match
+// expect-stdout:   some, too long to be held in its place
+// expect-stdout:   defer
+// expect-stdout: a branch
+// expect-stdout:   defer
+// expect-stdout: the right of `??`
+// expect-stdout:   defer
+// expect-stdout: a loop
+// expect-stdout:   turn 0, too long to be held in its place
+// expect-stdout:   defer
+// expect-stdout: the end of a limit
+// expect-stdout:   a task of the block ends
+// expect-stdout:   defer
+// expect-stdout: a `defer` before it
+// expect-stdout:   inner defer
+// expect-stdout:   defer

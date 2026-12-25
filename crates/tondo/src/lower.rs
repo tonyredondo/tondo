@@ -3919,13 +3919,8 @@ impl Builder<'_> {
         })
     }
 
-    /// After a call: nothing follows a call that never returns; otherwise
-    /// the regions it borrowed go back in place.
-    fn finish_call(&mut self, ty: Ty, regions: Vec<RegionCopy>) {
-        if ty == Ty::NEVER {
-            self.terminate(Terminator::Unreachable);
-            return;
-        }
+    /// After a call: the regions it borrowed go back in place.
+    fn give_back(&mut self, regions: Vec<RegionCopy>) {
         for region in regions {
             let copy = region.copy.expect("made before the call");
             self.temp(Ty::UNIT, Rvalue::AssignSlice(region.place, region.bounds, copy, region.span), region.span);
@@ -3933,7 +3928,8 @@ impl Builder<'_> {
     }
 
     /// What an expression gives. One of type `Never` gives nothing: the code
-    /// ends there.
+    /// ends there, after the way out of a cancelled task when it is a call,
+    /// which does come back then (11.15).
     fn expr(&mut self, e: &hir::Expr) -> Operand {
         let value = self.evaluated(e);
         if e.ty == Ty::NEVER && self.ended != Some(self.current) {
@@ -4270,10 +4266,8 @@ impl Builder<'_> {
                 };
                 let (operands, regions) = self.call_operands(args, modes, e.span);
                 let result = self.temp(e.ty, Rvalue::CallIndirect(callee, operands), e.span);
-                self.finish_call(e.ty, regions);
-                if e.ty != Ty::NEVER {
-                    self.cancellation_point(e.span, true);
-                }
+                self.give_back(regions);
+                self.cancellation_point(e.span, true);
                 result
             }
             hir::ExprKind::Erase(closure, body) => {
@@ -4327,7 +4321,7 @@ impl Builder<'_> {
                 let (operands, regions) = self.call_operands(args, modes, e.span);
                 let once = self.consumes_callee(args).then(|| operands[0].clone());
                 let result = self.temp(e.ty, Rvalue::Call(*callee, operands), e.span);
-                self.finish_call(e.ty, regions);
+                self.give_back(regions);
                 // The call consumed the closure: what it did not give away
                 // goes as the call ends, once what it lent is written back,
                 // as a cancellation may end the wait for a task of its there.
@@ -4350,7 +4344,7 @@ impl Builder<'_> {
                     self.std_call(hir::StdFn::CutCheckpoint, e.span);
                     stops = Stops::WhenCut;
                 }
-                if e.ty != Ty::NEVER && stops != Stops::Never {
+                if stops != Stops::Never {
                     // Not again: a virtual clock moved, a part was written, or
                     // a native may have done part of its work.
                     use hir::StdFn;

@@ -1376,6 +1376,52 @@ fn a_reload_is_refused_when_a_frame_that_stays_would_read_what_it_converts() {
     });
 }
 
+/// A task in a loop that never returns, cancelled once `main` read a second
+/// line.
+const FOR_EVER: &str = r#"import std.console
+import std.time
+
+type State = { n: Int }
+
+fn serve(state: Ref[State]): Never {
+    defer console.println("it leaves")
+    for {
+        time.sleep(time.milliseconds(1))
+        _ = state.value.n
+    }
+}
+
+fn next(): String {
+    console.readLine() ?? "none"
+}
+
+fn main() {
+    let state = Ref(State { n: 7 })
+    let job = spawn serve(state)
+    console.println("{next()} {state.value.n}")
+    let last = next()
+    job.cancel()
+    console.println("{last} {state.value.n}")
+}
+"#;
+
+/// A frame of type `Never` that a reload replaced comes back when its task is
+/// cancelled, as the frame of the new code does, and the task leaves from it.
+#[test]
+fn a_frame_that_never_returns_is_replaced_and_cancelled() {
+    let dir = dir("live_never");
+    let file = dir.join("old.to");
+    std::fs::write(&file, FOR_EVER).unwrap();
+    let mut server = Running::start(&dir, &["run", "old.to", "--live"]);
+    assert_eq!(server.answer("a"), "a 7");
+    edit(&file, WIDER.0, WIDER.1);
+    edit(&file, "_ = state.value.n", "_ = state.value.n + state.value.k");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    assert_eq!(server.answer("b"), "it leaves");
+    assert_eq!(server.ended(), ["b 7"]);
+}
+
 /// A frame inside a lock, whose value it was lent.
 const IN_A_LOCK: &str = r#"import std.console
 import std.sync

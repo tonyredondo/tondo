@@ -1,0 +1,27 @@
+// A detached task that loops for ever is cancelled as `main` ends (11.15), and
+// leaves the call of type `Never` it is in, running its `defer`s. It ended the
+// program with an illegal instruction, once `main` had done everything.
+import std.console
+import std.time
+
+fn beats(): Never {
+    for {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn works(ready: Sender[Unit]) {
+    defer console.println("the task leaves")
+    ready.send(())
+    beats()
+}
+
+fn main() {
+    let (ready, input) = channel[Unit](1)
+    spawn detached works(ready)
+    _ = input.receive()
+    console.println("main ends")
+}
+
+// expect-stdout: main ends
+// expect-stdout: the task leaves
