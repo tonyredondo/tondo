@@ -380,6 +380,9 @@ fn take_turn(deadline: Instant, #[cfg(test)] registered: Option<&dyn Fn()>) -> b
 /// Stops every thread at its next safe point. Waiting for the previous
 /// stopper and waiting for the threads share one deadline.
 pub(crate) fn stop_world(timeout: Duration) -> bool {
+    // It reads the clock for as long as the others take, which is of each run:
+    // a profile and a collection come here on the program's own thread.
+    let _outside = crate::replay::Outside::enter();
     let deadline = Instant::now() + timeout;
     if !take_turn(
         deadline,

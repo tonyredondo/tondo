@@ -513,7 +513,7 @@ fn count_and_free(resumed: fn()) -> Option<(usize, Vec<usize>)> {
     if !super::tasks::stop_world(STOP_TIMEOUT) {
         return None;
     }
-    let stopped = std::time::Instant::now();
+    let stopped = super::replay::clock();
     let mut registry = registry();
     let mut visitor = Visitor { nodes: Vec::new(), index: Index::default(), edges: Vec::new(), current: 0 };
     let mut add = |address: usize, cell: u64| {
@@ -569,7 +569,7 @@ fn count_and_free(resumed: fn()) -> Option<(usize, Vec<usize>)> {
     registry.threshold = SMALLEST_THRESHOLD.max(visitor.nodes.len() - freed);
     registry.created = 0;
     super::tasks::resume_world();
-    let paused = stopped.elapsed().as_micros() as i64;
+    let paused = (super::replay::clock() - stopped).as_micros() as i64;
     super::diagnostics::COLLECTOR_PAUSED.add(paused);
     super::diagnostics::COLLECTOR_LONGEST.max(paused);
     if super::recorder::on() {
@@ -610,7 +610,11 @@ fn until_none(collect: impl Fn() -> Option<usize>) {
         match collect() {
             Some(0) => return,
             Some(_) => {}
-            None => std::thread::sleep(Duration::from_millis(5)),
+            None => {
+                // Whether the world stopped in time is of each run.
+                let _outside = super::replay::Outside::enter();
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 }

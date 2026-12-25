@@ -6914,6 +6914,65 @@ fn a_run_cut_as_it_prints_replays_its_last_line() {
     }
 }
 
+/// Stopping the world reads the clock for as long as another thread takes to
+/// come to its safe point, which no recording holds as the program's: neither of
+/// a profile of the tasks, whose own time is the one read, nor of a collection.
+/// With one more or one less, a replay met another call than the next.
+#[test]
+fn a_recording_has_no_clock_of_a_stopped_world() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("record-stops");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console
+import std.diagnostics
+import std.profile
+import std.sync
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+}
+
+fn main() {
+    console.eprintln(\"a profile\")
+    _ = profile.tasks()
+    console.eprintln(\"collections\")
+    for _ in 0..3000 {
+        let node = Ref(Node { next: sync.Mutex(none) })
+        node.value.next.update(
+            (next) {
+                next = node
+            },
+        )
+    }
+    console.eprintln(\"the collections end\")
+    console.println(\"{diagnostics.metrics()}\")
+}
+";
+    std::fs::write(dir.join("stops.to"), source).unwrap();
+    let mut record = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let ran = record.args(["run", "--record", "run", "stops.to"]).current_dir(&dir).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let said = String::from_utf8_lossy(&ran.stdout);
+    let counted = said.split("collector.collections").nth(1).expect("the metric of the collections");
+    let counted: String =
+        counted.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+    assert!(counted.parse::<u32>().unwrap() > 0, "no collection came: {said}");
+    let (_, calls) = common::recorded_calls(&dir.join("run/calls"));
+    let (write, clock) = (common::recorded_id("write"), common::recorded_id("clock_gettime"));
+    let wrote = |at: usize| i64::from_le_bytes(calls[at + 12..at + 20].try_into().unwrap());
+    let each = common::each_call(&calls);
+    let place = |line: &str| {
+        let line = line.len() as i64 + 1;
+        each.iter().position(|&(at, id)| id == write && wrote(at) == line).expect("the write of a line")
+    };
+    let clocks = |from: &str, to: &str| each[place(from)..place(to)].iter().filter(|&&(_, id)| id == clock).count();
+    assert_eq!(clocks("a profile", "collections"), 1, "of the profile");
+    assert_eq!(clocks("collections", "the collections end"), 0, "of the collections");
+}
+
 /// What the output took at once of a write is what its replay shows, as the
 /// program goes on from there: C that writes the rest had it twice, and one
 /// that failed showed all the same.

@@ -251,6 +251,8 @@ pub(crate) fn snapshot(here: Option<Vec<usize>>) -> Vec<Shot> {
     // a world this thread stopped no task is so (`Places::stopped`), however
     // late its worker comes.
     let me = unsafe { current().as_ref() }.map(|task| task.id);
+    // How long it waits for them is not the program's either.
+    let _outside = crate::replay::Outside::enter();
     let mut tries = 0;
     loop {
         let shots = snapshot_once(here.clone());

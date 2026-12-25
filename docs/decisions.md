@@ -12380,6 +12380,17 @@ profile whole; before, its replay ended at a `write` the recording had
 elsewhere. The case and a copy of it that prints its profile then gave
 the same output in every replay, 170 here and 280 on an M2.
 
+Until 2026-12-25 the clock of the stop itself was still in the recording. A
+profile of the tasks stops the world on the program's own thread, which reads
+the clock once a turn while another thread comes to its safe point, and a
+replay whose other thread took a turn more met a `clock_gettime` where the
+recording had the next call: 2 of 2,100 replays of
+`profile_tasks_in_a_callback.to`. A collection in a recorded run stops the
+world on that thread too. Those reads are the runtime's now, wherever a stop
+is made, with those of a picture of the tasks, of the threads it asks where
+they are, of how long a collection held the world, and of the pause before the
+end of `main` asks again for one that could not stop it.
+
 ## The test of a request's allocations keeps the least of three windows
 
 `a_request_allocates_what_it_did` failed in CI's musl job at d2f09229: "a
