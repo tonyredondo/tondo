@@ -20223,9 +20223,6 @@ Refused: to quote the value unless its type is secret. It takes a flag through
 every `Source`, or a second trait, for a text that helps little, as the line and
 the column say where to look.
 
-`a_frame_restarts_only_where_a_statement_starts` and
-`a_task_that_waits_in_a_call_does_not_restart` hold it.
-
 ## A connection of std.sql opens in ten seconds
 
 In PostgreSQL and MySQL ten seconds bounded the TCP connect, and ten more the
