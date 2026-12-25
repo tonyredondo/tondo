@@ -196,23 +196,47 @@ pub(super) struct Breakpoint {
     pub(super) failed: bool,
 }
 
-/// Whether a compiled condition holds in a frame, or what it panicked with:
-/// its code called with the addresses of the bindings it reads, on this task,
-/// its lines passing. None when one of them is not there yet, for the
-/// evaluator to say.
-pub(super) fn compiled_holds(
-    table: &Table,
-    frames: &[Frame],
-    code: u64,
-    names: &[String],
-) -> Option<Result<bool, String>> {
-    let bound = visible(table, frames, 0);
-    let addresses: Option<Vec<u64>> =
-        names.iter().map(|name| bound.iter().find(|(b, ..)| b.name == *name).map(|(_, a, _)| *a as u64)).collect();
-    let addresses = addresses?;
+impl Breakpoint {
+    /// Whether a task at a line is where this breakpoint asks its condition.
+    fn reaches(&self, site: usize, task: u64) -> bool {
+        self.sites.contains(&site) && self.task.is_none_or(|t| t == task) && in_request(&self.request, task)
+    }
+}
+
+/// A breakpoint, the code of its compiled condition at a line, and where the
+/// bindings that it reads are.
+type Asked = (u32, u64, Vec<u64>);
+
+/// The compiled conditions that a task asks at a line. One that reads a binding
+/// that is not there yet is left out, for the evaluator to say.
+fn asked(table: &Table, here: &Stop) -> Vec<Asked> {
+    let _outside = crate::replay::Outside::enter();
+    let _quiet = crate::heap::Quiet::enter();
+    let state = state();
+    if state.stopped.is_some() || HOLD.load(Ordering::Relaxed) || state.frozen.contains(&here.task) {
+        return Vec::new();
+    }
+    let frames = std::cell::OnceCell::new();
+    let bound = std::cell::OnceCell::new();
+    let address = |name: &String| {
+        let frames = frames.get_or_init(|| self::frames(table, here));
+        let bound: &Vec<_> = bound.get_or_init(|| visible(table, frames, 0));
+        bound.iter().find(|(b, ..)| b.name == *name).map(|(_, a, _)| *a as u64)
+    };
+    let asks = state.breakpoints.iter().filter(|b| b.reaches(here.site, here.task)).filter_map(|breakpoint| {
+        let (code, names, _) = breakpoint.compiled.iter().find(|(.., sites)| sites.contains(&here.site))?;
+        Some((breakpoint.id, *code, names.iter().map(address).collect::<Option<_>>()?))
+    });
+    asks.collect()
+}
+
+/// Whether a compiled condition holds, or what it panicked with: called on
+/// this task, its lines passing. It is the program's code and may wait, so the
+/// debugger holds nothing meanwhile.
+fn compiled_holds(code: u64, addresses: &[u64]) -> Result<bool, String> {
     let _outside = crate::replay::Outside::enter();
     let _showing = Showing::enter();
-    Some(crate::panics::evaluated(|| Ok(unsafe { crate::compiled::condition(code, addresses.as_ptr() as u64) })))
+    crate::panics::evaluated(|| Ok(unsafe { crate::compiled::condition(code, addresses.as_ptr() as u64) }))
 }
 
 /// When a breakpoint stops by its count of hits: at the `n`th, from it on,
@@ -490,6 +514,19 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
     {
         return restarting(frame, task, site);
     }
+    let mut said = Vec::new();
+    if marked && !aiming && crate::live::on() {
+        let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
+        let (addresses, alive) = (addresses as usize, alive as usize);
+        let here = Stop { task, site, frame, bounds, addresses, alive, pc: 0, within: false, why: String::new() };
+        let asked = asked(&table, &here);
+        if !asked.is_empty() {
+            drop(table);
+            said.extend(asked.into_iter().map(|(id, code, addresses)| (id, compiled_holds(code, &addresses))));
+            let Some(again) = self::table() else { return 0 };
+            table = again;
+        }
+    }
     // What the debugger does here is not the program's, until the task
     // stops, when what the debugger asks it to run may be.
     let _outside = crate::replay::Outside::enter();
@@ -614,18 +651,14 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
                 Some(c) => evaluating(&table, stack(), 0, |e| e.held(c)),
                 None => Ok(breakpoint.unparsed.is_none()),
             };
-            let holds = || match breakpoint.compiled.iter().find(|(.., sites)| sites.contains(&site)) {
-                Some((code, names, _)) => compiled_holds(&table, stack(), *code, names).unwrap_or_else(evaluated),
-                None => evaluated(),
-            };
-            let here = breakpoint.sites.contains(&site)
-                && breakpoint.task.is_none_or(|t| t == task)
-                && in_request(&breakpoint.request, task);
-            if !here {
+            if !breakpoint.reaches(site, task) {
                 continue;
             }
             // One that fails does not hold.
-            let held = holds();
+            let held = match said.iter().find(|(id, _)| *id == breakpoint.id) {
+                Some((_, held)) => held.clone(),
+                None => evaluated(),
+            };
             if let Err(why) = &held
                 && !std::mem::replace(&mut breakpoint.failed, true)
             {

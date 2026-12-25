@@ -415,7 +415,7 @@ pub(crate) fn shown(label: bool) -> Vec<(String, String)> {
     // A task says it shows them, not the thread: a `Display` that waits may
     // resume it on another thread.
     let showing = |now: bool| match unsafe { super::tasks::current().as_mut() } {
-        Some(task) => std::mem::replace(&mut task.showing, now),
+        Some(task) => task.shows(super::tasks::ITS_CONTEXTS, now),
         None => SHOWING.with(|showing| showing.replace(now)),
     };
     if showing(true) {

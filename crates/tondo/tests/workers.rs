@@ -35,11 +35,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ),
     ("debugger/stopping.rs", "PANIC_REGISTERS", "written and read in one panic's report, which never waits"),
     ("debugger/stopping.rs", "PANIC_NUMBERS", "written and read in one panic's report, which never waits"),
-    (
-        "debugger/bindings.rs",
-        "SHOWING",
-        "a view the debugger shows runs to its end, read and set through `showing` and `set_showing`, never inlined",
-    ),
+    ("debugger/bindings.rs", "SHOWING", "outside any task; a task keeps its own"),
     ("diagnostics.rs", "BLOCK", "the threads that serve the tools, which run no task"),
     (
         "lib.rs",

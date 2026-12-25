@@ -4436,6 +4436,124 @@ fn a_condition_that_fails_does_not_hold_and_is_told_once() {
     std::thread::scope(|scope| trials.map(|trial| scope.spawn(move || run(trial))).map(|t| t.join().unwrap()));
 }
 
+const CONDITION_WAITS: &str = r#"import std.console
+
+fn same(n: Int): Int {
+    n
+}
+
+fn third(n: Int): Bool {
+    let job = spawn same(n)
+    job.wait() % 3 == 2
+}
+
+fn turns(name: String) {
+    for i in 0..30 {
+        console.println("{name} {i}")
+    }
+}
+
+fn main() {
+    let first = spawn turns("a")
+    let second = spawn turns("b")
+    first.wait()
+    second.wait()
+}
+"#;
+
+/// A compiled condition may wait, as the program's code: the other tasks run
+/// meanwhile and their breakpoints ask theirs, with one worker, and with several
+/// where it goes on on another thread.
+#[test]
+fn a_condition_may_wait_while_other_tasks_reach_the_breakpoint() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-condition-waits");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("waiting.to"), CONDITION_WAITS).unwrap();
+    for workers in ["1", "4"] {
+        let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["debug", "--json", "--live", "waiting.to"])
+            .env("TONDO_WORKERS", workers)
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let script = "break waiting.to:14 if third(i) log {name} {i}\ncontinue\n";
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+        drop(child.stdin.take());
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        let told = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
+        let mut logged: Vec<String> = told.filter_map(|l| l["logged"].as_str().map(str::to_string)).collect();
+        logged.sort();
+        let mut expected: Vec<String> =
+            ["a", "b"].iter().flat_map(|name| (2..30).step_by(3).map(move |i| format!("{name} {i}"))).collect();
+        expected.sort();
+        assert_eq!(logged, expected, "{workers} workers: {text}");
+    }
+}
+
+const CONDITION_HELD: &str = r#"import std.fs
+import std.sync
+import std.time
+
+fn asks(): Bool {
+    let _ = fs.writeText("asked", "")
+    for not fs.exists("answer") {
+        time.sleep(time.milliseconds(1))
+    }
+    true
+}
+
+fn turns(done: sync.Atomic[Bool]) {
+    for not done.load() {
+        let _ = fs.exists("passed")
+    }
+}
+
+fn main() {
+    let done = sync.Atomic(false)
+    let other = spawn turns(done)
+    let _ = fs.writeText("passed", "")
+    done.store(true)
+    other.wait()
+}
+"#;
+
+/// While a condition waits, the debugger answers: a pause stops another task,
+/// and a breakpoint that is taken out does not stop when its condition holds.
+#[test]
+fn the_debugger_answers_while_a_condition_waits() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-condition-held");
+    std::fs::create_dir_all(&dir).unwrap();
+    for left in ["asked", "answer", "passed"] {
+        let _ = std::fs::remove_file(dir.join(left));
+    }
+    let path = dir.join("held.to");
+    std::fs::write(&path, CONDITION_HELD).unwrap();
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "program": "held.to", "cwd": dir, "live": true }));
+    let wanted = json!([{ "line": 22, "condition": "asks()" }]);
+    let set = adapter.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": wanted }));
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    adapter.ask("configurationDone", json!({}));
+    common::until("the condition's start", || dir.join("asked").exists().then_some(()));
+    adapter.ask("pause", json!({ "threadId": 1 }));
+    let stop = adapter.until("stopped");
+    assert_eq!(stop["reason"], "pause", "{stop}");
+    let trace = adapter.ask("stackTrace", json!({ "threadId": stop["threadId"] }));
+    assert_eq!(trace["stackFrames"][0]["name"], "turns", "{trace}");
+    adapter.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": [] }));
+    std::fs::write(dir.join("answer"), "").unwrap();
+    adapter.ask("continue", json!({ "threadId": stop["threadId"] }));
+    common::until("the line after the condition", || dir.join("passed").exists().then_some(()));
+    adapter.until("terminated");
+    let stops = adapter.events.iter().filter(|e| e["event"] == "stopped").count();
+    assert_eq!(stops, 0, "{:?}", adapter.events);
+    adapter.stop();
+}
+
 const TABLED: &str = r#"import std.console
 
 type User = { name: String, age: Int }

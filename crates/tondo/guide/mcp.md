@@ -124,7 +124,8 @@ parts, literals, arithmetic, comparisons, `and`, `or`, `not`, and
 run the program's code. In a live build, a breakpoint's condition is
 compiled instead, and may call the program's functions:
 `break src/main.to:12 if isLate(order)`. A condition that fails, as one that
-panics, does not hold, and the debugger says so the first time. `watch` stops on the line after the one that
+panics, does not hold, and the debugger says so the first time.
+`watch` stops on the line after the one that
 changed the value, in its frame or a call it makes; `catch error` stops
 where an error starts, a `fail` or a `?` on what the standard library
 failed with. `children` gives a page of a large value's parts from

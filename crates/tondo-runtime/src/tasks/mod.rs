@@ -196,9 +196,9 @@ pub(crate) struct Task {
     /// Its word says a time for its cleanups (`graces`), which it takes out
     /// as it lets go of its slot.
     pub(crate) says: AtomicBool,
-    /// It shows its contexts for a log: a `Display` of theirs that logs too
-    /// shows none. The task's, not the thread's, as one may wait meanwhile.
-    pub(crate) showing: bool,
+    /// What it shows (`shows`): the task's, not the thread's, as the code that
+    /// shows it may wait meanwhile.
+    showing: u8,
     /// Set by a live build's reload: the wait ends, and the statement it is
     /// in starts again (toolchain 7.10).
     pub(crate) again: AtomicBool,
@@ -311,6 +311,25 @@ pub(crate) struct Task {
     /// Where its live frames were last, while panics wait for a fix: each
     /// frame with its site and the addresses of its bindings.
     probes: Vec<Probe>,
+}
+
+/// What a task shows, a bit each: its contexts for a log, where a `Display` of
+/// theirs that logs too shows none, and what a tool has it run, which passes the
+/// debugger's probes (`debugger::Showing`).
+pub(crate) const ITS_CONTEXTS: u8 = 1;
+pub(crate) const FOR_A_TOOL: u8 = 2;
+
+impl Task {
+    pub(crate) fn is_showing(&self, what: u8) -> bool {
+        self.showing & what != 0
+    }
+
+    /// Says whether it shows `what` from now on, and gives whether it did.
+    pub(crate) fn shows(&mut self, what: u8, now: bool) -> bool {
+        let was = self.is_showing(what);
+        self.showing = if now { self.showing | what } else { self.showing & !what };
+        was
+    }
 }
 
 /// A frame at a probe: its pointer, its site, and where its bindings are.
@@ -946,7 +965,7 @@ fn new_task(
         cut: 0,
         ends: AtomicBool::new(false),
         says: AtomicBool::new(false),
-        showing: false,
+        showing: 0,
         again: AtomicBool::new(false),
         waiting: std::ptr::null(),
         waiting_lock: AtomicBool::new(false),

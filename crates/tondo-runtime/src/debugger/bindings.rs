@@ -169,22 +169,30 @@ impl Drop for Showing {
 }
 
 thread_local! {
-    /// This thread shows a value: the code of a view runs to its end.
+    /// A thread with no task shows a value, as the debugger's: the code of a
+    /// view runs to its end.
     static SHOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether this thread shows a value. Never inlined, as every use of
-/// `SHOWING`: a task that waited since may be on another thread, and an
-/// address of it taken before would be the old thread's.
+/// Whether the running task runs such code, or this thread where there is
+/// none: a task's code that waits may go on on another thread, and others run
+/// on this one meanwhile. Never inlined, as every use of `SHOWING`: a caller
+/// would keep the thread's address over such a wait.
 #[inline(never)]
 pub(super) fn showing() -> bool {
-    SHOWING.get()
+    match unsafe { crate::tasks::current().as_ref() } {
+        Some(task) => task.is_showing(crate::tasks::FOR_A_TOOL),
+        None => SHOWING.get(),
+    }
 }
 
-/// Sets whether this thread shows a value, and gives what it was.
+/// Sets it, and gives what it was.
 #[inline(never)]
 fn set_showing(showing: bool) -> bool {
-    SHOWING.replace(showing)
+    match unsafe { crate::tasks::current().as_mut() } {
+        Some(task) => task.shows(crate::tasks::FOR_A_TOOL, showing),
+        None => SHOWING.replace(showing),
+    }
 }
 
 /// The program has types with a `debug.View`.
