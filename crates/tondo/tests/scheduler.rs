@@ -1948,10 +1948,14 @@ fn cycle(shown: cli.Live?) {
     work.value.others.update((list) { list.push(work) })
 }
 
-fn main() {
+fn shows() {
     let live = cli.Live()
     live.show(\"the last text\")
     cycle(live)
+}
+
+fn main() {
+    shows()
     for _ in 0..1023 { cycle(none) }
     console.println(\"{console.readLine() ?? \"nothing\"}\")
 }
