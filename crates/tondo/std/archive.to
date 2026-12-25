@@ -178,6 +178,17 @@ pub type Archive = {
     // A tar's hard links to no file before them, which `entries` does not
     // list and `extract` refuses.
     priv dangling: Array[Entry]
+    // The last entry of each path, which is the one that `extract` writes.
+    priv last: Map[String, Int]
+}
+
+/// The last of `entries` at each path, however its name spells it.
+fn lastOf(entries: Array[Entry]): Map[String, Int] {
+    var last: Map[String, Int] = [:]
+    for (index, entry) in entries.iter().enumerate() {
+        last[__path.clean(entry.name)] = index
+    }
+    last
 }
 
 /// The archive in the file at `path`, of the format its contents say;
@@ -238,26 +249,24 @@ pub fn Archive.format(self): Format {
     self.shape
 }
 
-/// Its entries, in their order.
+/// Its entries, in their order. A tar older than the type of a directory
+/// marks one by a `/` at the end of its name, and it is one here too.
 pub fn Archive.entries(self): Array[Entry] {
     self.listed
 }
 
-/// The contents of the file `name`: of two entries of that name, those of
-/// the last, which is the one `extract` writes. A symbolic link after a file
-/// of its name leaves no file of that name.
+/// The contents of the file at the path `name`, which `a`, `./a` and `b/../a`
+/// all name: of two entries of one path, those of the last, which is the one
+/// `extract` writes. A directory or a symbolic link after a file of its path
+/// leaves no file there.
 pub fn Archive.readBytes(self, name: String): Array[Byte] ! ArchiveError {
-    var index = self.listed.length() - 1
-    for index >= 0 and self.listed[index].name != name {
-        index -= 1
+    match self.last.get(__path.clean(name)) {
+        some(index) if self.listed[index].kind == EntryKind.File => self.bodies[index]
+        _ => fail problem("the archive has no file `{name}`")
     }
-    if index < 0 or self.listed[index].kind != EntryKind.File {
-        fail problem("the archive has no file `{name}`")
-    }
-    self.bodies[index]
 }
 
-/// The text of the UTF-8 file `name`, the last of that name.
+/// The text of the UTF-8 file at the path `name`, the last of that path.
 pub fn Archive.readText(self, name: String): String ! ArchiveError {
     match String.fromBytes(self.readBytes(name)?) {
         ok(text) => text
@@ -335,15 +344,18 @@ fn stopped(outcome: fsNative.Native, root: String): !ArchiveError {
 }
 
 /// The files of the archive as a tree of `std.fs`, in memory; of two
-/// entries of one path, the last, and no file where that is a symbolic link.
+/// entries of one path, the last, and no file where that is a directory or a
+/// symbolic link.
 pub fn Archive.files(self): __fs.FileSystem {
     let tree = __fs.memory()
     for (index, entry) in self.listed.iter().enumerate() {
+        if self.last[__path.clean(entry.name)] != index {
+            continue
+        }
         match entry.kind {
             EntryKind.Directory => _ = tree.createDirectory(entry.name)
             EntryKind.File => _ = tree.writeBytes(entry.name, self.bodies[index])
-            // It takes the place of a file of its path.
-            EntryKind.Symlink => _ = tree.remove(entry.name)
+            EntryKind.Symlink => {}
         }
     }
     tree
@@ -648,11 +660,11 @@ fn readTar(bytes: Array[Byte], format: Format): Archive ! ArchiveError {
         }
         let kind = Int(header[156])
         // A size the bytes left hold, so that each turn moves past at least
-        // the header: the loop ends on any bytes. No content follows a hard
-        // link, whatever size it states, that of its file in some tars: the
-        // next header does, as GNU tar reads it.
+        // the header: the loop ends on any bytes. Only a file has content: the
+        // next header follows a link, a device, a directory or a FIFO, `1` to
+        // `6`, whatever size it states, as that of what a link names.
         let declared = match extended.get("size") {
-            _ if kind == 0x31 => some(0)
+            _ if kind >= 0x31 and kind <= 0x36 => some(0)
             some(text) => Int.parse(text).ok()
             none => octal(header, 124, 12)
         }
@@ -702,6 +714,8 @@ fn readTar(bytes: Array[Byte], format: Format): Archive ! ArchiveError {
             0x35 => some(EntryKind.Directory)
             0x32 => EntryKind.Symlink
             0x30 => EntryKind.File
+            // How a tar older than `5` marks a directory.
+            0 if name.endsWith("/") => EntryKind.Directory
             0 => EntryKind.File
             0x37 => EntryKind.File
             _ => none
@@ -766,6 +780,7 @@ fn readTar(bytes: Array[Byte], format: Format): Archive ! ArchiveError {
         bodies: contents
         sources: sources
         dangling: dangling
+        last: lastOf(entries)
     }
 }
 
@@ -1013,7 +1028,14 @@ fn readZip(bytes: Array[Byte], most: Int): Archive ! ArchiveError {
         contents.push(if kind == EntryKind.File { data } else { [] })
     }
     let sources: Array[Int] = (0..entries.length()).collect()
-    Archive { shape: Format.Zip, listed: entries, bodies: contents, sources: sources, dangling: [] }
+    Archive {
+        shape: Format.Zip
+        listed: entries
+        bodies: contents
+        sources: sources
+        dangling: []
+        last: lastOf(entries)
+    }
 }
 
 /// The time of MS-DOS, which zip keeps, as UTC.

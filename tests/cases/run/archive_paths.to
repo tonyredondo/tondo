@@ -1,0 +1,149 @@
+// The entries of an archive are read by the path that `extract` writes: of
+// two that spell one path in two ways the last is the one, and what is last
+// says whether there is a file. And only a file of a tar has content: what
+// a link, a device, a directory or a FIFO states as its size takes none of
+// the entries after it.
+import std.archive
+import std.console
+import std.fs
+import std.io
+import std.path
+
+/// A tar of `entries`, a name, a content and what goes from the type of its
+/// header on: the type, and the target of a link.
+fn tar(entries: Array[(String, String, Array[Byte])]): Array[Byte] ! archive.ArchiveError {
+    let buffer = io.Buffer()
+    let out = archive.writer(buffer.writer(), archive.Format.Tar)
+    for (name, content, _) in entries {
+        out.add(name, content.bytes(), permissions: if name.endsWith("/") { 0o755 } else { 0o644 })?
+    }
+    out.finish()?
+    var bytes = buffer.bytes()
+    var at = 0
+    for (_, content, link) in entries {
+        bytes = stated(bytes, at + 156, link, at)
+        at += 512 + (content.byteLength() + 511) / 512 * 512
+    }
+    bytes
+}
+
+/// The bytes with `values` at `place` of the header at `at`, and its sum.
+fn stated(bytes: Array[Byte], place: Int, values: Array[Byte], at: Int): Array[Byte] {
+    var changed = bytes
+    for (index, value) in values.iter().enumerate() {
+        changed[place + index] = value
+    }
+    var sum = 0
+    for index in 0..512 {
+        sum += if index >= 148 and index < 156 { 32 } else { Int(changed[at + index]) }
+    }
+    for (index, value) in sum.toString(radix: 8).padStart(6, "0").bytes().iter().enumerate() {
+        changed[at + 148 + index] = value
+    }
+    changed
+}
+
+/// The file at the path `name` as the archive reads it, as its tree does and
+/// as `extract` writes it below `dir`.
+fn each(found: archive.Archive, name: String, dir: String): !archive.ArchiveError {
+    found.extract(dir)?
+    let read = match found.readText(name) {
+        ok(text) => text
+        err(error) => "{error}"
+    }
+    let tree = match found.files().readText(name) {
+        ok(text) => text
+        err(error) => "{error}"
+    }
+    let written = match fs.readText("{dir}/{path.clean(name)}") {
+        ok(text) => text
+        err(error) => "{error}"
+    }
+    console.println("{found.format()} {name}: {read}, {tree}, {written}")
+}
+
+fn main(): !(archive.ArchiveError | fs.FsError) {
+    let dir = fs.createTemporaryDirectory()?
+    defer {
+        _ = fs.remove(dir, recursive: true)
+    }
+    var made = 0
+    for format in [archive.Format.Tar, archive.Format.Zip] {
+        for (first, last) in [("a", "./a"), ("d/a", "d//a"), ("d/x/../a", "d/a"), ("a", "b/../a")] {
+            let buffer = io.Buffer()
+            let out = archive.writer(buffer.writer(), format)
+            out.add(first, "first".bytes())?
+            out.add(last, "last".bytes())?
+            out.finish()?
+            let found = archive.read(buffer.bytes())?
+            made += 1
+            each(found, first, "{dir}/{made}")?
+            each(found, last, "{dir}/{made}")?
+        }
+        // A directory in the place of a file, and a file in that of one.
+        let buffer = io.Buffer()
+        let out = archive.writer(buffer.writer(), format)
+        out.add("file", "file".bytes())?
+        out.addDirectory("file")?
+        out.add("file/in", "in".bytes())?
+        out.addDirectory("directory")?
+        out.add("directory", "a file".bytes())?
+        out.finish()?
+        let found = archive.read(buffer.bytes())?
+        for name in ["file", "file/in", "directory"] {
+            each(found, name, "{dir}/{format}")?
+        }
+        console.println("{found.files().walk()?.map(entry => "{entry.path} {entry.kind}")}")
+    }
+
+    // Two headers' worth of bytes, which are those of `next`.
+    for link in ["1a", "2a", "3", "4", "5", "6"] {
+        let plain =
+            tar([("a", "a", []), ("b", "", link.bytes()), ("next", "n", []), ("last", "l", [])])?
+        let found = archive.read(stated(plain, 1024 + 124, "00000002000".bytes(), 1024))?
+        console.println("{link}: {found.entries().map(entry => "{entry.name} {entry.size}")}")
+    }
+    // The same from a PAX record, which says it of the header after it.
+    let records = ("pax", "13 size=1024\n", "x".bytes())
+    let extended = archive.read(tar([records, ("b", "", "5".bytes()), ("next", "n", [])])?)?
+    console.println("{extended.entries().map(entry => "{entry.name} {entry.size}")}")
+
+    // A tar older than the type of a directory marks one by its name.
+    let old = archive.read(tar([("old/", "", [Byte(0u8)]), ("old/in", "in", [Byte(0u8)])])?)?
+    console.println("{old.entries().map(entry => "{entry.name} {entry.kind}")}")
+    each(old, "old/in", "{dir}/old")?
+}
+
+// expect-stdout: tar a: last, last, last
+// expect-stdout: tar ./a: last, last, last
+// expect-stdout: tar d/a: last, last, last
+// expect-stdout: tar d//a: last, last, last
+// expect-stdout: tar d/x/../a: last, last, last
+// expect-stdout: tar d/a: last, last, last
+// expect-stdout: tar a: last, last, last
+// expect-stdout: tar b/../a: last, last, last
+// expect-stdout: tar file: the archive has no file `file`, is a directory, is a directory
+// expect-stdout: tar file/in: in, in, in
+// expect-stdout: tar directory: a file, a file, a file
+// expect-stdout: [directory File, file Directory, file/in File]
+// expect-stdout: zip a: last, last, last
+// expect-stdout: zip ./a: last, last, last
+// expect-stdout: zip d/a: last, last, last
+// expect-stdout: zip d//a: last, last, last
+// expect-stdout: zip d/x/../a: last, last, last
+// expect-stdout: zip d/a: last, last, last
+// expect-stdout: zip a: last, last, last
+// expect-stdout: zip b/../a: last, last, last
+// expect-stdout: zip file: the archive has no file `file`, is a directory, is a directory
+// expect-stdout: zip file/in: in, in, in
+// expect-stdout: zip directory: a file, a file, a file
+// expect-stdout: [directory File, file Directory, file/in File]
+// expect-stdout: 1a: [a 1, b 1, next 1, last 1]
+// expect-stdout: 2a: [a 1, b 0, next 1, last 1]
+// expect-stdout: 3: [a 1, next 1, last 1]
+// expect-stdout: 4: [a 1, next 1, last 1]
+// expect-stdout: 5: [a 1, b 0, next 1, last 1]
+// expect-stdout: 6: [a 1, next 1, last 1]
+// expect-stdout: [b 0, next 1]
+// expect-stdout: [old/ Directory, old/in File]
+// expect-stdout: tar old/in: in, in, in

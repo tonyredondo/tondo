@@ -234,7 +234,8 @@ Its format.
 pub fn Archive.entries(self): Array[Entry]
 ```
 
-Its entries, in their order.
+Its entries, in their order. A tar older than the type of a directory
+marks one by a `/` at the end of its name, and it is one here too.
 
 #### Archive.readBytes
 
@@ -242,9 +243,10 @@ Its entries, in their order.
 pub fn Archive.readBytes(self, name: String): Array[Byte] ! ArchiveError
 ```
 
-The contents of the file `name`: of two entries of that name, those of
-the last, which is the one `extract` writes. A symbolic link after a file
-of its name leaves no file of that name.
+The contents of the file at the path `name`, which `a`, `./a` and `b/../a`
+all name: of two entries of one path, those of the last, which is the one
+`extract` writes. A directory or a symbolic link after a file of its path
+leaves no file there.
 
 #### Archive.readText
 
@@ -252,7 +254,7 @@ of its name leaves no file of that name.
 pub fn Archive.readText(self, name: String): String ! ArchiveError
 ```
 
-The text of the UTF-8 file `name`, the last of that name.
+The text of the UTF-8 file at the path `name`, the last of that path.
 
 #### Archive.extract
 
@@ -281,7 +283,8 @@ pub fn Archive.files(self): fs.FileSystem
 ```
 
 The files of the archive as a tree of `std.fs`, in memory; of two
-entries of one path, the last, and no file where that is a symbolic link.
+entries of one path, the last, and no file where that is a directory or a
+symbolic link.
 
 ### Writer
 
