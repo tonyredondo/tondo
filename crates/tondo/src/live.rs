@@ -766,6 +766,9 @@ pub struct Reloaded {
     pub retried: u64,
     /// Where frames stay on the old code, by file and line.
     pub stay_lines: Vec<serde_json::Value>,
+    /// The breakpoints whose condition does not compile for the new code,
+    /// where they do not stop, and why.
+    pub conditions: Vec<String>,
 }
 
 /// Why a reload did not happen: the program does not compile, or the
@@ -786,23 +789,68 @@ impl From<String> for Refused {
 /// patches the process `pid` with it; `ask` sends the process a request
 /// and gives its answer.
 pub fn reload(pid: u32, ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>) -> Result<Reloaded, Refused> {
-    let reloaded = patched(pid, ask)?;
-    // A condition only compiled code reads, compiled again for the new code
-    // of its lines.
-    if let Ok(answer) = ask("conditions") {
-        for pending in answer["conditions"].as_array().into_iter().flatten() {
-            if let (Some(id), Some(condition)) = (pending["id"].as_u64(), pending["condition"].as_str()) {
-                let _ = compiled_condition(pid, ask, id, condition);
-            }
-        }
-    }
-    Ok(reloaded)
+    patched(pid, ask, None)
 }
 
-/// A reload, without what follows it.
-fn patched(pid: u32, ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>) -> Result<Reloaded, Refused> {
+/// A breakpoint's condition that only compiled code reads: a patch brings it
+/// compiled for its code, as the runtime takes no patch whose lines a task
+/// would pass without asking it.
+struct Condition {
+    breakpoint: u64,
+    text: String,
+    file: String,
+    line: u64,
+    /// The bindings it names at its line, with their types, and the runtime's
+    /// hash of them.
+    bindings: Vec<(String, String)>,
+    hash: u64,
+    /// Why it does not compile with those.
+    failed: Option<String>,
+}
+
+impl Condition {
+    /// Those the runtime tells.
+    fn all(told: &serde_json::Value) -> Vec<Condition> {
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+        let told = told.as_array().into_iter().flatten();
+        told.map(|told| Condition {
+            breakpoint: told["id"].as_u64().unwrap_or_default(),
+            text: text(&told["condition"]),
+            file: text(&told["file"]),
+            line: told["line"].as_u64().unwrap_or_default(),
+            bindings: typed(&told["bindings"]),
+            hash: told["hash"].as_u64().unwrap_or_default(),
+            failed: None,
+        })
+        .collect()
+    }
+}
+
+/// The name of the function of the `n`th condition of a patch, 0 that of a
+/// breakpoint as it is set. The next patch's take the same slots: the runtime
+/// keeps the code each breakpoint was given, as no patch's code is unmapped.
+fn condition_name(n: impl std::fmt::Display) -> String {
+    format!("tondoDebugCondition{n}")
+}
+
+/// What came of a patch: it went in, or the runtime asks for the conditions of
+/// these breakpoints first.
+enum Patched {
+    In(Box<Reloaded>),
+    Asks(Vec<Condition>),
+}
+
+/// How many times a patch is made again as its files changed meanwhile.
+const CHANGES: usize = 8;
+
+/// A reload that brings the breakpoints' conditions compiled for its code, but
+/// that of `later`, which the caller compiles.
+fn patched(
+    pid: u32,
+    ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>,
+    later: Option<u64>,
+) -> Result<Reloaded, Refused> {
     let (live, manifest) = manifest_of(pid, ask)?;
-    let id = live["build"].as_str().unwrap_or_default().to_string();
     let strings = |key: &str| -> Vec<String> {
         manifest[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
     };
@@ -816,9 +864,88 @@ fn patched(pid: u32, ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, Stri
     let dir = std::path::PathBuf::from(manifest["dir"].as_str().unwrap_or("."));
     let here = std::env::current_dir().map_err(|e| e.to_string())?;
     std::env::set_current_dir(&dir).map_err(|e| format!("cannot go to {}: {e}", dir.display()))?;
-    let reloaded = patch(pid, ask, &manifest, &path, options, &live, id);
+    // Without an answer, the runtime asks for them as the patch comes.
+    let conditions = ask("conditions").map(|told| Condition::all(&told["conditions"])).unwrap_or_default();
+    let reloaded =
+        with_conditions(conditions, later, &mut |brought| patch(pid, ask, &manifest, &path, &options, &live, brought));
     let _ = std::env::set_current_dir(here);
     reloaded
+}
+
+/// The conditions a patch brings, and that which its caller compiles after;
+/// and whether the patch was sent, as what the program refuses then is not for
+/// a condition that does not compile.
+struct Brought<'a> {
+    conditions: Vec<&'a Condition>,
+    later: Option<u64>,
+    sent: bool,
+}
+
+/// Makes a patch with the conditions it brings: with those of the code before
+/// at first, as most reloads leave their bindings as they were, then with those
+/// the runtime asks for. One that does not compile is told and left out.
+fn with_conditions(
+    mut conditions: Vec<Condition>,
+    later: Option<u64>,
+    patch: &mut dyn FnMut(&mut Brought) -> Result<Patched, Refused>,
+) -> Result<Reloaded, Refused> {
+    let (mut guessed, mut changes) = (true, 0);
+    loop {
+        let tried: Vec<usize> = (0..conditions.len()).filter(|&i| conditions[i].failed.is_none()).collect();
+        let mut brought = Brought { conditions: conditions.iter().collect(), later, sent: false };
+        let answer = patch(&mut brought);
+        let sent = brought.sent;
+        match answer {
+            Ok(Patched::In(mut reloaded)) => {
+                let failed = conditions.iter().filter_map(|c| Some((c, c.failed.as_ref()?)));
+                let told = failed.map(|(c, why)| {
+                    let (file, line, text) = (&c.file, c.line, &c.text);
+                    format!("the breakpoint at {file}:{line} does not stop in the new code, as its condition `{text}` does not compile for it: {why}")
+                });
+                reloaded.conditions = told.collect();
+                return Ok(*reloaded);
+            }
+            Ok(Patched::Asks(asked)) => {
+                changes += 1;
+                if changes > CHANGES {
+                    return Err(Refused::Failed("the files change as the patch is made: reload again".into()));
+                }
+                guessed = false;
+                for asked in asked {
+                    conditions.retain(|c| c.breakpoint != asked.breakpoint);
+                    conditions.push(asked);
+                }
+            }
+            Err(refused) if sent || tried.is_empty() => return Err(refused),
+            // With the bindings of the code before, it may only want others:
+            // without them, the runtime asks for those there are.
+            Err(_) if guessed => {
+                guessed = false;
+                conditions.clear();
+            }
+            Err(refused) => match tried.as_slice() {
+                [one] => conditions[*one].failed = Some(told(refused)),
+                // Which of them it is: each alone, which goes in without the
+                // others only where their breakpoints are gone.
+                _ => {
+                    for &one in &tried {
+                        let mut brought = Brought { conditions: vec![&conditions[one]], later, sent: false };
+                        let answer = patch(&mut brought);
+                        let sent = brought.sent;
+                        match answer {
+                            Ok(Patched::Asks(_)) => {}
+                            Ok(Patched::In(reloaded)) => return Ok(*reloaded),
+                            Err(refused) if sent => return Err(refused),
+                            Err(refused) => conditions[one].failed = Some(told(refused)),
+                        }
+                    }
+                    if tried.iter().all(|&one| conditions[one].failed.is_none()) {
+                        return Err(refused);
+                    }
+                }
+            },
+        }
+    }
 }
 
 /// What a running live build says of itself, and the manifest of its
@@ -890,8 +1017,9 @@ pub fn call(
     let file = place.split_once(" in ").and_then(|(at, _)| at.rsplit_once(':')).map(|(file, _)| file);
     let file = file.ok_or("the program runs: `pause` stops it, or a breakpoint")?;
     let ending = format!("    let tondoCalled = {expression}\n    \"{{tondoCalled}}\"");
-    let (slot, names) = compiled(pid, ask, file, "tondoDebugCall", "String", expression, &ending, bindings)
-        .map_err(|e| e.replace("a function runs", "a call runs"))?;
+    let added = Added { name: "tondoDebugCall", result: "String", expression, ending: &ending, bindings };
+    let (slot, names) =
+        compiled(pid, ask, file, &added, None).map_err(|e| e.replace("a function runs", "a call runs"))?;
     let answer = ask(&format!("call {slot} {}", names.join(" ")))?;
     match answer["called"].as_str() {
         Some(value) => Ok(value.to_string()),
@@ -940,8 +1068,9 @@ pub fn eval_each(
         .filter_map(|local| Some((local["name"].as_str()?.to_string(), local["type"].as_str()?.to_string())))
         .collect();
     let ending = format!("    let tondoCalled = {expression}\n    \"{{tondoCalled}}\"");
-    let (slot, names) = compiled(pid, &mut ask, &file, "tondoEval", "String", expression, &ending, &bindings)
-        .map_err(|e| e.replace("a function runs", "an expression runs"))?;
+    let added = Added { name: "tondoEval", result: "String", expression, ending: &ending, bindings: &bindings };
+    let (slot, names) =
+        compiled(pid, &mut ask, &file, &added, None).map_err(|e| e.replace("a function runs", "an expression runs"))?;
     let _ = program.reader.get_ref().set_read_timeout(Some(std::time::Duration::from_secs(60)));
     for round in 1..=count.unwrap_or(u64::MAX) {
         let answer = program.ask(&format!("eval {slot} {}", names.join(" ")))?;
@@ -957,54 +1086,73 @@ pub fn eval_each(
     Ok(())
 }
 
-/// A function a live patch adds to the program's `file`, in memory: named
-/// `name`, it reads the bindings of `bindings` that `expression` names from
-/// the addresses its argument holds, and ends with `ending`, its result of
-/// type `result`. Gives its slot and the bindings it reads, in order.
-#[allow(clippy::too_many_arguments)]
+/// A function a live patch adds to a file of the program, in memory: it reads
+/// the bindings of `bindings` that `expression` names from the addresses its
+/// argument holds, and ends with `ending`, its result of type `result`.
+struct Added<'a> {
+    name: &'a str,
+    result: &'a str,
+    expression: &'a str,
+    ending: &'a str,
+    bindings: &'a [(String, String)],
+}
+
+impl Added<'_> {
+    /// The bindings it reads, in order.
+    fn named(&self) -> impl Iterator<Item = &(String, String)> {
+        let words: Vec<&str> = self.expression.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+        self.bindings.iter().filter(move |(name, _)| words.contains(&name.as_str()))
+    }
+
+    fn text(&self) -> String {
+        let mut text = format!("\nfn {}(at: UInt64): {} {{\n", self.name, self.result);
+        for (index, (binding, ty)) in self.named().enumerate() {
+            text.push_str(&format!(
+                "    let {binding} = unsafe {{ at.toPointer[UInt64]().offset({index}).read().toPointer[{ty}]().read() }}\n"
+            ));
+        }
+        text + &format!("{}\n}}\n", self.ending)
+    }
+}
+
+/// Has the program take a function in with a patch: gives its slot and the
+/// bindings it reads, in order. `later` is the breakpoint whose condition it is.
 fn compiled(
     pid: u32,
     ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>,
     file: &str,
-    name: &str,
-    result: &str,
-    expression: &str,
-    ending: &str,
-    bindings: &[(String, String)],
+    added: &Added,
+    later: Option<u64>,
 ) -> Result<(u64, Vec<String>), String> {
+    let name = added.name;
     let (_, manifest) =
         manifest_of(pid, ask).map_err(|e| format!("{e}: a function runs in a live build, debugged with --live"))?;
     let path = std::path::PathBuf::from(manifest["dir"].as_str().unwrap_or(".")).join(file);
-    let mut text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    // The bindings the expression names, read from their addresses.
-    let words: Vec<&str> = expression.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
-    let named: Vec<&(String, String)> = bindings.iter().filter(|(n, _)| words.contains(&n.as_str())).collect();
-    text.push_str(&format!("\nfn {name}(at: UInt64): {result} {{\n"));
-    for (index, (binding, ty)) in named.iter().enumerate() {
-        text.push_str(&format!(
-            "    let {binding} = unsafe {{ at.toPointer[UInt64]().offset({index}).read().toPointer[{ty}]().read() }}\n"
-        ));
-    }
-    text.push_str(&format!("{ending}\n}}\n"));
     ask("stay")?;
-    let open = std::collections::HashMap::from([(path, text)]);
-    let done = crate::driver::with_open(open, name, || patched(pid, ask)).map_err(told)?;
+    let function = [(path, name.to_string(), added.text())];
+    let done = crate::driver::with_added(&function, || patched(pid, ask, later)).map_err(told)?;
     // It compiles the files as they are, so what was saved goes in with it.
     let saved: Vec<&str> = done.changed.iter().map(String::as_str).filter(|changed| *changed != name).collect();
     if !saved.is_empty() {
         eprintln!("tondo: this also took in what was saved: {} changed", saved.join(", "));
     }
+    for line in &done.conditions {
+        eprintln!("tondo: {line}");
+    }
     let (_, manifest) = manifest_of(pid, ask)?;
     let slots = manifest["slots"].as_object().into_iter().flatten();
     let slot = slots.into_iter().find(|(identity, _)| osr::shown(identity) == name).and_then(|(_, s)| s.as_u64());
     let slot = slot.ok_or("the patch did not add the function")?;
-    Ok((slot, named.iter().map(|(binding, _)| binding.clone()).collect()))
+    Ok((slot, added.named().map(|(binding, _)| binding.clone()).collect()))
 }
 
 /// Why the code the debugger wrote did not compile: the compiler's errors,
 /// without the places in it, which the user did not write.
 fn told(refused: Refused) -> String {
-    let Refused::Diagnostics(text) = &refused else { return refused.message() };
+    let text = match &refused {
+        Refused::Diagnostics(text) => text,
+        Refused::Restart(message) | Refused::Failed(message) => return message.clone(),
+    };
     let place = |line: &str| {
         let line = line.trim_start();
         line.starts_with("-->")
@@ -1046,21 +1194,22 @@ fn compiled_condition(
 ) -> Result<(), String> {
     let answer = ask(&format!("bindings {breakpoint}"))?;
     let file = answer["file"].as_str().map(String::from).ok_or("the breakpoint is at no line")?;
-    let bindings: Vec<(String, String)> = answer["bindings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|b| (b["name"].as_str().unwrap_or_default().into(), b["type"].as_str().unwrap_or_default().into()))
-        .collect();
-    // One name for all, which takes one slot: the runtime keeps the code
-    // each breakpoint was given, as no patch's code is unmapped.
+    let (name, bindings) = (condition_name(0), typed(&answer["bindings"]));
     let ending = format!("    {condition}");
-    let (slot, names) = compiled(pid, ask, &file, "tondoDebugCondition", "Bool", condition, &ending, &bindings)?;
-    let answer = ask(&format!("condition {breakpoint} {slot} {}", names.join(" ")))?;
+    let added = Added { name: &name, result: "Bool", expression: condition, ending: &ending, bindings: &bindings };
+    let (slot, names) = compiled(pid, ask, &file, &added, Some(breakpoint))?;
+    let hash = answer["hash"].as_u64().unwrap_or_default();
+    let answer = ask(&format!("condition {breakpoint} {slot} {hash} {}", names.join(" ")))?;
     match answer["error"].as_str() {
         Some(error) => Err(error.to_string()),
         None => Ok(()),
     }
+}
+
+/// The names and the types of bindings, as the runtime tells them.
+fn typed(bindings: &serde_json::Value) -> Vec<(String, String)> {
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+    bindings.as_array().into_iter().flatten().map(|b| (text(&b["name"]), text(&b["type"]))).collect()
 }
 
 /// The rest of a reload, from the directory the program was built in.
@@ -1069,17 +1218,34 @@ fn patch(
     ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>,
     manifest: &serde_json::Value,
     path: &std::path::Path,
-    options: Options,
+    options: &Options,
     live: &serde_json::Value,
-    id: String,
-) -> Result<Reloaded, Refused> {
+    brought: &mut Brought,
+) -> Result<Patched, Refused> {
+    let id = live["build"].as_str().unwrap_or_default().to_string();
     let strings = |key: &str| -> Vec<String> {
         manifest[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
     };
-    let mut analysis = match manifest["tests"] == true {
-        true => crate::driver::analyze_tests(path, false)?,
-        false => crate::driver::analyze(path)?,
+    // The conditions it brings, after that which its caller added.
+    let bringing: Vec<(String, String, &Condition)> = brought
+        .conditions
+        .iter()
+        .filter(|condition| condition.failed.is_none())
+        .enumerate()
+        .map(|(n, condition)| (condition_name(n + 1), format!("    {}", condition.text), *condition))
+        .collect();
+    let added = |(name, ending, condition): &'_ (String, String, &Condition)| {
+        let (expression, bindings) = (condition.text.as_str(), &condition.bindings);
+        let added = Added { name, result: "Bool", expression, ending, bindings };
+        let names: Vec<String> = added.named().map(|(name, _)| name.clone()).collect();
+        (added.text(), names)
     };
+    let dir = std::path::Path::new(manifest["dir"].as_str().unwrap_or("."));
+    let functions: Vec<_> = bringing.iter().map(|b| (dir.join(&b.2.file), b.0.clone(), added(b).0)).collect();
+    let mut analysis = crate::driver::with_added(&functions, || match manifest["tests"] == true {
+        true => crate::driver::analyze_tests(path, false),
+        false => crate::driver::analyze(path),
+    })?;
     if analysis.program.is_none() {
         return Err(Refused::Diagnostics(analysis.diags.render(&analysis.sources)));
     }
@@ -1272,7 +1438,9 @@ fn patch(
         build.catch_ups = wanted;
     };
     patch.extend(&moves.bytes);
-    let patch_file = crate::driver::cache_dir().join("live").join(format!("patch-{pid}.bin"));
+    brought.sent = true;
+    // Of this tool alone, as another may patch the program meanwhile.
+    let patch_file = crate::driver::cache_dir().join("live").join(format!("patch-{pid}-{}.bin", std::process::id()));
     std::fs::write(&patch_file, &patch).map_err(|e| format!("cannot write {}: {e}", patch_file.display()))?;
     // What values with identity hold converts in place, while every task
     // waits at a statement for it.
@@ -1283,13 +1451,26 @@ fn patch(
         let _ = ask("release");
         return Err(why);
     }
-    let request: Vec<String> = std::iter::once(format!("patch {}", patch_file.display())).chain(guarded).collect();
+    let mut request = vec![format!("patch {}", patch_file.display())];
+    request.extend(guarded);
+    request.extend(brought.later.map(|breakpoint| format!("?{breakpoint}")));
+    let failed = brought.conditions.iter().filter(|condition| condition.failed.is_some());
+    request.extend(failed.map(|condition| format!("?{} {}", condition.breakpoint, condition.hash)));
+    for one in &bringing {
+        let slot = build.slots.iter().find(|(identity, _)| osr::shown(identity) == one.0).map(|(_, slot)| slot);
+        let slot = slot.ok_or("the patch did not add a breakpoint's condition".to_string())?;
+        let words = [format!("?{} {} {slot}", one.2.breakpoint, one.2.hash)].into_iter().chain(added(one).1);
+        request.push(words.collect::<Vec<_>>().join(" "));
+    }
     let answer = ask(&request.join("\t"));
     let _ = std::fs::remove_file(&patch_file);
     if held_now {
         let _ = ask("release");
     }
     let answer = answer?;
+    if answer["asks"].is_array() {
+        return Ok(Patched::Asks(Condition::all(&answer["asks"])));
+    }
     if let Some(alive) = answer["alive"].as_array() {
         let shown: Vec<String> = reshaped.iter().map(|t| format!("`{t}`")).collect();
         let places: Vec<String> = alive
@@ -1325,7 +1506,7 @@ fn patch(
         // A closure without its place among its function's; conversions
         // are the patch's own.
         let name = identity.split('(').next().unwrap_or(identity);
-        if name.starts_with("migrate ") {
+        if name.starts_with("migrate ") || name.rsplit('.').next().is_some_and(|n| n.starts_with(&condition_name(""))) {
             continue;
         }
         let name = match name.rsplit_once(' ') {
@@ -1371,7 +1552,7 @@ fn patch(
     if !replaced.is_empty() {
         build.older.push(serde_json::Value::Object(replaced));
     }
-    save(&build, &shapes, path, &options, Some((pid, live)))?;
+    save(&build, &shapes, path, options, Some((pid, live)))?;
     changed.sort();
     changed.dedup();
     added.sort();
@@ -1390,7 +1571,7 @@ fn patch(
     notes.sort();
     notes.dedup();
     let retried = answer["retried"].as_u64().unwrap_or(0);
-    Ok(Reloaded {
+    Ok(Patched::In(Box::new(Reloaded {
         changed,
         added,
         moves: moves.count,
@@ -1399,7 +1580,8 @@ fn patch(
         again: moves.again,
         retried,
         stay_lines: moves.stay_lines,
-    })
+        conditions: Vec::new(),
+    })))
 }
 
 /// Each version of each function's points the manifest knows, by identity,
@@ -1718,7 +1900,7 @@ impl Reloaded {
         if self.retried > 0 {
             summary.push_str(&format!("\n{} that panicked starts its statement again", self.retried));
         }
-        for line in self.notes.iter().chain(&self.again).chain(&self.stays) {
+        for line in self.notes.iter().chain(&self.again).chain(&self.stays).chain(&self.conditions) {
             summary.push('\n');
             summary.push_str(line);
         }

@@ -4,6 +4,7 @@ use crate::diag::Diagnostics;
 use crate::source::{SourceMap, Span};
 use crate::target::Target;
 use crate::{ast, check, codegen, deps, hir, lower, modules, mono, parser, project, stdlib};
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -268,8 +269,8 @@ pub struct Analysis {
 thread_local! {
     /// The text of the files an editor has open, which may not be saved.
     static OPEN: std::cell::RefCell<std::collections::HashMap<PathBuf, String>> = Default::default();
-    /// A function compiled though nothing calls it: a debugger's call.
-    static ROOT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// Functions compiled though nothing calls them: a debugger's call.
+    static ROOTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The target a build is for, when it is not this machine's
     /// (language 6.8).
     static TARGET: std::cell::Cell<Option<project::Target>> = const { std::cell::Cell::new(None) };
@@ -357,16 +358,27 @@ pub fn set_target(target: project::Target) {
     TARGET.set(Some(target));
 }
 
-/// Runs `f` with the files `open` names read as it says, as an editor's
-/// unsaved text, and the function `root` compiled though nothing calls it:
-/// a debugger's `call` adds its function to a file so.
-pub fn with_open<T>(open: std::collections::HashMap<PathBuf, String>, root: &str, f: impl FnOnce() -> T) -> T {
-    let open = open.into_iter().map(|(path, text)| (path.canonicalize().unwrap_or(path), text)).collect();
-    OPEN.with(|o| *o.borrow_mut() = open);
-    ROOT.with(|r| *r.borrow_mut() = Some(root.to_string()));
+/// Runs `f` with functions added at the end of files, each its file, its name
+/// and its text, in memory, as an editor's unsaved text, and compiled though
+/// nothing calls them: a debugger's `call` adds its function so. A file that
+/// cannot be read is as it is without them, for the build to say.
+pub fn with_added<T>(added: &[(PathBuf, String, String)], f: impl FnOnce() -> T) -> T {
+    let before = (OPEN.with(|o| o.borrow().clone()), ROOTS.with(|r| r.borrow().clone()));
+    for (path, name, text) in added {
+        let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+        OPEN.with(|o| match o.borrow_mut().entry(path) {
+            Entry::Occupied(mut open) => open.get_mut().push_str(text),
+            Entry::Vacant(place) => {
+                if let Ok(read) = std::fs::read_to_string(place.key()) {
+                    place.insert(read + text);
+                }
+            }
+        });
+        ROOTS.with(|r| r.borrow_mut().push(name.clone()));
+    }
     let out = f();
-    OPEN.with(|o| o.borrow_mut().clear());
-    ROOT.with(|r| *r.borrow_mut() = None);
+    OPEN.with(|o| *o.borrow_mut() = before.0);
+    ROOTS.with(|r| *r.borrow_mut() = before.1);
     out
 }
 
@@ -462,7 +474,7 @@ const ANALYSIS_STACK: usize = 8 << 20;
 #[derive(Clone)]
 struct Carried {
     open: std::collections::HashMap<PathBuf, String>,
-    root: Option<String>,
+    roots: Vec<String>,
     target: Option<project::Target>,
 }
 
@@ -470,7 +482,7 @@ impl Carried {
     fn here() -> Carried {
         Carried {
             open: OPEN.with(|o| o.borrow().clone()),
-            root: ROOT.with(|r| r.borrow().clone()),
+            roots: ROOTS.with(|r| r.borrow().clone()),
             target: TARGET.get(),
         }
     }
@@ -478,7 +490,7 @@ impl Carried {
     /// Runs `f` on this thread, a new one, set as the one it came from.
     fn set<T>(self, f: impl FnOnce() -> T) -> T {
         OPEN.with(|o| *o.borrow_mut() = self.open);
-        ROOT.with(|r| *r.borrow_mut() = self.root);
+        ROOTS.with(|r| *r.borrow_mut() = self.roots);
         TARGET.set(self.target);
         f()
     }
@@ -1083,9 +1095,9 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
         // A test build has every function of the project that is not
         // generic, so that coverage counts those no test calls (testing
         // 10.3).
-        let root = ROOT.with(|r| r.borrow().clone());
+        let roots = ROOTS.with(|r| r.borrow().clone());
         let own = |f: &hir::Function| {
-            let called = root.as_ref().is_some_and(|root| f.name == *root || f.name.ends_with(&format!(".{root}")));
+            let called = roots.iter().any(|root| f.name == *root || f.name.ends_with(&format!(".{root}")));
             called || tests && f.generics.is_empty() && f.span != Span::default() && sources.file_of(f.span.start).own
         };
         let roots: Vec<hir::FnId> = (0..program.functions.len())

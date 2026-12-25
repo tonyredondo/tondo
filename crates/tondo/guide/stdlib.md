@@ -1087,7 +1087,9 @@ it printed may not be out yet. What needs probes says so.
 
 In a live build, `tondo debug app.to --live`, a condition is compiled, and
 may call the program's code: `break app.to:12 if isLate(order)`. One that
-panics does not hold, and the debugger says so the first time. `call
+panics does not hold, and the debugger says so the first time. `reload`
+compiles the condition for the new code and brings it in with it, so that no task passes
+the line without it, and says which condition no longer compiles. `call
 isLate(order)` calls it from a stop, and in a replay it runs in a copy of the
 process that ends with the call, so that nothing it does changes the run.
 

@@ -193,7 +193,11 @@ pub(crate) fn describe() -> String {
 /// makes it code, registers its tables and points the slots at it. After a
 /// tab, the functions no task may be in, whose frames may hold values of a
 /// type the patch changes: the world stops while the stacks are looked at
-/// and the patch goes in.
+/// and the patch goes in. A part that starts with `?` is not one of them but a
+/// breakpoint's condition compiled for the patch's code: `?<breakpoint>
+/// [<hash of its bindings> [<slot> <binding>...]]`. When the patch's code has a
+/// breakpoint's line whose condition it does not bring so, it does not go in,
+/// and the answer is what it `asks` for.
 ///
 /// The tasks stopped for the reload of `tool` go on as it ends, in or refused,
 /// as the tool has nothing left to ask of them. A patch of a tool whose stop
@@ -236,16 +240,16 @@ fn passes(message: &str) -> String {
 fn patched(request: &str) -> String {
     let mut parts = request.split('\t');
     let path = parts.next().unwrap_or_default();
-    let guarded: Vec<&str> = parts.collect();
+    let (conditions, guarded): (Vec<&str>, Vec<&str>) = parts.partition(|part| part.starts_with('?'));
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) => return refused(&format!("cannot read the patch {path}: {e}")),
     };
     if !converts_in_place(&bytes) {
-        return put_in(&bytes, &guarded);
+        return put_in(&bytes, &guarded, &conditions);
     }
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    super::cycles::without_collections_until(until, || put_in(&bytes, &guarded))
+    super::cycles::without_collections_until(until, || put_in(&bytes, &guarded, &conditions))
         .unwrap_or_else(|| passes("a collection of garbage was not over within 2 s: reload again"))
 }
 
@@ -264,10 +268,10 @@ fn converts_in_place(patch: &[u8]) -> bool {
 }
 
 /// `patched`, with no collection running when it converts in place.
-fn put_in(patch: &[u8], guarded: &[&str]) -> String {
+fn put_in(patch: &[u8], guarded: &[&str], conditions: &[&str]) -> String {
     let answer = |result: Result<String, String>| result.unwrap_or_else(|e| refused(&e));
     if guarded.is_empty() {
-        return answer(apply(patch));
+        return answer(apply(patch, conditions));
     }
     if !super::tasks::stop_world(std::time::Duration::from_secs(2)) {
         return refused(&format!(
@@ -296,14 +300,14 @@ fn put_in(patch: &[u8], guarded: &[&str]) -> String {
         }
     }
     let result = match alive.is_empty() {
-        true => answer(apply(patch)),
+        true => answer(apply(patch, conditions)),
         false => format!("{{\"error\":\"alive\",\"alive\":[{}]}}", alive.join(",")),
     };
     super::tasks::resume_world();
     result
 }
 
-fn apply(bytes: &[u8]) -> Result<String, String> {
+fn apply(bytes: &[u8], conditions: &[&str]) -> Result<String, String> {
     let info = unsafe { INFO.load(Ordering::Acquire).as_ref() }.ok_or("the program is not a live build")?;
     let word = |at: usize| -> Result<u64, String> {
         let slice = bytes.get(at..at + 8).ok_or("the patch is cut short")?;
@@ -418,6 +422,30 @@ fn apply(bytes: &[u8]) -> Result<String, String> {
         false => 0,
     };
 
+    // The code of the breakpoints' conditions, which the patch sets a slot to,
+    // or which is the same as the one there.
+    let set = |slot: u64| (0..slots).find(|&index| read(5 + index * 2) == slot).map(|index| read(6 + index * 2));
+    let given = |condition: &&str| -> Option<super::debugger::Given> {
+        let mut words = condition.trim_start_matches('?').split(' ');
+        let breakpoint = words.next()?.parse().ok()?;
+        let bindings = words.next().and_then(|hash| hash.parse().ok());
+        let slot: Option<u64> = words.next().and_then(|slot| slot.parse().ok());
+        let code = slot.and_then(|slot| set(slot).or_else(|| slot_code(slot))).filter(|&code| code != 0);
+        Some(super::debugger::Given {
+            breakpoint,
+            bindings,
+            code: code.map(|c| (c, words.map(String::from).collect())),
+        })
+    };
+    let given: Vec<_> = conditions.iter().filter_map(given).collect();
+    let added = (debug != 0).then(|| super::debugger::read_table(debug as *const _)).flatten();
+    let asks = added.as_ref().map(|added| added.asks(&given)).unwrap_or_default();
+    if !asks.is_empty() {
+        // Nothing leads to the patch yet.
+        unsafe { libc::munmap(base as *mut libc::c_void, length) };
+        return Ok(format!("{{\"asks\":[{}]}}", asks.join(",")));
+    }
+
     for index in 0..identities {
         let (slot, address) = (read(5 + slots * 2 + index * 2), read(6 + slots * 2 + index * 2));
         if slot >= info.data_capacity {
@@ -432,8 +460,10 @@ fn apply(bytes: &[u8]) -> Result<String, String> {
         return Err("the program has no room for more patches: start it again".into());
     }
     FIRST_SITES.lock().unwrap_or_else(|e| e.into_inner()).push(sites as usize);
-    if debug != 0 {
-        super::debugger::add_table(debug as *const _);
+    // The conditions with it, before any slot leads to the new code: no task
+    // passes its lines without them.
+    if let Some(added) = added {
+        super::debugger::add_table(added, given);
     }
     let slot_at =
         |slot: u64| unsafe { (info.slots.add(slot as usize) as *const AtomicU64).as_ref() }.expect("the image's slots");

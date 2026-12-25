@@ -494,8 +494,8 @@ pub(crate) fn command(line: &str) -> Option<String> {
             Err(message) => format!("{{\"error\":{}}}", quoted(&message)),
         },
         // `bindings <breakpoint>`: the file of its lines, and the bindings
-        // its condition reads there with their types, for `tondo` to
-        // compile it.
+        // its condition reads there in the newest code, with their types and a
+        // hash of them, for `tondo` to compile it.
         "bindings" => {
             let id: u32 = rest.parse().unwrap_or(0);
             let state = state();
@@ -505,59 +505,47 @@ pub(crate) fn command(line: &str) -> Option<String> {
             let Some(&first) = breakpoint.sites.first() else {
                 return Some("{\"error\":\"the breakpoint is at no line\"}".into());
             };
-            let functions: std::collections::BTreeSet<usize> =
-                breakpoint.sites.iter().map(|&s| table.sites[s].function).collect();
-            let mut bindings: Vec<(&str, &str)> = Vec::new();
-            for function in functions {
-                let mut name = table.functions[function].name.as_str();
-                let mut around = vec![function];
-                while let Some((outer, false)) = written_in(name) {
-                    let Some(found) = table.functions.iter().position(|f| f.name == outer) else { break };
-                    around.push(found);
-                    name = outer;
-                }
-                bindings.extend(around.iter().flat_map(|&f| &table.functions[f].bindings).map(|b| (&*b.name, &*b.ty)));
-            }
-            // A name bound with two types, which the patch could not tell
-            // apart, stays out: a condition that reads it is evaluated.
-            let mut out: Vec<String> = Vec::new();
-            for (index, &(name, ty)) in bindings.iter().enumerate() {
-                let earliest = bindings.iter().position(|(n, _)| *n == name) == Some(index);
-                if earliest && bindings.iter().all(|(n, t)| *n != name || *t == ty) {
-                    out.push(format!("{{\"name\":{},\"type\":{}}}", quoted(name), quoted(ty)));
-                }
-            }
-            format!("{{\"file\":{},\"bindings\":[{}]}}", quoted(&table.sites[first].file), out.join(","))
+            let bindings = table.newest_bindings(breakpoint);
+            let out: Vec<String> = bindings
+                .iter()
+                .map(|(name, ty)| format!("{{\"name\":{},\"type\":{}}}", quoted(name), quoted(ty)))
+                .collect();
+            format!(
+                "{{\"file\":{},\"hash\":{},\"bindings\":[{}]}}",
+                quoted(&table.sites[first].file),
+                hash_of(&bindings),
+                out.join(",")
+            )
         }
-        // The conditions only compiled code reads whose breakpoints have
-        // lines of code they were not compiled for, after a reload.
-        "conditions" => {
-            let state = state();
-            let pending = state.breakpoints.iter().filter_map(|b| {
-                let text = b.unparsed.as_ref()?;
-                let known = |s: &usize| b.compiled.iter().any(|(.., sites)| sites.contains(s));
-                (!b.sites.iter().all(known)).then(|| format!("{{\"id\":{},\"condition\":{}}}", b.id, quoted(text)))
-            });
-            format!("{{\"conditions\":[{}]}}", pending.collect::<Vec<_>>().join(","))
-        }
-        // `condition <breakpoint> <slot> <binding>...`: its condition as a
-        // live patch compiled it, which the breakpoint calls from now on.
+        // The conditions only compiled code reads, which a patch brings
+        // compiled for its code.
+        "conditions" => format!("{{\"conditions\":[{}]}}", conditions(table).join(",")),
+        // `condition <breakpoint> <slot> <hash> <binding>...`: its condition as
+        // a live patch compiled it, for the bindings of that hash, which the
+        // breakpoint calls from now on where they have those types.
         "condition" => {
             let mut words = rest.split_whitespace();
-            let (Some(id), Some(slot)) =
-                (words.next().and_then(|w| w.parse::<u32>().ok()), words.next().and_then(|w| w.parse().ok()))
-            else {
-                return Some("{\"error\":\"condition takes a breakpoint, a slot and the bindings it reads\"}".into());
+            let mut number = || words.next().and_then(|w| w.parse::<u64>().ok());
+            let (Some(id), Some(slot), Some(hash)) = (number(), number(), number()) else {
+                return Some(
+                    "{\"error\":\"condition takes a breakpoint, a slot, a hash and the bindings it reads\"}".into(),
+                );
             };
             let Some(code) = crate::live::slot_code(slot).filter(|&c| c != 0) else {
                 return Some("{\"error\":\"the program is not a live build\"}".into());
             };
-            let names = words.map(String::from).collect();
+            let names: Vec<String> = words.map(String::from).collect();
             let mut state = state();
-            match state.breakpoints.iter_mut().find(|b| b.id == id) {
+            match state.breakpoints.iter_mut().find(|b| u64::from(b.id) == id) {
                 Some(breakpoint) => {
-                    let known: Vec<usize> = breakpoint.compiled.iter().flat_map(|(.., s)| s.clone()).collect();
-                    let sites = breakpoint.sites.iter().filter(|s| !known.contains(s)).copied().collect();
+                    let types = table.newest_bindings(breakpoint);
+                    if hash_of(&types) != hash {
+                        return Some(
+                            "{\"error\":\"a reload changed what it reads as it was compiled: set the breakpoint again\"}"
+                                .into(),
+                        );
+                    }
+                    let sites = table.unasked(breakpoint, &names, &types);
                     breakpoint.compiled.push((code, names, sites));
                     breakpoint.failed = false;
                     format!("{{\"condition\":{{\"id\":{id},\"compiled\":true}}}}")

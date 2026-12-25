@@ -9,7 +9,7 @@
 use super::tasks::tools;
 use super::{Str, str_bytes};
 use expression::{Evaluator, Expr};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
@@ -111,6 +111,9 @@ struct Table {
     /// probes ran with a debugger attached: the frames of a stack show their
     /// bindings from them.
     offsets: Vec<(AtomicIsize, AtomicIsize)>,
+    /// Where the functions and the sites of each code start: the program's, and
+    /// those of the patches after it.
+    codes: Vec<(usize, usize)>,
 }
 
 impl Table {
@@ -840,22 +843,200 @@ pub unsafe extern "C" fn tondo_rt_debug_table(raw: *const Raw) {
             (AtomicIsize::new(addresses), AtomicIsize::new(alive))
         })
         .collect();
-    let _ = TABLE.set(RwLock::new(Table { functions, sites, layouts, marked, offsets }));
+    let _ = TABLE.set(RwLock::new(Table { functions, sites, layouts, marked, offsets, codes: vec![(0, 0)] }));
     super::heap::track_objects();
 }
 
+/// A patch's table, read and not yet added.
+pub(crate) struct Added {
+    functions: Vec<Function>,
+    sites: Vec<Site>,
+    layouts: Vec<Layout>,
+}
+
+/// A breakpoint's condition as a patch brings it: the bindings it was compiled
+/// for, by their hash, and its code with those it reads; or no code, when it
+/// does not compile for them. One with no hash is left for later.
+pub(crate) struct Given {
+    pub(crate) breakpoint: u32,
+    pub(crate) bindings: Option<u64>,
+    pub(crate) code: Option<(u64, Vec<String>)>,
+}
+
+/// Reads a patch's table, whose layouts are numbered after the program's.
+pub(crate) fn read_table(raw: *const Raw) -> Option<Added> {
+    let (functions, sites, layouts) = unsafe { parse(raw, table()?.layouts.len()) };
+    Some(Added { functions, sites, layouts })
+}
+
+impl Added {
+    /// The sites of a breakpoint's line in this code.
+    fn sites_of(&self, table: &Table, breakpoint: &stopping::Breakpoint) -> Vec<usize> {
+        let Some(at) = breakpoint.sites.first().map(|&known| &table.sites[known]) else { return Vec::new() };
+        let same = |site: &Site| site.file == at.file && site.line == at.line && !site.goes_on;
+        (0..self.sites.len()).filter(|&i| same(&self.sites[i])).collect()
+    }
+
+    /// The breakpoints with a line in this code whose condition only compiled
+    /// code reads, and which `given` does not bring for the bindings it has
+    /// here, as `conditions` says them.
+    pub(crate) fn asks(&self, given: &[Given]) -> Vec<String> {
+        let Some(table) = table() else { return Vec::new() };
+        let state = state();
+        let asks = state.breakpoints.iter().filter_map(|breakpoint| {
+            let sites = self.sites_of(&table, breakpoint);
+            let functions = sites.iter().map(|&s| self.sites[s].function).collect();
+            let wanted = Wanted::of(breakpoint, &self.functions, functions)?;
+            let known = |g: &Given| g.breakpoint == breakpoint.id && g.bindings.is_none_or(|b| b == wanted.hash());
+            (!given.iter().any(known)).then(|| wanted.json(&table))
+        });
+        asks.collect()
+    }
+}
+
+/// A breakpoint's condition for `tondo` to compile, and the bindings it names
+/// at the breakpoint's line with their types.
+struct Wanted<'a> {
+    breakpoint: &'a stopping::Breakpoint,
+    condition: &'a str,
+    bindings: Vec<(String, String)>,
+}
+
+impl<'a> Wanted<'a> {
+    /// That of a breakpoint whose line is in the functions `at` of `all`;
+    /// `None` when it is in none, or when the debugger reads its condition.
+    fn of(breakpoint: &'a stopping::Breakpoint, all: &[Function], at: BTreeSet<usize>) -> Option<Wanted<'a>> {
+        let condition = breakpoint.unparsed.as_deref().filter(|_| !at.is_empty())?;
+        let words: Vec<&str> = condition.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+        let mut bindings = bindings_at(all, at);
+        bindings.retain(|(name, _)| words.contains(&name.as_str()));
+        Some(Wanted { breakpoint, condition, bindings })
+    }
+
+    fn hash(&self) -> u64 {
+        hash_of(&self.bindings)
+    }
+
+    fn json(&self, table: &Table) -> String {
+        let at = &table.sites[self.breakpoint.sites[0]];
+        let bindings: Vec<String> = self
+            .bindings
+            .iter()
+            .map(|(name, ty)| format!("{{\"name\":{},\"type\":{}}}", quoted(name), quoted(ty)))
+            .collect();
+        format!(
+            "{{\"id\":{},\"condition\":{},\"file\":{},\"line\":{},\"hash\":{},\"bindings\":[{}]}}",
+            self.breakpoint.id,
+            quoted(self.condition),
+            quoted(&at.file),
+            at.line,
+            self.hash(),
+            bindings.join(",")
+        )
+    }
+}
+
+impl Table {
+    /// The bindings a condition reads at some sites of one code.
+    fn bindings(&self, sites: &[usize]) -> Vec<(String, String)> {
+        let Some(&site) = sites.first() else { return Vec::new() };
+        let &(functions, _) = self.codes.iter().rfind(|(_, first)| *first <= site).expect("the program's code");
+        let at = sites.iter().map(|&site| self.sites[site].function - functions).collect();
+        bindings_at(&self.functions[functions..], at)
+    }
+
+    /// Those of a breakpoint's line in the newest code that has it.
+    fn newest_bindings(&self, breakpoint: &stopping::Breakpoint) -> Vec<(String, String)> {
+        let last = breakpoint.sites.iter().max().copied().unwrap_or_default();
+        let first = self.codes.iter().rfind(|(_, first)| *first <= last).map_or(0, |&(_, first)| first);
+        let sites: Vec<usize> = breakpoint.sites.iter().copied().filter(|&site| site >= first).collect();
+        self.bindings(&sites)
+    }
+
+    /// The sites of a breakpoint that have no compiled condition yet, and where
+    /// the bindings `names` have the types that one was compiled for.
+    fn unasked(&self, breakpoint: &stopping::Breakpoint, names: &[String], types: &[(String, String)]) -> Vec<usize> {
+        let known = |site: usize| breakpoint.compiled.iter().any(|(.., sites)| sites.contains(&site));
+        let as_there = |site: usize| {
+            let there = self.bindings(&[site]);
+            names.iter().all(|name| types.iter().find(|(n, _)| n == name).is_some_and(|b| there.contains(b)))
+        };
+        breakpoint.sites.iter().copied().filter(|&site| !known(site) && as_there(site)).collect()
+    }
+}
+
+/// A hash of the bindings a condition was compiled for, which is the same in
+/// every run of this `tondo`.
+fn hash_of(bindings: &[(String, String)]) -> u64 {
+    use std::hash::BuildHasher;
+    std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default().hash_one(bindings)
+}
+
+/// The conditions that only compiled code reads, with the bindings they name in
+/// the newest code: what a patch brings them for, unless its code has others.
+fn conditions(table: &Table) -> Vec<String> {
+    let &(functions, first) = table.codes.last().expect("the program's code");
+    let state = state();
+    let wanted = state.breakpoints.iter().filter_map(|breakpoint| {
+        let newest = breakpoint.sites.iter().filter(|&&s| s >= first);
+        let at = newest.map(|&s| table.sites[s].function - functions).collect();
+        Wanted::of(breakpoint, &table.functions[functions..], at)
+    });
+    wanted.map(|wanted| wanted.json(table)).collect()
+}
+
+/// The bindings a condition reads in the functions `at` of `all`, with their
+/// types: theirs, and those of the functions their closures are written in. A
+/// name bound with two types, which compiled code could not tell apart, stays
+/// out.
+fn bindings_at(all: &[Function], at: BTreeSet<usize>) -> Vec<(String, String)> {
+    let mut bindings: Vec<(&str, &str)> = Vec::new();
+    for function in at {
+        let mut name = all[function].name.as_str();
+        let mut around = vec![function];
+        while let Some((outer, false)) = written_in(name) {
+            let Some(found) = all.iter().position(|f| f.name == outer) else { break };
+            around.push(found);
+            name = outer;
+        }
+        bindings.extend(around.iter().flat_map(|&f| &all[f].bindings).map(|b| (&*b.name, &*b.ty)));
+    }
+    let mut out = Vec::new();
+    for (index, &(name, ty)) in bindings.iter().enumerate() {
+        let earliest = bindings.iter().position(|(n, _)| *n == name) == Some(index);
+        if earliest && bindings.iter().all(|(n, t)| *n != name || *t == ty) {
+            out.push((name.to_string(), ty.to_string()));
+        }
+    }
+    out
+}
+
 /// Adds a patch's table: its functions after the program's, its sites
-/// after those it numbers from; the breakpoints of its lines mark it too.
-/// Gives how many sites it added.
-pub(crate) fn add_table(raw: *const Raw) -> usize {
-    let Some(lock) = TABLE.get() else { return 0 };
+/// after those it numbers from; the breakpoints of its lines mark it too,
+/// with the conditions the patch brings for them.
+pub(crate) fn add_table(added: Added, given: Vec<Given>) {
+    let Some(lock) = TABLE.get() else { return };
     let mut table = lock.write().unwrap_or_else(|e| e.into_inner());
-    let (mut functions, sites, layouts) = unsafe { parse(raw, table.layouts.len()) };
+    let mut state = state();
+    let (offset, first) = (table.functions.len(), table.sites.len());
+    for breakpoint in &mut state.breakpoints {
+        let sites = added.sites_of(&table, breakpoint);
+        let given = given.iter().find(|given| given.breakpoint == breakpoint.id && given.code.is_some());
+        if let Some((code, names)) = given.and_then(|given| given.code.clone()).filter(|_| !sites.is_empty()) {
+            let types = bindings_at(&added.functions, sites.iter().map(|&s| added.sites[s].function).collect());
+            let older = table.unasked(breakpoint, &names, &types);
+            let sites = older.into_iter().chain(sites.iter().map(|&site| first + site)).collect();
+            breakpoint.compiled.push((code, names, sites));
+            breakpoint.failed = false;
+        }
+        breakpoint.sites.extend(sites.iter().map(|&site| first + site));
+    }
+    let Added { mut functions, sites, layouts } = added;
     for function in &mut functions {
         function.code = None;
     }
+    table.codes.push((offset, first));
     table.layouts.extend(layouts);
-    let (offset, first) = (table.functions.len(), table.sites.len());
     let added = functions.iter().map(|f| {
         let (addresses, alive) = f.offsets.unwrap_or((UNKNOWN, UNKNOWN));
         (AtomicIsize::new(addresses), AtomicIsize::new(alive))
@@ -867,16 +1048,7 @@ pub(crate) fn add_table(raw: *const Raw) -> usize {
         table.sites.push(site);
         table.marked.push(AtomicBool::new(false));
     }
-    let mut state = state();
-    for breakpoint in &mut state.breakpoints {
-        let Some(&known) = breakpoint.sites.first() else { continue };
-        let (file, line) = (table.sites[known].file.clone(), table.sites[known].line);
-        let same = |site: &Site| site.file == file && site.line == line && !site.goes_on;
-        let added = (first..table.sites.len()).filter(|&i| same(&table.sites[i]));
-        breakpoint.sites.extend(added);
-    }
     remark(&table, &state);
-    table.sites.len() - first
 }
 
 /// The sites where a frame may be that gave a parameter away before it moved

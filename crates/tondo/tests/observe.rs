@@ -5065,6 +5065,165 @@ fn debugged(dir: &Path, args: &[&str], workers: &str, script: &str) -> (Vec<Valu
     (told, printed)
 }
 
+const ASKED: &str = r#"import std.console
+import std.env
+import std.sync
+import std.time
+
+fn version(): Int {
+    1
+}
+
+fn asks(key: Int, asked: sync.Atomic[Int]): Bool {
+    asked.store(key)
+    false
+}
+
+fn never(n: Int): Bool {
+    n < 0
+}
+
+fn work(n: Int, asked: sync.Atomic[Int]): Int {
+    let key = n
+    let unasked = if asked.load() == n { 0 } else { 1 }
+    unasked
+}
+
+fn main() {
+    let asked = sync.Atomic(-1)
+    console.println("program {env.processId()}")
+    let _ = console.flush()
+    var (n, now, turns, unasked) = (0, 0, 0, 0)
+    for {
+        time.sleep(time.milliseconds(1))
+        unasked += work(n, asked)
+        n += 1
+        turns += 1
+        if version() != now {
+            now = version()
+            turns = 0
+        }
+        if turns == 300 {
+            console.println("version {now}: {unasked}")
+            let _ = console.flush()
+        }
+    }
+}
+"#;
+
+/// Relays a tool's requests to a program: its second patch once `go` says so.
+const HOLD: &str = r#"here=$(dirname "$0")
+patches=0
+while IFS= read -r line; do
+    case "$line" in
+    patch*)
+        patches=$((patches + 1))
+        if [ $patches = 2 ]; then
+            : > "$here/held"
+            read -r _ < "$here/go"
+        fi
+        ;;
+    esac
+    printf '%s\n' "$line"
+done | "$TONDO" "$2" "$3"
+"#;
+
+/// A reload brings the breakpoints' conditions compiled for the new code: no
+/// turn of a program that goes on passes a line without them, whatever another
+/// tool does while they are compiled. One that does not compile for the new
+/// code is told, and goes in with the reload that mends it.
+#[test]
+fn a_reload_brings_the_conditions_of_breakpoints() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-asked");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("asked.to");
+    std::fs::write(&path, ASKED).unwrap();
+    std::fs::write(dir.join("hold.sh"), HOLD).unwrap();
+    let go = std::ffi::CString::new(dir.join("go").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(go.as_ptr(), 0o600) }, 0);
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "program": "asked.to", "cwd": dir, "live": true }));
+    let set = |adapter: &mut Adapter, breakpoints: Value| {
+        let set = adapter.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": breakpoints }));
+        assert!(set["breakpoints"].as_array().unwrap().iter().all(|b| b["verified"] == true), "{set}");
+    };
+    let both = json!([{ "line": 21, "condition": "asks(key, asked)" }, { "line": 22, "condition": "never(n)" }]);
+    set(&mut adapter, both.clone());
+    adapter.ask("configurationDone", json!({}));
+    let said = |adapter: &mut Adapter, what: &str| loop {
+        let output = adapter.until("output")["output"].as_str().unwrap_or_default().to_string();
+        if let Some(said) = output.trim().strip_prefix(what) {
+            return said.trim().to_string();
+        }
+    };
+    let program = said(&mut adapter, "program");
+    let write = |version: usize, source: &str| {
+        std::fs::write(&path, source.replace("    1\n", &format!("    {version}\n"))).unwrap();
+    };
+    let reload = |via: &[&str]| {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.args(["reload", &program]).args(via).env("TONDO", env!("CARGO_BIN_EXE_tondo"));
+        command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    };
+    let told = |tool| {
+        let output = common::ended(tool, "a reload");
+        format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+    };
+    // A reload refused for a condition its code has not, which has it now.
+    let via = format!("sh {}", dir.join("hold.sh").display());
+    let held = || {
+        let tool = reload(&["--via", &via]);
+        common::until("the second patch", || std::fs::remove_file(dir.join("held")).ok());
+        tool
+    };
+    let release = |tool| {
+        std::fs::write(dir.join("go"), "go\n").unwrap();
+        told(tool)
+    };
+    assert_eq!(said(&mut adapter, "version 1:"), "0");
+    // The function of the lines changes, with the bindings they had.
+    let source = ASKED.replace("    unasked\n", "    unasked + 0\n");
+    write(2, &source);
+    let reloaded = adapter.ask("reload", json!({}));
+    assert_eq!(reloaded["changed"], json!(["version", "work"]), "{reloaded}");
+    assert_eq!(said(&mut adapter, "version 2:"), "0");
+    // One of them has another type, and another tool reloads the program while
+    // the condition is compiled for it.
+    let paired = source
+        .replace("let key = n", "let key = (n, n)")
+        .replace("asks(key: Int", "asks(key: (Int, Int)")
+        .replace("asked.store(key)", "asked.store(key.0)");
+    write(3, &paired);
+    let tool = held();
+    adapter.ask("reload", json!({}));
+    let answer = release(tool);
+    assert!(answer.contains("the program changed since the patch was made: reload again"), "{answer}");
+    assert_eq!(said(&mut adapter, "version 3:"), "0");
+    // The breakpoints are taken away while their conditions are compiled.
+    write(4, &source);
+    let tool = held();
+    set(&mut adapter, json!([]));
+    let answer = release(tool);
+    assert!(answer.starts_with("reloaded: ") && !answer.contains("breakpoint"), "{answer}");
+    said(&mut adapter, "version 4:");
+    // A condition that no longer compiles is told, and the other goes in.
+    set(&mut adapter, both);
+    let broken = source.replace("asks", "wants").replace("    unasked + 0\n", "    unasked + 1 - 1\n");
+    write(5, &broken);
+    let answer = told(reload(&[]));
+    assert!(answer.contains("asked.to:21 does not stop in the new code"), "{answer}");
+    assert!(answer.contains("unknown name `asks`") && !answer.contains("asked.to:22"), "{answer}");
+    // It is back, and the function of its line as it was: it stops there.
+    write(6, &broken.replace("wants", "asks").replace("    false\n", "    true\n"));
+    adapter.ask("reload", json!({}));
+    adapter.until("stopped");
+    let trace = adapter.ask("stackTrace", json!({ "threadId": 1 }));
+    assert_eq!(trace["stackFrames"][0]["line"], 21, "{trace}");
+    adapter.stop();
+}
+
 const TABLED: &str = r#"import std.console
 
 type User = { name: String, age: Int }
