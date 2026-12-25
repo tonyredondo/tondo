@@ -10588,6 +10588,57 @@ fn dumps_come_on_a_schedule_and_differ() {
     assert!(String::from_utf8_lossy(&wrong.stderr).contains("every=5m"), "{wrong:?}");
 }
 
+/// In `tondo debug` of a build without probes, a Ctrl-C whose picture of the
+/// program cannot be taken says why, tells of no stop, and leaves the next
+/// Ctrl-C to ask again.
+#[test]
+fn a_pause_that_fails_is_told_and_asked_again() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pause-fails");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "import std.console\n\nfn main() {\n    console.println(\"ready\")\n    \
+        _ = console.flush()\n    _ = console.readLine()\n}\n";
+    std::fs::write(dir.join("reads.to"), program).unwrap();
+    let tondo_bin = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo_bin).args(["build", "reads.to", "--output", "reads"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let started = |command: &mut std::process::Command| {
+        Started::new(command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap())
+    };
+    let mut child = started(common::command(dir.join("reads")).env("TONDO_DIAGNOSTICS", "1"));
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    let pid = child.id().to_string();
+    let mut debugger = started(common::command(tondo_bin).args(["debug", &pid, "--json"]).current_dir(&dir));
+    let mut said = BufReader::new(debugger.stdout.take().unwrap());
+    let mut told = |key: &str| loop {
+        let mut line = String::new();
+        assert!(said.read_line(&mut line).unwrap() > 0, "it ended with no `{key}`");
+        let value: Value = serde_json::from_str(&line).unwrap();
+        assert!(value.get("stopped").is_none(), "{value}");
+        if value.get(key).is_some() {
+            break;
+        }
+    };
+    debugger.stdin.as_mut().unwrap().write_all(b"continue\n").unwrap();
+    told("running");
+    // Without its socket nobody else reaches the program.
+    let sockets = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() }));
+    std::fs::remove_file(sockets.join(&pid)).unwrap();
+    for _ in 0..2 {
+        assert_eq!(unsafe { libc::kill(debugger.id() as i32, libc::SIGINT) }, 0);
+        told("error");
+    }
+    drop(child.stdin.take());
+    told("exited");
+    assert!(child.wait().unwrap().success());
+}
+
 #[test]
 fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {

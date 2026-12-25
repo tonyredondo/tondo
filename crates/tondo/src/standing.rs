@@ -65,6 +65,7 @@ pub(crate) fn connect(name: &str, via: Option<&str>) -> Result<Program, String> 
         held: None,
         stands: 0,
         stepping: None,
+        took: None,
         seen: None,
         selected: (0, 0),
         waiting: false,
@@ -114,6 +115,9 @@ struct Standing {
     /// A step asked for that the program has not taken yet: its breakpoint,
     /// and the tasks as they were seen, which a refusal brings back.
     stepping: Option<(u64, Option<Seen>)>,
+    /// The breakpoint of a step the program took, whose stop comes on its
+    /// connection.
+    took: Option<u64>,
     /// The tasks as the last stop saw them.
     seen: Option<Seen>,
     selected: (u64, usize),
@@ -134,9 +138,12 @@ impl Standing {
                     let answer = self.answer(word, rest.trim());
                     self.tell(&answer);
                     match (word, self.untold.take()) {
+                        // With no picture to show, it runs: the answer says why.
                         ("pause", untold) => {
                             self.untold = untold;
-                            self.stopped("pause");
+                            if answer["error"].is_null() {
+                                self.stopped("pause");
+                            }
                         }
                         ("continue", Some(hit)) => self.show(&hit),
                         (_, untold) => self.untold = untold,
@@ -158,6 +165,7 @@ impl Standing {
         if let Some(error) = value["error"].as_str() {
             let told = format!("the step did not go: {error}");
             self.tell(&json!({ "logged": told }));
+            self.took = None;
             // The task stands where it stood, for another step or `continue`:
             // who debugs waits for a stop, and is told of it again.
             if let Some((id, seen)) = self.stepping.take() {
@@ -171,7 +179,9 @@ impl Standing {
         }
         if let Some(id) = value["went"].as_u64() {
             // With the step, or because its time ended before it.
-            self.stepping.take_if(|(stepping, _)| *stepping == id);
+            if self.stepping.take_if(|(stepping, _)| *stepping == id).is_some() {
+                self.took = Some(id);
+            }
             if self.held == Some(id) {
                 self.held = None;
                 self.untold = None;
@@ -192,6 +202,7 @@ impl Standing {
             self.tell(&json!({ "logged": logged }));
             return;
         }
+        self.took.take_if(|took| *took == id && value["step"] == true);
         self.held = Some(id);
         self.stands = value["task"].as_u64().unwrap_or(1);
         match self.waiting {
@@ -247,7 +258,10 @@ impl Standing {
                     && let Some(point) = self.points.get_mut(&id)
                 {
                     let _ = writeln!(point.writer, "go {id}");
-                    self.points.retain(|point, kept| *point != id || !kept.deleted);
+                    // And with it a step that never stopped, as one whose task
+                    // ended: nobody waits for it any more.
+                    self.took = None;
+                    self.points.retain(|_, kept| !kept.deleted);
                 }
                 Ok(json!({ "running": true }))
             }
@@ -317,7 +331,7 @@ impl Standing {
         // A task that stands stays until it is told to go on: changing the
         // breakpoints of a file deletes them all.
         let stepping = self.stepping.as_ref().is_some_and(|(stepping, _)| *stepping == id);
-        if self.held == Some(id) || stepping {
+        if self.held == Some(id) || stepping || self.took == Some(id) {
             self.points.get_mut(&id).ok_or(format!("no breakpoint {id}"))?.deleted = true;
         } else {
             self.points.remove(&id).ok_or(format!("no breakpoint {id}"))?;
@@ -475,6 +489,7 @@ mod tests {
             held: None,
             stands: 0,
             stepping: None,
+            took: None,
             seen: None,
             selected: (0, 0),
             waiting: true,
@@ -549,5 +564,39 @@ mod tests {
         standing.answer("continue", "");
         assert_eq!(read(&mut asked), "step 1 next\ngo 1\n");
         assert!(standing.points.is_empty());
+    }
+
+    /// Nor does one deleted once the program took the step close the
+    /// connection that the step's stop comes on.
+    #[test]
+    fn a_breakpoint_deleted_under_a_step_that_went_stays_until_its_stop() {
+        let (mut standing, mut told, mut asked) = stopped_at_one();
+        standing.answer("next", "");
+        standing.reached(json!({ "went": 1 }));
+        assert_eq!(standing.answer("delete", "1")["deleted"], 1);
+        // Another task at the line is no stop of it any more.
+        standing.reached(json!({ "hit": 1, "task": 9, "whole": {} }));
+        read(&mut told);
+        standing.reached(json!({ "hit": 1, "task": 3, "step": true, "whole": {} }));
+        let stop: Value = serde_json::from_str(read(&mut told).trim()).unwrap();
+        assert_eq!((&stop["stopped"]["why"], &stop["stopped"]["task"]), (&json!("step"), &json!(3)));
+        standing.answer("continue", "");
+        assert_eq!(read(&mut asked), "step 1 next\ngo 1\ngo 1\n");
+        assert!(standing.points.is_empty());
+    }
+
+    /// A `pause` whose picture of the program fails says why, and tells of no
+    /// stop: the program runs.
+    #[test]
+    fn a_pause_that_fails_tells_no_stop() {
+        let (mut standing, mut told, _asked) = stopped_at_one();
+        read(&mut told);
+        let (says, heard) = std::sync::mpsc::channel();
+        says.send(Said::Asked("pause".into())).unwrap();
+        says.send(Said::Left).unwrap();
+        standing.name = "no-such-program".into();
+        standing.serve(heard);
+        let told: Vec<Value> = read(&mut told).lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(told.len() == 1 && told[0]["error"].is_string(), "{told:?}");
     }
 }

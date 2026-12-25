@@ -2448,6 +2448,11 @@ impl Session {
                     self.show(&value)
                 }
                 Ok(value) if self.checkpointed(&value) => {}
+                // `pause` failed, and the program runs: another Ctrl-C asks again.
+                Ok(value) if value.get("error").is_some() => {
+                    paused = false;
+                    self.show(&value);
+                }
                 // The answer to `pause`.
                 Ok(_) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
