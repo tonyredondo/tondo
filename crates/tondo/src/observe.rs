@@ -4378,6 +4378,7 @@ mod tests {
         let patience = super::Patience { each: of(20), spare: std::sync::Mutex::new(of(100)) };
         assert_eq!(patience.ask(|limit| limit), of(120));
         let hangs = |limit| {
+            // Time is what is under test: one that hangs takes all it is given.
             std::thread::sleep(limit);
             limit
         };
