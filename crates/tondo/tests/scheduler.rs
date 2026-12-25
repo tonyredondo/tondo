@@ -956,6 +956,11 @@ fn main_leaves_no_task_it_put_in_the_queue() {
         if held {
             let pid = child.id().to_string();
             let said = common::until("the other worker's sleep, the program ended", || {
+                // Ended with nothing said, it would be asked until the time is up.
+                if let Some(status) = child.try_wait().unwrap() {
+                    let stderr = std::fs::read_to_string(&stderr).unwrap();
+                    panic!("the program ended while it was held, {status}: {stderr}");
+                }
                 let output = common::command(tondo).args(["blocked", &pid]).current_dir(&dir).output().unwrap();
                 let said = String::from_utf8_lossy(&output.stdout).into_owned();
                 said.contains("1 asleep").then_some(said)

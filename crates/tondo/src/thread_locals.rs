@@ -1883,7 +1883,16 @@ mod tests {
     /// is in is its meaning, that no code says.
     #[test]
     fn the_functions_a_cancel_ends_are_those_named() {
-        cancels_end_those_named("this `tondo`", &crate::driver::runtime_archive().unwrap());
+        // Compiled fast, the runtime inlines otherwise, and other functions
+        // are seen to wait.
+        let ours = match env!("TONDO_RUNTIME_IS_FAST") {
+            "true" => {
+                "this `tondo` (which links the one of `TONDO_RUNTIME_FAST=1`, and the test holds the one that ships: \
+                 `env -u TONDO_RUNTIME_FAST cargo test -p tondo --lib the_functions_a_cancel_ends`)"
+            }
+            _ => "this `tondo`",
+        };
+        cancels_end_those_named(ours, &crate::driver::runtime_archive().unwrap());
         for (target, runtime) in others() {
             cancels_end_those_named(&target, &runtime);
         }
