@@ -4351,9 +4351,9 @@ de `group.wait()` cancelan tareas. La cancelación es cooperativa: la tarea se
 detiene en su siguiente espera, o al instante si ya está esperando. También se
 detiene al volver de una llamada que trae algo, toma un turno o inicia una tarea
 bajo un límite, aunque esa vez no haya esperado: una lectura, un `receive`, un
-`send` a un canal, un `accept`, un lock. Una tarea que ya debe detenerse no
-llega a hacer esa llamada: ni envía, ni recibe, ni lee, ni toma el lock, ni
-inicia la tarea. Una que solo escribe hacia fuera, como `print`, `log`, o
+`send` a un canal, un `accept`, un lock. Una tarea ya cancelada no llega a
+hacer esa llamada: ni envía, ni recibe, ni lee, ni toma el lock, ni inicia la
+tarea. Una que solo escribe hacia fuera, como `print`, `log`, o
 `write`, `flush` y `close` de un `io.Writer` o de una conexión, la detiene solo
 si tuvo que esperar y la cancelación cortó esa espera: así un cálculo que
 pregunta si está cancelado guarda entero lo que tiene. Una función detiene a
