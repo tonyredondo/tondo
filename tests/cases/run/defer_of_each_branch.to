@@ -1,0 +1,79 @@
+// A panic that a `recover` stops, or a deadline, runs the `defer` of its own
+// branch, though the scopes around it hold the same as those of a branch
+// that ended before (language 11.17, 15.7 and 15.9). Before, the branch could
+// run the first one's cleanup and not its own.
+import std.console
+import std.time
+
+fn panics(at: Int) {
+    let (go, gone) = channel[Int](1)
+    if at == 0 {
+        defer {
+            console.println("closes the file")
+        }
+        panic("first")
+    }
+    if at == 1 {
+        defer {
+            time.sleep(time.nanoseconds(1))
+            console.println("drops the table")
+        }
+        panic("second")
+    }
+    if at == 2 {
+        defer {
+            console.println("ends {at}")
+        }
+        panic("third")
+    }
+    if at == 3 {
+        defer {
+            console.println("frees {at}")
+        }
+        panic("fourth")
+    }
+    go.send(1)
+    _ = gone.receive()
+}
+
+fn waits(at: Int) {
+    let (go, gone) = channel[Int](1)
+    if at == 0 {
+        defer {
+            console.println("stops the clock")
+        }
+        time.sleep(time.minutes(1))
+    }
+    if at == 1 {
+        defer {
+            console.println("says that it ended")
+        }
+        time.sleep(time.minutes(1))
+    }
+    go.send(1)
+    _ = gone.receive()
+}
+
+fn main() {
+    for at in 0..4 {
+        let ran = recover { panics(at) }
+        console.println("{at} panicked: {ran.isErr()}")
+    }
+    for at in 0..2 {
+        let ran = within time.milliseconds(20) { waits(at) }
+        console.println("{at} timed out: {ran.isErr()}")
+    }
+}
+
+// expect-stdout: closes the file
+// expect-stdout: 0 panicked: true
+// expect-stdout: drops the table
+// expect-stdout: 1 panicked: true
+// expect-stdout: ends 2
+// expect-stdout: 2 panicked: true
+// expect-stdout: frees 3
+// expect-stdout: 3 panicked: true
+// expect-stdout: stops the clock
+// expect-stdout: 0 timed out: true
+// expect-stdout: says that it ended
+// expect-stdout: 1 timed out: true

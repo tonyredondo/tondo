@@ -684,8 +684,8 @@ enum Catch<'h> {
 #[derive(Clone)]
 enum Exit {
     Release(Local),
-    /// The call of a registered `defer` (13.7).
-    Defer(Rc<hir::Expr>),
+    /// The call of a registered `defer` (13.7), and the local of its closure.
+    Defer(Rc<hir::Expr>, Local),
     /// The end of a `recover` block (15.9).
     Recover,
     /// The end of a `within` block (11.17).
@@ -1425,7 +1425,7 @@ impl Builder<'_> {
             for exit in scope {
                 key.push(match exit {
                     Exit::Release(local) => u64::from(local.0),
-                    Exit::Defer(call) => Rc::as_ptr(call) as u64 | 1 << 63,
+                    Exit::Defer(_, closure) => u64::from(closure.0) | 1 << 63,
                     Exit::Recover => u64::MAX - 1,
                     Exit::Within => u64::MAX - 2,
                     Exit::Limit => u64::MAX - 3,
@@ -2253,7 +2253,7 @@ impl Builder<'_> {
                 let call = Rvalue::Call(hir::Callee::Std(hir::StdFn::ContextRestore), vec![Operand::local(saved)]);
                 self.push(Statement::Assign(Place::local(unit), Box::new(call), Span::default()));
             }
-            Exit::Defer(call) => {
+            Exit::Defer(call, _) => {
                 // Unregister it first, so a panic in the cleanup cannot run it again.
                 self.push(Statement::DeferPop);
                 self.cleaning += 1;
@@ -2482,7 +2482,7 @@ impl Builder<'_> {
         self.hands_over.push((moving, 0));
         let given = arguments(self);
         alone(self, Rvalue::CallOsr(function, given, Operand::local(state)));
-        let defers = self.scopes.iter().flatten().filter(|exit| matches!(exit, Exit::Defer(_))).count() as u32;
+        let defers = self.scopes.iter().flatten().filter(|exit| matches!(exit, Exit::Defer(..))).count() as u32;
         let loops = self.loops.len() as u32;
         let (binds, reads, entry_of, runs, path) = (Vec::new(), Vec::new(), None, Vec::new(), self.path.clone());
         self.points.push(Point {
@@ -3299,7 +3299,7 @@ impl Builder<'_> {
                     unreachable!("monomorphization calls a deferred closure directly")
                 };
                 self.push(Statement::DeferPush(*body, Place::local(local)));
-                self.scopes.last_mut().unwrap().push(Exit::Defer(Rc::new(call.clone())));
+                self.scopes.last_mut().unwrap().push(Exit::Defer(Rc::new(call.clone()), local));
             }
             hir::Stmt::Return(value) => {
                 let span = value.as_ref().map_or(Span::default(), |v| v.span);
