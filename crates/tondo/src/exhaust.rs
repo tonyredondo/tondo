@@ -92,7 +92,13 @@ fn fields(types: &Types, ty: Ty, ctor: &Ctor) -> Vec<Ty> {
 /// Every constructor of `ty`, or `None` for open domains. Array lengths
 /// depend on the patterns of the column, given as `heads`.
 fn all_ctors<'a>(types: &Types, ty: Ty, heads: impl Iterator<Item = &'a Pat>) -> Option<Vec<Ctor>> {
-    if let TyKind::Array(_) = types.kind(types.repr(ty)) {
+    // A newtype is matched through its own constructor, whatever it wraps.
+    if let TyKind::Adt(id) = types.kind(ty)
+        && let AdtKind::Newtype(_) = types.adt(*id).kind
+    {
+        return Some(vec![Ctor::Single]);
+    }
+    if let TyKind::Array(_) = types.kind(ty) {
         let longest = heads
             .map(|head| match head {
                 Pat::Ctor(Ctor::Len(n), _) => n + 1,
@@ -104,12 +110,6 @@ fn all_ctors<'a>(types: &Types, ty: Ty, heads: impl Iterator<Item = &'a Pat>) ->
         let mut ctors: Vec<Ctor> = (0..longest).map(Ctor::Len).collect();
         ctors.push(Ctor::LenAtLeast(longest));
         return Some(ctors);
-    }
-    // A newtype is matched through its own constructor, whatever it wraps.
-    if let TyKind::Adt(id) = types.kind(ty)
-        && let AdtKind::Newtype(_) = types.adt(*id).kind
-    {
-        return Some(vec![Ctor::Single]);
     }
     match types.kind(types.repr(ty)) {
         TyKind::Bool => Some(vec![Ctor::Bool(false), Ctor::Bool(true)]),

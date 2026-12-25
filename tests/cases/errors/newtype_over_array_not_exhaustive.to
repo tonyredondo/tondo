@@ -1,0 +1,28 @@
+// What a `match` misses of a newtype over an array says the array inside.
+
+type Bag = Array[Int]
+
+fn missesLong(bag: Bag): Int {
+    match bag {
+        Bag([]) => 0
+        Bag([one]) => one
+    }
+}
+
+fn missesEmpty(bag: Bag): Int {
+    let Bag([first, ..]) = bag
+    first
+}
+
+fn covered(bag: Bag): Int {
+    match bag {
+        Bag(all) => all.length()
+        Bag([]) => 0
+    }
+}
+
+fn main() {}
+
+// expect-error: E1204 `match` is not exhaustive: `Bag([_, _, ..])` is not covered
+// expect-error: E1201 this pattern can fail, for example on `Bag([])`; use `match`
+// expect-error: E1203 this arm is covered by earlier arms

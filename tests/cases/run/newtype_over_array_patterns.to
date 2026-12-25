@@ -1,0 +1,79 @@
+// The pattern of a newtype over an array covers every value of it, as that of
+// any newtype, and what is inside tells the lengths apart (14.2): in a
+// `match`, a `let` and a `for`.
+import std.console
+
+type Bag = Array[Int]
+
+type Sack = Bag
+
+type Lines = Array[Sender[Int]]
+
+fn whole(bag: Bag): Int {
+    match bag {
+        Bag(all) => all.length()
+    }
+}
+
+fn byLength(bag: Bag): String {
+    match bag {
+        Bag([]) => "none"
+        Bag([one]) => "one {one}"
+        Bag([first, ..rest]) => "{first} and {rest.length()}"
+    }
+}
+
+fn someFirst(bag: Bag): String {
+    match bag {
+        Bag([7, ..]) => "seven"
+        Bag(all) if all.length() > 2 => "long"
+        Bag(all) => "{all}"
+    }
+}
+
+fn deeper(sack: Sack?): String {
+    match sack {
+        some(Sack(Bag([first, ..]))) => "first {first}"
+        some(Sack(Bag(all))) => "all {all}"
+        none => "no sack"
+    }
+}
+
+fn observed(bags: Array[Bag]): Int {
+    var total = 0
+    for Bag(ref all) in bags {
+        total += all.length()
+    }
+    for Bag(all) in bags {
+        total += all.length()
+    }
+    total
+}
+
+// Its senders have one owner, which closes them.
+fn sent(lines: Lines): Int {
+    let Lines(all) = lines
+    for line in all {
+        line.send(1)
+    }
+    1
+}
+
+fn main() {
+    console.println("{whole(Bag([]))} {whole(Bag([1, 2]))}")
+    console.println("{byLength(Bag([]))}, {byLength(Bag([4]))}, {byLength(Bag([4, 5, 6]))}")
+    console.println("{someFirst(Bag([7]))} {someFirst(Bag([1, 2, 3]))} {someFirst(Bag([1]))}")
+    console.println("{deeper(Sack(Bag([3])))}, {deeper(Sack(Bag([])))}, {deeper(none)}")
+    let bags = [Bag([1]), Bag([2, 3])]
+    console.println("{observed(bags)} {bags.map(whole)}")
+    let (sender, inbox) = channel[Int](1)
+    let count = sent(Lines([sender]))
+    console.println("{count} {inbox.receive() ?? 0} {inbox.isClosed()}")
+}
+
+// expect-stdout: 0 2
+// expect-stdout: none, one 4, 4 and 2
+// expect-stdout: seven long [1]
+// expect-stdout: first 3, all [], no sack
+// expect-stdout: 6 [1, 2]
+// expect-stdout: 1 1 true
