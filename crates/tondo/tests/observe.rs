@@ -12903,6 +12903,38 @@ fn debug_live_starts_again_what_panicked() {
     adapter.stop();
 }
 
+/// A `restartFrame` the program refuses leaves it stopped, and the variables
+/// the editor shows still answer.
+#[test]
+fn debug_adapter_keeps_its_variables_when_a_frame_does_not_restart() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dap-refused");
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "import std.console\n\nfn main() {\n    let kept = [1, 2]\n    let total = [\n        kept.length(),\n        \
+                   kept.length(),\n    ]\n    console.println(\"{total.length()}\")\n}\n";
+    std::fs::write(dir.join("kept.to"), program).unwrap();
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "program": "kept.to", "cwd": dir, "live": true }));
+    let breakpoints = json!([{ "line": 6 }]);
+    adapter.ask("setBreakpoints", json!({ "source": { "path": dir.join("kept.to") }, "breakpoints": breakpoints }));
+    adapter.ask("configurationDone", json!({}));
+    adapter.until("stopped");
+    let frame = adapter.ask("stackTrace", json!({ "threadId": 1 }))["stackFrames"][0].clone();
+    assert_eq!(frame["line"], 6, "{frame}");
+    let scopes = adapter.ask("scopes", json!({ "frameId": frame["id"] }));
+    let locals = json!({ "variablesReference": scopes["scopes"][0]["variablesReference"] });
+    let shown = adapter.ask("variables", locals.clone());
+    assert_eq!(shown["variables"][0]["name"], "kept", "{shown}");
+    let refused = adapter.refused("restartFrame", json!({ "frameId": frame["id"] }));
+    assert!(refused.contains("it restarts where one starts, at lines 4–5, 9"), "{refused}");
+    // Each answer has references of its own.
+    let after = adapter.ask("variables", locals);
+    assert_eq!(after["variables"][0]["value"], shown["variables"][0]["value"], "{after}");
+    let items = json!({ "variablesReference": shown["variables"][0]["variablesReference"] });
+    assert_eq!(adapter.ask("variables", items)["variables"][1]["value"], "2");
+    adapter.stop();
+}
+
 /// Debug Live: the request `reload` says what changed, or why it did not,
 /// and whether the change needs the program started again.
 #[test]

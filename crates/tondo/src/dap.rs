@@ -1929,8 +1929,10 @@ fn handle(
         // The frame where the task stopped, the only one that restarts.
         "restartFrame" => match arguments["frameId"].as_u64().map(frame_of) {
             Some((_, 0)) | None => {
+                program.ask("restart")?;
+                // Refused, it stays stopped, with what the editor shows.
                 program.forget();
-                program.ask("restart").map(|_| json!({}))
+                Ok(json!({}))
             }
             Some(_) => Err("only the frame where the task stopped restarts".into()),
         },
