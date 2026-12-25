@@ -631,28 +631,19 @@ fn read_after_move(body: &Body, known: &Indices, block: usize, from: usize, move
         let data = &body.blocks[block];
         let mut done = false;
         for (index, statement) in data.stmts.iter().enumerate().skip(from) {
-            // The local copied whole, and written whole next without being
-            // read: its old value, with the part zeroed, is the copy's.
+            // The local copied whole, or the part of it that holds the moved
+            // one, as `split` takes a record's old value field by field, and
+            // written next without being read: its old value, with the moved
+            // part zeroed, is the copy's.
             if let Statement::Assign(target, value, _) = statement
                 && let Rvalue::Use(Operand::Copy(source)) = &**value
-                && source.local == place.local
-                && source.path.is_empty()
+                && holds(source, &place)
                 && target.path.is_empty()
                 && target.local != place.local
+                && data.stmts[index + 1..].iter().find_map(|s| writes_first(s, source)) == Some(true)
             {
-                let names = |s: &Statement| {
-                    let (mut used, mut defined) = (Vec::new(), Vec::new());
-                    statement_locals(s, &mut used, &mut defined);
-                    (used.contains(&place.local), defined.contains(&place.local))
-                };
-                if data.stmts[index + 1..]
-                    .iter()
-                    .find(|s| names(s) != (false, false))
-                    .is_some_and(|s| names(s) == (false, true))
-                {
-                    place = Place { local: target.local, path: place.path.clone() };
-                    continue;
-                }
+                place = Place { local: target.local, path: place.path[source.path.len()..].to_vec() };
+                continue;
             }
             // The moved part, or a part of it, copied into a whole local,
             // as `split` takes a record's old value field by field: the copy
@@ -800,6 +791,28 @@ fn read_after_move(body: &Body, known: &Indices, block: usize, from: usize, move
         }
     }
     None
+}
+
+/// Whether `holder` is the whole local of `place`, or a field or a payload of
+/// it that holds `place` and more.
+fn holds(holder: &Place, place: &Place) -> bool {
+    holder.local == place.local
+        && (holder.path.is_empty() || holder.path.len() < place.path.len() && place.path.starts_with(&holder.path))
+        && holder.path.iter().all(|p| matches!(p, Proj::Field(_) | Proj::Variant(..)))
+}
+
+/// Whether a statement writes `place` whole without reading it, or `None`
+/// where it does not name it.
+fn writes_first(statement: &Statement, place: &Place) -> Option<bool> {
+    let (mut used, mut defined) = (Vec::new(), Vec::new());
+    statement_locals(statement, &mut used, &mut defined);
+    if defined.contains(&place.local) {
+        return Some(!used.contains(&place.local));
+    }
+    let mut named = false;
+    crate::inline::visit_statement(&mut statement.clone(), &mut |seen: &mut Place| named |= overlap(seen, place));
+    let covers = |target: &Place| place.path.starts_with(&target.path) && !read_besides_target(statement, place);
+    named.then(|| matches!(statement, Statement::Assign(target, ..) if target.local == place.local && covers(target)))
 }
 
 /// Whether an assignment reads `place` other than by writing it.
@@ -1808,6 +1821,38 @@ mod tests {
         assert!(element_moved(true, false).is_some());
         assert_eq!(element_moved(true, true), None);
         assert_eq!(element_moved(false, false), None);
+    }
+
+    /// `moved r.0.0`, then `old = r.0`, and `r` written whole, or not; then
+    /// the part of `old` that the move zeroed is retained, or `old` released.
+    fn part_replaced(written: bool, read: bool) -> Option<String> {
+        let mut body = taking(|_, _, _| Vec::new());
+        let r = body.params[0];
+        let mut local = |ty| {
+            body.locals.push(ty);
+            Local(body.locals.len() as u32 - 1)
+        };
+        let (old, new) = (local(Ty::INT), local(Ty::INT));
+        let copy = |to, place| {
+            Statement::Assign(Place::local(to), Box::new(Rvalue::Use(Operand::Copy(place))), Span::default())
+        };
+        let field = |local| Place { local, path: vec![Proj::Field(0)] };
+        let moved = Place { local: r, path: vec![Proj::Field(0), Proj::Field(0)] };
+        let mut stmts = vec![Statement::Moved(moved), copy(old, field(r))];
+        if written {
+            stmts.push(copy(r, Place::local(new)));
+        }
+        stmts.push(if read { Statement::Retain(field(old)) } else { Statement::Release(Place::local(old)) });
+        stmts.push(Statement::Release(Place::local(r)));
+        body.blocks = vec![block(stmts, back())];
+        moved_read(&body)
+    }
+
+    #[test]
+    fn a_part_copied_before_it_is_replaced_takes_the_zero_along() {
+        assert_eq!(part_replaced(true, false), None);
+        assert!(part_replaced(true, true).is_some());
+        assert!(part_replaced(false, false).is_some());
     }
 
     /// `values[first..]` moved out by a cursor, then `values[at]` read, or

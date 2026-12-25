@@ -1,0 +1,57 @@
+// A record replaced after a pattern moved a part out of it lets go of the rest
+// of its old value, field by field in a release build, where the field that the
+// part was in holds a zero in its place.
+import std.console
+
+type Own = {
+    name: String
+    n: Int
+}
+
+enum Side {
+    Left(Ref[Own])
+    Right(Ref[Own])
+    Neither
+}
+
+type Deep = {
+    side: Side
+    more: (Ref[Own], Side)?
+    name: String
+}
+
+fn made(n: Int): Ref[Own] {
+    Ref(Own { name: "a name long enough for the heap {n}", n })
+}
+
+fn replaced(n: Int): Int {
+    let kept = made(n + 1)
+    let other = made(n + 2)
+    var deep = Deep { side: Side.Right(kept), more: none, name: "a{n}" }
+    deep.name = "b{deep.name}"
+    if n == 2 {
+        deep = Deep { side: Side.Neither, more: (other, deep.side), name: "c" }
+    }
+    if n == 3 {
+        deep.side = Side.Neither
+    }
+    let t = match deep.more {
+        some((o, Side.Left(l))) =>
+            o.value.n + l.value.n + o.value.name.length() + l.value.name.length()
+        some((_, Side.Right(r))) => r.value.n + r.value.name.length()
+        _ => 0
+    }
+    deep = Deep { side: Side.Neither, more: none, name: "d" }
+    t
+}
+
+fn main() {
+    for n in 0..4 {
+        console.println("{replaced(n)}")
+    }
+}
+
+// expect-stdout: 0
+// expect-stdout: 0
+// expect-stdout: 36
+// expect-stdout: 0
