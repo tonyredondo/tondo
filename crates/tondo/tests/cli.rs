@@ -2619,6 +2619,13 @@ fn what_a_release_build_makes_differently_since_a_revision() {
     let (_, stderr, status) = tondo(&dir, &["optimizations", "main.to", "--against", "nowhere"]);
     assert_eq!(status, 3, "{stderr}");
     assert!(stderr.contains("git knows no revision nowhere"), "{stderr}");
+    // Nor is one that lacks the program told with a path of the cache.
+    std::fs::write(dir.join("later.to"), fast).unwrap();
+    for command in [&["optimizations", "later.to"][..], &["asm", "later.to", "--all"], &["size", "later.to"]] {
+        let (_, stderr, status) = tondo(&dir, &[command, &["--against", "HEAD"]].concat());
+        assert_ne!(status, 0, "{stderr}");
+        assert!(stderr.contains("later.to is not in HEAD: give a revision that has it"), "{stderr}");
+    }
 }
 
 /// `tondo optimizations` says what a release build makes of the program's

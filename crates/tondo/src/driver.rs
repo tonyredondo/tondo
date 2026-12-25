@@ -1601,7 +1601,11 @@ pub fn revision(path: &Path, reference: &str) -> Result<(String, PathBuf), Strin
         }
         std::fs::write(tree.join(".complete"), &commit).map_err(|e| e.to_string())?;
     }
-    Ok((commit, tree.join(within)))
+    let there = tree.join(&within);
+    if !there.exists() {
+        return Err(format!("{} is not in {reference}: give a revision that has it", path.display()));
+    }
+    Ok((commit, there))
 }
 
 /// What a release build of tondo reads in its repository, as git's
