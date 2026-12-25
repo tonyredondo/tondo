@@ -139,10 +139,17 @@ impl Running {
     }
 }
 
+/// Reloads the program, and what the reload said. A reload gives a task 2 s to
+/// come to a statement, which one of a busy machine does not always do, and says
+/// to reload again: that is no answer of the reload under test.
 fn reload(dir: &Path, pid: &str) -> (bool, String) {
-    let output = common::command(env!("CARGO_BIN_EXE_tondo")).args(["reload", pid]).current_dir(dir).output().unwrap();
-    let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
-    (output.status.success(), text)
+    common::until("the program's tasks at a statement", || {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        let output = command.args(["reload", pid]).current_dir(dir).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+        let busy = text.contains("did not stop at a statement for the reload: reload again");
+        (!busy).then_some((output.status.success(), text))
+    })
 }
 
 /// Changes a file as an editor saves it: whole, at once.
