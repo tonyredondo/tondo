@@ -3326,10 +3326,10 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
                     TyKind::Union(members) => members.iter().map(|&m| format!("{}: ", types.display(m))).collect(),
                     TyKind::Adt(id) => match &types.adt(*id).kind {
                         AdtKind::Enum(variants) => {
-                            variants.iter().map(|v| format!("{}.{}", types.adt(*id).name, v.name)).collect()
+                            variants.iter().map(|v| format!("{}.{}", types.shown_name(*id), v.name)).collect()
                         }
                         AdtKind::Record(fields) => {
-                            text(self, &format!("{} {{ ", types.adt(*id).name));
+                            text(self, &format!("{} {{ ", types.shown_name(*id)));
                             for (index, field) in fields.iter().enumerate() {
                                 text(self, &format!("{}{}: ", if index > 0 { ", " } else { "" }, field.name));
                                 if field.secret {
@@ -3621,7 +3621,7 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         let names: Vec<String> = match types.kind(repr) {
             TyKind::Adt(id) => match &types.adt(*id).kind {
                 AdtKind::Enum(variants) => {
-                    variants.iter().map(|v| format!("{}.{}", types.adt(*id).name, v.name)).collect()
+                    variants.iter().map(|v| format!("{}.{}", types.shown_name(*id), v.name)).collect()
                 }
                 _ => Vec::new(),
             },

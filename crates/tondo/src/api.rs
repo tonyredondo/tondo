@@ -45,7 +45,9 @@ pub fn intrinsic_files() -> impl Iterator<Item = (&'static str, &'static str)> {
 const HIDDEN: &[&str] = &["timetext", "rules", "formats", "shapes", "fuzz", "panics"];
 
 /// Whether a standard module written in Tondo is not one a program imports.
-fn hidden(name: &str) -> bool {
+/// The compiler's tables have its names whole, `std.shapes.Shape`: a program
+/// knows of no such module, and may have a `shapes` of its own.
+pub(crate) fn hidden(name: &str) -> bool {
     HIDDEN.contains(&name) || crate::stdlib::completed(name).is_some()
 }
 
@@ -168,9 +170,9 @@ pub fn standard_modules() -> Vec<String> {
     names
 }
 
-/// Whether the library has a module `std.<name>`, its own ones included.
+/// Whether the library has a module `std.<name>` that a program may import.
 pub fn of_library(name: &str) -> bool {
-    INTRINSIC.iter().any(|(n, _)| *n == name) || crate::stdlib::names().any(|n| n == name)
+    INTRINSIC.iter().any(|(n, _)| *n == name) || crate::stdlib::names().any(|n| n == name && !hidden(n))
 }
 
 /// What a standard module is for, from the comment at its top: `the

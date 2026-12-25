@@ -1,0 +1,89 @@
+import place
+import std.console
+import std.ffi
+import std.json
+import std.protobuf
+import std.reflect
+import std.template
+import std.yaml
+import url
+import url.parts
+
+// The code that the compiler writes for a type of the program finds the types
+// of a dependency that it holds, by the name this package gives it: `url`,
+// which is `url@2` to the compiler as `std.url` has the name, and `place`,
+// whose package is called `address`.
+pub type Parcel = {
+    @protobuf.Field(1)
+    to: place.Place? = none
+    @protobuf.Field(2)
+    links: Array[url.Url] = []
+    @protobuf.Field(3)
+    kind: url.Kind = url.Kind.Plain
+    target: url.Target? = none
+}
+
+pub enum Step {
+    Sent(place.Place)
+    Seen { at: url.Url }
+}
+
+type Counter = {
+    held: Int32
+}
+
+impl parts.Counted for Counter {
+    fn count(self): Int32 ! ffi.HResult {
+        self.held
+    }
+}
+
+impl url.Sized for Counter {
+    fn size(self): Int32 ! ffi.HResult {
+        self.held * 4
+    }
+}
+
+fn main(): !(json.JsonError | protobuf.ProtobufError | reflect.ReflectError | template.TemplateError) {
+    let parcel = Parcel {
+        to: place.Place { city: "Lugo" }
+        links: [url.Url { host: "a.org", parts: [parts.Part { text: "x" }] }]
+        kind: url.Kind.Safe
+        target: url.Target.Whole(parts.Part { text: "y" })
+    }
+    let text = json.encode(parcel)?
+    console.println(text)
+    console.println("{json.decode[Parcel](text)? == parcel}")
+    console.print(
+        yaml.encode(
+            [Step.Sent(place.Place { city: "Vigo" }), Step.Seen { at: url.Url { host: "b" } }],
+        ),
+    )
+    console.println(
+        "{protobuf.decode[Parcel](protobuf.encode(parcel))? == parcel} {protobuf.toJson(parcel)}",
+    )
+    let city: String = reflect.get(parcel, "to.city")?
+    console.println("{city} {reflect.valueOf(parcel)}")
+    var set = template.Set.text()
+    set.add(
+        "x",
+        "{{{{ with one = to }}}}{{{{ one.city }}}} {{{{ one.shout() }}}}{{{{ end }}}}{{{{ for link in links }}}} {{{{ link.host }}}}{{{{ end }}}}",
+    )?
+    console.println(set.render("x", parcel)?)
+    let sized = unsafe { url.SizedObject.of(ffi.object(Counter { held: 3 })) }
+    console.println("{sized.count()} {sized.size()}")
+    _ = sized.release()
+}
+
+// expect-stdout: {"to":{"city":"Lugo"},"links":[{"host":"a.org","parts":[{"text":"x"}]}],"kind":"Safe","target":{"Whole":{"text":"y"}}}
+// expect-stdout: true
+// expect-stdout: - Sent:
+// expect-stdout:     city: Vigo
+// expect-stdout: - Seen:
+// expect-stdout:     at:
+// expect-stdout:       host: b
+// expect-stdout:       parts: []
+// expect-stdout: true ok({"to":{"city":"Lugo"},"links":[{"host":"a.org","parts":[{"text":"x"}]}],"kind":"Safe","whole":{"text":"y"}})
+// expect-stdout: Lugo Parcel { to: some(Place { city: "Lugo" }), links: [Url { host: "a.org", parts: [Part { text: "x" }] }], kind: Safe, target: some(Whole(Part { text: "y" })) }
+// expect-stdout: Lugo LUGO a.org
+// expect-stdout: ok(3) ok(12)

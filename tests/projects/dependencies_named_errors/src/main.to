@@ -1,0 +1,11 @@
+import json
+import std.json as standard
+
+// The dependency's error is not the library's, and the message tells the two.
+fn main() {
+    let read: Int ! standard.JsonError = json.parse("x")
+    _ = read
+}
+
+// expect-error: E1102 expected `Int ! serialization.Error`, found `Int ! json@2.JsonError`
+// expect-error: E1001 unknown name `json`; `json` is the module `json`: add `import json` at the top of the file

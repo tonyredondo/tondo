@@ -1,0 +1,5 @@
+/// The dependency that the project calls `json` has a `parse`, as the
+/// library's `json` does, and nothing says that the library's is meant.
+pub fn read(): Bool {
+    json.parse("x").isOk()
+}

@@ -797,7 +797,7 @@ impl<'a> Checker<'a> {
         // `std.time`'s companions that take a `DateTime` first.
         if Some(ty) == self.datetime
             && let Some(id) = Self::companions(StdModule::Time).iter().find_map(|companion| {
-                match self.names.get(&format!("{companion}.{}", method.name)) {
+                match self.names.get(&format!("std.{companion}.{}", method.name)) {
                     Some(&ModuleName::Fn(id)) if self.signatures[id.0 as usize].params.first() == Some(&ty) => Some(id),
                     _ => None,
                 }
@@ -3125,9 +3125,11 @@ impl<'a> Checker<'a> {
                     .iter()
                     .flat_map(|companion| {
                         names.iter().filter_map(move |(name, found)| match found {
-                            ModuleName::Fn(id) if public.contains(id) => {
-                                name.strip_prefix(companion)?.strip_prefix('.').map(str::to_string)
-                            }
+                            ModuleName::Fn(id) if public.contains(id) => name
+                                .strip_prefix("std.")?
+                                .strip_prefix(companion)?
+                                .strip_prefix('.')
+                                .map(str::to_string),
                             _ => None,
                         })
                     })
@@ -3216,7 +3218,7 @@ impl<'a> Checker<'a> {
             (Some(&ModuleName::Module(hosted)), [owner, name, ..])
                 if Self::companions(hosted)
                     .iter()
-                    .any(|companion| constant(&format!("{companion}.{}.{}", owner.name, name.name))) =>
+                    .any(|companion| constant(&format!("std.{companion}.{}.{}", owner.name, name.name))) =>
             {
                 3
             }

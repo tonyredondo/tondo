@@ -593,7 +593,7 @@ impl<'a> Checker<'a> {
             TyKind::Result(_, error) => error,
             _ => Ty::NEVER,
         };
-        let Some(&ModuleName::Fn(run)) = self.names.get("fuzz.run") else {
+        let Some(&ModuleName::Fn(run)) = self.names.get("std.fuzz.run") else {
             unreachable!("std.testing brings the loop of `testing.fuzz`")
         };
         let ty = self.types.intern(TyKind::Result(Ty::UNIT, error));
@@ -741,7 +741,7 @@ impl<'a> Checker<'a> {
             }
             let code = self.expr(cx, code, Some(Ty::STRING));
             let code = self.coerce(code, Ty::STRING);
-            stmts.push(hir::Stmt::Expr(self.panics_call("panics.stageCode", code, span)));
+            stmts.push(hir::Stmt::Expr(self.panics_call("std.panics.stageCode", code, span)));
         }
         if let Some(data) = data {
             let datum = self.types.union(&[Ty::INT, Ty::F64, Ty::BOOL, Ty::STRING]);
@@ -750,7 +750,7 @@ impl<'a> Checker<'a> {
             let data = self.expr(cx, data, Some(map));
             let data = self.coerce(data, map);
             self.panic_datum = outer;
-            stmts.push(hir::Stmt::Expr(self.panics_call("panics.stageData", data, span)));
+            stmts.push(hir::Stmt::Expr(self.panics_call("std.panics.stageData", data, span)));
         }
         let block = hir::Block { stmts, tail: Some(Box::new(panic)), ty: Ty::NEVER };
         Self::mk(hir::ExprKind::Block(block), Ty::NEVER, span)
@@ -766,7 +766,7 @@ impl<'a> Checker<'a> {
         };
         let block = self.block(cx, block, inner);
         let ty = self.types.intern(TyKind::Result(block.ty, panic));
-        let Some(&ModuleName::Fn(caught)) = self.names.get("panics.caught") else {
+        let Some(&ModuleName::Fn(caught)) = self.names.get("std.panics.caught") else {
             unreachable!("the prelude brings `std.panics`")
         };
         let caught = Self::mk(hir::ExprKind::Call(Callee::Fn(caught), Vec::new(), Vec::new()), panic, span);
@@ -947,14 +947,16 @@ impl<'a> Checker<'a> {
     /// A `pub` function of a module's companion, which is the module's own:
     /// `time.parseDateTime` for `datetime.parseDateTime`.
     pub(super) fn companion_fn(&self, module: StdModule, member: &str) -> Option<FnId> {
-        Self::companions(module).iter().find_map(|companion| match self.names.get(&format!("{companion}.{member}")) {
-            Some(&ModuleName::Fn(id)) if self.public_fns.contains(&id) => Some(id),
-            _ => None,
+        Self::companions(module).iter().find_map(|companion| {
+            match self.names.get(&format!("std.{companion}.{member}")) {
+                Some(&ModuleName::Fn(id)) if self.public_fns.contains(&id) => Some(id),
+                _ => None,
+            }
         })
     }
 
     pub(super) fn timed_out(&self) -> Option<Ty> {
-        match self.type_names.get("datetime.TimedOut") {
+        match self.type_names.get("std.datetime.TimedOut") {
             Some(&TypeName::Nominal(ty)) => Some(ty),
             _ => None,
         }
@@ -1246,15 +1248,15 @@ impl<'a> Checker<'a> {
         let named = |name: &str| matches!(self.names.get(name), Some(&ModuleName::Fn(f)) if f == id);
         let zoned_format = self
             .type_names
-            .get("datetime.ZonedDateTime")
+            .get("std.datetime.ZonedDateTime")
             .and_then(|t| match t {
                 TypeName::Nominal(ty) => self.methods.get(&(*ty, "format".to_string())),
                 _ => None,
             })
             .is_some_and(|&method| method == id);
         let parsing = match () {
-            _ if named("datetime.format") || zoned_format => false,
-            _ if named("datetime.parseDateTime") || named("zoned.parseZoned") => true,
+            _ if named("std.datetime.format") || zoned_format => false,
+            _ if named("std.datetime.parseDateTime") || named("std.zoned.parseZoned") => true,
             _ => return,
         };
         for param in ["pattern", "locale"] {

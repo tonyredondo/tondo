@@ -187,12 +187,12 @@ fn written_imports(path: &Path) -> Result<Vec<(Vec<String>, u32)>, String> {
 /// The whole path of the module an import names, in a package with these
 /// dependencies: by the dependency's package, not its alias.
 fn resolved(written: &[String], package: &str, aliases: &[(String, String)]) -> String {
-    match aliases.iter().find(|(alias, _)| *alias == written[0]).filter(|_| written[0] != package) {
-        Some((_, name)) => {
-            std::iter::once(name.as_str()).chain(written[1..].iter().map(String::as_str)).collect::<Vec<_>>().join(".")
-        }
-        None => written.join("."),
-    }
+    let name = match aliases.iter().find(|(alias, _)| *alias == written[0]) {
+        _ if written[0] == crate::modules::own_name(package) => package,
+        Some((_, name)) => name,
+        None => &written[0],
+    };
+    std::iter::once(name).chain(written[1..].iter().map(String::as_str)).collect::<Vec<_>>().join(".")
 }
 
 impl Graph {

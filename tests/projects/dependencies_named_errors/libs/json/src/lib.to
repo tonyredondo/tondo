@@ -1,0 +1,7 @@
+pub type JsonError = {
+    why: String
+}
+
+pub fn parse(source: String): Int ! JsonError {
+    fail JsonError { why: source }
+}

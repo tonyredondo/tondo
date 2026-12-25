@@ -816,7 +816,7 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
             dependencies: packages[1..]
                 .iter()
                 .filter(|p| !p.tests_only)
-                .map(|p| (p.name.clone(), p.version.clone()))
+                .map(|p| (modules::own_name(&p.name).to_string(), p.version.clone()))
                 .collect(),
         };
         for library in packages.iter().flat_map(|p| &p.libraries) {
@@ -985,14 +985,14 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
         let expanding = crate::times::part("meta, derive and templates");
         expansions = crate::meta::generate(&mut modules, &packages, &generators, &mut sources, &mut diags);
         expansions.extend(crate::meta::expand(&mut modules, &packages, &providers, &mut sources, &mut diags));
-        crate::derive::derive(&mut modules, &mut sources, &mut diags);
+        crate::derive::derive(&mut modules, &packages, &mut sources, &mut diags);
         crate::templates::compile(&mut modules, &mut sources, &mut diags);
         drop(expanding);
         let loading = crate::times::part("std");
         stdlib::add(&mut modules, &mut packages, &mut sources, &mut diags);
         // An interface's object, once the standard modules it may require
         // are there, as `ffi.Unknown`.
-        crate::interfaces::derive(&mut modules, &mut sources, &mut diags);
+        crate::interfaces::derive(&mut modules, &packages, &mut sources, &mut diags);
         drop(loading);
         let _linking = crate::times::part("modules");
         let mut module = modules::link(modules, root, &packages, &mut diags);
@@ -1032,12 +1032,12 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
             }];
             let expanding = crate::times::part("meta, derive and templates");
             expansions = crate::meta::expand(&mut modules, &packages, &[], &mut sources, &mut diags);
-            crate::derive::derive(&mut modules, &mut sources, &mut diags);
+            crate::derive::derive(&mut modules, &packages, &mut sources, &mut diags);
             crate::templates::compile(&mut modules, &mut sources, &mut diags);
             drop(expanding);
             let loading = crate::times::part("std");
             stdlib::add(&mut modules, &mut packages, &mut sources, &mut diags);
-            crate::interfaces::derive(&mut modules, &mut sources, &mut diags);
+            crate::interfaces::derive(&mut modules, &packages, &mut sources, &mut diags);
             drop(loading);
             let _linking = crate::times::part("modules");
             modules::link(modules, 0, &packages, &mut diags)
@@ -1163,7 +1163,7 @@ pub fn analyze_fence(
         dev_dependencies: Default::default(),
     }];
     crate::meta::expand(&mut modules, &packages, &[], &mut sources, &mut diags);
-    crate::derive::derive(&mut modules, &mut sources, &mut diags);
+    crate::derive::derive(&mut modules, &packages, &mut sources, &mut diags);
     crate::templates::compile(&mut modules, &mut sources, &mut diags);
     let replaced: Vec<&str> = universe.iter().map(|(name, _)| name.as_str()).collect();
     stdlib::add_except(&mut modules, &mut packages, &mut sources, &mut diags, &replaced);
@@ -1171,7 +1171,7 @@ pub fn analyze_fence(
         let path = vec!["std".to_string(), name.clone()];
         modules.push(modules::ModuleSource { path, package: packages.len() - 1, files: vec![(stub, false)] });
     }
-    crate::interfaces::derive(&mut modules, &mut sources, &mut diags);
+    crate::interfaces::derive(&mut modules, &packages, &mut sources, &mut diags);
     let mut module = modules::link(modules, 0, &packages, &mut diags);
     module.library = library;
     if !diags.has_errors()

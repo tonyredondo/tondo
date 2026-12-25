@@ -819,10 +819,7 @@ fn imported(
     let import =
         source.imports.iter().find(|i| i.alias.as_ref().unwrap_or(i.path.last().unwrap()).name == qualifier)?;
     let path: Vec<&str> = import.path.iter().map(|p| p.name.as_str()).collect();
-    let package = &packages[modules[module].package];
-    let target = if path[0] == package.name { modules[module].package } else { *package.dependencies.get(path[0])? };
-    let full = std::iter::once(packages[target].name.clone()).chain(path[1..].iter().map(|s| s.to_string())).collect();
-    Some((target, full))
+    crate::modules::written(packages, modules[module].package, &path)
 }
 
 fn json(text: &str) -> String {

@@ -1,0 +1,10 @@
+import std.protobuf
+
+pub type Place = {
+    @protobuf.Field(1)
+    city: String = ""
+}
+
+pub fn Place.shout(self): String {
+    self.city.toUpper()
+}

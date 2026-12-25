@@ -339,6 +339,140 @@ fn a_tasks_profile_without_a_duration() {
     assert!(!started.status.success() && said.contains("give `--duration <seconds>`"), "{said}");
 }
 
+const WALKING: &str = r#"import std.console
+import std.env
+import std.fs
+import std.reflect
+import std.time
+
+fn nameOf[T: reflect.Reflect](): String {
+    reflect.typeInfo[T]().qualifiedName()
+}
+
+/// Called by the library, from a module that no program imports.
+fn held(entry: fs.Entry): Bool {
+    match env.args().first() ?? "" {
+        "falls" => panic("in a walk")
+        "waits" => {
+            console.println("ready")
+            _ = console.readLine()
+        }
+        _ => {
+            var sum = 0
+            for n in 0..300000000 {
+                sum = sum * 31 % 1000003 + n
+            }
+            console.println("{sum}")
+        }
+    }
+    entry.path.isEmpty()
+}
+
+fn main(): !time.TimeError {
+    if env.args().first() == "names" {
+        console.println("{nameOf[time.DateTime]()} {nameOf[time.ZonedDateTime]()} {nameOf[time.TimeError]()}")
+        _ = time.parseDateTime("no date")?
+    }
+    _ = fs.walk("tree", enter: held)
+}
+"#;
+
+/// What a program's reader sees of a module that the library keeps for
+/// itself is its short name, `files.walk`, in a trace, a dump, a profile and
+/// an error, though the compiler's tables have it whole.
+#[test]
+fn the_librarys_own_modules_show_by_their_short_names() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("own_modules");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("tree/inside")).unwrap();
+    std::fs::create_dir_all(dir.join("dumps")).unwrap();
+    std::fs::write(dir.join("walking.to"), WALKING).unwrap();
+    let command = |program: &str| {
+        let mut command = common::command(program);
+        command.current_dir(&dir).env("TONDO_DUMP", "off").env_remove("TONDO_PANIC_FORMAT");
+        command
+    };
+    let run = |mut command: std::process::Command| {
+        let output = command.output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+    };
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let mut build = command(tondo);
+    build.args(["build", "walking.to", "--output", "walking"]);
+    assert!(build.status().unwrap().success());
+    let executable = dir.join("walking");
+    let walking = |mode: &str| {
+        let mut command = command(executable.to_str().unwrap());
+        command.arg(mode);
+        command
+    };
+    let mut seen: Vec<(&str, String)> = Vec::new();
+
+    // Types and an error that ends the program, as text and as JSON.
+    let names = run(walking("names"));
+    assert!(names.starts_with("time.DateTime time.ZonedDateTime time.TimeError\n"), "{names}");
+    let mut ends = walking("names");
+    ends.env("TONDO_PANIC_FORMAT", "json");
+    let ended = run(ends);
+    assert!(ended.contains("\"error_type\":\"time.TimeError\""), "{ended}");
+
+    // A panic under a function of the library, as text, as JSON and as a dump.
+    let mut falls = walking("falls");
+    falls.env("TONDO_DUMP", dir.join("dumps"));
+    seen.push(("the trace", run(falls)));
+    let mut json = walking("falls");
+    json.env("TONDO_PANIC_FORMAT", "json");
+    seen.push(("the trace as JSON", run(json)));
+    let dump = std::fs::read_dir(dir.join("dumps")).unwrap().next().unwrap().unwrap().path();
+    seen.push(("the dump", std::fs::read_to_string(&dump).unwrap()));
+    for view in ["stacks", "tasks"] {
+        let mut read = command(tondo);
+        read.args(["dump", "read", dump.to_str().unwrap(), view]);
+        seen.push((view, run(read)));
+    }
+
+    // Where the time goes.
+    let mut profile = command(tondo);
+    profile.args(["profile", "--cpu", "--output", "cpu.pprof", "--", "./walking", "computes"]);
+    assert!(profile.status().unwrap().success());
+    let mut show = command(tondo);
+    show.args(["profile", "show", "cpu.pprof", "--json"]);
+    seen.push(("the profile", run(show)));
+
+    // And in a program that runs: `ps`, a dump and a profile of its tasks.
+    let mut waits = walking("waits");
+    waits.env("TONDO_DIAGNOSTICS", "1").stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = Started::new(waits.spawn().unwrap());
+    let mut line = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    let pid = child.id().to_string();
+    let mut ps = command(tondo);
+    ps.args(["ps", "--json"]);
+    let listed = run(ps);
+    let live = dir.join("live.json");
+    until_waiting(child.id(), 1, &live);
+    seen.push(("the live dump", std::fs::read_to_string(&live).unwrap()));
+    let mut tasks = command(tondo);
+    tasks.args(["profile", &pid, "--tasks", "--output", "tasks.pprof"]);
+    assert!(tasks.status().unwrap().success());
+    let mut show = command(tondo);
+    show.args(["profile", "show", "tasks.pprof", "--json"]);
+    seen.push(("the profile of the tasks", run(show)));
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+
+    for (what, text) in &seen {
+        assert!(text.contains("files.walk"), "{what} does not name `files.walk`: {text}");
+    }
+    seen.extend([("the names", names), ("the error as JSON", ended), ("ps", listed)]);
+    for (what, text) in &seen {
+        for own in ["files", "datetime", "zoned", "environment", "streams", "formats", "panics"] {
+            assert!(!text.contains(&format!("std.{own}.")), "{what} says `std.{own}`: {text}");
+        }
+    }
+}
+
 /// What regions hold shows beside the heap: the counters give the bytes
 /// regions hold now and the values they made, and a dump what they hold
 /// by site, sampled.
@@ -3028,6 +3162,36 @@ fn debugger_shows_waiting_tasks_and_returned_values() {
             ("waited.to:24 in main", &json!({ "function": "twice", "value": "42" })),
         ]
     );
+}
+
+/// A type of the program that has a name of the prelude's shows by the name
+/// it is written with, though the compiler tells it from the other.
+#[test]
+fn debugger_shows_a_type_named_as_one_of_the_prelude() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-prelude-names");
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console\n\nenum Command {\n    Serve(Int)\n    Stop\n}\n\ntype Sender = {\n    n: Int\n}\n\n\
+        fn main() {\n    let first = Command.Serve(1)\n    let order = Sender { n: 2 }\n    \
+        console.println(\"{first} {order}\")\n}\n";
+    std::fs::write(dir.join("named.to"), source).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "named.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let script = "break named.to:15\ncontinue\nprint first\nprint order\ncontinue\n";
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let shown: Vec<Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|l| l["value"].is_string())
+        .map(|l| l["value"].clone())
+        .collect();
+    assert_eq!(shown, ["Command.Serve(1)", "Sender { n: 2 }"], "{}", String::from_utf8_lossy(&output.stdout));
 }
 
 const NAPPED: &str = r#"import std.console

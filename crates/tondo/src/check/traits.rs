@@ -77,8 +77,8 @@ impl<'a> Checker<'a> {
         let outer_generics: Vec<Ty> = outer.types.iter().map(|&(_, t)| t).collect();
         let generics = outer_generics.into_iter().chain(binders).chain(own).collect();
         let name = match &f.owner {
-            Some(owner) => format!("{}.{}", owner.name, f.name.name),
-            None => f.name.name.clone(),
+            Some(owner) => format!("{}.{}", crate::modules::library_name(&owner.name), f.name.name),
+            None => crate::modules::library_name(&f.name.name).to_string(),
         };
         self.fn_scopes.push(scope);
         let modes = f.params.iter().map(|p| p.mode).collect();
@@ -121,7 +121,7 @@ impl<'a> Checker<'a> {
                     self.trait_names.insert(bare.to_string(), id, false);
                     bare.to_string()
                 }
-                _ => name.name.clone(),
+                _ => crate::modules::library_name(&name.name).to_string(),
             };
             self.traits.push(TraitDef {
                 name: shown,

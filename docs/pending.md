@@ -563,7 +563,6 @@ merged and taken out, and a switch in the MIR.
 | The editor's rename of a constant or a function written alone in `step with { most }`, or in `with Tuning { most }`, writes the new name for the field too, where a record's `Step { near, most }` becomes `most: limit`. Found by a review | 2026-12-26 | the rename in `crates/tondo/src/lsp.rs` |
 | Of two modules of the package that end in one name, `app.a.util` and `app.b.util`, that both declare what follows the dot, `tondo fix` adds the import of the first as a safe repair. To do: a repair for each, and none of them safe | 2026-12-26 | `unimported` in `crates/tondo/src/check/literals.rs` |
 | `tondo fix` writes two imports by one name, E1002, in a file that uses its package's `json` and the standard one, `json.Value` and `json.encode(3)`, and imports neither: each repair is right alone, and the second is not worked out again after the first. Found by a review | 2026-12-26 | `fix` in `crates/tondo/src/mcp.rs`; `fix_import` in `crates/tondo/src/check/literals.rs` |
-| A dependency with the name of a standard module, as `json` or `url`. The standard modules' names have no `std` before them in the compiler's tables, `json.Value`, so the two meet: the package does not compile, or by an error inside the library. Proposed: what is done with two packages of one name, the second of which is `app@2` to the compiler and in what it shows, so such a dependency would be `json@2`. The other way is to refuse the name in `tondo.toml`, and the guide itself shows a dependency called `http` | 2026-12-25 |
 
 ## Parked
 

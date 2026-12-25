@@ -7,7 +7,7 @@
 
 use crate::diag::Diagnostics;
 use crate::lexer::literal;
-use crate::modules::ModuleSource;
+use crate::modules::{ModuleSource, PackageInfo, Places};
 use crate::source::{SourceMap, Span};
 use crate::{ast, parser};
 use std::fmt::Write;
@@ -74,13 +74,18 @@ struct Found<'a> {
 
 /// Writes the implementations of every module whose files import
 /// `std.protobuf`.
-pub fn derive(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut Diagnostics) {
-    let paths: Vec<Vec<String>> = modules.iter().map(|m| m.path.clone()).collect();
+pub fn derive(
+    modules: &mut [ModuleSource],
+    packages: &[PackageInfo],
+    sources: &mut SourceMap,
+    diags: &mut Diagnostics,
+) {
+    let places = Places::new(modules, packages);
     let mut texts: Vec<Vec<String>> = modules.iter().map(|m| vec![String::new(); m.files.len()]).collect();
     for (module_index, module) in modules.iter().enumerate() {
         for (file_index, (file, _)) in module.files.iter().enumerate() {
             let Some(alias) = alias_of(file, "protobuf") else { continue };
-            let generator = Generator { modules, paths: &paths, module: module_index, file, alias: &alias, sources };
+            let generator = Generator { modules, places: &places, module: module_index, file, alias: &alias, sources };
             let mut text = String::new();
             for item in &file.items {
                 match item {
@@ -129,7 +134,7 @@ pub fn derive(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut
 
 struct Generator<'a> {
     modules: &'a [ModuleSource],
-    paths: &'a [Vec<String>],
+    places: &'a Places<'a>,
     module: usize,
     file: &'a ast::Module,
     /// The alias of `std.protobuf` in the file.
@@ -186,7 +191,7 @@ impl Generator<'_> {
                     .iter()
                     .find(|i| i.alias.as_ref().unwrap_or(i.path.last().unwrap()).name == *alias)?;
                 let path: Vec<&str> = import.path.iter().map(|i| i.name.as_str()).collect();
-                let target = self.paths.iter().position(|p| p.iter().map(String::as_str).eq(path.iter().copied()))?;
+                let target = self.places.imported(self.module, &path)?;
                 (target, *name)
             }
             _ => return None,
@@ -295,7 +300,7 @@ impl Generator<'_> {
             Some(ast::Item::Enum(e))
                 if e.variants.iter().any(|v| annotation(&v.uses, self.alias, "Field").is_some()) =>
             {
-                let found = self.find(ty).map(|f| f.file);
+                let (module, file) = self.find(ty).map_or((self.module, self.file), |found| (found.module, found.file));
                 let mut variants = Vec::new();
                 for variant in &e.variants {
                     let Some(annotated) = self.annotated(&variant.uses, "Field") else {
@@ -317,7 +322,7 @@ impl Generator<'_> {
                         ));
                     };
                     // The variant's type is written in the enum's file.
-                    let generator = Generator { file: found.unwrap_or(self.file), ..*self };
+                    let generator = Generator { module, file, ..*self };
                     let kind = generator.kind(inner, &annotated.encoding)?;
                     let qualified = match kind {
                         Kind::Message(name, group) if !name.contains('.') && written.contains('.') => {

@@ -20839,9 +20839,50 @@ refused.
 Such a module has its whole path always now, `app.json.Value`, in what a
 message, a trace or a profile shows. The others keep the short one. A program
 reads it too: of a type of its own `app.process`, `std.reflect` gives
-`app.process.Job` where it gave `process.Job`. The library's own modules count too, `std.streams` or `std.datetime`, which no
-program imports and the checker asks for. A dependency called as a standard
-module is another matter, still open.
+`app.process.Job` where it gave `process.Job`.
+
+The library has modules of its own that no program can import, `std.streams`,
+`std.datetime` or `std.shapes`, and those give way themselves: the tables have
+their names whole, `std.shapes.Shape`, and a trace shows their functions without
+the `std`, as before, as every text shows their types. Whoever calls a module or
+a package `shapes` cannot know of another.
+
+## A dependency called as a standard module is `json@2`
+
+A package `json` with its own `JsonError` did not compile, or ended in errors
+inside the library: its names, `json.JsonError`, are those of `std.json`'s in the
+compiler's tables. It is told apart now as the second of two packages of one name
+already was: the compiler calls it `json@2`, and so do a message, a trace,
+`tondo graph` and `TypeInfo.qualifiedName()`. A file writes the name that its
+`tondo.toml` gives the dependency, as before.
+
+It is so for every name that a program can write after `std.`, whether it imports
+that module or not. To do it only where both are imported was weighed: a program
+meets the library's `json.Value` with no import of `std.json`, as the answer of a
+GraphQL schema, and a message that expects one `json.Value` and finds the other
+says nothing; and an `import std.json` added to a program that runs would rename
+the dependency's types, which a reload refuses.
+
+A package called `json` whose names met none of the library's compiled before,
+and its types show as `json@2.Thing` now, where they showed as `json.Thing`: in a
+message, a trace and what `qualifiedName()` gives a program. A name that does not
+depend on an import elsewhere is worth that. `prelude` counts as one of those
+names too, though no program writes `std.prelude`.
+
+Refused: to refuse the name in `tondo.toml`. The author of a program does not
+choose the name of a package, `std.` tells the two apart in every import, and a
+module added to the library would break the packages that already had its name.
+
+The files of a package import its modules by the package's own name, which was
+compared with the name that had the `@2`: the second of two packages of one name
+could not import a module of its own. `env.build()` gives each dependency the name
+its package has, with its version, and not the compiler's.
+
+The code written from the declarations before they are linked, of `Encode`,
+`Reflect`, protobuf, the interfaces of C and the traits of a provider, finds a
+module as the linker does, through the names the package gives its dependencies. It
+compared the path that the file writes with the module's own, so a type that held one of a
+dependency called otherwise than its package had no `Encode`, already before this.
 
 ## An import is its file's, of a module the compiler implements too
 

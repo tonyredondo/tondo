@@ -1,0 +1,7 @@
+pub type Digits = {
+    count: Int
+}
+
+pub fn formatText(text: String): Digits {
+    Digits { count: text.length() }
+}

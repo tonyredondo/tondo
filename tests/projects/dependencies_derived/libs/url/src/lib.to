@@ -1,0 +1,32 @@
+import std.ffi
+import std.protobuf
+import url.parts
+
+/// A type of a module of this package, in one that this package declares.
+pub type Url = {
+    @protobuf.Field(1)
+    host: String = ""
+    @protobuf.Field(2)
+    parts: Array[parts.Part] = []
+}
+
+pub enum Kind {
+    @protobuf.Value(0)
+    Plain
+    @protobuf.Value(1)
+    Safe
+    Unrecognized(Int32)
+}
+
+/// A `oneof`, whose messages its own package names.
+pub enum Target {
+    @protobuf.Field(5)
+    Whole(parts.Part)
+    @protobuf.Field(6)
+    Number(Int32)
+}
+
+@ffi.Interface(id: "6B29FC40-CA47-1067-B31D-00DD010662DC")
+pub trait Sized: parts.Counted {
+    fn size(self): Int32 ! ffi.HResult
+}

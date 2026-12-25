@@ -471,7 +471,7 @@ impl<'a> Checker<'a> {
     pub(super) fn module_type(&mut self, module: &str, name: &str) -> Option<Ty> {
         if let Some(&ModuleName::Module(hosted)) = self.names.get(module)
             && let Some(ty) = Self::companions(hosted).iter().find_map(|companion| {
-                match self.type_names.get(&format!("{companion}.{name}")) {
+                match self.type_names.get(&format!("std.{companion}.{name}")) {
                     Some(&TypeName::Nominal(ty)) if self.owner(ty).is_some_and(|owner| owner.public) => Some(ty),
                     _ => None,
                 }
@@ -648,14 +648,14 @@ impl<'a> Checker<'a> {
             // `Panic`, which the prelude names from `std.panics`, and
             // `time.TimedOut`, which `std.time` writes in Tondo.
             _ if self.module_paths.get(module as usize).is_some_and(|path| path == &["std", "panics"]) => {
-                name.strip_prefix("panics.").unwrap_or(name).to_string()
+                name.strip_prefix("std.panics.").unwrap_or(name).to_string()
             }
             _ if let Some(path) = self.module_paths.get(module as usize)
                 && let [std, companion] = path.as_slice()
                 && std == "std"
                 && let Some(completed) = crate::stdlib::completed(companion) =>
             {
-                format!("{completed}.{}", name.strip_prefix(&format!("{companion}.")).unwrap_or(name))
+                format!("{completed}.{}", name.strip_prefix(&format!("std.{companion}.")).unwrap_or(name))
             }
             _ => name.to_string(),
         }

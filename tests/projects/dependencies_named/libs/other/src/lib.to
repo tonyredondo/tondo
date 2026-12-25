@@ -1,0 +1,9 @@
+import util.deep
+
+pub type Kind = {
+    deep: deep.Deep
+}
+
+pub fn made(): Kind {
+    Kind { deep: deep.Deep { second: 2 } }
+}

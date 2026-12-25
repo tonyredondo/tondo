@@ -655,10 +655,14 @@ pub fn resolve(dir: &Path, update: Option<&[String]>) -> Result<Vec<Package>, St
             Err(e) => return Err(format!("cannot write {}: {e}", lock_path.display())),
         }
     }
-    // Packages that share a name stay distinct.
+    // Packages that share a name stay distinct, and so does a dependency
+    // called as a standard module, whose names are the library's: `json.Value`.
+    // It is so whether the program imports that module or not: an import added
+    // must not rename a type, and another module gives values of its types.
     let mut seen: HashMap<String, usize> = HashMap::new();
-    for package in &mut resolver.packages {
-        let count = seen.entry(package.name.clone()).or_insert(0);
+    for (index, package) in resolver.packages.iter_mut().enumerate() {
+        let library = index > 0 && crate::api::of_library(&package.name);
+        let count = seen.entry(package.name.clone()).or_insert(usize::from(library));
         *count += 1;
         if *count > 1 {
             package.name = format!("{}@{count}", package.name);

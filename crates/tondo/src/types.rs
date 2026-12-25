@@ -2479,13 +2479,21 @@ impl Types {
         self.render(ty, true)
     }
 
+    /// The name of a nominal type as a person reads it, without the prefixes
+    /// nobody wrote: that of a type of the root module with a prelude's name,
+    /// which is its own, and that of a module the library keeps for itself.
+    pub fn shown_name(&self, id: AdtId) -> &str {
+        let name = &self.adt(id).name;
+        crate::modules::library_name(name.strip_prefix(crate::modules::OWN_PREFIX).unwrap_or(name))
+    }
+
     /// The name of a type that a program declares, or an instance's template's,
     /// with where it is declared.
     pub fn whole_name(&self, id: AdtId) -> String {
         let name = self.pattern_name(id);
         let shown = name.strip_prefix(crate::modules::OWN_PREFIX).unwrap_or(name);
         match self.adt(id).module {
-            Some(module) => crate::modules::placed(self.module_path(module), shown),
+            Some(module) => crate::modules::placed(self.module_path(module), crate::modules::library_name(shown)),
             None => library(shown),
         }
     }
@@ -2522,12 +2530,7 @@ impl Types {
                     format!("{}[{}]", self.whole_name(*id), args.join(", "))
                 }
                 None if whole => self.whole_name(*id),
-                // A type of the root module with a prelude's name is its own,
-                // under a prefix nobody wrote.
-                _ => {
-                    let name = &self.adt(*id).name;
-                    name.strip_prefix(crate::modules::OWN_PREFIX).unwrap_or(name).to_string()
-                }
+                _ => self.shown_name(*id).to_string(),
             },
             TyKind::Option(inner) => match self.kind(*inner) {
                 TyKind::Option(_) | TyKind::Result(..) | TyKind::Union(_) => {

@@ -884,7 +884,7 @@ impl<'a> Checker<'a> {
             };
             let (plus, zero, prefixed) = (flag(format.spec.plus), flag(format.spec.zero), flag(format.spec.alternate));
             let args = vec![value, int(radix), flag(upper), prefixed, plus, zero, width, fill, align('>')];
-            ("formats.formatInteger", vec![ty], args)
+            ("std.formats.formatInteger", vec![ty], args)
         } else if float {
             let single = flag(ty == Ty::F32);
             let value = match ty == Ty::F32 {
@@ -893,7 +893,7 @@ impl<'a> Checker<'a> {
             };
             let (exponent, plus, zero) = (flag(scientific.is_some()), flag(format.spec.plus), flag(format.spec.zero));
             let args = vec![value, single, precision, exponent, flag(upper), plus, zero, width, fill, align('>')];
-            ("formats.formatFloat", Vec::new(), args)
+            ("std.formats.formatFloat", Vec::new(), args)
         } else if numeric {
             let shown = Self::mk(
                 hir::ExprKind::Interpolate(vec![hir::Segment::Value(self.displayed(value))]),
@@ -901,7 +901,7 @@ impl<'a> Checker<'a> {
                 span,
             );
             let (plus, zero) = (flag(format.spec.plus), flag(format.spec.zero));
-            ("formats.formatNumeric", Vec::new(), vec![shown, precision, plus, zero, width, fill, align('>')])
+            ("std.formats.formatNumeric", Vec::new(), vec![shown, precision, plus, zero, width, fill, align('>')])
         } else {
             let text = match ty == Ty::STRING {
                 true => value,
@@ -910,7 +910,7 @@ impl<'a> Checker<'a> {
                     Self::mk(shown, Ty::STRING, span)
                 }
             };
-            ("formats.formatText", Vec::new(), vec![text, precision, width, fill, align('<')])
+            ("std.formats.formatText", Vec::new(), vec![text, precision, width, fill, align('<')])
         };
         let Some(&ModuleName::Fn(function)) = self.names.get(name) else { return Self::error_expr(span) };
         Self::mk(hir::ExprKind::Call(Callee::Fn(function), generics, args), Ty::STRING, span)
@@ -1162,7 +1162,7 @@ impl<'a> Checker<'a> {
             && self.lookup(cx, &module.name).is_none()
             && let Some(&ModuleName::Module(hosted)) = self.names.get(&module.name)
             && let Some(id) = Self::companions(hosted).iter().find_map(|companion| {
-                match self.names.get(&format!("{companion}.{}.{}", owner.name, name.name)) {
+                match self.names.get(&format!("std.{companion}.{}.{}", owner.name, name.name)) {
                     Some(&ModuleName::Const(id)) if self.consts[id].decl.public => Some(id),
                     _ => None,
                 }
@@ -1517,32 +1517,33 @@ impl<'a> Checker<'a> {
     fn module_called(&self, name: &str, member: Option<&str>, file: &crate::source::SourceFile) -> Option<String> {
         let package = |module: &str| module.split('.').next().map(str::to_string);
         // The modules it may import and would call so, its package's first.
-        let mut called: Vec<(bool, String)> = Vec::new();
+        let mut called: Vec<(bool, String, String)> = Vec::new();
         for path in self.module_paths.iter().map(|p| p.join(".")).filter(|path| *path != file.module) {
             match self.links.import_of(file, &path) {
                 Some((import, Reach::Import)) if import.rsplit('.').next() == Some(name) => {
-                    called.push((package(&path) != package(&file.module), import));
+                    called.push((package(&path) != package(&file.module), import, path));
                 }
                 _ => {}
             }
         }
-        let own = called.iter().find(|(other, _)| !other).map(|(_, own)| own.clone());
+        // Of its package, or else a dependency it calls so itself.
+        let own = called.iter().find(|(other, ..)| !other).or(called.iter().find(|(_, import, _)| import == name));
         let standard = Some(format!("std.{name}")).filter(|path| crate::api::standard_modules().contains(path));
         let declares = |path: &str| {
             let declared = member.zip(crate::api::standard(path));
             declared.is_some_and(|(member, module)| crate::api::declared(&module, member).is_some())
         };
-        // Of the package's and the standard one, that which has what follows.
-        if let Some(own) = own
-            && !(standard.as_deref().is_some_and(declares) && !self.declares(&own, member))
+        // Of that and the standard one, the one which has what follows.
+        if let Some((_, import, path)) = own
+            && !(standard.as_deref().is_some_and(declares) && !self.declares(path, member))
         {
-            return Some(own);
+            return Some(import.clone());
         }
         if let Some(standard) = standard {
             let known = file.imports(&standard) && file.imported_as(&standard) == name;
             return (!known).then_some(standard);
         }
-        if let Some((_, other)) = called.first() {
+        if let Some((_, other, _)) = called.first() {
             return Some(other.clone());
         }
         member?;

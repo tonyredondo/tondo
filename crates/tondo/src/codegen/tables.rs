@@ -507,7 +507,7 @@ impl Codegen<'_> {
             }
             TyKind::Set(element) => format!("m {}", self.shape(element, shapes, known)),
             TyKind::Adt(adt) if matches!(self.types.adt(adt).kind, AdtKind::Record(_)) => {
-                let name = self.types.adt(adt).name.replace(' ', "");
+                let name = self.types.shown_name(adt).replace(' ', "");
                 let AdtKind::Record(fields) = self.types.adt(adt).kind.clone() else { unreachable!("a record") };
                 let mut out = format!("r {name}");
                 for (index, field) in fields.iter().enumerate() {
@@ -528,7 +528,7 @@ impl Codegen<'_> {
                         TyKind::Result(..) => vec!["ok".into(), "err".into()],
                         TyKind::Adt(adt) => match self.types.adt(adt).kind.clone() {
                             AdtKind::Enum(variants) => {
-                                let name = self.types.adt(adt).name.clone();
+                                let name = self.types.shown_name(adt).to_string();
                                 variants.iter().map(|v| format!("{name}.{}", v.name)).collect()
                             }
                             _ => Vec::new(),

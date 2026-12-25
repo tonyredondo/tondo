@@ -1,0 +1,7 @@
+pub type Kind = {
+    first: Int
+}
+
+pub fn made(): Kind {
+    Kind { first: 1 }
+}

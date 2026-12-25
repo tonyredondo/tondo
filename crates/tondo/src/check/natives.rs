@@ -683,7 +683,7 @@ impl<'a> Checker<'a> {
                 return None;
             }
         };
-        let Some(&TypeName::Nominal(limits)) = self.type_names.get("streams.IoLimits") else {
+        let Some(&TypeName::Nominal(limits)) = self.type_names.get("std.streams.IoLimits") else {
             let message = "`limits` is an `io.IoLimits`: `import std.io` to write one, as `io.IoLimits.Default with { maxLineBytes: 4 * 1024 * 1024 }`";
             self.diags.error("E1102", arg.value.span, message);
             return None;

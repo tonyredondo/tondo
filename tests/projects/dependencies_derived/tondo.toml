@@ -1,0 +1,7 @@
+[package]
+name = "parcels"
+version = "0.1.0"
+
+[dependencies]
+url = { path = "libs/url" }
+place = { path = "libs/place" }

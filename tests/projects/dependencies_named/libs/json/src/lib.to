@@ -1,0 +1,17 @@
+import json.internal.text
+import json.lines
+import std.json as standard
+
+pub type JsonError = {
+    why: String
+}
+
+pub fn parse(source: String): Int ! JsonError {
+    fail JsonError { why: text.trimmed(source) }
+}
+
+/// How many values the library's parser finds, from a module of this name.
+pub fn both(source: String): Int {
+    let value = standard.parse(source) ?? standard.Value.Null
+    value.asArray().map(items => items.length()) ?? lines.count(source)
+}

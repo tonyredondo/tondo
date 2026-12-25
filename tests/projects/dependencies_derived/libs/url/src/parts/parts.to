@@ -1,0 +1,12 @@
+import std.ffi
+import std.protobuf
+
+pub type Part = {
+    @protobuf.Field(1)
+    text: String = ""
+}
+
+@ffi.Interface(id: "6B29FC40-CA47-1067-B31D-00DD010662DB")
+pub trait Counted: ffi.Unknown {
+    fn count(self): Int32 ! ffi.HResult
+}

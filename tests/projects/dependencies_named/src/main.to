@@ -1,0 +1,53 @@
+import json
+import json.lines
+import other
+import shapes
+import shelf.formats
+import std.cli
+import std.console
+import std.env
+import std.json as standard
+import std.reflect
+import util
+
+// A dependency called as a standard module, `json`, and two packages of one
+// name, `util`: the types of each are its own, their own files import their
+// modules by the name the package has, and `@2` tells the second from the
+// first, or from the library's, in what is shown. `shapes` and `formats` are
+// called as modules that the library keeps for itself, which `std.cli` and a
+// width use here, and are shown by the name they have.
+type Options = {
+    size: Int
+}
+
+fn main() {
+    let mine: Int ! json.JsonError = json.parse("x")
+    console.println("{mine.err().map(error => error.why) ?? "read"} {lines.count("a\nb")}")
+    let theirs: standard.Value ! standard.JsonError = standard.parse("[1]")
+    console.println("{theirs}")
+    console.println("{json.both("[1, 2]")}")
+    let names = [
+        reflect.typeInfo[json.JsonError]().qualifiedName(),
+        reflect.typeInfo[lines.Line]().qualifiedName(),
+        reflect.typeInfo[util.Kind]().qualifiedName(),
+        reflect.typeInfo[other.Kind]().qualifiedName(),
+        reflect.typeInfo[shapes.Shape]().qualifiedName(),
+        reflect.typeInfo[formats.Digits]().qualifiedName(),
+    ]
+    console.println("{names}")
+    console.println("{shapes.square().sides:>3} {formats.formatText("four").count:03} {"x":>2}")
+    let options: Options ! cli.CliError = cli.parseArgs(["--size", "7"])
+    console.println("{options.expect("options").size}")
+    console.println("{util.made().first} {other.made().deep.second}")
+    let used = env.build().dependencies.map(d => "{d.name} {d.version}")
+    console.println("{used.sorted()}")
+}
+
+// expect-stdout: x 2
+// expect-stdout: ok([1])
+// expect-stdout: 2
+// expect-stdout: [json@2.JsonError, json@2.lines.Line, util.Kind, util@2.Kind, shapes.Shape, formats.Digits]
+// expect-stdout:   4 004  x
+// expect-stdout: 7
+// expect-stdout: 1 2
+// expect-stdout: [json 3.1.0, shapes 0.3.0, util 1.0.0, util 2.0.0]

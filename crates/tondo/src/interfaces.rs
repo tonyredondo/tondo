@@ -8,7 +8,7 @@
 
 use crate::ast;
 use crate::diag::Diagnostics;
-use crate::modules::ModuleSource;
+use crate::modules::{ModuleSource, PackageInfo};
 use crate::parser;
 use crate::source::SourceMap;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -33,20 +33,30 @@ struct Method {
     result: Option<ast::TypeExpr>,
 }
 
-/// The modules each alias of a file names.
-fn imported(file: &ast::Module) -> HashMap<String, String> {
-    file.imports
+/// The modules each alias of a file of a module names, by their paths in the
+/// program.
+fn imported(module: &ModuleSource, file: usize, packages: &[PackageInfo]) -> HashMap<String, String> {
+    module.files[file]
+        .0
+        .imports
         .iter()
         .map(|i| {
             let alias = i.alias.as_ref().unwrap_or(i.path.last().unwrap()).name.clone();
-            (alias, i.path.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("."))
+            let path: Vec<&str> = i.path.iter().map(|p| p.name.as_str()).collect();
+            let place = crate::modules::written(packages, module.package, &path).filter(|_| path[0] != "std");
+            (alias, place.map_or_else(|| path.join("."), |(_, place)| place.join(".")))
         })
         .collect()
 }
 
 /// The interfaces of every module, each given its object.
-pub fn derive(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut Diagnostics) {
-    let found = interfaces(modules);
+pub fn derive(
+    modules: &mut [ModuleSource],
+    packages: &[PackageInfo],
+    sources: &mut SourceMap,
+    diags: &mut Diagnostics,
+) {
+    let found = interfaces(modules, packages);
     if found.is_empty() {
         return;
     }
@@ -91,13 +101,13 @@ pub fn derive(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut
         let Some(chain) = chain_of(at) else { continue };
         let chain: Vec<&Interface> = chain.iter().map(|&i| &found[i]).collect();
         let (module, file) = (interface.module, interface.file);
-        let writer = texts.entry((module, file)).or_insert_with(|| Writer::new(&modules[module], file));
-        writer.object(interface, &chain, modules, &declared, sources);
+        let writer = texts.entry((module, file)).or_insert_with(|| Writer::new(&modules[module], file, packages));
+        writer.object(interface, &chain, modules, packages, &declared, sources);
     }
     // The Tondo types that implement them, each with the tables C calls:
     // one for each interface no other of the type's requires, with those
     // it requires first.
-    for implemented in implementations(modules, &by_name) {
+    for implemented in implementations(modules, packages, &by_name) {
         let required: HashSet<usize> = implemented
             .interfaces
             .iter()
@@ -112,17 +122,17 @@ pub fn derive(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut
             .collect();
         let Some(chains) = chains else { continue };
         let (module, file) = (implemented.module, implemented.file);
-        let writer = texts.entry((module, file)).or_insert_with(|| Writer::new(&modules[module], file));
-        writer.implemented(&implemented.target, &chains, modules, &declared, sources);
+        let writer = texts.entry((module, file)).or_insert_with(|| Writer::new(&modules[module], file, packages));
+        writer.implemented(&implemented.target, &chains, modules, packages, &declared, sources);
     }
     for ((module, file), writer) in texts {
-        let module_name = modules[module].path.join(".");
+        let (module_name, package) = (modules[module].path.join("."), modules[module].package);
         let target = &mut modules[module].files[file].0;
         let span = target.imports.first().map_or(crate::source::Span::new(0, 0), |i| i.span);
         let ident = |name: &str| ast::Ident { name: name.into(), span };
         for (path, alias) in &writer.added {
             target.imports.push(ast::Import {
-                path: path.split('.').map(ident).collect(),
+                path: crate::modules::spelled(packages, package, path).split('.').map(ident).collect(),
                 alias: Some(ident(alias)),
                 span,
                 line: span,
@@ -147,12 +157,16 @@ struct Implemented {
 
 /// The types of the program that implement interfaces of C, by the
 /// `impl`s of them, but generic ones, which C cannot be given.
-fn implementations(modules: &[ModuleSource], by_name: &HashMap<(String, String), usize>) -> Vec<Implemented> {
+fn implementations(
+    modules: &[ModuleSource],
+    packages: &[PackageInfo],
+    by_name: &HashMap<(String, String), usize>,
+) -> Vec<Implemented> {
     let mut found: Vec<Implemented> = Vec::new();
     for (module, source) in modules.iter().enumerate() {
         let own = source.path.join(".");
         for (at, (file, _)) in source.files.iter().enumerate() {
-            let aliases = imported(file);
+            let aliases = imported(source, at, packages);
             for item in &file.items {
                 let ast::Item::Impl(decl) = item else { continue };
                 let ast::TypeKind::Path { segments, args } = &decl.trait_ref.kind else { continue };
@@ -185,7 +199,7 @@ fn implementations(modules: &[ModuleSource], by_name: &HashMap<(String, String),
 
 /// The traits with `@ffi.Interface` before them, as written, in the shape
 /// an interface has; the checker says what is wrong with the others.
-fn interfaces(modules: &[ModuleSource]) -> Vec<Interface> {
+fn interfaces(modules: &[ModuleSource], packages: &[PackageInfo]) -> Vec<Interface> {
     let mut found = Vec::new();
     for (module, source) in modules.iter().enumerate() {
         let own = source.path.join(".") == "std.ffi";
@@ -194,7 +208,7 @@ fn interfaces(modules: &[ModuleSource]) -> Vec<Interface> {
             if ffi.is_none() && !own {
                 continue;
             }
-            let aliases = imported(file);
+            let aliases = imported(source, at, packages);
             for item in &file.items {
                 let ast::Item::Trait(decl) = item else { continue };
                 let marked = decl.uses.iter().find(|u| match u.path.as_slice() {
@@ -296,9 +310,9 @@ struct Writer {
 }
 
 impl Writer {
-    fn new(module: &ModuleSource, file: usize) -> Writer {
+    fn new(module: &ModuleSource, file: usize, packages: &[PackageInfo]) -> Writer {
         let mut aliases: HashMap<String, String> = HashMap::new();
-        for (alias, path) in imported(&module.files[file].0) {
+        for (alias, path) in imported(module, file, packages) {
             aliases.entry(path).or_insert(alias);
         }
         Writer { text: String::new(), module: module.path.join("."), file, aliases, added: Vec::new() }
@@ -369,6 +383,7 @@ impl Writer {
         interface: &Interface,
         chain: &[&Interface],
         modules: &[ModuleSource],
+        packages: &[PackageInfo],
         declared: &[HashSet<String>],
         sources: &SourceMap,
     ) {
@@ -412,7 +427,7 @@ impl Writer {
                 module: modules[member.module].path.join("."),
                 file: member.file,
                 declared: &declared[member.module],
-                aliases: imported(&modules[member.module].files[member.file].0),
+                aliases: imported(&modules[member.module], member.file, packages),
             };
             let trait_name = self.named(member, modules);
             out.push_str(&format!("impl {trait_name} for {object} {{\n"));
@@ -435,6 +450,7 @@ impl Writer {
         target: &str,
         chains: &[Vec<&Interface>],
         modules: &[ModuleSource],
+        packages: &[PackageInfo],
         declared: &[HashSet<String>],
         sources: &SourceMap,
     ) {
@@ -465,7 +481,7 @@ impl Writer {
                     module: modules[member.module].path.join("."),
                     file: member.file,
                     declared: &declared[member.module],
-                    aliases: imported(&modules[member.module].files[member.file].0),
+                    aliases: imported(&modules[member.module], member.file, packages),
                 };
                 for method in &member.methods {
                     let entry = format!("{own}Entry{slot}_{}", made.len());

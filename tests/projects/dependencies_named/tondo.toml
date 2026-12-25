@@ -1,0 +1,9 @@
+[package]
+name = "shelf"
+version = "0.1.0"
+
+[dependencies]
+json = { path = "libs/json" }
+util = { path = "libs/util" }
+other = { path = "libs/other" }
+shapes = { path = "libs/shapes" }

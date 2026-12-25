@@ -58,8 +58,8 @@ fn main() {
 // expect-error: E1001 unknown type `Hidden`; `Hidden` is declared by `written`: write `written.Hidden`, after `import written`, and declare it `pub` there
 // expect-error: E1001 unknown type `brush.Paint`
 // expect-error: E1001 unknown name `paint`; `paint` is the module `written.paint`: add `import written.paint` at the top of the file
-// expect-error: E1114 `impl Named for written.rules.Rule` is missing `all`
-// expect-error: E1114 `impl Named for written.rules.Rule` is missing `bad`
+// expect-error: E1114 `impl Named for rules.Rule` is missing `all`
+// expect-error: E1114 `impl Named for rules.Rule` is missing `bad`
 // expect-error: E1204 `match` is not exhaustive: `Bad.Two` is not covered
 // expect-error: E1105 `T` does not implement `Named`, which `Team` requires of its `T`: write `T: written.Named`
 // expect-error: E1001 unknown type `Nope`

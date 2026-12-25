@@ -1,0 +1,7 @@
+pub type Line = {
+    text: String
+}
+
+pub fn count(source: String): Int {
+    source.lines().map(text => Line { text }).length()
+}

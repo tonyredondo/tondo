@@ -61,6 +61,69 @@ pub struct PackageInfo {
     pub dev_dependencies: HashMap<String, usize>,
 }
 
+/// A name of the library as a trace and a message show it: `files.walk` for
+/// the `std.files.walk` of a module that no program imports.
+pub(crate) fn library_name(name: &str) -> &str {
+    name.strip_prefix("std.").unwrap_or(name)
+}
+
+/// What the files of a package call it, whose name in the program may end in
+/// `@2` to be told from another: `import json.lines` in `json@2`.
+pub(crate) fn own_name(package: &str) -> &str {
+    package.split('@').next().unwrap_or(package)
+}
+
+/// The package and the path of the module that a file of `package` writes as
+/// `path`. The first name is its package's, or the one its `tondo.toml` gives
+/// a dependency, and the module may have another in the program. Which of them
+/// the file may import, the linker says.
+pub(crate) fn written(packages: &[PackageInfo], package: usize, path: &[&str]) -> Option<(usize, Vec<String>)> {
+    let (first, inner) = path.split_first()?;
+    let own = &packages[package];
+    let target = match *first == own_name(&own.name) {
+        true => package,
+        false => *own.dependencies.get(*first).or_else(|| own.dev_dependencies.get(*first))?,
+    };
+    Some((target, std::iter::once(packages[target].name.clone()).chain(inner.iter().map(|s| s.to_string())).collect()))
+}
+
+/// What a file of `package` writes to import the module that is `path` in the
+/// program: `written` the other way. The path as it is, of the library or of a
+/// package that this one does not declare.
+pub(crate) fn spelled(packages: &[PackageInfo], package: usize, path: &str) -> String {
+    let (first, inner) = path.split_once('.').map_or((path, None), |(first, inner)| (first, Some(inner)));
+    let own = &packages[package];
+    let named = |&(_, &of): &(&String, &usize)| packages[of].name == first;
+    let name = match first == own.name {
+        true => own_name(first),
+        // Of two names for one, the first by the alphabet.
+        false => {
+            let names = own.dependencies.iter().chain(&own.dev_dependencies).filter(named).map(|(name, _)| name);
+            names.min().map_or(first, String::as_str)
+        }
+    };
+    inner.map_or(name.to_string(), |inner| format!("{name}.{inner}"))
+}
+
+/// Where each module is, for the code written from the declarations before
+/// they are linked.
+pub(crate) struct Places<'a> {
+    packages: &'a [PackageInfo],
+    modules: Vec<(usize, Vec<String>)>,
+}
+
+impl<'a> Places<'a> {
+    pub(crate) fn new(modules: &[ModuleSource], packages: &'a [PackageInfo]) -> Self {
+        Places { packages, modules: modules.iter().map(|m| (m.package, m.path.clone())).collect() }
+    }
+
+    /// The module that a file of `module` imports as `path`.
+    pub(crate) fn imported(&self, module: usize, path: &[&str]) -> Option<usize> {
+        let place = written(self.packages, self.modules[module].0, path)?;
+        self.modules.iter().position(|module| *module == place)
+    }
+}
+
 /// Merges the modules into one. Declarations record their module's
 /// number, 0 for the root.
 pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo], diags: &mut Diagnostics) -> Module {
@@ -74,10 +137,13 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
     // the package called as one of them, `app.json`, has its whole path,
     // whether the program imports `std.json` or not: the checker asks for the
     // library's names in any program, and an import added to one that runs
-    // must not rename its types.
+    // must not rename its types. One that no program can import gives way
+    // itself: `std.shapes.Shape`.
     let prefix = |module: &ModuleSource, whole: bool| match &module.path[..] {
         [package] => package.clone(),
-        [_, rest @ ..] if packages[module.package].name == "std" => rest.join("."),
+        [_, rest @ ..] if packages[module.package].name == "std" && !crate::api::hidden(&rest.join(".")) => {
+            rest.join(".")
+        }
         [_, rest @ ..] if module.package == 0 && !whole && !crate::api::of_library(&rest.join(".")) => rest.join("."),
         path => path.join("."),
     };
@@ -117,7 +183,7 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
                 }
                 let package = &packages[module.package];
                 // A module with `internal` in its path is its package's alone.
-                if path[1..].contains(&"internal") && path[0] != package.name {
+                if path[1..].contains(&"internal") && path[0] != own_name(&package.name) {
                     let message = format!(
                         "`{}` is internal to the package `{}`: only its own modules import it",
                         path.join("."),
@@ -155,7 +221,7 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
                     package.dev_dependencies.get(path[0]).filter(|_| file.class != SourceClass::Production)
                 });
                 let (target_package, inner) = match found {
-                    _ if path[0] == package.name => (module.package, path[1..].to_vec()),
+                    _ if path[0] == own_name(&package.name) => (module.package, path[1..].to_vec()),
                     Some(&dependency) => (dependency, path[1..].to_vec()),
                     None if package.dev_dependencies.contains_key(path[0]) => {
                         let message = format!(
@@ -181,7 +247,7 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
                             };
                             format!(
                                 "module `{wanted}` is not available: an import starts with `std`, as `import std.console`, with this package's name, `{}`{dependencies}",
-                                package.name
+                                own_name(&package.name)
                             )
                         };
                         diags.error("E1008", import.span, message);
@@ -237,7 +303,7 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
         ..Module::default()
     };
     for (index, module) in modules.into_iter().enumerate() {
-        let package = &packages[module.package].name;
+        let package = own_name(&packages[module.package].name);
         // The names the module declares and imports share its scope.
         let files = module.files.iter().map(|(file, _)| file);
         let names: Vec<&Ident> = files
@@ -293,7 +359,7 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
                 linker.diags.error("E1804", first.span, message);
             }
             // The names of this package's modules.
-            for import in written.iter().filter(|i| i.path[0].name == *package) {
+            for import in written.iter().filter(|i| i.path[0].name == package) {
                 import.path[1..].iter().for_each(|segment| linker.convention(segment, Case::Camel));
             }
             // An import that is an error, one that names no module, is not
@@ -397,7 +463,7 @@ impl Links {
                 called
             };
             let (dev, all) = (called(&package.dev_dependencies, true), called(&package.dependencies, false));
-            dev.into_iter().chain(all).chain([(index, (package.name.clone(), false))]).collect()
+            dev.into_iter().chain(all).chain([(index, (own_name(&package.name).to_string(), false))]).collect()
         });
         let integration = |m: &&ModuleSource| m.files.iter().any(|(file, _)| file.class == SourceClass::Integration);
         Links {

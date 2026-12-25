@@ -7,7 +7,7 @@
 
 use crate::diag::Diagnostics;
 use crate::lexer::literal;
-use crate::modules::ModuleSource;
+use crate::modules::{ModuleSource, PackageInfo, Places};
 use crate::source::SourceMap;
 use crate::stdlib::source;
 use crate::{ast, parser};
@@ -156,17 +156,22 @@ pub(crate) fn alias_of(file: &ast::Module, module: &str) -> Option<String> {
 }
 
 /// Writes the automatic implementations of every kind the program asks for.
-pub fn derive(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut Diagnostics) {
+pub fn derive(
+    modules: &mut [ModuleSource],
+    packages: &[PackageInfo],
+    sources: &mut SourceMap,
+    diags: &mut Diagnostics,
+) {
     // A contract's declarations first: they write and read values, which
     // asks for the implementations below.
     crate::plugins::derive(modules, sources, diags);
     derive_display(modules, sources, diags);
     for kind in [Kind::Serialization, Kind::Reflect] {
         if modules.iter().any(|m| m.files.iter().any(|(f, _)| kind.brought(f))) {
-            derive_kind(kind, modules, sources, diags);
+            derive_kind(kind, modules, packages, sources, diags);
         }
     }
-    crate::protobuf::derive(modules, sources, diags);
+    crate::protobuf::derive(modules, packages, sources, diags);
 }
 
 /// Whether a type is `Send` as it is written: made of numbers, texts and
@@ -252,7 +257,13 @@ pub(crate) fn derive_display(modules: &mut [ModuleSource], sources: &mut SourceM
     }
 }
 
-fn derive_kind(kind: Kind, modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut Diagnostics) {
+fn derive_kind(
+    kind: Kind,
+    modules: &mut [ModuleSource],
+    packages: &[PackageInfo],
+    sources: &mut SourceMap,
+    diags: &mut Diagnostics,
+) {
     let mut declared: Vec<Declared> = Vec::new();
     for (module, source) in modules.iter().enumerate() {
         for (file, (parsed, _)) in source.files.iter().enumerate() {
@@ -276,7 +287,7 @@ fn derive_kind(kind: Kind, modules: &mut [ModuleSource], sources: &mut SourceMap
             }
         }
     }
-    let paths: Vec<Vec<String>> = modules.iter().map(|m| m.path.clone()).collect();
+    let places = Places::new(modules, packages);
     let find = |module: usize, name: &str| declared.iter().position(|d| d.module == module && d.name == name);
     // Which types qualify: all their parts do, computed as a greatest fixed
     // point so that recursive types qualify.
@@ -289,7 +300,7 @@ fn derive_kind(kind: Kind, modules: &mut [ModuleSource], sources: &mut SourceMap
             }
             let d = &declared[index];
             let file = &modules[d.module].files[d.file].0;
-            let context = Context { kind, module: d.module, file, generics: &d.generics, paths: &paths };
+            let context = Context { kind, module: d.module, file, generics: &d.generics, places: &places };
             let ok = parts(file, &d.name)
                 .iter()
                 .all(|ty| context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| qualifies[i])))
@@ -320,7 +331,7 @@ fn derive_kind(kind: Kind, modules: &mut [ModuleSource], sources: &mut SourceMap
             Kind::Serialization => (Vec::new(), Vec::new()),
             Kind::Reflect => {
                 let allowed = |file: &ast::Module, ty: &ast::TypeExpr, of: &[bool]| {
-                    let context = Context { kind, module: d.module, file, generics: &d.generics, paths: &paths };
+                    let context = Context { kind, module: d.module, file, generics: &d.generics, places: &places };
                     context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| of[i]))
                 };
                 // Its arguments are built from values, and its result shown.
@@ -384,7 +395,7 @@ fn derive_kind(kind: Kind, modules: &mut [ModuleSource], sources: &mut SourceMap
                 let shared: &ast::Module = file;
                 let opaque = |ty: &ast::TypeExpr| {
                     let context =
-                        Context { kind, module: d.module, file: shared, generics: &d.generics, paths: &paths };
+                        Context { kind, module: d.module, file: shared, generics: &d.generics, places: &places };
                     kind == Kind::Reflect && !context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| qualifies[i]))
                 };
                 let generator = Generator {
@@ -628,7 +639,7 @@ struct Context<'a> {
     module: usize,
     file: &'a ast::Module,
     generics: &'a [String],
-    paths: &'a [Vec<String>],
+    places: &'a Places<'a>,
 }
 
 impl Context<'_> {
@@ -674,7 +685,7 @@ impl Context<'_> {
                             let holds = *standard == "model" && each(args);
                             return (args.is_empty() || opaque || holds) && self.kind.standard(standard, name);
                         }
-                        match self.paths.iter().position(|p| p.iter().map(String::as_str).eq(path.iter().copied())) {
+                        match self.places.imported(self.module, &path) {
                             Some(target) => declared(target, name) && each(args),
                             None => false,
                         }
