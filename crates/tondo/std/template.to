@@ -1061,11 +1061,13 @@ fn Run.index(
 }
 
 /// Whether two values are equal: numbers by their value, others by their
-/// type and their text.
+/// type and what they hold.
 fn same(left: __reflect.Value, right: __reflect.Value): Bool {
     match (number(left), number(right)) {
         (some(a), some(b)) => a == b
-        _ => left.typeName() == right.typeName() and "{left}" == "{right}"
+        _ =>
+            left.typeName() == right.typeName() and
+                __shapes.identity(left) == __shapes.identity(right)
     }
 }
 
@@ -1222,7 +1224,7 @@ fn Run.binary(
     if operator == "in" {
         let kind = right.typeName()
         if kind == "String" {
-            return __reflect.valueOf((right.to[String]() ?? "").contains("{left}"))
+            return __reflect.valueOf((right.to[String]() ?? "").contains(__shapes.keyText(left)))
         }
         if kind.startsWith("Map[") {
             return __reflect.valueOf(right.entries().any(entry => same(entry.0, left)))

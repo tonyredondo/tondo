@@ -194,11 +194,17 @@ fn violationsOf(value: __reflect.Value, info: __reflect.TypeInfo, at: String): A
                 found.extend(violationsOf(field, described.typeInfo(), path))
             }
         }
-        // What it wraps keeps the rules of its own type: a value not made yet
+        // What it wraps keeps the rules of its own type. A value not made yet
         // has it as its element (`shapes.wrapped`).
-        __reflect.TypeKind.Newtype => match (value.elements().first(), info.underlying()) {
-            (some(wrapped), some(inside)) => found.extend(violationsOf(wrapped, inside, at))
-            _ => {}
+        __reflect.TypeKind.Newtype => {
+            let held = match value.underlying() {
+                some(wrapped) => some(wrapped)
+                none => value.elements().first()
+            }
+            match (held, info.underlying()) {
+                (some(wrapped), some(inside)) => found.extend(violationsOf(wrapped, inside, at))
+                _ => {}
+            }
         }
         __reflect.TypeKind.Enum => {
             for payload in value.elements() {

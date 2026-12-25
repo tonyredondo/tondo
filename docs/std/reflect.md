@@ -25,7 +25,7 @@ console.println(reflect.get[String, User](ada, "name")?)
 - [ReflectErrorKind](#reflecterrorkind)
 - [ReflectError](#reflecterror): [`ReflectError.noField`](#reflecterrornofield), [`ReflectError.noMethod`](#reflecterrornomethod), [`ReflectError.wrongType`](#reflecterrorwrongtype), [`ReflectError.arguments`](#reflecterrorarguments), [`ReflectError.privateFields`](#reflecterrorprivatefields), [`ReflectError.opaque`](#reflecterroropaque), [`ReflectError.needsMut`](#reflecterrorneedsmut)
 - [Field](#field)
-- [Value](#value): [`Value.brokenRules`](#valuebrokenrules), [`Value.get`](#valueget), [`Value.set`](#valueset), [`Value.call`](#valuecall), [`Value.callMut`](#valuecallmut), [`Value.to`](#valueto), [`Value.typeName`](#valuetypename), [`Value.typeInfo`](#valuetypeinfo), [`Value.fields`](#valuefields), [`Value.elements`](#valueelements), [`Value.entries`](#valueentries), [`Value.variant`](#valuevariant), [`Value.optional`](#valueoptional)
+- [Value](#value): [`Value.brokenRules`](#valuebrokenrules), [`Value.get`](#valueget), [`Value.set`](#valueset), [`Value.call`](#valuecall), [`Value.callMut`](#valuecallmut), [`Value.to`](#valueto), [`Value.typeName`](#valuetypename), [`Value.typeInfo`](#valuetypeinfo), [`Value.fields`](#valuefields), [`Value.elements`](#valueelements), [`Value.entries`](#valueentries), [`Value.variant`](#valuevariant), [`Value.underlying`](#valueunderlying), [`Value.optional`](#valueoptional)
 - [Reflect](#reflect)
 - [TypeId](#typeid)
 - [PrimitiveKind](#primitivekind)
@@ -436,6 +436,25 @@ pub fn Value.variant(self): String?
 
 The name of the active variant of an enum, `Option` or `Result`.
 
+#### Value.underlying
+
+```tondo
+pub fn Value.underlying(self): Value?
+```
+
+What a newtype wraps, `none` for any other value. The text of a
+`@secret` one is `<secret>`, and this its value.
+
+```tondo
+import std.console
+import std.reflect
+
+type Celsius = Float
+
+let value = reflect.valueOf(Celsius(21.5))
+console.println("{value} wraps {value.underlying() ?? value}")
+```
+
 #### Value.optional
 
 ```tondo
@@ -467,6 +486,9 @@ pub trait Reflect {
 
     /// The name of the active variant of an enum.
     fn reflectVariant(self): String? { ... }
+
+    /// What a newtype wraps; `none` for any other value.
+    fn reflectUnderlying(self): Value? { ... }
 
     /// Calls a `pub` method with `self`.
     fn reflectCall(self, method: String, args: Array[Value]): Value ! ReflectError { ... }

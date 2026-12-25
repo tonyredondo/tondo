@@ -32,6 +32,7 @@ import std.internal.model as modelNative
 import std.json
 import std.reflect
 import std.serialization
+import std.shapes
 import std.sync
 
 /// What can happen from a state: its name, for the path to a fault and for
@@ -300,7 +301,17 @@ impl[T: serialization.Decode] serialization.Decode for Bag[T] {
 
 /// A bag of the items.
 pub fn Bag[T: reflect.Reflect](items: Array[T]): Bag[T] {
-    Bag { held: Queue(items.sortedBy(item => item.reflectShow(false))) }
+    let texts = items.map(item => item.reflectShow(false))
+    let values = items.reflectElements() ?? []
+    if texts.toSet().length() == texts.length() or values.isEmpty() {
+        return Bag { held: Queue(items.sortedBy(item => item.reflectShow(false))) }
+    }
+    // Two that show the same may differ in what is `@secret`: their values
+    // tell them apart.
+    let keyed = items
+        .enumerate()
+        .sortedBy(item => "{texts[item.0]}\n{shapes.identity(values[item.0])}")
+    Bag { held: Queue(keyed.map(item => item.1)) }
 }
 
 /// The bag with `item` once more.

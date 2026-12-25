@@ -3486,6 +3486,7 @@ pub fn Value.fields(self): Array[Field]
 pub fn Value.elements(self): Array[Value]
 pub fn Value.entries(self): Array[(Value, Value)]
 pub fn Value.variant(self): String?
+pub fn Value.underlying(self): Value?
 pub fn Value.optional(self, name: String): Value? ! ReflectError
 pub fn Value.brokenRules(self): Array[(String, String)]   // de validate.Rules: caminos y mensajes
 impl Display for Value
@@ -3553,13 +3554,14 @@ Valores:
 - `fields()` da los campos visibles de un record o del payload record de la
   variante activa; `elements()` los de un `Array`, `Deque`, `Set` o payload de
   tupla; `entries()` los pares de un `Map`; `variant()` el nombre de la variante
-  activa de un enum, `Option` o `Result`. Una vista que no corresponde al valor
-  está vacía. `optional(name)` da el campo, o `none` si el valor no lo tiene.
+  activa de un enum, `Option` o `Result`; `underlying()`, lo que envuelve un
+  newtype, o `none`. Una vista que no corresponde al valor está vacía. `optional(name)` da el campo, o `none` si el valor no lo tiene.
 - `Display` escribe un escalar como su propio `Display` y un compuesto como
   `User { name: "Ada", age: 36 }`, `[1, 2]`, `["a": 1]` o `Set[1, 2]`, con los
   strings entre comillas dentro de un compuesto y sin los campos `priv`. Un
   record, enum o newtype con un `impl Display` en el archivo que lo declara se
-  escribe con su `Display`.
+  escribe con su `Display`. Lo que es `@secret` se escribe `<secret>`, salvo en
+  un tipo con un `impl Display`, que decide.
 - `ReflectError` dice qué ruta o método falló y su mensaje la corrección:
   "`User` has no field `nme`; its fields are `name`, `age` and `address`".
 - Lo que un valor guarda para compartir, `sync.Mutex`, `RwLock`, `Atomic`,

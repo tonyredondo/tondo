@@ -3562,6 +3562,7 @@ pub fn Value.set(mut self, path: String, new: Value): !ReflectError
 pub fn Value.to[T: Reflect](self): T ! ReflectError
 pub fn Value.typeInfo(self): TypeInfo
 pub fn Value.typeName(self): String
+pub fn Value.underlying(self): Value?
 pub fn Value.variant(self): String?
 pub fn VariantInfo.annotated(self, annotations: Array[Value]): VariantInfo
 pub fn VariantInfo.annotation[A: Reflect](self): A?
@@ -3616,6 +3617,9 @@ pub trait Reflect {
 
     /// The name of the active variant of an enum.
     fn reflectVariant(self): String? { ... }
+
+    /// What a newtype wraps; `none` for any other value.
+    fn reflectUnderlying(self): Value? { ... }
 
     /// Calls a `pub` method with `self`.
     fn reflectCall(self, method: String, args: Array[Value]): Value ! ReflectError { ... }

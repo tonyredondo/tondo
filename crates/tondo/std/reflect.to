@@ -126,6 +126,7 @@ enum Op {
     Elements
     Entries
     Variant
+    Underlying
     Call(String, Array[Value])
     CallMut(String, Array[Value])
     Show(Bool)
@@ -199,6 +200,11 @@ pub trait Reflect {
         none
     }
 
+    /// What a newtype wraps; `none` for any other value.
+    fn reflectUnderlying(self): Value? {
+        none
+    }
+
     /// Calls a `pub` method with `self`.
     fn reflectCall(self, method: String, args: Array[Value]): Value ! ReflectError {
         fail ReflectError.noMethod(reflectNative.typeName[Self](), method, [])
@@ -249,6 +255,7 @@ fn dispatch[T: Reflect](box: reflectNative.Box, op: Op): Reply ! ReflectError {
         Op.Elements => Reply.Values(value.reflectElements())
         Op.Entries => Reply.Pairs(value.reflectEntries())
         Op.Variant => Reply.Text(value.reflectVariant())
+        Op.Underlying => Reply.Values(value.reflectUnderlying().map(inner => [inner]))
         Op.Call(method, args) => Reply.One(value.reflectCall(method, args)?)
         Op.CallMut(method, args) => {
             let result = value.reflectCallMut(method, args)?
@@ -322,6 +329,7 @@ fn carried[T](_box: reflectNative.Box, op: Op): Reply ! ReflectError {
         Op.Elements => Reply.Values(none)
         Op.Entries => Reply.Pairs(none)
         Op.Variant => Reply.Text(none)
+        Op.Underlying => Reply.Values(none)
         Op.Rules => Reply.Broken([])
         Op.Get(part) => fail ReflectError.noField(name, part, [])
         Op.Set(part, _) => fail ReflectError.noField(name, part, [])
@@ -542,6 +550,25 @@ pub fn Value.entries(self): Array[(Value, Value)] {
 pub fn Value.variant(self): String? {
     match self.run(Op.Variant) {
         ok(Reply.Text(name)) => name
+        _ => none
+    }
+}
+
+/// What a newtype wraps, `none` for any other value. The text of a
+/// `@secret` one is `<secret>`, and this its value.
+///
+/// ```tondo
+/// import std.console
+/// import std.reflect
+///
+/// type Celsius = Float
+///
+/// let value = reflect.valueOf(Celsius(21.5))
+/// console.println("{value} wraps {value.underlying() ?? value}")
+/// ```
+pub fn Value.underlying(self): Value? {
+    match self.run(Op.Underlying) {
+        ok(Reply.Values(some(held))) => held.first()
         _ => none
     }
 }

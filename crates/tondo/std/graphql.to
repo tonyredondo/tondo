@@ -1298,6 +1298,11 @@ fn Run.value(self, value: __reflect.Value, reference: String, field: Field, path
     } else {
         reference
     }
+    // A newtype is what it wraps, as its type in the schema.
+    match value.underlying() {
+        some(wrapped) => return self.value(wrapped, reference, field, path)
+        none => {}
+    }
     // An option of the program holds the value or nothing.
     if value.typeName().endsWith("?") {
         return match value.elements().first() {

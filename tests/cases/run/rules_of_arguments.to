@@ -125,6 +125,10 @@ fn main(): !mcp.McpError {
 
     let made: Span ! reflect.ReflectError = reflect.valueOf(Loose { start: 9, end: 2 }).to()
     console.println("{made}")
+    match validate.check(Period(Span { start: 0, end: 2 })) {
+        ok(_) => console.println("kept")
+        err(invalid) => console.println("{invalid}")
+    }
 }
 
 // expect-stdout: 0: 3
@@ -143,3 +147,4 @@ fn main(): !mcp.McpError {
 // expect-stdout: {"data":null,"errors":[{"message":"`number`: must be even","locations":[{"line":1,"column":3}],"path":["half"]}]}
 // expect-stdout: {"data":null,"errors":[{"message":"the argument `spans` breaks its rules: [0].start: must be at least 1","locations":[{"line":1,"column":3}],"path":["wraps"]}]}
 // expect-stdout: ok(Span { start: 9, end: 2 })
+// expect-stdout: start: must be at least 1

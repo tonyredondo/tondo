@@ -20293,9 +20293,9 @@ newtype. The language says that a `@secret` type shows as `<secret>` (9.2), the
 record beside it does, and a program that logs a value with a token in it would
 not compile until its author wrote a `Display`, whose first draft is the value.
 
-What reflection gives stays as it was: it reads a value for a program that asked
-for it, and says what is secret (`TypeInfo.secret()`). The help of `cli.parse`
-asks that now, which wrote the default of a `@secret` option.
+The values that reflection gives stay as they were: it reads a value for a
+program that asked for it, and says what is secret (`TypeInfo.secret()`). The
+help of `cli.parse` asks that now, which wrote the default of a `@secret` option.
 
 So do the errors of `cli.parse`, which quoted what they could not read: `--pin`
 names the option, and `<secret>` stands for the value, from the line, the
@@ -20310,13 +20310,27 @@ A release build keeps a record or a tuple by its parts, and its dump names them.
 It asked the record underneath whether to, so the parts of a `@secret` newtype
 of one were in the dump. It asks the type now, as the rest does.
 
-What still shows a secret: the text of a `reflect.Value`, and so a loaded
-template, `template.Set`, where the compiled one writes `<secret>`; the states
-and steps of `std.model`; and `cli.tree` and `cli.table`, which hide a secret
-field or element, for one inside an option, in a map's key or inside another
-newtype. JSON does by design, as it carries the value. The rest has its line in
-[what is pending](pending.md). The input that breaks a fuzz test is shown whole:
-it is generated, and whoever reads it has to be able to run it again.
+The text that reflection writes hides it too, by the code the compiler writes
+for each type, and so do all who show a value by that text: `template.Set`, as
+the compiled template did, the states and steps of `std.model`, and `cli.tree`
+and `cli.table` for a secret inside an option, a map's key or another newtype. A
+type with an `impl Display` shows what that says, as everywhere. A mask in each
+of those tools was refused: it could not reach what a newtype wraps, and the
+next tool would have to remember it.
+
+Two different secrets have one text then, so nothing may be told by it: `==` and
+`in` of a `template.Set` and the order of a `model.Bag` go by the values. Two
+steps of a model that differ only in a secret have one name, in its paths and in
+what `fair` names.
+
+`Value.underlying()` gives what a newtype wraps, secret or not, as `fields()`
+does with a `@secret` field. With it a tool of `std.mcp` and a field of
+`std.graphql` that return a newtype answer the value their own schema says,
+where they answered its text, and the help of `cli.parse` writes a default as
+the command line reads it.
+
+JSON carries a secret by design. The input that breaks a fuzz test is shown
+whole: it is generated, and whoever reads it has to be able to run it again.
 
 ## No error of a decoder quotes the value
 

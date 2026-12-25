@@ -906,6 +906,10 @@ fn recordHelp(specs: Array[Spec], docs: String?, path: String): String {
 /// A field's default as the command line writes it: a variant in
 /// kebab-case, and the elements of a list one after another.
 fn asTyped(value: __reflect.Value): String {
+    match value.underlying() {
+        some(inner) => return asTyped(inner)
+        none => {}
+    }
     match value.typeInfo().kind() {
         __reflect.TypeKind.Enum => kebab(value.variant() ?? "{value}")
         __reflect.TypeKind.Applied(__reflect.AppliedKind.Array) => value
@@ -2290,8 +2294,11 @@ pub fn tree[T: __reflect.Reflect + Send](value: T): String {
 }
 
 /// The fields of a value the tools show as `<secret>`: those `@secret` of
-/// its record, or of its variant's.
+/// its record, or of its variant's; of an optional, those of what it has.
 fn secretFields(value: __reflect.Value): Array[String] {
+    if value.typeName().endsWith("?") {
+        return value.elements().first().map(secretFields) ?? []
+    }
     let info = value.typeInfo()
     let fields = match value.variant() {
         some(name) =>
@@ -2707,6 +2714,10 @@ fn masked(document: __json.Value, value: __reflect.Value): __json.Value {
     if value.typeInfo().secret() {
         return __json.Value.Text("<secret>")
     }
+    match value.underlying() {
+        some(inner) => return masked(document, inner)
+        none => {}
+    }
     if value.typeName().endsWith("?") {
         return match value.elements().first() {
             some(inner) => masked(document, inner)
@@ -2730,7 +2741,7 @@ fn masked(document: __json.Value, value: __reflect.Value): __json.Value {
             }
             var changed = object
             for (key, part) in value.entries() {
-                let name = "{key}"
+                let name = __shapes.keyText(key)
                 match object[name] {
                     some(inner) => changed[name] = masked(inner, part)
                     none => {}

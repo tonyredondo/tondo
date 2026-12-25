@@ -1,0 +1,82 @@
+// `==` and `in` of a `template.Set` compare what values hold. A type's own
+// text is part of it, as it may say what its other parts do not, whatever that
+// text begins with; the text that reflection writes is not, as it has the
+// elements of a set in the order they came in.
+import std.console
+import std.template
+
+pub type Version = {
+    name: String
+    priv build: Int
+}
+
+/// It starts as what reflection writes of a `Version`.
+impl Display for Version {
+    fn display(self): String {
+        "Version {{ name: {self.name}, build: {self.build} }}"
+    }
+}
+
+pub type Other = {
+    name: String
+    priv build: Int
+}
+
+impl Display for Other {
+    fn display(self): String {
+        "{self.name}+{self.build}"
+    }
+}
+
+/// Two of them hold the same though their texts differ.
+pub type Tagged = {
+    tags: Set[String]
+    @secret
+    code: Int
+    more: Boxed[Int]
+}
+
+pub type Boxed[T: Key] = {
+    held: Set[T]
+}
+
+pub type Tags = Set[String]
+
+pub type Page = {
+    one: Version
+    two: Version
+    same: Version
+    all: Array[Version]
+    other: Other
+    another: Other
+    left: Tagged
+    right: Tagged
+    apart: Tagged
+    tags: Tags
+    turned: Tags
+}
+
+fn main(): !template.TemplateError {
+    let left = Tagged { tags: Set["a", "b"], code: 1, more: Boxed { held: Set[1, 2] } }
+    let page = Page {
+        one: Version { name: "x", build: 1 }
+        two: Version { name: "x", build: 2 }
+        same: Version { name: "x", build: 1 }
+        all: [Version { name: "x", build: 1 }]
+        other: Other { name: "x", build: 1 }
+        another: Other { name: "x", build: 2 }
+        left
+        right: Tagged { tags: Set["b", "a"], code: 1, more: Boxed { held: Set[2, 1] } }
+        apart: left with { code: 2 }
+        tags: Tags(Set["a", "b"])
+        turned: Tags(Set["b", "a"])
+    }
+    var set = template.Set.text()
+    set.add(
+        "page",
+        "{{{{ one == two }}}} {{{{ one == same }}}} {{{{ two in all }}}} {{{{ same in all }}}} {{{{ other == another }}}} {{{{ left == right }}}} {{{{ left == apart }}}} {{{{ tags == turned }}}}",
+    )?
+    console.println(set.render("page", page)?)
+}
+
+// expect-stdout: false true false true false true false true

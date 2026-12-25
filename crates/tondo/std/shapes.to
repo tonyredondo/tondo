@@ -178,9 +178,84 @@ pub fn numeric(value: __reflect.Value): Bool {
     }
 }
 
-/// A value as JSON: records and maps as objects, sequences as arrays, a
-/// variant without payload as its name, an optional as its value or null.
+/// The text that tells a value from another of its type, and puts it in its
+/// place among them: all that reflection gives of it, `@secret` or not, which
+/// the value's own text hides. Nobody is shown it.
+pub fn identity(value: __reflect.Value): String {
+    let name = value.variant()
+    let label = name ?? value.typeName()
+    match value.underlying() {
+        some(inner) => return "{label}({identity(inner)}){ownText(value, "({inner.show(true)})")}"
+        none => {}
+    }
+    let fields = value.fields()
+    if not fields.isEmpty() {
+        let parts = fields.map(field => "{field.name}: {identity(field.value)}")
+        let secret = secretFields(value)
+        let shown = fields.map(
+            field =>
+                "{field.name}: {if field.name in secret { "<secret>" } else { field.value.show(true) }}",
+        )
+        return "{label} {{ {parts.join(", ")} }}{ownText(value, " {{ {shown.join(", ")} }}")}"
+    }
+    // The entries of a map, and the elements of a set, have no order.
+    let entries = value.entries()
+    if not entries.isEmpty() {
+        let parts = entries.map(entry => "{identity(entry.0)}: {identity(entry.1)}").sorted()
+        return "[{parts.join(", ")}]"
+    }
+    let elements = value.elements()
+    if not elements.isEmpty() {
+        let parts = elements.map(identity)
+        return match name {
+            some(_) => "{label}({parts.join(", ")})"
+            none if value.typeName().startsWith("Set[") => "[{parts.sorted().join(", ")}]"
+            none => "[{parts.join(", ")}]"
+        }
+    }
+    match name {
+        some(_) => label
+        none => __json.encode("{value}").expect("noncanonical JSON text")
+    }
+}
+
+/// The text of a type's `Display`, which may say what its parts do not, as a
+/// `priv` field; nothing where it is the type's name and `parts`, as
+/// reflection writes it by itself. That one says no more than the parts, and
+/// has the elements of a set in the order they came in.
+fn ownText(value: __reflect.Value, parts: String): String {
+    let text = "{value}"
+    let name = value.variant() ?? value.typeName().split("[")[0].split(".").last() ?? ""
+    if text == "{name}{parts}" { "" } else { __json.encode(text).expect("noncanonical JSON text") }
+}
+
+/// The names of the fields that a value's text shows as `<secret>`.
+fn secretFields(value: __reflect.Value): Array[String] {
+    let info = value.typeInfo()
+    let fields = match value.variant() {
+        some(name) => info.variants().find(v => v.name() == name).map(v => v.fields()) ?? []
+        none => info.fields()
+    }
+    fields.filter(field => field.secret()).map(field => field.name())
+}
+
+/// The text of a key of a map in a format, which has the value of a newtype,
+/// `@secret` or not.
+pub fn keyText(key: __reflect.Value): String {
+    match key.underlying() {
+        some(inner) => keyText(inner)
+        none => "{key}"
+    }
+}
+
+/// A value as JSON: a newtype as what it wraps, records and maps as objects,
+/// sequences as arrays, a variant without payload as its name, an optional as
+/// its value or null.
 pub fn jsonOf(value: __reflect.Value): String {
+    match value.underlying() {
+        some(inner) => return jsonOf(inner)
+        none => {}
+    }
     let kind = value.typeName()
     if kind == "String" {
         return __json.encode(value.to[String]() ?? "").expect("noncanonical JSON text")
@@ -199,7 +274,7 @@ pub fn jsonOf(value: __reflect.Value): String {
             .entries()
             .map(
                 entry =>
-                    "{__json.encode("{entry.0}").expect("noncanonical JSON text")}:{jsonOf(entry.1)}",
+                    "{__json.encode(keyText(entry.0)).expect("noncanonical JSON text")}:{jsonOf(entry.1)}",
             )
         return "{{{members.join(",")}}}"
     }

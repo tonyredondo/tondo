@@ -725,6 +725,16 @@ fn named(annotations: &[ast::Annotation]) -> Option<String> {
     })
 }
 
+/// Whether `@secret` is among some annotations.
+fn secret(annotations: &[ast::Annotation]) -> bool {
+    annotations.iter().any(|a| a.name.name == "secret")
+}
+
+/// The names of the `@secret` ones of some fields.
+fn hidden_fields(fields: &[ast::FieldDecl]) -> Vec<&str> {
+    fields.iter().filter(|f| secret(&f.annotations)).map(|f| f.name.name.as_str()).collect()
+}
+
 fn ignored(field: &ast::FieldDecl) -> bool {
     field.annotations.iter().any(|a| a.name.name == "ignore")
 }
@@ -1278,9 +1288,31 @@ impl Generator<'_> {
                 ast::TypeBody::Newtype(inner) => {
                     let name = &self.declared.name;
                     let parts = [("value".to_string(), "self.value".to_string())];
+                    let text = format!("\"{name}({})\"", self.shown(&parts, &[inner], &[], false));
+                    // One of a secret type is secret, which only the checker
+                    // knows.
+                    let text = match crosses(inner) {
+                        true => text,
+                        false => format!(
+                            "if {}.typeInfo[{name}]().secret() {{ \"<secret>\" }} else {{ {text} }}",
+                            self.alias
+                        ),
+                    };
                     out.push_str(&format!(
-                        "    fn reflectShow(self, __nested: Bool): String {{\n        \"{name}({})\"\n    }}\n\n",
-                        self.shown(&parts, &[inner], false)
+                        "    fn reflectShow(self, __nested: Bool): String {{\n        {text}\n    }}\n\n"
+                    ));
+                    let wrapped = format!("some({})", self.value_of(inner, "self.value"));
+                    let wrapped = match crosses(inner) {
+                        true => wrapped,
+                        false => format!(
+                            "match true {{ _ if {} => {}, _ => none }}",
+                            self.if_held(inner, "true".into()),
+                            self.if_held(inner, wrapped)
+                        ),
+                    };
+                    out.push_str(&format!(
+                        "    fn reflectUnderlying(self): {}.Value? {{\n        {wrapped}\n    }}\n\n",
+                        self.alias
                     ));
                     // From the shape `std.shapes` gives a newtype, and from
                     // no value of the program (27.10 of the language).
@@ -1298,20 +1330,21 @@ impl Generator<'_> {
             ast::Item::Enum(e) => out.push_str(&self.reflect_enum(e)),
             _ => {}
         }
-        // A type with a `Display` shows as it displays.
-        if self.displayed
+        // A type with a `Display` shows as it displays, and a `@secret` one
+        // without it as `<secret>`.
+        let hidden = matches!(item, ast::Item::Type(t) if secret(&t.annotations));
+        if (self.displayed || hidden)
             && let Some(start) = out.find("    fn reflectShow(")
             && let Some(length) = out[start..].find("\n    }\n\n")
         {
             let open = "    fn reflectShow(self, __nested: Bool): String {\n        ";
             // Its `impl` may ask more of a type parameter than reflection
             // does; a type that lacks it shows its parts.
-            let shown = match self.declared.generics.is_empty() {
-                true => "\"{self}\"".to_string(),
-                false => {
-                    let parts = &out[start + open.len()..start + length];
-                    format!("__displayed[{}](self, {parts})", self.target())
-                }
+            let parts = if hidden { "\"<secret>\"" } else { &out[start + open.len()..start + length] };
+            let shown = match (self.displayed, self.declared.generics.is_empty()) {
+                (false, _) => parts.to_string(),
+                (true, true) => "\"{self}\"".to_string(),
+                (true, false) => format!("__displayed[{}](self, {parts})", self.target()),
             };
             out.replace_range(start..start + length + 8, &format!("{open}{shown}\n    }}\n\n"));
         }
@@ -1394,7 +1427,7 @@ impl Generator<'_> {
                     };
                     let named = named(&f.annotations)
                         .map_or(String::new(), |name| format!(".externallyNamed({})", literal(&name)));
-                    let hidden = if f.annotations.iter().any(|a| a.name.name == "secret") { ".hidden()" } else { "" };
+                    let hidden = if secret(&f.annotations) { ".hidden()" } else { "" };
                     let mut described = format!(
                         "{r}.FieldInfo.of({:?}, {ordinal}, {docs}, {}){annotated}",
                         f.name.name,
@@ -1525,14 +1558,17 @@ impl Generator<'_> {
     }
 
     /// `"a: {show(a)}, b: {show(b)}"`, for parts, the locals they are in
-    /// and their types: one carried as it is shows as `<` its type `>`.
-    fn shown(&self, parts: &[(String, String)], types: &[&ast::TypeExpr], labels: bool) -> String {
+    /// and their types: one carried as it is shows as `<` its type `>`, and
+    /// a `@secret` field, whose label is in `hidden`, as `<secret>`.
+    fn shown(&self, parts: &[(String, String)], types: &[&ast::TypeExpr], hidden: &[&str], labels: bool) -> String {
         let r = self.alias;
         let shown: Vec<String> = parts
             .iter()
             .zip(types)
             .map(|((label, local), ty)| {
-                let value = if (self.opaque)(ty) {
+                let value = if hidden.contains(&label.as_str()) {
+                    "<secret>".to_string()
+                } else if (self.opaque)(ty) {
                     let text = literal(&format!("<{}>", self.text(ty)));
                     text[1..text.len() - 1].to_string()
                 } else {
@@ -1611,7 +1647,7 @@ impl Generator<'_> {
         let text = if parts.is_empty() {
             name.clone()
         } else {
-            format!("{name} {{{{ {} }}}}", self.shown(&parts, &types, true))
+            format!("{name} {{{{ {} }}}}", self.shown(&parts, &types, &hidden_fields(fields), true))
         };
         out.push_str(&format!("    fn reflectShow(self, __nested: Bool): String {{\n        \"{text}\"\n    }}\n\n"));
         out.push_str(&format!("    fn reflectFrom(__value: {r}.Value): {} ! {r}.ReflectError {{\n", self.target()));
@@ -1769,10 +1805,11 @@ impl Generator<'_> {
             arms(&|variant, parts, payload| match payload {
                 ast::VariantPayload::Unit => format!("{variant:?}"),
                 ast::VariantPayload::Tuple(_) => {
-                    format!("\"{variant}({})\"", self.shown(parts, &payload_types(payload), false))
+                    format!("\"{variant}({})\"", self.shown(parts, &payload_types(payload), &[], false))
                 }
-                ast::VariantPayload::Record(_) => {
-                    format!("\"{variant} {{{{ {} }}}}\"", self.shown(parts, &payload_types(payload), true))
+                ast::VariantPayload::Record(fields) => {
+                    let shown = self.shown(parts, &payload_types(payload), &hidden_fields(fields), true);
+                    format!("\"{variant} {{{{ {shown} }}}}\"")
                 }
             })
         ));
