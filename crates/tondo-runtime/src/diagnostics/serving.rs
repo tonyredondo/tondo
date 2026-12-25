@@ -166,6 +166,7 @@ pub(crate) fn listen_again() -> bool {
     let _ = std::fs::remove_file(&path);
     let Ok(listener) = UnixListener::bind(&path) else { return false };
     *SOCKET.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
+    none_written();
     // It lives for its debugger: nothing else would ever end it.
     let _ = crate::tasks::try_spawn_thread(Some(128 * 1024), move || {
         while !crate::replay::orphaned() {
@@ -252,6 +253,10 @@ pub(super) fn answer(client: &mut UnixStream, pending: &mut Vec<u8>) -> bool {
     while let Some(end) = pending.iter().position(|&b| b == b'\n') {
         let line: Vec<u8> = pending.drain(..=end).collect();
         let line = String::from_utf8_lossy(&line).trim().to_string();
+        // The end of the program waits for the answer: what a reload put in is
+        // in, also when it is what ends `main`. Once that end has begun nothing
+        // is done for a tool, which finds the program gone.
+        let Some(_answering) = Writing::start() else { return true };
         let reply = match line.as_str() {
             _ if crate::debugger::is_client(client.as_raw_fd())
                 && let Some(reply) = crate::debugger::command(&line) =>
@@ -304,6 +309,9 @@ pub(super) fn answer(client: &mut UnixStream, pending: &mut Vec<u8>) -> bool {
             }
             other => format!("{{\"error\":{}}}", quoted(&format!("unknown request `{other}`"))),
         };
+        if line == "dump" || line.starts_with("patch ") {
+            crate::tasks::stalls::here(crate::tasks::stalls::Point::Answer);
+        }
         // A logpoint answers by itself. The debugger's answers go between
         // the events the program tells it, never inside one.
         let sending = crate::debugger::is_client(client.as_raw_fd()).then(crate::debugger::sending);

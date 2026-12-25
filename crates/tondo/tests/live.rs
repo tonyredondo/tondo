@@ -2805,6 +2805,105 @@ fn a_file_that_a_reload_lets_go_of_is_whole_as_the_program_ends() {
     }
 }
 
+/// It ends once the file `leave` is there, or its loop's condition is another.
+const LEAVES: &str = r#"import std.console
+import std.fs
+import std.time
+
+fn goes(): Bool {
+    not fs.exists("leave")
+}
+
+fn leave(): String {
+    match fs.writeText("leave", "") {
+        ok(_) => "left"
+        err(e) => "{e}"
+    }
+}
+
+fn main() {
+    console.println("runs")
+    for goes() {
+        time.sleep(time.milliseconds(5))
+    }
+    console.println("leaving")
+}
+"#;
+
+/// The answer to what a tool asked comes also when the program ends meanwhile,
+/// as with a reload whose edit is what ends `main`: the end waits for it. Held
+/// here between what was done and its answer (`stalls::Point::Answer`), until
+/// the program waits for it or, as it did, has ended.
+#[test]
+fn the_end_of_a_program_waits_for_the_answer_to_a_tool() {
+    // The answer held: an expression's comes after that of its patch.
+    let asked = [("dump", 1), ("reload", 1), ("eval", 2)];
+    std::thread::scope(|all| {
+        for (what, answer) in asked {
+            all.spawn(move || ends_as_it_answers(what, answer));
+        }
+    });
+}
+
+fn ends_as_it_answers(what: &str, answer: u32) {
+    let dir = dir(&format!("live_answers_at_the_end_{what}"));
+    let file = dir.join("leaves.to");
+    std::fs::write(&file, LEAVES).unwrap();
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let environment = [
+        ("TONDO_CHECK_SCHEDULER", "1"),
+        ("TONDO_RT_STALLS_HOLD", &format!("answer {answer}")),
+        ("TONDO_RT_STALLS_NOTE", notes.to_str().unwrap()),
+    ];
+    let mut program = Running::with(&dir, &["run", "leaves.to", "--live"], &environment);
+    let next = |program: &Running| program.lines.recv_timeout(BUILDING).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(next(&program), "runs", "{what}");
+    let held = notes.join("answer");
+    let pid = program.pid();
+    let mut tool = Tool::of(&program);
+    let said = std::thread::scope(|both| {
+        let asks = both.spawn(|| match what {
+            "reload" => {
+                edit(&file, "    not fs.exists(\"leave\")\n", "    false\n");
+                let (done, said) = reload(&dir, &pid);
+                format!("{done} {said}")
+            }
+            "eval" => {
+                let args = ["eval", &pid, "leave()"];
+                let told = common::command(env!("CARGO_BIN_EXE_tondo")).args(args).current_dir(&dir).output().unwrap();
+                String::from_utf8_lossy(&told.stdout).into_owned() + &String::from_utf8_lossy(&told.stderr)
+            }
+            _ => {
+                writeln!(tool.0.get_mut(), "{what}").unwrap();
+                let mut said = String::new();
+                let _ = tool.0.read_line(&mut said);
+                said
+            }
+        });
+        common::until("the hold, or the tool's end", || (held.exists() || asks.is_finished()).then_some(()));
+        if !held.exists() {
+            panic!("{what}: the tool ended with no hold: {}", asks.join().unwrap());
+        }
+        if what == "dump" {
+            std::fs::write(dir.join("leave"), "").unwrap();
+        }
+        assert_eq!(next(&program), "leaving", "{what}");
+        common::until("the end's wait, or the end", || {
+            (notes.join("end-waits").exists() || program.child.child.try_wait().unwrap().is_some()).then_some(())
+        });
+        std::fs::remove_file(&held).unwrap();
+        asks.join().unwrap()
+    });
+    let status = common::until("the end of the program", || program.child.child.try_wait().unwrap());
+    assert!(status.success(), "{what}: {status}: {:?}", program.errors.try_iter().collect::<Vec<_>>());
+    match what {
+        "reload" => assert!(said.starts_with("true ") && said.contains("1 changed (goes)"), "{said}"),
+        "eval" => assert_eq!(said, "left\n"),
+        _ => assert!(serde_json::from_str::<serde_json::Value>(&said).is_ok(), "{what}: `{said}`"),
+    }
+}
+
 /// A payload's field renamed by the edit that gives its type a field nothing
 /// can fill: the value is neither converted nor taken for a new one's.
 const PAYLOAD: &str = r#"import std.console

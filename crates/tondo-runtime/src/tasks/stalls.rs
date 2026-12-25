@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Twenty-two places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Twenty-three places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -25,8 +25,9 @@
 //! thread that waited for the end of a stop, before it goes into Tondo code,
 //! the job that copies a body of HTTP over a file, before its first byte, a
 //! collection that let go of the last join of a task, before it gives it to
-//! that task, and a reload that found the values it converts in place, before
-//! it converts the first.
+//! that task, a reload that found the values it converts in place, before
+//! it converts the first, and the thread that serves the tools, with a dump made
+//! or a patch in, before it answers.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -47,7 +48,8 @@
 //! With or without a seed, a library's end leaves `draining-first` or
 //! `draining-last` as its first or last drain first waits for the pool's
 //! jobs, and `drained-first` or `drained-last` as that drain returns, with
-//! none left (`io::drain`).
+//! none left (`io::drain`). So does the end of a program that waits for a dump
+//! or for an answer to a tool: `end-waits` (`diagnostics::Writing`).
 
 use super::*;
 use std::cell::Cell;
@@ -146,10 +148,14 @@ pub(crate) enum Point {
     /// before it converts the first: a task that waited may go on meanwhile and
     /// let go of the last use of one (`live::apply`).
     Convert,
+    /// The thread that serves the tools, once it made a dump or put a patch in,
+    /// or that ran an expression for one, before it sends the answer: the
+    /// program may end meanwhile (`diagnostics::Writing`).
+    Answer,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 22] = [
+const POINTS: [Point; 23] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -172,6 +178,7 @@ const POINTS: [Point; 22] = [
     Point::Copy,
     Point::Handed,
     Point::Convert,
+    Point::Answer,
 ];
 
 impl Point {
@@ -188,8 +195,8 @@ impl Point {
     /// seldom, a worker puts a task of its own in the shared queue one turn in
     /// 61 at most, a lock others wait for is let go of often, the main task
     /// registers a few contexts once, a stop ends seldom, a body is copied over
-    /// a file seldom, a collection finds a join seldom, and a reload converts
-    /// values seldom.
+    /// a file seldom, a collection finds a join seldom, a reload converts
+    /// values seldom, and a tool asks for a dump or brings a patch seldom.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -214,6 +221,7 @@ impl Point {
             Point::Copy => 8,
             Point::Handed => 4,
             Point::Convert => 4,
+            Point::Answer => 4,
         }
     }
 
@@ -242,6 +250,7 @@ impl Point {
             Point::Copy => "copy",
             Point::Handed => "handed",
             Point::Convert => "convert",
+            Point::Answer => "answer",
         }
     }
 }

@@ -156,12 +156,16 @@ pub(crate) fn eval(rest: &str, client: &std::os::unix::net::UnixStream) -> Strin
     }
     let started = super::tasks::try_spawn_thread(None, move || {
         use std::io::Write;
+        // The end of the program waits for its answer, also when what it does
+        // is what ends `main`.
+        let Some(_answering) = super::diagnostics::Writing::start() else { return };
         let mut call = Call { code, addresses, said: Err(String::new()) };
         unsafe { super::tasks::tondo_rt_callback(super::compiled::Run::new(inner), (&raw mut call).cast(), None) };
         let answer = match &call.said {
             Ok(text) => format!("{{\"called\":{}}}\n", quoted(text)),
             Err(message) => format!("{{\"error\":{}}}\n", quoted(message)),
         };
+        super::tasks::stalls::here(super::tasks::stalls::Point::Answer);
         let _ = client.write_all(answer.as_bytes());
     });
     match started {
