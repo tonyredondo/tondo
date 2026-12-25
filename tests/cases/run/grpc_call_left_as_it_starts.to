@@ -1,0 +1,79 @@
+// A task cancelled as it starts a call through an interceptor, which runs in a
+// task of its own, leaves no call behind (11.15): cancelled before, the
+// interceptor does not run; cancelled as the interceptor takes its time, the
+// call that it makes then ends, and with it the interceptor's wait.
+// expect-stdout: cancelled meanwhile: ended by the caller
+// expect-stdout: runs of the interceptor: 1
+import std.console
+import std.grpc
+import std.http
+import std.protobuf
+import std.sync
+import std.tasks
+import std.time
+
+pub type Line = {
+    @protobuf.Field(1)
+    text: String = ""
+}
+
+fn starts(link: grpc.Channel) {
+    let talk = link.bidiStream[Line, Line]("/demo.Log/Wait")
+    talk.closeSend()
+}
+
+fn computes(link: grpc.Channel, started: sync.Atomic[Bool]) {
+    started.store(true)
+    for not tasks.cancelled() {}
+    starts(link)
+}
+
+fn main() {
+    let (runs, started) = (sync.Atomic(0), sync.Atomic(false))
+    let (enters, entered) = channel[Unit](1)
+    let (goes, go) = channel[Unit](1)
+    let (ends, ended) = channel[String](1)
+    // It never ends by itself.
+    let (_never, never) = channel[Unit](1)
+    var app = http.App()
+    app.grpc(
+        grpc.Service {
+            name: "demo.Log"
+            methods: [
+                grpc.Method {
+                    name: "Wait"
+                    handler: (_) {
+                        _ = never.receive()
+                    }
+                },
+            ]
+        },
+    )
+    let server = app.start(0) ?? panic("no server")
+    let link = (grpc.connect(server.url()) ?? panic("no link")).onCall(
+        (call, next) {
+            _ = runs.add(1)
+            enters.send(())
+            _ = go.receive()
+            let outcome = next(call)
+            ends.send(if outcome.isOk() { "ended" } else { "ended by the caller" })
+            outcome?
+        },
+    )
+    let before = spawn computes(link, started)
+    for not started.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    before.cancel()
+    let meanwhile = spawn starts(link)
+    _ = entered.receive()
+    meanwhile.cancel()
+    goes.send(())
+    console.println("cancelled meanwhile: {ended.receive() ?? panic("no end")}")
+    // The call cancelled before came first, and so would its run.
+    console.println("runs of the interceptor: {runs.load()}")
+    server.stop(grace: time.milliseconds(1))
+}
+
+// expect-no-replay: a recorded run has one worker, which the computation keeps from the task that cancels it
+// expect-no-schedule: an order has one worker, which the computation keeps from the task that cancels it

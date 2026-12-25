@@ -3,6 +3,7 @@
 import std.internal.grpc as grpcNative
 import std.protobuf as __protobuf
 import std.reflect as __reflect
+import std.tasks as __tasks
 import std.time as __time
 
 /// How a client compresses the messages it sends; every client reads
@@ -221,6 +222,8 @@ fn Channel.started(self, rpc: Call, opening: Opening): Outgoing {
     let native = if self.layers.isEmpty() {
         self.open(rpc, opening, none)
     } else {
+        // One that is to stop starts no interceptor (11.15).
+        __tasks.checkpoint()
         let slot = grpcNative.slot()
         // Its status reaches the caller through the slot, which it closes
         // with it, or as the task lets go of its half.

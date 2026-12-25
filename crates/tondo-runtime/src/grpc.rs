@@ -1085,6 +1085,11 @@ pub extern "C" fn tondo_rt_grpc_take(object: *mut NativeObject) -> *mut NativeOb
             notified.await;
         }
     });
+    if taken.is_none() {
+        // The call that comes, or came as the wait was cut, is nobody's.
+        let left = std::mem::replace(&mut *lock(&slot.held), Held::Taken);
+        drop(left);
+    }
     if taken.is_none() && super::panics::unwinds() {
         return std::ptr::null_mut();
     }

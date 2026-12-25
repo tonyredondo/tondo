@@ -20119,6 +20119,10 @@ not made leaves it to who asks next. What only gives something out does not ask,
 as it goes on while there is room, and neither does a `defer`, which does what
 needs no wait.
 
+A call of gRPC through an interceptor begins in a task of its own, which goes on
+without the one that called. So the client asks before it starts that task, and
+a call that comes from it once nobody waits for it is let go of, which ends it.
+
 The machine code of the runtime holds it: every native that `STOP_AT_EACH_CALL`
 names must reach the question, or have its reason in `NOTHING_LOST`
 (`thread_locals::tests::the_functions_a_cancel_ends_are_those_named`). Refused: a
