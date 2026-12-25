@@ -4760,7 +4760,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         let latent = self.debug.is_none() && self.e.cg.logpoints();
         let lines = latent || self.debug.is_some();
         let mut leading = vec![Vec::new(); if lines { self.body.blocks.len() } else { 0 }];
-        for (index, block) in self.body.blocks.iter().enumerate().filter(|_| lines) {
+        let reached = crate::inline::reachable(self.body);
+        for (index, block) in self.body.blocks.iter().enumerate().filter(|&(index, _)| lines && reached[index]) {
             for next in crate::mir::successors(&block.terminator) {
                 leading[next].push(index);
             }
@@ -4811,6 +4812,14 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 // the statement goes on in only takes it.
                 self.carrying =
                     debug.line.is_some() && !self.body.points.iter().any(|p| p.continues.0 as usize == index);
+            }
+            // Nothing reaches the block, as after a call that never returns,
+            // whose value its code may take: there is none. Its lines are
+            // still ones a report of coverage counts.
+            if !reached[index] {
+                (0..=block.stmts.len()).for_each(|at| self.count_ways(index, at));
+                self.terminator(&Terminator::Unreachable);
+                continue;
             }
             let returns = matches!(block.terminator, Terminator::Return(_));
             let last_resume = block.stmts.iter().rposition(resumes);

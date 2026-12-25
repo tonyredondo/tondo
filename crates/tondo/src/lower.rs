@@ -791,6 +791,9 @@ struct Builder<'a> {
     names: Vec<Option<String>>,
     blocks: Vec<(Vec<Statement>, Option<Terminator>)>,
     current: BlockId,
+    /// The block that comes after the last one that ended, which nothing
+    /// leads to until code goes on there.
+    ended: Option<BlockId>,
     /// A template or an override expanded into this function has a
     /// source scope of its own, just like an inlined call.
     templates: Vec<Inlined>,
@@ -919,6 +922,7 @@ fn lower_function(
         names: Vec::new(),
         blocks: Vec::new(),
         current: BlockId(0),
+        ended: None,
         templates: Vec::new(),
         template: None,
         sources: Vec::new(),
@@ -1748,6 +1752,7 @@ impl Builder<'_> {
     fn terminate(&mut self, terminator: Terminator) {
         self.blocks[self.current.0 as usize].1 = Some(terminator);
         self.current = self.new_block();
+        self.ended = Some(self.current);
     }
 
     fn goto(&mut self, target: BlockId) {
@@ -3927,7 +3932,17 @@ impl Builder<'_> {
         }
     }
 
+    /// What an expression gives. One of type `Never` gives nothing: the code
+    /// ends there.
     fn expr(&mut self, e: &hir::Expr) -> Operand {
+        let value = self.evaluated(e);
+        if e.ty == Ty::NEVER && self.ended != Some(self.current) {
+            self.terminate(Terminator::Unreachable);
+        }
+        value
+    }
+
+    fn evaluated(&mut self, e: &hir::Expr) -> Operand {
         match &e.kind {
             hir::ExprKind::Int(value) => Operand::Const(Const::Int(*value, e.ty)),
             hir::ExprKind::Float(value) => Operand::Const(Const::Float(value.to_bits(), e.ty)),

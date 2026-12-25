@@ -154,9 +154,11 @@ fn misplaced(body: &Body, sources: &SourceMap) -> Option<String> {
 
 /// Where a body makes a record, a tuple or a variant of a part whose type
 /// is not its field's: the code writes the part as its own type is laid out,
-/// and reads it as the field's.
+/// and reads it as the field's. A part that never comes, as a call that never
+/// returns, has no type of its own, and nothing reaches what takes it.
 fn mistyped(body: &Body, types: &Types) -> Option<String> {
-    for (block, data) in body.blocks.iter().enumerate() {
+    let reached = crate::inline::reachable(body);
+    for (block, data) in body.blocks.iter().enumerate().filter(|&(block, _)| reached[block]) {
         for (at, statement) in data.stmts.iter().enumerate() {
             let Statement::Assign(to, value, _) = statement else { continue };
             let (fields, parts) = match &**value {

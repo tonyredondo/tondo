@@ -1,0 +1,124 @@
+// What takes a value of type `Never`, as the call in `f(panic("x"))`, is code that
+// nothing reaches: the program is built with it, and does what comes before. A
+// build without optimization stopped with an error of the compiler.
+import std.console
+import std.time
+
+type Two = {
+    name: String
+    n: Int
+}
+
+type Held = {
+    name: String
+    x: Never
+}
+
+fn two(a: String, n: Int): Int {
+    a.byteLength() + n
+}
+
+fn closes(_: Sender[Never]) {}
+
+fn stops(why: String): Never {
+    panic(why)
+}
+
+fn given(x: Never): Int {
+    two("e", x)
+}
+
+fn plus(held: Held): Int {
+    1 + held.x
+}
+
+fn waited(): Int {
+    let job = spawn stops("a task that gives none")
+    two("f", job.wait())
+}
+
+fn text(name: String): String {
+    "{name}, too long to be held in its place"
+}
+
+fn asked(n: Int, all: Array[Int]): Int {
+    var kept = all
+    match n {
+        1 => 1 + panic("an operand")
+        2 => two(text("a"), panic("an argument"))
+        3 => [1, panic("an element")].length()
+        4 => Two { name: text("b"), n: panic("a field") }.n
+        5 => kept[panic("an index")]
+        6 => if panic("a condition") { 1 } else { 2 }
+        7 => {
+            kept[panic("a place")] = 4
+            kept[0]
+        }
+        8 => "{text("c")} {panic("a piece")}".byteLength()
+        9 => {
+            kept.push(panic("an element pushed"))
+            kept.length()
+        }
+        10 => -panic("a negation")
+        11 => panic(panic("a message"))
+        12 => if n > 3 and panic("the right of an `and`") { 1 } else { 2 }
+        13 => (spawn two(text("d"), panic("a task's argument"))).wait()
+        14 => {
+            for panic("the test of a loop") {
+                console.println("turn")
+            }
+            0
+        }
+        15 => {
+            assert(panic("an assertion"))
+            0
+        }
+        16 => [some(1), panic("a payload")].length()
+        17 => given(panic("a parameter"))
+        18 => plus(Held { name: text("g"), x: panic("a field that is kept") })
+        19 => waited()
+        _ => 0
+    }
+}
+
+fn main() {
+    for n in 1..21 {
+        match recover { asked(n, [1, 2, 3]) } {
+            ok(value) => console.println("{n}: {value}")
+            err(panicked) => console.println("{n}: {panicked.message}")
+        }
+    }
+    // A channel of `Never` only closes.
+    let (out, done) = channel[Never](1)
+    closes(out)
+    select {
+        let got = done.receive() => {
+            match got {
+                none => console.println("closed")
+            }
+        }
+        time.sleep(time.hours(1)) => console.println("late")
+    }
+}
+
+// expect-stdout: 1: an operand
+// expect-stdout: 2: an argument
+// expect-stdout: 3: an element
+// expect-stdout: 4: a field
+// expect-stdout: 5: an index
+// expect-stdout: 6: a condition
+// expect-stdout: 7: a place
+// expect-stdout: 8: a piece
+// expect-stdout: 9: an element pushed
+// expect-stdout: 10: a negation
+// expect-stdout: 11: a message
+// expect-stdout: 12: the right of an `and`
+// expect-stdout: 13: a task's argument
+// expect-stdout: 14: the test of a loop
+// expect-stdout: 15: an assertion
+// expect-stdout: 16: a payload
+// expect-stdout: 17: a parameter
+// expect-stdout: 18: a field that is kept
+// expect-stdout: 19: a task that gives none
+// expect-stdout: 20: 0
+// expect-stdout: closed
