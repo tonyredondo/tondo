@@ -756,6 +756,7 @@ pub fn test(dir: &Path, executable: &Path, tree: &Tree, options: &Options) -> Re
         until: 0,
         replay: None,
         order: None,
+        held: &std::sync::Mutex::default(),
     };
     interrupt::listen();
     // The regions each benchmark's run sets up and uses, from the build
@@ -1307,6 +1308,7 @@ fn against(run: &worker::Run, revision: &Revision, plan: &[u32], printer: &mut h
         until: 0,
         replay: None,
         order: None,
+        held: run.held,
     };
     let node = |id: &str| (1..revision.tree.nodes.len() as u32).find(|&n| revision.tree.id(n) == id);
     printer.begin(1, 0, plan);

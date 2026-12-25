@@ -5968,6 +5968,60 @@ test starts {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
 }
 
+/// A program that a test leaves running, and that has its output, does not
+/// hold the run: not one that says nothing, nor one that writes for ever. The
+/// test keeps its result, and what the program writes goes to no other.
+#[cfg(unix)]
+#[test]
+fn a_program_that_a_test_leaves_running_does_not_hold_the_run() {
+    let tests = "import std.console
+import std.process
+
+test leaves {
+    process.shell(\"WHAT &\").run()?
+    for n in 0..50_000 {
+        console.println(\"line {n}\")
+    }
+}
+
+test alone {
+    assert(1 + 1 == 2)
+}
+";
+    let other = "test later {\n    assert(1 > 2)\n}\n";
+    for (name, what) in [("quiet", "sleep 30"), ("noisy", "while echo noise; do :; done")] {
+        let dir = project(&format!("test-leaves-{name}"), &tests.replace("WHAT", what));
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(dir.join("tests/later_test.to"), other).unwrap();
+        let (stdout, stderr, status) = tondo(&dir, &["test", "--jobs", "1"]);
+        assert_eq!(status, 1, "{stdout}{stderr}");
+        assert!(stdout.contains("leaves ... ok") && stdout.contains("alone ... ok"), "{stdout}{stderr}");
+        let note = "note: a program that app::unit::app::leaves started was still running 2s after the tests ended";
+        assert!(stderr.contains(note), "{name}: {stdout}{stderr}");
+        assert!(stdout.contains("2 passed; 1 failed") && !stdout.contains("noise"), "{name}: {stdout}{stderr}");
+    }
+}
+
+/// The command of an `--exec` may end before the tests that it started, as
+/// `setsid` does to lead a group of its own: they run to their end.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_command_of_an_exec_may_end_before_the_tests() {
+    let tests = "import std.time
+
+test first {
+    time.sleep(time.seconds(3))
+}
+
+test second {
+    time.sleep(time.seconds(1))
+}
+";
+    let dir = project("test-exec-ends", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--exec", "setsid"]);
+    assert!(status == 0 && stdout.contains("2 passed"), "{stdout}{stderr}");
+}
+
 /// A test past its time whose process answers nothing, as one stopped, says
 /// so by what the system knows of it.
 #[cfg(target_os = "linux")]

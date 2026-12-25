@@ -19585,3 +19585,15 @@ the command that runs it again, since a test may also hang in that order alone,
 by spinning.
 `--schedules all` fails it as before, as it was asked for every order. An order
 in which no task can go on is a deadlock and not a lack of time, and fails both.
+
+## A program that a test leaves running does not hold the run
+
+The runner read the output of a test's process until its end of file, which a
+program that the test started and left running keeps from coming, as it has the
+same output: `tondo test` waited for that program, for ever if it did not end.
+Once the test's process ended and all that it wrote was read, it waits 2 s more,
+whatever is written meanwhile, then stops reading and says which test, or which
+of them, started the program. The test keeps its result, as Go's does, which
+says `Test I/O incomplete`. The command of an `--exec` may end before the tests
+that it started, so its end counts once they did. The program is not ended: what a test leaves is its own to end, and
+at a timeout the runner still ends the whole group.

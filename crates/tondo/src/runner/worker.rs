@@ -10,11 +10,13 @@ use super::{
     Artifact, Attempt, Benchmark, Context, FuzzInput, Fuzzed, Hooked, Options, Searched, Snapshot, Status, Tree,
     VirtualClock,
 };
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::Read;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, mpsc};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// Where attachments go, the snapshots to check, the file the workers
@@ -52,6 +54,8 @@ pub(super) struct Run<'a> {
     /// Under `--schedules all`: the choices of this order, and what the run
     /// says it did.
     pub order: Option<&'a super::shared::Ordered>,
+    /// What was said of the programs that tests left running.
+    pub held: &'a Mutex<BTreeSet<String>>,
 }
 
 /// The inputs a worker tries in a call, as `tondo test` reduces one that
@@ -145,6 +149,8 @@ fn lane(run: &Run, plan: Vec<u32>, context: Context, sender: &mpsc::Sender<Note>
 enum Event {
     Stdout(Vec<u8>),
     Stderr(Vec<u8>),
+    /// All that the process wrote to one of them was read, as it ended.
+    Read,
     Closed,
 }
 
@@ -170,6 +176,68 @@ struct Session<'a> {
     done: Vec<(Note, u64)>,
     /// The data of the panic whose frame comes next.
     panic_data: Option<String>,
+    /// The entries that reached outside the program, as one that starts
+    /// another does.
+    outside: Vec<u32>,
+}
+
+/// How long the output of a process that ended is waited for, once what it
+/// wrote was read: a program that it started may hold it open for as long as
+/// that runs.
+const HELD: Duration = Duration::from_secs(2);
+/// How long a process may say nothing with no test running.
+const SILENT: Duration = Duration::from_secs(3600);
+/// How often a process whose output stays open is looked at for its end.
+const LOOK: Duration = Duration::from_millis(250);
+
+/// What the readers of a process know of it: it runs, it ended, or nobody
+/// waits for its output any more.
+const RUNS: u8 = 0;
+const ENDED: u8 = 1;
+const LEFT: u8 = 2;
+
+/// Reads one output of a process to its end, or until nobody waits for it. Says
+/// `Event::Read` once after the process ended, when all that it wrote was read:
+/// the pipe was empty then, or gave more than any pipe holds.
+fn reads(stream: OwnedFd, stdout: bool, state: &AtomicU8, events: &mpsc::Sender<Event>) {
+    const HOLDS: usize = 1 << 20;
+    let mut stream = std::fs::File::from(stream);
+    let mut buffer = [0u8; 8192];
+    let mut owed = Some(0);
+    loop {
+        let state = state.load(Ordering::Acquire);
+        if state == LEFT {
+            break;
+        }
+        let wait = if state == ENDED && owed.is_some() { 0 } else { LOOK.as_millis() as i32 };
+        let mut ready = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        match unsafe { libc::poll(&mut ready, 1, wait) } {
+            0 if state == ENDED && owed.take().is_some() => {
+                let _ = events.send(Event::Read);
+            }
+            ..=0 => {}
+            _ => match stream.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let bytes = buffer[..n].to_vec();
+                    let _ = events.send(if stdout { Event::Stdout(bytes) } else { Event::Stderr(bytes) });
+                    if state == ENDED
+                        && let Some(read) = &mut owed
+                    {
+                        *read += n;
+                        if *read > HOLDS {
+                            owed = None;
+                            let _ = events.send(Event::Read);
+                        }
+                    }
+                }
+            },
+        }
+    }
+    if owed.is_some() {
+        let _ = events.send(Event::Read);
+    }
+    let _ = events.send(Event::Closed);
 }
 
 fn worker(
@@ -321,25 +389,12 @@ fn worker(
     let Some(child) = interrupt::start(&mut command) else { return Ok(()) };
     let mut child = child.map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
     let (events, received) = mpsc::channel();
-    let readers = [
-        child.stdout.take().map(|s| (Box::new(s) as Box<dyn Read + Send>, true)),
-        child.stderr.take().map(|s| (Box::new(s) as Box<dyn Read + Send>, false)),
-    ];
-    for (mut stream, stdout) in readers.into_iter().flatten() {
-        let events = events.clone();
-        std::thread::spawn(move || {
-            let mut buffer = [0u8; 8192];
-            loop {
-                match stream.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let bytes = buffer[..n].to_vec();
-                        let _ = events.send(if stdout { Event::Stdout(bytes) } else { Event::Stderr(bytes) });
-                    }
-                }
-            }
-            let _ = events.send(Event::Closed);
-        });
+    let state = Arc::new(AtomicU8::new(RUNS));
+    for (stream, stdout) in
+        [(child.stdout.take().map(OwnedFd::from), true), (child.stderr.take().map(OwnedFd::from), false)]
+    {
+        let (Some(stream), events, state) = (stream, events.clone(), state.clone()) else { continue };
+        std::thread::spawn(move || reads(stream, stdout, &state, &events));
     }
     drop(events);
     let mut session = Session {
@@ -355,19 +410,55 @@ fn worker(
         stdout_frames: 0,
         done: Vec::new(),
         panic_data: None,
+        outside: Vec::new(),
     };
     let mut open = 2;
     let mut timed_out = None;
+    // How many outputs may still have something that the process wrote; and
+    // once it ended and none has, until when they are waited for.
+    let (mut owed, mut until) = (2, None);
+    let (mut ended, mut look, mut heard) = (false, Instant::now() + LOOK, Instant::now());
     while open > 0 {
-        let deadline = session.running.last().and_then(|(_, _, started)| *started).map(|s| s + timeout);
-        let wait = deadline.map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
-        match received.recv_timeout(wait) {
+        let now = Instant::now();
+        if until.is_some_and(|until| now >= until) {
+            break;
+        }
+        // The command of an `--exec` may end before the tests that it runs.
+        let over = run.options.exec.is_empty() || (session.running.is_empty() && remaining.is_empty());
+        if !ended && now >= look {
+            look = now + LOOK;
+            if (over || timed_out.is_some()) && matches!(child.try_wait(), Ok(Some(_))) {
+                interrupt::ended(&child, false);
+                state.store(ENDED, Ordering::Release);
+                ended = true;
+            }
+        }
+        let started = session.running.last().and_then(|(_, _, started)| *started);
+        let deadline = started.map_or(heard + SILENT, |started| started + timeout);
+        let next = match (until, ended || timed_out.is_some()) {
+            (Some(until), _) => until,
+            (None, true) => now + LOOK,
+            (None, false) => deadline.min(look),
+        };
+        let event = received.recv_timeout(next.saturating_duration_since(now));
+        if event.is_ok() {
+            heard = Instant::now();
+        }
+        match event {
             Ok(Event::Stdout(bytes)) => session.stdout(&bytes),
             Ok(Event::Stderr(bytes)) => session.stderr(&bytes),
+            Ok(Event::Read) => {
+                owed -= 1;
+                if owed == 0 {
+                    until = Some(Instant::now() + HELD);
+                }
+            }
             Ok(Event::Closed) => open -= 1,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                timed_out.get_or_insert_with(|| crate::observe::where_tasks_are(child.id()));
-                kill(&mut child);
+                if !ended && timed_out.is_none() && Instant::now() >= deadline {
+                    timed_out = Some(crate::observe::where_tasks_are(child.id()));
+                    kill(&mut child);
+                }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
@@ -376,6 +467,7 @@ fn worker(
             send(tree, remaining, note, sender);
         }
     }
+    state.store(LEFT, Ordering::Release);
     let status = child.wait().map_err(|e| e.to_string())?;
     #[cfg(unix)]
     let killed = std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGKILL);
@@ -389,6 +481,13 @@ fn worker(
         }
     }
     session.flush_output();
+    // Once for each, however many times it runs.
+    if open > 0 && !interrupt::requested() {
+        let held = session.held();
+        if run.held.lock().unwrap_or_else(|e| e.into_inner()).insert(held.clone()) {
+            eprintln!("note: {held}");
+        }
+    }
     for (note, _) in std::mem::take(&mut session.done) {
         send(tree, remaining, note, sender);
     }
@@ -490,6 +589,23 @@ fn kill(child: &mut std::process::Child) {
 impl Session<'_> {
     fn owner(&self) -> Option<usize> {
         (!self.running.is_empty()).then(|| self.running.len() - 1)
+    }
+
+    /// What it says of a program that holds the output of the tests: which of
+    /// them started it is not known when more than one may have.
+    fn held(&self) -> String {
+        let ids: Vec<&str> = self.outside.iter().take(3).map(|&node| self.tree.id(node)).collect();
+        let who = match (&ids[..], self.outside.len()) {
+            ([], _) => "a test".to_string(),
+            ([one], _) => one.to_string(),
+            (_, 4..) => format!("{} or {} more", ids.join(", "), self.outside.len() - ids.len()),
+            (_, _) => ids.join(" or "),
+        };
+        format!(
+            "a program that {who} started was still running {}s after the tests ended, and holds their output: \
+             what it writes from then on is not read",
+            HELD.as_secs()
+        )
     }
 
     /// Output before the stdout marker of frame `n` belongs to the entry
@@ -775,6 +891,7 @@ impl Session<'_> {
             "outside" => {
                 if let Some(entry) = self.running.iter_mut().rev().find(|(o, _, _)| o.node == node) {
                     entry.0.outside = true;
+                    self.outside.push(node);
                 }
             }
             "model" => {
