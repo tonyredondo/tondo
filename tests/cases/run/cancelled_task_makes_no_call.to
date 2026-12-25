@@ -13,17 +13,22 @@
 // expect-stdout: its bytes: ok(some([116, 119, 111, 10]))
 // expect-stdout: its rest: ok(three)
 // expect-stdout: a datagram: [1, 2, 3]
+// expect-stdout: a connection that did not start TLS: ok(some(plain))
 // expect-stdout: a request: [one], ok(heard)
 // expect-stdout: a message: ok(some(one))
+// expect-stdout: a stream of gRPC: one, two, three
+// expect-stdout: one that another task reads: one, two, three
 // expect-stdout: a program: never ran
 // expect-stdout: a defer: ok(ok(some(one))), then ok(some(two))
 import std.console
 import std.fs
+import std.grpc
 import std.http
 import std.io
 import std.json
 import std.net
 import std.process
+import std.protobuf
 import std.sync
 import std.tasks
 import std.time
@@ -56,6 +61,7 @@ fn main() {
     streams()
     connections()
     servers()
+    streamed()
     starts()
     // Its `defer`s read, as they do what needs no wait.
     let input = lines()
@@ -154,6 +160,16 @@ fn connections() {
     )
     let (data, _) = to.receive() ?? panic("no datagram")
     console.println("a datagram: {data}")
+    let peer = net.connect("127.0.0.1", listener.address().port) ?? panic("no connection")
+    let plain = listener.accept() ?? panic("nobody to accept")
+    cancelled(
+        () {
+            _ = peer.startTls("localhost")
+        },
+    )
+    _ = peer.write("plain\n")
+    _ = peer.close()
+    console.println("a connection that did not start TLS: {plain.readLine()}")
 }
 
 fn servers() {
@@ -196,6 +212,65 @@ fn servers() {
     )
     console.println("a message: {socket.receive()}")
     _ = socket.close()
+    server.stop()
+}
+
+pub type Line = {
+    @protobuf.Field(1)
+    text: String = ""
+}
+
+/// Two messages, and a third once `go` says so.
+fn sends(call: grpc.ServerCall, go: Receiver[Unit]): !grpc.Status {
+    call.send(Line { text: "one" })?
+    call.send(Line { text: "two" })?
+    _ = go.receive()
+    call.send(Line { text: "three" })?
+}
+
+/// The messages that are left, to the last.
+fn rest(talk: grpc.Duplex[Line, Line]): String {
+    var texts = Array[String]()
+    for reply in talk.replies() {
+        match reply {
+            ok(line) => texts.push(line.text)
+            err(status) => texts.push("{status.code}: {status.message}")
+        }
+    }
+    texts.join(", ")
+}
+
+fn streamed() {
+    let (goes, go) = channel[Unit](1)
+    var app = http.App()
+    app.grpc(
+        grpc.Service {
+            name: "demo.Log"
+            methods: [grpc.Method { name: "Send", handler: call => sends(call, go)? }]
+        },
+    )
+    let server = app.start(0) ?? panic("no server")
+    let link = grpc.connect(server.url()) ?? panic("no link")
+    let alone = link.bidiStream[Line, Line]("/demo.Log/Send")
+    alone.closeSend()
+    cancelled(
+        () {
+            _ = rest(alone)
+        },
+    )
+    goes.send(())
+    console.println("a stream of gRPC: {rest(alone)}")
+    // Another task reads it meanwhile.
+    let shared = link.bidiStream[Line, Line]("/demo.Log/Send")
+    shared.closeSend()
+    let reader = spawn rest(shared)
+    cancelled(
+        () {
+            _ = rest(shared)
+        },
+    )
+    goes.send(())
+    console.println("one that another task reads: {reader.wait()}")
     server.stop()
 }
 

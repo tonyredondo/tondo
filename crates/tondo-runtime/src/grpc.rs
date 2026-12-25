@@ -874,12 +874,16 @@ pub extern "C" fn tondo_rt_grpc_close_send(object: *mut NativeObject) {
 
 /// Waits for what comes next: 1 for a message, which `message` gives, or 0
 /// for the end, whose status `code`, `detail` and `trailers` give; -1 when
-/// the task is cancelled, which ends the call.
+/// the task is cancelled: as it waits, which ends the call, or before, when
+/// the call goes on for who asks next.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_grpc_next(object: *mut NativeObject) -> i64 {
     let Some(call) = call(object) else { return 0 };
     loop {
-        let Some(next) = bring(async { call.incoming.lock().await.recv().await }) else {
+        if super::tasks::refused() {
+            return -1;
+        }
+        let Some(next) = wait_for(async { call.incoming.lock().await.recv().await }) else {
             call.task.abort();
             *lock(&call.status) = (CANCELLED, "the call was cancelled".into(), Vec::new());
             return -1;

@@ -2038,7 +2038,8 @@ mod tests {
              out, nor `hir::STOP_IN_STD`, for one after which the library asks, names:\n{}\nnatives they name that never wait, whose check costs for nothing: {idle:?}",
             missing.join("\n")
         );
-        // Those that bring something ask before they begin.
+        // Those that bring something ask before they begin: that each asks is
+        // held here, and that it changes nothing before it does, by its case.
         let asks = |raw: &str| shown(raw) == "tondo_runtime::tasks::cancel::refused_apart";
         assert!(callees.keys().any(|f| asks(f)), "the runtime of {target} has no `refused_apart`");
         let asking: BTreeSet<String> = reaching(&functions, &callees, &returning, asks)

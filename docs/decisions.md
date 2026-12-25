@@ -20105,16 +20105,19 @@ limit and `App`'s accept looked at the task first, and did nothing in one that
 was to stop. A read did not: it took what was ready, and only then did its task
 stop, so the line of a pipe, the bytes of a connection, a datagram, a message of
 a WebSocket or a connection of `net` went with the task, and who read next found
-the one after. A request, a program or a statement of SQL that the task never
-heard of had begun.
+the one after. A request, a program it waits for or a statement of SQL that the
+task never heard of had begun.
 
 Now none of them begins, which the specification says in so many words. The
 runtime asks before each (`tasks::refused`), and what it gives then is what a
 call whose wait was cut gives, which the check after it lets go of. `io::bring`
 and `http::bring` ask for those that wait for a future; those that take
-something out before they wait, as the body of a request, ask before they take
-it. What only gives something out does not ask, as it goes on while there is
-room, and neither does a `defer`, which does what needs no wait.
+something out or give something up before they wait, as the body of a request or
+the plain connection of `startTls`, ask before they do. The next message of a
+call of gRPC asks by itself, as a wait that is cut ends the call and one that is
+not made leaves it to who asks next. What only gives something out does not ask,
+as it goes on while there is room, and neither does a `defer`, which does what
+needs no wait.
 
 The machine code of the runtime holds it: every native that `STOP_AT_EACH_CALL`
 names must reach the question, or have its reason in `NOTHING_LOST`

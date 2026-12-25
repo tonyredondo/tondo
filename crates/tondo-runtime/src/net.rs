@@ -1009,6 +1009,10 @@ pub unsafe extern "C" fn tondo_rt_net_start_tls(
     let Some(fd) = connection.socket else {
         return native::new(Net::Failed(failure(TLS, "only a plain TCP connection starts TLS")));
     };
+    // Before the plain connection is given up, which `waited` would come after.
+    if crate::tasks::refused() {
+        return native::new(Net::from(cancelled()));
+    }
     let host = text(host);
     let upgraded = verifier(&host, &text(trust), &text(cert), &text(key), minimum).and_then(|(config, name)| {
         // The socket goes on under a descriptor of its own; the plain
