@@ -2308,6 +2308,27 @@ pub fn tests_refused(path: &Path, library: bool, compiler: &Path) -> Option<Stri
     })
 }
 
+/// The `tondo` at `compiler`, asked with `command` for what it makes of the
+/// code at `path`, as this command was asked: for the same level of processor,
+/// and without logpoints or regions where this one has none.
+fn asked_alike(compiler: &Path, command: &str, path: &Path, tests: bool) -> std::process::Command {
+    let mut asked = std::process::Command::new(compiler);
+    asked.arg(command).arg(path);
+    let level = asked_cpu();
+    if !level.is_empty() {
+        asked.args(["--cpu", &level]);
+    }
+    let off = |flag: &std::sync::atomic::AtomicBool| flag.load(std::sync::atomic::Ordering::Relaxed);
+    for (flag, given) in
+        [("--tests", tests), ("--no-logpoints", off(&NO_LOGPOINTS)), ("--no-lifetimes", off(&NO_LIFETIMES))]
+    {
+        if given {
+            asked.arg(flag);
+        }
+    }
+    asked
+}
+
 /// What the `tondo` at `compiler` answers to `command`, an `asm` or an
 /// `optimizations`, with `--json`. When the code does not compile with it,
 /// its diagnostics are asked for again as it shows them to people.
@@ -2342,11 +2363,7 @@ pub fn optimizations_compiler(
     tests: bool,
 ) -> Result<(Vec<Optimization>, Vec<Optimization>), String> {
     let now = optimizations(&side(analyzed(path, tests)?, NOT_WITH_THIS)?, function, kind, None)?;
-    let mut command = std::process::Command::new(compiler);
-    command.arg("optimizations").arg(path);
-    if tests {
-        command.arg("--tests");
-    }
+    let mut command = asked_alike(compiler, "optimizations", path, tests);
     function.map(|name| command.args(["--function", name]));
     kind.map(|kind| command.args(["--kind", kind]));
     let told = told(command, compiler)?;
@@ -3057,11 +3074,7 @@ fn other_assembly(
     now: &[Assembly],
 ) -> Result<(Vec<Assembly>, Option<usize>), String> {
     let ask = |reached: bool| {
-        let mut command = std::process::Command::new(compiler);
-        command.arg("asm").arg(path);
-        if tests {
-            command.arg("--tests");
-        }
+        let mut command = asked_alike(compiler, "asm", path, tests);
         match function {
             Some(name) => command.arg(name),
             None => command.arg("--all"),

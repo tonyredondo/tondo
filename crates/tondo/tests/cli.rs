@@ -2490,6 +2490,24 @@ fn the_machine_code_of_a_function() {
     let changes: Vec<&Value> =
         found["changes"].as_array().unwrap().iter().chain(found["reached"].as_array().unwrap()).collect();
     assert!(!changes.is_empty() && changes.iter().all(|c| c["diff"].to_string().contains("\"+ret\"")), "{found}");
+    // The other builds as this one was asked to: itself, asked without what
+    // changes the code of every function, is the same.
+    let plain = ["asm", "main.to", "--all", "--compiler", this, "--same"];
+    for without in [&["--no-logpoints"][..], &["--no-lifetimes"], &["--no-logpoints", "--no-lifetimes"]] {
+        let (said, _, _) = tondo(&dir, &[&plain[..], without].concat());
+        assert!(said.starts_with("a release build makes the same code as the tondo at "), "{without:?}: {said}");
+    }
+    let told = dir.join("told-tondo");
+    common::script(&told, &format!("#!/bin/sh\necho \"$@\" >> asked\nexec '{this}' \"$@\"\n"));
+    let level = if cfg!(target_arch = "x86_64") { "x86-64-v3" } else { "native" };
+    for command in [&["asm", "main.to", "fib"][..], &["optimizations", "main.to"]] {
+        let (_, stderr, status) =
+            tondo(&dir, &[command, &["--cpu", level, "--compiler", told.to_str().unwrap()]].concat());
+        assert_eq!(status, 0, "{stderr}");
+    }
+    let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+    let named = asked.lines().filter(|line| line.contains(&format!("--cpu {level}")));
+    assert!(named.count() == 2 && asked.lines().count() == 2, "{asked}");
     let (_, stderr, status) = tondo(&dir, &["asm", "main.to", "fib", "--against", "HEAD", "--compiler", this]);
     assert_eq!(status, 2, "{stderr}");
     assert!(stderr.contains("choose one"), "{stderr}");
