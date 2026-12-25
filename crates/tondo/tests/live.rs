@@ -2743,22 +2743,27 @@ fn channels_and_std_sync_values_convert_in_place() {
     server.stop();
 }
 
-const HELD_PROCESS: &str = r#"import std.console
+const HELD_AT_THE_END: &str = r#"import std.console
 import std.process
 
 type State = { count: Int }
 
 const Child: String = "touch up; while [ ! -e done ]; do sleep 0.02; done; touch ended"
 
+fn runs() {
+    let ran = process.command("sh", "-c", Child).status()
+    console.println("ran {ran.isOk()}")
+}
+
 fn holder(inbox: Receiver[State]) {
-    let got = {
-        let _running = process.command("sh", "-c", Child).start() ?? panic("no `sh`")
-        inbox.receive()
+    {
+        let _held = HELD
     }
+    let got = inbox.receive()
     console.println("got {got.isSome()}")
 }
 
-let (sender, receiver) = channel[State](0)
+let (sender, receiver) = channel[State](1)
 spawn holder(receiver)
 for {
     match console.readLine() {
@@ -2771,25 +2776,45 @@ for {
 }
 "#;
 
-/// A block that ends waits for its process at the place of the call before
-/// it, whose wait would start again: the reload leaves the process running, as
-/// any wait for one (toolchain 7.10), where it ended the wait and the process
-/// with it. The child says that it ended by itself, once the test lets it.
+/// A block that ends waits for a process or a task it holds in its own
+/// function, after its last statement, and a dump says so. A reload finds the
+/// task there, in a statement that reaches nothing that changes, and is done;
+/// and it ends no such wait, so the process goes on, as in any wait for one
+/// (toolchain 7.10). The child says that it ended by itself, once the test lets
+/// it.
 #[test]
-fn a_reload_leaves_the_process_a_block_waits_for() {
-    let dir = dir("live_held_process");
-    let file = dir.join("held.to");
-    std::fs::write(&file, HELD_PROCESS).unwrap();
-    let mut server = Running::start(&dir, &["run", "held.to", "--live"]);
-    assert_eq!(server.answer("ab"), "sent");
-    common::until("the child", || dir.join("up").exists().then_some(()));
-    edit(&file, "type State = { count: Int }", "type State = { count: Int, tag: String }");
-    edit(&file, "line.length() }", "line.length(), tag: line }");
-    let (_, said) = reload(&dir, &server.pid());
-    std::fs::write(dir.join("done"), "").unwrap();
-    assert_eq!(server.lines.recv_timeout(BUILDING).expect("the holder's line"), "got true", "{said}");
-    assert!(dir.join("ended").exists(), "the reload ended the process: {said}");
-    server.stop();
+fn a_reload_leaves_what_a_block_waits_for() {
+    let process = r#"process.command("sh", "-c", Child).start() ?? panic("no `sh`")"#;
+    for (name, held) in [("process", process), ("task", "spawn runs()")] {
+        let dir = dir(&format!("live_held_at_the_end_{name}"));
+        let file = dir.join("held.to");
+        let program = HELD_AT_THE_END.replace("HELD", held);
+        std::fs::write(&file, &program).unwrap();
+        let mut server = Running::start(&dir, &["run", "held.to", "--live"]);
+        assert_eq!(server.answer("ab"), "sent");
+        common::until("the child", || dir.join("up").exists().then_some(()));
+        let line = program.lines().position(|line| line.contains("let _held")).unwrap() + 1;
+        let mut tool = Tool::of(&server);
+        common::until("the wait at the block's end", || {
+            let dump = tool.ask("dump");
+            let mut frames = dump["frames"].as_object().unwrap().values();
+            frames.any(|f| f["function"] == "holder" && f["line"] == line).then_some(())
+        });
+        drop(tool);
+        edit(&file, "type State = { count: Int }", "type State = { count: Int, tag: String }");
+        edit(&file, "line.length() }", "line.length(), tag: line }");
+        let (reloaded, said) = reload(&dir, &server.pid());
+        assert!(reloaded, "{name}: {said}");
+        assert!(!dir.join("ended").exists(), "{name}: the reload ended the process: {said}");
+        std::fs::write(dir.join("done"), "").unwrap();
+        let next = || server.lines.recv_timeout(BUILDING).expect("the holder's line");
+        if name == "task" {
+            assert_eq!(next(), "ran true", "{said}");
+        }
+        assert_eq!(next(), "got true", "{name}: {said}");
+        assert!(dir.join("ended").exists(), "{name}: the reload ended the process: {said}");
+        server.stop();
+    }
 }
 
 const BORROWED: &str = r#"import std.console

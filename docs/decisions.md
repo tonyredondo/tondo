@@ -19641,12 +19641,19 @@ cancel that came between the two would now have cut that wait and lost what the
 process gave.
 
 A live build's reload ends the waits that may start again, by the place where
-their task is, and the release at a block's end is at the place of the call
-before it. It took the wait for the process for that call's and ended the
-process, which 7.10 of the toolchain says goes on. A wait that ends its work
-with it says what it is now (`HOST`), and the reload leaves it, as it leaves the
-wait for a place of a limit. Refused: to start the wait again after the reload,
-as `join::finish_owned` does, since the process had been ended by then.
+their task is, and the release at a block's end had none: a dump left out the
+function that waited, and gave the call that led to it. The reload took the wait
+for the process for that call's and ended the process, which 7.10 of the
+toolchain says goes on. A wait that ends its work with it says what it is now
+(`HOST`), and the reload leaves it, as it leaves the wait for a place of a limit.
+
+The release of a task or a process that may wait is now at a place of its own,
+right after the block's last statement: the check that follows it carries it
+(`mir::release_place`). It is an empty place, by which that check starts no line,
+so a release build's code is the same. Without it a reload that changed a type
+was refused where the function waits, with the place of its caller and an advice
+that no block's end can follow. Refused: to start the wait again after the
+reload, as `join::finish_owned` does, since the process had been ended by then.
 
 ## The place an operation changes is checked before its values run
 

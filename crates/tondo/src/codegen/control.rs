@@ -64,7 +64,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         }
         if matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn) {
             let rt = super::statements::unwinding_rt(rvalue);
-            return Some(Fused { statements: 1, asked: last, cancelled: None, rt, span: *span, then, otherwise });
+            let span = crate::mir::check_place(*span);
+            return Some(Fused { statements: 1, asked: last, cancelled: None, rt, span, then, otherwise });
         }
         let Rvalue::Binary(BinOp::Eq, Operand::Copy(read), Operand::Const(Const::Int(1, _))) = &**rvalue else {
             return None;
@@ -78,7 +79,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             rt: super::statements::cancelled_rt(stops),
             asked,
             cancelled: Some(last),
-            span: *span,
+            span: crate::mir::check_place(*span),
             then,
             otherwise,
         })

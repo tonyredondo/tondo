@@ -10,6 +10,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             Statement::OsrLoad(point) => self.osr_load(*point),
             Statement::Failing(error, span, called) => self.failing(error, *span, *called),
             Statement::Assign(place, rvalue, span) => {
+                let check = matches!(**rvalue, Rvalue::Cancelled(_) | Rvalue::Unwinding | Rvalue::UnwindingOwn);
+                let span = if check { &crate::mir::check_place(*span) } else { span };
                 // What it allocates: the collection a method changes, or the
                 // value it makes.
                 let made = match &**rvalue {

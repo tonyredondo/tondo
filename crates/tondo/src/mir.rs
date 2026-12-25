@@ -623,6 +623,27 @@ pub fn tight_loops(blocks: &[BlockData]) -> Vec<bool> {
     inner_loops(blocks, false)
 }
 
+/// Where the release at `at` is, when it may wait for a task or a process: the
+/// check for a cancellation or a panic after it says so, as a release has no
+/// place of its own and a value's may be several, one for each part.
+pub fn release_place(stmts: &[Statement], at: usize) -> Option<Span> {
+    let mut rest = stmts[at..].iter().skip_while(|s| matches!(s, Statement::Release(_)));
+    match rest.next()? {
+        Statement::Assign(_, rvalue, span) if matches!(stmts[at], Statement::Release(_)) => {
+            let check = matches!(**rvalue, Rvalue::Cancelled(_) | Rvalue::Unwinding | Rvalue::UnwindingOwn);
+            (check && *span != Span::default()).then_some(*span)
+        }
+        _ => None,
+    }
+}
+
+/// The place of a check itself: none where it says that of the release before
+/// it, which is empty (`release_place`), so that the check starts no line, also
+/// in another block than its release, as a pass may leave it.
+pub fn check_place(span: Span) -> Span {
+    if span.start == span.end { Span::default() } else { span }
+}
+
 /// The blocks a terminator goes to.
 pub fn successors(terminator: &Terminator) -> Vec<usize> {
     match terminator {

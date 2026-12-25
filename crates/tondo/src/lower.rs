@@ -811,6 +811,9 @@ struct Builder<'a> {
     /// Which functions may wait, once known; `None` lowers without
     /// cancellation points.
     waits: Option<&'a Waits>,
+    /// The end of the statement being lowered, or of the last one of a block
+    /// that ends: where a task waits for what a release lets go of.
+    ending: Span,
     /// Inside the lowering of a cleanup, which has no cancellation points.
     cleaning: usize,
     /// How many waits it lowered, each followed by its check, which an
@@ -926,6 +929,7 @@ fn lower_function(
         loops: Vec::new(),
         ret: None,
         waits,
+        ending: Span::default(),
         cleaning: 0,
         waited: 0,
         live,
@@ -1308,7 +1312,9 @@ impl Builder<'_> {
             && self
                 .waits
                 .is_some_and(|w| w.lets_go_of_tasks(self.types, self.held, &stmt, &|place| self.place_ty(place)));
-        self.blocks[self.current.0 as usize].0.push(stmt);
+        let block = self.current.0 as usize;
+        self.blocks[block].0.push(stmt);
+        let after = self.blocks[block].0.len();
         if check {
             self.unwind_check();
         }
@@ -1316,6 +1322,11 @@ impl Builder<'_> {
         // (11.15).
         if releases {
             self.cancellation_point_after(Span::default(), Stops::WhenCut, false, |_| {});
+            // A release has no place of its own: the check after it says it
+            // (`mir::release_place`).
+            if let Some(Statement::Assign(_, _, span)) = self.blocks[block].0.get_mut(after) {
+                *span = self.ending;
+            }
         }
     }
 
@@ -3134,8 +3145,10 @@ impl Builder<'_> {
         let ordinal = *count;
         *count += 1;
         let at = |index: usize| -> Vec<u32> { around.iter().copied().chain([ordinal, index as u32]).collect() };
+        let ending = self.ending;
         for (index, stmt) in block.stmts.iter().enumerate() {
             self.path = at(index);
+            self.ends_at(stmt_span(stmt));
             let outer = self.again.take();
             self.in_frame(|b| b.stmt(stmt));
             self.leave_statement(outer);
@@ -3144,6 +3157,7 @@ impl Builder<'_> {
         let mut value = match &block.tail {
             Some(tail) => {
                 let outer = self.again.take();
+                self.ends_at(tail.span);
                 self.restart_point(tail.span, "tail");
                 self.start(tail.span);
                 let value = self.expr(tail);
@@ -3169,7 +3183,17 @@ impl Builder<'_> {
             value = Operand::local(copy);
         }
         self.leave_scope();
+        self.ending = ending;
         value
+    }
+
+    /// What is let go of from here on, at the end of a statement at `span` or
+    /// of the block it is the last of, is right after it: the place of no
+    /// call, so that a reload tells the wait from one of the statement.
+    fn ends_at(&mut self, span: Span) {
+        if span != Span::default() {
+            self.ending = Span::new(span.end, span.end);
+        }
     }
 
     /// Back in the statement around one that ends: a binding the inner one

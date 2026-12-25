@@ -4718,6 +4718,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     Some(&(_, None)) => self.given,
                     None => None,
                 };
+                if let Some(place) = crate::mir::release_place(&block.stmts, at) {
+                    self.at(place);
+                }
                 self.statement(stmt);
                 if let Some(region) = growing {
                     let zero = self.e.fb.ins().iconst(types::I64, 0);

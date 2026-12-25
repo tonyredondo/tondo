@@ -517,13 +517,22 @@ pub(crate) fn touches(
     let mut out = Vec::new();
     for (index, block) in body.blocks.iter().enumerate() {
         for (at, statement) in block.stmts.iter().enumerate() {
-            let Statement::Assign(_, rvalue, span) = statement else { continue };
-            if !matches!(
-                **rvalue,
-                Rvalue::Call(..) | Rvalue::CallIndirect(..) | Rvalue::TaskOp(..) | Rvalue::Select(..)
-            ) {
-                continue;
-            }
+            let span = match statement {
+                Statement::Assign(_, rvalue, span)
+                    if matches!(
+                        **rvalue,
+                        Rvalue::Call(..) | Rvalue::CallIndirect(..) | Rvalue::TaskOp(..) | Rvalue::Select(..)
+                    ) =>
+                {
+                    *span
+                }
+                // One that waits for a task or a process.
+                Statement::Release(_) => match crate::mir::release_place(&block.stmts, at) {
+                    Some(span) => span,
+                    None => continue,
+                },
+                _ => continue,
+            };
             let (mut names, mut after, mut points) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
             let (mut seen, mut next) = (HashSet::new(), vec![(index, at + 1)]);
             while let Some((index, from)) = next.pop() {
@@ -573,7 +582,7 @@ pub(crate) fn touches(
             for local in used {
                 names.extend(reached[local.0 as usize].iter().cloned());
             }
-            out.push((*span, names, after, points));
+            out.push((span, names, after, points));
         }
     }
     out
