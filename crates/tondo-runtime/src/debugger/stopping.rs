@@ -236,7 +236,11 @@ fn asked(table: &Table, here: &Stop) -> Vec<Asked> {
 fn compiled_holds(code: u64, addresses: &[u64]) -> Result<bool, String> {
     let _outside = crate::replay::Outside::enter();
     let _showing = Showing::enter();
-    crate::panics::evaluated(|| Ok(unsafe { crate::compiled::condition(code, addresses.as_ptr() as u64) }))
+    let alone = |now| unsafe { crate::tasks::current().as_mut() }.map(|task| task.shows(crate::tasks::ALONE, now));
+    alone(crate::replay::on());
+    let held = crate::panics::evaluated(|| Ok(unsafe { crate::compiled::condition(code, addresses.as_ptr() as u64) }));
+    alone(false);
+    held
 }
 
 /// When a breakpoint stops by its count of hits: at the `n`th, from it on,

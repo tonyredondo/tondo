@@ -4698,6 +4698,72 @@ fn a_call_past_a_deadline_says_so_and_cuts_no_line() {
     assert_eq!(printed, ["first", "second", "true"]);
 }
 
+const CONDITION_REPLAYED: &str = r#"import std.console
+import std.time
+
+fn waits(n: Int): Bool {
+    time.sleep(time.milliseconds(5))
+    n == 9
+}
+
+fn same(n: Int): Int {
+    n
+}
+
+fn starts(n: Int): Bool {
+    let job = spawn same(n)
+    job.wait() == 9
+}
+
+fn work(name: String) {
+    for i in 0..4 {
+        time.sleep(time.milliseconds(3))
+        console.println("{name} {i} {time.utcNow()}")
+    }
+}
+
+fn main() {
+    let all = ["a", "b", "c"].map(name => spawn work(name))
+    all.wait()
+    console.println("{waits(1)} {starts(1)}")
+}
+"#;
+
+/// In a replay a condition that waits fails, told once, and the replay prints
+/// what the run did: no other task runs meanwhile, whose calls would not be the
+/// recording's. One that waits for a task that it started cannot fail there, and
+/// the replay stops and says why.
+#[test]
+fn a_condition_that_waits_leaves_a_replay_as_the_run_was() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-condition-replayed");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("again.to"), CONDITION_REPLAYED).unwrap();
+    let run = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "--record", "rec", "again.to"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let run = String::from_utf8_lossy(&run.stdout);
+    let recorded: Vec<&str> = run.lines().collect();
+    let line = line_of(CONDITION_REPLAYED, "{time.utcNow()}");
+    let replayed = |condition: &str| {
+        let script = format!("break again.to:{line} if {condition}\ncontinue\n");
+        debugged(&dir, &["--replay", "rec"], "1", &script)
+    };
+    let (told, printed) = replayed("waits(i)");
+    let logged: Vec<&str> = told.iter().filter_map(|l| l["logged"].as_str()).collect();
+    let why = "it waits, which it cannot in a run that is recorded or replayed";
+    assert_eq!(logged, [format!("the condition of breakpoint 1 failed: {why}")]);
+    assert_eq!(printed, recorded);
+    let (told, printed) = replayed("starts(i)");
+    let stops: Vec<&str> = told.iter().filter_map(|l| l["stopped"]["why"].as_str()).collect();
+    let why = "a breakpoint's condition starts a task and waits for it, which the run does not have";
+    assert_eq!(stops.last(), Some(&format!("the replay ends here: {why}").as_str()), "{told:?}");
+    assert!(printed.is_empty(), "{printed:?}");
+}
+
 /// The number of the line of `source` that holds `text`.
 fn line_of(source: &str, text: &str) -> String {
     (source.lines().position(|l| l.contains(text)).unwrap() + 1).to_string()

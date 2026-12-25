@@ -86,9 +86,13 @@ pub(crate) fn goes_on(left: Duration, wait: Arc<Wait>, index: usize) {
 
 /// Sets a timer that ends `wait` with operation `index` after `delay`. Says
 /// whether it is the queue's, which hears of it if the wait ends another way
-/// (`timers_ended`), and not a virtual clock's.
+/// (`timers_ended`), and not a virtual clock's. A condition that runs alone waits
+/// for none (`parked`), and one left behind would wake a worker of the run.
 #[must_use = "a timer of the queue's is noted when its wait ends another way"]
 pub(super) fn add_timer(delay: Duration, wait: Arc<Wait>, index: usize) -> bool {
+    if unsafe { current().as_ref() }.is_some_and(|task| task.is_showing(ALONE)) {
+        return false;
+    }
     if crate::clock::add_timer(delay.as_nanos() as u64, &wait, index) {
         return false;
     }

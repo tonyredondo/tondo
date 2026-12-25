@@ -190,6 +190,10 @@ impl Wait {
     fn parked(&self) -> usize {
         let task = unsafe { &mut *self.task };
         tools::note(|| "b\n".to_string());
+        if task.is_showing(ALONE) && self.claim_own(CANCELLED) {
+            crate::panics::condition_waits(task);
+            return CANCELLED;
+        }
         // The deadline of a `within` ends the wait when it passes, as a
         // cancellation would, and the task unwinds to it (11.17).
         // One that passed already does too, unless whoever ends the wait came

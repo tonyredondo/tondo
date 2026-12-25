@@ -40,6 +40,9 @@ pub(super) fn park() {
         runtime_fault("waiting outside a task");
     }
     none_undelivered("a task parks");
+    if unsafe { (*task).is_showing(ALONE) && (*task).state.load(Ordering::Acquire) == RUNNING } {
+        left_alone();
+    }
     unsafe {
         let state = &(*task).state;
         // With C frames on its stack, or on the stack of the thread of C
@@ -61,6 +64,17 @@ pub(super) fn park() {
         }
         switch(&mut (*task).sp, *home());
     }
+}
+
+/// A breakpoint's condition waits for a task that it started, in a run that is
+/// recorded or replayed (`panics::condition_waits`): that wait cannot end with
+/// nothing, and no other task may run meanwhile.
+#[cold]
+fn left_alone() -> ! {
+    let run = if crate::replay::replaying() { "replay" } else { "recording" };
+    crate::debugger::stop_for_good(format!(
+        "the {run} ends here: a breakpoint's condition starts a task and waits for it, which the run does not have"
+    ))
 }
 
 /// The last to stop, which waits with its worker, delivers what the program

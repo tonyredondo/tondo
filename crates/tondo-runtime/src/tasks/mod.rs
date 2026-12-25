@@ -318,6 +318,9 @@ pub(crate) struct Task {
 /// debugger's probes (`debugger::Showing`).
 pub(crate) const ITS_CONTEXTS: u8 = 1;
 pub(crate) const FOR_A_TOOL: u8 = 2;
+/// A breakpoint's condition in a run that is recorded or replayed, which no other
+/// task may run beside: its calls are not the program's, and theirs are.
+pub(crate) const ALONE: u8 = 4;
 
 impl Task {
     pub(crate) fn is_showing(&self, what: u8) -> bool {

@@ -801,6 +801,7 @@ pub(crate) fn evaluated<T>(evaluate: impl FnOnce() -> Result<T, String>) -> Resu
         crate::tasks::attend(false);
         said = Err(match record.deadline {
             Some(_) => "the deadline of a `within` around it passed while it waited".into(),
+            None if record.panic.code.is_empty() => record.panic.message.clone(),
             None => record.panic.headline(),
         });
         waits_again(task, record);
@@ -925,16 +926,30 @@ pub extern "C" fn tondo_rt_unwinding() -> u8 {
         if task.unwinding.is_none()
             && let Some(&crate::tasks::Within { setter: owner, .. }) = task.withins.last()
         {
-            let (code, message, location) = (String::new(), String::new(), String::new());
-            let context = Vec::new();
-            let panic = Panic { code, name: None, message, data: Vec::new(), given: false, location, context };
-            let (stack, frames) = (String::new(), String::from("[]"));
-            let deadline = Record { deadline: Some(owner), ..Record::new(panic, frames, stack) };
-            task.unwinding = Some(Box::new(deadline));
-            crate::tasks::attend(true);
+            unwinds_untold(task, Some(owner), String::new());
         }
     }
     u8::from(task.unwinding.is_some())
+}
+
+/// The running task unwinds from here with no panic: from a `deadline`, or as
+/// what a tool has it run cannot go on, `message` says why.
+fn unwinds_untold(task: &mut Task, deadline: Option<usize>, message: String) {
+    let (code, location, data, context) = (String::new(), String::new(), Vec::new(), Vec::new());
+    let panic = Panic { code, name: None, message, data, given: false, location, context };
+    let record = Record { deadline, ..Record::new(panic, String::from("[]"), String::new()) };
+    task.unwinding = Some(Box::new(record));
+    crate::tasks::attend(true);
+}
+
+/// A breakpoint's condition comes to a wait in a run that is recorded or
+/// replayed. It fails there: what other tasks did meanwhile would be of no
+/// recording, as the condition's own calls are not.
+#[cold]
+pub(crate) fn condition_waits(task: &mut Task) {
+    if task.unwinding.is_none() {
+        unwinds_untold(task, None, "it waits, which it cannot in a run that is recorded or replayed".into());
+    }
 }
 
 /// A wait that a passed deadline or a `recover`'s alarm ended, in a native

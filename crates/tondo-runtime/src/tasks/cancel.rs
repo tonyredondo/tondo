@@ -402,10 +402,12 @@ pub extern "C" fn tondo_rt_tasks_checkpoint() {
     // it on its thread, or one worker runs the tasks in the order given. Nor
     // on a thread with no slot, none of which the monitor judges held: the
     // host's of a call into a library is no worker and takes no task after
-    // this one, which nobody would be told to run. The ask stays for another.
+    // this one, which nobody would be told to run; nor from a condition that runs
+    // alone. The ask stays for another.
     if CHECKPOINT_ASKS.load(Ordering::Relaxed) & GIVE_WAY != 0
         && exploring().is_none()
         && !stays(task)
+        && unsafe { !(*task).is_showing(ALONE) }
         && own_next().is_some()
         && CHECKPOINT_ASKS.fetch_and(!GIVE_WAY, Ordering::SeqCst) & GIVE_WAY != 0
     {
