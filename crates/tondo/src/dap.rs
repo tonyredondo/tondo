@@ -1187,7 +1187,8 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
     // The streams of the program's output read to their end, which the
     // editor gets before it hears that the program ended.
     let drained = Arc::new((Mutex::new(0), std::sync::Condvar::new()));
-    let streams = if child.is_some() || copied.is_some() { 2 } else { 0 };
+    let copy = copied.is_some();
+    let streams = if child.is_some() || copy { 2 } else { 0 };
     let read_out = drained.clone();
     // What the program says: events go to the editor as they come; answers
     // to the command waiting for them.
@@ -1250,13 +1251,16 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
     if let Some(error) = attached["error"].as_str() {
         return Err(format!("{error}: a program is debugged in a build with --debug"));
     }
-    // A program that waits before `main` said so before this answer; what
-    // answers for a build without probes has no lines.
+    // A program that waits before `main` said so before this answer, and the
+    // copy of a held recording stands where it starts. Any other runs: one
+    // attached to, and one started that did not wait, as when the debugger came
+    // past its five seconds. What answers for a build without probes has no
+    // lines.
     debuggee.until = match debuggee.pumped.waits.load(std::sync::atomic::Ordering::SeqCst) {
         true if entry => Until::Told,
-        false if command == "attach" && attached["lines"] == 0 => Until::Untold,
-        false if command == "attach" => Until::Told,
-        _ => Until::Waits,
+        waits if waits || copy => Until::Waits,
+        _ if attached["lines"] == 0 => Until::Untold,
+        _ => Until::Told,
     };
     if let Ok(answer) = debuggee.ask("sources") {
         debuggee.roots = Roots::parse(answer["sources"].as_str().unwrap_or_default());

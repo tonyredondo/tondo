@@ -9044,6 +9044,44 @@ fn a_pause_before_main_holds_the_program_at_its_entry() {
     adapter.ask("disconnect", json!({ "terminateDebuggee": true }));
 }
 
+/// A program that the editor launched and that did not wait before `main`, as
+/// one the debugger came late to, runs: a `pause` before `configurationDone`
+/// stops it where it is, and is told once it did.
+#[test]
+fn a_pause_of_a_launched_program_that_did_not_wait_stops_it() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("launched-late");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "fn main() {\n    var turns = 0\n    for true {\n        turns = (turns + 1) % 100\n    }\n}\n";
+    std::fs::write(dir.join("turns.to"), program).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "turns.to", "--debug", "--output", "turns"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // It starts the program as one that waits for nobody.
+    let late = dir.join("late.sh");
+    common::script(&late, "#!/bin/sh\nunset TONDO_DEBUG\nTONDO_DIAGNOSTICS=1 exec ./turns\n");
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "program": late, "cwd": dir }));
+    adapter.ask("pause", json!({ "threadId": 1 }));
+    let stop = adapter.until("stopped");
+    assert_eq!(stop["reason"], "pause", "{stop}");
+    // Which `configurationDone` leaves as it is.
+    adapter.ask("configurationDone", json!({}));
+    adapter.ask("next", json!({ "threadId": stop["threadId"] }));
+    let step = adapter.until("stopped");
+    assert_eq!(step["reason"], "step", "{step}");
+    let stack = adapter.ask("stackTrace", json!({ "threadId": step["threadId"] }));
+    assert_eq!(stack["stackFrames"][0]["name"], "main", "{stack}");
+    adapter.ask("disconnect", json!({ "terminateDebuggee": true }));
+}
+
 /// A step asked for before the task that stopped waits to be told, held
 /// there (`stalls::Point::Told`), finds it standing: the program does not
 /// stop for the step while the task is held, which the editor is told with
