@@ -376,7 +376,9 @@ pub(crate) fn end_others(status: i32) {
     end_with(status, cancel_task);
 }
 
-/// The program ends with `status`: `cancels` every task but the running one.
+/// The program ends with `status`: `cancels` every task but the running one,
+/// and those that started since another panic or signal ended it, as two may:
+/// a cleanup that runs may need them, and they work as any other.
 fn end_with(status: i32, cancels: unsafe fn(*mut Task)) {
     let _ = ENDING.compare_exchange(usize::MAX, status as usize, Ordering::SeqCst, Ordering::SeqCst);
     let me = current();
@@ -385,7 +387,7 @@ fn end_with(status: i32, cancels: unsafe fn(*mut Task)) {
     begins();
     END.fetch_or(NO_TIME, Ordering::SeqCst);
     for task in all.in_start_order() {
-        if task != me {
+        if task != me && unsafe { (*task).late.load(Ordering::SeqCst) } & NO_TIME == 0 {
             unsafe { cancels(task) };
         }
     }
