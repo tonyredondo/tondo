@@ -192,19 +192,27 @@ pub(super) struct Breakpoint {
     /// bindings it reads, by name, in order, and the sites it is for, those
     /// of the code it was compiled with, whose types it knows.
     pub(super) compiled: Vec<(u64, Vec<String>, Vec<usize>)>,
+    /// Its condition failed, which is told once.
+    pub(super) failed: bool,
 }
 
-/// Whether a compiled condition holds in a frame: its code called with the
-/// addresses of the bindings it reads, on this task, its lines passing.
-/// None when one of them is not there yet, for the evaluator to say.
-pub(super) fn compiled_holds(table: &Table, frames: &[Frame], code: u64, names: &[String]) -> Option<bool> {
+/// Whether a compiled condition holds in a frame, or what it panicked with:
+/// its code called with the addresses of the bindings it reads, on this task,
+/// its lines passing. None when one of them is not there yet, for the
+/// evaluator to say.
+pub(super) fn compiled_holds(
+    table: &Table,
+    frames: &[Frame],
+    code: u64,
+    names: &[String],
+) -> Option<Result<bool, String>> {
     let bound = visible(table, frames, 0);
     let addresses: Option<Vec<u64>> =
         names.iter().map(|name| bound.iter().find(|(b, ..)| b.name == *name).map(|(_, a, _)| *a as u64)).collect();
     let addresses = addresses?;
     let _outside = crate::replay::Outside::enter();
     let _showing = Showing::enter();
-    Some(unsafe { crate::compiled::condition(code, addresses.as_ptr() as u64) })
+    Some(crate::panics::evaluated(|| Ok(unsafe { crate::compiled::condition(code, addresses.as_ptr() as u64) })))
 }
 
 /// When a breakpoint stops by its count of hits: at the `n`th, from it on,
@@ -603,8 +611,8 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
         let mut hit = None;
         for breakpoint in state.breakpoints.iter_mut() {
             let evaluated = || match &breakpoint.condition {
-                Some(c) => evaluating(&table, stack(), 0, |e| e.holds(c)),
-                None => breakpoint.unparsed.is_none(),
+                Some(c) => evaluating(&table, stack(), 0, |e| e.held(c)),
+                None => Ok(breakpoint.unparsed.is_none()),
             };
             let holds = || match breakpoint.compiled.iter().find(|(.., sites)| sites.contains(&site)) {
                 Some((code, names, _)) => compiled_holds(&table, stack(), *code, names).unwrap_or_else(evaluated),
@@ -612,9 +620,23 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
             };
             let here = breakpoint.sites.contains(&site)
                 && breakpoint.task.is_none_or(|t| t == task)
-                && in_request(&breakpoint.request, task)
-                && holds();
+                && in_request(&breakpoint.request, task);
             if !here {
+                continue;
+            }
+            // One that fails does not hold.
+            let held = holds();
+            if let Err(why) = &held
+                && !std::mem::replace(&mut breakpoint.failed, true)
+            {
+                let id = breakpoint.id;
+                tell(&format!(
+                    "{{\"logged\":{},\"task\":{task},\"at\":{}}}",
+                    quoted(&format!("the condition of breakpoint {id} failed: {why}")),
+                    quoted(&place_in(&table, site))
+                ));
+            }
+            if held != Ok(true) {
                 continue;
             }
             breakpoint.count += 1;
@@ -2490,8 +2512,7 @@ pub(super) fn hold(mut state: std::sync::MutexGuard<'static, State>, mut stop: S
                 crate::tasks::go_on_here();
             }
             CALLING.store(task, Ordering::Relaxed);
-            let evaluate = || unsafe { crate::compiled::evaluate(code, addresses.as_ptr() as u64) };
-            let said = crate::panics::evaluated(evaluate);
+            let said = crate::panics::expression(code, &addresses);
             CALLING.store(0, Ordering::Relaxed);
             if paused {
                 crate::tasks::pause_here(crate::trace::frame_pointer());

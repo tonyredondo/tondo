@@ -243,6 +243,7 @@ pub(crate) fn command(line: &str) -> Option<String> {
                 capture: false,
                 unparsed: None,
                 compiled: Vec::new(),
+                failed: false,
             });
             remark(table, &state);
             drop(state);
@@ -558,6 +559,7 @@ pub(crate) fn command(line: &str) -> Option<String> {
                     let known: Vec<usize> = breakpoint.compiled.iter().flat_map(|(.., s)| s.clone()).collect();
                     let sites = breakpoint.sites.iter().filter(|s| !known.contains(s)).copied().collect();
                     breakpoint.compiled.push((code, names, sites));
+                    breakpoint.failed = false;
                     format!("{{\"condition\":{{\"id\":{id},\"compiled\":true}}}}")
                 }
                 None => format!("{{\"error\":{}}}", quoted(&format!("no breakpoint {id}"))),
@@ -1520,6 +1522,7 @@ pub(super) fn breakpoint(table: &Table, text: &str) -> String {
         event,
         capture,
         compiled,
+        failed: false,
     };
     state.breakpoints.push(breakpoint);
     remark(table, &state);
@@ -1793,6 +1796,7 @@ pub(super) fn event_breakpoint(table: &Table, text: &str) -> String {
         event,
         capture,
         compiled,
+        failed: false,
     };
     state.breakpoints.push(breakpoint);
     remark(table, &state);

@@ -488,7 +488,15 @@ impl<'r> Evaluator<'r> {
 
     /// Whether a condition holds: an error, or anything but `true`, does not.
     pub(super) fn holds(&mut self, expr: &Expr) -> bool {
-        matches!(self.value(expr), Ok(Value::Bool(true)))
+        self.held(expr) == Ok(true)
+    }
+
+    /// The same, or why the condition does not say.
+    pub(super) fn held(&mut self, expr: &Expr) -> Result<bool, String> {
+        match self.value(expr)? {
+            Value::Bool(holds) => Ok(holds),
+            other => Err(format!("it gives {}, not a Bool", other.kind())),
+        }
     }
 
     /// The binding and the path a binding's part is at, or `None` for an

@@ -4338,6 +4338,104 @@ fn debugger_compiles_conditions() {
     adapter.stop();
 }
 
+const CONDITION_FAILS: &str = r#"import std.console
+import std.ffi
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+fn late(n: Int): Bool {
+    if n == 2 {
+        panic("no order {n}")
+    }
+    n == 4
+}
+
+fn turns(name: String) {
+    for i in 1..6 {
+        console.println("{name} {i}")
+    }
+}
+
+unsafe fn compares(_left: Pointer[ffi.Void], _right: Pointer[ffi.Void]): ffi.CInt {
+    turns("in C")
+    0
+}
+
+fn sorts() {
+    let values = unsafe { ffi.allocate[Int](2) }
+    unsafe {
+        values.write(2)
+        values.offset(1).write(1)
+        qsort(values, 2u64, 8u64, compares)
+    }
+}
+
+fn cleans() {
+    defer turns("cleanup")
+    panic("of the program")
+}
+
+fn main() {
+    turns("plain")
+    let inside = recover { turns("inside") }
+    let below = recover { sorts() }
+    let cleaned = recover { cleans() }
+    console.println("{late(1)} {inside.isOk()} {below.isOk()} {cleaned.isErr()}")
+}
+"#;
+
+/// A breakpoint's condition that fails does not hold there, and the program
+/// goes on as if it had no breakpoint: with no `recover` around, inside one, in
+/// a function that C called and in a cleanup of a panic. The debugger says so
+/// the first time, whether it reads the condition or a live build runs it.
+#[test]
+fn a_condition_that_fails_does_not_hold_and_is_told_once() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-condition-fails");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("failing.to"), CONDITION_FAILS).unwrap();
+    let divides = "6 / (i - 2) == 3";
+    let trials = [
+        (true, "late(i)", "panic[P0008]: explicit-panic: no order 2"),
+        (true, divides, "panic[P0003]: integer-division-by-zero: 6 / 0"),
+        (false, divides, "division by zero"),
+    ];
+    let run = |(live, condition, why): (bool, &str, &str)| {
+        let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["debug", "--json"])
+            .args(live.then_some("--live"))
+            .arg("failing.to")
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let script = format!("break failing.to:20 if {condition}\n{}continue\n", "continue\nprint i\n".repeat(4));
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+        drop(child.stdin.take());
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        let (told, printed): (Vec<&str>, Vec<&str>) =
+            text.lines().partition(|l| serde_json::from_str::<Value>(l).is_ok_and(|v| v.is_object()));
+        let told: Vec<Value> = told.iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let of = |key: &str| told.iter().filter_map(|l| l[key].as_str()).collect::<Vec<_>>();
+        assert_eq!(of("value"), ["4"; 4], "{text}");
+        assert_eq!(of("logged"), [format!("the condition of breakpoint 1 failed: {why}")], "{text}");
+        let turns = ["plain", "inside", "in C", "cleanup"].map(|name| (1..6).map(move |i| format!("{name} {i}")));
+        let mut expected: Vec<String> = turns.into_iter().flatten().collect();
+        expected.push("false true true true".into());
+        assert_eq!(printed, expected, "{text}");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(!errors.contains("no order") && !errors.contains("division"), "{errors}");
+    };
+    std::thread::scope(|scope| trials.map(|trial| scope.spawn(move || run(trial))).map(|t| t.join().unwrap()));
+}
+
 const TABLED: &str = r#"import std.console
 
 type User = { name: String, age: Int }

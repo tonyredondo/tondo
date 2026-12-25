@@ -764,20 +764,28 @@ pub(crate) fn unheld(task: &mut crate::tasks::Task) {
     }
 }
 
-/// The text that `evaluate` gives, an expression a tool has the running task
-/// run, or what it panicked with, which stops here, as at a `recover` of its
-/// own: the task goes on as it was, also from a panic it was stopped in or whose
-/// cleanups it runs, which suppress none of the expression's.
-pub(crate) fn evaluated(evaluate: impl FnOnce() -> *mut Str) -> Result<String, String> {
+/// The text of an expression that a tool compiled, or why there is none.
+pub(crate) fn expression(code: u64, addresses: &[u64]) -> Result<String, String> {
+    evaluated(|| {
+        let made = unsafe { crate::compiled::evaluate(code, addresses.as_ptr() as u64) };
+        let said = match made.is_null() {
+            true => Err("the expression gave nothing".to_string()),
+            false => Ok(String::from_utf8_lossy(unsafe { crate::str_bytes(&made) }).into_owned()),
+        };
+        unsafe { crate::tondo_rt_str_release(made) };
+        said
+    })
+}
+
+/// What `evaluate` gives, code of a tool that the running task runs, or what it
+/// panicked with, which stops here, as at a `recover` of its own: the task goes
+/// on as it was, also from a panic it was stopped in or whose cleanups it runs,
+/// which suppress none of the expression's.
+pub(crate) fn evaluated<T>(evaluate: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let (before, cleans) =
         task().map(|task| (task.unwinding.take(), std::mem::take(&mut task.paused))).unwrap_or_default();
     tondo_rt_recover_enter();
-    let made = evaluate();
-    let mut said = match made.is_null() {
-        true => Err("the expression gave nothing".to_string()),
-        false => Ok(String::from_utf8_lossy(unsafe { crate::str_bytes(&made) }).into_owned()),
-    };
-    unsafe { crate::tondo_rt_str_release(made) };
+    let mut said = evaluate();
     let Some(task) = task() else { return said };
     let of_a_task = task.recovers.pop().and_then(|recovering| recovering.owner?.close());
     calm(task);

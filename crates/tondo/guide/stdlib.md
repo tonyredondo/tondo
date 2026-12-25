@@ -1086,7 +1086,8 @@ lets it go, and `pause` gives a picture of the program, which goes on, so what
 it printed may not be out yet. What needs probes says so.
 
 In a live build, `tondo debug app.to --live`, a condition is compiled, and
-may call the program's code: `break app.to:12 if isLate(order)`. `call
+may call the program's code: `break app.to:12 if isLate(order)`. One that
+panics does not hold, and the debugger says so the first time. `call
 isLate(order)` calls it from a stop, and in a replay it runs in a copy of the
 process that ends with the call, so that nothing it does changes the run.
 

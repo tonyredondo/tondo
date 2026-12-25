@@ -152,8 +152,7 @@ pub(crate) fn eval(rest: &str, client: &std::os::unix::net::UnixStream) -> Strin
     }
     extern "C" fn inner(frame: *mut u8) {
         let call = unsafe { &mut *(frame as *mut Call) };
-        let evaluate = || unsafe { super::compiled::evaluate(call.code, call.addresses.as_ptr() as u64) };
-        call.said = super::panics::evaluated(evaluate);
+        call.said = super::panics::expression(call.code, &call.addresses);
     }
     let started = super::tasks::try_spawn_thread(None, move || {
         use std::io::Write;
