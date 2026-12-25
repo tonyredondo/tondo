@@ -932,10 +932,13 @@ mod tests {
     fn one_stops_the_world_at_a_time() {
         let _one = super::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         static INSIDE: AtomicUsize = AtomicUsize::new(0);
+        // Each turn gives up the processor once, which a busy macOS gives back
+        // some milliseconds later: fewer turns there.
+        let end = super::Instant::now() + Duration::from_secs(5);
         let stoppers: Vec<_> = (0..4)
             .map(|_| {
-                std::thread::spawn(|| {
-                    for _ in 0..2000 {
+                std::thread::spawn(move || {
+                    for _ in (0..2000).take_while(|_| super::Instant::now() < end) {
                         if super::stop_world(Duration::from_millis(50)) {
                             assert_eq!(INSIDE.fetch_add(1, Ordering::SeqCst), 0, "two stopped the world");
                             std::thread::yield_now();

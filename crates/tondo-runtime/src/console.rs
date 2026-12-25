@@ -208,6 +208,8 @@ fn end_part(id: u64, waits: bool) {
     let mut turn = None;
     if waits && out.goes_out(text.as_bytes(), true) {
         drop(out);
+        #[cfg(test)]
+        tests::before_the_turn();
         turn = Some(self::turn());
         out = stdout();
     }
@@ -1085,8 +1087,18 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&buffer), "its last text\n");
     }
 
+    /// Whether those who end a part meet once they read its text, and where.
+    static MEETS: AtomicBool = AtomicBool::new(false);
+    static MEETING: std::sync::Barrier = std::sync::Barrier::new(3);
+
+    pub(super) fn before_the_turn() {
+        if MEETS.load(Ordering::SeqCst) {
+            MEETING.wait();
+        }
+    }
+
     /// Two that end one part, as a task and the end of the program, write its
-    /// last text once. A race, tried many times.
+    /// last text once: both read it, and then ask for the turn.
     #[test]
     fn a_part_that_two_end_is_written_once() {
         const PATH: &str = "console::tests::a_part_that_two_end_is_written_once";
@@ -1095,6 +1107,7 @@ mod tests {
         }
         const ROUNDS: usize = 200;
         testing::ACTIVE.store(true, Ordering::SeqCst);
+        MEETS.store(true, Ordering::SeqCst);
         let (mut reader, writer) = std::io::pipe().unwrap();
         let writer = OwnedFd::from(writer);
         let own = unsafe { OwnedFd::from_raw_fd(libc::dup(1)) };
@@ -1109,17 +1122,11 @@ mod tests {
         for round in 0..ROUNDS {
             stdout().region.push((7, format!("text {round}")));
             let held = turn();
-            let begin = std::sync::Barrier::new(3);
             std::thread::scope(|scope| {
                 for _ in 0..2 {
-                    scope.spawn(|| {
-                        begin.wait();
-                        end_part(7, true);
-                    });
+                    scope.spawn(|| end_part(7, true));
                 }
-                begin.wait();
-                // Room for both to come to the turn; it proves the same without.
-                (0..100).for_each(|_| std::thread::yield_now());
+                MEETING.wait();
                 drop(held);
             });
         }
