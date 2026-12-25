@@ -3,7 +3,10 @@
 //! a model gives them on its input, one a line, and with `--json` reads
 //! each answer and each event as a line of JSON.
 
+use crate::diag::Diagnostics;
+use crate::lexer::{self, CommandPiece, Kw, StrPart, Tok};
 use crate::observe::{self, Program, Whose};
+use crate::source::{SourceFile, SourceMap, Span};
 use serde_json::Value;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -2143,6 +2146,32 @@ pub fn compared(first: &Path, second: &Path) -> Result<Value, String> {
     }))
 }
 
+/// The program at the last probe of a recorded run, where `task` ended it:
+/// where it is, its moment, and the origins of the first bindings its line
+/// reads, each found by replays.
+fn end_at(dir: &Path, tick: u64, task: u64) -> Result<(String, Value, Vec<Value>), String> {
+    let mut replaying = Replaying::for_editor(dir.to_path_buf(), PathBuf::new());
+    let (running, mut there) = replaying.start(None, u64::MAX, true)?;
+    let found = (|| {
+        ask(&mut there, &format!("seek {tick}"))?;
+        let stop = there.next_event()?;
+        let at = stop["stopped"]["at"].as_str().unwrap_or_default().to_string();
+        let here = &mut |command: &str| ask(&mut there, command);
+        let held = moment(here)?;
+        let locals = here("locals").unwrap_or_default();
+        let bound = |name: &String| locals["locals"].as_array().is_some_and(|l| l.iter().any(|l| l["name"] == **name));
+        let read = line_text(Path::new(""), &at).map_or(Vec::new(), |text| read_by(&text));
+        let origins = read.iter().filter(|name| bound(name)).take(FOLLOWED).filter_map(|name| {
+            let found = &replaying.origins(here, task, name).ok()?["origins"];
+            Some(serde_json::json!({ "name": name, "why": found["why"], "at": found["at"], "causes": found["causes"] }))
+        });
+        let origins = origins.collect();
+        Ok((at, held, origins))
+    })();
+    running.end();
+    found
+}
+
 /// What a failed run's end can tell without a debugger, for as long as the
 /// copies that hold it last and after: where it ended, what every frame held
 /// there, and where what its last line reads came from. Written to
@@ -2152,16 +2181,7 @@ pub fn write_report(dir: &Path) -> Result<PathBuf, String> {
     let trail = trail_of(dir)?;
     let last = trail.iter().filter_map(|(&task, lines)| lines.last().map(|line| (line.0, task))).max();
     let (tick, task) = last.ok_or("the end of the run has no lines of the program")?;
-    let (at, there) = look_at(dir, tick)?;
-    let read = line_text(Path::new(""), &at).map_or(Vec::new(), |text| read_by(&text));
-    let origins: Vec<Value> = read
-        .iter()
-        .take(FOLLOWED)
-        .filter_map(|name| {
-            let found = origins_at(dir, tick, task, name)?;
-            Some(serde_json::json!({ "name": name, "why": found["why"], "at": found["at"], "causes": found["causes"] }))
-        })
-        .collect();
+    let (at, there, origins) = end_at(dir, tick, task)?;
     let report =
         serde_json::json!({ "task": task, "tick": tick, "at": at, "frames": there["frames"], "origins": origins });
     let mut text = format!("the run ended in task {task}, at {at} (probe {tick})\n");
@@ -2302,43 +2322,58 @@ fn line_text(root: &Path, at: &str) -> Option<String> {
     text.lines().nth(line.parse::<usize>().ok()?.checked_sub(1)?).map(String::from)
 }
 
-/// The names a line of code reads, as its text has them: what follows an
-/// assignment's `=`, and its target too in a compound one, as `+=`; all of
-/// a line that assigns nothing. A name after a `.`, a field's or a
-/// method's, or before a `(`, a function's, is not one.
+/// The names a line of code reads: what follows an assignment's `=`, and its
+/// target too in a compound one, as `+=`; all of a line that assigns nothing. A
+/// name after a `.`, a field's or a method's, or before a `(`, a function's, is
+/// not one, nor is a word of a text or of a comment; what a text or a command
+/// has in braces is code.
 fn read_by(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let mut from = 0;
-    for (i, &byte) in bytes.iter().enumerate() {
-        let (before, after) = (i.checked_sub(1).map_or(b' ', |b| bytes[b]), bytes.get(i + 1).copied().unwrap_or(b' '));
-        if byte == b'=' && !matches!(after, b'=' | b'>') && !matches!(before, b'=' | b'!' | b'<' | b'>') {
-            from = if matches!(before, b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^') { 0 } else { i + 1 };
-            break;
-        }
-    }
+    let mut sources = SourceMap::default();
+    let index = sources.add(Path::new("line"), text.to_string());
     let mut names = Vec::new();
-    let rest = &text[from..];
-    let mut at = 0;
-    let chars: Vec<(usize, char)> = rest.char_indices().collect();
-    while at < chars.len() {
-        let (start, c) = chars[at];
-        if !(c.is_alphabetic() || c == '_') {
-            at += 1;
-            continue;
-        }
-        let mut end = at;
-        while end < chars.len() && (chars[end].1.is_alphanumeric() || chars[end].1 == '_') {
-            end += 1;
-        }
-        let word = &rest[start..chars.get(end).map_or(rest.len(), |&(i, _)| i)];
-        let after = rest[chars.get(end).map_or(rest.len(), |&(i, _)| i)..].trim_start();
-        let dotted = rest[..start].ends_with('.');
-        if !dotted && !after.starts_with('(') && !names.iter().any(|n| n == word) {
-            names.push(word.to_string());
-        }
-        at = end;
-    }
+    names_in(sources.file(index), None, &mut names);
     names
+}
+
+/// `read_by` of a line, or of `range` of it, the code in the braces of a text.
+fn names_in(line: &SourceFile, range: Option<Span>, names: &mut Vec<String>) {
+    // A line that is part of a longer statement may not read as one.
+    let mut tokens = lexer::lex(line, range, &mut Diagnostics::default());
+    if let Some(assigned) = tokens.iter().position(|token| token.tok == Tok::Eq) {
+        tokens.drain(..=assigned);
+    }
+    let within = |parts: &[StrPart], names: &mut Vec<String>| {
+        for part in parts {
+            if let StrPart::Expr(code, _) = part {
+                names_in(line, Some(*code), names);
+            }
+        }
+    };
+    for (at, token) in tokens.iter().enumerate() {
+        match &token.tok {
+            Tok::Ident(name) => {
+                let dotted = at > 0 && tokens[at - 1].tok == Tok::Dot;
+                let called = tokens.get(at + 1).is_some_and(|next| next.tok == Tok::LParen);
+                if !dotted && !called && !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+            // A binding too, though a word of the language.
+            Tok::Kw(Kw::SelfValue) if !names.iter().any(|name| name == "self") => names.push("self".into()),
+            Tok::Str(parts) => within(parts, names),
+            Tok::Command(pieces) => {
+                for piece in pieces {
+                    if let CommandPiece::Word(parts, spread, _) = piece {
+                        within(parts, names);
+                        if spread.is_some() {
+                            names_in(line, *spread, names);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The answer to a command, or the error it is.
@@ -2816,6 +2851,23 @@ mod tests {
     use std::io::{BufRead, Write};
     use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::process::ExitStatusExt;
+
+    /// The names of a line are its code's: no word of a text or of a comment,
+    /// whose origins a report would look for in replays of the whole run.
+    #[test]
+    fn a_line_reads_the_names_of_its_code() {
+        for (line, names) in [
+            (r#"    panic("the end")"#, &[][..]),
+            (r#"panic("the {turns} of {kept.first(at)}") // the end"#, &["turns", "kept", "at"]),
+            (r#"let end = turns + other.field"#, &["turns", "other"]),
+            (r#"end += turns"#, &["end", "turns"]),
+            (r#"if end == turns { "a = {n:>3}" } else { f(x: n) }"#, &["end", "turns", "n", "x"]),
+            (r#"self.items[at + self.count]"#, &["self", "at"]),
+            (r#"let said = $(git log -n {count} {...rest}).text()"#, &["count", "rest"]),
+        ] {
+            assert_eq!(read_by(line), names, "{line}");
+        }
+    }
 
     /// A copy that says it is at another probe than the one it was taken at
     /// is refused, and the replay it forked ends; one at its probe is taken.

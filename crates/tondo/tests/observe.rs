@@ -14626,6 +14626,44 @@ fn a_replay_ended_by_a_signal_ends_its_copies() {
     assert!(held.iter().all(|&pid| in_groups(held).contains(&pid)), "a held copy went");
 }
 
+/// The report of a run that failed says where the bindings its last line reads
+/// came from, and not one whose name is a word of a text there: it looked for
+/// each word, in replays of all that the recording held.
+#[test]
+fn a_report_follows_the_code_of_the_last_line() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("report-words");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console
+
+fn main() {
+    let end = 5
+    var turns = 0
+    for n in 0..100 {
+        turns += n
+    }
+    console.println(\"{end}\")
+    panic(\"the end, {turns}\")
+}
+";
+    std::fs::write(dir.join("words.to"), source).unwrap();
+    // Longer than the run, which is kept whole.
+    let mut ran = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let ran = ran.args(["run", "--record", "words", "--last", "1h", "words.to"]).current_dir(&dir).output().unwrap();
+    assert!(!ran.status.success());
+    let report = std::fs::read_to_string(dir.join("words/report.txt")).unwrap();
+    assert!(report.contains("the run ended in task 1, at words.to:10 in main"), "{report}");
+    assert!(report.contains("  end = 5\n") && report.contains("  turns = 4950\n"), "{report}");
+    assert!(
+        report.contains("where `turns` came from: `turns` became 4950 on this line, at words.to:7 in main"),
+        "{report}"
+    );
+    assert!(!report.contains("where `end` came from"), "{report}");
+}
+
 #[test]
 fn a_recording_keeps_the_end_of_a_run() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
