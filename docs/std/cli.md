@@ -52,8 +52,9 @@ error: unknown option `--port`; did you mean `--target`?
   `@cli.Argument` a positional argument. `Bool` is a flag, `T?` is optional,
   `Array[T]` repeats, an enum without data is a choice, and a
   `time.Duration` is written `30s` or `1m30s`.
-- A field's default is the option's, and the help shows it. `env` names
-  variables of the environment to read before the default.
+- A field's default is the option's, and the help shows it, as `<secret>`
+  when the field or its type is `@secret`. `env` names variables of the
+  environment to read before the default.
 - [`parse`](#parse) reads the program's own arguments, prints the help for
   `-h`, and on a wrong line prints what is wrong and ends with status 2.
   [`parseArgs`](#parseargs) gives the error instead, as above.

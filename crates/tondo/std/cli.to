@@ -263,6 +263,8 @@ type Spec = {
     positional: Bool
     /// `@cli.Rest`: what the command does not read.
     rest: Bool
+    /// `@secret`, or of a secret type: the help hides its default.
+    secret: Bool
     info: __reflect.TypeInfo
 }
 
@@ -294,6 +296,7 @@ fn specsOf(fields: Array[__reflect.FieldInfo]): Array[Spec] {
                 hidden: option.hidden
                 positional: argument.isSome()
                 rest: rest.isSome()
+                secret: field.secret()
                 info: field.typeInfo()
             }
         },
@@ -843,9 +846,14 @@ fn details(spec: Spec): String {
         written = "{written} [{values.variants().map(variant => kebab(variant.name())).join(", ")}]"
     }
     match (spec.default, spec.fallback) {
+        (none, none) => {}
+        // That there is none is no secret, but for a field that is one.
+        (none, some(value)) if not spec.secret and "{value}" == "none" => {
+            written = "{written} [default: none]"
+        }
+        _ if spec.secret or values.secret() => written = "{written} [default: <secret>]"
         (some(value), _) => written = "{written} [default: {value}]"
         (none, some(value)) => written = "{written} [default: {asTyped(value)}]"
-        (none, none) => {}
     }
     if not spec.env.isEmpty() {
         written = "{written} [env: {spec.env.join(", ")}]"

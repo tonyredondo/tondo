@@ -20171,4 +20171,6 @@ record beside it does, and a program that logs a value with a token in it would
 not compile until its author wrote a `Display`, whose first draft is the value.
 
 What reflection gives stays as it was: it reads a value for a program that asked
-for it, and says what is secret (`TypeInfo.secret()`).
+for it, and says what is secret (`TypeInfo.secret()`). What the library shows
+through it asks: `cli.tree` and `table` did, and the help of `cli.parse` does
+now, which wrote the default of a `@secret` option.

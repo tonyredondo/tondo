@@ -344,7 +344,8 @@ fn main() {
 ```
 
 - A field's default is the option's when the line leaves it out, and the
-  help shows it; `@cli.Option(default: "1m")` writes one as the line would.
+  help shows it, as `<secret>` for a `@secret` one;
+  `@cli.Option(default: "1m")` writes one as the line would.
 - `Bool` fields are flags, `T?` optional, `Array[T]` repeated, enums
   without data a choice, `time.Duration` written `30s` or `1m30s`;
   `cli.parse` ends with 2 and the usage on a wrong line,
