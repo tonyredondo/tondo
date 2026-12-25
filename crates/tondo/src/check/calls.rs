@@ -1671,15 +1671,7 @@ impl<'a> Checker<'a> {
     ) -> hir::Expr {
         let ty = receiver.ty;
         let receiver = match signature.receiver {
-            None => {
-                let owner = self.types.display(ty);
-                let message = format!(
-                    "`{}` is an operation of `{owner}` without a receiver: call it as `{owner}.{}(...)`",
-                    method.name, method.name
-                );
-                self.diags.error("E1001", method.span, message);
-                return Self::error_expr(span);
-            }
+            None => return self.no_receiver(ty, method, span),
             Some(mode @ (ast::Mode::Mut | ast::Mode::Var)) => {
                 let receiver_span = receiver.span;
                 let operation = format!("`{}`", method.name);
@@ -1725,6 +1717,15 @@ impl<'a> Checker<'a> {
         } else if let Some(shown) = self.api_name(ty) {
             message = format!("{message}: `tondo api {shown}` shows the methods it has");
         }
+        self.diags.error("E1001", method.span, message);
+        Self::error_expr(span)
+    }
+
+    /// E1001: `method` of `ty`, which has no `self`, where it needs one.
+    fn no_receiver(&mut self, ty: Ty, method: &ast::Ident, span: Span) -> hir::Expr {
+        let (owner, name) = (self.types.display(ty), &method.name);
+        let message =
+            format!("`{name}` is an operation of `{owner}` without a receiver: call it as `{owner}.{name}(...)`");
         self.diags.error("E1001", method.span, message);
         Self::error_expr(span)
     }
@@ -3438,9 +3439,16 @@ impl<'a> Checker<'a> {
                     // value, with the others the function expected.
                     let modes = wanted.clone().filter(|wanted| !wanted.is_empty())?;
                     if let Some(Some((ty, _))) = first
-                        && let Some(refused) = self.another_owner(segments, owner_ty, ty, span)
+                        && !self.takes_owner(owner_ty, ty)
                     {
-                        return Some(refused);
+                        // Not the method that the other type has.
+                        if self.another_owner(segments, owner_ty, ty, span).is_none() {
+                            match self.traits_with(owner_ty, &method.name).is_empty() {
+                                true => self.no_method(owner_ty, method, span),
+                                false => self.no_receiver(owner_ty, method, span),
+                            };
+                        }
+                        return Some(ast::Expr { kind: ast::ExprKind::Error, span });
                     }
                     let name = method.clone();
                     let call = move |mut values: Vec<ast::Expr>, modes: &[ast::Mode]| {

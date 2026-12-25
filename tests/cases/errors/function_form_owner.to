@@ -65,8 +65,9 @@ fn main() {
     console.println("{[(1, 2)].map(Int.display)} {either.map(Pair.display)}")
     console.println("{[Other { x: 1 }].map(Named.area)} {[7].map(Named.area)}")
     console.println("{[7].map(Named.Origin)} {[7].map(Style.size)}")
-    // A name that the type does not have.
+    // A name that the type does not have, whether the other one has it or not.
     console.println("{["1"].map(Int.prase)} {[7].map(Color.Rad)} {[7].map(Float.zero)}")
+    console.println("{[-7].map(Pair.abs)} {applied(Pair.abs, 7)} {["a"].map(Pair.length)}")
 }
 
 // expect-error: E1102 `Pair.display` as a function takes a value of `Pair` first, and here it is given one of `Int`: write `Display.display`
@@ -84,6 +85,9 @@ fn main() {
 // expect-error: E1102 `Named.area` as a function takes a value of `Named` first, and here it is given one of `Int`: write a closure, `(value) { ... }`, that makes the `Named` it takes
 // expect-error: E1102 a function goes here, and `Named.Origin` is of type `Named`
 // expect-error: E1102 a function goes here, and `Style.size` is of type `Int`
-// expect-error: E1001 `String` has no method `prase`
+// expect-error: E1001 `Int` has no method `prase`
 // expect-error: E1001 enum `Color` has no variant `Rad`; did you mean `Red`?
-// expect-error: E1001 `zero` is an operation of `Int` without a receiver: call it as `Int.zero(...)`
+// expect-error: E1001 `zero` is an operation of `Float` without a receiver: call it as `Float.zero(...)`
+// expect-error: E1001 `Pair` has no method `abs`
+// expect-error: E1001 `Pair` has no method `abs`
+// expect-error: E1001 `Pair` has no method `length`

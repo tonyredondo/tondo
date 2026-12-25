@@ -7493,6 +7493,11 @@ name of a trait's method, or `display`, was the method wherever a function was e
 field where that function takes another type first. A constant of a type could not hold a function
 then. The others keep their meaning.
 
+Nor does a name that the type does not have at all: `[-7].map(Pair.abs)` ran the `abs` of the `Int`,
+as only a method that `Pair` has was held to `Pair`. It is now `E1001`, as `pair.abs()` is, with the
+method of `Pair` that it may be a misspelling of: `["1"].map(Int.prase)` asks for `parse`, where it
+said that `String` has no `prase`.
+
 ## Loops over an inclusive range are counted loops
 
 `for n in 1..=upTo` got neither the room for what it pushes, nor four turns at a time, nor the
