@@ -1157,10 +1157,22 @@ impl<'a> Checker<'a> {
     /// productive once some finite value of it can be built from productive
     /// components. A recursive type that never becomes productive is an error.
     pub(super) fn check_productivity(&mut self, declared: &[(&ast::Item, &ast::Ident, AdtId)]) {
+        // What the declared types hold may be of a type declared nowhere here,
+        // as an instance of a generic one.
+        let mut pending: Vec<Ty> = declared.iter().map(|&(_, _, id)| self.types.intern(TyKind::Adt(id))).collect();
+        let (mut seen, mut held) = (HashSet::new(), Vec::new());
+        while let Some(ty) = pending.pop() {
+            if seen.insert(ty) {
+                pending.extend(self.types.inline_components(ty));
+                if let TyKind::Adt(id) = self.types.kind(ty) {
+                    held.push(*id);
+                }
+            }
+        }
         let mut productive: HashSet<AdtId> = HashSet::new();
         loop {
             let before = productive.len();
-            for &(_, _, id) in declared {
+            for &id in &held {
                 if !productive.contains(&id) && self.adt_productive(id, &productive) {
                     productive.insert(id);
                 }

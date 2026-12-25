@@ -1,0 +1,12 @@
+// An instance of a generic type does not make a value finite by itself.
+type Cell[T] = {
+    value: T
+}
+
+type Node = {
+    next: Cell[Node]
+}
+
+fn main() {}
+
+// expect-error: E1107

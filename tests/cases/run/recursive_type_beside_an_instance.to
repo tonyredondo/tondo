@@ -1,0 +1,49 @@
+// A recursive type has a finite value where what stands beside its own is of a
+// generic type's instance, also through another and in a type that holds it.
+import std.console
+
+enum Token[T] {
+    Known(T)
+    Unknown
+}
+
+type Cell[T] = {
+    value: T
+    note: String
+}
+
+type Node = {
+    next: Node?
+    token: Token[String]
+}
+
+enum Tree {
+    Leaf(Cell[Cell[Int]])
+    Branch(Tree, Token[Int], Tree)
+}
+
+fn total(tree: Tree): Int {
+    match tree {
+        Leaf(cell) => cell.value.value
+        Branch(left, Known(n), right) => total(left) + n + total(right)
+        Branch(left, Unknown, right) => total(left) + total(right)
+    }
+}
+
+fn leaf(n: Int): Tree {
+    Tree.Leaf(Cell { value: Cell { value: n, note: "in" }, note: "out" })
+}
+
+fn main() {
+    let node = Node { next: Node { next: none, token: Token.Unknown }, token: Token.Known("one") }
+    match node.token {
+        Known(text) => console.println(text)
+        Unknown => console.println("none")
+    }
+    console.println(
+        "{total(Tree.Branch(leaf(1), Token.Known(2), Tree.Branch(leaf(3), Token.Unknown, leaf(4))))}",
+    )
+}
+
+// expect-stdout: one
+// expect-stdout: 10
