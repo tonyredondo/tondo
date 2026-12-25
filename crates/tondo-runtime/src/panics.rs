@@ -785,31 +785,53 @@ pub(crate) fn expression(code: u64, addresses: &[u64]) -> Result<String, String>
 /// `defer`, and no more here: the task is at a line that waits for nothing, and
 /// stops where it would have without a tool.
 pub(crate) fn evaluated<T>(evaluate: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let (before, cleans) =
-        task().map(|task| (task.unwinding.take(), std::mem::take(&mut task.paused))).unwrap_or_default();
+    let before = evaluates();
+    let said = evaluate();
+    match evaluated_failed(before) {
+        Some(why) => Err(why),
+        None => said,
+    }
+}
+
+/// What the running task was at before a tool's code ran on it: what it unwinds
+/// from, the cleanups it is in, and whether it ran such code already.
+type Before = (Option<Box<Record>>, Vec<Option<Box<Record>>>, bool);
+
+fn evaluates() -> Before {
+    let before = task().map(|task| {
+        let ran = task.shows(crate::tasks::EVALUATES, true);
+        (task.unwinding.take(), std::mem::take(&mut task.paused), ran)
+    });
     crate::tasks::defer_starts();
     tondo_rt_recover_enter();
-    let mut said = evaluate();
-    let Some(task) = task() else { return said };
+    before.unwrap_or_default()
+}
+
+/// The tool's code ended, and the task is as it was: why it gave nothing, when
+/// something ended it.
+fn evaluated_failed((unwinding, cleans, ran): Before) -> Option<String> {
+    let task = task()?;
+    task.shows(crate::tasks::EVALUATES, ran);
     let of_a_task = task.recovers.pop().and_then(|recovering| recovering.owner?.close());
-    if crate::tasks::tools_code_ends(task) {
-        said = Err("its task was cancelled, which ends its waits".into());
-    }
+    let cancelled = crate::tasks::tools_code_ends(task);
     calm(task);
     task.paused = cleans;
-    if let Some(record) = task.unwinding.take() {
+    let ended = task.unwinding.take();
+    task.unwinding = unwinding;
+    if let Some(record) = ended {
         crate::tasks::attend(false);
-        said = Err(match record.deadline {
+        let why = match record.deadline {
+            Some(PAST_ALL) => record.panic.message.clone(),
             Some(_) => "the deadline of a `within` around it passed while it waited".into(),
-            None if record.panic.code.is_empty() => record.panic.message.clone(),
             None => record.panic.headline(),
-        });
+        };
         waits_again(task, record);
-    } else if let Some(record) = of_a_task {
-        said = Err(record.panic.headline());
+        return Some(why);
     }
-    task.unwinding = before;
-    said
+    match of_a_task {
+        Some(record) => Some(record.panic.headline()),
+        None => cancelled.then(|| "its task was cancelled, which ends its waits".into()),
+    }
 }
 
 /// A panic that a task of a `recover` around delivered, and that what a tool ran
@@ -932,6 +954,10 @@ pub extern "C" fn tondo_rt_unwinding() -> u8 {
     u8::from(task.unwinding.is_some())
 }
 
+/// The level of no `within`: what unwinds to it passes every `recover` and every
+/// `within`, up to `evaluated`.
+const PAST_ALL: usize = usize::MAX;
+
 /// The running task unwinds from here with no panic: from a `deadline`, or as
 /// what a tool has it run cannot go on, `message` says why.
 fn unwinds_untold(task: &mut Task, deadline: Option<usize>, message: String) {
@@ -942,14 +968,29 @@ fn unwinds_untold(task: &mut Task, deadline: Option<usize>, message: String) {
     crate::tasks::attend(true);
 }
 
-/// A breakpoint's condition comes to a wait in a run that is recorded or
-/// replayed. It fails there: what other tasks did meanwhile would be of no
-/// recording, as the condition's own calls are not.
+/// What a tool has the running task run ends here, for `why`, and the task goes
+/// on as it was.
 #[cold]
-pub(crate) fn condition_waits(task: &mut Task) {
+pub(crate) fn evaluated_fails(task: &mut Task, why: String) {
     if task.unwinding.is_none() {
-        unwinds_untold(task, None, "it waits, which it cannot in a run that is recorded or replayed".into());
+        unwinds_untold(task, Some(PAST_ALL), why);
     }
+}
+
+/// Whether the running task runs a breakpoint's condition in a run that is
+/// recorded or replayed, where it cannot do `what`, and fails: what other tasks
+/// did meanwhile would be of no recording, as the condition's own calls are not.
+#[inline(always)]
+pub(crate) fn alone_cannot(what: &'static str) -> bool {
+    crate::replay::on() && fails_alone(what)
+}
+
+#[cold]
+#[inline(never)]
+fn fails_alone(what: &'static str) -> bool {
+    let Some(task) = task().filter(|task| task.is_showing(crate::tasks::ALONE)) else { return false };
+    evaluated_fails(task, format!("it {what}, which it cannot in a run that is recorded or replayed"));
+    true
 }
 
 /// A wait that a passed deadline or a `recover`'s alarm ended, in a native

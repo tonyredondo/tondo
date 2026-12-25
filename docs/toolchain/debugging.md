@@ -616,8 +616,9 @@ A live build, `tondo run --live`, goes one step further: at a stop,
 `reload` changes the program's code to what is in the files now, and the
 session goes on with its state. A breakpoint's condition there is compiled,
 and may call the program's functions, also those that wait. While a run is
-recorded or replayed, a condition that waits fails: the other tasks would run
-meanwhile, in an order that the recording does not have.
+recorded or replayed, a condition that waits, or that starts a task or a
+process, fails: the other tasks would run meanwhile, in an order that the
+recording does not have.
 
 For a program that should not be stopped at all, the next chapter:
 [A running program](observing.md).

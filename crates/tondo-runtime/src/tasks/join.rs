@@ -331,6 +331,9 @@ pub unsafe extern "C" fn tondo_rt_spawn(
     show: Option<Show>,
 ) -> *mut JoinObject {
     start_workers();
+    if crate::panics::alone_cannot("starts a task") {
+        return unsafe { never_started(body, size, align, release, visit, failed, show) };
+    }
     // A place of every limit around it, which may wait (11.17), in a
     // program that made one.
     let places = if limits::USED.load(Ordering::Relaxed) {
@@ -386,6 +389,32 @@ pub unsafe extern "C" fn tondo_rt_spawn(
     enqueue(task);
     may_switch();
     join
+}
+
+/// The `Join` of a task that is not started, as one that ended without having
+/// run: nothing waits for it, nor has a value of it.
+#[cold]
+unsafe fn never_started(
+    body: *mut u8,
+    size: usize,
+    align: usize,
+    release: Option<Release>,
+    visit: Option<Visit>,
+    failed: i8,
+    show: Option<Show>,
+) -> *mut JoinObject {
+    unsafe {
+        (*current()).detaching = false;
+        crate::tondo_rt_fn_release(body.cast());
+        let join = new_join(size, align, release, visit, failed, show) as *mut JoinObject;
+        left_out(&mut *join);
+        (*join).done = true;
+        *(*join).holders.get_mut() = 1;
+        if visit.is_some() {
+            cycles::remember(join as *const u8, Kind::Join);
+        }
+        join
+    }
 }
 
 /// The block of a new task, with its join and no task in it yet, held once
@@ -912,7 +941,9 @@ pub unsafe extern "C" fn tondo_rt_join_wait_timeout(join: *mut JoinObject, out: 
 /// `job.cancel()`: cancels the task and waits until it is done.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_join_cancel(join: *mut JoinObject) {
-    unsafe { cancel_join(join) }
+    if !crate::panics::alone_cannot("cancels a task") {
+        unsafe { cancel_join(join) }
+    }
 }
 
 #[unsafe(no_mangle)]

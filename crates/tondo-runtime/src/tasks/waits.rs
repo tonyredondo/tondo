@@ -191,7 +191,7 @@ impl Wait {
         let task = unsafe { &mut *self.task };
         tools::note(|| "b\n".to_string());
         if task.is_showing(ALONE) && self.claim_own(CANCELLED) {
-            crate::panics::condition_waits(task);
+            crate::panics::alone_cannot("waits");
             return CANCELLED;
         }
         // The deadline of a `within` ends the wait when it passes, as a

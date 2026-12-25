@@ -574,6 +574,9 @@ fn sink(out: Output, stage: Option<usize>, running: &mut Running, standard: usiz
 
 /// Starts every stage of a plan, connected by pipes.
 fn spawn(plan: &PlanObject, defaults: Defaults) -> std::io::Result<Running> {
+    if super::panics::alone_cannot("starts a process") {
+        return Err(std::io::ErrorKind::Other.into());
+    }
     let stages = &plan.stages;
     let mut running = Running {
         children: Vec::new(),

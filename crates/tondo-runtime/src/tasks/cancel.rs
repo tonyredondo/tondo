@@ -251,10 +251,13 @@ pub extern "C" fn tondo_rt_cancel_return() {
 /// about to be, by the end of the program or of a library's runtime. One
 /// that is not, as a task a `defer` started since, or one whose task was
 /// cancelled by its number, is cancelled here: the code after the wait has
-/// no value to go on with.
+/// no value to go on with. Where that is a tool's, only it ends.
 #[cold]
 pub(crate) fn given_nothing() {
     let Some(task) = (unsafe { current().as_mut() }) else { return };
+    if task.is_showing(EVALUATES) {
+        return crate::panics::evaluated_fails(task, "it waits for a task that ended with no value".into());
+    }
     if !task.cancelled.load(Ordering::Acquire) {
         unsafe { cancel_always(task) };
     }

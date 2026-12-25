@@ -127,7 +127,8 @@ compiled instead, and may call the program's functions:
 panics, does not hold, and the debugger says so the first time. One may wait,
 and the other tasks go on. A cancel or a deadline ends that wait and the
 condition fails, and the program stops where it would have without it. In a
-recorded run and in its replay, one that waits fails.
+recorded run and in its replay, one that waits, or that starts a task or a
+process, fails.
 `watch` stops on the line after the one that
 changed the value, in its frame or a call it makes; `catch error` stops
 where an error starts, a `fail` or a `?` on what the standard library

@@ -4698,12 +4698,15 @@ fn a_call_past_a_deadline_says_so_and_cuts_no_line() {
     assert_eq!(printed, ["first", "second", "true"]);
 }
 
-const CONDITION_REPLAYED: &str = r#"import std.console
+const CONDITION_ALONE: &str = r#"import std.console
+import std.env
+import std.fs
+import std.process
 import std.time
 
 fn waits(n: Int): Bool {
     time.sleep(time.milliseconds(5))
-    n == 9
+    n >= 0
 }
 
 fn same(n: Int): Int {
@@ -4712,33 +4715,91 @@ fn same(n: Int): Int {
 
 fn starts(n: Int): Bool {
     let job = spawn same(n)
-    job.wait() == 9
+    job.wait() == n
 }
 
-fn work(name: String) {
+fn detaches(n: Int): Bool {
+    _ = spawn detached same(n)
+    n >= 0
+}
+
+fn gathers(n: Int): Bool {
+    let jobs = [n, n + 1].map(i => spawn same(i))
+    jobs.wait().length() == 2
+}
+
+fn catches(n: Int): Bool {
+    let slept = recover { waits(n) }
+    let done = recover { starts(n) }
+    slept.isErr() and done.isErr()
+}
+
+fn runs(n: Int): Bool {
+    let ran = recover { process.command("true").status() }
+    n >= 0 and (ran.isErr() or ran.isOk())
+}
+
+fn work(name: String, _long: Join[Unit]) {
     for i in 0..4 {
         time.sleep(time.milliseconds(3))
         console.println("{name} {i} {time.utcNow()}")
     }
 }
 
+/// Under a debugger attached to it, until the test wrote `name`.
+fn until(name: String) {
+    for fs.exists("attached") and not fs.exists(name) {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
 fn main() {
-    let all = ["a", "b", "c"].map(name => spawn work(name))
+    if fs.exists("attached") {
+        console.println("{env.processId()}")
+    }
+    until("go")
+    let all = ["a", "b", "c"].map(name => spawn work(name, spawn time.sleep(time.milliseconds(60))))
     all.wait()
-    console.println("{waits(1)} {starts(1)}")
+    until("told")
+    if fs.exists("never") {
+        console.println("{waits(1)} {starts(1)} {detaches(1)} {gathers(1)} {catches(1)} {runs(1)}")
+    }
 }
 "#;
 
-/// In a replay a condition that waits fails, told once, and the replay prints
-/// what the run did: no other task runs meanwhile, whose calls would not be the
-/// recording's. One that waits for a task that it started cannot fail there, and
-/// the replay stops and says why.
-#[test]
-fn a_condition_that_waits_leaves_a_replay_as_the_run_was() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-condition-replayed");
+/// Conditions that hold at each line if they come to their end, and what of
+/// them a run that is recorded or replayed refuses.
+const ALONE: [(&str, &str); 7] = [
+    ("waits(i)", "waits"),
+    ("starts(i)", "starts a task"),
+    ("detaches(i)", "starts a task"),
+    ("gathers(i)", "starts a task"),
+    ("catches(i)", "waits"),
+    ("runs(i)", "starts a process"),
+    ("[_long.cancel()].length() == 1", "cancels a task"),
+];
+
+/// What the debugger logs of a condition that such a run refuses, once.
+fn refused(what: &str) -> String {
+    format!("the condition of breakpoint 1 failed: it {what}, which it cannot in a run that is recorded or replayed")
+}
+
+/// A directory with the program of those conditions.
+fn alone_in(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("again.to"), CONDITION_REPLAYED).unwrap();
+    std::fs::write(dir.join("again.to"), CONDITION_ALONE).unwrap();
+    dir
+}
+
+/// In a replay a condition that waits, or starts something, fails, told once,
+/// also where a `recover` of its own is around: no other task runs meanwhile,
+/// whose calls would not be the recording's, and the replay prints what the run
+/// did.
+#[test]
+fn a_condition_that_waits_leaves_a_replay_as_the_run_was() {
+    let dir = alone_in("debug-condition-replayed");
     let run = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["run", "--record", "rec", "again.to"])
         .current_dir(&dir)
@@ -4747,21 +4808,111 @@ fn a_condition_that_waits_leaves_a_replay_as_the_run_was() {
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     let run = String::from_utf8_lossy(&run.stdout);
     let recorded: Vec<&str> = run.lines().collect();
-    let line = line_of(CONDITION_REPLAYED, "{time.utcNow()}");
-    let replayed = |condition: &str| {
+    assert_eq!(recorded.len(), 12);
+    let line = line_of(CONDITION_ALONE, "{time.utcNow()}");
+    for (condition, what) in ALONE {
         let script = format!("break again.to:{line} if {condition}\ncontinue\n");
-        debugged(&dir, &["--replay", "rec"], "1", &script)
-    };
-    let (told, printed) = replayed("waits(i)");
-    let logged: Vec<&str> = told.iter().filter_map(|l| l["logged"].as_str()).collect();
-    let why = "it waits, which it cannot in a run that is recorded or replayed";
-    assert_eq!(logged, [format!("the condition of breakpoint 1 failed: {why}")]);
-    assert_eq!(printed, recorded);
-    let (told, printed) = replayed("starts(i)");
-    let stops: Vec<&str> = told.iter().filter_map(|l| l["stopped"]["why"].as_str()).collect();
-    let why = "a breakpoint's condition starts a task and waits for it, which the run does not have";
-    assert_eq!(stops.last(), Some(&format!("the replay ends here: {why}").as_str()), "{told:?}");
-    assert!(printed.is_empty(), "{printed:?}");
+        let (told, printed) = debugged(&dir, &["--replay", "rec"], "1", &script);
+        assert_eq!(printed, recorded, "{condition}: {told:?}");
+        let logged: Vec<&str> = told.iter().filter_map(|l| l["logged"].as_str()).collect();
+        assert_eq!(logged, [refused(what)], "{condition}");
+        let stops = told.iter().filter(|l| l["stopped"].is_object()).count();
+        assert_eq!(stops, 1, "{condition}, but at the start: {told:?}");
+    }
+}
+
+/// The same conditions, of a debugger attached to a program that is being
+/// recorded: it goes to its end, and its recording is a run without them.
+#[test]
+fn a_condition_ends_no_program_that_is_recorded() {
+    let line = line_of(CONDITION_ALONE, "{time.utcNow()}");
+    for (index, (condition, what)) in ALONE.into_iter().enumerate() {
+        let dir = alone_in(&format!("debug-condition-recorded-{index}"));
+        std::fs::write(dir.join("attached"), "").unwrap();
+        let mut program = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["run", "--record", "rec", "again.to"])
+            .current_dir(&dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(program.stdout.take().unwrap());
+        let mut pid = String::new();
+        output.read_line(&mut pid).unwrap();
+        let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["debug", "--json", pid.trim()])
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut asks = debugger.stdin.take().unwrap();
+        writeln!(asks, "break again.to:{line} if {condition}").unwrap();
+        let mut told = BufReader::new(debugger.stdout.take().unwrap()).lines().map(Result::unwrap);
+        let set = told.by_ref().find(|l| l.contains("\"breakpoint\"") || l.contains("\"error\"")).unwrap();
+        assert!(set.contains("\"compiled\":true"), "{condition}: {set}");
+        std::fs::write(dir.join("go"), "").unwrap();
+        // It tells what happens while it goes on.
+        writeln!(asks, "continue").unwrap();
+        let line = told.find(|l| l.contains("\"logged\"") || l.contains("\"stopped\"")).unwrap();
+        // The debugger goes, and lets a program that it stopped go on.
+        drop(asks);
+        std::fs::write(dir.join("told"), "").unwrap();
+        let mut printed = String::new();
+        output.read_to_string(&mut printed).unwrap();
+        debugger.wait().unwrap();
+        let ended = program.wait_with_output().unwrap();
+        assert!(ended.status.success(), "{condition}: {}", String::from_utf8_lossy(&ended.stderr));
+        assert_eq!(printed.lines().count(), 12, "{condition}: {printed}");
+        let line: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(line["logged"], refused(what), "{condition}: {line}");
+        let (told, replayed) = debugged(&dir, &["--replay", "rec"], "1", "continue\n");
+        let recorded: Vec<&str> = [pid.trim()].into_iter().chain(printed.lines()).collect();
+        assert_eq!(replayed, recorded, "{condition}: {told:?}");
+    }
+}
+
+const CONDITION_GIVEN_NOTHING: &str = r#"import std.console
+import std.time
+
+fn long(): Int {
+    time.sleep(time.hours(1))
+    7
+}
+
+fn lines(_job: Join[Int]) {
+    console.println("first")
+    console.println("second")
+    time.sleep(time.milliseconds(1))
+    console.println("past its own wait")
+}
+
+fn main() {
+    let job = spawn long()
+    (spawn lines(job)).wait()
+}
+"#;
+
+/// A condition that waits for a job that the debugger cancelled by its number has
+/// no value to go on with: it fails, and the program's task, which waits for no
+/// such job, goes on past its next wait.
+#[test]
+fn a_condition_given_nothing_cancels_no_task_of_the_program() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-condition-nothing");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("nothing.to"), CONDITION_GIVEN_NOTHING).unwrap();
+    let first = line_of(CONDITION_GIVEN_NOTHING, "println(\"first\")");
+    let second = line_of(CONDITION_GIVEN_NOTHING, "println(\"second\")");
+    let script = format!(
+        "break nothing.to:{first}\ncontinue\ncancel 2\nbreak nothing.to:{second} if _job.wait() == 7\ncontinue\n"
+    );
+    let why = "it waits for a task that ended with no value";
+    for workers in ["1", "4"] {
+        let (told, printed) = debugged(&dir, &["--live", "nothing.to"], workers, &script);
+        let logged: Vec<&str> = told.iter().filter_map(|l| l["logged"].as_str()).collect();
+        assert_eq!(logged, [format!("the condition of breakpoint 2 failed: {why}")]);
+        assert_eq!(printed, ["first", "second", "past its own wait"], "{workers} workers");
+    }
 }
 
 /// The number of the line of `source` that holds `text`.

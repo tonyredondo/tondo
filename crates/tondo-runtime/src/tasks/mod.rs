@@ -321,6 +321,9 @@ pub(crate) const FOR_A_TOOL: u8 = 2;
 /// A breakpoint's condition in a run that is recorded or replayed, which no other
 /// task may run beside: its calls are not the program's, and theirs are.
 pub(crate) const ALONE: u8 = 4;
+/// Code of a tool, a condition or a `call`: what fails there is the tool's, and
+/// leaves the task as it was (`panics::evaluated`).
+pub(crate) const EVALUATES: u8 = 8;
 
 impl Task {
     pub(crate) fn is_showing(&self, what: u8) -> bool {

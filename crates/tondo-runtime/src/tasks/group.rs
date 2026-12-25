@@ -376,6 +376,9 @@ unsafe fn group_panic(group: *mut GroupObject, index: usize) -> i64 {
 /// working while another stops.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_group_cancel(group: *mut GroupObject) {
+    if crate::panics::alone_cannot("cancels a task") {
+        return;
+    }
     unsafe {
         let entries = &(*group).entries;
         for entry in entries.iter() {

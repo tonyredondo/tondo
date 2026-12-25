@@ -90,7 +90,7 @@ pub(crate) fn goes_on(left: Duration, wait: Arc<Wait>, index: usize) {
 /// for none (`parked`), and one left behind would wake a worker of the run.
 #[must_use = "a timer of the queue's is noted when its wait ends another way"]
 pub(super) fn add_timer(delay: Duration, wait: Arc<Wait>, index: usize) -> bool {
-    if unsafe { current().as_ref() }.is_some_and(|task| task.is_showing(ALONE)) {
+    if crate::replay::on() && unsafe { current().as_ref() }.is_some_and(|task| task.is_showing(ALONE)) {
         return false;
     }
     if crate::clock::add_timer(delay.as_nanos() as u64, &wait, index) {
