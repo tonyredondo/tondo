@@ -20778,3 +20778,9 @@ after the name of the first import of its module, as before.
 A program that leaned on it stops compiling: E1001 says which import to add,
 the one another file has with its `as` too, for a value and now for a type,
 and `tondo fix` writes it.
+
+So does one with `import std.time` twice in a file, which compiled: the second
+is E1002, as it was for a module written in Tondo, and `tondo fix` takes its
+line out. Two modules by one name in a file are the same error whichever comes
+first, where one that the compiler implements could go unsaid before one that
+it does not, which took the name.

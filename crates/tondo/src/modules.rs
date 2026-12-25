@@ -103,6 +103,7 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
         for (file, _) in &module.files {
             let mut aliases = HashMap::new();
             let mut hosted = HashMap::new();
+            let mut named = HashMap::new();
             for import in &file.imports {
                 let path: Vec<&str> = import.path.iter().map(|i| i.name.as_str()).collect();
                 let alias = import.alias.as_ref().unwrap_or(import.path.last().unwrap());
@@ -128,10 +129,8 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
                     packages.iter().position(|p| p.name == "std").and_then(|std| by_path.get(&(std, path.join("."))));
                 if let Some(&target) = written {
                     // A standard module written in Tondo.
-                    if aliases.insert(alias.name.clone(), target).is_some() {
-                        let message = format!("`{}` is imported twice in this file", alias.name);
-                        diags.error("E1002", alias.span, message);
-                    }
+                    import.named_once(&mut named, diags);
+                    aliases.insert(alias.name.clone(), target);
                     edges[index].push((target, import.span));
                     continue;
                 }
@@ -146,10 +145,8 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
                         let alias = Some(Ident { name: name.clone(), span: alias.span });
                         std_imports.push(Import { alias, ..import.clone() });
                     }
-                    if hosted.insert(alias.name.clone(), name).is_some() || aliases.contains_key(&alias.name) {
-                        let message = format!("`{}` is imported twice in this file", alias.name);
-                        diags.error("E1002", alias.span, message);
-                    }
+                    import.named_once(&mut named, diags);
+                    hosted.insert(alias.name.clone(), name);
                     continue;
                 }
                 // The first segment names this package or a dependency.
@@ -206,10 +203,8 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
                     diags.error("E1801", import.span, message);
                     continue;
                 }
-                if aliases.insert(alias.name.clone(), target).is_some() {
-                    let message = format!("`{}` is imported twice in this file", alias.name);
-                    diags.error("E1002", alias.span, message);
-                }
+                import.named_once(&mut named, diags);
+                aliases.insert(alias.name.clone(), target);
                 edges[index].push((target, import.span));
             }
             per_file.push(aliases);
@@ -498,6 +493,23 @@ fn report_cycles(modules: &[ModuleSource], edges: &[Vec<(usize, Span)>], diags: 
 impl Import {
     pub(crate) fn alias_name(&self) -> &str {
         &self.alias.as_ref().unwrap_or(self.path.last().unwrap()).name
+    }
+
+    /// Reports the import when another of its file, in `named`, has its name:
+    /// of the same module, this line says nothing more and goes.
+    fn named_once(&self, named: &mut HashMap<String, String>, diags: &mut Diagnostics) {
+        let alias = self.alias.as_ref().unwrap_or(self.path.last().unwrap());
+        let path = self.path_text();
+        let Some(first) = named.insert(alias.name.clone(), path.clone()) else { return };
+        if first != path {
+            let message = format!(
+                "`{}` is imported twice in this file, as `{first}` and as `{path}`: import one of them `as` another name",
+                alias.name
+            );
+            return diags.error("E1002", alias.span, message);
+        }
+        diags.error("E1002", alias.span, format!("`{}` is imported twice in this file: remove this line", alias.name));
+        diags.fix("remove the second import", true, vec![(self.line, String::new())]);
     }
 
     fn path_text(&self) -> String {

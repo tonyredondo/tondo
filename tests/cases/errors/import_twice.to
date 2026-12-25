@@ -1,0 +1,22 @@
+import std.console
+import std.json
+import std.json
+import std.time
+import std.time
+import std.sync as cells
+import std.url as cells
+import std.regex as marks
+import std.env as marks
+
+fn main() {
+    console.println("{time.seconds(1)} {json.encode(1)}")
+    _ = cells.parse("/")
+    _ = marks.Regex.compile("a")
+}
+
+// A file imports a module once, and gives each name to one, whether the
+// module is written in Tondo or the compiler implements it.
+// expect-error: E1002 `json` is imported twice in this file: remove this line
+// expect-error: E1002 `time` is imported twice in this file: remove this line
+// expect-error: E1002 `cells` is imported twice in this file, as `std.sync` and as `std.url`: import one of them `as` another name
+// expect-error: E1002 `marks` is imported twice in this file, as `std.regex` and as `std.env`: import one of them `as` another name

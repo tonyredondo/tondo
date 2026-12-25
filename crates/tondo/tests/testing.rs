@@ -1989,6 +1989,19 @@ fn fix_writes_the_first_import_of_a_script() {
     assert_eq!((stdout.as_str(), status), ("hi\n", 0), "{stderr}");
 }
 
+/// A module that a file imports twice by one name loses its second import.
+#[test]
+fn fix_takes_out_a_second_import() {
+    let dir = project("second-import", "");
+    let script = dir.join("hello.to");
+    let imports = "import std.console\nimport std.json\nimport std.time\n";
+    let body = "\nconsole.println(\"{time.seconds(1)} {json.encode(1)}\")\n";
+    std::fs::write(&script, format!("{imports}import std.time\nimport std.json\n{body}")).unwrap();
+    let (stdout, stderr, status) = tondo(&dir, &["fix", "hello.to"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert_eq!(std::fs::read_to_string(&script).unwrap(), format!("{imports}{body}"));
+}
+
 /// What a package declares is reached by its name whatever kind it is, a
 /// type called as one of the prelude's too.
 #[test]
