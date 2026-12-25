@@ -10562,11 +10562,14 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     std::fs::create_dir_all(dir.join("dumps")).unwrap();
     std::fs::create_dir_all(dir.join("small")).unwrap();
     // It grows until the file `enough` is there; its rounds only bound a hang.
+    // It says that it does with the file `growing`, as a slow machine may take
+    // any number of dumps before `main`.
     let program = "import std.console\nimport std.fs\nimport std.time\n\nfn main() {\n    \
         var kept: Array[String] = []\n    \
         for round in 0..12000 {\n        for i in 0..400 {\n            \
         kept.push(\"value {round} {i} with more text in it, as a cache that never lets go of what it holds\")\n        \
-        }\n        if fs.exists(\"enough\") {\n            break\n        }\n        \
+        }\n        if round == 2 {\n            _ = fs.writeText(\"growing\", \"\")\n        }\n        \
+        if fs.exists(\"enough\") {\n            break\n        }\n        \
         time.sleep(time.milliseconds(10))\n    }\n    console.println(\"{kept.length()}\")\n}\n";
     std::fs::write(dir.join("leaks.to"), program).unwrap();
     let tondo_bin = env!("CARGO_BIN_EXE_tondo");
@@ -10582,16 +10585,23 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
         leaks.env("TONDO_HEAP_RATE", "16384");
         Started::new(leaks.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
     };
+    // The dumps that came once the program had said that it was under way.
+    let since = |dumps: &str, file: &str| {
+        until(&format!("the file `{file}`"), || dir.join(file).exists().then_some(()));
+        let before = dumps_in(&dir.join(dumps));
+        let dumps = dir.join(dumps);
+        move || dumps_in(&dumps).into_iter().filter(|dump| !before.contains(dump)).collect::<Vec<_>>()
+    };
     let child = leaks("dumps", "every=200ms,keep=100");
-    // The first dump says it is well under way.
-    until("the first dump", || (!dumps_in(&dir.join("dumps")).is_empty()).then_some(()));
+    let came = since("dumps", "growing");
     let pid = child.id().to_string();
     assert!(common::command("kill").args(["-QUIT", &pid]).status().unwrap().success());
     // It goes on, until there are the dump it was asked for and, of those it
     // takes by itself, the three a trend takes and one more, as the first may
-    // come before `main`: a slow machine takes seconds for each.
+    // have been taken before `main` and written now: a slow machine takes
+    // seconds for each.
     until("the dump asked for and four more", || {
-        let dumps = dumps_in(&dir.join("dumps"));
+        let dumps = came();
         let asked = dumps.iter().filter(|d| d.to_string_lossy().contains("-quit-")).count();
         (asked == 1 && dumps.len() >= 5).then_some(())
     });
@@ -10629,8 +10639,10 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     let first = trend["memory"][0]["place"].as_str().unwrap_or_else(|| panic!("{trend}"));
     assert!(first.contains("leaks.to:9"), "{trend}");
     // Tasks left behind pile up in one place too.
-    let piling = "import std.console\nimport std.time\n\nfn forgotten() {\n    time.sleep(time.seconds(60))\n}\n\n\
-        fn pile() {\n    for true {\n        spawn detached forgotten()\n        \
+    let piling = "import std.console\nimport std.fs\nimport std.time\n\n\
+        fn forgotten() {\n    time.sleep(time.seconds(60))\n}\n\n\
+        fn pile() {\n    _ = fs.writeText(\"piling\", \"\")\n    \
+        for true {\n        spawn detached forgotten()\n        \
         time.sleep(time.milliseconds(20))\n    }\n}\n\n\
         fn main() {\n    spawn detached pile()\n    _ = console.readLine()\n}\n";
     std::fs::write(dir.join("piles.to"), piling).unwrap();
@@ -10640,6 +10652,7 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     std::fs::create_dir_all(dir.join("piled")).unwrap();
     let mut child = Started::new(
         common::command(dir.join("piles"))
+            .current_dir(&dir)
             .env("TONDO_DUMP", dir.join("piled"))
             .env("TONDO_DUMP_WHEN", "every=300ms,keep=100")
             .stdin(Stdio::piped())
@@ -10647,14 +10660,14 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
             .unwrap(),
     );
     // They pile up until there are the three dumps a trend takes, and one
-    // more as the first may come before `main`: a slow machine takes seconds
-    // for each.
-    until("four dumps of the pile", || (dumps_in(&dir.join("piled")).len() >= 4).then_some(()));
+    // more, as above.
+    let came = since("piled", "piling");
+    until("four dumps of the pile", || (came().len() >= 4).then_some(()));
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
     let trend = tondo(&["dump", "trend", dir.join("piled").to_str().unwrap(), "--json"]);
     let place = trend["tasks"]["piling"][0]["place"].as_str().unwrap_or_else(|| panic!("{trend}"));
-    assert!(place.contains("piles.to:5 in forgotten"), "{trend}");
+    assert!(place.contains("piles.to:6 in forgotten"), "{trend}");
     // A kind of request that takes longer from dump to dump, whichever its
     // numbers; the one that does not stays out.
     std::fs::create_dir_all(dir.join("slow")).unwrap();
