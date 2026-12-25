@@ -1,7 +1,8 @@
 // A task cancelled as it starts a call through an interceptor, which runs in a
-// task of its own, leaves no call behind (11.15): cancelled before, the
-// interceptor does not run; cancelled as the interceptor takes its time, the
-// call that it makes then ends, and with it the interceptor's wait.
+// task of its own, leaves no call behind (11.15): cancelled before, or past the
+// limit of its `within`, the interceptor does not run; cancelled as the
+// interceptor takes its time, the call that it makes then ends, and with it the
+// interceptor's wait.
 // expect-stdout: cancelled meanwhile: ended by the caller
 // expect-stdout: runs of the interceptor: 1
 import std.console
@@ -65,12 +66,19 @@ fn main() {
         time.sleep(time.milliseconds(1))
     }
     before.cancel()
+    _ =
+        within time.milliseconds(1) {
+            // Time is what is under test: a computation goes past the limit.
+            let begun = time.now()
+            for begun.elapsed() < time.milliseconds(20) {}
+            starts(link)
+        }
     let meanwhile = spawn starts(link)
     _ = entered.receive()
     meanwhile.cancel()
     goes.send(())
     console.println("cancelled meanwhile: {ended.receive() ?? panic("no end")}")
-    // The call cancelled before came first, and so would its run.
+    // The calls that began nothing came first, and so would their runs.
     console.println("runs of the interceptor: {runs.load()}")
     server.stop(grace: time.milliseconds(1))
 }
