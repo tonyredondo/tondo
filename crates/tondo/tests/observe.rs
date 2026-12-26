@@ -9140,6 +9140,109 @@ void calls(void) {
     }
 }
 
+/// A signal that C sends to its own program for a handler of C's: the handler runs before
+/// the call is over, in the run and in the replay, which has what it read. One that others
+/// get too, or that the thread holds back, may run anywhere: the replay ends there.
+#[test]
+fn a_replay_runs_the_handler_of_a_signal_that_c_sends_itself() {
+    const CODE: &str = r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int ends[2];
+static volatile char came = '-';
+static volatile int value, from_here;
+
+static void takes(int number, siginfo_t *info, void *context) {
+    int error = errno;
+    char byte = '?';
+    if (read(ends[0], &byte, 1) == 1) came = byte;
+    from_here = info->si_pid == getpid();
+#ifdef __linux__
+    value = info->si_value.sival_int;
+#endif
+    errno = error;
+}
+
+static void says(const char *what, int gave) {
+    char line[80];
+    int length = snprintf(line, sizeof line, "%s %d %c %d %d\n", what, gave, came, from_here, value);
+    write(1, line, length);
+    came = '-';
+    from_here = value = 0;
+}
+
+void sends(void) {
+    struct sigaction action = {0};
+    action.sa_sigaction = takes;
+    action.sa_flags = SA_SIGINFO;
+    sigaction(SIGUSR1, &action, 0);
+    pipe(ends);
+    char here[64] = {0};
+    ssize_t length = read(0, here, sizeof here - 1);
+    write(ends[1], here, length);
+    const char *asked = getenv("SENDS");
+    if (asked && !strcmp(asked, "held")) {
+        sigset_t held;
+        sigemptyset(&held);
+        sigaddset(&held, SIGUSR1);
+        pthread_sigmask(SIG_BLOCK, &held, 0);
+        says("held", kill(getpid(), SIGUSR1));
+        return;
+    }
+    if (asked) {
+        setpgid(0, 0);
+        says("group", killpg(getpgrp(), SIGUSR1));
+        return;
+    }
+    says("kill", kill(getpid(), SIGUSR1));
+    int raised = raise(SIGUSR1);
+    // The replay raises it again, by its own number.
+    from_here = 0;
+    says("raise", raised);
+#ifdef __linux__
+    union sigval sent = {.sival_int = 42};
+    says("sigqueue", sigqueue(getpid(), SIGUSR1, sent));
+#endif
+    // Nobody takes it, or it is only asked for.
+    says("window", kill(getpid(), SIGWINCH));
+    says("there", kill(getpid(), 0));
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "extern fn sends()\n\nfn main() {\n    unsafe { sends() }\n}\n";
+    let Some(dir) = built_with_c("replay-own-signals", CODE, program, &["--debug"]) else { return };
+    let ran = |mode: &str, input: &str, sends: Option<&str>| {
+        let mut app = common::command(dir.join("app"));
+        app.env(mode, dir.join("calls")).env("TONDO_DUMP", "off").envs(sends.map(|sends| ("SENDS", sends)));
+        let mut app = app.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        app.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let ended = common::ended(app, mode);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (ended.status.code(), text(&ended.stdout), text(&ended.stderr))
+    };
+    let run = ran("TONDO_RT_RECORD", "abcdef", None);
+    let queued = if cfg!(target_os = "linux") { "sigqueue 0 c 1 42\n" } else { "" };
+    let said = format!("kill 0 a 1 0\nraise 0 b 0 0\n{queued}window 0 - 0 0\nthere 0 - 0 0\n");
+    assert_eq!(run, (Some(0), said, String::new()));
+    assert_eq!(ran("TONDO_RT_REPLAY", "", None), run);
+    for (sends, name) in [("held", "kill"), ("group", "killpg")] {
+        let run = ran("TONDO_RT_RECORD", "abcdef", Some(sends));
+        assert_eq!(run.0, Some(0), "{run:?}");
+        assert!(run.1.starts_with(&format!("{sends} 0 ")), "{run:?}");
+        let (status, stdout, stderr) = ran("TONDO_RT_REPLAY", "", Some(sends));
+        let why = format!("the program sends itself a signal by `{name}`, whose handler may run on any thread");
+        assert!(stderr.contains(&why), "{stdout}{stderr}");
+        assert_eq!((status, stdout.as_str()), (Some(70), ""), "{stderr}");
+    }
+}
+
 /// What `diagnostics.metrics()` gives is of the process, with the memory and
 /// the descriptors of the runtime, which records in the run and reads in the
 /// replay: the replay gives the program what the run had.

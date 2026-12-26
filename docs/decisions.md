@@ -12648,6 +12648,21 @@ What no wrapper sees is still made again: a function that C finds by itself with
 what a shared library calls, and a call of the system that C makes with an instruction of
 its own. A pipe that the replay was started with is taken for one of its own.
 
+## A signal that C sends its own program is of the thread that sends it
+
+`kill(getpid(), SIGUSR1)` for a handler of C's gave a replay its result and no signal, and
+the handler did not run. The system may give such a signal to any thread that lets it in,
+and by POSIX one takes it before `kill` returns where the sender alone does. A recorded
+run sends it to the thread that calls, with the same `siginfo_t`, outside the call: what
+the handler reads or writes is in the recording after `kill`, as if C had called the
+handler there. The replay sends it at the same place.
+
+The other way was to record on which thread and when the handler ran, as for the signals
+that come from outside to Tondo's own handlers: it needs a place to stop each thread at,
+which C has not. So a signal to the program's whole group, or one that the thread holds
+back, is sent as C asks, and the replay ends at it, by name. `raise` needs nothing, as
+the replay makes it again; only the `si_pid` that its handler finds is of the replay.
+
 ## A live process's manifest is known by when it started
 
 Once a patch went in, the toolchain kept the process's manifest as

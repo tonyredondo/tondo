@@ -1134,12 +1134,13 @@ made, and the replay names it; what C stores there in a file it mapped stays in 
 What the program's own thread does in C to files, to other processes or to the system
 is given back like the rest, and nothing is done; a call of these that a recording does
 not have, as `popen`, `shm_open` or `mount`, ends the replay before it is made, and the
-replay names it. A file the program maps, as SQLite does with a WAL, is kept as it was
-when it was mapped: the replay does not see what another process, a `write`, an
-`mremap` or another map of the same file changes in the map later, and at a map of a
-device, of shared memory or of over 256 MB, or at a `madvise` that lets go of a private
-one's pages, it ends, saying so. `origins total` gives the whole chain at once: the
-line that gave `total`, what that line read and where each came from, back to
+replay names it. A signal that C sends its own program runs C's handler in the replay
+too. A file the program maps, as SQLite does with a WAL, is kept as it was when it was
+mapped: the replay does not see what another process, a `write`, an `mremap` or another
+map of the same file changes in the map later, and at a map of a device, of shared
+memory or of over 256 MB, or at a `madvise` that lets go of a private one's pages, it
+ends, saying so. `origins total` gives the whole chain at once: the line that gave
+`total`, what that line read and where each came from, back to
 what the program read. `tondo debug --compare good bad` takes two recordings
 of the same build, as a run that passed and one that failed: it gives the
 first line where a task of one goes where the same task of the other does

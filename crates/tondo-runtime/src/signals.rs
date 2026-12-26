@@ -485,6 +485,15 @@ pub(crate) fn watch() -> bool {
     started.watches
 }
 
+/// Whether a handler of the program's C takes `signal`: not the system's action, nor one
+/// of the runtime's.
+#[cfg(all(tondo_staticlib, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn by_c(signal: i32) -> bool {
+    let ours = [caught as *const () as usize, crate::trace::fault as *const () as usize];
+    let handler = super::handlers::in_place(signal);
+    ![libc::SIG_DFL, libc::SIG_IGN].contains(&handler) && !ours.contains(&handler)
+}
+
 /// Runs `change` on the handler that `signal` had before `catch`, if it is
 /// caught and no other thread changes them.
 pub(crate) fn kept(signal: i32, change: impl FnOnce(&mut libc::sigaction) -> i32) -> Option<i32> {

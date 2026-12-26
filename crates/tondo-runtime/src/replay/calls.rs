@@ -1822,10 +1822,144 @@ pub unsafe extern "C" fn getpid_wrapper() -> libc::pid_t {
 wrap!(getppid() -> libc::pid_t, |r| none(r));
 wrap!(getuid() -> libc::uid_t, |r| none(r));
 wrap!(geteuid() -> libc::uid_t, |r| none(r));
-wrap!(kill(pid: libc::pid_t, signal: c_int) -> c_int, |r| none(r));
-wrap!(killpg(group: libc::pid_t, signal: c_int) -> c_int, |r| none(r));
+
+weak!("kill", "killpg");
 #[cfg(target_os = "linux")]
-wrap!(sigqueue(pid: libc::pid_t, signal: c_int, value: *mut c_void) -> c_int, |r| none(r));
+weak!("sigqueue");
+
+#[unsafe(export_name = "tondo_rr_kill")]
+pub unsafe extern "C" fn kill_wrapper(pid: libc::pid_t, signal: c_int) -> c_int {
+    unsafe extern "C" {
+        #[link_name = "tondo_real_kill"]
+        fn real(pid: libc::pid_t, signal: c_int) -> c_int;
+    }
+    sent("kill", pid, signal, None, || unsafe { real(pid, signal) })
+}
+
+#[unsafe(export_name = "tondo_rr_killpg")]
+pub unsafe extern "C" fn killpg_wrapper(group: libc::pid_t, signal: c_int) -> c_int {
+    unsafe extern "C" {
+        #[link_name = "tondo_real_killpg"]
+        fn real(group: libc::pid_t, signal: c_int) -> c_int;
+    }
+    sent("killpg", -group, signal, None, || unsafe { real(group, signal) })
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(export_name = "tondo_rr_sigqueue")]
+pub unsafe extern "C" fn sigqueue_wrapper(pid: libc::pid_t, signal: c_int, value: *mut c_void) -> c_int {
+    unsafe extern "C" {
+        #[link_name = "tondo_real_sigqueue"]
+        fn real(pid: libc::pid_t, signal: c_int, value: *mut c_void) -> c_int;
+    }
+    sent("sigqueue", pid, signal, Some(value), || unsafe { real(pid, signal, value) })
+}
+
+/// Where a signal goes that the program sends, which its recording has.
+#[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
+enum Goes {
+    /// To others, or to the runtime, which takes it at a turn of its worker.
+    Away,
+    /// To a handler of C's of the program itself. It runs here before the call is over,
+    /// in the run and in the replay, and what it calls is in the recording.
+    Here,
+    /// To such a handler and to others, or where this thread holds the signal back: the
+    /// handler runs on any thread, at any time, and the replay ends.
+    Anywhere,
+}
+
+/// Where `signal` goes, sent to `pid` as `kill` takes it.
+fn goes(pid: libc::pid_t, signal: c_int) -> Goes {
+    let group = [0, -1, -unsafe { libc::getpgrp() }].contains(&pid);
+    let own = group || pid == PROCESS.load(Ordering::Relaxed);
+    if !own || !(1..32).contains(&signal) && !real_time(signal) || !crate::signals::by_c(signal) {
+        return Goes::Away;
+    }
+    let mut held = unsafe { std::mem::zeroed() };
+    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut held) };
+    if group || unsafe { libc::sigismember(&held, signal) } == 1 { Goes::Anywhere } else { Goes::Here }
+}
+
+/// Whether it is a signal of a program's own beyond the usual ones.
+fn real_time(signal: c_int) -> bool {
+    #[cfg(target_os = "linux")]
+    return (libc::SIGRTMIN()..=libc::SIGRTMAX()).contains(&signal);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = signal;
+        false
+    }
+}
+
+/// Sends a signal, with the value of `sigqueue`.
+fn sent(
+    name: &'static str,
+    pid: libc::pid_t,
+    signal: c_int,
+    value: Option<*mut c_void>,
+    real: impl FnOnce() -> c_int,
+) -> c_int {
+    let mut to = Goes::Away as u8;
+    let result = match here() {
+        Here::Pass => {
+            makes(name, &mut [pid as i64, signal as i64]);
+            return real();
+        }
+        Here::Record => {
+            to = inside(|| goes(pid, signal)) as u8;
+            let result = if to == Goes::Here as u8 { 0 } else { inside(real) };
+            record(id(name), result as i64, &[of(&mut to)]);
+            result
+        }
+        Here::Replay => replay(id(name), name, |_| vec![of(&mut to)]) as c_int,
+    };
+    if to == Goes::Here as u8 {
+        comes(pid, signal, value);
+    } else if to == Goes::Anywhere as u8 && result == 0 && here() == Here::Replay {
+        ended(&format!("the program sends itself a signal by `{name}`, whose handler may run on any thread"));
+    }
+    result
+}
+
+/// Has a handler of C's take `signal` on this thread, before it returns, as one that
+/// `pid` sent. What the handler calls is the program's.
+fn comes(pid: libc::pid_t, signal: c_int, value: Option<*mut c_void>) {
+    let error = unsafe { *errno() };
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            #[link_name = "tondo_real_syscall"]
+            fn real(number: c_long, ...) -> c_long;
+        }
+        // The first words of a `siginfo_t` of 64 bits.
+        #[repr(C)]
+        struct Sent {
+            signal: c_int,
+            error: c_int,
+            code: c_int,
+            _pad: c_int,
+            pid: libc::pid_t,
+            uid: libc::uid_t,
+            value: *mut c_void,
+            _rest: [usize; 12],
+        }
+        let (code, value) = value.map_or((libc::SI_USER, std::ptr::null_mut()), |value| (libc::SI_QUEUE, value));
+        let (process, thread, uid) = inside(|| unsafe { (libc::getpid(), libc::gettid(), libc::getuid()) });
+        let sent = Sent { signal, error: 0, code, _pad: 0, pid, uid, value, _rest: [0; 12] };
+        // A sandbox may refuse it, and then the handler finds less of who sent it.
+        if unsafe { real(libc::SYS_rt_tgsigqueueinfo, process, thread, signal, &raw const sent) } != 0 {
+            unsafe { libc::raise(signal) };
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (pid, value);
+        unsafe { libc::raise(signal) };
+    }
+    unsafe { *errno() = error };
+}
+
 #[cfg(target_os = "linux")]
 wrap!(pidfd_open(pid: libc::pid_t, flags: c_uint) -> c_int, |r| none(r));
 #[cfg(target_os = "linux")]
