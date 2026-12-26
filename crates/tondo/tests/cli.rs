@@ -1489,6 +1489,15 @@ fn check_says_what_it_is_asked() {
     let said = said_by(&dir, &["check", "lints.to", "--performance"]);
     assert!(said.contains("`before` shares `values`"), "{said}");
     assert!(!said.contains("`kept` shares"), "what it reads after the write keeps it: {said}");
+    // In a method too, by an `impl` or as the trait's own.
+    let body = "        var values = [1, 2]\n        for round in 0..3 {\n            let NAME = values\n            _ = NAME.length() + round\n            values.push(round)\n        }\n    }\n";
+    let (own, by_impl) = (body.replace("NAME", "own"), body.replace("NAME", "byImpl"));
+    let source = format!(
+        "trait Copies {{\n    fn first(self) {{\n{own}\n    fn second(self)\n}}\n\nimpl Copies for Int {{\n    fn second(self) {{\n{by_impl}}}\n\nfn main() {{\n    1.first()\n    1.second()\n}}\n"
+    );
+    std::fs::write(dir.join("methods.to"), source).unwrap();
+    let said = said_by(&dir, &["check", "methods.to", "--performance"]);
+    assert!(said.contains("`own` shares `values`") && said.contains("`byImpl` shares `values`"), "{said}");
 }
 
 /// What a comment silences stays in the data, and a profile that was not asked

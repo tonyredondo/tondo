@@ -152,11 +152,13 @@ pub fn run(sources: &SourceMap, diags: &mut Diagnostics, docs: bool, performance
                 if docs {
                     undocumented(file, item, diags);
                 }
-                if let (true, Item::Fn(f)) = (performance, item)
-                    && let Some(body) = &f.body
-                {
-                    copies(file, body, diags);
-                }
+                let functions = match item {
+                    Item::Fn(f) if performance => std::slice::from_ref(f),
+                    Item::Impl(i) if performance => &i.methods,
+                    Item::Trait(t) if performance => &t.methods,
+                    _ => &[],
+                };
+                functions.iter().filter_map(|f| f.body.as_ref()).for_each(|body| copies(file, body, diags));
             }
         }
     }
