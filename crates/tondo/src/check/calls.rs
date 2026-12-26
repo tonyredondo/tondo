@@ -176,6 +176,16 @@ impl<'a> Checker<'a> {
             return self.unsupported_expr(span, "generic calls");
         };
         let names: Vec<&str> = segments.iter().map(|s| s.name.as_str()).collect();
+        // The description of a type, for a derived reflection: it takes no
+        // value, so the type need not be `Copy`.
+        if let (["__described"], [_], [described]) = (names.as_slice(), type_args, args)
+            && self.sources.file_of(span.start).derived()
+        {
+            let outer = std::mem::replace(&mut self.described, true);
+            let described = self.expr(cx, &described.value, expected);
+            self.described = outer;
+            return described;
+        }
         // What the reflection of a generic type leaves out (`ReflectOp`).
         if let ([op @ ("__callable" | "__uncallable" | "__displayed")], [ty], [first, second]) =
             (names.as_slice(), type_args, args)
@@ -197,9 +207,11 @@ impl<'a> Checker<'a> {
                     None => return Self::error_expr(span),
                 },
             };
-            self.left_out = op != hir::ReflectOp::Displayed;
+            // One inside what another leaves out is left out with it.
+            let outer = self.left_out;
+            self.left_out |= op != hir::ReflectOp::Displayed;
             let second = self.expr(cx, &second.value, expected);
-            self.left_out = false;
+            self.left_out = outer;
             let result = second.ty;
             values.push(second);
             return Self::mk(hir::ExprKind::Reflect(op, ty, values), result, span);
@@ -4139,7 +4151,7 @@ impl<'a> Checker<'a> {
             let count = self.traits[trait_id.0 as usize].params.len();
             let self_ty = inference.map[&signature.generics[0]];
             let trait_args: Vec<Ty> = signature.generics[1..1 + count].iter().map(|p| inference.map[p]).collect();
-            if !self.satisfies(self_ty, trait_id, &trait_args) {
+            if asked && !self.satisfies(self_ty, trait_id, &trait_args) {
                 let trait_name = self.traits[trait_id.0 as usize].name.clone();
                 // Only the module of the trait or of the type may implement it.
                 let own = self.owner(self_ty).is_some_and(|o| o.module == self.module)

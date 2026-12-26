@@ -130,25 +130,25 @@ pub fn retry[T: ~Copy, E: ~Copy](
 // as it is and does not look into: a root that `std.mcp` or `std.graphql`
 // serves holds its state in them.
 
-impl[T] __reflect.Reflect for __sync.Mutex[T] {
+impl[T: ~Copy] __reflect.Reflect for __sync.Mutex[T] {
     fn reflectShow(self, _nested: Bool): String {
         "Mutex"
     }
 }
 
-impl[T] __reflect.Reflect for __sync.RwLock[T] {
+impl[T: ~Copy] __reflect.Reflect for __sync.RwLock[T] {
     fn reflectShow(self, _nested: Bool): String {
         "RwLock"
     }
 }
 
-impl[T] __reflect.Reflect for __sync.Atomic[T] {
+impl[T: ~Copy] __reflect.Reflect for __sync.Atomic[T] {
     fn reflectShow(self, _nested: Bool): String {
         "Atomic"
     }
 }
 
-impl[K: Key, V] __reflect.Reflect for __sync.Map[K, V] {
+impl[K: Key, V: ~Copy] __reflect.Reflect for __sync.Map[K, V] {
     fn reflectShow(self, _nested: Bool): String {
         "sync.Map"
     }

@@ -1214,7 +1214,7 @@ impl<'a> Checker<'a> {
     fn bound_missing(&mut self, param: Ty, actual: Ty, map: &HashMap<Ty, Ty>) -> Option<String> {
         let def = self.types.param(param)?;
         let (equatable, key, copy, send, share) = (def.equatable, def.key, def.copy, def.send, def.share);
-        if copy && !self.types.is_copy(actual) {
+        if copy && !self.described && !self.types.is_copy(actual) {
             return Some("`Copy` (type parameters are `Copy` unless declared `~Copy`)".into());
         }
         for (asks, share) in [(send, false), (share, true)] {

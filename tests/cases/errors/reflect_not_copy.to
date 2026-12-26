@@ -1,0 +1,46 @@
+// A `reflect.Value` is copied, so the value put in it has to be `Copy`, and a
+// method that gives one that is not is left out of the reflection of its type
+// (language 27.10).
+import std.console
+import std.fs
+import std.reflect
+
+pub type Held = {
+    file: fs.File?
+    n: Int
+}
+
+pub type Maker = {
+    n: Int
+}
+
+/// It is `Copy` whatever `T` is, and has a `Reflect` where `T` has one.
+pub type Mark[T] = {
+    n: Int
+}
+
+pub fn Maker.mark(self): Mark[Held] {
+    Mark { n: self.n }
+}
+
+pub fn Maker.open(self): Held {
+    Held { file: none, n: self.n }
+}
+
+fn told(value: reflect.Value) {
+    console.println("{value}")
+}
+
+fn main(): !reflect.ReflectError {
+    let maker = Maker { n: 1 }
+    let n: Int = reflect.call(maker, "open")?
+    let mark: Int = reflect.call(maker, "mark")?
+    let held: Int = reflect.get(maker.open(), "n")?
+    console.println("{n} {mark} {held}")
+    told(maker.open())
+}
+
+// expect-error: E2110 `reflect.call` cannot reach `open`: it gives `Held`, which is not `Copy`, and reflection leaves it out
+// expect-error: E2110 `reflect.call` cannot reach `mark`: it gives `Mark[Held]`, which has no `Reflect`, and reflection leaves it out
+// expect-error: E1105 `Held` does not implement `Copy` (type parameters are `Copy` unless declared `~Copy`), which `reflect.get` requires of `S`
+// expect-error: E1105 `Held` is not `Copy`, so it cannot become a `reflect.Value`, which copies share; give it the parts of this one that are, or a text of it

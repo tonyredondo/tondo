@@ -2082,6 +2082,15 @@ impl Types {
         None
     }
 
+    /// What a value of `ty` lacks to be in a `reflect.Value`, if anything.
+    pub(crate) fn unreflected(&self, ty: Ty) -> Option<&'static str> {
+        match (self.is_copy(ty), self.is_send(ty)) {
+            (false, _) => Some("Copy"),
+            (_, false) => Some("Send"),
+            _ => None,
+        }
+    }
+
     /// The parts of a value of `ty` that its text shows, each with its own
     /// `Display`, where `ty` has none: not a field that is `@secret`.
     pub(crate) fn shown_parts(&self, ty: Ty) -> Vec<Ty> {

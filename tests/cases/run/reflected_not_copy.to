@@ -1,0 +1,279 @@
+// A part that is not `Copy`, as a `fs.File`, is left out of the reflection of
+// the type that has it, as a `reflect.Value`, which is copied, holds none
+// (language 27.10). The type shows whole and is described whole, whatever
+// holds the part, and a program that only declares it compiles. A part that is
+// `Copy` and has no `Reflect` for what it names is carried as it is.
+import std.console
+import std.fs
+import std.json
+import std.reflect
+import std.sync
+
+/// It is not `Copy` for a part that reflection does not see.
+pub type Own = {
+    priv file: fs.File? = none
+    n: Int = 0
+}
+
+pub fn Own.twice(self): Int {
+    self.n * 2
+}
+
+pub type Held = {
+    file: fs.File
+    maybe: fs.File?
+    all: Array[fs.File]
+    byName: Map[String, fs.File]
+    pair: (fs.File, Int)?
+    got: fs.File ! String
+    many: Many
+    own: Own
+    owns: Array[Own] = []
+    shared: Ref[Own]
+    box: Box[Own]
+    mark: Mark[Own]
+    marks: Array[Mark[Own]] = []
+    lock: sync.Mutex[Own]
+    read: sync.RwLock[fs.File?]
+    known: Array[sync.Map[String, Own]]
+    n: Int
+}
+
+/// It is `Copy` whatever `T` is.
+pub type Mark[T] = {
+    name: String
+    n: Int
+}
+
+pub type Many = Array[fs.File]
+
+pub type Wrapped = Own
+
+@secret
+pub type Key = {
+    priv file: fs.File? = none
+    code: String
+}
+
+/// Secret for what it wraps.
+pub type Sealed = Key
+
+pub type Vault = {
+    key: Key
+    sealed: Sealed
+    @secret
+    own: Own
+    n: Int
+}
+
+pub enum Choice {
+    One(fs.File)
+    Two(Int, Own)
+    Named { own: Own, n: Int }
+    Shared(Ref[Own], Int)
+    Guarded(sync.Mutex[Own])
+    Plain(Int)
+}
+
+/// Of a type that is not `Copy`, it is not reflected, and is a part left out.
+pub type Box[T] = {
+    value: T
+    n: Int
+}
+
+pub enum Slot[T] {
+    Full(T)
+    Named { value: T, n: Int }
+    Empty
+}
+
+/// It is `Copy`, and gives and takes what is not.
+pub type Maker = {
+    n: Int
+}
+
+pub fn Maker.open(self): Own {
+    Own { n: self.n }
+}
+
+pub fn Maker.tried(self): Own? {
+    none
+}
+
+pub fn Maker.mark(self): Mark[Own] {
+    Mark { name: "made", n: self.n }
+}
+
+pub fn Maker.read(self, own: Own): Int {
+    own.n
+}
+
+pub fn Maker.size(self): Int {
+    self.n
+}
+
+fn main(): !(fs.FsError | reflect.ReflectError) {
+    let path = fs.createTemporaryFile()?
+    let open = () => fs.open(path, fs.OpenMode.Read)
+    var held = Held {
+        file: open()?
+        maybe: none
+        all: [open()?]
+        byName: [:]
+        pair: none
+        got: err("no")
+        many: Many([])
+        own: Own { n: 4 }
+        shared: Ref(Own { n: 5 })
+        box: Box { value: Own { n: 1 }, n: 2 }
+        mark: Mark { name: "a", n: 1 }
+        lock: sync.Mutex(Own { n: 6 })
+        read: sync.RwLock(none)
+        known: [sync.Map()]
+        n: 3
+    }
+    show(ref held)
+    for name in [
+        "n",
+        "file",
+        "own",
+        "owns",
+        "shared",
+        "box",
+        "mark",
+        "marks",
+        "lock",
+        "known",
+        "none",
+    ] {
+        asked(name, held.reflectGet(name))
+    }
+    held.reflectSet("n", reflect.valueOf(8))?
+    for name in ["file", "own", "shared", "mark", "none"] {
+        match held.reflectSet(name, reflect.valueOf(8)) {
+            ok(_) => console.println("set {name}")
+            err(error) => console.println("{error}")
+        }
+    }
+    console.println("{held.n}")
+    described(reflect.typeInfo[Maker]())
+    let own = Own { n: 6 }
+    show(ref own)
+    asked("twice", own.reflectCall("twice", []))
+    let wrapped = Wrapped(Own { n: 7 })
+    show(ref wrapped)
+    console.println("{wrapped.reflectUnderlying().isNone()}")
+    let vault = Vault {
+        key: Key { code: "abc" }
+        sealed: Sealed(Key { code: "def" })
+        own: Own {}
+        n: 1
+    }
+    show(ref vault)
+
+    let one = Choice.One(open()?)
+    let two = Choice.Two(1, Own { n: 2 })
+    let named = Choice.Named { own: Own {}, n: 9 }
+    var plain = Choice.Plain(5)
+    show(ref one)
+    show(ref two)
+    show(ref named)
+    show(ref plain)
+    asked("0", two.reflectGet("0"))
+    asked("1", two.reflectGet("1"))
+    for name in ["0", "x"] {
+        match plain.reflectSet(name, reflect.valueOf(6)) {
+            ok(_) => console.println("set {plain.reflectShow(false)}")
+            err(error) => console.println("{error}")
+        }
+    }
+    var shared = Choice.Shared(Ref(Own { n: 7 }), 8)
+    show(ref shared)
+    for name in ["0", "1", "x"] {
+        match shared.reflectSet(name, reflect.valueOf(6)) {
+            ok(_) => console.println("set {name}")
+            err(error) => console.println("{error}")
+        }
+    }
+    let guarded = Choice.Guarded(sync.Mutex(Own {}))
+    show(ref guarded)
+
+    let box = Box { value: "text", n: 2 }
+    show(ref box)
+    let text = Slot.Named { value: "text", n: 2 }
+    show(ref text)
+    console.println("{reflect.valueOf(text)} {json.encode(text).expect("JSON")}")
+
+    let maker = Maker { n: 1 }
+    asked("open", maker.reflectCall("open", []))
+    asked("tried", maker.reflectCall("tried", []))
+    asked("mark", maker.reflectCall("mark", []))
+    asked("read", maker.reflectCall("read", []))
+    asked("size", maker.reflectCall("size", []))
+    fs.remove(path)?
+}
+
+fn asked(name: String, answer: reflect.Value ! reflect.ReflectError) {
+    match answer {
+        ok(value) => console.println("{name}: {value}")
+        err(error) => console.println("{error}")
+    }
+}
+
+fn described(info: reflect.TypeInfo) {
+    let fields = info.fields().map(f => "{f.name()}: {f.typeInfo()}")
+    let methods = info.methods().map(m => m.name())
+    console.println("{info} {info.kind()} {fields} {methods}")
+}
+
+fn show[T: ~Copy + reflect.Reflect](value: ref T) {
+    let fields = (value.reflectFields() ?? []).map(f => "{f.name}={f.value}")
+    let elements = (value.reflectElements() ?? []).map(v => "{v}")
+    console.println("{value.reflectShow(false)} | {fields} | {elements}")
+}
+
+// expect-stdout: Held { file: <fs.File>, maybe: <fs.File?>, all: <Array[fs.File]>, byName: <Map[String, fs.File]>, pair: <(fs.File, Int)?>, got: <fs.File ! String>, many: Many(<Array[fs.File]>), own: Own { n: 4 }, owns: <Array[Own]>, shared: <Ref[Own]>, box: <Box[Own]>, mark: <Mark[Own]>, marks: <Array[Mark[Own]]>, lock: Mutex, read: RwLock, known: [sync.Map], n: 3 } | [shared=<Ref[Own]>, mark=<Mark[Own]>, marks=<Array[Mark[Own]]>, lock=Mutex, read=RwLock, known=[sync.Map], n=3] | []
+// expect-stdout: n: 3
+// expect-stdout: `Held.file` is not `Copy`, and reflection leaves it out
+// expect-stdout: `Held.own` is not `Copy`, and reflection leaves it out
+// expect-stdout: `Held.owns` is not `Copy`, and reflection leaves it out
+// expect-stdout: shared: <Ref[Own]>
+// expect-stdout: `Held.box` is not `Copy`, and reflection leaves it out
+// expect-stdout: mark: <Mark[Own]>
+// expect-stdout: marks: <Array[Mark[Own]]>
+// expect-stdout: lock: Mutex
+// expect-stdout: known: [sync.Map]
+// expect-stdout: `Held` has no field `none`; its fields are `shared`, `mark`, `marks`, `lock`, `read`, `known` and `n`
+// expect-stdout: `Held.file` is a `fs.File`, which has no `Reflect`: reflection shows it, but cannot set it or build a `Held`
+// expect-stdout: `Held.own` is not `Copy`, and reflection leaves it out
+// expect-stdout: `Held.shared` is a `Ref[Own]`, which has no `Reflect`: reflection shows it, but cannot set it or build a `Held`
+// expect-stdout: `Held.mark` is a `Mark[Own]`, which has no `Reflect`: reflection shows it, but cannot set it or build a `Held`
+// expect-stdout: `Held` has no field `none`; its fields are `shared`, `mark`, `marks`, `lock`, `read`, `known` and `n`
+// expect-stdout: 8
+// expect-stdout: Maker Record [n: Int] [size]
+// expect-stdout: Own { n: 6 } | [n=6] | []
+// expect-stdout: twice: 12
+// expect-stdout: Wrapped(Own { n: 7 }) | [] | []
+// expect-stdout: true
+// expect-stdout: Vault { key: <secret>, sealed: <secret>, own: <secret>, n: 1 } | [n=1] | []
+// expect-stdout: One(<fs.File>) | [] | []
+// expect-stdout: Two(1, Own { n: 2 }) | [] | []
+// expect-stdout: Named { own: Own { n: 0 }, n: 9 } | [n=9] | []
+// expect-stdout: Plain(5) | [] | [5]
+// expect-stdout: 0: 1
+// expect-stdout: `Choice.Two.1` is not `Copy`, and reflection leaves it out
+// expect-stdout: set Plain(6)
+// expect-stdout: `Choice.Plain` has no field `x`; its fields are `0`
+// expect-stdout: Shared(<Ref[Own]>, 8) | [] | [<Ref[Own]>, 8]
+// expect-stdout: `Choice.Shared.0` is a `Ref[Own]`, which has no `Reflect`: reflection shows it, but cannot set it or build a `Choice.Shared`
+// expect-stdout: `Choice` holds what is not `Copy`, and reflection makes none
+// expect-stdout: `Choice.Shared` has no field `x`; its fields are `0` and `1`
+// expect-stdout: Guarded(Mutex) | [] | [Mutex]
+// expect-stdout: Box { value: "text", n: 2 } | [value=text, n=2] | []
+// expect-stdout: Named { value: "text", n: 2 } | [value=text, n=2] | []
+// expect-stdout: Named { value: "text", n: 2 } {"Named":{"value":"text","n":2}}
+// expect-stdout: `Maker.open` gives what is not `Copy`, and reflection leaves it out
+// expect-stdout: `Maker.tried` gives what is not `Copy`, and reflection leaves it out
+// expect-stdout: `Maker.mark` gives a `Mark[Own]`, which has no `Reflect`, and reflection leaves it out
+// expect-stdout: `Maker` has no `pub` method `read`; its methods are `size`
+// expect-stdout: size: 1

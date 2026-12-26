@@ -119,6 +119,8 @@ struct Method {
     result: String,
     /// Whether that result can be in a `reflect.Value`, as it is written.
     crosses: bool,
+    /// Whether that result is `Copy` for sure.
+    copies: bool,
     /// The names of its parameters after the receiver.
     names: Vec<String>,
     /// How many arguments a call must give: those before the defaults.
@@ -192,6 +194,15 @@ fn crosses(ty: &ast::TypeExpr) -> bool {
         _ => false,
     }
 }
+
+/// Some code as an argument, where a `fail` alone is a statement.
+fn blocked(code: String) -> String {
+    if code.starts_with("fail ") { format!("{{\n{code}\n}}") } else { code }
+}
+
+/// What a derived reflection names for `Copy` alone, where its other guards
+/// name a function that asks more, or a method.
+pub(crate) const COPIED: &str = "(copy)";
 
 /// The last name of a type written as a path: `Display` for `Display`,
 /// `Shape` for `shapes.Shape`.
@@ -402,6 +413,29 @@ fn derive_kind(
                         Context { kind, module: d.module, file: shared, generics: &d.generics, places: &places };
                     kind == Kind::Reflect && !context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| qualifies[i]))
                 };
+                let copies = |ty: &ast::TypeExpr| {
+                    let context =
+                        Context { kind, module: d.module, file: shared, generics: &d.generics, places: &places };
+                    crosses(ty) || context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| complete[i]))
+                };
+                let reflects = |ty: &ast::TypeExpr| {
+                    let ast::TypeKind::Path { segments, args } = &ty.kind else { return false };
+                    let context =
+                        Context { kind, module: d.module, file: shared, generics: &d.generics, places: &places };
+                    // Neither a type of the library nor an alias finds one.
+                    let found = std::cell::Cell::new(false);
+                    let whole = context.allowed(ty, &|m, n| {
+                        found.set(find(m, n).is_some());
+                        found.get()
+                    });
+                    let alias = segments.len() == 1
+                        && shared
+                            .items
+                            .iter()
+                            .any(|i| matches!(i, ast::Item::Alias(a) if a.name.name == segments[0].name));
+                    whole && found.get() && args.is_empty() && !alias
+                        || segments.len() == 1 && args.is_empty() && d.generics.contains(&segments[0].name)
+                };
                 let generator = Generator {
                     alias: &alias,
                     noted,
@@ -411,6 +445,8 @@ fn derive_kind(
                     validate,
                     ruled,
                     opaque: &opaque,
+                    copies: &copies,
+                    reflects: &reflects,
                 };
                 for &name in kind.traits() {
                     if implemented(name) {
@@ -540,6 +576,7 @@ fn callable(
                     params: params.iter().filter_map(|p| p.ty.as_ref()).map(text).collect(),
                     result: f.result.as_ref().map_or_else(|| "Unit".to_string(), text),
                     crosses: f.result.as_ref().is_none_or(crosses),
+                    copies: f.result.as_ref().is_none_or(|ty| crosses(ty) || built(file, ty)),
                     names: params.iter().map(|p| p.name.name.clone()).collect(),
                     required: fixed.iter().rposition(|p| p.default.is_none()).map_or(0, |i| i + 1),
                     variadic,
@@ -784,6 +821,12 @@ struct Generator<'a> {
     /// Whether reflection carries a part of this type as it is, as it has
     /// no `Reflect`.
     opaque: &'a dyn Fn(&ast::TypeExpr) -> bool,
+    /// Whether a part of this type is `Copy` for sure: all that it holds has
+    /// `Reflect`. Of another, only the checker knows.
+    copies: &'a dyn Fn(&ast::TypeExpr) -> bool,
+    /// Whether this type is a declaration of the program, whose `Reflect`
+    /// asks nothing of it.
+    reflects: &'a dyn Fn(&ast::TypeExpr) -> bool,
 }
 
 impl Generator<'_> {
@@ -793,12 +836,19 @@ impl Generator<'_> {
 
     /// A part as a `reflect.Value`, as it is when its type has no `Reflect`.
     fn value_of(&self, ty: &ast::TypeExpr, expr: &str) -> String {
-        format!("{}({expr})", self.taker(ty))
+        let r = self.alias;
+        let carried = format!("{r}.opaqueOf({expr})");
+        match (self.opaque)(ty) {
+            true => carried,
+            false => self.if_reflected(ty, format!("{r}.valueOf({expr})"), &carried),
+        }
     }
 
-    /// The function that makes a `reflect.Value` of a part.
+    /// The function of `std.reflect` that asks what a part needs to be in a
+    /// `reflect.Value`: `Reflect` too, where its type has it for sure.
     fn taker(&self, ty: &ast::TypeExpr) -> String {
-        format!("{}.{}", self.alias, if (self.opaque)(ty) { "opaqueOf" } else { "valueOf" })
+        let sure = (self.copies)(ty) || (self.reflects)(ty);
+        format!("{}.{}", self.alias, if sure && !(self.opaque)(ty) { "valueOf" } else { "opaqueOf" })
     }
 
     /// `code`, with the element or the arm it is, only where a part of type
@@ -820,15 +870,62 @@ impl Generator<'_> {
         format!("{label:?}{guard} => {}", self.if_held(ty, code))
     }
 
+    /// `code`, only where all of `types` are `Copy`, and else `otherwise`:
+    /// for the code that takes one of them out of where it is.
+    fn if_copied(&self, types: &[&ast::TypeExpr], code: String, otherwise: &str) -> String {
+        let asked: Vec<String> = types.iter().filter(|ty| !(self.copies)(ty)).map(|ty| self.text(ty)).collect();
+        let asked = match asked.as_slice() {
+            [] => return code,
+            [only] => only.clone(),
+            all => format!("({})", all.join(", ")),
+        };
+        let held = |code: &str| format!("__callable[{asked}]({COPIED:?}, {code})");
+        format!("match true {{\n_ if {} => {}\n_ => {otherwise}\n}}", held("true"), held(&blocked(code)))
+    }
+
+    /// `code`, with a part's own `Reflect`, or `otherwise` where the type of
+    /// the part, as `Array[File]` or `Ref[File]`, has none for what it holds.
+    fn if_reflected(&self, ty: &ast::TypeExpr, code: String, otherwise: &str) -> String {
+        if (self.copies)(ty) || (self.reflects)(ty) {
+            return code;
+        }
+        let held = |code: &str| format!("__callable[{}]({}.typeOf, {code})", self.text(ty), self.alias);
+        format!("(match true {{ _ if {} => {}, _ => {otherwise} }})", held("true"), held(&blocked(code)))
+    }
+
+    /// The failure of what would take a part of `owner` that is not `Copy`.
+    fn uncopied(&self, owner: &str) -> String {
+        self.left_out("WrongType", "", &format!("`{owner}` holds what is not `Copy`, and reflection makes none"))
+    }
+
+    /// Why the part `label` of `owner` is not set, nor `owner` built with it:
+    /// it is left out, or carried as it is.
+    fn refused(&self, ty: &ast::TypeExpr, label: &str, owner: &str) -> String {
+        let message = format!("`{owner}.{label}` is not `Copy`, and reflection leaves it out");
+        self.if_copied(&[ty], self.opaque_error(owner, label, ty), &self.left_out("NoField", label, &message))
+    }
+
+    /// `code`, which takes a part as `to()` makes it, where one can be made.
+    fn if_built(&self, ty: &ast::TypeExpr, label: &str, owner: &str, code: String) -> String {
+        match (self.reflects)(ty) {
+            true => self.if_copied(&[ty], code, &self.refused(ty, label, owner)),
+            false => self.if_reflected(ty, code, &self.refused(ty, label, owner)),
+        }
+    }
+
     /// The arm that tells of the part `label` of `owner` when it is left out,
     /// or nothing for one that never is.
     fn left_out_arm(&self, ty: &ast::TypeExpr, label: &str, owner: &str, indent: &str) -> String {
         if crosses(ty) {
             return String::new();
         }
-        let guard = format!("__uncallable[{}]({}, true)", self.text(ty), self.taker(ty));
-        let message = format!("`{owner}.{label}` is not `Send`, and reflection leaves it out");
-        format!("{indent}{label:?} if {guard} => {}\n", self.left_out("NoField", label, &message))
+        let arm = |asks: &str, lacks: &str| {
+            let message = format!("`{owner}.{label}` is not `{lacks}`, and reflection leaves it out");
+            let guard = format!("__uncallable[{}]({asks}, true)", self.text(ty));
+            format!("{indent}{label:?} if {guard} => {}\n", self.left_out("NoField", label, &message))
+        };
+        let copied = if (self.copies)(ty) { String::new() } else { arm(&format!("{COPIED:?}"), "Copy") };
+        copied + &arm(&self.taker(ty), "Send")
     }
 
     /// The failure that tells of a part or a method that is left out.
@@ -841,8 +938,12 @@ impl Generator<'_> {
     /// The description of a part's type.
     fn info_of(&self, ty: &ast::TypeExpr) -> String {
         let r = self.alias;
-        let opaque = if (self.opaque)(ty) { "opaqueInfo" } else { "typeInfo" };
-        format!("{r}.{opaque}[{}]()", self.text(ty))
+        let ty_text = self.text(ty);
+        let info = |function: &str| format!("__described[{ty_text}]({r}.{function}[{ty_text}]())");
+        match (self.opaque)(ty) {
+            true => info("opaqueInfo"),
+            false => self.if_reflected(ty, info("typeInfo"), &info("opaqueInfo")),
+        }
     }
 
     /// The failure of setting a part reflection carries as it is, or of
@@ -1309,7 +1410,7 @@ impl Generator<'_> {
                     let text = match crosses(inner) {
                         true => text,
                         false => format!(
-                            "if {}.typeInfo[{name}]().secret() {{ \"<secret>\" }} else {{ {text} }}",
+                            "if __described[{name}]({}.typeInfo[{name}]()).secret() {{ \"<secret>\" }} else {{ {text} }}",
                             self.alias
                         ),
                     };
@@ -1336,7 +1437,7 @@ impl Generator<'_> {
                         out.push_str(&format!(
                             "    fn reflectFrom(__value: {r}.Value): {} ! {r}.ReflectError {{\n        match (__value.variant(), __value.elements().first()) {{\n            (some(\"(newtype)\"), some(__wrapped)) => {{\n{}            }}\n            _ => fail {r}.ReflectError.wrongType({name:?}, __value)\n        }}\n    }}\n\n",
                             self.target(),
-                            self.kept(&format!("{name}(__wrapped.to()?)"), "                ")
+                            self.kept_if_built(&[("value", inner)], &format!("{name}(__wrapped.to()?)"), "                ")
                         ));
                     }
                 }
@@ -1388,6 +1489,27 @@ impl Generator<'_> {
         }
     }
 
+    /// `kept`, or the failure of a type with one of `parts`, each its label
+    /// and its type, that reflection makes none of.
+    fn kept_if_built(&self, parts: &[(&str, &ast::TypeExpr)], made: &str, indent: &str) -> String {
+        let kept = self.kept(made, indent);
+        if parts.iter().all(|(_, ty)| (self.copies)(ty)) {
+            return kept;
+        }
+        format!("{indent}{}\n", self.if_all_built(parts, &self.declared.name, format!("{{\n{kept}{indent}}}")))
+    }
+
+    /// `code`, which makes an `owner` with all of `parts`, where each can be
+    /// made.
+    fn if_all_built(&self, parts: &[(&str, &ast::TypeExpr)], owner: &str, code: String) -> String {
+        let types: Vec<&ast::TypeExpr> = parts.iter().map(|(_, ty)| *ty).collect();
+        let copied = self.if_copied(&types, code, &self.uncopied(owner));
+        parts.iter().filter(|(_, ty)| !(self.reflects)(ty)).fold(copied, |code, (label, ty)| {
+            let failed = self.if_copied(&[ty], self.opaque_error(owner, label, ty), &self.uncopied(owner));
+            self.if_reflected(ty, code, &failed)
+        })
+    }
+
     /// The type's own rules after its fields', `validate.Rules`.
     fn own_rules(&self) -> String {
         if self.ruled { format!(".concat({}.Rules.violations(__value))", self.validating()) } else { String::new() }
@@ -1419,12 +1541,14 @@ impl Generator<'_> {
     /// with their documentation, variants and methods.
     fn reflect_description(&self, item: &ast::Item, methods: &[Method]) -> String {
         let r = self.alias;
-        let info = |ty: &str| format!("{r}.typeInfo[{ty}]()");
+        let info = |ty: &str| format!("__described[{ty}]({r}.typeInfo[{ty}]())");
         // The program's annotations of a thing (27.13), which the checker
         // gives as their values: where it is, and a method by its name.
         let target = self.target();
         let notes = |place: u32, index: usize, part: usize, method: &str| {
-            format!(".annotated({r}.annotationsOf[{target}]({place}, {index}, {part}, {method:?}))")
+            format!(
+                ".annotated(__described[{target}]({r}.annotationsOf[{target}]({place}, {index}, {part}, {method:?})))"
+            )
         };
         // A record's fields, or a record variant's (`variant`).
         let fields = |fields: &[ast::FieldDecl], variant: Option<usize>| -> String {
@@ -1517,7 +1641,7 @@ impl Generator<'_> {
             parts.push(format!("docs: some({})", literal(&docs)));
         }
         if annotated {
-            parts.push(format!("annotations: {r}.annotationsOf[{target}](0, 0, 0, \"\")"));
+            parts.push(format!("annotations: __described[{target}]({r}.annotationsOf[{target}](0, 0, 0, \"\"))"));
         }
         let generics: Vec<String> = self.declared.generics.iter().map(|g| info(g)).collect();
         if !generics.is_empty() {
@@ -1581,13 +1705,14 @@ impl Generator<'_> {
             .iter()
             .zip(types)
             .map(|((label, local), ty)| {
+                let text = literal(&format!("<{}>", self.text(ty)));
                 let value = if hidden.contains(&label.as_str()) {
                     "<secret>".to_string()
                 } else if (self.opaque)(ty) {
-                    let text = literal(&format!("<{}>", self.text(ty)));
                     text[1..text.len() - 1].to_string()
                 } else {
-                    format!("{{{r}.Reflect.reflectShow({local}, true)}}")
+                    let shown = format!("{r}.Reflect.reflectShow({local}, true)");
+                    format!("{{{}}}", self.if_reflected(ty, shown, &text))
                 };
                 if labels { format!("{label}: {value}") } else { value }
             })
@@ -1644,7 +1769,8 @@ impl Generator<'_> {
             let set = if (self.opaque)(&f.ty) {
                 self.opaque_error(name, n, &f.ty)
             } else {
-                format!("{{\n                self.{n} = __value.to()?\n            }}")
+                let set = format!("{{\n                self.{n} = __value.to()?\n            }}");
+                self.if_built(&f.ty, n, name, set)
             };
             out.push_str(&format!("            {n:?} => {set}\n"));
         }
@@ -1671,8 +1797,9 @@ impl Generator<'_> {
         } else if let Some(field) = self.unbuilt(fields) {
             out.push_str(&format!("        {}\n", self.opaque_error(name, &field.name.name, &field.ty)));
         } else {
+            let parts: Vec<(&str, &ast::TypeExpr)> = visible.iter().map(|f| (f.name.name.as_str(), &f.ty)).collect();
             let made = format!("{name} {{\n{}        }}", self.converted(fields, "            "));
-            out.push_str(&self.kept(&made, "        "));
+            out.push_str(&self.kept_if_built(&parts, &made, "        "));
         }
         out.push_str("    }\n\n");
         out
@@ -1680,6 +1807,9 @@ impl Generator<'_> {
 
     fn reflect_enum(&self, e: &ast::EnumDecl) -> String {
         let (r, name) = (self.alias, &self.declared.name);
+        // A part that may not be `Copy` stays where it is.
+        let held: Vec<&ast::TypeExpr> = e.variants.iter().flat_map(|v| payload_types(&v.payload)).collect();
+        let lent = if held.iter().all(|ty| (self.copies)(ty)) { "" } else { "ref " };
         // Each variant's pattern binding its payload to `__part` locals, and
         // the payload's labels with their locals.
         let variants: Vec<Arm> = e
@@ -1692,13 +1822,13 @@ impl Generator<'_> {
                     ast::VariantPayload::Tuple(types) => {
                         let parts: Vec<(String, String)> =
                             (0..types.len()).map(|i| (i.to_string(), format!("__{i}"))).collect();
-                        let locals: Vec<&str> = parts.iter().map(|(_, l)| l.as_str()).collect();
+                        let locals: Vec<String> = parts.iter().map(|(_, l)| format!("{lent}{l}")).collect();
                         (format!("{name}.{variant}({})", locals.join(", ")), parts)
                     }
                     ast::VariantPayload::Record(fields) => {
                         let parts: Vec<(String, String)> =
                             fields.iter().map(|f| (f.name.name.clone(), format!("__field_{}", f.name.name))).collect();
-                        let bound: Vec<String> = parts.iter().map(|(f, l)| format!("{f}: {l}")).collect();
+                        let bound: Vec<String> = parts.iter().map(|(f, l)| format!("{f}: {lent}{l}")).collect();
                         (format!("{name}.{variant} {{ {} }}", bound.join(", ")), parts)
                     }
                 };
@@ -1782,38 +1912,68 @@ impl Generator<'_> {
                 body
             })
         ));
-        out.push_str(&format!(
-            "    fn reflectSet(mut self, __name: String, __value: {r}.Value): Unit ! {r}.ReflectError {{\n{}    }}\n\n",
-            arms(&|variant, parts, payload| {
-                let mut body = String::from("match __name {\n");
-                let types = payload_types(payload);
-                for (index, (label, _)) in parts.iter().enumerate() {
-                    if (self.opaque)(types[index]) {
-                        let owner = format!("{name}.{variant}");
-                        let failed = self.opaque_error(&owner, label, types[index]);
-                        body.push_str(&format!("                {label:?} => {failed}\n"));
-                        continue;
-                    }
-                    let values: Vec<String> = parts
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (f, l))| {
-                            let value = if i == index { "__value.to()?".to_string() } else { l.clone() };
-                            if record(payload) { format!("{f}: {value}") } else { value }
-                        })
-                        .collect();
-                    let rebuilt = if record(payload) {
-                        format!("{name}.{variant} {{ {} }}", values.join(", "))
-                    } else {
-                        format!("{name}.{variant}({})", values.join(", "))
-                    };
-                    body.push_str(&format!(
-                        "                {label:?} => {{\n                    self = {rebuilt}\n                }}\n"
-                    ));
+        // Another payload takes the parts that stay out of the one there is.
+        let set = |variant: &str, parts: &[(String, String)], payload: &ast::VariantPayload| {
+            let owner = format!("{name}.{variant}");
+            let mut body = String::from("match __name {\n");
+            let types = payload_types(payload);
+            for (index, (label, _)) in parts.iter().enumerate() {
+                if (self.opaque)(types[index]) {
+                    let failed = self.opaque_error(&owner, label, types[index]);
+                    body.push_str(&format!("                {label:?} => {failed}\n"));
+                    continue;
                 }
-                body.push_str(&format!("                _ => {}\n            }}", missing(variant, parts, payload)));
-                body
+                let values: Vec<String> = parts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (f, l))| {
+                        let value = if i == index { "__value.to()?".to_string() } else { l.clone() };
+                        if record(payload) { format!("{f}: {value}") } else { value }
+                    })
+                    .collect();
+                let rebuilt = if record(payload) {
+                    format!("{name}.{variant} {{ {} }}", values.join(", "))
+                } else {
+                    format!("{name}.{variant}({})", values.join(", "))
+                };
+                let set = format!("{{\n                    self = {rebuilt}\n                }}");
+                body.push_str(&format!(
+                    "                {label:?} => {}\n",
+                    self.if_built(types[index], label, &owner, set)
+                ));
+            }
+            body.push_str(&format!("                _ => {}\n            }}", missing(variant, parts, payload)));
+            body
+        };
+        let taken = |arm: &Arm| arm.pattern.replace("ref __", "__");
+        let every: Vec<String> = variants
+            .iter()
+            .map(|arm| format!("            {} => {}\n", taken(arm), set(arm.variant, &arm.parts, arm.payload)))
+            .collect();
+        let every = format!("match self {{\n{}        }}", every.concat());
+        // Of an enum that is not `Copy`, the parts of a variant that is.
+        let some: Vec<String> = variants
+            .iter()
+            .map(|arm| {
+                let types = payload_types(arm.payload);
+                if types.iter().all(|ty| (self.copies)(ty)) {
+                    return format!("            {} => {}\n", taken(arm), set(arm.variant, &arm.parts, arm.payload));
+                }
+                let mut body = String::from("match __name {\n");
+                for ((label, _), ty) in arm.parts.iter().zip(&types) {
+                    let failed = self.if_built(ty, label, &format!("{name}.{}", arm.variant), self.uncopied(name));
+                    body.push_str(&format!("                {label:?} => {failed}\n"));
+                }
+                let missing = missing(arm.variant, &arm.parts, arm.payload);
+                format!("            {} => {body}                _ => {missing}\n            }}\n", arm.pattern)
             })
+            .collect();
+        let set = match lent {
+            "" => every,
+            _ => self.if_copied(&held, every, &format!("match self {{\n{}        }}", some.concat())),
+        };
+        out.push_str(&format!(
+            "    fn reflectSet(mut self, __name: String, __value: {r}.Value): Unit ! {r}.ReflectError {{\n        {set}\n    }}\n\n"
         ));
         out.push_str(&format!(
             "    fn reflectShow(self, __nested: Bool): String {{\n{}    }}\n\n",
@@ -1847,14 +2007,21 @@ impl Generator<'_> {
                 }
                 ast::VariantPayload::Tuple(types) => {
                     let items: Vec<String> = (0..types.len()).map(|i| format!("__items[{i}].to()?")).collect();
-                    format!(
+                    let built = format!(
                         "{{\n                let __items = __value.elements()\n                if __items.length() != {} {{\n                    {wrong}\n                }}\n                {name}.{variant}({})\n            }}",
                         types.len(),
                         items.join(", ")
-                    )
+                    );
+                    let labels: Vec<String> = (0..types.len()).map(|i| i.to_string()).collect();
+                    let parts: Vec<(&str, &ast::TypeExpr)> = labels.iter().map(String::as_str).zip(types).collect();
+                    self.if_all_built(&parts, &format!("{name}.{variant}"), built)
                 }
                 ast::VariantPayload::Record(fields) => {
-                    format!("{name}.{variant} {{\n{}            }}", self.converted(fields, "                "))
+                    let built =
+                        format!("{name}.{variant} {{\n{}            }}", self.converted(fields, "                "));
+                    let parts: Vec<(&str, &ast::TypeExpr)> =
+                        fields.iter().map(|f| (f.name.name.as_str(), &f.ty)).collect();
+                    self.if_all_built(&parts, &format!("{name}.{variant}"), built)
                 }
             };
             out.push_str(&format!("            some({variant:?}) => {body}\n"));
@@ -1928,6 +2095,23 @@ impl Generator<'_> {
                     true => "gives what is not `Send`",
                     false => "gives what is not `Send`, or asks more than its types have",
                 };
+                if !method.copies {
+                    let message = format!("`{name}.{m}` gives what is not `Copy`, and reflection leaves it out");
+                    out.push_str(&format!(
+                        "            {m:?} if __uncallable[{}]({COPIED:?}, true) => {}\n",
+                        method.result,
+                        self.left_out("NoMethod", m, &message)
+                    ));
+                    let message = format!(
+                        "`{name}.{m}` gives a `{}`, which has no `Reflect`, and reflection leaves it out",
+                        method.result
+                    );
+                    out.push_str(&format!(
+                        "            {m:?} if __uncallable[{}]({r}.typeOf, true) => {}\n",
+                        method.result,
+                        self.left_out("NoMethod", m, &message)
+                    ));
+                }
                 let message = format!("`{name}.{m}` {why}, and reflection leaves it out");
                 out.push_str(&format!(
                     "            {m:?} if __uncallable[{}]({m:?}, true) => {}\n",

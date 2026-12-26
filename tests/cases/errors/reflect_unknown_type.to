@@ -1,0 +1,25 @@
+// A type that is not there is told where the program writes it, and not again
+// in the code derived from it.
+import std.console
+import std.reflect
+
+pub type Held = {
+    part: Missing
+    parts: Array[Missing]
+    n: Int
+}
+
+pub enum Step {
+    Talk(Missing)
+    End
+}
+
+pub fn Held.give(self): Missing {
+    self.part
+}
+
+fn main() {
+    console.println("{reflect.valueOf(1)}")
+}
+
+// expect-error: E1001 unknown type `Missing`

@@ -357,11 +357,21 @@ impl<'a> Checker<'a> {
                     let mut map = HashMap::new();
                     self.types.matches(params[0], ty, &generics, &mut map);
                     let result = self.types.subst(result, &map);
-                    if self.types.is_send(result) || self.reflects_itself(ty) {
+                    if self.reflects_itself(ty) {
                         return Ok(());
                     }
+                    let lacks = match self.types.unreflected(result) {
+                        Some(capability) => format!("is not `{capability}`"),
+                        None => {
+                            let reflect = self.trait_names.get("reflect.Reflect").copied();
+                            if reflect.is_none_or(|reflect| self.satisfies(result, reflect, &[])) {
+                                return Ok(());
+                            }
+                            "has no `Reflect`".to_string()
+                        }
+                    };
                     let given = self.types.display(result);
-                    Err(format!("it gives `{given}`, which is not `Send`, and reflection leaves it out"))
+                    Err(format!("it gives `{given}`, which {lacks}, and reflection leaves it out"))
                 }
                 None => Err(format!("`{shown}.{method}` has no receiver; call it as `{shown}.{method}(...)`")),
             },
@@ -592,6 +602,14 @@ impl<'a> Checker<'a> {
         if ty != Ty::ERROR && !self.satisfies(ty, reflect, &[]) {
             let message = format!(
                 "{} does not implement `reflect.Reflect`, so it cannot become a `reflect.Value`{REFLECT_WHY}",
+                self.display(ty)
+            );
+            self.diags.error("E1105", span, message);
+            return Self::error_expr(span);
+        }
+        if ty != Ty::ERROR && !self.types.is_copy(ty) {
+            let message = format!(
+                "{} is not `Copy`, so it cannot become a `reflect.Value`, which copies share; give it the parts of this one that are, or a text of it",
                 self.display(ty)
             );
             self.diags.error("E1105", span, message);

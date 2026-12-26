@@ -126,6 +126,7 @@ fn check_with<'a>(
         relied: None,
         askers: HashMap::new(),
         left_out: false,
+        described: false,
         param_decls: HashMap::new(),
         opaque_decls: HashMap::new(),
         wrong_keys: HashSet::new(),
@@ -1066,6 +1067,8 @@ struct Checker<'a> {
     /// Whether what is checked is left out where the types given cannot do
     /// it (`ReflectOp::Callable`), so that nothing is asked of them.
     left_out: bool,
+    /// Whether what is checked describes a type, which need not be `Copy`.
+    described: bool,
     /// Where each type parameter is declared, its name and its bounds.
     param_decls: HashMap<Ty, Span>,
     /// Where the `impl` result of each carrier is written.

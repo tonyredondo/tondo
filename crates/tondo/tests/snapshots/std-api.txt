@@ -4295,10 +4295,10 @@ pub type Statement = {
 }
 == std.sync
 impl reflect.Reflect for Semaphore
-impl[K: Key, V] reflect.Reflect for Map[K, V]
-impl[T] reflect.Reflect for Atomic[T]
-impl[T] reflect.Reflect for Mutex[T]
-impl[T] reflect.Reflect for RwLock[T]
+impl[K: Key, V: ~Copy] reflect.Reflect for Map[K, V]
+impl[T: ~Copy] reflect.Reflect for Atomic[T]
+impl[T: ~Copy] reflect.Reflect for Mutex[T]
+impl[T: ~Copy] reflect.Reflect for RwLock[T]
 pub enum CompareExchange[T] {
     Exchanged(T)
     Mismatch(T)

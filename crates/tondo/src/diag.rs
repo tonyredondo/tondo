@@ -142,6 +142,15 @@ impl Diagnostics {
             file.logical.starts_with('<') && !(own && file.logical.starts_with("<std>"))
         });
         crate::lints::allow(sources, self);
+        // What the program wrote wrong is wrong again in the code derived from
+        // it, and is told where the program wrote it.
+        let (derived, written): (Vec<_>, Vec<_>) = std::mem::take(&mut self.list)
+            .into_iter()
+            .partition(|d| d.span.is_some_and(|span| sources.file_of(span.start).derived()));
+        let told = |d: &Diagnostic| written.iter().any(|w| (w.code, &w.message) == (d.code, &d.message));
+        let own: Vec<_> = derived.into_iter().filter(|d| !told(d)).collect();
+        self.list = written;
+        self.list.extend(own);
         let key = |d: &Diagnostic| {
             let location = d.span.map(|span| {
                 let file = sources.file_of(span.start);

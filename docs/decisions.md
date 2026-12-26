@@ -21529,3 +21529,43 @@ Refused:
   field takes from its record has no text.
 - **To compile the package's users against both versions.** The command does not know
   them.
+
+## A type that holds what is not `Copy` keeps its reflection
+
+A program with `type Held = { term: cli.Terminal }` did not compile where
+something it imports uses `std.reflect`. The derived code took each part out of
+where it was, to make a `reflect.Value` of it, and asked for the description of its
+type through functions that take only a type that is `Copy`. The errors were in
+code that nobody wrote. An `fs.File`, a `process.Process` and any other part that
+is not `Copy` did the same, in a record, in a payload of an enum, inside an array
+or a type of the program, and as the result of a method.
+
+Such a part is left out as one that is not `Send` is, in the same places and by the
+same means: of the fields, the elements and the entries, and with the method that
+gives it. A path or a method written as a literal that leads to one is `E2110`, and
+one known only as the program runs fails with "`Held.file` is not `Copy`, and
+reflection leaves it out". A record or a variant with such a part is not built from
+a `reflect.Value`, as no `Value` holds what the part needs. Of an enum with one, a
+variant has its parts set only when none of their types names one that is not `Copy`:
+one that holds a `Ref[Own]`, of such an `Own`, has none set, though a `Ref` is `Copy`.
+The type shows and is described whole, each part with its type.
+
+A `reflect.call` of a method written as a literal is `E2110` too when the method's
+result has no `Reflect`, as an `Array[(Int, String)]` or a `time.Instant`, also in a
+program where all is `Copy`. It compiled, and always failed as it ran.
+
+A part may be `Copy` and `Send` though its type names what is not `Copy`: a
+`Ref[Own]`, or a generic type of the program that holds no `T`. A `Value` can hold
+it, and it has no `Reflect`, as that of a `Ref[T]` asks one of a `T` that is `Copy`.
+It is carried as it is, as 27.10 has for any part without a `Reflect`: it shows as
+`<Ref[Own]>`, and it is not set. What `std.sync` shares is reflected by its name
+alone, so a `sync.Mutex` of what is not `Copy` has its `Reflect` too.
+
+The derived code asks for a description without asking that the type be `Copy`. That
+is something only derived code can write, and `reflect.typeInfo` and
+`reflect.opaqueInfo` keep their signatures.
+
+- To leave the `Reflect` of such a type out was not taken, as with `Send`: a type
+  that holds one would show it by its name alone.
+- To mend it for the types of the library alone was not taken: a type of the
+  program that holds one is not `Copy` either.

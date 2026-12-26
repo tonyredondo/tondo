@@ -11,7 +11,8 @@
 use crate::ast::Mode;
 use crate::diag::Diagnostics;
 use crate::hir::{
-    ArrayOp, Block, Callee, Expr, ExprKind, Function, LocalId, MapOp, PatKind, Pattern, PlaceStep, Segment, Stmt,
+    ArrayOp, Block, Callee, Expr, ExprKind, FnId, Function, LocalId, MapOp, PatKind, Pattern, PlaceStep, ReflectOp,
+    Segment, Stmt,
 };
 use crate::source::Span;
 use crate::types::{Handle, Ty, TyKind, Types};
@@ -104,6 +105,8 @@ pub struct Context<'a> {
     pub bound_modes: &'a Map<Ty, Vec<Mode>>,
     /// The type parameters bound by `CallOnce`, which a call consumes.
     pub once: &'a HashSet<Ty>,
+    /// The type parameters of a function.
+    pub generics: &'a dyn Fn(FnId) -> Vec<Ty>,
 }
 
 /// Checks the moves and obligations of `function`, and returns where a
@@ -116,7 +119,7 @@ pub fn check(
     context: Context,
     diags: &mut Diagnostics,
 ) -> (HashSet<(LocalId, Span)>, bool) {
-    let Context { params, modes, bound_modes, once } = context;
+    let Context { params, modes, bound_modes, once, generics } = context;
     let mut checker = Checker {
         types,
         function,
@@ -134,6 +137,7 @@ pub fn check(
         quiet: false,
         gives: false,
         once,
+        generics,
     };
     checker.block(&function.body, Flow::default());
     (checker.moves, checker.gives)
@@ -166,6 +170,7 @@ struct Checker<'a> {
     /// Whether the closure body gave a capture away.
     gives: bool,
     once: &'a HashSet<Ty>,
+    generics: &'a dyn Fn(FnId) -> Vec<Ty>,
 }
 
 impl Checker<'_> {
@@ -414,6 +419,17 @@ impl Checker<'_> {
     /// Whether a pattern has `ref` bindings.
     fn borrows(&self, pattern: &Pattern) -> bool {
         pattern.binds(&|local| self.params[local.0 as usize].is_some())
+    }
+
+    /// Whether one of the functions that `values` names, all but the last,
+    /// asks `Copy` of a type that is not (`ReflectOp::Callable`).
+    fn left_out(&self, values: &[Expr]) -> bool {
+        let called = values.split_last().map_or(&[][..], |(_, called)| called);
+        called.iter().any(|function| {
+            let ExprKind::FnValue(id, types) = &function.kind else { return false };
+            let asks = |&param: &Ty| self.types.param(param).is_some_and(|def| def.copy);
+            (self.generics)(*id).iter().zip(types).any(|(param, &ty)| asks(param) && !self.types.is_copy(ty))
+        })
     }
 
     /// Whether a pattern binding takes its part: it is not a loan and its
@@ -849,8 +865,13 @@ impl Checker<'_> {
                 Some(flow)
             }
             ExprKind::Fixed(inner) => self.observe(inner, flow),
+            // What a derived reflection leaves out of a type with a part that
+            // is not `Copy` takes nothing.
+            ExprKind::Reflect(ReflectOp::Callable | ReflectOp::Uncallable, _, values) if self.left_out(values) => {
+                Some(flow)
+            }
             // A boxed value moves into the box; a box is only read.
-            ExprKind::Reflect(op, _, values) => self.all(values, flow, *op == crate::hir::ReflectOp::Box),
+            ExprKind::Reflect(op, _, values) => self.all(values, flow, *op == ReflectOp::Box),
             ExprKind::Select(arms, otherwise) => {
                 // The operands of every arm run first; each operation then
                 // takes the bindings it is given, where the others are still

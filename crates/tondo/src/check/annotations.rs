@@ -380,6 +380,13 @@ impl<'a> Checker<'a> {
             };
             return Some(vec![Self::mk(hir::ExprKind::FnValue(id, vec![ty]), Ty::UNIT, span)]);
         }
+        // `Copy` alone, which this function of the library asks.
+        if text_of(&name.value) == crate::derive::COPIED {
+            let Some(&ModuleName::Fn(id)) = self.names.get("reflect.carried") else {
+                unreachable!("a derived reflection imports `std.reflect`")
+            };
+            return Some(vec![Self::mk(hir::ExprKind::FnValue(id, vec![ty]), Ty::UNIT, span)]);
+        }
         let key = (self.owner_key(ty), text_of(&name.value).to_string());
         let id = *self.methods.get(&key)?;
         let Signature { generics, params, result, .. } = self.signatures[id.0 as usize].clone();

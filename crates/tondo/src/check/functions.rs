@@ -206,7 +206,14 @@ impl<'a> Checker<'a> {
         // The type parameters a call consumes.
         let once: HashSet<Ty> =
             self.call_bounds.iter().filter(|(_, (p, _))| *p == Protocol::CallOnce).map(|(&t, _)| t).collect();
-        let context = crate::ownership::Context { params, modes: &modes, bound_modes: &bound_modes, once: &once };
+        let generics = |id: FnId| self.signatures[id.0 as usize].generics.clone();
+        let context = crate::ownership::Context {
+            params,
+            modes: &modes,
+            bound_modes: &bound_modes,
+            once: &once,
+            generics: &generics,
+        };
         let gives;
         (function.moves, gives) = crate::ownership::check(&mut self.types, function, context, self.diags);
         gives
