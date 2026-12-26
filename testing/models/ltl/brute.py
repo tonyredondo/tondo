@@ -1,8 +1,11 @@
 # Whether a formula holds of every fair run of a graph, by going through its
 # lassos: a run that breaks a formula of a finite graph has a lasso that does.
+# It goes through those of up to LIMIT states that meet none more than VISITS
+# times, so that "fails" is certain, and "holds" is that none of them breaks it.
 import json, sys, itertools
 cases=json.load(open(sys.argv[1]))
 LIMIT=int(sys.argv[2]) if len(sys.argv)>2 else 9
+VISITS=3
 def holds(f, states, loop_at):
     # states: the positions of a lasso, the last going back to loop_at.
     n=len(states)
@@ -47,16 +50,13 @@ for c in cases:
         last=path[-1]
         moves=adj[last] if adj[last] else [(last,'')]
         for to,name in moves:
-            if to in path:
-                at=path.index(to)
+            # The run may close at any time it met the state, and not only at
+            # the first: what came before is then met once, and not for ever.
+            for at in [i for i,s in enumerate(path) if s==to]:
                 loop_states=path[at:]; loop_names=names[at:]+[name]
                 if fair(loop_states, set(loop_names)) and not holds(c['f'], path, at):
                     broken=True; break
-            if len(path)<LIMIT and to not in path:
+            if len(path)<LIMIT and path.count(to)<VISITS:
                 stack.append((path+[to],names+[name]))
-            elif len(path)<LIMIT and to in path:
-                # going round more than once: unroll the loop once more
-                if path.count(to)<2:
-                    stack.append((path+[to],names+[name]))
     out.append('fails' if broken else 'holds')
 print('\n'.join(out))

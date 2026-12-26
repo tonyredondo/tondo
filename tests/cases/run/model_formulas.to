@@ -26,6 +26,15 @@
 // expect-stdout:   release: Turns { holder: none, waiting: Queue([]), done: Bag([1, 2]) }
 // expect-stdout:   and then round for ever:
 // expect-stdout:   (stays): Turns { holder: none, waiting: Queue([]), done: Bag([1, 2]) }
+// expect-stdout: left behind: `an answer each time` does not hold
+// expect-stdout:   start: 0
+// expect-stdout:   turn: 3
+// expect-stdout:   answer: 2
+// expect-stdout:   ask: 1
+// expect-stdout:   rest: 0
+// expect-stdout:   and then round for ever:
+// expect-stdout:   turn: 3
+// expect-stdout:   back: 0
 // expect-stdout: every light: 3
 // expect-stdout: `Int` has no end, so its values cannot all be gone through
 import std.console
@@ -108,6 +117,18 @@ fn main() {
     say("on disk", model.check(start, steps, holds: [both], disk: some(directory)))
     say("next on disk", model.check(start, steps, holds: [model.temporal(never, name: "1 holds it next, always")], disk: some(directory), workers: 2))
     _ = fs.remove(directory, recursive: true)
+    // Asked at 1 and answered at 2, on a way round that is taken once: the loop
+    // that leaves it unanswered begins where the run did, and not with that way.
+    let round = (at: Int) {
+        match at {
+            0 => [model.step("turn", 3)]
+            3 => [model.step("back", 0), model.step("answer", 2)]
+            2 => [model.step("ask", 1)]
+            _ => [model.step("rest", 0)]
+        }
+    }
+    let answered = model.leadsTo((at: Int) { at == 1 }, (at: Int) { at == 2 }, name: "an answer each time")
+    say("left behind", model.check(0, round, holds: [answered]))
     match model.every[Light]() {
         ok(all) => console.println("every light: {all.length()}")
         err(why) => console.println(why)

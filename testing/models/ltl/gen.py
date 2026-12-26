@@ -14,7 +14,9 @@ def formula(depth, until):
     if op=='leads':
         return ['leads', r.choice(['P','Q']), r.choice(['P','Q'])]
     return [op, formula(depth-1, until), formula(depth-1, until)]
-cases=[]
+# One that random cases rarely make comes first: the run that breaks it goes
+# round by Q and P once, and then for ever between the two states it met first.
+cases=[dict(n=4,edges=[(0,3,'b'),(3,0,'a'),(3,2,'a'),(2,1,'c'),(1,0,'c')],P=[1],Q=[2],f=['leads','P','Q'],fair=[],until=False)]
 for i in range(count):
     if r.random()<0.6:
         # A ring that never gets to P, by `a`, with ways out to P from some of

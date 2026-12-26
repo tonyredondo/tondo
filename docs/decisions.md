@@ -5599,6 +5599,16 @@ lassos on those with `until` and `next`, which it cannot: hundreds of cases, all
 where fairness changes nothing check nothing of it, so the generator builds rings with ways out,
 and dropping fairness must change verdicts for the comparison to count.
 
+The brute force is certain of what fails. What it says holds, holds of the runs within its bound: nine
+states at most before the loop closes, none met more than three times. It closed a loop only where
+the run first met a state, and so missed one that leaves behind the way round it began with: once in
+some 13,000 cases it said that a formula holds where `std.model` said, rightly, that it fails, and
+the Nightly went red. That case, made smaller, now goes first among the random ones, where TLC
+judges it too. Within that bound it was held once to an exact judge, with an automaton of its own
+and no bound, on 200,000 cases of the generator and 60,000 harder ones, of larger formulas, more
+fairness and steps from a state to itself: it missed none, nor did `std.model`. With two visits in
+place of three it missed two of the harder ones.
+
 A model written beside the code drifts from it, which is the weakness of TLA+. So the first answer
 is no model: `model.machine` goes through the production function that gives the next state, with
 every value of the event's type, which reflection gives, so that nothing is written but what must
