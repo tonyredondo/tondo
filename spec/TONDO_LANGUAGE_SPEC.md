@@ -12757,8 +12757,8 @@ Reglas:
   hacia otro tipo y solo existe hacia `reflect.Value`. Un `reflect.Value` es
   siempre `Send` y `Share`, así que el valor que se guarda en él ha de ser
   `Send`: lo piden `reflect.valueOf`, `reflect.opaqueOf` y la conversión
-  implícita. Una parte que no lo es, como un `Pointer`, se deja fuera de la
-  reflexión del tipo que la tiene.
+  implícita. Una parte que no es `Send` o no es `Copy`, como un `Pointer` o un
+  `fs.File`, se deja fuera de la reflexión del tipo que la tiene.
 - La reflexión ve los campos sin `priv` y los métodos `pub`, desde cualquier
   módulo. Un campo privado no se lee ni se escribe y un método privado no se
   llama.
