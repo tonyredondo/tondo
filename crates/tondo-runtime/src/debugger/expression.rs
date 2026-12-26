@@ -537,10 +537,7 @@ impl<'r> Evaluator<'r> {
 
     fn part(&mut self, root: &str, path: &str) -> Result<&str, String> {
         let whole = self.text(root)?;
-        shown::find(whole, path).ok_or_else(|| {
-            let shown = super::clipped(whole);
-            format!("`{root}{path}` is not a part of `{root}`, which is {shown}")
-        })
+        shown::find(whole, path).ok_or_else(|| super::no_part(root, path, whole))
     }
 
     fn value(&mut self, expr: &Expr) -> Result<Value, String> {

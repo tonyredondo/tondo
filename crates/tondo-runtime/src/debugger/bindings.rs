@@ -92,7 +92,7 @@ pub(super) fn resolve(table: &Table, frames: &[Frame], index: usize, path: &str)
     }
     match crate::shown::find(&whole, rest) {
         Some(part) => Ok(Found { ty: None, text: part.to_string() }),
-        None => Err(format!("`{path}` is not a part of `{root}`, which is {}", clipped(&whole))),
+        None => Err(no_part(root, rest, &whole)),
     }
 }
 
@@ -128,7 +128,7 @@ pub(super) fn evaluating<T>(table: &Table, frames: &[Frame], index: usize, f: im
 pub(super) const SHOWN: usize = 4096;
 
 /// A value as the debugger shows it.
-pub(super) fn show(glue: Show, address: usize) -> String {
+pub(super) fn show(glue: View, address: usize) -> String {
     // A program with views shows through the program's code, which runs on
     // a task: the stopped one, when the debugger's thread asks.
     if VIEWED.load(Ordering::Relaxed) && crate::tasks::current().is_null() {
@@ -142,16 +142,9 @@ pub(super) fn show(glue: Show, address: usize) -> String {
 
 /// A value as the debugger shows it, on this thread; a view's code that
 /// runs meanwhile passes its probes.
-pub(super) fn shown_here(glue: Show, address: usize) -> String {
+pub(super) fn shown_here(glue: View, address: usize) -> String {
     let _showing = Showing::enter();
-    let text = || {
-        let mut builder = crate::Builder::new(0);
-        unsafe { glue.call(&mut builder, address as *const u8) };
-        let text = builder.finish();
-        let shown = String::from_utf8_lossy(unsafe { str_bytes(&text) }).into_owned();
-        unsafe { crate::tondo_rt_str_release(text) };
-        shown
-    };
+    let text = || unsafe { viewed(glue, address as *const u8) };
     match VIEWED.load(Ordering::Relaxed) {
         true => crate::panics::viewed(text),
         false => text(),
@@ -241,6 +234,15 @@ pub(super) fn on_task<T: Send + 'static>(task: u64, work: impl FnOnce() -> T + S
         drop(WORK_DONE.wait_while(worked, |done| !*done));
     }
     out.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Why `path` is not found in what `root` shows, which is `text`.
+pub(super) fn no_part(root: &str, path: &str, text: &str) -> String {
+    let part = format!("`{root}{path}` is not a part of");
+    match crate::shown::whole(text) {
+        true => format!("{part} `{root}`, which is {}", clipped(text)),
+        false => format!("{part} what is shown of `{root}`, which goes on past it (`{MORE}`)"),
+    }
 }
 
 pub(super) fn clipped(text: &str) -> String {

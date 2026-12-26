@@ -14664,6 +14664,244 @@ fn main() {
     assert!(!report.contains("where `end` came from"), "{report}");
 }
 
+/// A cell that refers to itself is shown once, and `...` where it comes again:
+/// the report of a failed run has it, and a replay's `locals` and `call` answer.
+/// Showing it had no end, and ended the program. Many cells that refer to each
+/// other have ways through them without end, as good as a tree whose branches are the
+/// same at each of 40 levels, and a list may be longer than the stack: all have
+/// `<more>` where they go on, and no line is said to have given them their value. A type
+/// with a `debug.View` is shown by it on the way. Cells wired otherwise are another text,
+/// so the line that did it is found; and links that something else holds too are the same
+/// text, so no line that only took hold of one is.
+#[test]
+fn a_cell_that_refers_to_itself_is_shown_once() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shown-cycle");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.debug
+import std.sync
+
+type Node = { n: Int, next: sync.Mutex[Ref[Node]?] }
+
+type Money = Int
+
+impl debug.View[String] for Money {
+    fn view(self): String {
+        \"{self.value} coins\"
+    }
+}
+
+type Buyer = { cost: Money, next: sync.Mutex[Ref[Buyer]?] }
+
+type Hub = { near: sync.Mutex[Array[Ref[Hub]]] }
+
+enum Tree {
+    Leaf
+    Node(Tree, Tree)
+}
+
+enum List {
+    End
+    Link(Int, List)
+}
+
+enum Ring {
+    End
+    Cell(sync.Mutex[Ring])
+    Link(Int, Ring)
+}
+
+fn rest(ring: Ring): Ring {
+    match ring {
+        Ring.Link(_, left) => left
+        _ => Ring.End
+    }
+}
+
+fn twice(n: Int): Int {
+    n * 2
+}
+
+fn main() {
+    let node = Ref(Node { n: 1, next: sync.Mutex(none) })
+    node.value.next.set(node)
+    let pair = (node, node)
+    let cost = Money(5)
+    let buyer = Ref(Buyer { cost: cost, next: sync.Mutex(none) })
+    buyer.value.next.set(buyer)
+    var list = List.End
+    for n in 0..20_000 {
+        list = List.Link(n, list)
+    }
+    var tree = Tree.Leaf
+    for _ in 0..40 {
+        tree = Tree.Node(tree, tree)
+    }
+    var hubs: Array[Ref[Hub]] = []
+    for _ in 0..20 {
+        hubs.push(Ref(Hub { near: sync.Mutex([]) }))
+    }
+    for hub in hubs {
+        hub.value.near.set(hubs)
+    }
+    let first = Ref(Node { n: 1, next: sync.Mutex(none) })
+    let second = Ref(Node { n: 1, next: sync.Mutex(none) })
+    first.value.next.set(second)
+    second.value.next.set(first)
+    second.value.next.set(second)
+    let back = sync.Mutex(Ring.End)
+    let ring = Ring.Link(1, Ring.Link(2, Ring.Link(3, Ring.Cell(back))))
+    back.set(ring)
+    let held = rest(rest(ring))
+    let more = [held, held]
+    panic(\"{twice(4)}\")
+}
+";
+    std::fs::write(dir.join("cycle.to"), source).unwrap();
+    // Longer than the run, which is kept whole.
+    let mut ran = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let ran = ran.args(["run", "--record", "held", "--last", "1h", "cycle.to"]).current_dir(&dir).output().unwrap();
+    assert!(!ran.status.success());
+    let node = "Ref { value: Node { n: 1, next: sync.Mutex { value: some(Ref { value: ... }) } } }";
+    let report = std::fs::read_to_string(dir.join("held/report.txt")).unwrap();
+    let whole = |line: String| report.lines().any(|said| said == line);
+    assert!(whole(format!("  node = {node}")), "{:.4000}", report);
+    // Twice in one value is not in itself.
+    assert!(whole(format!("  pair = ({node}, {node})")), "{:.4000}", report);
+    assert!(report.contains("  hubs = [Ref { value: Hub { near: "), "{:.4000}", report);
+    assert!(report.contains("  tree = Tree.Node(Tree.Node("), "{:.4000}", report);
+    assert!(report.contains("  list = List.Link(19999, List.Link(19998, "), "{:.4000}", report);
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "--replay", "held"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let line = source.lines().position(|l| l.contains("panic(")).unwrap() + 1;
+    let script = format!(
+        "break cycle.to:{line}\ncontinue\nlocals\ncall twice(21)\nprint node\nprint buyer\norigins hubs\nprint first\n\
+         origins first\nprint ring\norigins ring\nquit\n"
+    );
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let lines: Vec<Value> =
+        String::from_utf8_lossy(&output.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let locals = lines.iter().find_map(|l| l["locals"].as_array()).unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(locals.iter().any(|l| l["name"] == "node" && l["value"] == node), "{locals:?}");
+    let value = |name: &str| lines.iter().find(|l| l["name"] == name).map(|l| l["value"].clone());
+    assert_eq!(value("twice(21)"), Some(json!("42")), "{lines:?}");
+    assert_eq!(value("node"), Some(json!(node)), "{lines:?}");
+    let buyer = r#"Ref { value: Buyer { cost: "5 coins", next: sync.Mutex { value: some(Ref { value: ... }) } } }"#;
+    assert_eq!(value("buyer"), Some(json!(buyer)), "{lines:?}");
+    let refused = |l: &Value| l["error"].as_str().is_some_and(|e| e.contains("`hubs` goes on past what is shown"));
+    assert!(lines.iter().any(refused), "{lines:?}");
+    let first = "Ref { value: Node { n: 1, next: sync.Mutex { value: some(Ref { value: Node { n: 1, \
+                 next: sync.Mutex { value: some(Ref { value: ... }) } } }) } } }";
+    assert_eq!(value("first"), Some(json!(first)), "{lines:?}");
+    let ring = "Ring.Link(1, Ring.Link(2, Ring.Link(3, Ring.Cell(sync.Mutex { value: Ring.Link(1, Ring.Link(2, \
+                Ring.Link(3, Ring.Cell(sync.Mutex { value: ... })))) }))))";
+    assert_eq!(value("ring"), Some(json!(ring)), "{lines:?}");
+    let origins: Vec<&Value> = lines.iter().filter_map(|l| l.get("origins")).collect();
+    for wired in ["second.value.next.set(second)", "back.set(ring)"] {
+        let line = source.lines().position(|l| l.contains(wired)).unwrap() + 1;
+        assert!(origins.iter().any(|o| o["at"] == format!("cycle.to:{line} in main")), "{wired}: {origins:?}");
+    }
+}
+
+/// What the tools read of a value they read in the text that shows it, so a value of
+/// any width has all of it there: `print` finds a part past thousands of cells, also
+/// of cells shared by others that are shared, whatever they hold, and `origins` says the
+/// line that changed one, and the one that changed the end of a long list.
+#[test]
+fn a_large_value_is_shown_whole() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shown-large");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console
+
+type City = { name: String }
+
+type User = { id: Int, city: Ref[City] }
+
+type Street = { name: String, numbers: Array[Int] }
+
+type Nested = { n: Int, within: Array[Nested] }
+
+type Named = { n: Int, within: Map[String, Named] }
+
+enum Expr {
+    Num(Int)
+    Neg(Expr)
+}
+
+fn made(links: Int, last: Int): Expr {
+    var expr = Expr.Num(last)
+    for _ in 0..links {
+        expr = Expr.Neg(expr)
+    }
+    expr
+}
+
+fn main() {
+    var users: Array[Ref[User]] = []
+    for id in 0..10 {
+        users.push(Ref(User { id: id, city: Ref(City { name: \"city {id % 3}\" }) }))
+    }
+    var kept: Array[Ref[User]] = []
+    var exprs: Array[Expr] = []
+    for n in 0..2000 {
+        kept.push(users[n % 10])
+        exprs.push(made(3, n))
+    }
+    var hundred = made(100, 1)
+    var thousands = made(3000, 1)
+    exprs[1900] = made(3, 7)
+    hundred = made(100, 2)
+    thousands = made(3000, 2)
+    var nested = Nested { n: 0, within: [] }
+    var named = Named { n: 0, within: [:] }
+    for n in 1..=20_000 {
+        nested = Nested { n: n, within: [nested] }
+        named = Named { n: n, within: [\"k\": named] }
+    }
+    let street = Ref(Street { name: \"Main\", numbers: [1000].repeat(400) })
+    let homes = [Ref(street), Ref(street)]
+    let wide = kept.map(user => homes[user.value.id % 2])
+    console.println(\"{kept.length()}\")
+    _ = (exprs, hundred, thousands, nested, named, wide)
+}
+";
+    let line = |text: &str| source.lines().position(|l| l.contains(text)).unwrap() + 1;
+    let commands = format!(
+        "break large.to:{}\ncontinue\nprint kept[1907].value.city.value.name\nprint wide[1900].value.value.name\nprint exprs[1900]\n\
+         origins exprs[1900]\norigins hundred\norigins thousands\nprint hundred\nprint thousands\n\
+         print nested\nprint named\nprint nested.within[0].n\nquit\n",
+        line("console.println")
+    );
+    let said = replayed(&dir, "large", source, &commands);
+    let has = |text: String| assert!(said.contains(&text), "no {text}: {:.6000}", said);
+    has("\"city 1\"".into());
+    has("\"Main\"".into());
+    // Deeper than the stack of the thread that answers, which goes on after them.
+    has("nested: Nested = Nested { n: 20000, within: [Nested { n: 19999, ".into());
+    has("named: Named = Named { n: 20000, within: [\"k\": Named { n: 19999, ".into());
+    has("`nested.within[0].n` is not a part of what is shown of `nested`, which goes on past it (`<more>`)".into());
+    has("Expr.Neg(Expr.Neg(Expr.Neg(Expr.Num(7))))".into());
+    for changed in ["exprs[1900] =", "hundred = made(100, 2)", "thousands = made(3000, 2)"] {
+        has(format!("on this line, at large.to:{} in main", line(changed)));
+    }
+    has(format!("hundred: Expr = {}2{}", "Expr.Neg(".repeat(100) + "Expr.Num(", ")".repeat(101)));
+}
+
 #[test]
 fn a_recording_keeps_the_end_of_a_run() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {

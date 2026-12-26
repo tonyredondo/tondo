@@ -21688,3 +21688,53 @@ it looks, under the queue's lock, where more workers have one than there are hel
 and retirements owed: which of them does not matter, as each is as good to stand in.
 The one that retires cannot do it, since the one put beside it may still be starting,
 and would say that it is beside another after that one had left.
+
+## A cell that refers to itself is shown once
+
+The tools show a value with code made for each type, which shows a cell, as a
+`Ref` or a `sync.Mutex`, by what it holds. Nothing ended that of one that refers to
+itself: the stack did, and the program with it. So `locals`, `print` and `call`
+ended a replay stopped where one was held, and a `tondo run --record --last` that
+failed with one in a frame left no report. The dumps took it for a value that
+crashes, which costs them that binding.
+
+A cell met again while it is being shown is `...`. Only while it is being shown:
+`(node, node)` has it twice, as each is a value to look at. It is the nearest cell of its
+kind around it, a `Ref` or one of `std.sync`, and `...2` is the second. With one mark for
+all, a cell wired to another had the text it had before, and `origins` named the line that
+wired it first. The box of a link of a list is never `...`, as every way back to one is
+through a cell: how many hold it is no part of the value, and a line that only took hold
+of a link would have been said to change the list.
+
+The tools read the parts of a value in that text, and compare two of them to say
+which line changed it. So what is left out of it is not only not seen: an origin names
+the wrong line. Nothing is left out for being wide or deep in itself. Two things have
+an end put to them, and there the text has `<more>`:
+
+- Cells that all refer to each other have ways through them without end, through cells
+  shown before, one in another. Past 1 MiB of text that is within six of those or more,
+  none that was shown before is shown again. So with a tree whose branches are the same
+  box at each of 40 levels. Records that share others, up to five one in another, are
+  shown whole whatever they hold, up to 64 MiB of what was shown before: five layers of
+  200 records, each with all of the next, have 320,000 million ways through them.
+- A list whose links are each in a box in the one before may be longer than the stack
+  that shows it, and so may arrays or maps one in another. It goes on while 32 KiB of
+  that stack are left, and so does what reads the parts of the text. The thread that
+  answers the tools has 1 MiB for it, where it had 128 KiB and ended the program
+  between 100 and 150 links. A scan of a replay has the stack of the program's task,
+  where lists of thousands were shown and still are.
+
+`why`, `origins` and `timeline` refuse a value that has `<more>` in it, and the causes
+of a line leave it out, rather than name a line that may be another.
+
+The runtime calls that code with the text it writes, and keeps beside it which cells it
+has shown. The code hands on what it was given, so it needs no thread's own state, which
+a view of the program's that waits would leave on another thread. A box with one holder
+is not kept: nothing else leads to it, and a cell refers to itself only through a `Ref`
+or a `std.sync` cell. `origins` of an element of 2,000 lists of three boxes each, which
+shows the array at each line, does 5.6% more instructions than before in the same time.
+Keeping every box, it did 22% more.
+
+Refused: a number of levels, and a length of the text past which no cell is shown. Both
+were tried, and an array of 3,000 `Ref`s then had `...` for its elements and `origins`
+of one of them named the loop that filled it.

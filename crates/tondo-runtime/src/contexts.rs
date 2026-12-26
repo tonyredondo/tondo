@@ -19,7 +19,7 @@ type Maker = super::compiled::Make;
 type Shown = super::compiled::Shown;
 
 /// What writes a value as the debugger shows it.
-type Show = super::compiled::Show;
+type View = super::compiled::View;
 
 #[derive(Clone)]
 struct Entry {
@@ -28,11 +28,11 @@ struct Entry {
     log: Option<Shown>,
     label: Option<Shown>,
     name: String,
-    show: Option<Show>,
+    show: Option<View>,
     computed: Vec<Arc<Computed>>,
     /// For a context with computed fields, or in a live build, each field's
     /// number, name, offset and show, for the tools.
-    fields: Vec<(usize, String, usize, Option<Show>)>,
+    fields: Vec<(usize, String, usize, Option<View>)>,
 }
 
 /// A field whose initial value is computed (language 11.16): the function
@@ -259,7 +259,7 @@ pub unsafe extern "C" fn tondo_rt_context_register(
     log: Option<Shown>,
     label: Option<Shown>,
     name: *const Str,
-    show: Option<Show>,
+    show: Option<View>,
 ) {
     crate::tasks::stalls::here(crate::tasks::stalls::Point::Contexts);
     let name = String::from_utf8_lossy(unsafe { super::str_bytes(&name) }).into_owned();
@@ -279,7 +279,7 @@ pub unsafe extern "C" fn tondo_rt_context_shows(
     index: usize,
     field: usize,
     offset: usize,
-    show: Option<Show>,
+    show: Option<View>,
     name: *const Str,
 ) {
     let name = String::from_utf8_lossy(unsafe { super::str_bytes(&name) }).into_owned();
@@ -344,11 +344,7 @@ pub(crate) unsafe fn described(task: *mut crate::tasks::Task) -> Vec<Described> 
             });
             continue;
         }
-        let mut builder = super::Builder::new(0);
-        unsafe { show.call(&mut builder, super::ref_payload(slot as *mut u8)) };
-        let text = builder.finish();
-        let whole = String::from_utf8_lossy(unsafe { super::str_bytes(&text) }).into_owned();
-        unsafe { super::tondo_rt_str_release(text) };
+        let whole = unsafe { crate::debugger::viewed(show, super::ref_payload(slot as *mut u8)) };
         let parsed = super::shown::parse(&whole);
         let origin = unsafe { &*table }.origins.get(index).cloned().flatten();
         let fields = parsed
@@ -385,14 +381,9 @@ unsafe fn fields(entry: &Entry, slot: *mut RefHeader, set: u64, origin: Option<A
         let value = match (holder, show) {
             (None, _) => "(computed when first read)".to_string(),
             (Some(_), None) => "()".to_string(),
-            (Some(holder), Some(show)) => {
-                let mut builder = super::Builder::new(0);
-                unsafe { show.call(&mut builder, (super::ref_payload(holder as *mut u8) as *const u8).add(*offset)) };
-                let text = builder.finish();
-                let value = String::from_utf8_lossy(unsafe { super::str_bytes(&text) }).into_owned();
-                unsafe { super::tondo_rt_str_release(text) };
-                value
-            }
+            (Some(holder), Some(show)) => unsafe {
+                crate::debugger::viewed(*show, (super::ref_payload(holder as *mut u8) as *const u8).add(*offset))
+            },
         };
         let mut node = origin.as_deref();
         while let Some(found) = node.filter(|o| o.fields & bit == 0) {

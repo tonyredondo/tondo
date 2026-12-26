@@ -46,6 +46,11 @@ impl Builder {
         unsafe { ((self.text as *mut u8).add(HEADER), self.len, self.room()) }
     }
 
+    /// How many bytes it holds.
+    pub(crate) fn len(&self) -> usize {
+        if short(self.text) { short_len(self.text) } else { self.len }
+    }
+
     /// Updates the length after writing through `parts`.
     #[inline(always)]
     pub(crate) fn set_len(&mut self, len: usize) {

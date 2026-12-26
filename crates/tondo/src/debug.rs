@@ -1511,6 +1511,7 @@ impl Replaying {
             let tracked = ask(&mut scan, "tracked")?;
             Ok(match word {
                 "timeline" => {
+                    known(&tracked["tracked"][0])?;
                     let changes = tracked["tracked"][0]["changes"].as_array().cloned().unwrap_or_default();
                     let changes: Vec<Value> = changes
                         .into_iter()
@@ -1582,6 +1583,7 @@ impl Replaying {
                 .into_iter()
                 .flatten()
                 .filter_map(|followed| {
+                    known(followed).ok()?;
                     let changes = followed["changes"].as_array()?;
                     let change = changes.iter().rev().find(|c| c["tick"].as_u64().is_some_and(|t| t < to))?;
                     Some(serde_json::json!({
@@ -1783,6 +1785,7 @@ impl Replaying {
             // one that came before this replay started is earlier.
             _ => {
                 let tracked = ask(scan, "tracked")?;
+                known(&tracked["tracked"][0])?;
                 // Of this call of the function: an earlier one's are not.
                 let last = tracked["tracked"][0]["changes"]
                     .as_array()
@@ -1796,6 +1799,11 @@ impl Replaying {
             }
         }
     }
+}
+
+/// Why the changes of a value that a scan followed are not all known, if they are not.
+fn known(followed: &Value) -> Result<(), String> {
+    followed["wrong"].as_str().map_or(Ok(()), |why| Err(why.into()))
 }
 
 /// Where each binding a line reads got its value, as the history says,

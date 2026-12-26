@@ -78,7 +78,7 @@ pub struct JoinObject {
     /// it (language 15.9).
     pub(super) panic: Option<Box<crate::panics::Record>>,
     /// How a dump shows a result that failed.
-    pub(super) show: Option<Show>,
+    pub(super) show: Option<View>,
 }
 
 /// How many joins hold a panic that went to no `recover` and that nobody
@@ -138,7 +138,7 @@ pub(super) fn tell_untaken() {
 }
 
 /// How the program shows a value, appended to a builder.
-pub(crate) type Show = crate::compiled::Show;
+pub(crate) type View = crate::compiled::View;
 
 /// A task that ended with an error its handle holds and nobody read yet,
 /// which a dump tells: as a program that waits for what the task would
@@ -191,14 +191,7 @@ impl Unread {
     pub(crate) fn result(&self) -> String {
         let join = self.join as *const JoinObject;
         match unsafe { (*join).show } {
-            Some(show) => unsafe {
-                let mut builder = crate::Builder::new(0);
-                show.call(&mut builder, (*join).result);
-                let text = builder.finish();
-                let whole = String::from_utf8_lossy(crate::str_bytes(&text)).into_owned();
-                crate::tondo_rt_str_release(text);
-                whole
-            },
+            Some(show) => unsafe { crate::debugger::viewed(show, (*join).result) },
             None => String::new(),
         }
     }
@@ -330,7 +323,7 @@ pub unsafe extern "C" fn tondo_rt_spawn(
     release: Option<Release>,
     visit: Option<Visit>,
     failed: i8,
-    show: Option<Show>,
+    show: Option<View>,
 ) -> *mut JoinObject {
     start_workers();
     if crate::panics::alone_cannot("starts a task") {
@@ -403,7 +396,7 @@ unsafe fn never_started(
     release: Option<Release>,
     visit: Option<Visit>,
     failed: i8,
-    show: Option<Show>,
+    show: Option<View>,
 ) -> *mut JoinObject {
     unsafe {
         (*current()).detaching = false;
@@ -428,7 +421,7 @@ fn new_join(
     release: Option<Release>,
     visit: Option<Visit>,
     failed: i8,
-    show: Option<Show>,
+    show: Option<View>,
 ) -> *mut Spawned {
     let align = align.max(8);
     LIVE_OBJECTS.made();

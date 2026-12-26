@@ -45,6 +45,11 @@ pub(crate) fn box_value(b: *mut BoxHeader) -> *mut u8 {
     unsafe { (b as *mut u8).add(BOX_HEADER) }
 }
 
+/// Whether the box of the value at `value` has one holder.
+pub(crate) unsafe fn alone(value: usize) -> bool {
+    super::regions::only(unsafe { &(*((value - BOX_HEADER) as *const BoxHeader)).rc })
+}
+
 /// The value of a box, for the cycle collector.
 pub(crate) fn box_payload(b: *mut u8) -> *mut u8 {
     box_value(b as *mut BoxHeader)

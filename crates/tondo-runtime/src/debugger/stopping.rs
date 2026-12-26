@@ -127,7 +127,7 @@ pub(super) struct Watch {
     pub(super) hits: Option<Hits>,
     /// The cell, which the watch keeps alive, the binding it was read from
     /// and how that shows it.
-    pub(super) shared: Option<(usize, String, Show)>,
+    pub(super) shared: Option<(usize, String, View)>,
 }
 
 impl Watch {
@@ -1348,7 +1348,7 @@ pub(super) fn render(
 pub(super) struct DumpBinding {
     pub(super) name: String,
     pub(super) ty: String,
-    pub(super) show: Show,
+    pub(super) show: View,
     /// Where it is from the frame pointer, when it has a slot there.
     pub(super) slot: Option<isize>,
     /// Behind what the ranges find, a pointer to it.
@@ -2367,7 +2367,9 @@ pub(super) fn track(table: &Table, word: &str, rest: &str) -> Result<String, Str
             let followed: Vec<String> = found
                 .followed
                 .iter()
-                .map(|Followed { text, changes, firsts, current, .. }| {
+                .map(|Followed { text, changes, firsts, current, last, .. }| {
+                    let whole = last.as_deref().is_none_or(crate::shown::whole);
+                    let wrong = if whole { String::new() } else { format!(",\"wrong\":{}", quoted(&not_whole(text))) };
                     let shown = |(before, value): &(Option<(u64, usize)>, String)| {
                         let (at, tick) = match before {
                             Some((tick, site)) => (quoted(&place_in(table, *site)), tick.to_string()),
@@ -2378,7 +2380,7 @@ pub(super) fn track(table: &Table, word: &str, rest: &str) -> Result<String, Str
                     let changes: Vec<String> = changes.iter().map(shown).collect();
                     let firsts: Vec<String> = firsts.iter().map(shown).collect();
                     format!(
-                        "{{\"expression\":{},\"changes\":[{}],\"firsts\":[{}],\"current\":{current}}}",
+                        "{{\"expression\":{},\"changes\":[{}],\"firsts\":[{}],\"current\":{current}{wrong}}}",
                         quoted(text),
                         changes.join(","),
                         firsts.join(",")
@@ -2641,7 +2643,7 @@ pub unsafe extern "C" fn tondo_rt_debug_failed(
     site: i64,
     addresses: *const usize,
     alive: *const u64,
-    glue: Show,
+    glue: View,
     error: *const u8,
     ty: *const Str,
 ) {

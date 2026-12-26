@@ -1069,6 +1069,11 @@ tasks | task 2 | blocked | cancel 2 | pause | delete 1 | quit
 break on spawn | send | receive | lock | request | recover | wait 100
 ```
 
+In a value, `...` is a cell that refers to itself, where it comes again: the nearest
+`Ref` around it, or the nearest `sync` cell for one of those; `...2` is the second. And
+`<more>` is where it goes on past what is shown: `why` and `origins` name no line for
+one with that, as what changed there is not known, but do for a part of it that has none.
+
 `tondo requests <pid|name>` follows the HTTP and gRPC requests of a running
 program, those in flight and the last 32 answered: which tasks each one went
 through, what they started and waited for, where, and how long. A task works for

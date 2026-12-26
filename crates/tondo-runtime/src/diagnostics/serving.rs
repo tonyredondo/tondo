@@ -142,13 +142,17 @@ fn listen() -> Result<(), String> {
     }
     crate::at_exit(remove);
     // A runtime thread, which a deadlock does not take for one of C.
-    let served = crate::tasks::try_spawn_thread(Some(128 * 1024), move || serve(listener)).is_ok();
+    let served = crate::tasks::try_spawn_thread(Some(SERVING_STACK), move || serve(listener)).is_ok();
     LISTENED.store(served, Ordering::Relaxed);
     match served {
         true => Ok(()),
         false => Err("no thread can be started to answer them".into()),
     }
 }
+
+/// The stack of the thread that answers the tools, which shows values as deep as it
+/// holds.
+const SERVING_STACK: usize = 1024 * 1024;
 
 /// At a library's end: the thread that answers the tools, woken, ends.
 pub(crate) fn stop() {
@@ -180,7 +184,7 @@ pub(crate) fn listen_again() -> bool {
         let _ = std::fs::remove_file(&path);
         unsafe { libc::_exit(0) };
     });
-    crate::tasks::try_spawn_thread(Some(128 * 1024), move || serve(listener)).is_ok()
+    crate::tasks::try_spawn_thread(Some(SERVING_STACK), move || serve(listener)).is_ok()
 }
 
 pub(super) fn serve(listener: UnixListener) {

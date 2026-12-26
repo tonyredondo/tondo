@@ -9,7 +9,8 @@
 use super::tasks::tools;
 use super::{Str, str_bytes};
 use expression::{Evaluator, Expr};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
@@ -25,24 +26,24 @@ pub(crate) use commands::*;
 pub(crate) use stopping::*;
 
 /// Shows a value: appends it, as the debugger writes it, to a builder.
-type Show = super::compiled::Show;
+type View = super::compiled::View;
 
 /// The table the compiler writes (`codegen::debug_table`).
 #[repr(C)]
 pub struct Raw {
     text: *const Str,
-    glues: *const Show,
+    glues: *const View,
     count: u64,
 }
 
 struct Binding {
     name: String,
     ty: String,
-    show: Show,
+    show: View,
     /// How `set` writes into it, among the table's layouts.
     layout: usize,
     /// For a type with a `debug.View`, how it shows as it is.
-    raw: Option<Show>,
+    raw: Option<View>,
 }
 
 /// How `set` writes into a value (`codegen::write_layout`).
@@ -552,6 +553,14 @@ fn shown_lines(state: &State) -> Result<(u64, Vec<usize>, usize), String> {
     Ok((task, mine, at))
 }
 
+/// Why no line is said to have given `text` its value: another may have changed what
+/// is not shown of it.
+fn not_whole(text: &str) -> String {
+    format!(
+        "`{text}` goes on past what is shown of it (`{MORE}`), and what changed there is not known: ask for a part of it"
+    )
+}
+
 /// Of the task's lines `mine`, the one before line `at` that gave the
 /// expression the value it has as line `at` starts: the last that started
 /// with another value. Gives that line and the value. A probe where a line
@@ -573,6 +582,9 @@ fn origin(
         Evaluator::new(&read).evaluate(&expr).ok().map(|e| e.text)
     };
     let now = shown(&history[mine[at]]).ok_or(format!("`{text}` has no value here"))?;
+    if !super::shown::whole(&now) {
+        return Err(not_whole(text));
+    }
     let goes_on = |moment: &Moment| table.sites.get(moment.site).is_some_and(|site| site.goes_on);
     let depth = history[mine[at]].stack.len();
     // A line that went on after a call changed what its own frame has
@@ -699,6 +711,9 @@ fn timeline(table: &Table, text: &str) -> Result<String, String> {
         }
         last = now;
     }
+    if last.is_some_and(|last| !super::shown::whole(&last)) {
+        return Err(not_whole(text));
+    }
     let from = changes.len().saturating_sub(LISTED);
     Ok(format!("{{\"timeline\":[{}],\"changes\":{}}}", changes[from..].join(","), changes.len()))
 }
@@ -792,7 +807,7 @@ fn in_past(moment: &Moment, word: &str, rest: &str, frame: usize) -> String {
             let found = read(root).and_then(|whole| {
                 super::shown::find(&whole, &rest[root.len()..])
                     .map(str::to_string)
-                    .ok_or(format!("`{rest}` is not a part of `{root}`"))
+                    .ok_or_else(|| no_part(root, &rest[root.len()..], &whole))
             });
             match found {
                 Ok(text) => children_of(rest, &text, None),
@@ -828,13 +843,164 @@ fn children_of(path: &str, text: &str, page: Option<(usize, usize)>) -> String {
 static STEPPING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RETURNED: Mutex<Option<(u64, String, String)>> = Mutex::new(None);
 
-/// Where the value of a `Ref` (`reference`), or of a `std.sync` cell, is,
-/// for the debugger to show it.
+/// The text of a value as the tools show it, being written. The code the compiler
+/// makes for a type is given it as the builder it starts with, and hands it on to
+/// that of each part.
+#[repr(C)]
+pub struct Viewed {
+    builder: super::Builder,
+    /// The cells and shared boxes shown so far, and of a cell being shown now, how many
+    /// of its kind were with it; 0 of another, and of a box.
+    shown: HashMap<usize, u32, std::hash::BuildHasherDefault<super::cycles::AddressHasher>>,
+    /// How many are being shown now, of each kind.
+    open: [u32; 2],
+    /// Where the stack that shows it ends.
+    floor: usize,
+    /// Within how many cells shown before, one in another, is what is written now, up
+    /// to `DEEP`; the text within any, and within that many; and how much of the text is
+    /// counted.
+    again: u8,
+    repeated: usize,
+    endless: usize,
+    counted: usize,
+}
+
+/// What a value shows where it has more than is shown. A debugger that compares
+/// two texts of it does not know whether that changed (`shown::whole`).
+pub(crate) const MORE: &str = "<more>";
+
+/// The stack a cell needs to be shown, with the code of a view: with less, what a
+/// value has deeper is `MORE`.
+const ROOM: usize = 32 * 1024;
+
+/// Cells that refer to each other have ways through them without end, each of them
+/// through cells shown before, one in another. Past that much text of so many or more,
+/// all that were shown before are `MORE`. Fewer are records that share others, shown as
+/// many times as they are there up to a length that no memory lacks: a few layers of
+/// records, each with all of the next, have millions of ways.
+const DEEP: u8 = 6;
+const ENDLESS: usize = 1 << 20;
+const REPEATED: usize = 64 << 20;
+
+impl Viewed {
+    /// Counts the text written since the last time as what it is.
+    fn count(&mut self) {
+        let length = self.builder.len();
+        let text = length - self.counted;
+        self.repeated += if self.again > 0 { text } else { 0 };
+        self.endless += if self.again == DEEP { text } else { 0 };
+        self.counted = length;
+    }
+}
+
+/// A value as the tools show it. One that runs the code of a `debug.View` passes
+/// its probes under a `Showing`.
+pub(crate) unsafe fn viewed(view: View, value: *const u8) -> String {
+    let mut viewed = Viewed {
+        builder: super::Builder::new(0),
+        shown: Default::default(),
+        open: [0; 2],
+        floor: super::tasks::stack_floor(),
+        again: 0,
+        repeated: 0,
+        endless: 0,
+        counted: 0,
+    };
+    unsafe { view.call(&mut viewed, value) };
+    let text = viewed.builder.finish();
+    let shown = String::from_utf8_lossy(unsafe { str_bytes(&text) }).into_owned();
+    unsafe { super::tondo_rt_str_release(text) };
+    shown
+}
+
+/// Writes with `view`, or `()` with none, what `at` holds: a `Ref` (`kind` 1), a
+/// `std.sync` cell (0), or the box of a part of a recursive type (2). A cell in the
+/// middle of being shown, which refers to itself, is `...`; or `...2` where another of
+/// its kind is around it since, and so on: cells wired otherwise are another text. A box
+/// is gone through and never `...`, as every way back to one is through a cell: whether
+/// something else holds it too is no part of the value, nor of its text.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tondo_rt_debug_state(handle: usize, reference: u8) -> *const u8 {
-    match reference {
-        1 => super::ref_payload(handle as *mut u8),
-        _ => unsafe { super::sync::tondo_rt_sync_value(handle) },
+pub unsafe extern "C" fn tondo_rt_debug_state(viewed: *mut Viewed, at: usize, kind: u8, view: Option<View>) {
+    let Some(view) = view else { return unsafe { (*viewed).builder.extend(b"()") } };
+    if !unsafe { has_room(viewed) } {
+        return;
+    }
+    let value = unsafe { &mut *viewed };
+    // Only its one holder leads to it, so it comes again only within what does.
+    if kind == 2 && unsafe { super::boxes::alone(at) } {
+        return unsafe { view.call(viewed, at as *const u8) };
+    }
+    value.count();
+    let (outer, level) = (value.again, value.open.get(kind as usize).map_or(0, |open| open + 1));
+    let endless = value.endless > ENDLESS || value.repeated > REPEATED;
+    match value.shown.entry(at) {
+        Entry::Occupied(shown) if *shown.get() > 0 => {
+            let out = level - *shown.get();
+            value.builder.extend(b"...");
+            if out > 1 {
+                unsafe { super::tondo_rt_sb_u64(&mut value.builder, u64::from(out)) };
+            }
+            return;
+        }
+        Entry::Occupied(_) if endless => return value.builder.extend(MORE.as_bytes()),
+        Entry::Occupied(mut shown) => {
+            shown.insert(level);
+            value.again = DEEP.min(outer + 1);
+        }
+        Entry::Vacant(shown) => _ = shown.insert(level),
+    }
+    if let Some(open) = value.open.get_mut(kind as usize) {
+        *open = level;
+    }
+    let state: *const u8 = match kind {
+        1 => super::ref_payload(at as *mut u8),
+        2 => at as *const u8,
+        _ => unsafe { super::sync::tondo_rt_sync_value(at) },
+    };
+    unsafe { view.call(viewed, state) };
+    let value = unsafe { &mut *viewed };
+    value.count();
+    value.again = outer;
+    if let Some(open) = value.open.get_mut(kind as usize) {
+        *open = level - 1;
+    }
+    value.shown.insert(at, 0);
+}
+
+/// Whether the stack has room for the parts of a value; where not, writes `MORE`.
+unsafe fn has_room(viewed: *mut Viewed) -> bool {
+    let value = unsafe { &mut *viewed };
+    let room = super::tasks::stack_left(value.floor) >= ROOM;
+    if !room {
+        value.builder.extend(MORE.as_bytes());
+    }
+    room
+}
+
+/// Writes an array or a deque with the `show` of its elements, which may hold others
+/// as deep as the stack.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_debug_array(
+    viewed: *mut Viewed,
+    array: *mut super::ArrayHeader,
+    size: usize,
+    show: super::compiled::Show,
+) {
+    if unsafe { has_room(viewed) } {
+        unsafe { super::tondo_rt_sb_array(viewed.cast(), array, size, show) };
+    }
+}
+
+/// The same for a map, or a set, which has no `value`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_debug_map(
+    viewed: *mut Viewed,
+    map: *mut super::MapObject,
+    key: super::compiled::Show,
+    value: Option<super::compiled::Show>,
+) {
+    if unsafe { has_room(viewed) } {
+        unsafe { super::tondo_rt_sb_map(viewed.cast(), map, key, value) };
     }
 }
 
@@ -843,7 +1009,7 @@ pub unsafe extern "C" fn tondo_rt_debug_state(handle: usize, reference: u8) -> *
 /// for steps that go there, the standard library's. One that a panic leaves
 /// returns nothing, and one that a tool runs is no step of the program's.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tondo_rt_debug_returned(site: i64, glue: Show, value: *const u8) {
+pub unsafe extern "C" fn tondo_rt_debug_returned(site: i64, glue: View, value: *const u8) {
     let stepping = STEPPING.load(Ordering::Relaxed);
     if stepping == 0 || stepping != super::tasks::current_id() {
         return;
@@ -1199,4 +1365,87 @@ pub(crate) fn start_stopped() {
         return;
     }
     commands::wait_before_main(std::time::Duration::from_secs(5));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shows with `view` a cell that is not there but by its number, as `at` gives it.
+    fn cell(viewed: *mut Viewed, number: usize, view: unsafe extern "C" fn(*mut Viewed, *const u8)) {
+        let view = unsafe { std::mem::transmute::<unsafe extern "C" fn(*mut Viewed, *const u8), View>(view) };
+        unsafe { tondo_rt_debug_state(viewed, (number + 1) << 8, 1, Some(view)) };
+    }
+
+    fn number(payload: *const u8) -> usize {
+        (payload as usize >> 8) - 1
+    }
+
+    /// One of 200 cells that all refer to all of them.
+    unsafe extern "C" fn hub(viewed: *mut Viewed, _: *const u8) {
+        for other in 0..200 {
+            unsafe { (*viewed).builder.extend(b",") };
+            cell(viewed, other, hub);
+        }
+    }
+
+    /// A cell that refers twice to that of the level below.
+    unsafe extern "C" fn branches(viewed: *mut Viewed, payload: *const u8) {
+        let level = number(payload);
+        unsafe { (*viewed).builder.extend(b"node") };
+        for _ in 0..if level == 0 { 0 } else { 2 } {
+            cell(viewed, level - 1, branches);
+        }
+    }
+
+    /// The same record of a thousand letters, held by 5,000 others that share one.
+    unsafe extern "C" fn shares(viewed: *mut Viewed, payload: *const u8) {
+        match number(payload) {
+            0 => unsafe { (*viewed).builder.extend(&[b'x'; 1000]) },
+            _ => cell(viewed, 0, shares),
+        }
+    }
+
+    /// A cell that refers to 200 others, each to the same 200 of the level below.
+    unsafe extern "C" fn layers(viewed: *mut Viewed, payload: *const u8) {
+        let level = number(payload) / 200;
+        unsafe { (*viewed).builder.extend(b"node") };
+        for below in 0..if level == 0 { 0 } else { 200 } {
+            cell(viewed, (level - 1) * 200 + below, layers);
+        }
+    }
+
+    unsafe extern "C" fn hubs(viewed: *mut Viewed, _: *const u8) {
+        cell(viewed, 0, hub);
+    }
+
+    unsafe extern "C" fn tree(viewed: *mut Viewed, _: *const u8) {
+        cell(viewed, 40, branches);
+    }
+
+    unsafe extern "C" fn layered(viewed: *mut Viewed, _: *const u8) {
+        cell(viewed, 4 * 200, layers);
+    }
+
+    unsafe extern "C" fn records(viewed: *mut Viewed, _: *const u8) {
+        for _ in 0..5000 {
+            cell(viewed, 1, shares);
+        }
+    }
+
+    /// Ways without end through cells that others share have one, soon past the limit;
+    /// and records that share others are shown each time.
+    #[test]
+    fn shows_shared_cells_up_to_a_length() {
+        let text = |view: unsafe extern "C" fn(*mut Viewed, *const u8)| {
+            let view = unsafe { std::mem::transmute::<unsafe extern "C" fn(*mut Viewed, *const u8), View>(view) };
+            unsafe { viewed(view, std::ptr::null()) }
+        };
+        for (name, text, most) in
+            [("hubs", text(hubs), ENDLESS), ("tree", text(tree), ENDLESS), ("layers", text(layered), REPEATED)]
+        {
+            assert!(text.contains(MORE) && text.len() < 4 * most, "{name}: {}", text.len());
+        }
+        assert_eq!(text(records).len(), 5000 * 1000);
+    }
 }

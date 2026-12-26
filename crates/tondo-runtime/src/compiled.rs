@@ -121,6 +121,19 @@ impl Show {
     }
 }
 
+/// Writes a value as the tools show it, whatever its `Display` says.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct View(unsafe extern "C" fn(*mut super::debugger::Viewed, *const u8));
+
+impl View {
+    #[inline(never)]
+    pub unsafe fn call(self, viewed: *mut super::debugger::Viewed, value: *const u8) {
+        entered();
+        unsafe { (self.0)(viewed, value) }
+    }
+}
+
 /// A value as a new text, as its `Display` writes it.
 #[repr(transparent)]
 #[derive(Clone, Copy)]

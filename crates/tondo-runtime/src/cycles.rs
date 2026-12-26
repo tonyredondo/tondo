@@ -213,7 +213,7 @@ struct Node {
 /// Hashes addresses for the node index: one multiplication, which is all
 /// that distinct, aligned addresses need.
 #[derive(Default)]
-struct AddressHasher(u64);
+pub(crate) struct AddressHasher(u64);
 
 impl std::hash::Hasher for AddressHasher {
     fn finish(&self) -> u64 {

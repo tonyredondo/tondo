@@ -988,6 +988,28 @@ fn own_stack_of(kept: *mut Kept) -> Option<(usize, usize)> {
     Some(unsafe { kept.as_ref()? }.own_stack.get()).filter(|bounds| bounds.1 != 0)
 }
 
+/// Where the stack this code runs on ends: a signal's, the running task's or the
+/// thread's own; 0 where it is not known. For `stack_left`, by code that goes as
+/// deep as a value does. Never inlined, as it reads what is kept for the thread, whose
+/// address its caller would hold as it runs the program's code.
+#[inline(never)]
+pub(crate) fn stack_floor() -> usize {
+    let here = stack_left(0);
+    let mut signal: libc::stack_t = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigaltstack(std::ptr::null(), &mut signal) };
+    if signal.ss_flags & libc::SS_ONSTACK != 0 {
+        return signal.ss_sp as usize;
+    }
+    let bounds = stack_bounds().or_else(|| unsafe { own_stack_bounds() });
+    bounds.filter(|(low, high)| (low..high).contains(&&here)).map_or(0, |(low, _)| low)
+}
+
+/// How much is left of a stack that ends at `floor`.
+pub(crate) fn stack_left(floor: usize) -> usize {
+    let here = 0u8;
+    (std::hint::black_box(&raw const here) as usize).saturating_sub(floor)
+}
+
 #[cfg(not(target_os = "macos"))]
 unsafe fn own_stack_bounds() -> Option<(usize, usize)> {
     unsafe {

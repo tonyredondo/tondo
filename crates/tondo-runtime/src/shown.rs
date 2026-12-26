@@ -14,15 +14,39 @@ pub(crate) struct Part<'a> {
     pub indexed: bool,
 }
 
+/// The stack that reading a part takes at most.
+const ROOM: usize = 16 * 1024;
+
 /// The parts of a value's text, one level down: theirs are not read, so
 /// that a value of any size opens part by part. What does not read as a
 /// value is one part without parts.
 pub(crate) fn parse(text: &str) -> Part<'_> {
     let mut at = 0;
-    match value(text, &mut at, true) {
+    match value(text, &mut at, true, crate::tasks::stack_floor()) {
         Some(part) if at == text.len() => part,
         _ => leaf(text),
     }
+}
+
+/// Whether the text of a value has all of it: `debugger::MORE` is nowhere in it out
+/// of its quotes.
+pub(crate) fn whole(text: &str) -> bool {
+    // A scan of a replay asks at each line, and most texts have it nowhere.
+    if !text.contains(crate::debugger::MORE) {
+        return true;
+    }
+    let mut at = 0;
+    while let Some(next) = text[at..].find(['"', '\'', '<']) {
+        at += next;
+        if text[at..].starts_with(crate::debugger::MORE) {
+            return false;
+        }
+        at = match text.as_bytes()[at] {
+            b'<' => at + 1,
+            _ => quote_end(text, at).unwrap_or(text.len()),
+        };
+    }
+    true
 }
 
 fn leaf(text: &str) -> Part<'_> {
@@ -61,8 +85,12 @@ fn closing(path: &str) -> Option<usize> {
     None
 }
 
-/// A value from `at`, and, when `open`, its parts, but not theirs.
-fn value<'a>(text: &'a str, at: &mut usize, open: bool) -> Option<Part<'a>> {
+/// A value from `at`, and, when `open`, its parts, but not theirs. One deeper than the
+/// stack, which ends at `floor`, does not read.
+fn value<'a>(text: &'a str, at: &mut usize, open: bool, floor: usize) -> Option<Part<'a>> {
+    if crate::tasks::stack_left(floor) < ROOM {
+        return None;
+    }
     let start = *at;
     let part = |at: usize, parts: Vec<(String, Part<'a>)>, indexed| Part { text: &text[start..at], parts, indexed };
     match text.as_bytes().get(start)? {
@@ -71,11 +99,11 @@ fn value<'a>(text: &'a str, at: &mut usize, open: bool) -> Option<Part<'a>> {
             Some(leaf(&text[start..*at]))
         }
         b'[' => {
-            let (parts, keyed) = items(text, at, b']', true, open)?;
+            let (parts, keyed) = items(text, at, b']', true, open, floor)?;
             Some(part(*at, parts, !keyed))
         }
         b'(' => {
-            let (parts, _) = items(text, at, b')', false, open)?;
+            let (parts, _) = items(text, at, b')', false, open, floor)?;
             Some(part(*at, numbered(parts), false))
         }
         _ => {
@@ -89,11 +117,11 @@ fn value<'a>(text: &'a str, at: &mut usize, open: bool) -> Option<Part<'a>> {
             let rest = &text[end..];
             if rest.starts_with('(') {
                 // A variant and its payload.
-                let (parts, _) = items(text, at, b')', false, open)?;
+                let (parts, _) = items(text, at, b')', false, open, floor)?;
                 return Some(part(*at, numbered(parts), false));
             }
             if rest.starts_with('[') && word == "Set" {
-                let (parts, _) = items(text, at, b']', false, open)?;
+                let (parts, _) = items(text, at, b']', false, open, floor)?;
                 return Some(part(*at, parts, true));
             }
             if rest.starts_with(" { ") {
@@ -104,7 +132,7 @@ fn value<'a>(text: &'a str, at: &mut usize, open: bool) -> Option<Part<'a>> {
                     let colon = text[*at..].find(": ")? + *at;
                     let name = &text[*at..colon];
                     *at = colon + 2;
-                    let field = value(text, at, false)?;
+                    let field = value(text, at, false, floor)?;
                     if open {
                         parts.push((format!(".{name}"), field));
                     }
@@ -121,7 +149,7 @@ fn value<'a>(text: &'a str, at: &mut usize, open: bool) -> Option<Part<'a>> {
             if rest.starts_with(": ") && word.chars().next().is_some_and(char::is_uppercase) {
                 // A member of a union: its value's parts.
                 *at += 2;
-                let inner = value(text, at, open)?;
+                let inner = value(text, at, open, floor)?;
                 return Some(part(*at, inner.parts, inner.indexed));
             }
             Some(leaf(word))
@@ -138,6 +166,7 @@ fn items<'a>(
     close: u8,
     keys: bool,
     open: bool,
+    floor: usize,
 ) -> Option<(Vec<(String, Part<'a>)>, bool)> {
     *at += 1;
     let mut parts = Vec::new();
@@ -152,12 +181,12 @@ fn items<'a>(
     }
     let mut keyed = false;
     loop {
-        let item = value(text, at, false)?;
+        let item = value(text, at, false, floor)?;
         let entry = match keys && text[*at..].starts_with(": ") {
             true => {
                 *at += 2;
                 keyed = true;
-                Some(value(text, at, false)?)
+                Some(value(text, at, false, floor)?)
             }
             false => None,
         };
@@ -233,6 +262,22 @@ mod tests {
         let odd = parse("fn(Int): Int");
         assert_eq!((odd.text, odd.parts.len()), ("fn(Int): Int", 0));
         assert_eq!(parse("[1, 2, 3...").parts.len(), 0);
+    }
+
+    #[test]
+    fn says_whether_a_value_is_shown_whole() {
+        assert!(whole(r#"P { name: "a <more> \" b", c: '<', set: Set[] }"#));
+        assert!(whole("Ref { value: ... }") && whole("<secret>"));
+        assert!(!whole(r#"P { name: "a", next: Ref { value: <more> } }"#));
+        assert_eq!(find("Link(1, <more>)", ".1"), Some("<more>"));
+    }
+
+    /// One that goes deeper than the stack holds is read as a whole.
+    #[test]
+    fn reads_no_deeper_than_the_stack() {
+        let deep = |links: usize| format!("{}End{}", "Link(1, ".repeat(links), ")".repeat(links));
+        assert_eq!(parse(&deep(100)).parts.len(), 2);
+        assert_eq!(parse(&deep(1_000_000)).parts.len(), 0);
     }
 
     #[test]

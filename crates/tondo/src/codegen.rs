@@ -3268,6 +3268,11 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
             let at = e.component_address(address, slot);
             match e.cg.class(slot.ty) {
                 Class::Zero => text(e, "()"),
+                // In a block of its own, as each link of a list is in the one before.
+                _ if slot.boxed => {
+                    let (kind, show) = (e.fb.ins().iconst(types::I8, 2), e.glue_address(Glue::Show, slot.ty));
+                    e.call_rt(Rt::DebugState, &[builder, at, kind, show]);
+                }
                 _ => {
                     e.call_glue(Glue::Show, slot.ty, &[builder, at]);
                 }
@@ -3303,18 +3308,18 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
                 let Val::Scalar(value) = value else { unreachable!("a sequence is a pointer") };
                 let size = self.element_size(element);
                 let show = self.glue_address(Glue::Show, element);
-                self.call_rt(Rt::SbArray, &[builder, value, size, show]);
+                self.call_rt(Rt::DebugArray, &[builder, value, size, show]);
             }
             TyKind::Map(key, entry) => {
                 let Val::Scalar(value) = value else { unreachable!("a map is a pointer") };
                 let (key, entry) = (self.glue_address(Glue::Show, key), self.glue_address(Glue::Show, entry));
-                self.call_rt(Rt::SbMap, &[builder, value, key, entry]);
+                self.call_rt(Rt::DebugMap, &[builder, value, key, entry]);
             }
             TyKind::Set(element) => {
                 let Val::Scalar(value) = value else { unreachable!("a set is a pointer") };
                 let element = self.glue_address(Glue::Show, element);
                 let none = self.fb.ins().iconst(POINTER, 0);
-                self.call_rt(Rt::SbMap, &[builder, value, element, none]);
+                self.call_rt(Rt::DebugMap, &[builder, value, element, none]);
             }
             TyKind::Option(_) | TyKind::Result(..) | TyKind::Union(_) | TyKind::Adt(_)
                 if !matches!(value, Val::Zero) || types.variants(ty).is_some() =>
@@ -3401,13 +3406,11 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
                 let Val::Scalar(value) = value else { unreachable!("a handle is a pointer") };
                 text(self, &format!("{} {{ value: ", handle.name()));
                 let kind = self.fb.ins().iconst(types::I8, i64::from(handle == Handle::Ref));
-                let at = self.call_rt(Rt::DebugState, &[value, kind]).expect("an address");
-                match self.cg.class(state) {
-                    Class::Zero => text(self, "()"),
-                    _ => {
-                        self.call_glue(Glue::Show, state, &[builder, at]);
-                    }
-                }
+                let show = match self.cg.class(state) {
+                    Class::Zero => self.fb.ins().iconst(POINTER, 0),
+                    _ => self.glue_address(Glue::Show, state),
+                };
+                self.call_rt(Rt::DebugState, &[builder, value, kind, show]);
                 text(self, " }");
             }
             _ => text(self, &types.display(ty)),
