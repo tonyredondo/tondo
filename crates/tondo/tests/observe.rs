@@ -7738,12 +7738,14 @@ static int shares_memory(void) {
 #endif
 }
 
+// `sh`, as an `echo` that is one program with others looks at the name it was started
+// by, which a descriptor does not give.
 void becomes(void) {
-    char *arguments[] = {\"echo\", \"the other\", 0};
+    char *arguments[] = {\"sh\", \"-c\", \"echo the other\", 0};
 #ifdef __linux__
-    fexecve(open(\"/bin/echo\", O_RDONLY), arguments, environment);
+    fexecve(open(\"/bin/sh\", O_RDONLY), arguments, environment);
 #else
-    execve(\"/bin/echo\", arguments, environment);
+    execve(\"/bin/sh\", arguments, environment);
 #endif
 }
 
