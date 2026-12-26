@@ -364,6 +364,10 @@ fn a_signal_sent_to_the_host_of_a_library_is_the_hosts() {
         let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
         assert_eq!(run.status.signal(), signal, "{before}, {how}: {stdout}{stderr}");
         let line = if signal.is_none() { format!("went on, heard {heard}\n") } else { String::new() };
+        // Under qemu, as the emulated jobs run it, a process that a signal
+        // ends has a line of qemu's own, which says so.
+        let by_qemu = |line: &str| signal.is_some() && line.starts_with("qemu: uncaught target signal ");
+        let stderr: String = stderr.split_inclusive('\n').filter(|line| !by_qemu(line)).collect();
         assert_eq!((&*stdout, &*stderr), (&*line, ""), "{before}, {how}");
     }
     // A fault of the library's own, whose tasks have their stacks: a frame
