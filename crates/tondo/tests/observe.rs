@@ -8098,11 +8098,9 @@ fn a_recorded_run_that_a_signal_ends_replays_to_that_end() {
             source.replace("import std.console\n", &format!("import std.console\n{}", used.collect::<String>()));
         let (tondo, mut errors, program) = recording_ready(&dir, name, &source, "off");
         let (signal, status) = if *signals == 2 { (libc::SIGINT, 130) } else { (libc::SIGTERM, 143) };
-        assert_eq!(unsafe { libc::kill(program, signal) }, 0);
-        if *signals == 2 {
-            // Again and again, as one presses Ctrl-C: two that come together
-            // are one.
-            soon(&format!("the end of {name}"), || ended(program) || unsafe { libc::kill(program, signal) } != 0);
+        match signals {
+            2 => interrupts_twice(program),
+            _ => assert_eq!(unsafe { libc::kill(program, signal) }, 0),
         }
         let ran = common::ended(tondo.take(), &format!("tondo run --record of {name}"));
         let mut told = String::new();
@@ -9067,7 +9065,7 @@ fn a_run_cut_as_it_prints_replays_its_last_line() {
         let output = std::fs::File::create(&printed).unwrap();
         let (tondo, _errors, program) = recording_of(&dir, &name, "prints.to", "off", output.into());
         // The first by its turn or not, and the second as it prints.
-        soon("the end of the run", || ended(program) || unsafe { libc::kill(program, libc::SIGINT) } != 0);
+        interrupts_twice(program);
         assert_eq!(common::ended(tondo.take(), "tondo run --record").status.code(), Some(130), "{name}");
         let printed = std::fs::read_to_string(&printed).unwrap();
         let (again, shown, said) = replayed_alone(&dir, &name);
@@ -9529,6 +9527,16 @@ fn a_late_write_is_in_the_recording_and_in_the_replay() {
     assert_eq!(held_ended(replay, "the replay"), ended, "the replay");
 }
 
+/// Ends a recorded run as one who presses Ctrl-C and then again does. The first cancels
+/// the program and the second ends it, and writes its recording: one more after that would
+/// give up a disk that is slow to take it, and leave the recording without its calls.
+fn interrupts_twice(program: i32) {
+    assert_eq!(unsafe { libc::kill(program, libc::SIGINT) }, 0);
+    // Time is what is under test: two that come together are one.
+    std::thread::sleep(Duration::from_millis(300));
+    unsafe { libc::kill(program, libc::SIGINT) };
+}
+
 /// The statuses of a run that `two_signals` ended.
 const ENDS: [Option<i32>; 2] = [Some(128 + libc::SIGINT), Some(128 + libc::SIGTERM)];
 
@@ -9761,14 +9769,12 @@ void floods(void) {
         };
         // Time is what is under test: a second for the run, and not the 30 that
         // a write has which will be recorded, and an end for the replay.
-        let ends = |mut program: Started, signal: i32, most: Duration| {
-            let from = Instant::now();
+        let ends = |mut program: Started, what: &str, from: Instant, most: Duration| {
             until("the end", || {
-                unsafe { libc::kill(program.id() as i32, signal) };
-                assert!(from.elapsed() < most, "{name}: no end in {most:?} with signal {signal}");
+                assert!(from.elapsed() < most, "{name}: {what} had no end in {most:?}");
                 program.try_wait().unwrap()
             });
-            assert_eq!(common::ended(program.take(), name).status.code(), Some(130), "{name} with signal {signal}");
+            assert_eq!(common::ended(program.take(), name).status.code(), Some(130), "{name}: {what}");
         };
         let (reader, writer) = std::io::pipe().unwrap();
         let printed: Stdio = match calls {
@@ -9785,11 +9791,18 @@ void floods(void) {
             let before = said();
             soon("the other thread's next output", || said() > before);
         }
-        ends(program, libc::SIGINT, Duration::from_secs(15));
+        let from = Instant::now();
+        // C that waits for its reader holds nothing of the program's, whose only task that
+        // goes on the first cancels.
+        match calls {
+            "floods" => assert_eq!(unsafe { libc::kill(program.id() as i32, libc::SIGINT) }, 0),
+            _ => interrupts_twice(program.id() as i32),
+        }
+        ends(program, "the run", from, Duration::from_secs(15));
         drop(reader);
         let shown = std::fs::File::create(dir.join("shown")).unwrap();
-        // No signal: it asks only whether the replay is there.
-        ends(started("TONDO_RT_REPLAY", shown.into(), "said-again"), 0, Duration::from_secs(60));
+        let replay = started("TONDO_RT_REPLAY", shown.into(), "said-again");
+        ends(replay, "the replay", Instant::now(), Duration::from_secs(60));
     }
 }
 
@@ -9810,7 +9823,7 @@ fn a_debugger_stops_where_a_run_ended_in_c() {
         );
         let Some(dir) = built_with_c(&format!("replay-ends-in-c-{name}"), &code, program, &["--debug"]) else { return };
         let (tondo, _errors, pid) = recording_of(&dir, "spins", ".", "off", Stdio::piped());
-        soon("the end of the run", || ended(pid) || unsafe { libc::kill(pid, libc::SIGINT) } != 0);
+        interrupts_twice(pid);
         assert_eq!(common::ended(tondo.take(), "tondo run --record").status.code(), Some(130));
         let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"));
         debugger.args(["debug", "--replay", "spins.rec"]).current_dir(&dir).env("TONDO_DUMP", "off");
@@ -9842,7 +9855,7 @@ fn a_debugger_keeps_a_replay_whose_c_comes_back() {
     let Some(dir) = built_with_c("replay-comes-back", code, program, &["--debug"]) else { return };
     std::fs::write(dir.join("told"), [0]).unwrap();
     let (tondo, _errors, pid) = recording_of(&dir, "waits", ".", "off", Stdio::piped());
-    soon("the end of the run", || ended(pid) || unsafe { libc::kill(pid, libc::SIGINT) } != 0);
+    interrupts_twice(pid);
     assert_eq!(common::ended(tondo.take(), "tondo run --record").status.code(), Some(130));
     let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"));
     debugger.args(["debug", "--replay", "waits.rec"]).current_dir(&dir).env("TONDO_DUMP", "off");
