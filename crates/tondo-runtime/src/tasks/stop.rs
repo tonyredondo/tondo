@@ -503,7 +503,7 @@ impl Waiting {
     /// one with none left does not wait, and sleeps no longer than what is
     /// left.
     pub(crate) fn again(self, tries: u32) -> bool {
-        match self {
+        let more = match self {
             Waiting::Each => {
                 nap(Duration::from_millis(1));
                 tries < 50
@@ -515,17 +515,16 @@ impl Waiting {
                     (false, true) => std::thread::yield_now(),
                     (false, false) => nap(left.min(NAP)),
                 }
-                #[cfg(test)]
-                {
-                    AFTER_WAIT.with(|after| {
-                        if let Some(after) = after.borrow_mut().as_mut() {
-                            after();
-                        }
-                    });
-                }
                 true
             }
-        }
+        };
+        #[cfg(test)]
+        AFTER_WAIT.with(|after| {
+            if let Some(after) = after.borrow_mut().as_mut() {
+                after();
+            }
+        });
+        more
     }
 }
 
@@ -562,7 +561,7 @@ thread_local! {
 /// Gives this thread's waits for a lock until a deadline a clock of their own,
 /// by which each lasts a millisecond, and runs `then` once they lasted `most`
 /// in all, where that clock stops: how long the machine takes counts for
-/// nothing.
+/// nothing. With no `most`, after the first wait, of `soon` too.
 #[cfg(test)]
 pub(crate) fn once_waited(most: Duration, then: impl FnOnce() + 'static) {
     let (mut now, mut then) = (Instant::now(), Some(then));

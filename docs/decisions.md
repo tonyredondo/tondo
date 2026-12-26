@@ -22126,3 +22126,19 @@ package's own to change at will.
 
 Refused: to go on with the line on standard error alone. The exit is what a script
 reads.
+
+## A program that ends as its keys end leaves the alternate screen
+
+The program's end gives the terminal back under the lock of its modes, and tried
+that lock once, as a crash may come with it held. `release` ended the keys with
+the lock still held, which wakes the task that reads them: one that then ended the
+program found the lock taken, and the shell was left on the alternate screen. With
+the output replaced, a program that calls `process.exit` as its keys end left it
+in 37 of 1,000 runs.
+
+The keys now end once the lock is let go. The program's end asks for the lock for
+as long as a fork or a crash's message does, fifty tries a millisecond apart, as
+another task may be changing the terminal at that moment. It does not wait for
+good: a thread that crashed may hold the lock itself, and a terminal that takes
+nothing holds who writes to it. What a task holds for longer than that is left as
+it is.

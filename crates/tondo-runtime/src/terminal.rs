@@ -341,17 +341,17 @@ fn release(id: u64) {
     }
     let released = out_of_tondo(|| {
         let mut stack = stack();
-        let Some(at) = stack.levels.iter().position(|level| level.id == id) else { return false };
+        let at = stack.levels.iter().position(|level| level.id == id)?;
         let level = stack.levels.remove(at);
         stack.leaving += usize::from(stays);
         stack.apply();
-        level.keys.end();
         stack.left();
-        true
+        Some(level.keys)
     });
-    if !released {
-        return;
-    }
+    // Once the lock is let go: the task that this wakes may end the program,
+    // which takes it to give the terminal back.
+    let Some(keys) = released else { return };
+    keys.end();
     WANTED.notify_waiters();
     if stays {
         written();
@@ -378,11 +378,12 @@ fn started() {
 
 /// The terminal as the program found it, when the program ends, before
 /// what it says of a panic, so that it shows on the main screen: also from
-/// a crash, so it does not wait for a lock another thread holds.
+/// a crash, so it does not wait for long for a lock another thread holds, or
+/// this one.
 pub(crate) fn give_back() {
     // What the live region last showed stays, the cursor below it.
     super::console::region_finish();
-    if let Ok(mut stack) = STACK.try_lock() {
+    if let Some(mut stack) = super::tasks::soon(&STACK) {
         stack.restore();
         stack.ended = true;
     }
@@ -873,5 +874,65 @@ mod tests {
         assert_eq!((poll(&mut one), poll(&mut other)), (None, None));
         keys.end();
         assert_eq!((poll(&mut one), poll(&mut other)), (Some(-1), Some(-1)));
+    }
+
+    /// For the tests of the program's end, which leave the process's one stack
+    /// as it was.
+    static ENDS: Mutex<()> = Mutex::new(());
+
+    /// Whether the program's end gave the terminal back, for a test that then
+    /// lets the next one take it.
+    fn given_back() -> bool {
+        std::mem::take(&mut stack().ended)
+    }
+
+    /// A task that ends the program as its keys end gives the terminal back:
+    /// the end of a level wakes it with nothing held. Here what wakes the task
+    /// ends the program there and then, on the thread that releases.
+    #[test]
+    fn the_end_of_the_keys_may_end_the_program() {
+        struct Ends;
+        impl std::task::Wake for Ends {
+            fn wake(self: Arc<Self>) {
+                give_back();
+            }
+        }
+        let _one = ENDS.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = Arc::new(Keys::default());
+        let id = {
+            let mut stack = stack();
+            let id = stack.next;
+            stack.next += 1;
+            let mode = Mode { echo: true, lines: true, screen: false, signals: None };
+            stack.levels.push(Level { id, mode, program: true, keys: keys.clone() });
+            id
+        };
+        let waker = std::task::Waker::from(Arc::new(Ends));
+        let mut next = Box::pin(keys.next());
+        assert!(next.as_mut().poll(&mut std::task::Context::from_waker(&waker)).is_pending());
+        release(id);
+        assert!(given_back(), "the terminal was not given back");
+    }
+
+    /// The program's end waits a little for who has the terminal's lock, as
+    /// one that takes a level or its keys has.
+    #[test]
+    fn the_programs_end_waits_for_who_changes_the_terminal() {
+        let _one = ENDS.lock().unwrap_or_else(|e| e.into_inner());
+        let held = stack();
+        let (ask, asked) = std::sync::mpsc::channel();
+        let (let_go, gone) = std::sync::mpsc::channel::<()>();
+        let ends = std::thread::spawn(move || {
+            crate::tasks::once_waited(std::time::Duration::ZERO, move || {
+                ask.send(()).unwrap();
+                gone.recv().unwrap();
+            });
+            give_back();
+        });
+        let waited = asked.recv().is_ok();
+        drop(held);
+        let _ = let_go.send(());
+        ends.join().unwrap();
+        assert!(waited && given_back(), "the terminal was not given back");
     }
 }
