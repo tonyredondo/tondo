@@ -85,6 +85,16 @@ pub(super) enum Note {
     Fuzzing(u32, String, super::Searched),
 }
 
+impl Note {
+    /// The entry that ended.
+    fn ended(&self) -> Option<&u32> {
+        match self {
+            Note::Ended(outcome) => Some(&outcome.node),
+            _ => None,
+        }
+    }
+}
+
 /// Runs each unit's tests, starting each unit in a new worker, `--jobs`
 /// units at a time; `report` sees each start and attempt as it is known.
 pub(super) fn execute(run: &Run, units: Vec<(Vec<u32>, Context)>, mut report: impl FnMut(&Note)) -> Vec<Attempt> {
@@ -185,8 +195,9 @@ struct Session<'a> {
 /// wrote was read: a program that it started may hold it open for as long as
 /// that runs.
 const HELD: Duration = Duration::from_secs(2);
-/// How long a process may say nothing with no test running.
-const SILENT: Duration = Duration::from_secs(3600);
+/// How long a process may take outside its tests, unless one of them may take
+/// longer.
+const OUTSIDE: Duration = Duration::from_secs(300);
 /// How often a process whose output stays open is looked at for its end.
 const LOOK: Duration = Duration::from_millis(250);
 
@@ -240,6 +251,18 @@ fn reads(stream: OwnedFd, stdout: bool, state: &AtomicU8, events: &mpsc::Sender<
     let _ = events.send(Event::Closed);
 }
 
+/// How long a process may take before its first test, between two or after the
+/// last, where one may take `timeout`: more than a test, as a busy machine may
+/// be long in starting a program.
+fn outside(timeout: Duration) -> Duration {
+    timeout.saturating_mul(30).min(OUTSIDE.max(timeout))
+}
+
+/// Which of the tests that `remain` a process runs: `alone`, recorded, or all.
+fn given(remain: &VecDeque<u32>, alone: Option<u32>) -> impl Iterator<Item = u32> + Clone + '_ {
+    remain.iter().copied().filter(move |&test| alone.is_none_or(|alone| alone == test))
+}
+
 fn worker(
     run: &Run,
     remaining: &mut VecDeque<u32>,
@@ -257,6 +280,7 @@ fn worker(
         }
         None => None,
     };
+    let alone = recorded.as_ref().map(|&(_, test)| test);
     let plan = match &recorded {
         Some((dir, _)) => {
             crate::debug::make_recording(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -266,10 +290,7 @@ fn worker(
             std::env::temp_dir().join(format!("tondo-plan-{}-{:?}", std::process::id(), std::thread::current().id()))
         }
     };
-    let mut text: Vec<String> = match &recorded {
-        Some((_, test)) => vec![test.to_string()],
-        None => remaining.iter().map(|t| t.to_string()).collect(),
-    };
+    let mut text: Vec<String> = given(remaining, alone).map(|t| t.to_string()).collect();
     // How long a test may take, which bounds the wait for the tasks it left.
     text.push(format!("timeout={}", timeout.as_millis()));
     std::fs::write(&plan, text.join("\n")).map_err(|e| format!("cannot write {}: {e}", plan.display()))?;
@@ -417,14 +438,16 @@ fn worker(
     // How many outputs may still have something that the process wrote; and
     // once it ended and none has, until when they are waited for.
     let (mut owed, mut until) = (2, None);
-    let (mut ended, mut look, mut heard) = (false, Instant::now() + LOOK, Instant::now());
+    let (mut ended, mut look) = (false, Instant::now() + LOOK);
+    // When it was last inside a test, or a setup or a teardown.
+    let (mut inside, limit) = (Instant::now(), outside(run.options.timeout));
     while open > 0 {
         let now = Instant::now();
         if until.is_some_and(|until| now >= until) {
             break;
         }
         // The command of an `--exec` may end before the tests that it runs.
-        let over = run.options.exec.is_empty() || (session.running.is_empty() && remaining.is_empty());
+        let over = run.options.exec.is_empty() || (session.running.is_empty() && session.told(given(remaining, alone)));
         if !ended && now >= look {
             look = now + LOOK;
             if (over || timed_out.is_some()) && matches!(child.try_wait(), Ok(Some(_))) {
@@ -434,17 +457,16 @@ fn worker(
             }
         }
         let started = session.running.last().and_then(|(_, _, started)| *started);
-        let deadline = started.map_or(heard + SILENT, |started| started + timeout);
+        if started.is_some() {
+            inside = now;
+        }
+        let deadline = started.map_or(inside + limit, |started| started + timeout);
         let next = match (until, ended || timed_out.is_some()) {
             (Some(until), _) => until,
             (None, true) => now + LOOK,
             (None, false) => deadline.min(look),
         };
-        let event = received.recv_timeout(next.saturating_duration_since(now));
-        if event.is_ok() {
-            heard = Instant::now();
-        }
-        match event {
+        match received.recv_timeout(next.saturating_duration_since(now)) {
             Ok(Event::Stdout(bytes)) => session.stdout(&bytes),
             Ok(Event::Stderr(bytes)) => session.stderr(&bytes),
             Ok(Event::Read) => {
@@ -456,14 +478,17 @@ fn worker(
             Ok(Event::Closed) => open -= 1,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if !ended && timed_out.is_none() && Instant::now() >= deadline {
-                    timed_out = Some(crate::observe::where_tasks_are(child.id()));
+                    timed_out = Some((crate::observe::where_tasks_are(child.id()), started.is_some()));
                     kill(&mut child);
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         let ready = session.stdout_frames;
-        for (note, _) in session.done.extract_if(.., |(_, frame)| *frame <= ready) {
+        // The outcome of the last test, and what comes after it, wait for the
+        // process's end, which may be what it does not reach.
+        let last = session.last(given(remaining, alone));
+        for (note, _) in session.done.extract_if(..last, |(_, frame)| *frame <= ready) {
             send(tree, remaining, note, sender);
         }
     }
@@ -488,7 +513,25 @@ fn worker(
             eprintln!("note: {held}");
         }
     }
-    for (note, _) in std::mem::take(&mut session.done) {
+    let mut done: Vec<Note> = std::mem::take(&mut session.done).into_iter().map(|(note, _)| note).collect();
+    // Outside every test it is the next one that had no time, or the last one
+    // that left the process so.
+    if let Some((at, false)) = &timed_out {
+        let limited = |when: &str| Status::Limit {
+            timeout: true,
+            message: format!("the test process stood still for {} s {when}{at}", limit.as_secs_f64()),
+        };
+        if let Some(next) = given(remaining, alone).find(|test| done.iter().all(|note| note.ended() != Some(test))) {
+            done.push(Note::Ended(Box::new(Attempt::new(next, limited("before it began this test"), context))));
+        } else if let Some(last) = done.iter_mut().rev().find_map(|note| match note {
+            Note::Ended(outcome) if !tree.nodes[outcome.node as usize].suite => Some(outcome),
+            _ => None,
+        }) && last.status == Status::Passed
+        {
+            last.status = limited("once this test had ended");
+        }
+    }
+    for note in done {
         send(tree, remaining, note, sender);
     }
     // What the interruption cut has no outcome.
@@ -496,13 +539,14 @@ fn worker(
         return Ok(());
     }
     // The entry that was running when the worker ended.
-    if let Some((mut outcome, reached, started)) = session.running.pop() {
+    let stood = matches!(timed_out, Some((_, false)));
+    if !stood && let Some((mut outcome, reached, started)) = session.running.pop() {
         if let Some(started) = started {
             outcome.duration += Instant::now() - started;
         }
         if outcome.status == Status::Passed {
             outcome.status = match timed_out {
-                Some(at) => Status::Timeout(at),
+                Some((at, _)) => Status::Timeout(at),
                 None => Status::Crashed(crate::observe::ended(status, "the test process")),
             };
         }
@@ -587,6 +631,25 @@ fn kill(child: &mut std::process::Child) {
 }
 
 impl Session<'_> {
+    /// Whether each of `tests` has its outcome, with all that it wrote.
+    fn told(&self, mut tests: impl Iterator<Item = u32>) -> bool {
+        tests.all(|test| {
+            self.done.iter().any(|(note, frame)| *frame <= self.stdout_frames && note.ended() == Some(&test))
+        })
+    }
+
+    /// Where the outcome of the last of `tests` is among those not told yet, or
+    /// their end when it is not there.
+    fn last(&self, tests: impl Iterator<Item = u32> + Clone) -> usize {
+        let any = tests.clone().next().is_some();
+        let mut left = tests.clone().count();
+        let last = self.done.iter().position(|(note, _)| {
+            left -= usize::from(note.ended().is_some_and(|&ended| tests.clone().any(|test| test == ended)));
+            left == 0 && any
+        });
+        last.unwrap_or(self.done.len())
+    }
+
     fn owner(&self) -> Option<usize> {
         (!self.running.is_empty()).then(|| self.running.len() - 1)
     }

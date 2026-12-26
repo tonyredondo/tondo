@@ -160,7 +160,7 @@ test.
 | `--retry <n>` | runs a failed test again: one that then passes is reported as flaky, and still fails the run unless it says `--allow-flaky` |
 | `--deny-skips` | fails a run that skipped a test |
 | `--allow-empty` | a selection that matches no test is an error without it |
-| `--timeout <seconds>` | fails a test that runs longer |
+| `--timeout <seconds>` | fails a test that runs longer, and the next one when the process stands still before it for thirty times that, five minutes at most |
 | `--show-output` | what the tests that pass printed, too |
 | `--artifacts <dir>` | what the tests attached with `testing.attach` |
 | `--codeowners auto` | the owners of each test in the report, from a CODEOWNERS file |

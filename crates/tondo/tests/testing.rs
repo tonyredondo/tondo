@@ -7462,3 +7462,47 @@ fn a_run_keeps_its_build_while_others_are_made() {
     let said = String::from_utf8_lossy(&ran.stdout);
     assert!(said.contains("kept::unit::kept::second ... ok"), "{said}{}", String::from_utf8_lossy(&ran.stderr));
 }
+
+/// A program of tests that stands still where no test runs, before its first
+/// or once the last ended, ends too, and says where it was: `--timeout` bounds
+/// each test, and thirty times that what is outside them. Recorded, each test has
+/// a process of its own, and one that stands so is its own test's.
+#[test]
+fn a_program_that_stands_outside_its_tests_ends() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-stands");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("tondo.toml"), "[package]\nname = \"stands\"\n").unwrap();
+    std::fs::write(dir.join("src/main.to"), "fn main() {}\n").unwrap();
+    std::fs::write(dir.join("src/main_test.to"), "suite both {\n    test first {}\n\n    test second {}\n}\n").unwrap();
+    // It begins once: the worker that takes its place runs what is left.
+    common::script(&dir.join("before"), "#!/bin/sh\n[ -e stood ] || { : > stood; exec sleep 900; }\nexec \"$@\"\n");
+    common::script(&dir.join("after"), "#!/bin/sh\n\"$@\"\nexec sleep 900\n");
+    let run = |wrapper: &str, more: &[&str]| {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.args(["test", "--exec", wrapper, "--timeout", "1"]).args(more).current_dir(&dir);
+        let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let ran = common::ended(child, wrapper);
+        (String::from_utf8_lossy(&ran.stdout).into_owned(), ran.status.code())
+    };
+    // Time is what is under test: each waits for thirty times its timeout.
+    let (before, after, recorded) = std::thread::scope(|scope| {
+        let before = scope.spawn(|| run("./before", &[]));
+        let recorded = scope.spawn(|| run("./after", &["--record", "recordings"]));
+        (before.join().unwrap(), run("./after", &[]), recorded.join().unwrap())
+    });
+    let (said, status) = before;
+    assert!(said.contains("test stands::unit::stands::both::first ... TIMEOUT"), "{said}");
+    assert!(said.contains("test stands::unit::stands::both::second ... ok"), "{said}");
+    assert!(said.contains("the test process stood still for 30 s before it began this test"), "{said}");
+    assert_eq!(status, Some(1), "{said}");
+    let (said, status) = after;
+    assert!(said.contains("test stands::unit::stands::both::first ... ok"), "{said}");
+    assert!(said.contains("test stands::unit::stands::both::second ... TIMEOUT"), "{said}");
+    assert!(said.contains("the test process stood still for 30 s once this test had ended"), "{said}");
+    assert_eq!(status, Some(1), "{said}");
+    let (said, status) = recorded;
+    assert_eq!(said.matches("the test process stood still for 30 s once this test had ended").count(), 2, "{said}");
+    assert!(!said.contains("before it began"), "{said}");
+    assert_eq!(status, Some(1), "{said}");
+}

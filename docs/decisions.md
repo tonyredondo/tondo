@@ -21423,3 +21423,21 @@ that it did not open. It runs on when its build is taken out, as before.
 Refused: to spare the builds of the last minutes. A run of tests holds its build
 for as long as they take, and a machine under load can take that long to write
 one.
+
+## A process of tests has a bound outside them too
+
+`--timeout` bounds each test, setup and teardown. A process that stood still
+before the first, between two or after the last had an hour, longer than CI
+waits, so its watch ended the job and nothing said where the program was. It has
+thirty times `--timeout` there now, up to five minutes, or `--timeout` when that
+is longer. The outcome is a `timeout` of the test that did not begin, or of the
+last one, and says where the process's tasks and threads were. The tests left go on
+in another process, so one that always stands before its first test takes that time
+for each of them.
+
+The time counts from the last entry that ran, and not from the last word of the
+program: a task that logs each second beside a `main` that waits for good would
+have put the end off for ever.
+
+Refused: the bound of a test for this too. A busy machine takes over ten seconds
+to start a program, and `--timeout 1` is said of tests.

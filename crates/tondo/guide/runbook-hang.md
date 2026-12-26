@@ -164,7 +164,10 @@ task, the worker and what each worker was doing, with a dump. It has no
 effect under `--schedules` or in a recorded run, and costs nothing when it
 is not set. A `P0020` is a defect of Tondo's: report it with the dump.
 
-For a test that hangs, `test` takes `flags` with `--timeout <seconds>`;
-`lock_order` finds locks taken in opposite orders, which only sometimes hang.
+For a test that hangs, `test` takes `flags` with `--timeout <seconds>`. A
+process that stands still outside its tests, as before the first, ends with a
+`timeout` too, after thirty times that and five minutes at most, and says where
+it was. `lock_order` finds locks taken in opposite orders, which only sometimes
+hang.
 What a program that runs is doing, when it is slow rather than stopped:
 `runbook-running`.
