@@ -1148,7 +1148,9 @@ that machine, so to take a recording elsewhere, as from CI, record it whole;
 its calls are compressed. A run that goes well keeps
 nothing, and one with threads of C is kept whole; from when it maps a file or shared memory, as
 SQLite does with a WAL, all that follows is kept too, with no more copies. A run that fails also
-leaves `report.txt` in the directory: where it ended and what its frames held.
+leaves `report.txt` in the directory: where it ended and what its frames held;
+not when what is kept took the processor for over twice `--last` and over 10
+seconds, as making it replays all of that.
 
 A debug build has DWARF, on Linux and macOS, so gdb and lldb stop at `app.to:12` and
 name lines in their stacks; `tondo dump plugin lldb` (or `gdb`) writes a

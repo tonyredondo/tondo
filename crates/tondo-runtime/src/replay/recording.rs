@@ -104,6 +104,39 @@ pub(super) struct Copied {
     pub(super) pid: i32,
     pub(super) segment: u32,
     pub(super) at: std::time::Instant,
+    /// What the run had taken of the processor.
+    pub(super) busy: u64,
+}
+
+/// For a run of which only the end is kept, the processor time it had taken where
+/// the recording starts, and at its end: what lies between is what a replay does
+/// again, which `tondo run` asks before it makes a report. Open since the start, as
+/// the end of a run that crashed allocates nothing.
+pub(super) static BUSY: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+/// The nanoseconds of processor that the process has taken.
+fn busy() -> u64 {
+    let _outside = Outside::enter();
+    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time) };
+    time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
+}
+
+/// The recorded run ends here.
+pub(super) fn busy_to_the_end() {
+    if let Some(file) = BUSY.get() {
+        let _outside = Outside::enter();
+        let _ = std::os::unix::fs::FileExt::write_all_at(file, &busy().to_le_bytes(), 8);
+    }
+}
+
+/// The run goes on after an end that was written, as an `exec` that failed gave it, and
+/// one killed later has none.
+pub(super) fn busy_goes_on() {
+    if let Some(file) = BUSY.get() {
+        let _outside = Outside::enter();
+        let _ = std::os::unix::fs::FileExt::write_all_at(file, &[0; 8], 8);
+    }
 }
 
 pub(super) static COPIES: Mutex<Vec<Copied>> = Mutex::new(Vec::new());
@@ -163,7 +196,7 @@ pub(crate) fn copy(copied: impl FnOnce(u32)) {
     let now = std::time::Instant::now();
     *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
     if held.is_empty() {
-        held.push(Copied { tick: 0, pid: 0, segment: 0, at: now });
+        held.push(Copied { tick: 0, pid: 0, segment: 0, at: now, busy: 0 });
     }
     let segment = held.last().map_or(1, |last| last.segment + 1);
     let mut log = log();
@@ -193,7 +226,7 @@ pub(crate) fn copy(copied: impl FnOnce(u32)) {
     drop(baton);
     log.file = Some(file);
     drop(log);
-    held.push(Copied { tick: TICKS.load(Ordering::Relaxed), pid, segment, at: now });
+    held.push(Copied { tick: TICKS.load(Ordering::Relaxed), pid, segment, at: now, busy: busy() });
     // The oldest goes once the next is old enough to cover the window.
     let window = std::time::Duration::from_millis(LAST.load(Ordering::Relaxed));
     while held.len() > 1 && now.duration_since(held[1].at) >= window {
@@ -210,6 +243,9 @@ pub(crate) fn copy(copied: impl FnOnce(u32)) {
         }
     }
     prune_children(&calls, window);
+    if let Some(file) = BUSY.get() {
+        let _ = std::os::unix::fs::FileExt::write_all_at(file, &held[0].busy.to_le_bytes(), 0);
+    }
     let text: String = held.iter().map(|h| format!("{} {}\n", h.tick, h.pid)).collect();
     let (list, written) = (calls.with_file_name("held"), calls.with_file_name("held.new"));
     if std::fs::write(&written, text).is_ok() {

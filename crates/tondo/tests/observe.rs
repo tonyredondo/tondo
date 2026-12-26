@@ -7527,13 +7527,14 @@ fn a_run_that_shares_memory_takes_no_copies() {
 }
 
 /// A child that C forks and that ends as a program does leaves the recording to its
-/// parent, whose replay is whole.
+/// parent, whose replay is whole, and what the run took of the processor.
 #[test]
 fn a_child_of_c_that_exits_leaves_the_recording_alone() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return;
     }
-    let code = r#"#include <stdlib.h>
+    let code = r#"#include <signal.h>
+#include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -7542,6 +7543,7 @@ long forks(void) {
     pid_t child = fork();
     if (child == 0) exit(7);
     waitpid(child, &status, 0);
+    if (getenv("KILLED")) kill(getpid(), SIGKILL);
     return WEXITSTATUS(status);
 }
 "#;
@@ -7558,6 +7560,12 @@ fn main() {
     let printed = recorded_with_c(&dir);
     assert_eq!(printed, "before\n7\n");
     assert_eq!(replayed_alone(&dir, "maps"), (Some(0), printed, String::new()));
+    // Nor does it write the end of a run that is killed, which has none.
+    let mut killed = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let run = ["run", "--record", "killed", "--last", "1h", "."];
+    let killed = killed.args(run).env("KILLED", "1").current_dir(&dir).output().unwrap();
+    assert_eq!(killed.status.code(), Some(137), "{}", String::from_utf8_lossy(&killed.stderr));
+    assert_eq!(std::fs::read(dir.join("killed/busy")).unwrap(), b"");
 }
 
 /// Two threads of C that call the program in whichever order they get to
@@ -15337,6 +15345,58 @@ fn a_replay_of_the_end_of_a_run_leaves_the_files_it_mapped() {
         assert!(said.lines().any(|line| line == saw), "{name}: {saw}: {said}");
         assert!(said.contains("the end") && !said.contains("the replay ends here"), "{name}: {said}");
     }
+}
+
+/// A failed run has its report however long ago the oldest copy was taken, as a replay
+/// does not wait: what counts is what it took of the processor from there, which the
+/// recording says.
+#[test]
+fn a_quiet_run_has_its_report() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-last-quiet");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Time is what is under test: more than 10 s on the clock.
+    let source = format!("{UNTIL_TOLD}    time.sleep(time.seconds(11))\n    panic(\"the end\")\n}}\n");
+    std::fs::write(dir.join("quiet.to"), source).unwrap();
+    let ran = record_its_end(&dir, "quiet", "quiet.to");
+    assert!(ran.said.contains("what the end of the run held is in quiet/report.txt"), "{}", ran.said);
+    let busy = std::fs::read(dir.join("quiet/busy")).unwrap();
+    let [oldest, end] = [0, 8].map(|at| u64::from_le_bytes(busy[at..at + 8].try_into().unwrap()));
+    assert!(0 < oldest && oldest < end, "{oldest} {end}");
+}
+
+/// A run that became another with `exec` has its report, however busy the other is: what
+/// that one takes of the processor is not to be replayed. One killed after an `exec` that
+/// failed did not end there.
+#[test]
+fn the_report_of_a_run_counts_nothing_of_the_program_it_became() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-last-becomes");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |name: &str, last: &str| {
+        let source = format!(
+            "import std.console\nimport std.process\n\nfn main() {{\n    console.println(\"own\")\n    \
+             assert(process.command(\"./later\").exec().isErr())\n    {last}\n}}\n"
+        );
+        std::fs::write(dir.join(format!("{name}.to")), source).unwrap();
+        let mut tondo = common::command(env!("CARGO_BIN_EXE_tondo"));
+        let tondo = tondo.args(["run", "--record", name, "--last", "1s", &format!("{name}.to")]);
+        let ran = tondo.current_dir(&dir).output().unwrap();
+        assert!(!ran.status.success());
+        (String::from_utf8_lossy(&ran.stderr).into_owned(), std::fs::read(dir.join(name).join("busy")).unwrap())
+    };
+    // The system ends it once it took 12 s of the processor, as over 10 s give no report.
+    let busy = r#"_ = process.command("sh", "-c", "ulimit -t 12; while :; do :; done").exec()"#;
+    let (said, _) = run("becomes", busy);
+    assert!(said.contains("what the end of the run held is in becomes/report.txt"), "{said}");
+    let (said, busy) = run("killed", r#"_ = process.command("sh", "-c", "kill -9 $PPID").run()"#);
+    assert_eq!(busy, [0; 16], "{said}");
 }
 
 /// The last copies of a run that takes no more, as it mapped a file, live for

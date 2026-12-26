@@ -1487,10 +1487,14 @@ fn becomes(id: u32, name: &str, real: impl FnOnce() -> c_int) -> c_int {
                 }
             }
             store_in(&mut log, true);
+            // What the other program takes of the processor is not the run's.
+            busy_to_the_end();
             let result = inside(real);
-            drop(log);
-            record(id, result as i64, &[]);
             let error = unsafe { *errno() };
+            busy_goes_on();
+            drop(log);
+            unsafe { *errno() = error };
+            record(id, result as i64, &[]);
             store(true);
             unsafe { *errno() = error };
             result

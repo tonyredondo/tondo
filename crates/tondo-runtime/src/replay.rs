@@ -718,6 +718,7 @@ extern "C" fn finishes(_: *mut u8) {
         ends_already(SOON);
     }
     store_in(&mut log, true);
+    busy_to_the_end();
     log.finished = true;
     // What the handlers left do, no recording has.
     set_inside(true);
@@ -768,6 +769,7 @@ pub(crate) fn cut(status: i32, delivers: bool) -> bool {
     END_STATUS.store(status, Ordering::Relaxed);
     END_AT.store(at, Ordering::Relaxed);
     store_in(&mut log, false);
+    busy_to_the_end();
     true
 }
 
@@ -997,6 +999,9 @@ pub(crate) fn start() -> bool {
         let last = config.record_last.as_deref().and_then(|ms| ms.parse().ok()).unwrap_or(0);
         unsafe { std::env::remove_var("TONDO_RT_RECORD_LAST") };
         LAST.store(last, Ordering::Relaxed);
+        if last > 0 {
+            let _ = made(&path.with_file_name("busy")).map(|file| BUSY.set(file));
+        }
         let hold = config.record_hold.as_deref().and_then(|ms| ms.parse().ok());
         unsafe { std::env::remove_var("TONDO_RT_RECORD_HOLD") };
         HOLD_FOR.store(hold.unwrap_or(HOUR), Ordering::Relaxed);

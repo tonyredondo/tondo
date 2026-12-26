@@ -379,7 +379,7 @@ pub fn forget_run(dir: &Path) -> std::io::Result<()> {
         let name = name.to_string_lossy();
         let segment =
             name.strip_prefix("calls.").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty());
-        if segment || matches!(&*name, "calls" | "held" | "held.new" | "report.json" | "report.txt") {
+        if segment || matches!(&*name, "busy" | "calls" | "held" | "held.new" | "report.json" | "report.txt") {
             std::fs::remove_file(entry.path())?;
         } else if name == "children" {
             std::fs::remove_dir_all(entry.path())?;
@@ -1088,6 +1088,16 @@ pub fn end_held(dir: &Path, well: bool) -> Kept {
         }
     }
     Kept::Nothing
+}
+
+/// The processor time that a replay of all of a recording takes, by what the run
+/// took from where it starts (`busy`, of the runtime). One that was killed wrote no
+/// end: `total` is what the kernel says that it took, with its children.
+pub fn to_repeat(dir: &Path, total: std::time::Duration) -> std::time::Duration {
+    let written = std::fs::read(dir.join("busy")).unwrap_or_default();
+    let number = |at| written.get(at..at + 8).map_or(0, |bytes| u64::from_le_bytes(bytes.try_into().unwrap()));
+    let end = Some(number(8)).filter(|&end| end > 0).map_or(total, std::time::Duration::from_nanos);
+    end.saturating_sub(std::time::Duration::from_nanos(number(0)))
 }
 
 /// A replay under the debugger: its recording, the commands that set how
@@ -2972,6 +2982,24 @@ mod tests {
         ] {
             assert_eq!(read_by(line), names, "{line}");
         }
+    }
+
+    /// What a replay repeats is what the run took since its oldest copy, by what it wrote
+    /// as it ended, or by what the kernel says where it could not; all of it with no copy.
+    #[test]
+    fn what_a_replay_repeats_is_what_the_run_took_from_where_it_starts() {
+        let dir = std::env::temp_dir().join(format!("tondo-busy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let second = std::time::Duration::from_secs(1);
+        for (written, repeated) in
+            [(&[][..], 30), (&[5], 25), (&[0, 20], 20), (&[5, 20], 15), (&[5, 0], 25), (&[40], 0)]
+        {
+            let bytes: Vec<u8> = written.iter().flat_map(|s: &u64| (s * 1_000_000_000).to_le_bytes()).collect();
+            std::fs::write(dir.join("busy"), bytes).unwrap();
+            assert_eq!(to_repeat(&dir, 30 * second), repeated * second, "{written:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(to_repeat(&dir, 30 * second), 30 * second);
     }
 
     /// A copy that says it is at another probe than the one it was taken at

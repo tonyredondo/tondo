@@ -3489,7 +3489,9 @@ fn record_run(
         unsafe { libc::signal(signal, libc::SIG_IGN) };
     }
     pass_endings_on(&child);
+    let others = children_busy();
     let status = child.wait().map_err(|e| e.to_string())?;
+    let total = children_busy().saturating_sub(others);
     RUNNING.store(0, std::sync::atomic::Ordering::SeqCst);
     tondo::debug::keep_children(dir);
     use tondo::debug::Kept;
@@ -3503,16 +3505,34 @@ fn record_run(
         Kept::Nothing => eprintln!("tondo: the run went well, and nothing of its end is kept"),
     }
     // What it can tell lasts longer than the copies: on disk, for CI.
-    if last.is_some() && !status.success() {
-        match tondo::debug::write_report(dir) {
-            Ok(report) => eprintln!("tondo: what the end of the run held is in {}", report.display()),
-            Err(message) => eprintln!("tondo: no report of the end of the run: {message}"),
+    // It replays all that was recorded, which is long for a run that took no
+    // more copies of itself: that is left to whoever asks for it.
+    if let (Some(last), false) = (last, status.success()) {
+        let repeated = tondo::debug::to_repeat(dir, total);
+        if repeated > std::time::Duration::from_millis(last.saturating_mul(2)).max(std::time::Duration::from_secs(10)) {
+            eprintln!(
+                "tondo: no report of the end of the run, as what is kept of it took {} s of processor, more than twice what --last says: `tondo debug --replay {shown}` runs it again",
+                repeated.as_secs()
+            );
+        } else {
+            match tondo::debug::write_report(dir) {
+                Ok(report) => eprintln!("tondo: what the end of the run held is in {}", report.display()),
+                Err(message) => eprintln!("tondo: no report of the end of the run: {message}"),
+            }
         }
     }
     // A program a signal ended, as a shell says it.
     use std::os::unix::process::ExitStatusExt;
     let code = status.code().or_else(|| status.signal().map(|signal| 128 + signal)).unwrap_or(1);
     Ok(ExitCode::from(code.clamp(0, 255) as u8))
+}
+
+/// The processor time of the processes that this one started and waited for.
+fn children_busy() -> std::time::Duration {
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut usage) };
+    let time = |t: libc::timeval| std::time::Duration::new(t.tv_sec as u64, t.tv_usec as u32 * 1000);
+    time(usage.ru_utime) + time(usage.ru_stime)
 }
 
 /// The program `tondo` runs and waits for, and the signal that asked

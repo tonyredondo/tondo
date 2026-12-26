@@ -21940,3 +21940,23 @@ Refused:
 - **To write the manifest before the patch is sent.** Two tools would each write
   theirs, and the program does not say whose patch it took.
 - **A longer limit.** It moves the same fault to a larger program.
+
+## A run that would take as long again has no report
+
+Decision 549. When a run recorded with `--last` fails, `tondo run` replays what is
+kept of it to write `report.txt` and `report.json`, before it ends. A run that starts a
+thread of C, or that maps a file, takes no more copies of itself (decision 548), so what
+is kept grows with it: after busy hours the report would take hours too, that nobody
+asked for. Such a run now has none, and one line says why, and what replays it.
+
+- **When what is to be replayed took the processor for more than twice `--last`, and for
+  more than 10 seconds.** A run that goes on taking copies keeps up to some one and a
+  half times `--last`. The 10 seconds are for a short `--last`, whose replay is short
+  too.
+- **Processor time and not the clock**, as a replay does not wait: a server with few
+  requests has little to repeat, however old its oldest copy is. The first form of
+  this asked for the age of that copy, and took the report from any quiet program.
+- **The run writes what it had taken**, at its oldest copy and as it ends or becomes
+  another with `exec`, in the file `busy` of the recording. For one that was killed,
+  which wrote no end, `tondo` asks the kernel, whose number has the child processes that
+  the program waited for too, and a replay does not run those.

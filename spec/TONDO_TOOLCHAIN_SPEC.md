@@ -1710,7 +1710,9 @@ la reproducción los procesos hijos no corren otra vez: el programa recibe
 lo que le dieron, pero lo que escribieron directamente en la terminal no se
 ve. Un hijo que es un build de depuración de Tondo graba su propia
 ejecución en `children/<pid>` del directorio, que se reproduce igual, y así
-sus hijos. Del perfilador por muestreo, cuyas señales llegan cuando dice el
+sus hijos. Si el programa se convirtió en otro con `exec`, la grabación acaba en
+esa llamada, y la reproducción también, con estado 0, sin empezar el otro
+programa. Del perfilador por muestreo, cuyas señales llegan cuando dice el
 tiempo de procesador, se graban las muestras que el programa recibe, y la
 reproducción las da sin muestrear. El volcado de un pánico o de un deadlock no
 se hace otra vez: la reproducción dice lo que dijo la ejecución y no deja otro.
@@ -1753,14 +1755,16 @@ contenedor: `--last` es para un programa que se investiga donde corre, y para
 llevarse una grabación a otra máquina, como en CI, se graba entera. Si la
 ejecución va bien, las copias y las llamadas se borran; si es más corta que la
 duración, queda entera. Un programa con threads de C no se copia, porque la
-copia los perdería, y queda entero también. Un programa que mapea un archivo deja
-de copiarse desde entonces, porque la reproducción de la copia usaría el archivo
-de verdad, y la grabación sigue desde la copia más vieja, o desde el principio si
-aún no hay ninguna, hasta el final. Las grabaciones de hijos que no
+copia los perdería, y queda entero también. Un programa que mapea un archivo, o
+memoria compartida, deja de copiarse desde entonces, porque la reproducción de la
+copia usaría los de verdad, y la grabación sigue desde la copia más vieja, o desde
+el principio si aún no hay ninguna, hasta el final. Las grabaciones de hijos que no
 escribieron nada en esa duración se borran con lo demás.
 Si falla, `tondo run` deja además en el directorio `report.txt` y `report.json`:
 dónde acabó, las variables de cada frame allí y de dónde vino lo que lee su última
 línea, que duran más que las copias y se llevan a otra máquina, como desde CI.
+Si lo que hay que reproducir ocupó el procesador más del doble del tiempo de
+`--last`, y más de diez segundos, no los deja, y dice por qué y cómo reproducirla.
 `tondo debug --compare <dir> <dir>` compara dos grabaciones del mismo
 ejecutable, como una que pasó y otra que falló, y `debug_compare` en el
 servidor MCP y *Compare Two Recordings* en el editor hacen lo mismo. Cada una
