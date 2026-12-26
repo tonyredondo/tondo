@@ -1,0 +1,105 @@
+// What a stream of JSON gave whole is not lost to a deadline that passes as it
+// is read: `json.values` and `json.decodeFrom` give it, and the block stops at
+// its next wait. One that had passed before leaves the stream as it was.
+
+import std.console
+import std.io
+import std.json
+import std.serialization
+import std.tasks
+import std.time
+
+/// A number, of which an odd one computes until the deadline around it passes.
+type Slow = {
+    number: Int
+}
+
+impl serialization.Decode for Slow {
+    fn decode[S: serialization.Source](
+        input: S,
+        first: serialization.Event,
+    ): Slow ! serialization.Error {
+        let number = serialization.Decode.decode[Int](input, first)?
+        if number % 2 == 1 {
+            late()
+        }
+        Slow { number }
+    }
+}
+
+/// Computes until the task is to stop, which stops no computation.
+fn late() {
+    for not tasks.cancelled() {}
+}
+
+/// A pipe with `text` in it, and more to come only if `open` is kept.
+fn holds(text: String): (io.Writer, io.Reader) {
+    let (out, input) = io.pipe()
+    _ = out.write(text)
+    (out, input)
+}
+
+/// `body` in a block whose deadline passes soon.
+fn limited[F: CallMut[fn()]](name: String, body: F) {
+    let ended =
+        within time.milliseconds(5) {
+            body()
+            // Where a block whose body went on stops.
+            time.sleep(time.hours(1))
+        }
+    console.println("{name}: {if ended.isErr() { "timed out" } else { "ended" }}")
+}
+
+fn main(): !(io.IoError | json.JsonError) {
+    let (firstOut, first) = holds("1 2 3")
+    firstOut.close()?
+    var slow = json.values[Slow](first)
+    limited("passes in a value", () => console.println("got {slow.next()}"))
+    console.println("then {slow.next()}")
+
+    let (secondOut, second) = holds("4 5 6")
+    secondOut.close()?
+    var values = json.values[Int](second)
+    limited(
+        "passed before a value",
+        () {
+            late()
+            console.println("got {values.next()}")
+        },
+    )
+    console.println("then {values.next()}")
+
+    let (thirdOut, third) = holds("[7, 8]")
+    thirdOut.close()?
+    limited(
+        "passes in a document",
+        () => console.println("got {json.decodeFrom[Array[Slow]](third)}"),
+    )
+
+    let (fourthOut, fourth) = holds("[9]")
+    fourthOut.close()?
+    limited(
+        "passed before a document",
+        () {
+            late()
+            console.println("got {json.decodeFrom[Array[Int]](fourth)}")
+        },
+    )
+    console.println("then {json.decodeFrom[Array[Int]](fourth)}")
+
+    // The rest never comes: the wait for it is cut, and nothing is given.
+    let (half, fifth) = holds("[10, ")
+    limited("passes in a wait", () => console.println("got {json.decodeFrom[Array[Int]](fifth)}"))
+    half.close()?
+}
+
+// expect-stdout: got some(ok(Slow { number: 1 }))
+// expect-stdout: passes in a value: timed out
+// expect-stdout: then some(ok(Slow { number: 2 }))
+// expect-stdout: passed before a value: timed out
+// expect-stdout: then some(ok(4))
+// expect-stdout: got ok([Slow { number: 7 }, Slow { number: 8 }])
+// expect-stdout: passes in a document: timed out
+// expect-stdout: passed before a document: timed out
+// expect-stdout: then ok([9])
+// expect-stdout: passes in a wait: timed out

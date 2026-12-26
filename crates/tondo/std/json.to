@@ -1019,6 +1019,7 @@ impl[T: serialization.Decode] Iterator[T ! JsonError] for Values[T] {
         if self.done {
             return none
         }
+        stopsHere()
         let read = match serialization.Source.next(self.input) {
             ok(some(first)) => serialization.Decode.decode[T](self.input, first)
             ok(none) => {
@@ -1027,8 +1028,9 @@ impl[T: serialization.Decode] Iterator[T ! JsonError] for Values[T] {
             }
             err(error) => err(error)
         }
-        stopsHere()
         if read.isErr() {
+            // A read that was cut is no error of the stream, nor its end.
+            stopsHere()
             self.done = true
         }
         read
@@ -1055,8 +1057,11 @@ pub fn decodeFrom[T: serialization.Decode](
     allowDuplicateKeys: Bool = false,
     limits: JsonLimits = JsonLimits.Default,
 ): T ! JsonError {
-    let read = whole[T](readerFrom(stream, unknownFields, allowDuplicateKeys, limits))
     stopsHere()
+    let read = whole[T](readerFrom(stream, unknownFields, allowDuplicateKeys, limits))
+    if read.isErr() {
+        stopsHere()
+    }
     read
 }
 
@@ -1075,9 +1080,10 @@ pub fn encodeTo[T: serialization.Encode](
     _ = out.finish()?
 }
 
-/// Where a cancelled task stops once it read a stream, as after any read,
-/// though it had nothing to wait for. The runtime's functions do not stop it, as
-/// they are the same over a text.
+/// Where a cancelled task stops, or one past a deadline: before it reads a
+/// stream, though it need not wait, and where a read failed, as one that was cut
+/// does. Not where it gave a value whole, which would be lost. The runtime's
+/// functions do not stop it, as they are the same over a text.
 fn stopsHere() {
     tasksNative.checkpoint()
 }

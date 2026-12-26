@@ -21031,3 +21031,19 @@ Refused:
 - **To ask at each call whether the task unwinds or is cancelled.** A cancelled task
   still runs what waits for nothing, so a `Display` that does not wait would be left
   out of a text that nothing then discards.
+
+## A document read whole is given, past a deadline too
+
+`json.values` and `json.decodeFrom` asked whether their task was to stop once
+they had read a value, and lost it when a deadline passed as they read:
+`io.readLine` gives its line there, and the block stops at its next wait. They
+ask before they read, so a loop over a stream whose bytes are all there still
+stops, and what it had not read stays in the stream. After the read they ask
+only where it failed, as a read that was cut does: `next` must not take that for
+the end of the stream, and give nothing more.
+
+A cancel that comes while they read still loses the value, as that of any call
+that gives one to a task cancelled by then (language, 11.15).
+
+json_whole_past_a_deadline.to has a deadline that passes before, during and in a
+wait for the bytes.
