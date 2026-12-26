@@ -28,7 +28,7 @@ def tondo(debugger, command, result, _internal):
     options = lldb.SBExpressionOptions()
     options.SetTimeoutInMicroSeconds(10 * 1000 * 1000)
     if command.split()[:1] in (["locals"], ["print"]):
-        pc, fp = frame.GetPC(), frame.FindRegister("fp").GetValueAsUnsigned(0)
+        pc, fp = place(frame), frame.FindRegister("fp").GetValueAsUnsigned(0)
         asked = command.strip().replace("\\", "\\\\").replace('"', '\\"')
         call = '(int)tondo_rt_debug_to("%s", "%s", %du, %du)' % (path, asked, pc, fp)
         written = frame.EvaluateExpression(call, options)
@@ -38,7 +38,7 @@ def tondo(debugger, command, result, _internal):
         result.AppendMessage(answered(path))
         return
     # Where the stopped task is: the call's own frames are not its.
-    pc, fp = frame.GetPC(), frame.FindRegister("fp").GetValueAsUnsigned(0)
+    pc, fp = place(frame), frame.FindRegister("fp").GetValueAsUnsigned(0)
     call = '(int)tondo_rt_dump_to("%s", %du, %du)' % (path, pc, fp)
     written = frame.EvaluateExpression(call, options)
     if not written.IsValid() or written.GetValueAsSigned(0) != 1:
@@ -46,6 +46,18 @@ def tondo(debugger, command, result, _internal):
         return
     shown = subprocess.run([TONDO, "dump", "read", path] + shlex.split(command), capture_output=True, text=True)
     result.AppendMessage((shown.stdout + shown.stderr).rstrip())
+
+
+def place(frame):
+    """The address `frame` stands at: in one that waits for a call, whose
+    address is where the call returns to, inside the call."""
+    thread, newer = frame.GetThread(), frame.GetFrameID() - 1
+    # An inlined call has no address of its own to return to.
+    while newer >= 0 and thread.GetFrameAtIndex(newer).IsInlined():
+        newer -= 1
+    signals = ("_sigtramp", "__restore_rt", "__kernel_rt_sigreturn")
+    waits = newer >= 0 and thread.GetFrameAtIndex(newer).GetFunctionName() not in signals
+    return frame.GetPC() - 1 if waits else frame.GetPC()
 
 
 def answered(path):

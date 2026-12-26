@@ -119,7 +119,7 @@ fn gdb_stops_at_a_line_and_shows_the_tasks() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("link-gdb");
     std::fs::create_dir_all(&dir).unwrap();
     let program = "fn square(n: Int): Int {\n    let result = n * n\n    result\n}\n\nfn main() {\n    \
-                   _ = square(3)\n}\n";
+                   _ = square(3)\n    _ = square(4)\n}\n";
     std::fs::write(dir.join("app.to"), program).unwrap();
     let tondo = env!("CARGO_BIN_EXE_tondo");
     let status =
@@ -131,7 +131,7 @@ fn gdb_stops_at_a_line_and_shows_the_tasks() {
     let ran = common::command("gdb")
         .args(["-q", "-batch", "-nx", "-ex", "set debuginfod enabled off", "-ex", &load])
         .args(["-ex", "break app.to:2", "-ex", "run", "-ex", "bt", "-ex", "tondo task 1", "-ex", "tondo locals"])
-        .args(["-ex", "up", "-ex", "tondo print 3 * 2", "app"])
+        .args(["-ex", "up", "-ex", "tondo print 3 * 2", "-ex", "tondo task 1", "app"])
         .current_dir(&dir)
         .output()
         .unwrap();
@@ -149,6 +149,8 @@ fn gdb_stops_at_a_line_and_shows_the_tasks() {
     // The bindings of the frame gdb shows, as the debugger of Tondo shows them.
     assert!(shown.contains("n: Int = 3"), "{shown}");
     assert!(shown.contains("3 * 2 = 6"), "{shown}");
+    // The frame above is at its call, and not at the line after it.
+    assert!(shown.contains("task 1 (main) runs at app.to:7 in main"), "{shown}");
 }
 
 /// A C library whose objects each add an entry to a section, as C code

@@ -29,6 +29,17 @@ def answered(path):
     return "%s = %s" % (found["name"], found["value"])
 
 
+def place(frame):
+    """The address `frame` stands at: in one that waits for a call, whose
+    address is where the call returns to, inside the call."""
+    newer = frame.newer()
+    # An inlined call has no address of its own to return to.
+    while newer is not None and newer.type() == gdb.INLINE_FRAME:
+        newer = newer.newer()
+    waits = newer is not None and newer.type() != gdb.SIGTRAMP_FRAME
+    return frame.pc() - 1 if waits else frame.pc()
+
+
 class Tondo(gdb.Command):
     """Show the stopped Tondo program: tondo [tasks | task <id> | heap | objects | object <address> | locals | print <expression>]."""
 
@@ -43,7 +54,7 @@ class Tondo(gdb.Command):
         # Where the stopped task is: the call's own frames are not its.
         frame = gdb.selected_frame()
         register = "x29" if "aarch64" in frame.architecture().name() else "rbp"
-        pc, fp = frame.pc(), int(frame.read_register(register)) & 0xFFFFFFFFFFFFFFFF
+        pc, fp = place(frame), int(frame.read_register(register)) & 0xFFFFFFFFFFFFFFFF
         if argument.split()[:1] in (["locals"], ["print"]):
             asked = argument.strip().replace("\\", "\\\\").replace('"', '\\"')
             call = '((int (*)(const char *, const char *, unsigned long, unsigned long))tondo_rt_debug_to)'
