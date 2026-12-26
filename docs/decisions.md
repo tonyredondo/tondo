@@ -17303,6 +17303,14 @@ does, as a cleanup may wait for it.
   ended. A question asks also why its keys ended, as a signal cancels the task
   that forwards them. And a connection whose task does not start closes, which
   held itself until its first turn.
+  `App.start` asks once its server has started, and a deadline that had passed,
+  a cancel or the panic of a `recover`'s task ends it there too: it stops that
+  server itself (http_start_past_a_deadline.to), which listened until the
+  program ended, as nobody had been given it. Asking only for the last round was
+  not taken: `App.start` would give a server past its deadline to a block that is
+  to stop, and one stopped another way would still leave its own. The others that
+  ask there give nothing that has to be stopped: a watch and the keys of a
+  terminal end with their channel.
 - A job of the last round may have begun when it is detached, and it starts the
   next as well. It is cancelled and waited for, and from there on nothing starts,
   a job neither. Nobody can wait for a task that was detached, as its `Join`

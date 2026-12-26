@@ -1,0 +1,66 @@
+// A server that nobody was given is stopped: `App.start` whose deadline passed
+// before it began, and `App.listen`, which starts one, end as `TimedOut`, and
+// leave neither a server nor its socket (language 11.17). It asks whether it is
+// to stop once its server has started, and left that one listening until the
+// program ended, with nobody to stop it.
+import std.console
+import std.fs
+import std.http
+import std.net
+import std.path
+import std.tasks
+import std.time
+
+/// Computes until the deadline around it has passed: a wait would end there.
+fn late() {
+    for not tasks.cancelled() {}
+}
+
+fn left(socket: String): String {
+    let answers = net.connectUnix(socket).isOk()
+    "a socket: {fs.exists(socket)}, a server: {answers}"
+}
+
+fn main(): !fs.FsError {
+    let directory = fs.createTemporaryDirectory()?
+    defer {
+        _ = fs.remove(directory, recursive: true)
+    }
+    var app = http.App()
+    app.get("/", _ => http.Reply.text("here"))
+
+    let first = path.join(directory, "first")
+    let started =
+        within time.milliseconds(1) {
+            late()
+            match app.start(socket: first) {
+                ok(server) => server.stop()
+                err(error) => console.println("{error}")
+            }
+        }
+    console.println("start: {started.isErr()}, {left(first)}")
+
+    let second = path.join(directory, "second")
+    let listened =
+        within time.milliseconds(1) {
+            late()
+            app.listen(socket: second)
+        }
+    console.println("listen: {listened.isErr()}, {left(second)}")
+
+    // One that is given serves until it is stopped.
+    let third = path.join(directory, "third")
+    match app.start(socket: third) {
+        ok(server) => {
+            console.println("given: {left(third)}")
+            server.stop()
+            console.println("stopped: {left(third)}")
+        }
+        err(error) => console.println("{error}")
+    }
+}
+
+// expect-stdout: start: true, a socket: false, a server: false
+// expect-stdout: listen: true, a socket: false, a server: false
+// expect-stdout: given: a socket: true, a server: true
+// expect-stdout: stopped: a socket: false, a server: false

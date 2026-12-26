@@ -9,6 +9,7 @@ import std.internal.tasks as tasksNative
 import std.io as __io
 import std.net as __net
 import std.panics as __panics
+import std.sync as __sync
 import std.time as __time
 
 /// Writes to standard error, or to `output`, a line for each request the app
@@ -77,10 +78,19 @@ pub fn App.start(
     limits: ServerLimits = ServerLimits.Default,
 ): Server ! HttpError {
     let listening = bound(host, port, tls, socket, limits)?
+    // Whoever stops this before it gives the server, as a deadline that passed
+    // does, leaves nobody who could stop that.
+    let given = __sync.Atomic(false)
+    defer {
+        if not given.load() {
+            httpNative.serverStop(listening, 0)
+        }
+    }
     let (finished, ended) = channel[Unit](1)
     spawn detached serveThenSignal(listening, self.pipeline(), self.requestLog, finished)
     tasksNative.needsDetached()
     tasksNative.checkpoint()
+    given.store(true)
     Server { native: listening, secure: tls.isSome(), ended }
 }
 
