@@ -17,7 +17,13 @@ use common::{Started, until};
 
 /// A pipe with no room left, and how much it holds.
 fn full() -> (std::io::PipeReader, std::io::PipeWriter, usize) {
-    let (reader, mut writer) = std::io::pipe().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    let held = fill(&writer);
+    (reader, writer, held)
+}
+
+/// Fills what is left of a pipe, and gives how much that was.
+fn fill(mut writer: &std::io::PipeWriter) -> usize {
     let waits = |on: bool| unsafe {
         let flags = libc::fcntl(writer.as_raw_fd(), libc::F_GETFL);
         let flags = if on { flags & !libc::O_NONBLOCK } else { flags | libc::O_NONBLOCK };
@@ -26,13 +32,13 @@ fn full() -> (std::io::PipeReader, std::io::PipeWriter, usize) {
     waits(false);
     let mut held = 0;
     for size in [4096, 1] {
-        while let Ok(count) = (&writer).write(&vec![b'.'; size]) {
+        while let Ok(count) = writer.write(&vec![b'.'; size]) {
             held += count;
         }
     }
     waits(true);
     writer.flush().unwrap();
-    (reader, writer, held)
+    held
 }
 
 fn built(name: &str, source: &str, options: &[&str]) -> PathBuf {
@@ -595,6 +601,81 @@ fn a_region_let_go_as_garbage_holds_up_no_quit() {
                         Err(_) => panic!("seed {seed:?}: no answer to the signal; before it, {made:?}"),
                     }
                 }
+            });
+        }
+    });
+}
+
+/// A terminal with its screen, held by a dead cycle alone.
+const SCREEN: &str = r#"import std.cli
+import std.console
+import std.sync
+import std.time
+
+type Node = { next: sync.Mutex[Ref[Node]?], held: Ref[cli.Terminal]? }
+
+fn circle(held: Ref[cli.Terminal]?) {
+    let node = Ref(Node { next: sync.Mutex(none), held })
+    node.value.next.set(node)
+}
+
+fn main(): !cli.TerminalError {
+    circle(Ref(cli.Terminal(screen: true)?))
+    console.eprintln("on its screen")
+    _ = console.readLine()
+    for _ in 0..20 {
+        for _ in 0..1000 {
+            circle(none)
+        }
+        time.sleep(time.milliseconds(1))
+    }
+    console.eprintln("it made its garbage")
+    time.sleep(time.hours(1))
+}
+"#;
+
+/// The collector lets a terminal go and waits for no reader to leave its
+/// screen: `kill -QUIT` has its dump meanwhile, and the program, which goes on
+/// after a dump, leaves the screen once somebody reads. With a thread of the
+/// collector's, and in an order of a seed, where the task collects.
+#[test]
+fn a_screen_let_go_as_garbage_holds_up_no_quit() {
+    let dir = &built("full-output-screen", SCREEN, &[]);
+    let dumps = &dir.join("dumps");
+    let _ = std::fs::remove_dir_all(dumps);
+    std::fs::create_dir_all(dumps).unwrap();
+    std::thread::scope(|scope| {
+        for seed in [None, Some("7")] {
+            scope.spawn(move || {
+                let (keys, terminal) = common::pseudo_terminal();
+                let (mut reader, writer) = std::io::pipe().unwrap();
+                let mut command = common::command(dir.join("full"));
+                command.envs(seed.map(|seed| ("TONDO_RT_SCHEDULE", seed))).env("TONDO_DUMP", dumps);
+                command.stdin(terminal).stdout(writer.try_clone().unwrap()).stderr(Stdio::piped());
+                let mut child = command.spawn().unwrap();
+                let errors = errors(&mut child);
+                let program = Started::new(child);
+                assert_eq!(errors.recv_timeout(common::CAP).as_deref(), Ok("on its screen"), "seed {seed:?}");
+                fill(&writer);
+                std::fs::File::from(keys.try_clone().unwrap()).write_all(b"\n").unwrap();
+                // Never told where the task that collects waits: the signal
+                // then goes all the same, and is to be answered.
+                let made = errors.recv_timeout(std::time::Duration::from_secs(10));
+                unsafe { libc::kill(program.id() as i32, libc::SIGQUIT) };
+                loop {
+                    match errors.recv_timeout(common::CAP) {
+                        Ok(line) if line.contains("-quit-1.dump.json.gz") => break,
+                        Ok(_) => {}
+                        Err(_) => panic!("seed {seed:?}: no dump on the signal; before it, {made:?}"),
+                    }
+                }
+                let flags = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETFL) };
+                assert_eq!(unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) }, 0);
+                let mut read = Vec::new();
+                until("the screen left", || {
+                    let _ = reader.read_to_end(&mut read);
+                    read.ends_with(b"\x1b[?1049l").then_some(())
+                });
             });
         }
     });

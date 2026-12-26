@@ -7,7 +7,7 @@
 mod common;
 
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -408,7 +408,7 @@ impl Terminal {
     /// As `start`, on a terminal of that size.
     fn start_at(argument: &str, shell: bool, columns: u16, rows: u16) -> Terminal {
         let program = program();
-        let (master, slave) = open();
+        let (master, slave) = common::pseudo_terminal();
         let size = libc::winsize { ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 };
         unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
         let mut command = if shell {
@@ -505,25 +505,6 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-    }
-}
-
-/// A new pseudo-terminal of 100 columns and 30 rows: its two ends.
-fn open() -> (OwnedFd, OwnedFd) {
-    static NAMING: Mutex<()> = Mutex::new(());
-    unsafe {
-        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-        assert!(master >= 0 && libc::grantpt(master) == 0 && libc::unlockpt(master) == 0);
-        let master = OwnedFd::from_raw_fd(master);
-        let name = {
-            let _naming = NAMING.lock().unwrap();
-            std::ffi::CStr::from_ptr(libc::ptsname(master.as_raw_fd())).to_owned()
-        };
-        let slave = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
-        assert!(slave >= 0);
-        let size = libc::winsize { ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
-        libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size);
-        (master, OwnedFd::from_raw_fd(slave))
     }
 }
 
@@ -813,14 +794,14 @@ fn waiting_for_a_new_size_is_no_deadlock() {
 fn is_terminal_asks_of_the_output() {
     // The input a terminal and the output a pipe: what it writes goes to a
     // file or another program, with no codes.
-    let (_master, slave) = open();
+    let (_master, slave) = common::pseudo_terminal();
     let output =
         common::command(program()).arg("is").stdin(Stdio::from(slave)).stdout(Stdio::piped()).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout), "output is a terminal: false\n");
     // The output a terminal, whatever the input is. Its other end stays
     // open here until it is read, as macOS drops what the terminal holds
     // once the last one closes.
-    let (master, slave) = open();
+    let (master, slave) = common::pseudo_terminal();
     let mut child = common::command(program())
         .arg("is")
         .stdin(Stdio::null())

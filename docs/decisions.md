@@ -21152,3 +21152,33 @@ last calls as before.
 
 Refused: an entry before the call that says it is about to be made. The end of the
 file says it, and the replay would have one more thing to skip where the call failed.
+
+## A terminal let go as garbage leaves its screen apart
+
+A dead cycle may hold the only `cli.Terminal`, whose end leaves its screen:
+that delivers what the program printed and writes to the terminal, and either
+waits for whoever reads the output. The collector did it as it let the cycle go,
+with the lock that one collection at a time takes. `kill -QUIT`, a dump,
+`profile.tasks()` and every other collection wait for that lock, so with an
+output that nobody read nothing answered, though each is what one asks of a
+program that stands still.
+
+- **The end of such a terminal is work for once the collection is over**, as the
+  end of a process, a library and a stream are ("A collection of cycles waits for
+  nothing"). It runs on the host's threads, or in a task of the runtime's own
+  where one worker runs the program. A reload and a detached task let go of what
+  they end with by the same rules.
+- **It was the last value whose release waits there.** A stream, one of gzip
+  over a full pipe too, is closed by another thread, and the last text of a live
+  region goes to the buffer alone. So the lock is held for what the count and the
+  frees take.
+- Refused: a time after which `kill -QUIT` and a dump go on without the lock, or
+  give up. The cause would stay, as nothing else would be collected until
+  somebody read, and the lock is what lets them read tasks that a collection may
+  be freeing.
+- Refused: to let all the garbage go with the lock released. The cells of a cycle
+  stay in the table until they are freed, and another collection would count them
+  meanwhile.
+
+`a_screen_let_go_as_garbage_holds_up_no_quit` holds it, with a thread of the
+collector's and in the order of a seed.
