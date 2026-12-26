@@ -554,6 +554,8 @@ thread_local! {
     /// What a test of this thread runs after each wait for a lock until a
     /// deadline, before the next try: where it holds that try.
     static AFTER_WAIT: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    /// What time it is for those waits, where a test of this thread says
+    /// (`once_waited`).
     static GIVEN_NOW: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 

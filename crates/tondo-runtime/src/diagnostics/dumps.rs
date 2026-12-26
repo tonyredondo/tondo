@@ -1485,18 +1485,21 @@ mod tests {
     fn faulted_while(held: impl Sized) -> (String, bool) {
         let (ask, asked) = std::sync::mpsc::channel();
         let (let_go, gone) = std::sync::mpsc::channel::<()>();
-        let faulted = std::thread::spawn(move || {
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
             crate::tasks::once_waited(2 * crate::debugger::COPY_LOCKS, move || {
                 let _ = ask.send(());
                 let _ = gone.recv();
             });
-            dump("fault", "", None, None)
+            tell.send(dump("fault", "", None, None))
         });
         // An error is a dump that ended with it held.
         let waited = asked.recv().is_ok();
         drop(held);
         drop(let_go);
-        (faulted.join().unwrap(), waited)
+        // By a clock that stopped, the wait for another lock has no end.
+        let text = told.recv_timeout(std::time::Duration::from_secs(60));
+        (text.expect("the dump waited for a lock besides the one let go"), waited)
     }
 
     /// A queue that another thread lets go of only after the time a copy's
