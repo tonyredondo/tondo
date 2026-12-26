@@ -7304,6 +7304,48 @@ test bothPrint {
     assert_eq!(stdout.matches(": 1 order, all that differ").count(), 3, "{stdout}{stderr}");
 }
 
+/// A benchmark is a test, but none tries its orders: what it runs says nothing
+/// of what its tasks share, which it would pay for.
+#[test]
+fn a_benchmark_pays_nothing_for_the_orders_of_tests() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let tests = "import std.testing
+
+fn twice(act: fn(Int): Int, n: Int): Int { act(act(n)) }
+
+test closures {
+    let texts = [\"a\", \"b\"]
+    testing.bench(\"closure\", () => twice((n) => n + texts.length(), 1))
+}
+";
+    let dir = project("bench-orders", tests);
+    let script = "#!/bin/sh\ngrep -c tondo_rt_goes \"$1\" >> \"$TOLD\"\nexec \"$@\"\n";
+    std::fs::write(dir.join("told.sh"), script).unwrap();
+    let told = |name: &str, args: &[&str]| {
+        let file = dir.join(name);
+        let ran = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["test", "--exec", "sh told.sh"])
+            .args(args)
+            .env("TOLD", &file)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        std::fs::read_to_string(file).unwrap().lines().all(|line| line == "0")
+    };
+    assert!(!told("plain", &[]), "a build of tests tells what its tasks share");
+    assert!(told("bench", &["--bench", "--bench-time", "0.01"]), "a build that measures tells nothing of it");
+    let shown = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["asm", "--tests", "--all"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(shown.contains("closure") && !shown.contains("tondo_rt_goes"), "the code of a benchmark: {shown}");
+}
+
 /// The time that the machine takes is no part of an order: the same choices
 /// give the same run however long its steps take, and a timer ends its wait
 /// only where the order says that time passes. Here that is once the other task

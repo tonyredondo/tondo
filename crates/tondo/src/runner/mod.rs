@@ -1810,7 +1810,7 @@ pub fn build_dir(
     // Each layout's build is kept beside the others (`--layouts`).
     let layout = crate::driver::layout_seed().map_or(String::new(), |seed| format!("layout{seed}"));
     let linking = format!(
-        "{}{}{}{}{}{}{}{layout}",
+        "{}{}{}{}{}{}{}{}{layout}",
         if statically { "static" } else { "" },
         if debug { "debug" } else { "" },
         if live { "live" } else { "" },
@@ -1820,6 +1820,7 @@ pub fn build_dir(
             (false, _) => "",
         },
         if fuzz { "fuzz" } else { "" },
+        if crate::driver::measured() { "measured" } else { "" },
         target.map_or("", crate::target::Target::name),
         crate::driver::asked_cpu(),
     );

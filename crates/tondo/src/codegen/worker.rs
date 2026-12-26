@@ -68,6 +68,7 @@ pub(super) struct Shared<'s, 't> {
     coverage: Option<DataId>,
     fuzz: bool,
     testing: bool,
+    ordered: bool,
     dumps: bool,
     logpoints: bool,
     /// The functions with a version (rule 19 of `std.simd`), and the
@@ -109,6 +110,7 @@ impl<'s, 't> Shared<'s, 't> {
             coverage: Gen::coverage(cg),
             fuzz: Gen::fuzzing(cg),
             testing: Gen::testing(cg),
+            ordered: Gen::ordered(cg),
             versions: &cg.versions,
             version_body: &cg.version_body,
             isas: &cg.isas,
@@ -291,6 +293,9 @@ impl<'t> Gen<'t> for Worker<'_, '_, 't> {
     }
     fn testing(&self) -> bool {
         self.shared.testing
+    }
+    fn ordered(&self) -> bool {
+        self.shared.ordered
     }
     fn counter(&mut self, counted: Counted) -> usize {
         self.ask(Asked::Counter(counted));

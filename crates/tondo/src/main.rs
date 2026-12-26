@@ -877,6 +877,7 @@ fn tested(args: &[OsString], only_read: bool) -> Result<ExitCode, String> {
             ));
         }
         options.bench = Some(std::time::Duration::from_secs_f64(bench_time));
+        driver::set_measured();
     }
     // Recorded, the tests run in a debug build, which records its runs.
     if options.record.is_some() {

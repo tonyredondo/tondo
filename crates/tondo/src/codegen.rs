@@ -406,7 +406,7 @@ fn generate(program: &Program, bodies: &[Body], sources: &SourceMap, options: Op
     // them: a generator for each set of them the program's functions need.
     // What `tondo asm` reads of a function's blocks, as what a turn of a
     // loop runs.
-    if ASKED.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+    if keeping_code() {
         flags.set("machine_code_cfg_info", "true").map_err(|e| e.to_string())?;
     }
     let flags = settings::Flags::new(flags);
@@ -522,6 +522,7 @@ fn generate(program: &Program, bodies: &[Body], sources: &SourceMap, options: Op
         coverage: None,
         fuzz,
         testing: !program.tests.is_empty(),
+        ordered: !program.tests.is_empty() && !crate::driver::measured() && !keeping_code(),
         contexts: program
             .contexts
             .iter()
@@ -782,7 +783,7 @@ fn generate(program: &Program, bodies: &[Body], sources: &SourceMap, options: Op
             cg.live.as_mut().expect("a live build").objects.push(object);
         }
     }
-    let asking = ASKED.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    let asking = keeping_code();
     let mut shown: HashMap<FuncId, String> = HashMap::new();
     while let Some((kind, ty, id)) = cg.pending_glue.pop() {
         context.func.signature = cg.glue_signature(kind);
@@ -959,6 +960,10 @@ struct Codegen<'a> {
     /// A build for the search of `--fuzz`.
     fuzz: bool,
     testing: bool,
+    /// Whether it tells the runtime what tasks share, for the orders of its
+    /// tests (testing 8.10): a build of tests that measures none, and that
+    /// `tondo asm` does not read, which shows what a benchmark runs.
+    ordered: bool,
 }
 
 /// What a counter of a test build with coverage counts (testing 10.3):
@@ -1341,6 +1346,11 @@ pub fn keep_code(asked: Option<Asked>) {
     #[cfg(feature = "rules")]
     crate::rules::counting(asked.as_ref().is_some_and(|asked| asked.rules));
     *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = asked;
+}
+
+/// Whether the builds keep code, for `tondo asm`.
+fn keeping_code() -> bool {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
 /// The code kept since it was asked for.
@@ -1820,6 +1830,7 @@ trait Gen<'t> {
     fn fuzzing(&self) -> bool;
     /// A build of tests.
     fn testing(&self) -> bool;
+    fn ordered(&self) -> bool;
     /// A counter of what `counted` says: its number.
     fn counter(&mut self, counted: Counted) -> usize;
     /// Where the counter `index` is among the counters, as an
@@ -1988,6 +1999,9 @@ impl<'t> Gen<'t> for Codegen<'t> {
     }
     fn testing(&self) -> bool {
         self.testing
+    }
+    fn ordered(&self) -> bool {
+        self.ordered
     }
     fn counter(&mut self, counted: Counted) -> usize {
         let (_, all) = self.coverage.as_mut().expect("a build with coverage");
@@ -2589,11 +2603,11 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
     }
 
     fn call_rt(&mut self, rt: Rt, args: &[ir::Value]) -> Option<ir::Value> {
-        if self.cg.testing() && rt.outside() {
+        if self.cg.ordered() && rt.outside() {
             let id = self.cg.runtime(Rt::Outside);
             let callee = self.cg.declare_func_in_func(id, self.fb.func);
             self.fb.ins().call(callee, &[]);
-        } else if self.cg.testing()
+        } else if self.cg.ordered()
             && let Some((shared, which)) = touches(rt.symbol())
         {
             let object = match shared {
@@ -2647,7 +2661,7 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
     /// build of tests, whose end another task may see (testing 8.10): what it
     /// closes, gives back or waits for, or a `WeakRef` it empties.
     fn goes(&mut self, ty: Ty, pointer: ir::Value) {
-        if !self.cg.testing() {
+        if !self.cg.ordered() {
             return;
         }
         let types = self.cg.types();

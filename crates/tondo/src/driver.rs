@@ -3813,6 +3813,21 @@ pub fn set_count_regions(on: bool) {
     COUNT_REGIONS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether builds of tests are for `--bench` alone, which tries no orders of
+/// their tasks: what a build of tests tells the runtime for them, of what
+/// tasks share, is work that a build that measures must not do.
+static MEASURED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Makes this command's builds of tests those that `--bench` measures.
+pub fn set_measured() {
+    MEASURED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether this command's builds of tests are those that `--bench` measures.
+pub fn measured() -> bool {
+    MEASURED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether `--no-lifetimes` put nothing in a region.
 pub fn regions_off() -> bool {
     NO_LIFETIMES.load(std::sync::atomic::Ordering::Relaxed)

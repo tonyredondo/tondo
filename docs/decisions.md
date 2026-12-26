@@ -22051,10 +22051,15 @@ that are not the last come to the same among themselves, so they are reads, and
 the last is a change: it is turned around with each, which finds who could have
 been the last. Two that add to a counter are reads for the same reason.
 
-A normal run pays for none of it. The compiler writes those calls in builds of
-tests alone, behind a load of the word that asks for attention, and in the
-runtime what an order does is apart, in functions that are never inlined: a
-release build leaves one load and one branch where there was one.
+A program pays for none of it, nor does a benchmark. The compiler writes those
+calls in builds of tests alone, and not in those of `--bench`, which tries no
+orders, nor in the code `tondo asm --tests` shows; and in the runtime what an
+order does is apart, in functions that are never inlined: a release build
+leaves one load and one branch where there was one. A plain `tondo test` does
+pay, as its executable is the one that tries the orders: a load of the word
+that asks for attention, and a branch, at each of those places. Two of the
+models of `testing/models`, which are closures and little else, run 9% and 4%
+more instructions for it.
 
 What cannot be divided is said. A call that goes outside the program does all
 it does in one step; so do a write to a stream over another, or to the console
