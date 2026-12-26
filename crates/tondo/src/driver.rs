@@ -4285,6 +4285,7 @@ mod tests {
         let asked = std::time::Instant::now();
         while left() != [false, false, true] && asked.elapsed() < Duration::from_secs(60) {
             super::forget_older(&program);
+            // Time is what is under test: until that child runs its program.
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(left(), [false, false, true]);

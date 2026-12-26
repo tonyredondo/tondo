@@ -3685,6 +3685,7 @@ fn a_recording_that_waits_for_its_disk_takes_no_time_from_the_cleanups() {
                 let mut some = vec![0; 1 << 16];
                 while recording.read(&mut some).unwrap() > 0 {
                     while left.load(std::sync::atomic::Ordering::SeqCst) {
+                        // Time is what is under test: the pipe is left unread.
                         std::thread::sleep(Duration::from_millis(1));
                     }
                 }
@@ -3703,10 +3704,12 @@ fn a_recording_that_waits_for_its_disk_takes_no_time_from_the_cleanups() {
             std::thread::sleep(read);
             left.store(true, std::sync::atomic::Ordering::SeqCst);
             if status > 128 {
-                // Its thread comes to the write meanwhile.
+                // Time is what is under test: its thread comes to the write
+                // meanwhile, which nothing outside can see.
                 std::thread::sleep(Duration::from_secs(2));
                 unsafe { libc::kill(child.id() as i32, status - 128) };
             }
+            // Time is what is under test.
             std::thread::sleep(unread);
             left.store(false, std::sync::atomic::Ordering::SeqCst);
             let ended = common::ended(child, "a program whose recording waits");
