@@ -41,7 +41,9 @@ PID          UPTIME    WORKERS  PROGRAM
 3576673     1.0 s   32 of 32  /tmp/todo 8791 sqlite::memory:
 ```
 
-Every command after this takes that process ID, or the program's name.
+Every command after this takes that process ID, or the program's name. A
+program that does not answer in half a second, as one that is stopped, is
+named on the error output by its process ID.
 
 WORKERS is how many workers run the program's tasks at once, of the
 processors it may use. They are the same unless the program was started

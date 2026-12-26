@@ -215,9 +215,16 @@ task 1 stopped at src/main.to:11 in count (the first time `counts.length() > 2` 
 
 `tondo run --record run.rec --last 5m` keeps only the end of a run, for a
 server whose failure comes after hours. Once the program maps a file, or
-memory that processes share, it keeps all that follows. `tondo debug --compare a.rec
-b.rec` takes two recordings of the same build, as one that passed and one
-that failed, and says where they part.
+memory that processes share, it keeps all that follows.
+
+When a run recorded with `--last` fails, `report.txt` in the recording says
+where it ended, what its frames held and where each value came from, or that
+this is not known. There is none when what was kept took the processor for
+more than twice `--last` and more than ten seconds, as writing it would take
+as long again: a line says so, and how to replay it.
+
+`tondo debug --compare a.rec b.rec` takes two recordings of the same build, as
+one that passed and one that failed, and says where they part.
 
 The replay of a run that ended in a panic or a deadlock says where the run
 left its dump, and leaves no other.
