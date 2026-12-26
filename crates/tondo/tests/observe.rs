@@ -7456,6 +7456,40 @@ fn a_run_that_shares_memory_takes_no_copies() {
     }
 }
 
+/// A child that C forks and that ends as a program does leaves the recording to its
+/// parent, whose replay is whole.
+#[test]
+fn a_child_of_c_that_exits_leaves_the_recording_alone() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let code = r#"#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+long forks(void) {
+    int status;
+    pid_t child = fork();
+    if (child == 0) exit(7);
+    waitpid(child, &status, 0);
+    return WEXITSTATUS(status);
+}
+"#;
+    let program = r#"import std.console
+
+extern fn forks(): Int64
+
+fn main() {
+    console.println("before")
+    console.println("{unsafe { forks() }}")
+}
+"#;
+    let Some(dir) = built_with_c("replay-child-exits", code, program, &[]) else { return };
+    let printed = recorded_with_c(&dir);
+    assert_eq!(printed, "before\n7\n");
+    assert_eq!(replayed_alone(&dir, "maps"), (Some(0), printed, String::new()));
+}
+
 /// Two threads of C that call the program in whichever order they get to
 /// it, with what each sees of the other in what it prints.
 const RACING: &str = r#"import std.console

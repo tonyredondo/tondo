@@ -696,8 +696,12 @@ pub(crate) fn ends_with_its_status() {
 /// program did by itself. Its recording is written, or has an end already:
 /// then another thread ends the run. A replay where the recording says that
 /// another thread ended the run, as a signal that came this late did, ends
-/// with the run's status.
+/// with the run's status. A child that the program forked is not the program: what
+/// its memory has of the recording, its parent writes.
 extern "C" fn finishes(_: *mut u8) {
+    if !on() {
+        return;
+    }
     if ENDER.load(Ordering::SeqCst) == crate::tasks::this_thread() {
         return;
     }
