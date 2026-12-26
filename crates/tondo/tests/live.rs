@@ -70,7 +70,8 @@ impl Running {
 
     /// With variables in its environment.
     fn with(dir: &Path, args: &[&str], variables: &[(&str, &str)]) -> Running {
-        let mut group = common::Group::start(
+        let start = if args[0] == "debug" { common::Group::debugger } else { common::Group::start };
+        let mut group = start(
             common::command(env!("CARGO_BIN_EXE_tondo"))
                 .args(args)
                 .envs(variables.iter().copied())

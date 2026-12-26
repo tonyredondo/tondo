@@ -180,13 +180,25 @@ impl Drop for Started {
 pub struct Group {
     pub child: std::process::Child,
     reaped: bool,
+    /// Whether it ends what it started, which is in a group of its own, when a
+    /// signal asks it to end.
+    asked: bool,
 }
 
 impl Group {
     /// Starts `command` in a process group of its own.
     pub fn start(command: &mut std::process::Command) -> Group {
         use std::os::unix::process::CommandExt;
-        Group { child: command.process_group(0).spawn().unwrap(), reaped: false }
+        Group { child: command.process_group(0).spawn().unwrap(), reaped: false, asked: false }
+    }
+
+    /// The same of a `tondo debug`, whose program is in a group of its own.
+    /// Dropped, it is asked to end by SIGTERM, on which it ends the program
+    /// before itself: killed, it would leave one that runs, which nothing ends.
+    pub fn debugger(command: &mut std::process::Command) -> Group {
+        let mut group = Group::start(command);
+        group.asked = true;
+        group
     }
 
     pub fn id(&self) -> u32 {
@@ -203,6 +215,19 @@ impl Group {
 impl Drop for Group {
     fn drop(&mut self) {
         // Until the child is reaped, its ID is the group's and no other's.
+        if self.asked {
+            // The test may have reaped it by itself.
+            self.reaped |= !matches!(self.child.try_wait(), Ok(None));
+            if !self.reaped {
+                unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
+            }
+            let asked = Instant::now();
+            while !self.reaped && asked.elapsed() < CAP {
+                self.reaped = !matches!(self.child.try_wait(), Ok(None));
+                // The pace of asking, not a wait for something to happen.
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
         if !self.reaped {
             unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
             let _ = self.child.wait();

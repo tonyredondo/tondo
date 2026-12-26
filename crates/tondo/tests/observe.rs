@@ -14084,9 +14084,27 @@ fn main() {
     console.println(\"rounds {round}\")
 ";
 
+/// A run whose end was recorded, and the copies of the program that hold it,
+/// which wait for a replay long after the run: they end with the test.
+struct Recorded {
+    status: std::process::ExitStatus,
+    said: String,
+    held: Vec<i32>,
+}
+
+impl Drop for Recorded {
+    fn drop(&mut self) {
+        // Each is a group of its own, with the copies a replay made of it.
+        for &copy in &self.held {
+            unsafe { libc::kill(-copy, libc::SIGKILL) };
+        }
+    }
+}
+
 /// Records the end of a run of `file`, which starts with `UNTIL_TOLD`, in
 /// `name`, and has it end once the recording let its start go.
-fn record_its_end(dir: &Path, name: &str, file: &str) -> std::process::Output {
+#[must_use = "the copies that hold the end go with it"]
+fn record_its_end(dir: &Path, name: &str, file: &str) -> Recorded {
     let _ = std::fs::remove_file(dir.join("go"));
     let child = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["run", "--record", name, "--last", "200ms", "--hold", "2m", file])
@@ -14101,7 +14119,10 @@ fn record_its_end(dir: &Path, name: &str, file: &str) -> std::process::Output {
         (!held.starts_with("0 0\n") && !dir.join(name).join("calls").exists()).then_some(())
     });
     std::fs::write(dir.join("go"), "").unwrap();
-    common::ended(child.take(), "the recorded run")
+    let ran = common::ended(child.take(), "the recorded run");
+    let held = std::fs::read_to_string(dir.join(name).join("held")).unwrap();
+    let held = held.lines().filter_map(|line| line.split_once(' ')?.1.parse().ok()).filter(|&pid| pid > 1).collect();
+    Recorded { status: ran.status, said: String::from_utf8_lossy(&ran.stderr).into_owned(), held }
 }
 
 /// A copy that a recording keeps goes on as the program, under a number of its own: past
@@ -14138,10 +14159,6 @@ fn going_back_in_the_end_of_a_run_starts_no_program() {
     let commands = format!("break fails.to:{line}\ncontinue\nback 2\ncontinue\nquit\n");
     std::io::Write::write_all(&mut debugger.stdin.take().unwrap(), commands.as_bytes()).unwrap();
     let told = String::from_utf8(debugger.wait_with_output().unwrap().stdout).unwrap();
-    for pid in std::fs::read_to_string(dir.join("fail/held")).unwrap().lines() {
-        let pid = pid.split_once(' ').unwrap().1.parse().unwrap();
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-    }
     let stops = format!("stopped at fails.to:{line} in main (breakpoint 1)");
     assert_eq!(told.matches(&stops).count(), 2, "{told}");
     assert!(!dir.join("ran").exists(), "a copy started the program: {told}");
@@ -14165,7 +14182,7 @@ fn stop_on_entry_holds_a_recording_of_the_end_of_a_run() {
         let at = few.length()\n    console.println(\"{{few[at]}}\")\n}}\n"
     );
     std::fs::write(dir.join("held.to"), program).unwrap();
-    record_its_end(&dir, "rec", "held.to");
+    let _recorded = record_its_end(&dir, "rec", "held.to");
     let mut adapter = Adapter::start();
     adapter.ask("initialize", json!({ "adapterID": "tondo" }));
     adapter.ask("launch", json!({ "replay": "rec", "cwd": dir, "stopOnEntry": true }));
@@ -14196,12 +14213,7 @@ fn a_replay_ended_by_a_signal_ends_its_copies() {
     let tondo = env!("CARGO_BIN_EXE_tondo");
     let ran = record_its_end(&dir, "crash", "crashes.to");
     assert!(!ran.status.success());
-    let held: Vec<i32> = std::fs::read_to_string(dir.join("crash/held"))
-        .unwrap()
-        .lines()
-        .filter_map(|line| line.split_once(' ')?.1.parse().ok())
-        .filter(|&pid| pid != 0)
-        .collect();
+    let held = &ran.held;
     let mut debugger = common::command(tondo)
         .args(["debug", "--replay", "crash"])
         .current_dir(&dir)
@@ -14213,17 +14225,14 @@ fn a_replay_ended_by_a_signal_ends_its_copies() {
     std::io::Write::write_all(debugger.stdin.as_mut().unwrap(), b"continue\nback\n").unwrap();
     // A held copy is a group of its own, and the copies a replay makes of it
     // are in it.
-    let copies = || in_groups(&held).into_iter().filter(|pid| !held.contains(pid)).collect::<Vec<i32>>();
+    let copies = || in_groups(held).into_iter().filter(|pid| !held.contains(pid)).collect::<Vec<i32>>();
     soon("the replay's copies", || copies().len() >= 2);
     unsafe { libc::kill(debugger.id() as i32, libc::SIGTERM) };
     debugger.wait().unwrap();
     // A copy the program made as the debugger ended, which it never heard
     // of, ends once it sees the debugger gone, in at most ten seconds.
     soon("the end of the replay's copies", || copies().is_empty());
-    assert!(held.iter().all(|&pid| in_groups(&held).contains(&pid)), "a held copy went");
-    for pid in held {
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-    }
+    assert!(held.iter().all(|&pid| in_groups(held).contains(&pid)), "a held copy went");
 }
 
 #[test]
@@ -14239,7 +14248,7 @@ fn a_recording_keeps_the_end_of_a_run() {
     let tondo = env!("CARGO_BIN_EXE_tondo");
     let ran = record_its_end(&dir, "crash", "crashes.to");
     assert!(!ran.status.success());
-    let said = String::from_utf8_lossy(&ran.stderr);
+    let said = &ran.said;
     assert!(said.contains("the end of the run is held in crash for 2m"), "{said}");
     // The start of the run went, with what recorded it.
     assert!(!dir.join("crash/calls").exists());
@@ -14279,13 +14288,10 @@ fn a_recording_keeps_the_end_of_a_run() {
     adapter.ask("stepBack", json!({ "threadId": stopped["threadId"] }));
     adapter.until("stopped");
     adapter.stop();
-    for pid in held.lines().filter_map(|line| line.split_once(' ')?.1.parse::<i32>().ok()) {
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-    }
     // One that goes well leaves nothing behind.
     let ran = record_its_end(&dir, "end", "ends.to");
     assert!(ran.status.success());
-    let said = String::from_utf8_lossy(&ran.stderr);
+    let said = &ran.said;
     assert!(said.contains("the run went well"), "{said}");
     assert_eq!(std::fs::read_to_string(dir.join("end/held")).unwrap(), "");
     let debugger = common::command(tondo).args(["debug", "--replay", "end"]).current_dir(&dir).output().unwrap();
@@ -14305,9 +14311,8 @@ fn a_recording_takes_out_what_an_older_one_left() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("long.to"), format!("{UNTIL_TOLD}    panic(\"the long end\")\n}}\n")).unwrap();
     std::fs::write(dir.join("short.to"), "fn main() {\n    panic(\"the short end\")\n}\n").unwrap();
-    record_its_end(&dir, "rec", "long.to");
+    let _older = record_its_end(&dir, "rec", "long.to");
     let rec = dir.join("rec");
-    let held = std::fs::read_to_string(rec.join("held")).unwrap();
     std::fs::create_dir_all(rec.join("children/1")).unwrap();
     for mine in ["notes", "calls.txt", "calls."] {
         std::fs::write(rec.join(mine), "mine").unwrap();
@@ -14326,9 +14331,6 @@ fn a_recording_takes_out_what_an_older_one_left() {
         .unwrap();
     std::io::Write::write_all(&mut debugger.stdin.take().unwrap(), b"continue\nquit\n").unwrap();
     let replayed = debugger.wait_with_output().unwrap();
-    for pid in held.lines().filter_map(|line| line.split_once(' ')?.1.parse::<i32>().ok()).filter(|&pid| pid != 0) {
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-    }
     let said = String::from_utf8_lossy(&replayed.stdout).into_owned() + &String::from_utf8_lossy(&replayed.stderr);
     assert!(said.contains("the short end") && !said.contains("the long end"), "{said}");
     let mut names: Vec<String> =
@@ -16008,7 +16010,8 @@ fn a_run_with_a_cell_is_copied() {
     assert!(last.contains(node));
     std::fs::write(dir.join("last.to"), format!("{last}    panic(\"the end\")\n}}\n")).unwrap();
     // Waits until the start of the run went, which takes a copy.
-    assert!(!record_its_end(&dir, "last", "last.to").status.success());
+    let last = record_its_end(&dir, "last", "last.to");
+    assert!(!last.status.success());
     let whole = format!(
         "import std.sync\n{node}    var total = 0\n    for n in 0..200000 {{\n        total += n % 7\n    }}\n    \
          _ = total\n    _ = node\n}}\n"
