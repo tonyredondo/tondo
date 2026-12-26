@@ -20832,6 +20832,11 @@ own, `app.time as appTime`. So it has where the module declares the name or the
 file binds it, which 7.4 refuses of an import: `std.fs as stdFs` in a file with
 `let fs = 3`, and `app as appRoot` in a test that holds an `app`.
 
+A binding used out of its scope may be called as a module, as the `path` of a
+`for`. The module is offered for it only where it declares what follows the dot.
+Else the error says that this `path` is not visible there, and has no repair, as
+none knows what was meant.
+
 What a file imports is read from its head, where its imports are, and no
 further. All its lines were read before, those of a text too, so one that holds
 a program, as a test's or a template's, passed for the file: its imports counted

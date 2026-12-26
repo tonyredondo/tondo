@@ -308,6 +308,13 @@ fn manages_projects() {
     let fixed = std::fs::read_to_string(dir.join("imported.to")).unwrap();
     assert_eq!(fixed.matches("import std.sync\n").count(), 1, "{fixed}");
     assert_eq!(fixed.matches("sync.Mutex(").count(), 2, "{fixed}");
+    // An import that nothing reads stays where another repair writes its name.
+    let program = "import std.console\nimport std.url as address\n\nfn paint(url: String): String {\n    url\n}\n\nfn main() {\n    console.println(\"{paint(\"a\")} {url.parse(\"x\").isOk()}\")\n}\n";
+    std::fs::write(dir.join("aliased.to"), program).unwrap();
+    let (said, status) = json(&dir, &["fix", "aliased.to", "--json"]);
+    assert_eq!((status, said["skipped"].as_array().unwrap().len()), (0, 1), "{said}");
+    let fixed = std::fs::read_to_string(dir.join("aliased.to")).unwrap();
+    assert_eq!(fixed, program.replace("url.parse", "address.parse"));
     // A `some` that is not needed goes; the value keeps its parentheses
     // only as the operand of another operator.
     let program = "fn total(): Int? {\n    some(1 + 2)\n}\n\nfn main() {\n    let flag: Bool? = some(true)\n    _ = flag == some(true and false)\n    _ = total()\n}\n";

@@ -67,7 +67,8 @@ pub fn first_import(text: &str) -> usize {
 
 /// An import of a file.
 pub struct Imported<'t> {
-    /// Where its line starts, and where the next one does.
+    /// Where it starts, and where what follows it does: the next line, past a
+    /// comment that opens on its own.
     pub start: usize,
     pub end: usize,
     /// Where its path starts.
@@ -77,35 +78,56 @@ pub struct Imported<'t> {
     pub name: &'t str,
 }
 
-/// The imports of a file, which come before all else but comments (6.2): a
+/// What a line has past the comments it starts with, of which `open` go on; none
+/// where it ends inside one.
+fn past_comments<'t>(line: &'t str, open: &mut usize) -> Option<&'t str> {
+    let mut rest = line.trim_start();
+    while *open > 0 || rest.starts_with("/*") {
+        let at = rest.find("*/").into_iter().chain(rest.find("/*")).min()?;
+        if rest[at..].starts_with("/*") {
+            *open += 1
+        } else {
+            *open -= 1
+        }
+        rest = rest[at + 2..].trim_start();
+    }
+    Some(rest)
+}
+
+/// The imports of a file, which come before all else but comments (6.3): a
 /// line further on that starts as one is of a text, or of code that does not
 /// compile.
 pub fn imports(text: &str) -> Vec<Imported<'_>> {
-    let (mut found, mut end, mut comments) = (Vec::new(), 0, 0);
-    'lines: for line in text.split_inclusive('\n') {
-        let start = end;
+    let mut found: Vec<Imported> = Vec::new();
+    // The comments open, and whether an import's line opened them.
+    let (mut end, mut open, mut opened) = (0, 0, false);
+    for line in text.split_inclusive('\n') {
         end += line.len();
-        let mut rest = line.trim_start();
-        while comments > 0 || rest.starts_with("/*") {
-            let Some(at) = rest.find("*/").into_iter().chain(rest.find("/*")).min() else { continue 'lines };
-            if rest[at..].starts_with("/*") {
-                comments += 1
-            } else {
-                comments -= 1
-            }
-            rest = rest[at + 2..].trim_start();
+        let rest = past_comments(line, &mut open);
+        if let Some(import) = found.last_mut().filter(|_| opened) {
+            import.end = end - rest.filter(|rest| !rest.starts_with("//")).map_or(0, str::len);
         }
+        let Some(rest) = rest else { continue };
+        opened = false;
         if let Some(written) = rest.strip_prefix("import ") {
             let written = written.trim_start();
             let length = written.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'));
-            let (path, after) = written.split_at(length.unwrap_or(written.len()));
+            let (path, mut after) = written.split_at(length.unwrap_or(written.len()));
             let mut words = after.split_whitespace();
             let name = match (words.next(), words.next()) {
                 (Some("as"), Some(alias)) => alias,
                 _ => path.rsplit('.').next().unwrap_or(path),
             };
-            found.push(Imported { start, end, at: end - written.len(), path, name });
-        } else if !(rest.is_empty() || rest.starts_with("//") || rest.starts_with("#!")) {
+            found.push(Imported { start: end - rest.len(), end, at: end - written.len(), path, name });
+            while let Some(at) = after.find("/*").filter(|&at| !after[..at].contains("//")) {
+                let Some(rest) = past_comments(&after[at..], &mut open) else {
+                    opened = true;
+                    break;
+                };
+                after = rest;
+            }
+        } else if !(rest.starts_with("//") || rest.starts_with("#!") || "import".starts_with(rest.trim_end())) {
+            // Neither an empty line nor an import that is being written.
             break;
         }
     }
@@ -299,14 +321,20 @@ mod tests {
 
     #[test]
     fn imports_come_before_all_else_but_comments() {
-        let text = "#!/usr/bin/env tondo\n/* import a.no\nimport b.no /* */\n*/ import c.yes\n// Why.\n\nimport d.yes as e // x\n\
-                    const T: String = \"\"\"\nimport f.no\n\"\"\"\n";
+        let text = "#!/usr/bin/env tondo\n/* import a.no\nimport b.no /* */\n*/ import c.yes\n// Why.\n\nimport d.yes as e // x /*\n\
+                    import f.yes /* what it\nimport g.no\ngives */ // so\nimport h.yes\n\
+                    const T: String = \"\"\"\nimport i.no\n\"\"\"\n";
         let found = imports(text);
-        assert_eq!(found.iter().map(|i| (i.path, i.name)).collect::<Vec<_>>(), [("c.yes", "yes"), ("d.yes", "e")]);
+        let names: Vec<_> = found.iter().map(|i| (i.path, i.name)).collect();
+        assert_eq!(names, [("c.yes", "yes"), ("d.yes", "e"), ("f.yes", "yes"), ("h.yes", "yes")]);
         for import in &found {
-            assert!(text[import.at..].starts_with(import.path) && text[..import.end].ends_with('\n'));
+            assert!(text[import.start..].starts_with(&format!("import {}", import.path)), "{}", import.path);
+            assert!(text[import.at..].starts_with(import.path), "{}", import.path);
         }
-        assert!(text[found[1].start..].starts_with("import d.yes"));
+        assert!(text[found[0].end..].starts_with("// Why."));
+        assert!(text[found[2].end..].starts_with("import h.yes"), "{}", &text[found[2].end..]);
+        // The line that somebody writes among them does not hide the rest.
+        assert_eq!(imports("import a\nimp\nimport\nimport b\nimported()\nimport c\n").len(), 2);
     }
 
     #[test]

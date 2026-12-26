@@ -928,7 +928,26 @@ fn fix(args: &Args) -> Result<Reply, String> {
     let own = |file: &SourceFile| file.path.canonicalize().is_ok_and(|path| path.starts_with(&root));
     let (mut applied, mut skipped) = (Vec::new(), Vec::new());
     let mut edits: Vec<(Span, &str)> = Vec::new();
-    for (index, fix) in chosen {
+    // Whether another of the repairs writes a name of the import that one
+    // takes out, as nothing reads it yet.
+    let read = |index: usize, taken_out: Span| {
+        let file = sources.file_of(taken_out.start);
+        let at = (taken_out.start - file.base) as usize;
+        let imports = crate::source::imports(&file.text);
+        let import = imports.iter().find(|import| import.start == at).filter(|_| list[index].code == Some("W1001"));
+        let written = chosen.iter().flat_map(|&(index, fix)| &list[index].fixes[fix].edits);
+        let mut written = written.filter(|(place, _)| sources.file_of(place.start).base == file.base);
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        import.is_some_and(|import| {
+            written.any(|(_, text)| {
+                let mut found = text.match_indices(import.name);
+                found.any(|(at, name)| {
+                    !text[..at].ends_with(|c| word(c) || c == '.') && !text[at + name.len()..].starts_with(word)
+                })
+            })
+        })
+    };
+    for &(index, fix) in &chosen {
         let fix = &list[index].fixes[fix];
         let entry = json!({ "id": ids[index], "title": fix.title });
         // Insertions may share a place, and with an edit that starts there.
@@ -938,6 +957,8 @@ fn fix(args: &Args) -> Result<Reply, String> {
             applied.push(entry);
         } else if fix.edits.iter().any(|(span, _)| !own(sources.file_of(span.start))) {
             skipped.push(json!({ "fix": entry, "why": "it edits a file outside the program" }));
+        } else if fix.edits.iter().any(|(span, _)| read(index, *span)) {
+            skipped.push(json!({ "fix": entry, "why": "another fix writes a name of that import" }));
         } else if fix.edits.iter().any(|(span, _)| clashes(span)) {
             skipped.push(json!({ "fix": entry, "why": "it overlaps another fix: `fix` again applies it" }));
         } else {

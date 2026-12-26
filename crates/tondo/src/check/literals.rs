@@ -1492,12 +1492,30 @@ impl<'a> Checker<'a> {
     /// What to import for `name`, written at `at`, to be a module in its file,
     /// which has no such import: the package's own module so called, the
     /// standard one, or what another file of the package imports by that name,
-    /// `std.time as clock`, if it has what `name.` goes on with.
+    /// `std.time as clock`, if it has what `name.` goes on with. So it must
+    /// too where the file binds `name`, as that may be what is meant.
     pub(super) fn unimported(&self, name: &str, at: Span) -> Option<String> {
         let file = self.sources.file_of(at.start);
-        let package = |module: &str| module.split('.').next().map(str::to_string);
         let after = file.text[(at.start - file.base) as usize..].strip_prefix(name).and_then(|t| t.strip_prefix('.'));
         let member = after.and_then(|text| text.split(|c: char| !(c.is_alphanumeric() || c == '_')).next());
+        self.module_called(name, member, file).filter(|import| {
+            let path = import.split(' ').next().unwrap_or(import);
+            !self.links.taken(file, name) || member.is_some() && self.has(path, member)
+        })
+    }
+
+    /// Whether the module `path`, of the program or the library, declares
+    /// `member`.
+    fn has(&self, path: &str, member: Option<&str>) -> bool {
+        let declared = member.zip(crate::api::standard(path));
+        match declared {
+            Some((member, module)) => crate::api::declared(&module, member).is_some(),
+            None => self.declares(path, member),
+        }
+    }
+
+    fn module_called(&self, name: &str, member: Option<&str>, file: &crate::source::SourceFile) -> Option<String> {
+        let package = |module: &str| module.split('.').next().map(str::to_string);
         // The modules it may import and would call so, its package's first.
         let mut called: Vec<(bool, String)> = Vec::new();
         for path in self.module_paths.iter().map(|p| p.join(".")).filter(|path| *path != file.module) {
@@ -1636,6 +1654,10 @@ impl<'a> Checker<'a> {
         }
         let here = self.sources.file_of(span.start).module.clone();
         let unimported = self.unimported(name, span);
+        // A binding of the file, called as a module that it is not.
+        let file = self.sources.file_of(span.start);
+        let hidden =
+            unimported.is_none() && self.links.taken(file, name) && self.module_called(name, None, file).is_some();
         // What the file writes for it, when the hint says so, and its imports.
         let mut read = None;
         let hint = match name {
@@ -1710,6 +1732,7 @@ impl<'a> Checker<'a> {
             "recover" | "catch_unwind" | "rescue" => {
                 "`recover { ... }` stops a panic of its block: `ok` with its value, or `err(p)` with the `Panic`".into()
             }
+            _ if hidden => format!("the `{name}` that this file has is not visible here"),
             _ if let Some(import) = &unimported => self.import_hint(name, import, span),
             _ if let Some(found) = self.elsewhere.iter().find(|e| e.name == name && e.module == here) => {
                 let target = crate::driver::target();
@@ -1837,7 +1860,7 @@ impl<'a> Checker<'a> {
                 .and_then(|h| h.strip_suffix("`?"))
                 .map(|near| (false, near.to_string())),
         };
-        let owners = self.declaring(span, name);
+        let owners = if hidden { Vec::new() } else { self.declaring(span, name) };
         // A module of that name comes first, as in the hint: `json.encode`
         // wants `std.json` even where `cli.json` is a function.
         if let Some((safe, replacement)) = replacement {

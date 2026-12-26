@@ -1781,9 +1781,10 @@ impl Server {
         let (analyzed, file, offset) = self.at(params)?;
         let source = analyzed.analysis.sources.file(file);
         let at = (offset - source.base) as usize;
-        let start = source.text[..at].rfind('\n').map_or(0, |i| i + 1);
         let imports = crate::source::imports(&source.text);
-        let import = imports.iter().find(|import| import.start == start)?;
+        let line = source.text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let import =
+            imports.iter().find(|import| import.start >= line && !source.text[line..import.at].contains('\n'))?;
         let path = import.path;
         let sources = &analyzed.analysis.sources;
         let target = (0..sources.len()).find(|&i| {
@@ -3516,8 +3517,8 @@ impl Server {
         if !project || stem.ends_with("_test") {
             return None;
         }
-        let file = analyzed.analysis.sources.file_of(declared.decl_span.start);
-        let header = header(file.slice(declared.decl_span));
+        let home = analyzed.analysis.sources.file_of(declared.decl_span.start);
+        let header = header(home.slice(declared.decl_span));
         let (arguments, fails, gives) = call_of(&header)?;
         let tests = path.with_file_name(format!("{stem}_test.to"));
         let existing = match self.open.get(&tests) {
@@ -3531,10 +3532,11 @@ impl Server {
         sources.add(&tests, text);
         let file = sources.file_of(0);
         let mut lacking = Vec::new();
-        // What it binds, as it was checked last.
-        let sources = &analyzed.analysis.sources;
-        let checked = sources.files().find(|file| file.path == tests).unwrap_or(file);
-        let testing = index.links.called(checked, "std.testing", &mut lacking);
+        // What it binds, as it was checked last; one there is not yet is of
+        // the function's module.
+        let checked = analyzed.analysis.sources.files().find(|file| file.path == tests);
+        let known = checked.unwrap_or(if existing.is_some() { file } else { home });
+        let testing = index.links.called(known, "std.testing", &mut lacking);
         let question = if fails { "?" } else { "" };
         let call = format!("{name}({}){question}", arguments.join(", "));
         let body = match gives {
@@ -3550,7 +3552,8 @@ impl Server {
         let edits = match &existing {
             None => {
                 changes.push(json!({ "kind": "create", "uri": uri, "options": { "ignoreIfExists": true } }));
-                vec![json!({ "range": zero, "newText": format!("import std.testing\n\n{written}") })]
+                let import = lacking.first().map_or("std.testing", String::as_str);
+                vec![json!({ "range": zero, "newText": format!("import {import}\n\n{written}") })]
             }
             Some(text) => {
                 let end = position(text, text.len(), self.units);
@@ -5085,7 +5088,7 @@ impl Server {
         let imports = crate::source::imports(text);
         for line in text.split_inclusive('\n') {
             let range = |from: usize, to: usize| json!({ "start": position(text, start + from, self.units), "end": position(text, start + to, self.units) });
-            if let Some(import) = imports.iter().find(|import| import.start == start) {
+            if let Some(import) = imports.iter().find(|import| (start..start + line.len()).contains(&import.start)) {
                 let (module, at) = (import.path, import.at - start);
                 let target =
                     (0..sources.len()).find(|&i| sources.file(i).module == module && analyzed.paths[i].is_some());

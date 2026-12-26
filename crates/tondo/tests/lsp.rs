@@ -995,6 +995,29 @@ fn navigates_calls_types_and_structure() {
     editor.stop();
 }
 
+/// The first test of a module that declares a `testing` of its own, which an
+/// import there may not take.
+#[test]
+fn a_new_file_of_tests_takes_no_name_of_its_module() {
+    let text = "fn testing(): Int {\n    2\n}\n\npub fn two(): Int {\n    testing()\n}\n";
+    let files = [
+        ("tondo.toml", "[package]\nname = \"app\"\n"),
+        ("src/main.to", "import app.work\n\nfn main() {\n    _ = work.two()\n}\n"),
+        ("src/work/work.to", text),
+    ];
+    let dir = project("lsp-first-test", &files);
+    let mut editor = Editor::start_with_folders(&dir);
+    let uri = editor.open(&dir.join("src/work/work.to"));
+    let here = json!({ "line": 4, "character": 7 });
+    let params = json!({ "textDocument": { "uri": uri }, "range": { "start": here, "end": here }, "context": { "diagnostics": [] } });
+    let found = editor.request("textDocument/codeAction", params);
+    let test = found.as_array().unwrap().iter().find(|a| a["title"] == "Write a test of `two`").expect("a test");
+    let written = test["edit"]["documentChanges"][1]["edits"][0]["newText"].as_str().unwrap();
+    assert!(written.starts_with("import std.testing as stdTesting\n\ntest twoWorks {"), "{written}");
+    assert!(written.contains("\n    stdTesting.failNow("), "{written}");
+    editor.stop();
+}
+
 /// The projects of the editor's folders show their problems when it
 /// starts, before their files are opened; a name a module of the program
 /// has offers its import.
