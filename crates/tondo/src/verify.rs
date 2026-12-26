@@ -321,6 +321,73 @@ fn maybe_assigned(body: &Body) -> Vec<Option<Set>> {
     entry
 }
 
+/// What the walks after a move (`read_after_move`) and after a release
+/// (`read_after_release`) may still find from the start of each block on: the
+/// locals that some way from there names before a statement that ends the walk
+/// of any part of them. A way to a block that has nothing ahead of the local
+/// ends there, as going on would find nothing: a function has as many of
+/// those walks as places that let go of something, each through all that comes
+/// after it. A release ends a walk after a move, and is what one after a
+/// `release` looks for.
+fn ahead(body: &Body, after_move: bool) -> Vec<Set> {
+    let count = body.locals.len();
+    let mut ahead = Vec::with_capacity(body.blocks.len());
+    let mut given = Vec::with_capacity(body.blocks.len());
+    let mut before: Vec<Vec<usize>> = vec![Vec::new(); body.blocks.len()];
+    for (block, data) in body.blocks.iter().enumerate() {
+        let (mut names, mut gives) = (Set::new(count, false), Set::new(count, false));
+        for statement in &data.stmts {
+            let ends: Vec<Local> = match statement {
+                Statement::Clear(local) => vec![*local],
+                Statement::Release(place) if after_move && place.path.is_empty() => vec![place.local],
+                Statement::Assign(target, value, _) => {
+                    let outs = match &**value {
+                        Rvalue::Select(cases, ..) => cases.iter().map(|case| case.out).collect(),
+                        _ => Vec::new(),
+                    };
+                    let whole = target.path.is_empty() && !read_besides_target(statement, &Place::local(target.local));
+                    outs.into_iter().chain(whole.then_some(target.local)).collect()
+                }
+                // Zeroing a part is no read of it.
+                Statement::Moved(_) if !after_move => continue,
+                _ => Vec::new(),
+            };
+            crate::inline::visit_statement(&mut statement.clone(), &mut |place: &mut Place| {
+                if !ends.contains(&place.local) && !gives.has(place.local) {
+                    names.add(place.local);
+                }
+            });
+            ends.into_iter().filter(|&local| !names.has(local)).for_each(|local| gives.add(local));
+        }
+        crate::inline::visit_terminator(&mut data.terminator.clone(), &mut |place: &mut Place| {
+            if !gives.has(place.local) {
+                names.add(place.local);
+            }
+        });
+        successors(&data.terminator).into_iter().for_each(|to| before[to].push(block));
+        ahead.push(names);
+        given.push(gives);
+    }
+    // Back from each block to those that come to it, but for what these give.
+    let mut pending: Vec<usize> = (0..body.blocks.len()).collect();
+    let mut waits = vec![true; body.blocks.len()];
+    while let Some(block) = pending.pop() {
+        waits[block] = false;
+        for &from in &before[block] {
+            let mut grown = false;
+            for word in 0..ahead[from].0.len() {
+                let more = ahead[from].0[word] | ahead[block].0[word] & !given[from].0[word];
+                grown |= more != ahead[from].0[word];
+                ahead[from].0[word] = more;
+            }
+            if grown && !std::mem::replace(&mut waits[from], true) {
+                pending.push(from);
+            }
+        }
+    }
+    ahead
+}
+
 /// The way a block takes when the callee of its last statement but one
 /// panicked, as `UnwindingOwn` asks, and the local that call was to give:
 /// a callee that panicked leaves it zeros.
@@ -477,12 +544,14 @@ fn given_read(body: &Body) -> Option<String> {
 }
 
 fn read_after(body: &Body, what: &str, zeroed: impl Fn(&Statement) -> Option<Place>) -> Option<String> {
-    let mut indices = None;
+    let mut known = None;
+    // A way that an earlier walk took found nothing, and is not taken again.
+    let mut seen = std::collections::HashSet::new();
     for (block, data) in body.blocks.iter().enumerate() {
         for (at, statement) in data.stmts.iter().enumerate() {
             let Some(moved) = zeroed(statement) else { continue };
-            let indices = indices.get_or_insert_with(|| Indices::of(body));
-            if let Some(problem) = read_after_move(body, indices, block, at + 1, &moved) {
+            let (indices, ahead) = known.get_or_insert_with(|| (Indices::of(body), ahead(body, true)));
+            if let Some(problem) = read_after_move(body, indices, ahead, &mut seen, (block, at + 1, moved)) {
                 return Some(format!("{problem} after `{what}` in b{block} zeroed it"));
             }
         }
@@ -495,23 +564,21 @@ fn read_after(body: &Body, what: &str, zeroed: impl Fn(&Statement) -> Option<Pla
 /// read of it reads freed memory, or what a pass made of it. A second
 /// release on that way is such a read too.
 pub fn released_read(body: &Body) -> Option<String> {
-    let maybe = maybe_assigned(body);
+    let (mut known, mut maybe) = (None, None);
     for (block, data) in body.blocks.iter().enumerate() {
-        let Some(mut assigned) = maybe[block].clone() else { continue };
         for (at, statement) in data.stmts.iter().enumerate() {
-            let releasing = match statement {
-                Statement::Release(released) if released.path.is_empty() => Some(released.local),
-                _ => None,
+            let local = match statement {
+                Statement::Release(released) if released.path.is_empty() => released.local,
+                _ => continue,
             };
-            assigning(statement, &mut assigned, &body.points, &maybe);
-            let Some(local) = releasing else { continue };
+            let ahead = known.get_or_insert_with(|| ahead(body, false));
+            let Some(problem) = read_after_release(body, ahead, block, at + 1, local) else { continue };
             // A local no path gave a value holds zeros, whose release
-            // releases nothing.
-            if !assigned.has(local) {
-                continue;
-            }
-            let released = Place::local(local);
-            if let Some(problem) = read_after_release(body, block, at + 1, released.local) {
+            // releases nothing. Few come to be asked about.
+            let maybe = maybe.get_or_insert_with(|| maybe_assigned(body));
+            let Some(mut assigned) = maybe[block].clone() else { continue };
+            data.stmts[..=at].iter().for_each(|statement| assigning(statement, &mut assigned, &body.points, maybe));
+            if assigned.has(local) {
                 return Some(format!("{problem} after `release` in b{block} let it go"));
             }
         }
@@ -519,7 +586,7 @@ pub fn released_read(body: &Body) -> Option<String> {
     None
 }
 
-fn read_after_release(body: &Body, block: usize, from: usize, local: Local) -> Option<String> {
+fn read_after_release(body: &Body, ahead: &[Set], block: usize, from: usize, local: Local) -> Option<String> {
     let whole = Place::local(local);
     let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut ways = vec![(block, from)];
@@ -568,7 +635,7 @@ fn read_after_release(body: &Body, block: usize, from: usize, local: Local) -> O
         if read {
             return Some(format!("b{block}'s end reads `l{}`", local.0));
         }
-        for next in successors(&data.terminator) {
+        for next in successors(&data.terminator).into_iter().filter(|&next| ahead[next].has(local)) {
             if seen.insert(next) {
                 ways.push((next, 0));
             }
@@ -673,11 +740,19 @@ fn indices<'a>(a: &'a Place, b: &'a Place) -> impl Iterator<Item = (Local, Local
     })
 }
 
-fn read_after_move(body: &Body, known: &Indices, block: usize, from: usize, moved: &Place) -> Option<String> {
-    // Each way whole: the same local comes to a block with another part moved,
-    // or is given another copy further on in it.
-    let mut seen: Vec<(usize, usize, Place)> = Vec::new();
-    let mut ways = vec![(block, from, moved.clone())];
+/// A way of `read_after_move`: from a statement of a block on, with a part
+/// moved. The same local comes to a block with another part moved, or is given
+/// another copy further on in it.
+type Zeroed = (usize, usize, Place);
+
+fn read_after_move(
+    body: &Body,
+    known: &Indices,
+    ahead: &[Set],
+    seen: &mut std::collections::HashSet<Zeroed>,
+    from: Zeroed,
+) -> Option<String> {
+    let mut ways = vec![from];
     while let Some((block, from, mut place)) = ways.pop() {
         let data = &body.blocks[block];
         let mut done = false;
@@ -707,8 +782,7 @@ fn read_after_move(body: &Body, known: &Indices, block: usize, from: usize, move
                 && target.path.is_empty()
             {
                 let way = (block, index + 1, Place::local(target.local));
-                if !seen.contains(&way) {
-                    seen.push(way.clone());
+                if seen.insert(way.clone()) {
                     ways.push(way);
                 }
                 // The local takes its own part, and what it was is gone.
@@ -840,10 +914,9 @@ fn read_after_move(body: &Body, known: &Indices, block: usize, from: usize, move
         if read {
             return Some(format!("b{block}'s end reads `l{}`", place.local.0));
         }
-        for next in successors(&data.terminator) {
+        for next in successors(&data.terminator).into_iter().filter(|&next| ahead[next].has(place.local)) {
             let way = (next, 0, place.clone());
-            if !seen.contains(&way) {
-                seen.push(way.clone());
+            if seen.insert(way.clone()) {
                 ways.push(way);
             }
         }
@@ -2218,6 +2291,64 @@ mod tests {
             vec![block(vec![read(other, p), release(other), read(p, other)], back())]
         }));
         assert!(read_after.as_ref().is_some_and(|found| found.contains("after `release`")), "{read_after:?}");
+    }
+
+    /// What is wrong some blocks after a release or a move is found, through
+    /// blocks that name nothing of it, round a loop and in a copy, though the
+    /// walks leave out the ways with nothing `ahead`.
+    #[test]
+    fn a_read_far_from_a_release_or_a_move_is_refused() {
+        let clear = Statement::Clear;
+        let release = |l: Local| Statement::Release(Place::local(l));
+        let reads = |l: Local| Statement::Retain(Place::local(l));
+        let zeroes = |l: Local| Statement::Moved(Place::local(l));
+        // From the first block to a loop's head, its body and what is after it.
+        let far = |start: &dyn Fn(Local) -> Statement, inside: Vec<Statement>, after: Vec<Statement>| {
+            taking(|p, flag, other| {
+                vec![
+                    block(vec![read(other, p), start(other)], goto(1)),
+                    block(vec![], goto(2)),
+                    block(vec![], branch(flag, 3, 4)),
+                    block(inside, goto(1)),
+                    block(after, back()),
+                ]
+            })
+        };
+        let (mut p, mut l) = (Local(0), Local(0));
+        taking(|first, _, other| {
+            (p, l) = (first, other);
+            Vec::new()
+        });
+        let copy = Local(l.0 + 1);
+        let after_release = [
+            (vec![], vec![reads(l)], true),
+            (vec![reads(l)], vec![], true),
+            (vec![], vec![release(l)], true),
+            // Given a value on the way round the loop alone.
+            (vec![read(l, p)], vec![release(l)], true),
+            (vec![read(l, p), release(l)], vec![], false),
+            (vec![], vec![read(l, p), release(l)], false),
+            (vec![zeroes(l)], vec![clear(l), release(l)], false),
+        ];
+        for (inside, after, refused) in after_release {
+            let found = released_read(&far(&release, inside, after));
+            assert_eq!(found.is_some(), refused, "{found:?}");
+        }
+        let after_move = [
+            (vec![], vec![reads(l)], true),
+            (vec![reads(l)], vec![], true),
+            (vec![read(copy, l)], vec![reads(copy)], true),
+            (vec![], vec![release(l)], false),
+            (vec![release(l)], vec![clear(l)], false),
+            (vec![], vec![read(l, p), reads(l)], false),
+            (vec![read(copy, l)], vec![release(copy)], false),
+        ];
+        for (inside, after, refused) in after_move {
+            let mut body = far(&zeroes, inside, after);
+            body.locals.push(Ty::INT);
+            let found = moved_read(&body);
+            assert_eq!(found.is_some(), refused, "{found:?}");
+        }
     }
 
     /// What the check learned, which must stay learned: a local no way to
