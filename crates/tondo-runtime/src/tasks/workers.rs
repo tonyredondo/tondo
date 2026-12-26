@@ -593,8 +593,8 @@ pub(crate) fn host_work_ended() {
 
 /// What kept the program from standing still ended: has a worker look for a
 /// deadlock, if there may be one, as those asleep looked before.
-pub(super) fn look_again(queue: MutexGuard<'static, Queue>) {
-    if !matches!(super::work::stalled(&queue), super::work::Stalled::No) {
+pub(super) fn look_again(mut queue: MutexGuard<'static, Queue>) {
+    if !matches!(super::work::stalled(&mut queue), super::work::Stalled::No) {
         wake_one(queue);
     }
 }

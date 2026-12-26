@@ -18,7 +18,7 @@ pub(super) const RECHECK: Duration = Duration::from_millis(100);
 /// Every worker waits, for a task or inside a function C called, nobody
 /// waits for a timer and no host work runs. That is a deadlock unless a
 /// thread the runtime did not start exists, which C could use to call back.
-pub(super) fn stalled(queue: &Queue) -> Stalled {
+pub(super) fn stalled(queue: &mut Queue) -> Stalled {
     stands(queue, 0, None)
 }
 
@@ -27,8 +27,7 @@ pub(super) fn stalled(queue: &Queue) -> Stalled {
 /// time, as sure as a deadlock is (`stalled`) with this task and its worker
 /// left out. Work on the host may end at any time, so with any it is false.
 pub(crate) fn stand_still(until: Instant) -> bool {
-    let queue = queue();
-    matches!(stands(&queue, 1, Some(until)), Stalled::Deadlock)
+    matches!(stands(&mut queue(), 1, Some(until)), Stalled::Deadlock)
 }
 
 /// The workers at rest: asleep, in the network's wait, or waiting with
@@ -45,7 +44,7 @@ pub(super) fn at_rest(queue: &Queue) -> usize {
 
 /// `stalled`, with `running` workers known to run and left out, and so the
 /// timers of `until` or later, where it is given.
-fn stands(queue: &Queue, running: usize, until: Option<Instant>) -> Stalled {
+fn stands(queue: &mut Queue, running: usize, until: Option<Instant>) -> Stalled {
     if !queue.runnable.is_empty()
         || at_rest(queue) + running < queue.workers
         || super::timers::timer_awaited(queue, until)
@@ -452,7 +451,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     let soon = Instant::now() + NEXT_WAIT;
                     next = Some(next.map_or(soon, |at| at.min(soon)));
                 }
-                match stalled(&queue) {
+                match stalled(&mut queue) {
                     Stalled::Deadlock => {
                         drop(queue);
                         deadlock();
@@ -1332,9 +1331,9 @@ mod tests {
         poll_soon(Arc::new(Ready));
         // The one worker the queue counts sleeps.
         queue().idle = 1;
-        assert!(matches!(stalled(&queue()), Stalled::No), "a look took a future listed for nothing to wait for");
+        assert!(matches!(stalled(&mut queue()), Stalled::No), "a look took a future listed for nothing to wait for");
         drop_host_ready();
-        assert!(!matches!(stalled(&queue()), Stalled::No), "with none listed the look found something to wait for");
+        assert!(!matches!(stalled(&mut queue()), Stalled::No), "with none listed the look found something to wait for");
     }
 
     /// The tasks that a test left stand still though a timer comes soon, when
@@ -1349,7 +1348,7 @@ mod tests {
         let soon = Instant::now() + Duration::from_millis(50);
         let until = soon + Duration::from_millis(50);
         // The one worker the queue counts runs the task that asks.
-        let still = || !matches!(stands(&queue(), 1, Some(until)), Stalled::No);
+        let still = || !matches!(stands(&mut queue(), 1, Some(until)), Stalled::No);
         let waits = [Wait::new(), Wait::new(), Wait::new()];
         for (wait, sequence) in waits.iter().zip(1..) {
             let at = soon + Duration::from_millis(sequence);

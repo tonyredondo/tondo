@@ -541,34 +541,55 @@ mod tests {
         assert_eq!(task.join().unwrap(), (3, true));
     }
 
-    /// The look for a deadlock counts the timer of a wait that goes on, and of
-    /// one that another thread claimed and is about to deliver, whose task is
-    /// in no queue yet: without it a program about to go on would be told as
-    /// a deadlock. It counts none of a wait that is over. It sets timers in
-    /// the queue every test shares, so it runs alone in a process of its own.
+    /// The look for a deadlock takes out no timer while a task waits for the
+    /// last. Otherwise it takes those of waits that are over off the front, and
+    /// counts each, and leaves every other: one that a task waits for, those
+    /// behind it, and one that another thread claimed and is about to deliver,
+    /// whose task is in no queue yet: without it a program about to go on would
+    /// be told as a deadlock. It sets timers in the queue every test shares, so
+    /// it runs alone in a process of its own.
     #[test]
-    fn a_timer_counts_until_its_wait_is_delivered() {
-        if !crate::passes_alone("tasks::waits::tests::a_timer_counts_until_its_wait_is_delivered", None) {
+    fn a_look_takes_the_old_timers_that_come_first() {
+        if !crate::passes_alone("tasks::waits::tests::a_look_takes_the_old_timers_that_come_first", None) {
             return;
         }
-        let wait = Arc::new(Wait { task: std::ptr::null_mut(), fired: AtomicUsize::new(NONE) });
-        let at = Instant::now() + Duration::from_secs(3600);
+        let waits: Vec<Arc<Wait>> = (0..5).map(|_| Wait::new()).collect();
+        let first = Instant::now() + Duration::from_secs(3600);
         let mut queue = queue();
-        queue.timers.push(Timer { at, sequence: 1, wait: wait.clone(), index: DEADLINE });
-        let counts = |queue: &Queue| timer_awaited(queue, None);
-        assert!(counts(&queue), "a wait that goes on");
-        assert!(!timer_awaited(&queue, Some(at)), "a timer of no earlier than what was asked");
-        std::mem::forget(wait.claim(3).expect("a wait no one claimed"));
+        for (wait, sequence) in waits.iter().zip(1..) {
+            let at = first + Duration::from_secs(sequence);
+            queue.timers.push(Timer { at, sequence, wait: wait.clone(), index: DEADLINE });
+        }
+        // The timers left, and how many are counted as old.
+        let left = |queue: &Queue| {
+            let mut left: Vec<u64> = queue.timers.iter().map(|timer| timer.sequence).collect();
+            left.sort();
+            (left, stale_timers())
+        };
+        let ends = |wait: &Wait| {
+            assert!(wait.claim_own(0));
+            timers_ended(1);
+        };
+        ends(&waits[0]);
+        ends(&waits[1]);
+        assert!(timer_awaited(&mut queue, None), "the last one goes on");
+        assert_eq!(left(&queue), (vec![1, 2, 3, 4, 5], 2), "the last one answers, and none is taken out");
+        assert!(!timer_awaited(&mut queue, Some(first)), "every one comes later than asked");
+        assert_eq!(left(&queue), (vec![3, 4, 5], 0));
+        // Old ones at both ends, and one that goes on between them.
+        ends(&waits[4]);
+        ends(&waits[2]);
+        assert!(timer_awaited(&mut queue, None), "a wait that goes on between old ones");
+        assert_eq!(left(&queue), (vec![4, 5], 1));
+        std::mem::forget(waits[3].claim(0).expect("a wait no one claimed"));
         #[cfg(any(debug_assertions, feature = "heap-checks"))]
         undelivered(-1);
-        assert!(counts(&queue), "a wait claimed and not delivered");
-        wait.fired.store(3 << 1 | DELIVERED, Ordering::Release);
-        assert!(!counts(&queue), "a wait that is over");
-        let live = Arc::new(Wait { task: std::ptr::null_mut(), fired: AtomicUsize::new(NONE) });
-        let later = at + Duration::from_secs(1);
-        queue.timers.push(Timer { at: later, sequence: 2, wait: live, index: DEADLINE });
-        assert!(counts(&queue), "one that goes on behind one that is over");
-        queue.timers.clear();
+        assert!(timer_awaited(&mut queue, None), "a wait claimed and not delivered");
+        assert_eq!(left(&queue), (vec![4, 5], 1));
+        waits[3].fired.store(DELIVERED, Ordering::Release);
+        timers_ended(1);
+        assert!(!timer_awaited(&mut queue, None), "every wait is over");
+        assert_eq!(left(&queue), (vec![], 0));
     }
 
     /// A batch's wakes are paid once every claim of it is delivered: two

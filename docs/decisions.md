@@ -20584,13 +20584,15 @@ task, one past a limit, one of a panic, a wait with a timeout and a sleep.
 - Refused: to compare the count of old timers with how many there are. The count
   is of when to look for them, and may be off by what a thread has not noted
   yet, on the side that says a deadlock too.
-- The look asks the first timer to come, and then reads the list from its end
-  until one that a task waits for. The first or the last is one in most orders:
-  a server with many quiet connections and a busy one has its old timers after
-  the others, and one whose busy one has the nearer limit, before. With old ones
-  at both ends it reads those at the end, which are never more than the others
-  for long, as the queue drops them once they are most. It reads the whole list
-  where nobody waits for any, which is the deadlock.
+- The look asks the last timer of the list first, most often the last one set,
+  which a task waits for at most looks. Where none does, it takes the old ones
+  out as they come first, under the lock that fires them, so the first left
+  answers and each old one is paid for once.
+- Refused: to read the list for one that a task waits for, from its end too.
+  With old ones at both ends of 10,000 that go on it read 9,900 at each rest of
+  the last worker, which doubled the instructions of a program that rests often.
+- Refused: to take the old ones out at every look. An echo in a `within` of its
+  own then did 5% more instructions with several workers.
 
 ## A skip tells the panics of other tasks that nobody had
 

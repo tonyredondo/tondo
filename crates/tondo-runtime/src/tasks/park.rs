@@ -85,8 +85,8 @@ pub(super) fn wait_pinned(task: *mut Task) {
     let frame = crate::trace::frame_pointer();
     // The queue is let go first: a debugger reads it while it shows the
     // deadlock.
-    let check = |queue: MutexGuard<'static, Queue>| {
-        if matches!(stalled(&queue), Stalled::Deadlock) {
+    let check = |mut queue: MutexGuard<'static, Queue>| {
+        if matches!(stalled(&mut queue), Stalled::Deadlock) {
             drop(queue);
             deadlock();
         }
