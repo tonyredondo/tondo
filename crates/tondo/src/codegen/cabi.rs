@@ -393,6 +393,21 @@ impl FnCodegen<'_, '_> {
         number
     }
 
+    /// Where a `recover` stops the panic of a text that has no C string, C is
+    /// not called: what was copied before goes, and the statement unwinds.
+    fn unless_no_text(&mut self, copy: ir::Value, before: &[ir::Value]) {
+        let Some(target) = self.unwind_to else { return };
+        let (none, next) = (self.e.fb.create_block(), self.e.fb.create_block());
+        self.e.fb.set_cold_block(none);
+        self.e.fb.ins().brif(copy, next, &[], none, &[]);
+        self.e.fb.switch_to_block(none);
+        for &copy in before {
+            self.e.call_rt(Rt::CStringFree, &[copy]);
+        }
+        self.e.fb.ins().jump(target, &[]);
+        self.e.fb.switch_to_block(next);
+    }
+
     /// A call of C, and with `errno` the error number of its failure.
     fn c_call_with(
         &mut self,
@@ -412,6 +427,7 @@ impl FnCodegen<'_, '_> {
                 Val::Scalar(text) if self.e.cg.types().repr(ty) == Ty::STRING => {
                     let location = self.location(self.span);
                     let copy = self.e.call_rt(Rt::CString, &[text, location]).unwrap();
+                    self.unless_no_text(copy, &copies);
                     copies.push(copy);
                     Argument::Scalar(copy)
                 }

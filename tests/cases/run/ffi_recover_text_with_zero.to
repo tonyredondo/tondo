@@ -1,0 +1,54 @@
+// A text with a zero byte inside has no C string (P0016): where a `recover`
+// stops that panic, C is not called, and what the call had copied goes.
+// Before, C was called with a null pointer in the text's place.
+import std.console
+import std.ffi
+import std.os
+
+extern fn strlen(text: ffi.CString): ffi.CSize
+
+extern fn strcmp(one: ffi.CString, other: ffi.CString): ffi.CInt
+
+@symbol("open")
+extern fn opens(path: ffi.CString, flags: ffi.CInt): ffi.CInt ! os.Errno
+
+fn tells(what: String, result: ffi.CSize ! Panic) {
+    match result {
+        ok(value) => console.println("{what}: {value}")
+        err(p) => console.println("{what}: {p.code}: {p.message}")
+    }
+}
+
+fn length(text: String): ffi.CSize {
+    defer console.println("length ends")
+    unsafe { strlen(text) }
+}
+
+fn main() {
+    let split = "a\u{0}b"
+    tells("the only one", recover { length(split) })
+    tells(
+        "the second",
+        recover {
+            _ = unsafe { strcmp("before {split.length()}", split) }
+            1
+        },
+    )
+    tells(
+        "one that fails",
+        recover {
+            match unsafe { opens(split, 0) } {
+                ok(_) => 1
+                err(_) => 2
+            }
+        },
+    )
+    tells("whole", recover { length("whole") })
+}
+
+// expect-stdout: length ends
+// expect-stdout: the only one: P0016: the text has a zero byte at 1, so C would see it end there
+// expect-stdout: the second: P0016: the text has a zero byte at 1, so C would see it end there
+// expect-stdout: one that fails: P0016: the text has a zero byte at 1, so C would see it end there
+// expect-stdout: length ends
+// expect-stdout: whole: 5
