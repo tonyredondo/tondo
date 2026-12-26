@@ -241,6 +241,10 @@ from the bottom:
   kept says what its body costs against the limit, and how many places in
   the function it calls, and in those that one calls, make values, and
   where: they are places of the code, not the allocations of a run.
+  One kept because the function "holds a value of 18 MiB", or of anything
+  past 4 KiB, would make its caller take that room on the stack at every
+  call, also where it never comes to this one. Put such a value in an
+  `Array`, whose elements are not on the stack.
 - **Arithmetic.** `n % 2` became a mask, since `n` is known not to be
   negative.
 - **Loops.** Both loops run four turns at a time, and the array is given
