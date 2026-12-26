@@ -460,9 +460,18 @@ impl Server {
                     (None, Some(program)) => program,
                     (None, None) => return Err("give `session`, or `program`: a running live build".into()),
                 };
-                match crate::live::reload_at(&program, args.text("via").as_deref()) {
+                // It answers nothing else meanwhile, and nobody could end it.
+                let patience = Some(Duration::from_secs(60));
+                match crate::live::reload_at(&program, args.text("via").as_deref(), patience) {
                     Ok(reloaded) => Ok(Reply::new(reloaded.summary(), reloaded.json())),
-                    Err(refused) => Err(refused.message()),
+                    Err(refused) => {
+                        let message = refused.message();
+                        let begins = match message.ends_with(crate::observe::MAY_GO_IN) {
+                            true => "; `run_stop` and `run_start` begin again",
+                            false => "",
+                        };
+                        Err(message + begins)
+                    }
                 }
             }
             "debug_stop" => {

@@ -73,7 +73,7 @@ pub(crate) fn connect(name: &str, via: Option<&str>) -> Result<Program, String> 
     };
     std::thread::spawn(move || standing.serve(heard));
     let reader = BufReader::new(here.try_clone().map_err(|e| e.to_string())?);
-    Ok(Program { pid, reader, writer: here, here: false, ended: false })
+    Ok(Program { pid, reader, writer: here, here: false, ended: false, patience: None })
 }
 
 enum Said {

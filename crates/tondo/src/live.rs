@@ -310,6 +310,23 @@ fn process_manifest(id: &str, pid: u32, live: &serde_json::Value) -> PathBuf {
     manifest_path(&format!("{id}-{pid}-{}", live["started"].as_u64().unwrap_or(0)))
 }
 
+/// The file a tool has locked from before it sends a process a patch until the
+/// process's manifest tells of it: one that ends between the two, killed, lets
+/// it go.
+fn process_lock(id: &str, pid: u32, live: &serde_json::Value) -> Result<std::fs::File, String> {
+    let file = process_manifest(id, pid, live).with_extension("lock");
+    std::fs::File::create(&file).map_err(|e| format!("cannot write {}: {e}", file.display()))
+}
+
+/// Whether another tool has that file locked, by what came of trying to.
+fn held_by_another(tried: Result<(), std::fs::TryLockError>) -> bool {
+    matches!(tried, Err(std::fs::TryLockError::WouldBlock))
+}
+
+const ANOTHER: &str = "another tool is reloading the program: reload again";
+const UNKNOWN: &str =
+    "the program took a reload whose answer never came, so what it runs now is not known: start it again";
+
 /// How a live program was built, which a patch builds it again with.
 pub struct Options {
     pub statically: bool,
@@ -811,13 +828,20 @@ fn save(
         "contexts": build.contexts,
         "gone": build.gone,
         "structures": build.structures,
+        // How many patches the process has with this one, by which what it
+        // tells is known to be of what the process runs.
+        "patches": process.map_or(0, |(_, live)| live["patches"].as_u64().unwrap_or(0) + 1),
     });
     let file = match process {
         Some((pid, live)) => process_manifest(&build.id, pid, live),
         None => manifest_path(&build.id),
     };
     std::fs::create_dir_all(file.parent().expect("a directory")).map_err(|e| e.to_string())?;
-    std::fs::write(&file, manifest.to_string()).map_err(|e| format!("cannot write {}: {e}", file.display()))
+    // Whole or not at all, should this tool end meanwhile.
+    let writing = file.with_extension(format!("{}.writing", std::process::id()));
+    std::fs::write(&writing, manifest.to_string())
+        .and_then(|()| std::fs::rename(&writing, &file))
+        .map_err(|e| format!("cannot write {}: {e}", file.display()))
 }
 
 /// What a reload did: the functions whose code changed and those it added;
@@ -932,10 +956,10 @@ fn patched(
         tests: manifest["tests"] == true,
     };
     let dir = std::path::PathBuf::from(manifest["dir"].as_str().unwrap_or("."));
+    // Where it knows none, the runtime asks for them as the patch comes.
+    let conditions = Condition::all(&ask("conditions")?["conditions"]);
     let here = std::env::current_dir().map_err(|e| e.to_string())?;
     std::env::set_current_dir(&dir).map_err(|e| format!("cannot go to {}: {e}", dir.display()))?;
-    // Without an answer, the runtime asks for them as the patch comes.
-    let conditions = ask("conditions").map(|told| Condition::all(&told["conditions"])).unwrap_or_default();
     let reloaded =
         with_conditions(conditions, later, &mut |brought| patch(pid, ask, &manifest, &path, &options, &live, brought));
     let _ = std::env::set_current_dir(here);
@@ -1019,8 +1043,36 @@ fn with_conditions(
 }
 
 /// What a running live build says of itself, and the manifest of its
-/// build, or of its process once a patch went in.
+/// build, or of its process once a patch went in: the one of the patches it
+/// has. A tool that ended before its patch was answered left none.
 fn manifest_of(
+    pid: u32,
+    ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>,
+) -> Result<(serde_json::Value, serde_json::Value), Refused> {
+    let (live, manifest) = read_manifest(pid, ask)?;
+    if of_its_patches(&live, &manifest) {
+        return Ok((live, manifest));
+    }
+    // Another tool may be about to write it, or did between the two looks. With
+    // its lock none is, and one more look says.
+    let lock = process_lock(live["build"].as_str().unwrap_or_default(), pid, &live)?;
+    if held_by_another(lock.try_lock_shared()) {
+        return Err(Refused::Failed(ANOTHER.into()));
+    }
+    let (live, manifest) = read_manifest(pid, ask)?;
+    match of_its_patches(&live, &manifest) {
+        true => Ok((live, manifest)),
+        false => Err(Refused::Restart(UNKNOWN.into())),
+    }
+}
+
+/// Whether the manifest tells of every patch the process has.
+fn of_its_patches(live: &serde_json::Value, manifest: &serde_json::Value) -> bool {
+    live["patches"].as_u64().unwrap_or(0) == manifest["patches"].as_u64().unwrap_or(0)
+}
+
+/// `manifest_of`, of whichever patches it is.
+fn read_manifest(
     pid: u32,
     ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>,
 ) -> Result<(serde_json::Value, serde_json::Value), String> {
@@ -1036,6 +1088,14 @@ fn manifest_of(
     Ok((live, manifest))
 }
 
+/// Why there is no manifest for what only a live build does, `needs`.
+fn without(refused: Refused, needs: &str) -> String {
+    match refused {
+        Refused::Failed(message) if message != ANOTHER => format!("{message}: {needs}"),
+        refused => told(refused),
+    }
+}
+
 /// `goto`: has the stopped frame at `place`, `file:line in function`, go on
 /// at the statement at `line` of its function, by the move the runtime's
 /// `goto` takes, in hexadecimal; its answer, or why it does not go there.
@@ -1046,7 +1106,7 @@ pub fn goto(
     line: u64,
 ) -> Result<serde_json::Value, String> {
     let (live, mut manifest) = manifest_of(pid, ask)
-        .map_err(|e| format!("{e}: a frame goes to another line in a live build, debugged with --live"))?;
+        .map_err(|refused| without(refused, "a frame goes to another line in a live build, debugged with --live"))?;
     let stopped = "the program runs: `pause` stops it, or a breakpoint";
     let (at, function) = place.split_once(" in ").ok_or(stopped)?;
     let from = at.rsplit_once(':').and_then(|(_, line)| line.parse().ok()).ok_or(stopped)?;
@@ -1119,8 +1179,10 @@ pub fn eval_each(
 ) -> Result<(), String> {
     let mut program = crate::observe::connect(name)?;
     let pid = program.pid;
+    // As its value below.
+    program.patience = Some(std::time::Duration::from_secs(60));
     let mut ask = |request: &str| program.ask(request);
-    let (_, manifest) = manifest_of(pid, &mut ask).map_err(|e| format!("{e}: `eval` is for a live build"))?;
+    let (_, manifest) = manifest_of(pid, &mut ask).map_err(|refused| without(refused, "`eval` is for a live build"))?;
     // With a task a panic holds, in its file, with the bindings of its frame.
     let held = ask("held")?;
     let held = &held["held"][0];
@@ -1195,8 +1257,8 @@ fn compiled(
     later: Option<u64>,
 ) -> Result<(u64, Vec<String>), String> {
     let name = added.name;
-    let (_, manifest) =
-        manifest_of(pid, ask).map_err(|e| format!("{e}: a function runs in a live build, debugged with --live"))?;
+    let (_, manifest) = manifest_of(pid, ask)
+        .map_err(|refused| without(refused, "a function runs in a live build, debugged with --live"))?;
     let path = std::path::PathBuf::from(manifest["dir"].as_str().unwrap_or(".")).join(file);
     ask("stay")?;
     let function = [(path, name.to_string(), added.text())];
@@ -1209,7 +1271,7 @@ fn compiled(
     for line in &done.conditions {
         eprintln!("tondo: {line}");
     }
-    let (_, manifest) = manifest_of(pid, ask)?;
+    let (_, manifest) = manifest_of(pid, ask).map_err(told)?;
     let slots = manifest["slots"].as_object().into_iter().flatten();
     let slot = slots.into_iter().find(|(identity, _)| osr::shown(identity) == name).and_then(|(_, s)| s.as_u64());
     let slot = slot.ok_or("the patch did not add the function")?;
@@ -1518,6 +1580,13 @@ fn patch(
     };
     patch.extend(&moves.bytes);
     brought.sent = true;
+    // Until the manifest tells of the patch, as this function ends.
+    let lock = process_lock(&id, pid, live)?;
+    // Another may have had it since this one read the manifest, whose patch this
+    // one knows nothing of.
+    if held_by_another(lock.try_lock()) || ask("live")?["patches"] != live["patches"] {
+        return Err(Refused::Failed(ANOTHER.into()));
+    }
     // Of this tool alone, as another may patch the program meanwhile.
     let patch_file = crate::driver::cache_dir().join("live").join(format!("patch-{pid}-{}.bin", std::process::id()));
     std::fs::write(&patch_file, &patch).map_err(|e| format!("cannot write {}: {e}", patch_file.display()))?;
@@ -1632,6 +1701,7 @@ fn patch(
         build.older.push(serde_json::Value::Object(replaced));
     }
     save(&build, &shapes, path, options, Some((pid, live)))?;
+    drop(lock);
     changed.sort();
     changed.dedup();
     added.sort();
@@ -1939,17 +2009,19 @@ const CANNOT: &str = " in a statement that may use, after the wait, what a `Ref`
 
 /// `tondo reload <pid|name>`: the running live program `name`.
 pub fn reload_named(name: &str) -> Result<Reloaded, Refused> {
-    reload_at(name, None)
+    reload_at(name, None, None)
 }
 
 /// A reload of the running live program `name`, here, or where `via`
-/// reaches.
-pub fn reload_at(name: &str, via: Option<&str>) -> Result<Reloaded, Refused> {
+/// reaches, whose patch has `patience` to go in, or as long as the program
+/// lives.
+pub fn reload_at(name: &str, via: Option<&str>, patience: Option<std::time::Duration>) -> Result<Reloaded, Refused> {
     let mut program = match via {
         Some(via) => crate::observe::connect_via(name, Some(via))?,
         None => crate::observe::connect(name)?,
     };
     let pid = program.pid;
+    program.patience = patience;
     reload(pid, &mut |request| program.ask(request))
 }
 

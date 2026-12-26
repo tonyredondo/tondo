@@ -24,6 +24,9 @@ pub(crate) struct Program {
     pub(crate) here: bool,
     /// Whether its process was seen to have ended.
     pub(crate) ended: bool,
+    /// How long a patch has to go in, for a tool that nobody could end as it
+    /// waits; as long as the program lives if it does not say.
+    pub(crate) patience: Option<Duration>,
 }
 
 /// Where a process's socket is when it is in a file system this one does
@@ -64,12 +67,19 @@ fn elsewhere(pid: u32) -> bool {
     namespace(&pid.to_string()).is_some_and(|theirs| Some(theirs) != namespace("self"))
 }
 
+/// Of a patch that was given up.
+pub(crate) const MAY_GO_IN: &str = "the change may still go in";
+
+/// How long a program has to answer a request, but for a patch.
+const ANSWERS: Duration = Duration::from_secs(5);
+
 impl Program {
     fn connect(pid: u32) -> std::io::Result<Program> {
         let path = elsewhere(pid).then(|| socket_elsewhere(pid)).flatten();
         let stream = UnixStream::connect(path.unwrap_or_else(|| directory().join(pid.to_string())))?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        Ok(Program { pid, reader: BufReader::new(stream.try_clone()?), writer: stream, here: alive(pid), ended: false })
+        stream.set_read_timeout(Some(ANSWERS))?;
+        let reader = BufReader::new(stream.try_clone()?);
+        Ok(Program { pid, reader, writer: stream, here: alive(pid), ended: false, patience: None })
     }
 
     /// The program's answer to `request`, as long as it takes, unless `wait` or
@@ -110,9 +120,25 @@ impl Program {
         }
     }
 
-    /// The program's answer to `request`, or why there is none.
+    /// The program's answer to `request`, or why there is none. It has
+    /// `ANSWERS` for it, but for a patch as long as it lives: what that
+    /// converts has no bound, and it goes in whether or not anyone waits.
     pub(crate) fn ask(&mut self, request: &str) -> Result<Value, String> {
         let (pid, word) = (self.pid, request.split(' ').next().unwrap_or(request));
+        if word == "patch" {
+            let says =
+                format!("tondo: still waiting for the program {pid} to take the change in: Ctrl-C ends the wait\n");
+            let until = self.patience.map(|patience| std::time::Instant::now() + patience);
+            let mut wait = Wait { until, says: Some(says), ..Wait::default() };
+            let answer = self.answer(request, &mut wait);
+            let _ = self.reader.get_ref().set_read_timeout(Some(ANSWERS));
+            return answer.ok_or_else(|| match self.patience.filter(|_| wait.over()) {
+                Some(patience) => {
+                    format!("the program {pid} has not answered in {} s: {MAY_GO_IN}", patience.as_secs())
+                }
+                None => format!("the program {pid} ended"),
+            });
+        }
         let ended = |e: std::io::Error| match e.kind() {
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
                 format!("the program {pid} did not answer `{word}` in time: it is busy or stuck")
@@ -357,7 +383,7 @@ pub(crate) fn via(command: &str, name: &str) -> Result<Program, String> {
         let _ = child.wait();
     });
     let reader = BufReader::new(ours.try_clone().map_err(|e| e.to_string())?);
-    Ok(Program { pid: pid as u32, reader, writer: ours, here: false, ended: false })
+    Ok(Program { pid: pid as u32, reader, writer: ours, here: false, ended: false, patience: None })
 }
 
 /// From now on, a write of this thread's to `pipe` once nobody reads it fails,
@@ -601,6 +627,8 @@ struct Wait {
     silent: u32,
     /// How many times Ctrl-C had come when that was said.
     told: Option<u32>,
+    /// What it says then, where it is not a trace that stops.
+    says: Option<String>,
 }
 
 impl Wait {
@@ -615,7 +643,9 @@ impl Wait {
         self.silent += 1;
         if self.silent == 10 {
             self.told = Some(INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst));
-            say("tondo: the program has not answered yet: Ctrl-C ends the wait for it, with what came until now\n");
+            let stops =
+                "tondo: the program has not answered yet: Ctrl-C ends the wait for it, with what came until now\n";
+            say(self.says.as_deref().unwrap_or(stops));
         }
     }
 }
@@ -4668,7 +4698,8 @@ mod tests {
         let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         ours.set_read_timeout(Some(super::LISTENS)).unwrap();
         let reader = BufReader::new(ours.try_clone().unwrap());
-        let mut program = super::Program { pid: child.id(), reader, writer: ours, here: true, ended: false };
+        let mut program =
+            super::Program { pid: child.id(), reader, writer: ours, here: true, ended: false, patience: None };
         let read = |program: &mut super::Program| {
             let mut line = String::new();
             program.reader.read_line(&mut line).map(|_| line)
@@ -4683,6 +4714,20 @@ mod tests {
         assert!(program.gone());
         program = super::Program { here: false, ended: false, ..program };
         assert!(!program.gone() && !program.gone());
+    }
+
+    /// A tool that nobody could end as it waits, as the MCP server's, gives a
+    /// patch up in the end, and says so: one of a program that stands still
+    /// left the server with no answer for anything else.
+    #[test]
+    fn a_patch_that_is_never_answered_is_given_up() {
+        let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let reader = std::io::BufReader::new(ours.try_clone().unwrap());
+        let patience = Some(std::time::Duration::from_secs(1));
+        let mut program =
+            super::Program { pid: std::process::id(), reader, writer: ours, here: true, ended: false, patience };
+        let said = program.ask("patch nothing").unwrap_err();
+        assert!(said.ends_with("has not answered in 1 s: the change may still go in"), "{said}");
     }
 
     /// A dump whose values were cut short or left out says why, in `why`

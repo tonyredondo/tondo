@@ -3349,6 +3349,194 @@ fn lets_go_beside(name: &str, keeps: &str) {
     server.stop();
 }
 
+const GROWS: &str = r#"import std.console
+
+type State = { count: Int }
+
+fn shown(state: Ref[State]): String {
+    "v1 {state.value.count}"
+}
+
+fn main() {
+    let state = Ref(State { count: 1 })
+    for {
+        match console.readLine() {
+            some(line) => console.println("{line} {shown(state)}")
+            none => break
+        }
+    }
+}
+"#;
+
+/// `GROWS` run by `tondo run` with `mode`, a field then added to its type. The
+/// patch that brings it is held as it goes in: found what it converts, and not
+/// converted the first (`stalls::Point::Convert`). And the hold, a file.
+fn grows(dir: &Path, mode: &str) -> (Running, PathBuf) {
+    let file = dir.join("grows.to");
+    std::fs::write(&file, GROWS).unwrap();
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let environment = [
+        ("TONDO_CHECK_SCHEDULER", "1"),
+        ("TONDO_RT_STALLS_HOLD", "convert 1"),
+        ("TONDO_RT_STALLS_NOTE", notes.to_str().unwrap()),
+    ];
+    let mut server = Running::with(dir, &["run", "grows.to", mode], &environment);
+    assert_eq!(server.answer("a"), "a v1 1");
+    let grown = GROWS.replace("count: Int }", "count: Int, more: Int = 7 }");
+    save(&file, &grown.replace("v1 {state.value.count}", "v2 {state.value.count} {state.value.more}"));
+    (server, notes.join("convert"))
+}
+
+/// `tondo reload` of the program, as it runs.
+fn reloading(dir: &Path, server: &Running) -> common::Group {
+    let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+    command.args(["reload", &server.pid()]).current_dir(dir).stdout(Stdio::null()).stderr(Stdio::piped());
+    common::Group::start(&mut command)
+}
+
+/// The same, once its patch is held.
+fn held_as_it_goes_in(dir: &Path) -> (Running, common::Group, PathBuf) {
+    let (server, held) = grows(dir, "--live");
+    let mut reloads = reloading(dir, &server);
+    common::until("the patch held", || {
+        assert!(reloads.child.try_wait().unwrap().is_none(), "the reload ended with no hold");
+        held.exists().then_some(())
+    });
+    (server, reloads, held)
+}
+
+/// Changes the type again, which converts what the reload before converted.
+fn grows_again(file: &Path) {
+    edit(file, "more: Int = 7 }", "more: Int = 7, last: Int = 9, text: String = \"kept\" }");
+    edit(file, "v2 {state.value.count} {state.value.more}", "v3 {state.value.last} {state.value.text}");
+}
+
+/// What a patch converts has no bound, and a slow machine takes over the five
+/// seconds a program has for its other answers: `reload` said that the program
+/// was busy or stuck, and the change went in with nothing that told of it.
+#[test]
+fn a_reload_waits_for_a_patch_that_takes_long() {
+    let dir = dir("live_slow_patch");
+    let (mut server, mut reloads, held) = held_as_it_goes_in(&dir);
+    let mut said = String::new();
+    BufReader::new(reloads.child.stderr.take().unwrap()).read_line(&mut said).unwrap();
+    assert!(said.contains("still waiting for the program"), "{said}");
+    // Time is what is under test: past the five seconds of other answers.
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(reloads.child.try_wait().unwrap().is_none(), "the reload waited no more");
+    std::fs::remove_file(&held).unwrap();
+    assert!(reloads.wait().unwrap().success());
+    assert_eq!(server.answer("b"), "b v2 1 7");
+    grows_again(&dir.join("grows.to"));
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    assert_eq!(server.answer("c"), "c v3 9 kept");
+    server.stop();
+}
+
+/// One killed as its patch goes in leaves a program that runs what no manifest
+/// tells of. The next reload was made for the code before: it converted nothing
+/// of the type that changed twice, and the program read past its values. Now it
+/// is refused, also by another tool that is still about to write its own.
+#[test]
+fn a_reload_after_one_that_was_killed_is_refused() {
+    let dir = dir("live_killed_reload");
+    let (mut server, mut reloads, held) = held_as_it_goes_in(&dir);
+    reloads.child.kill().unwrap();
+    reloads.wait().unwrap();
+    std::fs::remove_file(&held).unwrap();
+    common::until("the change", || (server.answer("b") == "b v2 1 7").then_some(()));
+    grows_again(&dir.join("grows.to"));
+    let refused = |server: &Running| {
+        let (done, said) = reload(&dir, &server.pid());
+        assert!(!done && said.contains("took a reload whose answer never came"), "{said}");
+    };
+    refused(&server);
+    let ours = format!("-{}-", server.pid());
+    let mut files = std::fs::read_dir(common::cache().join("tondo/live")).unwrap().map(|file| file.unwrap().path());
+    let lock =
+        files.find(|file| file.extension().is_some_and(|e| e == "lock") && file.to_string_lossy().contains(&ours));
+    let lock = std::fs::File::open(lock.expect("the lock of the program's manifest")).unwrap();
+    lock.lock().unwrap();
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(!done && said.contains("another tool is reloading the program"), "{said}");
+    drop(lock);
+    refused(&server);
+    assert_eq!(server.answer("c"), "c v2 1 7");
+    server.stop();
+}
+
+/// `tondo run --watch` waits for its patch the same, and takes in after it what
+/// was saved meanwhile. A signal that asks it to end ends it as it waits.
+#[test]
+fn a_watched_program_takes_what_is_saved_as_a_patch_goes_in() {
+    for ends in [false, true] {
+        let dir = dir(&format!("live_watched_patch_{ends}"));
+        let (mut server, held) = grows(&dir, "--watch");
+        common::until("the patch held", || held.exists().then_some(()));
+        if ends {
+            unsafe { libc::kill(server.child.id() as i32, libc::SIGTERM) };
+            assert_eq!(server.child.wait().unwrap().code(), Some(128 + libc::SIGTERM));
+            continue;
+        }
+        grows_again(&dir.join("grows.to"));
+        std::fs::remove_file(&held).unwrap();
+        common::until("what was saved last", || (server.answer("b") == "b v3 9 kept").then_some(()));
+        server.stop();
+    }
+}
+
+/// A reload is made for the code that the program ran as it began: with one of
+/// another tool in meanwhile, it does not go in. Its files are held as it reads
+/// them, a FIFO, which it does after what it asks of the program. The other one
+/// changes the program, or nothing, whose patch adds no place for a breakpoint,
+/// by which the runtime told the two apart.
+#[test]
+fn a_reload_made_before_another_does_not_go_in() {
+    for changes in [true, false] {
+        let dir = dir(&format!("live_two_reloads_{changes}"));
+        let file = dir.join("grows.to");
+        std::fs::write(&file, GROWS).unwrap();
+        let mut server = Running::start(&dir, &["run", "grows.to", "--live"]);
+        assert_eq!(server.answer("a"), "a v1 1");
+        if changes {
+            edit(&file, "count: Int }", "count: Int, more: Int = 7 }");
+            edit(&file, "v1 {state.value.count}", "v2 {state.value.count} {state.value.more}");
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        let fifo = dir.join("held");
+        let path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        std::fs::rename(&fifo, &file).unwrap();
+        std::fs::hard_link(&file, &fifo).unwrap();
+        let mut first = reloading(&dir, &server);
+        // It opens for writing once somebody opens it to read.
+        let mut writes = common::until("the first at its files", || {
+            assert!(first.child.try_wait().unwrap().is_none(), "the first ended");
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo).ok()
+        });
+        save(&file, &text);
+        let (done, said) = reload(&dir, &server.pid());
+        assert!(done, "{said}");
+        writes.write_all(text.as_bytes()).unwrap();
+        drop(writes);
+        let mut said = String::new();
+        std::io::Read::read_to_string(&mut first.child.stderr.take().unwrap(), &mut said).unwrap();
+        assert!(!first.wait().unwrap().success() && said.contains("another tool is reloading the program"), "{said}");
+        if !changes {
+            edit(&file, "count: Int }", "count: Int, more: Int = 7 }");
+            edit(&file, "v1 {state.value.count}", "v2 {state.value.count} {state.value.more}");
+        }
+        grows_again(&file);
+        let (done, said) = reload(&dir, &server.pid());
+        assert!(done, "{said}");
+        assert_eq!(server.answer("b"), "b v3 9 kept");
+        server.stop();
+    }
+}
+
 const BORROWED: &str = r#"import std.console
 
 type State = { count: Int }

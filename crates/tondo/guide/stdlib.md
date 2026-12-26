@@ -1213,7 +1213,9 @@ spawn's wait for a place, or when a task holds the lock; write such a wait
 in a `let` statement of its own. It refuses too when a call, a closure or a
 function taken as a value that cannot move would read them later, and says
 which and why. A value kept in a task or a `std.sync`
-collection does not convert. Old code is never freed, and a call that moves
+collection does not convert. A reload waits for the program to take the
+change in, however long that takes; after one killed as it waited, the next is
+refused, as what the program runs is not known: start it again. Old code is never freed, and a call that moves
 leaves its old frame below it: each reload takes a little memory, and each
 move one frame of stack, which only reloading in the middle of very deep
 recursion notices. Under `tondo

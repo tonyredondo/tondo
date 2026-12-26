@@ -58,6 +58,11 @@ eval {"program": "<pid>", "expression": "price(4)"}
 => "value":"40"
 ```
 
+A reload waits until the program has the change, as long as it takes to convert the
+values alive. One whose `tondo` is killed as it waits leaves the program with a change
+that nothing tells of: the next says that what the program runs now is not known, and
+to start it again.
+
 `eval` takes in what is saved too, and says so: a change can be tried in one step.
 
 ```edit app.to

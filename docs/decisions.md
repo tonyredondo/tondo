@@ -21902,3 +21902,40 @@ Refused:
   bounded, but the program would stand still while they are copied, and every unmap
   would have to be followed.
 - **To keep a shared map shared in the replay**, for the reason above.
+
+## A reload waits for its patch, and the next knows whether it went in
+
+Decision 569. `tondo reload` gave a program five seconds for each answer. A patch
+converts every live value with identity of a type that changed, which has no bound:
+some 300,000 `Ref`s took from 0.2 to over 5 seconds, as the machine was free or busy.
+Past the five seconds the tool said that the program was busy or stuck, and the change
+went in all the same. The next reload was then made for the code before it: it left
+the values that had converted once as they were, and the program read past them.
+
+- **A patch is waited for as long as the program lives.** After two seconds of
+  silence the tool says that it still waits, once. The other requests keep their five
+  seconds, as nothing they ask for is left half done.
+- **The manifest of a process says how many patches it tells of**, and the program
+  says how many it has. A reload, an `eval` or a `goto` goes on only where they
+  agree. That holds however the tool ended: killed, interrupted or cut off.
+- **A lock says whether somebody is between the two.** A tool holds it from before
+  it sends the patch until the manifest is written, and the system lets go of it when
+  the tool ends. So a reload beside another is told to try again, and one after a
+  tool that died is told to start the program again, which `tondo run --watch` does
+  by itself. With the lock, a tool asks for the count once more: what it built is for
+  the patches that the program had as it began.
+  A tool of another machine, by `--via`, sees neither the lock nor the manifest. The
+  count keeps it from going on, all but between its last look and its patch: there
+  the program refuses the patch if the one that went in first added a place where a
+  breakpoint stops, and takes it otherwise.
+- **Two give up, as nobody could end their wait.** The MCP server answers nothing else
+  while it reloads, so its tool `reload` waits for 60 seconds, as `tondo eval` does,
+  and the debugger of an editor for the ten it has for any answer, as its session goes
+  on after them. The change may still go in after that, and the count is why it does
+  no harm: the next reload is refused.
+
+Refused:
+
+- **To write the manifest before the patch is sent.** Two tools would each write
+  theirs, and the program does not say whose patch it took.
+- **A longer limit.** It moves the same fault to a larger program.

@@ -5477,19 +5477,21 @@ fn a_reload_brings_the_conditions_of_breakpoints() {
     let write = |version: usize, source: &str| {
         std::fs::write(&path, source.replace("    1\n", &format!("    {version}\n"))).unwrap();
     };
-    let reload = |via: &[&str]| {
+    let reload_from = |cache: &Path, via: &[&str]| {
         let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
         command.args(["reload", &program]).args(via).env("TONDO", env!("CARGO_BIN_EXE_tondo"));
+        command.env("XDG_CACHE_HOME", cache);
         command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
     };
+    let reload = |via: &[&str]| reload_from(&common::cache(), via);
     let told = |tool| {
         let output = common::ended(tool, "a reload");
         format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
     };
     // A reload refused for a condition its code has not, which has it now.
     let via = format!("sh {}", dir.join("hold.sh").display());
-    let held = || {
-        let tool = reload(&["--via", &via]);
+    let held = |cache: &Path| {
+        let tool = reload_from(cache, &["--via", &via]);
         common::until("the second patch", || std::fs::remove_file(dir.join("held")).ok());
         tool
     };
@@ -5505,20 +5507,33 @@ fn a_reload_brings_the_conditions_of_breakpoints() {
     assert_eq!(reloaded["changed"], json!(["version", "work"]), "{reloaded}");
     assert_eq!(said(&mut adapter, "version 2:"), "0");
     // One of them has another type, and another tool reloads the program while
-    // the condition is compiled for it.
+    // the condition is compiled for it: one of another machine, as this one
+    // that knows of the program from a cache of its own.
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("tondo/live")).unwrap();
+    for entry in std::fs::read_dir(common::cache().join("tondo/live")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.contains(&format!("-{program}-")) && name.ends_with(".json") {
+            let live = |cache: &Path| cache.join("tondo/live").join(&name);
+            std::fs::copy(live(&common::cache()), live(&elsewhere)).unwrap();
+        }
+    }
     let paired = source
         .replace("let key = n", "let key = (n, n)")
         .replace("asks(key: Int", "asks(key: (Int, Int)")
         .replace("asked.store(key)", "asked.store(key.0)");
     write(3, &paired);
-    let tool = held();
+    let tool = held(&elsewhere);
     adapter.ask("reload", json!({}));
     let answer = release(tool);
     assert!(answer.contains("the program changed since the patch was made: reload again"), "{answer}");
     assert_eq!(said(&mut adapter, "version 3:"), "0");
-    // The breakpoints are taken away while their conditions are compiled.
+    // The breakpoints are taken away while their conditions are compiled, and
+    // another tool of this machine is told to wait.
     write(4, &source);
-    let tool = held();
+    let tool = held(&common::cache());
+    let refused = adapter.refused("reload", json!({}));
+    assert!(refused.contains("another tool is reloading the program: reload again"), "{refused}");
     set(&mut adapter, json!([]));
     let answer = release(tool);
     assert!(answer.starts_with("reloaded: ") && !answer.contains("breakpoint"), "{answer}");
