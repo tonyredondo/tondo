@@ -20941,13 +20941,18 @@ What tells its own file from another's is that it closes only once: whoever take
 the listener out of its place removes the file, and nobody does after. The file
 goes before the listener closes: while it is there somebody answers at it, so
 that nobody else takes the path (`net::make_room` refuses it), and once it is
-gone the path is another's and is not touched again. A `stop` of a server
-removes its file in the same way (`Server::remove_socket`).
+gone the path is another's and is not touched again. A server removes its file
+in the same way (`Server::remove_socket`), as it stops and as the task that
+accepts ends, which a program told to end cancels at once, while its cleanups may
+go on for seconds: one that starts in its place has the path by then. Who closes
+at the same time as another waits for it, so that nobody comes back from a
+`close` with the path still in use.
 
 Refused: to compare the inode and the device of the file with those it had when
 it was bound. It would also tell a file that another program put there while
 this one listened, after removing ours, but the look and the removal are two
-steps, between which the file may change, and a number of an inode is used again
-as soon as it is free. The path alone, as before, tells nothing.
+steps, between which the file may change. The path alone, as before, tells
+nothing.
 
-unix_socket_of_the_next.to has the three, closed twice and let go of late.
+unix_socket_of_the_next.to has the three, closed twice and let go of late, and
+unix_socket_taken_as_the_program_ends.to the server of a program told to end.

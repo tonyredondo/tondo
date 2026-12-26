@@ -1658,10 +1658,12 @@ pub extern "C" fn tondo_rt_http_server_stop(server: *mut NativeObject, grace: i6
 
 /// Closes the server's port, as the task that accepts ends, however it does:
 /// a client is refused from there on, rather than left in the queue of a port
-/// that the server still holds. Its connections go on.
+/// that the server still holds. Its connections go on. The file of a Unix socket
+/// goes first, as in a stop: who takes the path from here on keeps it.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_server_close_port(server: *mut NativeObject) {
     if let Some(server) = native::get::<Server>(server) {
+        server.remove_socket();
         drop(lock(&server.listening).take());
     }
 }

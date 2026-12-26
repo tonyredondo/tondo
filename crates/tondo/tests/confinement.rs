@@ -743,9 +743,8 @@ fn the_server_reaches_the_disk_by_a_path_only_where_it_says_why() {
     // Each source, a function of it, how many of its lines reach the disk
     // by a path, and why that path is not a request's.
     let reasons: &[(&str, &str, usize, &str)] = &[
-        ("server.rs", "drop", 1, "the socket file of a server's Unix listener, at the path the program gave"),
+        ("server.rs", "remove_socket", 1, "the file of a server's Unix socket, at the path the program gave"),
         ("server.rs", "pem", 1, "a certificate or a key, at the path the program gave"),
-        ("server.rs", "tondo_rt_http_server_stop", 1, "the socket file of the listener, as `drop`"),
         ("server.rs", "tondo_rt_http_respond_file", 1, "`Reply.file`, at the path the program gave"),
         ("server.rs", "tondo_rt_http_save_body", 1, "`Request.saveTo`, at the path the program gave"),
         ("server.rs", "tondo_rt_http_upload_save", 1, "`Upload.saveTo`, at the path the program gave"),

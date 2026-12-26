@@ -1096,14 +1096,18 @@ pub(crate) fn make_room(path: &str, datagram: bool) -> Result<(), Failure> {
 
 /// Closes a listener or a socket, unless it was, and removes the file of a Unix
 /// one with a name: once, and before it closes, as from then on another may take
-/// the path.
+/// the path. Who closes it at the same time comes back once both are gone.
 fn close_at<T>(open: &Mutex<Option<T>>, endpoint: &Endpoint) {
-    let Some(_closes) = lock(open).take() else { return };
+    let mut open = lock(open);
+    if open.is_none() {
+        return;
+    }
     if let Endpoint::Path(path) = endpoint
         && !path.is_empty()
     {
         let _ = std::fs::remove_file(path);
     }
+    *open = None;
 }
 
 /// The direction of a connection's operations: reading or writing.
@@ -1884,4 +1888,45 @@ pub unsafe extern "C" fn tondo_rt_net_detail(
     region: *mut crate::regions::Region,
 ) -> *mut Str {
     crate::strings::str_in(region, failure_of(object, which).detail.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// Ends once it is told to.
+    struct Slow(mpsc::Sender<()>, mpsc::Receiver<()>);
+
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            self.0.send(()).unwrap();
+            self.1.recv().unwrap();
+        }
+    }
+
+    /// Two tasks close a listener at once: neither comes back while the path is
+    /// in use, as what it does next may be to listen there.
+    #[test]
+    fn a_second_close_waits_for_the_first() {
+        let (ending, ends) = mpsc::channel();
+        let (go, going) = mpsc::channel();
+        let open = Mutex::new(Some(Slow(ending, going)));
+        let endpoint = Endpoint::Path(String::new());
+        std::thread::scope(|scope| {
+            scope.spawn(|| close_at(&open, &endpoint));
+            ends.recv().unwrap();
+            let (back, came_back) = mpsc::channel();
+            let (open, endpoint) = (&open, &endpoint);
+            scope.spawn(move || {
+                close_at(open, endpoint);
+                // Nobody listens once it was seen not to come back early.
+                let _ = back.send(());
+            });
+            let early = came_back.recv_timeout(Duration::from_millis(200)).is_ok();
+            go.send(()).unwrap();
+            assert!(!early, "the second came back before the first had closed it");
+        });
+    }
 }

@@ -1,0 +1,44 @@
+// As a program is told to end, its server takes no more connections, though a
+// cleanup may yet run for some time. Who takes the path of its Unix socket
+// meanwhile keeps it: the server's `stop`, later in that cleanup, removed the
+// file by its path. A program that starts in the place of one that ends does it.
+import std.console
+import std.env
+import std.fs
+import std.http
+import std.net
+import std.process
+import std.time
+
+fn main(): !(fs.FsError | http.HttpError) {
+    let directory = fs.createTemporaryDirectory()?
+    let socket = "{directory}/s"
+    let server = http.App().start(socket: socket)?
+    defer {
+        // Its waits have the time that the `within` gives.
+        let found =
+            within time.seconds(20) {
+                for net.connectUnix(socket).isOk() {
+                    time.sleep(time.milliseconds(1))
+                }
+                match net.listenUnix(socket) {
+                    ok(next) => {
+                        server.stop()
+                        let answers = net.connectUnix(socket).isOk()
+                        next.close()
+                        answers
+                    }
+                    err(_) => false
+                }
+            }
+        console.println("the next one is found: {found}")
+        console.println("the path is left: {fs.exists(socket)}")
+        _ = fs.remove(directory, recursive: true)
+    }
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-exit: 143
+// expect-stdout: the next one is found: ok(true)
+// expect-stdout: the path is left: false
