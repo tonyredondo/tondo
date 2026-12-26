@@ -91,9 +91,13 @@ pub(super) fn wait_pinned(task: *mut Task) {
             deadlock();
         }
     };
+    let native = unsafe { (*task).native };
+    // A call of a thread of C runs on that thread until it first waits
+    // (`tondo_rt_callback`), on the thread's own stack or on one of its own.
+    let calling = kept().calling.load(Ordering::Relaxed);
     {
         let mut queue = queue();
-        queue.pinned.push((task, frame));
+        queue.pinned.push(Pinned { task, frame, works: !native && !calling });
         check(delivers(queue));
     }
     // One worker has no other to run what it waits for: a thread stands in
@@ -101,11 +105,10 @@ pub(super) fn wait_pinned(task: *mut Task) {
     // workers to run what it waits for. Either thread may be one of C's, as
     // that of a call into a library is, which cannot call while it waits.
     let standing_in = exploring().is_some().then(|| stand_in(state));
-    let native = unsafe { (*task).native };
     if native {
         start_workers();
     }
-    let of_c = native || standing_in.is_some() || kept().calling.load(Ordering::Relaxed);
+    let of_c = native || standing_in.is_some() || calling;
     if of_c {
         kept().cannot_call();
     }
@@ -140,7 +143,7 @@ pub(super) fn wait_pinned(task: *mut Task) {
         kept().may_call();
     }
     enter_tondo();
-    queue().pinned.retain(|&(t, _)| t != task);
+    queue().pinned.retain(|pinned| pinned.task != task);
 }
 
 /// Starts a thread that runs the program, with the baton, for a worker

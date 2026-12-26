@@ -21569,3 +21569,20 @@ is something only derived code can write, and `reflect.typeInfo` and
   that holds one would show it by its name alone.
 - To mend it for the types of the library alone was not taken: a type of the
   program that holds one is not `Copy` either.
+
+## A task on a thread of C is no worker at rest
+
+A deadlock is judged by counting the workers at rest, those that sleep and
+those whose task waits below C, against the workers there are. A task called
+by a thread of C and waiting below C waits on that thread, which is no worker.
+Such a task was left out only where it runs on the thread's own stack
+(`native`). In the order of a seed or in a recording it has a stack of its
+own, so it was counted: with the thread that stood in for it asleep, that made
+two at rest of two workers, and `P0013` was said while `main` computed. Where
+the task waits now says whether its thread is a worker.
+
+- Refused: to ask the task whether a thread of C called it. Once it has waited
+  above C a worker runs it, and a wait below C then holds that worker.
+
+`ffi_c_thread_waits_beside_a_computation.to` holds it: every seed tried ended
+in `P0013` before.

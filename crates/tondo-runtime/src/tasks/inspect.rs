@@ -168,7 +168,7 @@ fn living(all: &All) -> Vec<*mut Task> {
 struct Places {
     runners: Vec<&'static Runner>,
     callers: Vec<&'static InC>,
-    pinned: Vec<(*mut Task, usize)>,
+    pinned: Vec<super::Pinned>,
     /// Whether this thread stopped the world. Then the places are all there
     /// are, and a task at none of them has switched out: a thread says its
     /// task's place before it leaves Tondo code (`Runner::task`,
@@ -217,10 +217,10 @@ impl Places {
     fn of(&self, task: *mut Task, bounds: (usize, usize)) -> Option<Place> {
         let stands = self.runner(task).map(|runner| Place::Stands(runner.frame.load(Ordering::SeqCst)));
         let called = self.callers.iter().find_map(|caller| caller.calls_on(bounds).next());
-        let waits = |&&(pinned, _): &&(*mut Task, usize)| {
-            pinned == task && (self.stopped || unsafe { (*task).state.load(Ordering::Acquire) } == PINNED)
+        let waits = |pinned: &&super::Pinned| {
+            pinned.task == task && (self.stopped || unsafe { (*task).state.load(Ordering::Acquire) } == PINNED)
         };
-        let waits = self.pinned.iter().find(waits).map(|&(_, frame)| Place::Waits(frame));
+        let waits = self.pinned.iter().find(waits).map(|pinned| Place::Waits(pinned.frame));
         [stands, called.map(|(frame, from)| Place::InC(frame, from)), waits]
             .into_iter()
             .flatten()

@@ -32,13 +32,13 @@ pub(crate) fn stand_still(until: Instant) -> bool {
 
 /// The workers at rest: asleep, in the network's wait, or waiting with
 /// their task pinned to them. A task notified and about to wake on its
-/// thread is running, and one pinned to the thread of C that called
-/// (`native`) waits on no worker.
+/// thread is running, and one pinned to the thread of C that called waits
+/// on no worker.
 pub(super) fn at_rest(queue: &Queue) -> usize {
     let pinned = queue
         .pinned
         .iter()
-        .filter(|&&(task, _)| unsafe { !(*task).native && (*task).state.load(Ordering::Acquire) == PINNED });
+        .filter(|pinned| pinned.works && unsafe { (*pinned.task).state.load(Ordering::Acquire) } == PINNED);
     queue.idle + usize::from(queue.polling) + pinned.count()
 }
 
@@ -89,7 +89,7 @@ fn stands(queue: &mut Queue, running: usize, until: Option<Instant>) -> Stalled 
         // that may call back.
         may_call_back(thread_ids)
             || crate::http::drives()
-            || queue.pinned.iter().any(|&(task, _)| unsafe { (*task).state.load(Ordering::Acquire) } != PINNED)
+            || queue.pinned.iter().any(|pinned| unsafe { (*pinned.task).state.load(Ordering::Acquire) } != PINNED)
     };
     // In a replay the threads of C get to their calls at other times than in the
     // run, so this may look where the run did not, as its other thread had yet
@@ -1114,8 +1114,8 @@ pub(super) unsafe fn waiting_at(task: *mut Task) -> String {
         } else if (*task).state.load(Ordering::Acquire) == PARKED {
             parked_walk(task).collect()
         } else {
-            let pinned = queue().pinned.iter().find(|&&(pinned, _)| pinned == task).copied();
-            let (Some((_, frame)), Some(stack)) = (pinned, (*task).stack.as_ref()) else {
+            let pinned = queue().pinned.iter().find(|pinned| pinned.task == task).copied();
+            let (Some(Pinned { frame, .. }), Some(stack)) = (pinned, (*task).stack.as_ref()) else {
                 return "\nTITLE: a call to C".into();
             };
             let bounds = (stack.base as usize + GUARD, stack.top() as usize);
