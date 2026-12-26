@@ -900,7 +900,7 @@ fn with_conditions(
                 let failed = conditions.iter().filter_map(|c| Some((c, c.failed.as_ref()?)));
                 let told = failed.map(|(c, why)| {
                     let (file, line, text) = (&c.file, c.line, &c.text);
-                    format!("the breakpoint at {file}:{line} does not stop in the new code, as its condition `{text}` does not compile for it: {why}")
+                    format!("the breakpoint at {file}:{line} does not stop where the code of its line changed, as its condition `{text}` does not compile now: {why}")
                 });
                 reloaded.conditions = told.collect();
                 return Ok(*reloaded);
@@ -1147,7 +1147,8 @@ fn compiled(
 }
 
 /// Why the code the debugger wrote did not compile: the compiler's errors,
-/// without the places in it, which the user did not write.
+/// without the places in it, which the user did not write, nor the warnings of
+/// the files beside it.
 fn told(refused: Refused) -> String {
     let text = match &refused {
         Refused::Diagnostics(text) => text,
@@ -1158,7 +1159,14 @@ fn told(refused: Refused) -> String {
         line.starts_with("-->")
             || line.split_once('|').is_some_and(|(n, _)| n.trim().chars().all(|c| c.is_ascii_digit()))
     };
-    text.lines().filter(|line| !place(line)).collect::<Vec<_>>().join("\n")
+    let mut warns = false;
+    let said = text.lines().filter(|line| {
+        if line.starts_with("warning") || line.starts_with("error") {
+            warns = line.starts_with("warning");
+        }
+        !warns && !place(line)
+    });
+    said.collect::<Vec<_>>().join("\n")
 }
 
 /// The condition of the breakpoint a `break` answered with, in a live

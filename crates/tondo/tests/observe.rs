@@ -5210,11 +5210,14 @@ fn a_reload_brings_the_conditions_of_breakpoints() {
     said(&mut adapter, "version 4:");
     // A condition that no longer compiles is told, and the other goes in.
     set(&mut adapter, both);
-    let broken = source.replace("asks", "wants").replace("    unasked + 0\n", "    unasked + 1 - 1\n");
+    let mut broken = source.replace("asks", "wants").replace("    unasked + 0\n", "    unasked + 1 - 1\n");
+    // With a warning, which is no reason of the condition's.
+    broken.push_str("\nfn warned() {\n    let spare = 1\n}\n");
     write(5, &broken);
     let answer = told(reload(&[]));
-    assert!(answer.contains("asked.to:21 does not stop in the new code"), "{answer}");
-    assert!(answer.contains("unknown name `asks`") && !answer.contains("asked.to:22"), "{answer}");
+    assert!(answer.contains("asked.to:21 does not stop where the code of its line changed"), "{answer}");
+    assert!(answer.contains("does not compile now: error[") && answer.contains("unknown name `asks`"), "{answer}");
+    assert!(!answer.contains("asked.to:22"), "{answer}");
     // It is back, and the function of its line as it was: it stops there.
     write(6, &broken.replace("wants", "asks").replace("    false\n", "    true\n"));
     adapter.ask("reload", json!({}));
