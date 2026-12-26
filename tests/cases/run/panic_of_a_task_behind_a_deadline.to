@@ -3,24 +3,26 @@
 // `recover` is around, so that panic ends the program (language 15.9), as with
 // no deadline. Before, it was told as suppressed and the program went on.
 import std.console
-import std.sync
 import std.time
 
 fn soon(): time.Duration {
     time.milliseconds(30)
 }
 
-// Computes until it is told to, with no wait that a cancel would end.
-fn onCue(why: String, now: sync.Atomic[Bool]) {
-    for not now.load() {}
+fn fails(why: String) {
     panic(why)
+}
+
+// Panics once it is cancelled, as it ends.
+fn cleans(why: String) {
+    defer fails(why)
+    time.sleep(time.hours(1))
 }
 
 // The deadline's cleanup finds the panic of `job`, which it cancels and waits
 // for.
-fn waits(job: Join[Unit], now: sync.Atomic[Bool]) {
+fn waits(job: Join[Unit]) {
     defer {
-        now.store(true)
         job.wait()
         console.println("not here: the wait gave a value")
     }
@@ -28,8 +30,8 @@ fn waits(job: Join[Unit], now: sync.Atomic[Bool]) {
 }
 
 // A job whose `Join` leaves the `recover` it was started in.
-fn escaped(why: String, now: sync.Atomic[Bool]): Join[Unit] {
-    match recover { spawn onCue(why, now) } {
+fn escaped(why: String): Join[Unit] {
+    match recover { spawn cleans(why) } {
         ok(job) => job
         err(p) => p.resume()
     }
@@ -37,9 +39,8 @@ fn escaped(why: String, now: sync.Atomic[Bool]): Join[Unit] {
 
 fn main() {
     defer console.println("the defer of main")
-    let now = sync.Atomic(false)
-    let job = escaped("found by the cleanup", now)
-    let done = within soon() { waits(job, now) }
+    let job = escaped("found by the cleanup")
+    let done = within soon() { waits(job) }
     console.println("not here: {done.isOk()}")
 }
 

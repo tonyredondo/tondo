@@ -4,7 +4,6 @@
 // of a block around the `within` goes on to the `recover` of that block, past
 // those inside it. Before, both were told as suppressed and lost.
 import std.console
-import std.sync
 import std.tasks
 import std.time
 
@@ -19,9 +18,8 @@ fn soon(): time.Duration {
     time.milliseconds(30)
 }
 
-// Computes until it is told to, with no wait that a cancel would end.
-fn onCue(why: String, now: sync.Atomic[Bool]) {
-    for not now.load() {}
+fn onCue(why: String, told: Receiver[Unit]) {
+    _ = told.receive()
     panic(why)
 }
 
@@ -38,15 +36,15 @@ fn hasEnded(limit: tasks.Limit) {
 
 // The cleanup of the deadline: the job panics and ends, and then its panic is
 // found.
-fn ends(now: sync.Atomic[Bool], limit: tasks.Limit) {
+fn ends(go: Sender[Unit], limit: tasks.Limit) {
     let ended = spawn hasEnded(limit)
-    now.store(true)
+    go.send(())
     ended.cancel()
 }
 
-fn waits(job: Join[Unit], now: sync.Atomic[Bool], limit: tasks.Limit) {
+fn waits(job: Join[Unit], go: Sender[Unit], limit: tasks.Limit) {
     defer {
-        ends(now, limit)
+        ends(go, limit)
         job.wait()
         console.println("not here: the wait gave a value")
     }
@@ -65,8 +63,8 @@ fn cleans(job: Join[Unit]) {
 }
 
 // A job whose `Join` leaves the `recover` it was started in.
-fn escaped(why: String, now: sync.Atomic[Bool], limit: tasks.Limit): Join[Unit] {
-    match recover { within limit { spawn onCue(why, now) } } {
+fn escaped(why: String, told: Receiver[Unit], limit: tasks.Limit): Join[Unit] {
+    match recover { within limit { spawn onCue(why, told) } } {
         ok(job) => job
         err(p) => p.resume()
     }
@@ -76,9 +74,10 @@ fn main() {
     tells(
         "own recover",
         recover {
-            let (now, limit) = (sync.Atomic(false), tasks.limit(1))
-            let job = escaped("let go of in the cleanup", now, limit)
-            now.store(true)
+            let (go, told) = channel[Unit](1)
+            let limit = tasks.limit(1)
+            let job = escaped("let go of in the cleanup", told, limit)
+            go.send(())
             within limit { (spawn noop()).wait() }
             let done = within soon() { cleans(job) }
             console.println("the deadline went on: {done.isOk()}")
@@ -87,11 +86,12 @@ fn main() {
     tells(
         "outer",
         recover {
-            let (now, limit) = (sync.Atomic(false), tasks.limit(1))
-            let job = within limit { spawn onCue("of the outer block", now) }
+            let (go, told) = channel[Unit](1)
+            let limit = tasks.limit(1)
+            let job = within limit { spawn onCue("of the outer block", told) }
             _ =
                 within soon() {
-                    _ = recover { waits(job, now, limit) }
+                    _ = recover { waits(job, go, limit) }
                     console.println("not here: after the inner recover")
                 }
         },
