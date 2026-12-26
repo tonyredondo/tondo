@@ -3498,6 +3498,7 @@ pub trait Reflect {
     fn reflectElements(self): Array[Value]?
     fn reflectEntries(self): Array[(Value, Value)]?
     fn reflectVariant(self): String?
+    fn reflectUnderlying(self): Value?   // none unless the type is a newtype
     fn reflectCall(self, method: String, args: Array[Value]): Value ! ReflectError
     fn reflectCallMut(mut self, method: String, args: Array[Value]): Value ! ReflectError
     fn reflectShow(self, nested: Bool): String
