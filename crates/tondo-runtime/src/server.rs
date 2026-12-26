@@ -42,8 +42,9 @@ struct Server {
     tls: Option<tokio_rustls::TlsAcceptor>,
     limits: Limits,
     life: Option<Arc<Life>>,
-    /// The file of a server on a Unix socket, which goes when it stops.
-    socket: Option<String>,
+    /// The file of a server on a Unix socket, which goes when it stops: once,
+    /// as another server may take the path from then on.
+    socket: Mutex<Option<String>>,
 }
 
 /// Where a server is in its life, and how many connections it has open, a
@@ -93,11 +94,17 @@ impl Drop for Counted {
     }
 }
 
-impl Drop for Server {
-    fn drop(&mut self) {
-        if let Some(path) = &self.socket {
+impl Server {
+    fn remove_socket(&self) {
+        if let Some(path) = lock(&self.socket).take() {
             let _ = std::fs::remove_file(path);
         }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.remove_socket();
     }
 }
 
@@ -910,7 +917,7 @@ fn failed(message: String) -> *mut NativeObject {
         tls: None,
         limits: Limits::of(0, 0, [0; 3]),
         life: None,
-        socket: None,
+        socket: Mutex::new(None),
     })
 }
 
@@ -935,7 +942,7 @@ fn started(
         tls,
         limits,
         life: Some(life),
-        socket,
+        socket: Mutex::new(socket),
     })
 }
 
@@ -1621,6 +1628,8 @@ pub extern "C" fn tondo_rt_http_server_address(
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_server_stop(server: *mut NativeObject, grace: i64) {
     let Some(server) = native::get::<Server>(server) else { return };
+    // Before its listener, whose end lets another server take the path.
+    server.remove_socket();
     if let Some(life) = server.life.clone() {
         let mut closed = false;
         let draining = life.phase.send_if_modified(|phase| {
@@ -1644,9 +1653,6 @@ pub extern "C" fn tondo_rt_http_server_stop(server: *mut NativeObject, grace: i6
                 life.close();
             });
         }
-    }
-    if let Some(path) = &server.socket {
-        let _ = std::fs::remove_file(path);
     }
 }
 

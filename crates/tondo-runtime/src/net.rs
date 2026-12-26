@@ -1094,8 +1094,11 @@ pub(crate) fn make_room(path: &str, datagram: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Removes the file of a Unix socket with a name.
-fn unlink(endpoint: &Endpoint) {
+/// Closes a listener or a socket, unless it was, and removes the file of a Unix
+/// one with a name: once, and before it closes, as from then on another may take
+/// the path.
+fn close_at<T>(open: &Mutex<Option<T>>, endpoint: &Endpoint) {
+    let Some(_closes) = lock(open).take() else { return };
     if let Endpoint::Path(path) = endpoint
         && !path.is_empty()
     {
@@ -1275,7 +1278,7 @@ struct Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        unlink(&self.local);
+        close_at(&self.listener, &self.local);
     }
 }
 
@@ -1463,14 +1466,12 @@ pub unsafe extern "C" fn tondo_rt_net_accept(
 pub unsafe extern "C" fn tondo_rt_net_stop(object: *mut NativeObject) {
     match native::get::<Net>(object) {
         Some(Net::Listener(listener)) => {
-            lock(&listener.listener).take();
+            close_at(&listener.listener, &listener.local);
             listener.closed.send_replace(true);
-            unlink(&listener.local);
         }
         Some(Net::Socket(socket)) => {
-            lock(&socket.socket).take();
+            close_at(&socket.socket, &socket.local);
             socket.closed.send_replace(true);
-            unlink(&socket.local);
         }
         _ => {}
     }
@@ -1490,7 +1491,7 @@ struct Socket {
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        unlink(&self.local);
+        close_at(&self.socket, &self.local);
     }
 }
 

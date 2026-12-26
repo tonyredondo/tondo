@@ -20926,3 +20926,28 @@ Refused:
   30,000 million cycles inlined, and 100 million as a call.
 - **To count all of a function's values.** Many small ones share their places in
   the frame, or live in registers, so the sum says little.
+
+## What closed removes its Unix socket once
+
+A server of `http`, a listener and a socket of datagrams on a path remove their
+file as they close, and closed again, or let go of afterwards, they removed
+whatever was at the path by then. A program that closed one and opened another
+there lost the file of the second, which went on listening where no client could
+find it: 320 times of 400 with a server that another task waited for, whose
+`wait` stops it again as it ends, and every time with a listener or a socket of
+datagrams closed twice.
+
+What tells its own file from another's is that it closes only once: whoever takes
+the listener out of its place removes the file, and nobody does after. The file
+goes before the listener closes: while it is there somebody answers at it, so
+that nobody else takes the path (`net::make_room` refuses it), and once it is
+gone the path is another's and is not touched again. A `stop` of a server
+removes its file in the same way (`Server::remove_socket`).
+
+Refused: to compare the inode and the device of the file with those it had when
+it was bound. It would also tell a file that another program put there while
+this one listened, after removing ours, but the look and the removal are two
+steps, between which the file may change, and a number of an inode is used again
+as soon as it is free. The path alone, as before, tells nothing.
+
+unix_socket_of_the_next.to has the three, closed twice and let go of late.

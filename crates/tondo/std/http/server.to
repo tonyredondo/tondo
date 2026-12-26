@@ -191,12 +191,10 @@ pub fn Server.url(self): String {
 /// server.wait()
 /// ```
 pub fn Server.wait(self, grace: __time.Duration = __time.seconds(30)) {
-    var stopped = false
     let asked = httpNative.signalsAsked()
     defer {
-        if not stopped {
-            httpNative.serverStop(self.native, 0)
-        }
+        // Nothing, where it stopped by itself.
+        httpNative.serverStop(self.native, 0)
         // Cancelled as it drains, or as a signal comes, it ends the program too.
         endAsked(asked)
     }
@@ -209,7 +207,6 @@ pub fn Server.wait(self, grace: __time.Duration = __time.seconds(30)) {
         }
         self.ended.receive() => {}
     }
-    stopped = true
     endAsked(asked)
 }
 

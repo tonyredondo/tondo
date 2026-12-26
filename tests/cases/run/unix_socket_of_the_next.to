@@ -1,0 +1,74 @@
+// What closed takes away its own Unix socket, and not that of whoever took the
+// path after it: a server, a listener and a socket of datagrams. Closed again,
+// as the `wait` of a server in another task did as it ended, or let go of once
+// closed, each removed the file by its path, and no client found the next one.
+import std.console
+import std.fs
+import std.http
+import std.net
+import std.path
+
+fn servers(socket: String): Bool ! http.HttpError {
+    let app = http.App()
+    let first = app.start(socket: socket)?
+    let waits = spawn first.wait()
+    first.stop()
+    let second = app.start(socket: socket)?
+    waits.wait()
+    first.stop()
+    let answers = net.connectUnix(socket).isOk()
+    second.stop()
+    answers
+}
+
+/// Let go of as this returns, once closed, with the next one there.
+fn listener(socket: String): net.Listener ! net.NetError {
+    let first = net.listenUnix(socket)?
+    first.close()
+    net.listenUnix(socket)?
+}
+
+fn listeners(socket: String): Bool ! net.NetError {
+    let second = listener(socket)?
+    let left = net.connectUnix(socket).isOk()
+    second.close()
+    let third = net.listenUnix(socket)?
+    second.close()
+    let closed = net.connectUnix(socket).isOk()
+    third.close()
+    left and closed
+}
+
+fn datagram(socket: String): net.Socket ! net.NetError {
+    let first = net.bindUnix(socket)?
+    first.close()
+    net.bindUnix(socket)?
+}
+
+fn datagrams(socket: String): Bool ! net.NetError {
+    let second = datagram(socket)?
+    let left = fs.exists(socket)
+    second.close()
+    let third = net.bindUnix(socket)?
+    second.close()
+    let closed = fs.exists(socket)
+    third.close()
+    left and closed
+}
+
+fn main(): !(fs.FsError | http.HttpError | net.NetError) {
+    let directory = fs.createTemporaryDirectory()?
+    defer {
+        _ = fs.remove(directory, recursive: true)
+    }
+    let socket = path.join(directory, "socket")
+    var found = [0, 0, 0]
+    for _ in 0..20 {
+        found[0] += if servers(socket)? { 1 } else { 0 }
+        found[1] += if listeners(socket)? { 1 } else { 0 }
+        found[2] += if datagrams(socket)? { 1 } else { 0 }
+    }
+    console.println("found {found}, left: {fs.exists(socket)}")
+}
+
+// expect-stdout: found [20, 20, 20], left: false
