@@ -878,21 +878,25 @@ fn reads_dumps_sources_and_a_running_program() {
 /// and is not taken for it: each command then had the message before it.
 #[test]
 fn what_a_logpoint_says_is_no_answer_to_a_command() {
-    let turns = "import std.time\n\nfn main() {\n    var turns = 0\n    for {\n        turns += 1\n        \
+    let turns = "import std.console\nimport std.time\n\nfn main() {\n    console.println(\"ready\")\n    var turns = 0\n    for {\n        turns += 1\n        \
                  time.sleep(time.milliseconds(1))\n    }\n}\n";
     let dir = project("mcp-logged", &[("turns.to", turns)]);
     let tondo = env!("CARGO_BIN_EXE_tondo");
     let built = common::command(tondo).args(["build", "--debug", "turns.to"]).current_dir(&dir).output().unwrap();
     assert!(built.status.success(), "{built:?}");
     // Ended with the test, however it ends.
-    let program = common::Group::start(common::command(dir.join("turns")).env("TONDO_DIAGNOSTICS", "1"));
+    let mut command = common::command(dir.join("turns"));
+    let mut program = common::Group::start(command.env("TONDO_DIAGNOSTICS", "1").stdout(std::process::Stdio::piped()));
+    // It serves the tools from before `main`, which says that it runs.
+    let mut line = String::new();
+    BufReader::new(program.child.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let mut agent = Agent::start(&dir);
     let (started, _) = agent.call("debug_start", json!({ "target": program.child.id().to_string() }));
     let mut debug = |command: &str| -> Vec<Value> {
         let (said, _) = agent.call("debug", json!({ "session": started["session"], "command": command }));
         said["said"].as_array().unwrap().clone()
     };
-    let set = debug("break turns.to:7 log at {turns}");
+    let set = debug("break turns.to:9 log at {turns}");
     assert!(set.last().unwrap()["breakpoint"].is_object(), "{set:?}");
     // Until it logged between two of them, which no command waits for.
     common::until("a message between two commands", || {
