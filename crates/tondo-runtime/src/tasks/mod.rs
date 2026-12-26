@@ -488,7 +488,7 @@ struct Pinned {
     task: *mut Task,
     /// The frame it waits in.
     frame: usize,
-    /// Its thread is a worker, and not one of C's in a call.
+    /// Its thread is a worker, or counts as one (`at_rest`).
     works: bool,
 }
 

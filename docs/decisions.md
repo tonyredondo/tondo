@@ -21581,8 +21581,12 @@ own, so it was counted: with the thread that stood in for it asleep, that made
 two at rest of two workers, and `P0013` was said while `main` computed. Where
 the task waits now says whether its thread is a worker.
 
+- **In a library such a task counts, as before.** Its queue begins with a worker
+  that no thread is until something spawns, and the count serves only to deliver
+  what a call printed before it waits, as no deadlock is judged there.
 - Refused: to ask the task whether a thread of C called it. Once it has waited
   above C a worker runs it, and a wait below C then holds that worker.
 
 `ffi_c_thread_waits_beside_a_computation.to` holds it: every seed tried ended
-in `P0013` before.
+in `P0013` before. `a_call_that_waits_below_c_delivers_what_it_printed` holds the
+library.

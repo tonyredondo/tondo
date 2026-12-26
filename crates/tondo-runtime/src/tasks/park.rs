@@ -95,9 +95,12 @@ pub(super) fn wait_pinned(task: *mut Task) {
     // A call of a thread of C runs on that thread until it first waits
     // (`tondo_rt_callback`), on the thread's own stack or on one of its own.
     let calling = kept().calling.load(Ordering::Relaxed);
+    // In a library, which judges no deadlock, the call stands for the worker
+    // that is counted and may not be there yet: what it printed is delivered.
+    let works = !native && (!calling || crate::library());
     {
         let mut queue = queue();
-        queue.pinned.push(Pinned { task, frame, works: !native && !calling });
+        queue.pinned.push(Pinned { task, frame, works });
         check(delivers(queue));
     }
     // One worker has no other to run what it waits for: a thread stands in

@@ -33,7 +33,7 @@ pub(crate) fn stand_still(until: Instant) -> bool {
 /// The workers at rest: asleep, in the network's wait, or waiting with
 /// their task pinned to them. A task notified and about to wake on its
 /// thread is running, and one pinned to the thread of C that called waits
-/// on no worker.
+/// on no worker, but in a library.
 pub(super) fn at_rest(queue: &Queue) -> usize {
     let pinned = queue
         .pinned

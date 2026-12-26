@@ -1840,29 +1840,115 @@ int main(int argc, char **argv) {
 }
 "#;
 
+/// Builds the library `name` and its host, which calls it to print a question
+/// and wait, and reads the question before it lets the host have the answer.
+fn question_is_read_while_the_call_waits(name: &str, source: &str, asks: &str, after: &str, orders: &[Option<&str>]) {
+    let dir = project(name, source);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("asks.c"), asks).unwrap();
+    let compiled = common::command("cc").args(["asks.c", "-o", "asks", "-pthread"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(format!("out/lib{name}.{}", if cfg!(target_os = "macos") { "dylib" } else { "so" }));
+    let said = dir.join("said");
+    for order in orders {
+        let mut host = common::command(dir.join("asks"));
+        host.arg(&shared).envs(order.map(|seed| ("TONDO_RT_SCHEDULE", seed)));
+        host.stdin(Stdio::piped()).stdout(std::fs::File::create(&said).unwrap()).stderr(Stdio::piped());
+        let host = common::Started::new(host.spawn().unwrap());
+        let says = |text: &str| std::fs::read_to_string(&said).unwrap() == text;
+        let what = format!("the question of a call that waits, in the order {order:?}");
+        common::until(&what, || says("who is there?\n").then_some(()));
+        let mut host = host.take();
+        host.stdin.take().unwrap().write_all(b"a friend\n").unwrap();
+        let run = common::ended(host, "a host whose call waits");
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        assert!(says(&format!("who is there?\n{after}\n")));
+    }
+}
+
 /// What a call of a library prints before it waits is delivered while it
 /// waits, with every worker at rest and nobody else to look: the answer comes
 /// only once the question was read.
 #[test]
 fn a_call_that_waits_delivers_what_it_printed() {
-    let dir = project("asker", ASKER);
-    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
-    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    std::fs::write(dir.join("asks.c"), ASKS).unwrap();
-    let compiled = common::command("cc").args(["asks.c", "-o", "asks"]).current_dir(&dir).output().unwrap();
-    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
-    let shared = dir.join(if cfg!(target_os = "macos") { "out/libasker.dylib" } else { "out/libasker.so" });
-    let said = dir.join("said");
-    let mut host = common::command(dir.join("asks"));
-    host.arg(&shared).stdin(Stdio::piped()).stdout(std::fs::File::create(&said).unwrap()).stderr(Stdio::piped());
-    let host = common::Started::new(host.spawn().unwrap());
-    let says = |text: &str| std::fs::read_to_string(&said).unwrap() == text;
-    common::until("the question of a call that waits", || says("who is there?\n").then_some(()));
-    let mut host = host.take();
-    host.stdin.take().unwrap().write_all(b"a friend\n").unwrap();
-    let run = common::ended(host, "a host whose call waits");
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
-    assert!(says("who is there?\nit is a friend\n"));
+    question_is_read_while_the_call_waits("asker", ASKER, ASKS, "it is a friend", &[None]);
+}
+
+const SORTER: &str = r#"import std.console
+import std.ffi
+import std.sync
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+context Meet = {
+    barrier: sync.Barrier = sync.Barrier(2)
+}
+
+pub extern fn sorter_meet(): Pointer[ffi.Void] {
+    ffi.context(sync.Barrier(2))
+}
+
+unsafe fn meets(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    _ = Meet.barrier.wait()
+    0
+}
+
+/// Prints and waits below C, on the host's thread, for the other call.
+pub extern fn sorter_ask(meet: Pointer[ffi.Void]) {
+    with Meet { barrier: unsafe { ffi.fromContext[sync.Barrier](meet) } }
+    console.println("who is there?")
+    unsafe {
+        let values = ffi.allocate[Int](2)
+        values.write(1)
+        values.offset(1).write(2)
+        qsort(values.cast[ffi.Void](), 2u64, 8u64, meets)
+        ffi.free(values)
+    }
+    console.println("somebody")
+}
+
+pub extern fn sorter_answer(meet: Pointer[ffi.Void]) {
+    let barrier = unsafe { ffi.fromContext[sync.Barrier](meet) }
+    _ = barrier.wait()
+}
+"#;
+
+const SORTS: &str = r#"#include <dlfcn.h>
+#include <pthread.h>
+#include <stdio.h>
+
+static void *library, *meet;
+
+static void *answers(void *argument) {
+    char line[64];
+    if (fgets(line, sizeof line, stdin)) ((void (*)(void *))dlsym(library, "sorter_answer"))(meet);
+    return argument;
+}
+
+int main(int argc, char **argv) {
+    library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    meet = ((void *(*)(void))dlsym(library, "sorter_meet"))();
+    pthread_t other;
+    pthread_create(&other, NULL, answers, NULL);
+    ((void (*)(void *))dlsym(library, "sorter_ask"))(meet);
+    pthread_join(other, NULL);
+    ((void (*)(void))dlsym(library, "sorter_stop"))();
+    return 0;
+}
+"#;
+
+/// So is what a call prints that waits below C, on its host's thread, in a
+/// library that has spawned nothing and has no worker yet.
+#[test]
+fn a_call_that_waits_below_c_delivers_what_it_printed() {
+    let orders = [None, Some("1"), Some("3")];
+    question_is_read_while_the_call_waits("sorter", SORTER, SORTS, "somebody", &orders);
 }
 
 const LINES: &str = r#"import std.console
