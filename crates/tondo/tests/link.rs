@@ -264,3 +264,155 @@ fn a_c_library_may_read_libc_variables() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "to stdout\nfrom Tondo\n");
     assert_eq!(String::from_utf8_lossy(&run.stderr), "to stderr\n");
 }
+
+/// Variables of libc's, and of a library of the test's own, that have several
+/// names: C reads each by one, directly, and the library by another. Those of
+/// the test's own are weak but for one, as libc's are: GNU's linker finds no
+/// other names.
+const ALIASES: &str = r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+extern char **environ, **__environ;
+extern int first, second;
+extern const char *told[3];
+extern long limit;
+void library_sets(int value);
+int library_reads(void);
+int library_words(void);
+
+void reads(void) {
+    setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1);
+    tzset();
+    volatile double below = -0.5;
+    volatile double gamma = lgamma(below);
+    (void)gamma;
+    printf("one environ %d, set %d\n", &environ == &__environ, environ != NULL && environ[0] != NULL);
+    printf("timezone %ld daylight %d tzname %s signgam %d\n", timezone, daylight, tzname[0], signgam);
+    printf("program %d\n", strstr(program_invocation_name, "aliases") != NULL);
+    printf("one of ours %d, starts as %d and %s", &first == &second, first, told[0] ? told[0] : "nothing");
+    library_sets(5);
+    printf(", set to %d %d", first, second);
+    first = 7;
+    printf(", and %d for the library, told %s\n", library_reads(), told[2]);
+    printf("limit %ld after %d word\n", limit, library_words());
+    fflush(stdout);
+}
+"#;
+
+/// A later one, as `LATER` makes it, has only the names that C says. The mark
+/// of a table's end, of no size, is where the next variable is.
+const ALIASED: &str = r#"#ifdef LATER
+int first = 1;
+extern int second __attribute__((weak, alias("first")));
+const char *told[3] = { "a", "b", "c" };
+#else
+int actual = 1;
+extern int first __attribute__((weak, alias("actual")));
+extern int second __attribute__((weak, alias("actual")));
+const char *names[3] = { "a", "b", "c" };
+extern const char *told[3] __attribute__((weak, alias("names")));
+#define first actual
+#define told names
+#endif
+
+__asm__(".pushsection .data\n.balign 8\n"
+        ".globl words\n.type words, %object\n.size words, 8\nwords: .quad 1\n"
+        ".globl words_end\n.type words_end, %object\n.size words_end, 0\nwords_end:\n"
+        ".globl limit\n.type limit, %object\n.size limit, 8\nlimit: .quad 9\n"
+        ".popsection\n");
+extern long words[], words_end[];
+
+void library_sets(int value) {
+    first = value;
+    told[2] = "it";
+}
+
+int library_reads(void) {
+    return first;
+}
+
+int library_words(void) {
+    return words_end - words;
+}
+"#;
+
+/// A shared library's variable that has several names is one in the program
+/// too, whichever of them the C that reads it directly says: with a copy of
+/// `environ` alone, libc went on with its own `__environ`, and the program had
+/// no environment nor gave its children one. By the system's linker too.
+#[test]
+fn a_copied_variable_has_all_its_names() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("link_aliases");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("reads.c"), ALIASES).unwrap();
+    std::fs::write(dir.join("aliased.c"), ALIASED).unwrap();
+    let manifest = format!(
+        "[package]\nname = \"aliases\"\n\n[native]\nlibraries = [\"{0}/libreads.a\", \"{0}/libaliased.so\", \"m\"]\n",
+        dir.display()
+    );
+    std::fs::write(dir.join("tondo.toml"), manifest).unwrap();
+    let program = r#"import std.console
+import std.env
+import std.process
+
+extern fn reads()
+
+fn main() {
+    unsafe { reads() }
+    console.println("Tondo has {env.get("OF_THE_TEST") ?? "none"}")
+    _ = process.command("sh", "-c", "echo its child has $OF_THE_TEST").run()
+}
+"#;
+    std::fs::write(dir.join("src/main.to"), program).unwrap();
+    let make = |arguments: &[&str]| {
+        let made = common::command(arguments[0]).args(&arguments[1..]).current_dir(&dir).output().unwrap();
+        assert!(made.status.success(), "{arguments:?}: {}", String::from_utf8_lossy(&made.stderr));
+    };
+    for system in [false, true] {
+        // C for an executable reaches a variable directly; on arm64 only that
+        // of one with a fixed address does, which GNU's linker takes in no other.
+        let direct = if cfg!(target_arch = "aarch64") && !system { "-fno-pie" } else { "-fpie" };
+        make(&["cc", "-O1", direct, "-c", "reads.c", "-o", "reads.o"]);
+        make(&["ar", "rcs", "libreads.a", "reads.o"]);
+        make(&["cc", "-O1", "-shared", "-fPIC", "aliased.c", "-o", "libaliased.so"]);
+        let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+        let _ = std::fs::remove_file(dir.join("aliases"));
+        build.args(["build", ".", "--output", "aliases"]).current_dir(&dir);
+        if system {
+            build.env("TONDO_CC", "cc");
+        }
+        let built = build.output().unwrap();
+        assert!(built.status.success(), "by cc {system}: {}", String::from_utf8_lossy(&built.stderr));
+        for later in [false, true] {
+            if later && system {
+                // GNU's makes the copy by the library's own name, and the
+                // program does not start without it.
+                continue;
+            }
+            if later {
+                make(&["cc", "-O1", "-shared", "-fPIC", "-DLATER", "aliased.c", "-o", "libaliased.so"]);
+            }
+            let run = common::command(dir.join("aliases")).env("OF_THE_TEST", "it").output().unwrap();
+            let expected = "one environ 1, set 1\n\
+                            timezone 18000 daylight 1 tzname EST signgam -1\n\
+                            program 1\n\
+                            one of ours 1, starts as 1 and a, set to 5 5, and 7 for the library, told it\n\
+                            limit 9 after 1 word\n\
+                            Tondo has it\n\
+                            its child has it\n";
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout),
+                expected,
+                "by cc {system}, a later library {later}: {:?} {}",
+                run.status,
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
+    }
+}

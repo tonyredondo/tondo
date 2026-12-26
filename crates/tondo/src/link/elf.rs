@@ -494,8 +494,10 @@ struct Global<'a> {
     common: u64,
     /// A shared library's variable that code reaches directly, as a C
     /// compiler writes `stdout` without the GOT: the executable holds a
-    /// copy, which the loader fills (`R_*_COPY`) and every use binds to.
-    copied: bool,
+    /// copy, which the loader fills (`R_*_COPY`) and every use binds to. The
+    /// library's other names for it are of the same copy, `__environ` as
+    /// `environ`: this is the one that the copy is made by.
+    copied: Option<usize>,
 }
 
 /// A symbol of a shared library: its kind, and its default version.
@@ -505,6 +507,8 @@ struct Export<'a> {
     version: Option<&'a [u8]>,
     /// Its bytes, which a copy of a variable in the executable takes.
     size: u64,
+    /// Its section and address, which every name of one variable has.
+    place: (u16, u64),
 }
 
 struct Library<'a> {
@@ -686,7 +690,7 @@ impl<'a> Linker<'a> {
             plt: None,
             dynsym: None,
             common: 0,
-            copied: false,
+            copied: None,
         })
     }
 
@@ -813,8 +817,7 @@ impl<'a> Linker<'a> {
                 self.bounded.insert(section);
                 continue;
             }
-            let found = self.libraries.iter().position(|l| l.exports.contains_key(name));
-            match found {
+            match self.exporter(name) {
                 Some(library) => {
                     self.globals[id].def = Def::Shared { library: library as u32 };
                 }
@@ -1057,9 +1060,8 @@ impl<'a> Linker<'a> {
                         // holds a copy of it. A library reaches its own
                         // through the GOT, as code built for one does.
                         _ if shared && !self.library && self.variable(target) => {
-                            self.import(target);
                             let Target::Global(id) = target else { continue };
-                            self.globals[id].copied = true;
+                            self.copy(id);
                         }
                         _ if shared => {
                             // A call, or the address of a function: its PLT entry.
@@ -1102,6 +1104,54 @@ impl<'a> Linker<'a> {
         let Def::Shared { library } = self.globals[id].def else { return false };
         let export = self.libraries[library as usize].exports[self.globals[id].name];
         export.kind == STT_OBJECT && export.size > 0
+    }
+
+    /// The library that the loader finds `name` in: the first that has it.
+    fn exporter(&self, name: &[u8]) -> Option<usize> {
+        self.libraries.iter().position(|l| l.exports.contains_key(name))
+    }
+
+    /// Makes a shared library's variable the executable's copy of it, under
+    /// every name that the library has for it: its own code may read it by
+    /// another, as libc reads `__environ` where a program says `environ`.
+    fn copy(&mut self, id: usize) {
+        let Def::Shared { library } = self.globals[id].def else { return };
+        if self.globals[id].copied.is_some() {
+            return;
+        }
+        let exports = &self.libraries[library as usize].exports;
+        let said = self.globals[id].name;
+        let place = exports[said].place;
+        // One of no size, as the mark of a table's end, is no name of the
+        // variable that comes after it.
+        let mut names: Vec<(std::cmp::Reverse<u64>, bool, &'a [u8])> = exports
+            .iter()
+            .filter(|(_, export)| export.place == place && export.kind == STT_OBJECT && export.size > 0)
+            .map(|(&name, export)| (std::cmp::Reverse(export.size), name != said, name))
+            .collect();
+        // The copy is made by the largest, and by the one that the code says
+        // among equals, which a later library still has; in the same order in
+        // each build.
+        names.sort();
+        let (mut made_by, mut required) = (None, false);
+        for (_, _, name) in names {
+            let alias = self.intern(name);
+            if self.globals[alias].def == Def::Undefined && self.exporter(name) == Some(library as usize) {
+                self.globals[alias].def = Def::Shared { library };
+            }
+            // A name that is the program's own, or another library's.
+            if self.globals[alias].def != (Def::Shared { library }) {
+                continue;
+            }
+            self.globals[alias].copied = Some(*made_by.get_or_insert(alias));
+            required |= self.globals[alias].required;
+            self.import(Target::Global(alias));
+        }
+        // The loader leaves a copy empty, and says nothing, where a weak name
+        // is gone: only one that the code says weakly may be.
+        if let Some(made_by) = made_by {
+            self.globals[made_by].required = required || made_by != id;
+        }
     }
 
     fn shared(&self, target: Target) -> bool {
@@ -1211,7 +1261,7 @@ impl<'a> Linker<'a> {
         for id in 0..self.globals.len() {
             let (size, align) = match self.globals[id].def {
                 Def::Common { size, align } => (size, align),
-                Def::Shared { library } if self.globals[id].copied => {
+                Def::Shared { library } if self.globals[id].copied == Some(id) => {
                     let size = self.libraries[library as usize].exports[self.globals[id].name].size;
                     (size, size.next_power_of_two().clamp(1, 16))
                 }
@@ -1248,7 +1298,7 @@ impl<'a> Linker<'a> {
             _ => false,
         });
         let block = block.count();
-        let copies = self.globals.iter().filter(|g| g.copied).count();
+        let copies = self.globals.iter().enumerate().filter(|&(id, g)| g.copied == Some(id)).count();
         sizes[Out::RelaDyn as usize] = 24 * (bound + block + copies + self.dynamic_words + listed) as u64;
         // At most a word for each; the bitmaps make it less.
         sizes[Out::Relr as usize] = 8 * packed as u64;
@@ -1400,8 +1450,11 @@ impl<'a> Linker<'a> {
             Def::Section { input, section, value } => self.section_address(input, section) + value,
             Def::Absolute(value) => value,
             Def::Common { .. } => self.addr[Out::Bss as usize] + global.common,
-            Def::Shared { .. } if global.copied => self.addr[Out::Bss as usize] + global.common,
-            Def::Shared { .. } => global.plt.map_or(0, |p| self.addr[Out::Plt as usize] + PLT_ENTRY * p as u64),
+            Def::Shared { .. } => match (global.copied, global.plt) {
+                (Some(made_by), _) => self.addr[Out::Bss as usize] + self.globals[made_by].common,
+                (None, Some(p)) => self.addr[Out::Plt as usize] + PLT_ENTRY * p as u64,
+                (None, None) => 0,
+            },
             Def::Linker(synthetic) => {
                 let (start, end) =
                     (|out: Out| self.addr[out as usize], |out: Out| self.addr[out as usize] + self.size[out as usize]);
@@ -1558,8 +1611,9 @@ fn library<'a>(name: &str, data: &'a [u8]) -> Result<Library<'a>, String> {
             None => None,
         };
         let kind = symbol.elf_symbol().st_type();
+        let place = (symbol.elf_symbol().st_shndx.get(endian).0, symbol.address());
         let symbol_name = symbol.name_bytes().map_err(|e| error(name, e))?;
-        exports.insert(symbol_name, Export { kind, version, size: symbol.size() });
+        exports.insert(symbol_name, Export { kind, version, size: symbol.size(), place });
     }
     // Its name for the dynamic loader, which may differ from the file's.
     let mut soname =
@@ -1665,7 +1719,7 @@ impl<'a> Linker<'a> {
             image.u32(entry_at, strings[global.name]);
             image.put(entry_at + 4, &[(binding.0 << 4) | kind.0, 0]);
             // A copy is the executable's: the library's code reads it too.
-            if global.copied {
+            if global.copied.is_some() {
                 image.u16(entry_at + 6, self.section_index(Out::Bss));
                 image.u64(entry_at + 8, self.global_address(id));
                 image.u64(entry_at + 16, export.size);
@@ -1705,7 +1759,7 @@ impl<'a> Linker<'a> {
         }
         // The GOT and the PLT.
         let mut relocations: Vec<(u64, RelocationType, u32, i64)> = Vec::new();
-        for (id, global) in self.globals.iter().enumerate().filter(|(_, g)| g.copied) {
+        for (id, global) in self.globals.iter().enumerate().filter(|&(id, g)| g.copied == Some(id)) {
             relocations.push((self.global_address(id), self.arch.copy(), global.dynsym.unwrap(), 0));
         }
         for (n, slot) in self.got.iter().enumerate() {
