@@ -848,7 +848,8 @@ mod tests {
             return;
         }
         let taken = comes(Duration::from_millis(200), || BEGAN.load(Ordering::SeqCst) == 1);
-        // Long for a look, so that whoever was woken for the second looked.
+        // Time is what is under test: long for a look, so that whoever was
+        // woken for the second looked.
         std::thread::sleep(Duration::from_millis(50));
         eprintln!("held at the second, the first {}", if taken { "taken" } else { "not taken" });
     }
