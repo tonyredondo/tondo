@@ -4803,7 +4803,8 @@ pub(crate) fn root_of(path: &Path) -> (PathBuf, bool) {
     (path.to_path_buf(), false)
 }
 
-/// A function's declaration up to the `{` that opens its body.
+/// A function's declaration up to the `{` that opens its body. One that the
+/// compiler wrote names what the prelude has as a program does.
 fn header(text: &str) -> String {
     let mut end = text.len();
     let mut start = 0;
@@ -4814,7 +4815,7 @@ fn header(text: &str) -> String {
         }
         start += line.len();
     }
-    text[..end].trim_end().to_string()
+    text[..end].trim_end().replace(&format!("{}.", modules::PRELUDE), "")
 }
 
 /// The path of a call of `std.embed` the cursor is in, as in

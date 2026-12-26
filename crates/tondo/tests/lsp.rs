@@ -413,6 +413,30 @@ fn a_hover_shows_what_a_body_needs() {
     editor.stop();
 }
 
+const CONTRACT: &str = "import std.plugin\nimport std.process\n\n@plugin.Contract\npub trait Greeter {\n    fn greet(self): String ! plugin.Error\n}\n\nfn served[T: Greeter + Send + Share](one: T): !plugin.Error {\n    serveGreeter(one)?\n}\n\nfn main() {\n    _ = GreeterPlugin.start($(greeter))\n}\n";
+
+/// What the compiler writes for a contract names the prelude's `Command`,
+/// `Send` and `Share` by a path that no program has, and is shown without it.
+#[test]
+fn a_hover_shows_what_is_written_for_a_contract_as_a_program_writes_it() {
+    let dir = project("lsp-contract", &[("main.to", CONTRACT)]);
+    let mut editor = Editor::start();
+    let uri = editor.open(&dir.join("main.to"));
+    let serve =
+        "fn serveGreeter[__Implementation: Greeter + Send + Share](implementation: __Implementation): !plugin.Error";
+    let start = "fn GreeterPlugin.start(command: Command): GreeterPlugin ! plugin.Error";
+    for (call, name, argument, header) in
+        [("serveGreeter(one)", "serve", "one)", serve), ("start($(greeter))", "start", "$(greeter)", start)]
+    {
+        let hover = editor.at("textDocument/hover", &uri, CONTRACT, call, name, json!({}));
+        let value = hover["contents"]["value"].as_str().unwrap_or_default();
+        assert!(value.starts_with(&format!("```tondo\npub {header}\n```")), "{hover}");
+        let help = editor.at("textDocument/signatureHelp", &uri, CONTRACT, call, argument, json!({}));
+        assert_eq!(help["signatures"][0]["label"], header, "{help}");
+    }
+    editor.stop();
+}
+
 const NUMBERS: &str = "import std.console\n\nfn main() {\n    let word: UInt16 = 0x1234\n    console.println(\"{word.reverseBytes()}\")\n}\n";
 
 #[test]
