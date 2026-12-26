@@ -66,8 +66,8 @@ impl Program {
         Ok(Program { pid, reader: BufReader::new(stream.try_clone()?), writer: stream })
     }
 
-    /// The program's answer to `request`, as long as it takes, unless `wait`
-    /// ends first.
+    /// The program's answer to `request`, as long as it takes, unless `wait` or
+    /// the program ends first.
     fn answer(&mut self, request: &str, wait: &mut Wait) -> Option<Value> {
         self.reader.get_ref().set_read_timeout(Some(LISTENS)).ok()?;
         writeln!(self.writer, "{request}").ok()?;
@@ -75,11 +75,19 @@ impl Program {
         while !wait.over() {
             match self.reader.read_until(b'\n', &mut line) {
                 Ok(read) => return serde_json::from_slice(&line).ok().filter(|_| read > 0),
+                Err(e) if silent(&e) && self.gone() => return None,
                 Err(e) if silent(&e) => wait.silence(),
                 Err(_) => return None,
             }
         }
         None
+    }
+
+    /// Whether the program's process ended, for one of this machine. Its
+    /// connections may not end with it: a process that it forked, and that runs
+    /// no other program, holds them, and answers nothing.
+    fn gone(&self) -> bool {
+        VIA.get().is_none() && !alive(self.pid)
     }
 
     /// Whether the program runs, after a look at it as long as `LISTENS`, for
@@ -88,7 +96,7 @@ impl Program {
         let _ = self.reader.get_ref().set_read_timeout(Some(LISTENS));
         match self.reader.fill_buf() {
             Ok(read) => !read.is_empty(),
-            Err(e) => silent(&e) || e.kind() == std::io::ErrorKind::Interrupted,
+            Err(e) => silent(&e) && !self.gone() || e.kind() == std::io::ErrorKind::Interrupted,
         }
     }
 
@@ -112,7 +120,8 @@ impl Program {
 
 /// Whether a process runs. One that ended and nobody collected still
 /// answers a signal, as an orphan does in a container with no init, which
-/// never collects it.
+/// never collects it. One whose first thread ended has the state of such a
+/// process on Linux while its other threads run.
 pub(crate) fn alive(pid: u32) -> bool {
     if unsafe { libc::kill(pid as i32, 0) } != 0 {
         return false;
@@ -129,7 +138,10 @@ pub(crate) fn alive(pid: u32) -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        !stat.rsplit_once(") ").is_some_and(|(_, state)| state.starts_with('Z'))
+        // From its state on; its count of threads is the eighteenth.
+        let fields = stat.rsplit_once(") ").map_or("", |(_, fields)| fields);
+        let threads = fields.split(' ').nth(17).and_then(|threads| threads.parse::<u32>().ok());
+        !fields.starts_with('Z') || threads.is_some_and(|threads| threads > 1)
     }
 }
 
@@ -610,8 +622,9 @@ pub(crate) fn say(text: &str) {
 /// that a signal ends closes its sockets one after another, and may still take a
 /// connection when the trace's is gone. No program closes one that asks and
 /// listens, so an end with no answer is the program's; but not through
-/// `--via`, whose command ends by itself too.
-fn let_go(pid: u32, wait: &mut Wait) -> (&'static str, Option<Program>) {
+/// `--via`, whose command ends by itself too: that a program there let the
+/// trace go is known only where it answered so, `told`.
+fn let_go(pid: u32, told: bool, wait: &mut Wait) -> (&'static str, Option<Program>) {
     use std::io::ErrorKind::{ConnectionRefused, ConnectionReset, InvalidInput};
     let (connected, ended) = match VIA.get() {
         Some(command) => (via(command, &pid.to_string()).ok(), false),
@@ -625,7 +638,12 @@ fn let_go(pid: u32, wait: &mut Wait) -> (&'static str, Option<Program>) {
     if let Some(mut program) = connected
         && program.answer("info", wait).is_some()
     {
-        return ("the program let the trace go, as nobody read it for a second", Some(program));
+        let why = if told || VIA.get().is_none() {
+            "the program let the trace go, as nobody read it for a second"
+        } else {
+            "the program's connection ended, and the program runs on"
+        };
+        return (why, Some(program));
     }
     if ended && !wait.over() {
         return ("the program ended before it said all of it", None);
@@ -750,6 +768,7 @@ pub(crate) fn record(
     let mut sampled = None;
     let mut exited = false;
     let mut cut = true;
+    let mut told = false;
     let mut line = String::new();
     // One for both that it is asked, `ask` and the stop.
     let mut wait = Wait::default();
@@ -769,6 +788,7 @@ pub(crate) fn record(
                 line.clear();
                 // It let the trace go before, and no end of it comes.
                 if chunk.get("error").is_some() {
+                    told = true;
                     break;
                 }
                 if chunk.get("end").is_some() {
@@ -787,6 +807,9 @@ pub(crate) fn record(
                 recording.add(chunk);
             }
             Err(e) if silent(&e) => {
+                if program.gone() {
+                    break;
+                }
                 if stopping {
                     wait.silence();
                 }
@@ -797,7 +820,7 @@ pub(crate) fn record(
     let (cut, mut other) = if cut && !wait.over() {
         // What it is asked later is waited for as long as it takes, and so is this.
         let until = duration.filter(|_| ask.is_none()).and_then(|duration| started_at.checked_add(duration));
-        let (why, other) = let_go(program.pid, &mut Wait { until, ..Wait::default() });
+        let (why, other) = let_go(program.pid, told, &mut Wait { until, ..Wait::default() });
         (Some(why), other)
     } else {
         (None, None)

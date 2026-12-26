@@ -9445,10 +9445,17 @@ done
     };
     let (goes_on, gone) = (format!("echo '{piece}'"), format!("echo '{piece}'; exit"));
     let trace = ["trace", "7"];
-    for (name, then, stop) in [("whole", &goes_on, &whole[..]), ("stuck", &goes_on, &stuck), ("gone", &gone, ":")] {
+    // One reached by a command let the trace go where it says so. Where only the
+    // connection ended, the command may have.
+    let runs_on = "the program's connection ended, and the program runs on";
+    for (name, then, stop, why) in [
+        ("whole", &goes_on, &whole[..], "the program let the trace go"),
+        ("stuck", &goes_on, &stuck, runs_on),
+        ("gone", &gone, ":", runs_on),
+    ] {
         let (_, said) = far(name, then, stop, &trace);
         assert!(said.contains("1 events and 1 samples"), "{name}: {said}");
-        assert!(said.contains("this trace is cut short: the program let the trace go"), "{name}: {said}");
+        assert!(said.contains(&format!("this trace is cut short: {why}")), "{name}: {said}");
     }
     // Beside the JSON too, and of a profile; and not of one that ended well.
     let profile = ["profile", "7", "--cpu", "--json"];
@@ -9456,7 +9463,7 @@ done
     assert!(told.contains(r#""samples":1"#) && said.contains("this profile is cut short"), "{told}{said}");
     // One with no sample yet says that, and not that the program took no time.
     let (told, _) = far("empty", "exit", ":", &profile);
-    assert!(told.contains("the program let the trace go, as nobody read it for a second, and none had come"), "{told}");
+    assert!(told.contains(&format!("{runs_on}, and none had come")), "{told}");
     let (_, said) = far("ended", &goes_on, &format!("echo '{end}'"), &trace);
     assert!(said.contains("1 events and 1 samples") && !said.contains("cut"), "{said}");
     // One of memory needs its answer, and not its trace: it is asked when the
@@ -9493,6 +9500,7 @@ struct Begun {
     stream: std::os::unix::net::UnixStream,
     listener: std::os::unix::net::UnixListener,
     socket: PathBuf,
+    process: i32,
     tool: u32,
     errors: BufReader<std::process::ChildStderr>,
     said: String,
@@ -9533,12 +9541,13 @@ fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
     use std::os::unix::fs::DirBuilderExt;
     let served = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() }));
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&served).unwrap();
-    // What it says of a process that runs all the while.
-    let said = |name: &str, arguments: &[&str], then: &dyn Fn(&mut Begun)| {
+    let sleep = Path::new("sleep");
+    // What it says of a process, `program`, which runs until `then` ends it.
+    let said_of = |program: &Path, name: &str, arguments: &[&str], then: &dyn Fn(&mut Begun)| {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("trace-no-word-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut process = common::command("sleep").arg("1000").spawn().unwrap();
+        let mut process = common::command(program).arg("1000").spawn().unwrap();
         let socket = served.join(process.id().to_string());
         let _ = std::fs::remove_file(&socket);
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -9549,7 +9558,15 @@ fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
         let (stream, _) = listener.accept().unwrap();
         answers(&stream, STANDS);
         answers(&stream, r#"{"tracing":true,"clock":0}"#);
-        let mut begun = Begun { stream, listener, socket, tool: tool.id(), errors, said: String::new() };
+        let mut begun = Begun {
+            stream,
+            listener,
+            socket,
+            process: process.id() as i32,
+            tool: tool.id(),
+            errors,
+            said: String::new(),
+        };
         then(&mut begun);
         let ran = common::ended(tool, "a trace that ended with no word");
         begun.errors.read_to_string(&mut begun.said).unwrap();
@@ -9559,11 +9576,22 @@ fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
         assert!(ran.status.success(), "{name}: {}", begun.said);
         begun.said
     };
-    let (ended, runs) =
+    let said = |name: &str, arguments: &[&str], then: &dyn Fn(&mut Begun)| said_of(sleep, name, arguments, then);
+    let (over, runs) =
         ("cut short: the program ended before it said all of it", "cut short: the program let the trace go");
     let unknown = "cut short: the program's connection ended, and it has not answered since";
     let ending = said("ending", &[], &|begun| drop(begun.again()));
-    assert!(ending.contains(ended), "{ending}");
+    assert!(ending.contains(over), "{ending}");
+    // One that is killed and had forked: the other process holds the sockets,
+    // as the test does here, and answers nothing.
+    let forked = said("forked", &[], &|begun| {
+        let _stream = begun.again();
+        signal(begun.process, libc::SIGKILL);
+        begun.errors.read_to_string(&mut begun.said).unwrap();
+    });
+    assert!(forked.contains(over), "{forked}");
+    let held = said("held", &[], &|begun| signal(begun.process, libc::SIGKILL));
+    assert!(held.contains(over), "{held}");
     let late = said("late", &[], &|begun| {
         let stream = begun.again();
         begun.waited_for();
@@ -9589,6 +9617,23 @@ fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
         begun.stream.shutdown(std::net::Shutdown::Both).unwrap();
     });
     assert!(removed.contains(unknown), "{removed}");
+    // One whose first thread ended runs, though Linux gives it the state of one
+    // that ended.
+    let code = "#include <pthread.h>\n#include <unistd.h>\n\nstatic void *stands(void *p) { sleep(1000); return p; }\n\nint main(void) { pthread_t t; pthread_create(&t, 0, stands, 0); pthread_exit(0); }\n";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::write(dir.join("first-thread.c"), code).unwrap();
+    let compiled =
+        common::command("cc").args(["-pthread", "first-thread.c", "-o", "first-thread"]).current_dir(dir).output();
+    if !cfg!(target_os = "linux") || !compiled.is_ok_and(|compiled| compiled.status.success()) {
+        return;
+    }
+    let first = said_of(&dir.join("first-thread"), "first-thread", &[], &|begun| {
+        soon("the end of its first thread", || ended(begun.process));
+        // Time is what is under test: the trace goes on in a silence.
+        std::thread::sleep(Duration::from_secs(1));
+        writeln!(&begun.stream, r#"{{"end":"exit","memory":null,"sampled":null,"frames":{{}}}}"#).unwrap();
+    });
+    assert!(!first.contains("cut"), "{first}");
 }
 
 /// A program that a trace started and that let the trace go runs on, and ends
