@@ -1,0 +1,54 @@
+// A channel asked for with a negative capacity is a panic as any other: a
+// `recover` stops it, around the call, in a function it calls or in a task,
+// and what the block held goes. Before, it ended the program.
+import std.console
+
+type Held = {
+    name: String
+}
+
+fn Held.goes(self) {
+    console.println("{self.name} goes")
+}
+
+fn makes(capacity: Int): Int {
+    let held = Held { name: "what the function held" }
+    defer held.goes()
+    let (sends, receives) = channel[String](capacity)
+    sends.send("kept")
+    (receives.receive() ?? "nothing").length()
+}
+
+fn tells(what: String, result: Int ! Panic) {
+    match result {
+        ok(value) => console.println("{what}: {value}")
+        err(p) => console.println("{what}: {p.code}: {p.message}")
+    }
+}
+
+fn main() {
+    tells(
+        "in the block",
+        recover {
+            let (_, receives) = channel[Int](-1)
+            receives.receive() ?? 0
+        },
+    )
+    tells("in a function", recover { makes(-2) })
+    tells(
+        "in a task",
+        recover {
+            let job = spawn makes(-3)
+            job.wait()
+        },
+    )
+    tells("with room", recover { makes(1) })
+}
+
+// expect-stdout: in the block: P0001: a channel cannot hold -1 values: its capacity must not be negative
+// expect-stdout: what the function held goes
+// expect-stdout: in a function: P0001: a channel cannot hold -2 values: its capacity must not be negative
+// expect-stdout: what the function held goes
+// expect-stdout: in a task: P0001: a channel cannot hold -3 values: its capacity must not be negative
+// expect-stdout: what the function held goes
+// expect-stdout: with room: 4

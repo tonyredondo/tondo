@@ -1027,6 +1027,10 @@ pub(crate) const OBJECT_CHANNEL: u8 = 2;
 /// A value with identity a live build makes.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_live_object(object: u64, identity: u64, kind: u8, release: Option<Release>) {
+    // A channel that a panic did not make.
+    if object == 0 {
+        return;
+    }
     objects().insert(object as usize, (identity as usize, kind, release));
 }
 

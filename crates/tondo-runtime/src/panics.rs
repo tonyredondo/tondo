@@ -1806,7 +1806,8 @@ pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: 
     tasks::end_all(PANIC_EXIT_CODE)
 }
 
-/// Panics with `code` and a message the runtime writes.
+/// Ends the program with `code` and a message the runtime writes, inside a
+/// `recover` too: for what none stops. A panic that one may stop is `raise`.
 pub(crate) fn panic_with(code: u32, message: &str, location: *const Str) -> ! {
     let message = str_new(message.as_bytes());
     unsafe { tondo_rt_panic(code, message, location) }

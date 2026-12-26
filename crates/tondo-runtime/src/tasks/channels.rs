@@ -280,7 +280,7 @@ fn channel_layout(inline: usize) -> (std::alloc::Layout, usize) {
 }
 
 /// `channel[T](capacity)` without its sender: the `Receiver`. A negative
-/// capacity panics with `P0001`.
+/// capacity panics with `P0001`, and gives none where a `recover` stops it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_channel_new(
     capacity: i64,
@@ -293,11 +293,12 @@ pub unsafe extern "C" fn tondo_rt_channel_new(
     discard: u8,
 ) -> *mut ChannelObject {
     if bounded != 0 && capacity < 0 {
-        crate::panic_with(
+        crate::raise(
             1,
             &format!("a channel cannot hold {capacity} values: its capacity must not be negative"),
             location,
         );
+        return std::ptr::null_mut();
     }
     LIVE_OBJECTS.made();
     // Room for what it may hold, as it fills: growing by doubling took seven
@@ -374,9 +375,13 @@ pub(crate) unsafe fn clear_channel(channel: *mut u8) -> Option<Taken> {
     }))
 }
 
-/// The `Sender` of a channel just made, which `channel` returns.
+/// The `Sender` of a channel just made, which `channel` returns; none of the
+/// one that a panic did not make.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_sender_new(channel: *mut ChannelObject) -> *mut SenderObject {
+    if channel.is_null() {
+        return std::ptr::null_mut();
+    }
     unsafe {
         let c = &mut *channel;
         lock(&c.lock);

@@ -1,0 +1,127 @@
+// Each panic that the runtime writes at a call of the program's own is one
+// that a `recover` stops (language 15.9), and the program goes on after it.
+// Before, the one of `channel` ended the program.
+import std.console
+import std.env
+import std.ffi
+import std.sync
+
+context Loops = {
+    loop: Int = selfish()
+}
+
+fn selfish(): Int {
+    Loops.loop + 1
+}
+
+fn pair(_left: mut Array[Int], _right: mut Array[Int]) {}
+
+fn says(what: String, result: !Panic) {
+    match result {
+        ok(_) => console.println("{what}: nothing")
+        err(p) => console.println("{what}: {p.code}")
+    }
+}
+
+fn main() {
+    let empty: Array[Int] = []
+    let zero = empty.length()
+    let less = zero - 1
+    let two = [1, 2]
+    let word = "words"
+    var ints = [1, 2, 3, 4]
+    says(
+        "a channel's room",
+        recover {
+            _ = channel[Int](less)
+        },
+    )
+    says(
+        "a semaphore",
+        recover {
+            _ = sync.Semaphore(zero)
+        },
+    )
+    says(
+        "a barrier",
+        recover {
+            _ = sync.Barrier(zero)
+        },
+    )
+    says("a text's index", recover { console.println("{word[zero + 9]}") })
+    says("a byte", recover { console.println("{word.byteAt(zero + 9)}") })
+    says("an insert", recover { ints.insert(zero + 9, 1) })
+    says("an array's step", recover { console.println("{ints[::zero]}") })
+    says("a text's step", recover { console.println(word[::zero]) })
+    says("arrays divided", recover { console.println("{two / zero}") })
+    says("regions", recover { pair(mut ints[:2], mut ints[zero + 1:]) })
+    says("a long repeat", recover { console.println("{ints.repeat(Int.Max)}") })
+    says(
+        "an atomic",
+        recover {
+            _ = sync.Atomic(Int.Max).add(1)
+        },
+    )
+    says("arrays added", recover { console.println("{two + ints}") })
+    says(
+        "a slice",
+        recover {
+            ints[::2] = [1, 2, 3]
+        },
+    )
+    says("a context", recover { console.println("{Loops.loop}") })
+    says("a repeat", recover { console.println("{two.repeat(less)}") })
+    says(
+        "a send",
+        recover {
+            let (sends, _receives) = channel[Int](1)
+            sends.close()
+            sends.send(1)
+        },
+    )
+    says(
+        "a lock",
+        recover {
+            let count = sync.Mutex(0)
+            count.update(
+                (n) {
+                    n += count.get()
+                },
+            )
+        },
+    )
+    says("a name", recover { env.set("a=b", "c") })
+    says("a name removed", recover { env.remove("a=b") })
+    says(
+        "a C string",
+        recover {
+            _ = ffi.toCString("a\u{0}b")
+        },
+    )
+    says("a power", recover { console.println("{2.pow(less)}") })
+    console.println("{ints}")
+}
+
+// expect-stdout: a channel's room: P0001
+// expect-stdout: a semaphore: P0001
+// expect-stdout: a barrier: P0001
+// expect-stdout: a text's index: P0001
+// expect-stdout: a byte: P0001
+// expect-stdout: an insert: P0001
+// expect-stdout: an array's step: P0002
+// expect-stdout: a text's step: P0002
+// expect-stdout: arrays divided: P0003
+// expect-stdout: regions: P0004
+// expect-stdout: a long repeat: P0005
+// expect-stdout: an atomic: P0005
+// expect-stdout: arrays added: P0006
+// expect-stdout: a slice: P0006
+// expect-stdout: a context: P0008
+// expect-stdout: a repeat: P0011
+// expect-stdout: a send: P0012
+// expect-stdout: a lock: P0014
+// expect-stdout: a name: P0015
+// expect-stdout: a name removed: P0015
+// expect-stdout: a C string: P0016
+// expect-stdout: a power: P0018
+// expect-stdout: [1, 2, 3, 4]
