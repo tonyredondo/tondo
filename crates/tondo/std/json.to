@@ -1029,8 +1029,6 @@ impl[T: serialization.Decode] Iterator[T ! JsonError] for Values[T] {
             err(error) => err(error)
         }
         if read.isErr() {
-            // A read that was cut is no error of the stream, nor its end.
-            stopsHere()
             self.done = true
         }
         read
@@ -1058,11 +1056,7 @@ pub fn decodeFrom[T: serialization.Decode](
     limits: JsonLimits = JsonLimits.Default,
 ): T ! JsonError {
     stopsHere()
-    let read = whole[T](readerFrom(stream, unknownFields, allowDuplicateKeys, limits))
-    if read.isErr() {
-        stopsHere()
-    }
-    read
+    whole[T](readerFrom(stream, unknownFields, allowDuplicateKeys, limits))
 }
 
 /// Writes the JSON text of a value to a stream. Canonical output is
@@ -1081,9 +1075,10 @@ pub fn encodeTo[T: serialization.Encode](
 }
 
 /// Where a cancelled task stops, or one past a deadline: before it reads a
-/// stream, though it need not wait, and where a read failed, as one that was cut
-/// does. Not where it gave a value whole, which would be lost. The runtime's
-/// functions do not stop it, as they are the same over a text.
+/// stream, though it need not wait. Not after, where what the read gave, a value
+/// or what is wrong with it, would be lost; a read that was cut stops it by
+/// itself. The runtime's functions do not stop it, as they are the same over a
+/// text.
 fn stopsHere() {
     tasksNative.checkpoint()
 }

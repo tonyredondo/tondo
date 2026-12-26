@@ -91,6 +91,29 @@ fn main(): !(io.IoError | json.JsonError) {
     let (half, fifth) = holds("[10, ")
     limited("passes in a wait", () => console.println("got {json.decodeFrom[Array[Int]](fifth)}"))
     half.close()?
+
+    // A document that came whole and is wrong says so, late as it is.
+    let (sixthOut, sixth) = holds("[11, \"x\"]")
+    sixthOut.close()?
+    limited(
+        "passes in a wrong document",
+        () => console.println("got {json.decodeFrom[Array[Slow]](sixth)}"),
+    )
+
+    // The panic of another task cuts the wait as the deadline did.
+    let (silent, seventh) = io.pipe()
+    let stopped =
+        recover {
+            let other = spawn fails()
+            console.println("got {json.decodeFrom[Int](seventh)}")
+            other.wait()
+        }
+    console.println("a panic in a wait: {if stopped.isErr() { "stopped" } else { "went on" }}")
+    silent.close()?
+}
+
+fn fails() {
+    panic("another task")
 }
 
 // expect-stdout: got some(ok(Slow { number: 1 }))
@@ -103,3 +126,6 @@ fn main(): !(io.IoError | json.JsonError) {
 // expect-stdout: passed before a document: timed out
 // expect-stdout: then ok([9])
 // expect-stdout: passes in a wait: timed out
+// expect-stdout: got err(expected an integer, found a string at $[1] (line 1, column 9))
+// expect-stdout: passes in a wrong document: timed out
+// expect-stdout: a panic in a wait: stopped
