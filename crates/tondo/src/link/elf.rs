@@ -203,10 +203,12 @@ const RECORDED: &[&str] = &[
     "pread",
     "pread64",
     "preadv",
+    "preadv64",
     "pthread_create",
     "pwrite",
     "pwrite64",
     "pwritev",
+    "pwritev64",
     "read",
     "readdir",
     "readdir64",
@@ -235,6 +237,7 @@ const RECORDED: &[&str] = &[
     "stat",
     "stat64",
     "statvfs",
+    "statvfs64",
     "statx",
     "symlink",
     "symlinkat",
@@ -270,6 +273,22 @@ const RECORDED: &[&str] = &[
     "setgid",
     "setgroups",
     "getpwuid_r",
+    // As C compiled with `_FORTIFY_SOURCE` calls some of them in glibc.
+    "__getcwd_chk",
+    "__gethostname_chk",
+    "__open64_2",
+    "__open_2",
+    "__openat64_2",
+    "__openat_2",
+    "__poll_chk",
+    "__pread64_chk",
+    "__pread_chk",
+    "__read_chk",
+    "__readlink_chk",
+    "__readlinkat_chk",
+    "__realpath_chk",
+    "__recv_chk",
+    "__recvfrom_chk",
 ];
 
 /// What a reference to `name` is to (`Redirects`).
@@ -2528,5 +2547,26 @@ fn plt_entry(arch: Arch, stub: u64, slot: u64) -> Vec<u8> {
             let ldr = 0xf940_0211 | ((((slot & 0xfff) >> 3) as u32) << 10);
             [adrp, ldr, 0xd61f_0220, 0xd503_201f].iter().flat_map(|w| w.to_le_bytes()).collect()
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+mod tests {
+    use super::RECORDED;
+
+    /// What a recording takes, it takes by the name that glibc gives it in C
+    /// compiled with `_FORTIFY_SOURCE` too: a call by that name would be made
+    /// again in the replay, which would go another way. A newer glibc that
+    /// checks another of them fails here.
+    #[test]
+    fn a_recording_takes_the_checked_names_of_what_it_takes() {
+        let there = |name: &str| {
+            let name = std::ffi::CString::new(name).unwrap();
+            !unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) }.is_null()
+        };
+        assert!(there("__read_chk") && there("__open_2"), "glibc has its checked names");
+        let checked = RECORDED.iter().flat_map(|name| [format!("__{name}_chk"), format!("__{name}_2")]);
+        let missed: Vec<String> = checked.filter(|name| there(name) && !RECORDED.contains(&name.as_str())).collect();
+        assert!(missed.is_empty(), "each needs its entry in RECORDED and its wrapper in replay/calls.rs: {missed:?}");
     }
 }

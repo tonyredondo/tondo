@@ -8156,9 +8156,13 @@ fn main() {
 /// `clone` with that memory, as a static C library's `posix_spawn` makes, leaves the lock
 /// alone too. An `execv` and an `execve` that failed fail in the replay, where they
 /// would not, and one that did not ends it, with none of C's handlers for the end.
+/// The C is compiled as Ubuntu's compiler does by itself, where its `read` is glibc's
+/// `__read_chk`.
 #[test]
 fn a_replay_starts_no_child_of_vfork() {
-    const CODE: &str = "#define _GNU_SOURCE
+    const CODE: &str = "#undef _FORTIFY_SOURCE
+#define _FORTIFY_SOURCE 2
+#define _GNU_SOURCE
 #include <fcntl.h>
 #ifdef __linux__
 #include <sched.h>
@@ -8257,6 +8261,157 @@ fn main() {
     std::fs::set_permissions(dir.join("later"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     assert_eq!(ran("TONDO_RT_REPLAY"), (Some(0), "gave 700\n".into(), String::new()));
     assert_eq!(std::fs::read_to_string(dir.join("started")).unwrap(), "started\n");
+}
+
+/// Each call of C that a recording takes and glibc has by a second name, which its
+/// headers give it with `_FORTIFY_SOURCE` to check the room of its buffer: the replay,
+/// in a directory with none of the files, gives what the run gave. One that asks for
+/// more than its buffer has ends the program as glibc does, in both. With them, the
+/// names that a file's offset of 64 bits gives a call in glibc.
+#[test]
+fn a_replay_gives_what_the_checked_calls_of_c_gave() {
+    use std::os::unix::process::ExitStatusExt;
+    const CODE: &str = r#"#undef _FORTIFY_SOURCE
+#define _FORTIFY_SOURCE 2
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/statvfs.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+static char text[4 * PATH_MAX];
+static size_t length;
+
+static void says(const char *name, long gave, const char *bytes, size_t count) {
+    length += snprintf(text + length, sizeof text - length, "%s %ld %.*s\n", name, gave, (int)count, bytes);
+}
+
+static void said(const char *name, long gave, const char *bytes) { says(name, gave, bytes, gave > 0 ? gave : 0); }
+
+// Whether this is the call to pass its buffer, which the compiler does not know.
+__attribute__((noinline)) static int over(const char *name) {
+    const char *asked = getenv("OVER");
+    return asked && !strcmp(asked, name);
+}
+
+static int flags(const char *name) { return over(name) ? O_RDWR | O_CREAT : O_RDONLY; }
+
+void calls(void) {
+    char buffer[6], path[PATH_MAX], small[8];
+    int file = open("kept", flags("open"));
+    said("read", read(file, buffer, sizeof buffer + over("read")), buffer);
+    said("pread", pread(file, buffer, sizeof buffer + over("pread"), 6), buffer);
+    int at = openat(AT_FDCWD, "kept", flags("openat"));
+    says("open", file >= 0 && at >= 0, "", 0);
+#ifdef __GLIBC__
+    said("pread64", pread64(file, buffer, sizeof buffer + over("pread64"), 12), buffer);
+    int wide = open64("kept", flags("open64")), wide_at = openat64(AT_FDCWD, "kept", flags("openat64"));
+    says("open64", wide >= 0 && wide_at >= 0, "", 0);
+    struct iovec part = {buffer, 5};
+    said("preadv64", preadv64(file, &part, 1, 0), buffer);
+    says("pwritev64", pwritev64(open64("made", O_RDWR | O_CREAT, 0600), &part, 1, 0), "", 0);
+    struct statvfs64 system = {0};
+    int asked = statvfs64("kept", &system);
+    says("statvfs64", asked, system.f_bsize > 0 ? "has blocks" : "", 10);
+#endif
+    int pair[2] = {-1, -1};
+    says("socketpair", socketpair(AF_UNIX, SOCK_STREAM, 0, pair), "", 0);
+    write(pair[1], "onetwo", 6);
+    struct pollfd waits[1] = {{pair[0], POLLIN, 0}};
+    int ready = poll(waits, 1 + over("poll"), 0);
+    says("poll", ready, waits[0].revents & POLLIN ? "in" : "none", 4);
+    said("recv", recv(pair[0], buffer, 3 + 4 * over("recv"), 0), buffer);
+    said("recvfrom", recvfrom(pair[0], buffer, 3 + 4 * over("recvfrom"), 0, 0, 0), buffer);
+    said("readlink", readlink("link", path, sizeof path + over("readlink")), path);
+    said("readlinkat", readlinkat(AT_FDCWD, "link", path, sizeof path + over("readlinkat")), path);
+    says("getcwd", getcwd(path, sizeof path + over("getcwd")) != 0, path, sizeof path);
+    says("realpath", (over("realpath") ? realpath("link", small) : realpath("link", path)) != 0, path, sizeof path);
+    path[0] = 0;
+    says("gethostname", gethostname(path, 256 + PATH_MAX * over("gethostname")), path, sizeof path);
+    write(1, text, length);
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "extern fn calls()\n\nfn main() {\n    unsafe { calls() }\n}\n";
+    let Some(dir) = built_with_c("replay-checked", CODE, program, &["--debug"]) else { return };
+    let glibc = cfg!(all(target_os = "linux", target_env = "gnu"));
+    let part = std::fs::read(dir.join("part.o")).unwrap();
+    let names = [
+        "read",
+        "pread",
+        "pread64",
+        "recv",
+        "recvfrom",
+        "poll",
+        "readlink",
+        "readlinkat",
+        "getcwd",
+        "realpath",
+        "gethostname",
+    ];
+    let opens = ["open", "open64", "openat", "openat64"];
+    if glibc {
+        let checked = names.iter().map(|name| format!("\0__{name}_chk\0"));
+        for name in checked.chain(opens.iter().map(|name| format!("\0__{name}_2\0"))) {
+            let called = part.windows(name.len()).any(|at| at == name.as_bytes());
+            assert!(called, "the C does not call {}", name.trim_matches('\0'));
+        }
+    }
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(dir.join("kept"), "first second third").unwrap();
+    std::os::unix::fs::symlink("kept", dir.join("link")).unwrap();
+    let ran = |mode: &str, from: &Path, over: &str| {
+        let mut app = common::command(dir.join("app"));
+        app.env(mode, dir.join("calls")).env("OVER", over).env("TONDO_DUMP", "off").current_dir(from);
+        let app = app.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let ended = common::ended(app, mode);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (ended.status, text(&ended.stdout), text(&ended.stderr))
+    };
+    let run = ran("TONDO_RT_RECORD", &dir, "");
+    assert!(run.0.success(), "{run:?}");
+    let lines = [
+        "read 6 first ",
+        "pread 6 second",
+        "open 1 ",
+        "poll 1 in",
+        "recv 3 one",
+        "recvfrom 3 two",
+        "readlink 4 kept",
+        "readlinkat 4 kept",
+        "getcwd 1 /",
+        "realpath 1 /",
+        "gethostname 0 ",
+    ];
+    let only_glibc = ["pread64 6  third", "open64 1 ", "preadv64 5 first", "pwritev64 5 ", "statvfs64 0 has blocks"];
+    for line in lines.iter().chain(only_glibc.iter().filter(|_| glibc)) {
+        assert!(run.1.lines().any(|said| said.starts_with(line)), "{line}: {run:?}");
+    }
+    assert_eq!(ran("TONDO_RT_REPLAY", &elsewhere, ""), run);
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0, "the replay wrote a file");
+    if !glibc {
+        return;
+    }
+    for name in names.iter().chain(&opens) {
+        let why = match opens.contains(name) {
+            true => format!("invalid {name} call: O_CREAT or O_TMPFILE without mode"),
+            false => "buffer overflow detected".into(),
+        };
+        for (mode, from) in [("TONDO_RT_RECORD", &dir), ("TONDO_RT_REPLAY", &elsewhere)] {
+            let (status, stdout, stderr) = ran(mode, from, name);
+            assert_eq!(status.signal(), Some(libc::SIGABRT), "{name}, {mode}: {stdout}{stderr}");
+            assert!(stderr.contains(&why), "{name}, {mode}: {stderr}");
+        }
+    }
 }
 
 /// What `diagnostics.metrics()` gives is of the process, with the memory and

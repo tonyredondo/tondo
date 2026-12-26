@@ -2133,6 +2133,95 @@ pub unsafe extern "C" fn pthread_create_wrapper(
     }
 }
 
+/// The names glibc's headers give a call in C compiled with `_FORTIFY_SOURCE`,
+/// as Ubuntu's compiler does by itself: they take the room of the buffer too, or
+/// that no mode was given, check it, and make the call inside the C library, past
+/// the wrappers. Each makes that check here and goes on to the call's own wrapper,
+/// so a recording has the call by one name however the C was compiled. What does not
+/// pass the check goes to the function itself, which ends the program.
+#[cfg(target_os = "linux")]
+macro_rules! checked {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty, $passes:expr => $call:expr;)*) => {$(
+        weak!(stringify!($name));
+        #[unsafe(export_name = concat!("tondo_rr_", stringify!($name)))]
+        pub unsafe extern "C" fn $name($($arg: $ty),*) -> $ret {
+            unsafe extern "C" {
+                #[link_name = concat!("tondo_real_", stringify!($name))]
+                fn real($($arg: $ty),*) -> $ret;
+            }
+            if $passes { unsafe { $call } } else { unsafe { real($($arg),*) } }
+        }
+    )*};
+}
+
+#[cfg(target_os = "linux")]
+checked! {
+    __read_chk(fd: c_int, buf: *mut c_void, count: size_t, room: size_t) -> ssize_t,
+        count <= room => read::wrapper(fd, buf, count);
+    __pread_chk(fd: c_int, buf: *mut c_void, count: size_t, offset: libc::off_t, room: size_t) -> ssize_t,
+        count <= room => pread::wrapper(fd, buf, count, offset);
+    __pread64_chk(fd: c_int, buf: *mut c_void, count: size_t, offset: libc::off_t, room: size_t) -> ssize_t,
+        count <= room => pread64::wrapper(fd, buf, count, offset);
+    __recv_chk(fd: c_int, buf: *mut c_void, length: size_t, room: size_t, flags: c_int) -> ssize_t,
+        length <= room => recv::wrapper(fd, buf, length, flags);
+    __recvfrom_chk(
+        fd: c_int,
+        buf: *mut c_void,
+        length: size_t,
+        room: size_t,
+        flags: c_int,
+        from: *mut libc::sockaddr,
+        from_length: *mut libc::socklen_t
+    ) -> ssize_t,
+        length <= room => recvfrom::wrapper(fd, buf, length, flags, from, from_length);
+    __poll_chk(fds: *mut libc::pollfd, count: libc::nfds_t, timeout: c_int, room: size_t) -> c_int,
+        count as usize <= room / std::mem::size_of::<libc::pollfd>() => poll::wrapper(fds, count, timeout);
+    __readlink_chk(path: *const c_char, buf: *mut c_char, size: size_t, room: size_t) -> ssize_t,
+        size <= room => readlink::wrapper(path, buf, size);
+    __readlinkat_chk(dir: c_int, path: *const c_char, buf: *mut c_char, size: size_t, room: size_t) -> ssize_t,
+        size <= room => readlinkat::wrapper(dir, path, buf, size);
+    __getcwd_chk(buffer: *mut c_char, size: size_t, room: size_t) -> *mut c_char,
+        size <= room => getcwd_wrapper(buffer, size);
+    __realpath_chk(path: *const c_char, resolved: *mut c_char, room: size_t) -> *mut c_char,
+        room >= libc::PATH_MAX as usize => realpath_wrapper(path, resolved);
+    __gethostname_chk(name: *mut c_char, length: size_t, room: size_t) -> c_int,
+        length <= room => gethostname::wrapper(name, length);
+    __open_2(path: *const c_char, flags: c_int) -> c_int,
+        !needs_mode(flags) => open::wrapper(path, flags, 0);
+    __open64_2(path: *const c_char, flags: c_int) -> c_int,
+        !needs_mode(flags) => open64::wrapper(path, flags, 0);
+    __openat_2(dir: c_int, path: *const c_char, flags: c_int) -> c_int,
+        !needs_mode(flags) => openat::wrapper(dir, path, flags, 0);
+    __openat64_2(dir: c_int, path: *const c_char, flags: c_int) -> c_int,
+        !needs_mode(flags) => openat64::wrapper(dir, path, flags, 0);
+}
+
+/// Whether an `open` with these flags may make a file, for which it takes a mode.
+#[cfg(target_os = "linux")]
+fn needs_mode(flags: c_int) -> bool {
+    flags & libc::O_CREAT != 0 || flags & libc::O_TMPFILE == libc::O_TMPFILE
+}
+
+/// The names glibc gives a call where a file's offset has 64 bits, as
+/// `_FILE_OFFSET_BITS=64` asks, which here it always has: each is the plain
+/// call, by whose name a recording has it.
+#[cfg(target_os = "linux")]
+macro_rules! same {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty = $plain:ident;)*) => {$(
+        #[unsafe(export_name = concat!("tondo_rr_", stringify!($name)))]
+        pub unsafe extern "C" fn $name($($arg: $ty),*) -> $ret {
+            unsafe { $plain::wrapper($($arg),*) }
+        }
+    )*};
+}
+
+#[cfg(target_os = "linux")]
+same! {
+    preadv64(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t) -> ssize_t = preadv;
+    pwritev64(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t) -> ssize_t = pwritev;
+    statvfs64(path: *const c_char, out: *mut libc::statvfs) -> c_int = statvfs;
+}
+
 // macOS's own calls.
 
 #[cfg(target_os = "macos")]

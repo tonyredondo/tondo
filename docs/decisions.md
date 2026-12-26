@@ -12543,6 +12543,21 @@ the program gave: C that wrote the rest after a pipe took a part had it twice in
 its replay. The replay's own output may take them in parts, so it writes until
 all of them are out.
 
+## A recording has a checked call by its plain name
+
+With `_FORTIFY_SOURCE`, which Ubuntu's compiler sets by itself, glibc's
+headers make C call `__read_chk` for `read`, with the room of its buffer
+too. The linker did not know that name, so the call went past the recorder:
+the replay read the real descriptor, got nothing and went another way in
+silence. The recorder now takes the fifteen such names of the calls it has:
+each makes glibc's check and goes on to the plain call's wrapper, and one that
+fails the check goes to glibc's function, which ends the program with its own
+words. A recording says `read` however the C was compiled, and its format did
+not change. `preadv64`, `pwritev64` and `statvfs64`, which a file's offset of
+64 bits gives C, are the plain calls in the same way. A test of the linker asks
+the glibc it runs on for the checked name of every recorded call, so a new one
+fails there. musl has none, and macOS only those of strings.
+
 ## A live process's manifest is known by when it started
 
 Once a patch went in, the toolchain kept the process's manifest as
