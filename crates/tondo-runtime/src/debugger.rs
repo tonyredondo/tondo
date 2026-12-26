@@ -141,6 +141,38 @@ fn table() -> Option<std::sync::RwLockReadGuard<'static, Table>> {
     TABLE.get().map(|table| table.read().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// `table` for a dump, unless its lock does not come `within` that time: a
+/// thread that faulted may hold it itself, as one that adds a patch's.
+fn table_within(within: std::time::Duration) -> Result<Option<std::sync::RwLockReadGuard<'static, Table>>, ()> {
+    let Some(table) = TABLE.get() else { return Ok(None) };
+    let (waiting, mut tries) = (crate::tasks::Waiting::Until(std::time::Instant::now() + within), 0);
+    loop {
+        match table.try_read() {
+            Ok(table) => return Ok(Some(table)),
+            Err(std::sync::TryLockError::Poisoned(e)) => return Ok(Some(e.into_inner())),
+            Err(std::sync::TryLockError::WouldBlock) => tries += 1,
+        }
+        if !waiting.again(tries) {
+            return Err(());
+        }
+    }
+}
+
+/// The table of a debug build with no function, held as by a thread that adds
+/// a patch's: for a test in a process of its own, as the table stays.
+#[cfg(test)]
+pub(crate) fn hold_table() -> impl Sized {
+    let none = || Table {
+        functions: Vec::new(),
+        sites: Vec::new(),
+        layouts: Vec::new(),
+        marked: Vec::new(),
+        offsets: Vec::new(),
+        codes: vec![(0, 0)],
+    };
+    TABLE.get_or_init(|| RwLock::new(none())).write().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Whether this is a build with probes, a debug build's, which stops and
 /// logs at them rather than at latent sites.
 pub(crate) fn probed() -> bool {

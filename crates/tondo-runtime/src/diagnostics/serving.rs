@@ -8,7 +8,12 @@ pub(super) static STARTED: OnceLock<Instant> = OnceLock::new();
 pub(super) static SOCKET: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub(super) fn socket() -> Option<PathBuf> {
-    SOCKET.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    socket_by(None).flatten()
+}
+
+/// `socket`, unless its lock does not come by `until`.
+pub(super) fn socket_by(until: Option<Instant>) -> Option<Option<PathBuf>> {
+    Some(crate::tasks::lock_until(&SOCKET, until)?.clone())
 }
 
 /// Where the processes of this user listen: `$TMPDIR/tondo-<uid>`.

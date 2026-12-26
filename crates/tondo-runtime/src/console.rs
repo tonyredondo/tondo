@@ -632,6 +632,25 @@ pub(crate) fn errors_come_after() -> bool {
         || unsafe { libc::isatty(out) == 1 && libc::isatty(errors) == 1 }
 }
 
+/// Held while the program writes an error, so that a crash's dump in the error
+/// output is not cut by one. Rust's own lock on it cannot be asked for without
+/// waiting, and panics where a signal finds this thread in its write.
+static ERRORS: Mutex<()> = Mutex::new(());
+
+/// Writes an error that the program prints.
+pub(crate) fn write_error(data: &[u8]) -> std::io::Result<()> {
+    let _held = ERRORS.lock().unwrap_or_else(|e| e.into_inner());
+    std::io::stderr().write_all(data)
+}
+
+/// Writes what the report of a crash says to the error output, for its signal's
+/// handler: after the error that another thread writes, unless that takes more
+/// than a moment, as when the crash is of the thread that writes it.
+pub(crate) fn tell_at_crash(text: &[u8]) {
+    let _held = super::tasks::soon(&ERRORS);
+    super::trace::write_all(libc::STDERR_FILENO, text);
+}
+
 /// Delivers what the program wrote as its last worker stops, which goes on:
 /// what the output takes without waiting for its reader goes at once, and a
 /// thread of the runtime, one at a time, waits with the rest. It delivers again

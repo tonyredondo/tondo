@@ -9888,6 +9888,87 @@ fn a_dump_of_a_build_without_probes_has_its_bindings() {
     assert!(said.contains("a build with `--debug` keeps them all"), "{said}");
 }
 
+/// The dump of a fault shows the results of the tasks that ended with an error
+/// nobody read, which the copy that shows the values shows first, as here the
+/// frames take all its time; and it takes them for no value.
+#[test]
+fn a_faults_dump_shows_the_errors_nobody_read() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fault-unread");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "import std.fs\nimport std.time\n\nfn deep(n: Int): Int {\n    1 + deep(n + 1) * 3\n}\n\n\
+        fn main() {\n    let first = spawn fs.readText(\"/nonexistent/first\")\n    \
+        let second = spawn fs.readText(\"/nonexistent/second\")\n    \
+        time.sleep(time.milliseconds(200))\n    let got = deep(1)\n    \
+        _ = (first.wait(), second.wait())\n    panic(\"{got}\")\n}\n";
+    std::fs::write(dir.join("deep.to"), program).unwrap();
+    for build in [&["build", "deep.to", "--output", "deep"][..], &["build", "--debug", "deep.to", "--output", "deep"]] {
+        let built = common::command(env!("CARGO_BIN_EXE_tondo")).args(build).current_dir(&dir).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let ran = common::command(dir.join("deep")).env("TONDO_DUMP", &dir).current_dir(&dir).output().unwrap();
+        assert!(String::from_utf8_lossy(&ran.stderr).contains("stack overflow"), "{ran:?}");
+        let file = dumps_in(&dir).pop().expect("a dump");
+        let dump: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let results: Vec<&Value> = dump["unread"].as_array().unwrap().iter().map(|unread| &unread["result"]).collect();
+        assert_eq!(results, ["err(fs.FsError.NotFound)"; 2], "{build:?}: {}", dump["unread"]);
+        let values = dump["values"].as_array().unwrap();
+        assert!(values.iter().all(|value| value["name"].is_string()), "{build:?}: {values:?}");
+        assert!(dump["unread_missing"].is_null() && dump["counters_missing"].is_null(), "{build:?}");
+    }
+}
+
+/// A signal that ends a program as it writes an error, here one that waits
+/// for its reader, loses neither its dump nor the line that says where it is.
+#[test]
+fn a_crash_as_an_error_is_written_says_where_its_dump_is() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crash-writing");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console\n\nfn main() {\n    for true {\n        console.eprintln(\"x\")\n    }\n}\n";
+    std::fs::write(dir.join("writes.to"), source).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "writes.to", "--output", "writes"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for to in [dir.to_str().unwrap(), "stderr"] {
+        let mut command = common::command(dir.join("writes"));
+        let program = Started::new(command.env("TONDO_DUMP", to).stderr(Stdio::piped()).spawn().unwrap());
+        let held = || {
+            let mut held = 0;
+            let pipe = program.stderr.as_ref().unwrap();
+            unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(pipe), libc::FIONREAD, &mut held) };
+            held
+        };
+        soon("a full pipe", || {
+            let before = held();
+            // Time is what is under test: nothing more goes in meanwhile.
+            std::thread::sleep(Duration::from_millis(50));
+            before > 0 && held() == before
+        });
+        assert_eq!(unsafe { libc::kill(program.id() as i32, libc::SIGABRT) }, 0);
+        let ran = common::ended(program.take(), &format!("the program, its dump to {to}"));
+        let said = String::from_utf8_lossy(&ran.stderr);
+        let end = said.trim_start_matches("x\n");
+        assert!(end.contains("fatal: SIGABRT") && !end.contains("already borrowed"), "{to}: {end}");
+        let dump = match to {
+            "stderr" => {
+                std::fs::write(dir.join("log"), &ran.stderr).unwrap();
+                dir.join("log")
+            }
+            _ => {
+                let dump = dumps_in(&dir).pop().expect("a dump");
+                assert!(end.contains(&format!("a dump of the program is in {}", dump.display())), "{end}");
+                dump
+            }
+        };
+        let tasks = tondo(&["dump", "read", dump.to_str().unwrap(), "tasks", "--json"]);
+        assert!(tasks["tasks"].as_array().is_some_and(|tasks| !tasks.is_empty()), "{to}: {tasks}");
+    }
+}
+
 /// A Release dump at a check that fails shows the values its code still
 /// held, where the code left them, which keeping costs it nothing.
 #[test]

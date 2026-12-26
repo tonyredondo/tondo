@@ -859,11 +859,12 @@ fn started_by_path_cstr(nul_path: &[u8]) -> Option<PathBuf> {
 
 /// The children of processes that started and nobody waited for, which a
 /// panic cancels.
-static LIVE: Mutex<Vec<(u32, Option<u32>)>> = Mutex::new(Vec::new());
+pub(crate) static LIVE: Mutex<Vec<(u32, Option<u32>)>> = Mutex::new(Vec::new());
 
-/// How many processes the program started are running.
-pub(crate) fn running() -> usize {
-    LIVE.lock().unwrap_or_else(|e| e.into_inner()).len()
+/// How many processes the program started are running, unless their lock does
+/// not come by `until`.
+pub(crate) fn running(until: Option<std::time::Instant>) -> Option<usize> {
+    Some(super::tasks::lock_until(&LIVE, until)?.len())
 }
 
 /// Ends the processes: at once, or with `grace`, `SIGTERM` first and then

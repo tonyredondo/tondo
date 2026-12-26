@@ -867,13 +867,25 @@ pub(super) fn frame_at(table: &Table, pc: usize, fp: usize) -> Option<Frame> {
 /// all, and takes locks others may hold: a copy of the program does it,
 /// which may crash or hang without harm, and one that crashes goes on from
 /// the next binding. `here` is where this thread's task stands. With the
-/// lines, why there are none or they stop short.
+/// lines, why there are none or they stop short. Before the bindings, a line of
+/// `unread_line` for each of `unread`, whose list the caller holds.
 pub(crate) fn values(
     here: Option<(Option<usize>, usize, (usize, usize))>,
     locks: std::time::Duration,
+    unread: &[crate::tasks::Unread],
 ) -> (Vec<String>, Option<Missing>) {
-    rendered(here, false, locks)
+    rendered(here, false, locks, unread)
 }
+
+/// The start of the line that a copy writes of the failure of `task` that
+/// nobody read: its result follows, as JSON, and a brace.
+pub(crate) fn unread_line(task: u64) -> String {
+    format!("{{\"unread\":{task},\"result\":")
+}
+
+/// How long a dump waits for the debugger's table, which a reload holds while
+/// it adds a patch's.
+const TABLE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Why a dump's values are missing, or fewer than its frames hold: the
 /// copy that read them was ended at its deadline (`values_cut`), or none
@@ -899,7 +911,7 @@ pub(crate) fn frame_values(
 ) -> Vec<String> {
     *CONDITION.lock().unwrap_or_else(|e| e.into_inner()) = condition;
     site_registers(registers, floats, true);
-    let (found, _) = rendered(Some((Some(pc), fp, bounds)), true, COPY_LOCKS);
+    let (found, _) = rendered(Some((Some(pc), fp, bounds)), true, COPY_LOCKS, &[]);
     site_registers(registers, floats, false);
     found
 }
@@ -994,10 +1006,14 @@ pub(super) fn rendered(
     here: Option<(Option<usize>, usize, (usize, usize))>,
     alone: bool,
     locks: std::time::Duration,
+    unread: &[crate::tasks::Unread],
 ) -> (Vec<String>, Option<Missing>) {
     use std::io::Read;
     use std::os::fd::{FromRawFd, IntoRawFd};
-    let table = table();
+    let Ok(table) = table_within(TABLE_WAIT) else {
+        let why = crate::diagnostics::held_text("the debugger's table (TABLE)", TABLE_WAIT);
+        return (Vec::new(), Some(Missing::LeftOut(why)));
+    };
     if table.is_none() && DUMP_TABLE.load(Ordering::Relaxed).is_null() {
         return (Vec::new(), None);
     }
@@ -1051,7 +1067,7 @@ pub(super) fn rendered(
             0 => {
                 drop(held);
                 unsafe { libc::close(ends[0]) };
-                render(table.as_deref(), here, lines.len() + skipped, ends[1], alone);
+                render(table.as_deref(), here, lines.len() + skipped, ends[1], alone, unread);
                 unsafe { libc::_exit(0) };
             }
             pid => {
@@ -1121,14 +1137,15 @@ pub(super) fn rendered(
 /// its stack, and for one switched out, its registers and where it was.
 pub(super) type TaskStop = (u64, Option<usize>, usize, (usize, usize), Option<crate::unwinding::Switched>);
 
-/// In the copy of the program, shows the bindings from the `from`th on,
-/// a line each on `out`.
+/// In the copy of the program, shows the failures of `unread` and then the
+/// bindings, from the `from`th of them all on, a line each on `out`.
 pub(super) fn render(
     table: Option<&Table>,
     here: Option<(Option<usize>, usize, (usize, usize))>,
     from: usize,
     out: i32,
     alone: bool,
+    unread: &[crate::tasks::Unread],
 ) {
     RENDERING.store(true, Ordering::Relaxed);
     // A value that breaks this copy only skips that binding: at once, as
@@ -1153,6 +1170,15 @@ pub(super) fn render(
         stops.extend(crate::tasks::standing().into_iter().map(|(id, fp, bounds, saved)| (id, None, fp, bounds, saved)));
     }
     let mut index = 0;
+    // First, as the frames of a stack that overflowed take all the time there is.
+    for unread in unread {
+        index += 1;
+        if index > from {
+            let result = crate::indirect::text(&mut || unread.result());
+            let line = format!("{}{}}}\n", unread_line(unread.task), quoted(&result));
+            unsafe { libc::write(out, line.as_ptr().cast(), line.len()) };
+        }
+    }
     // A logpoint's condition reads all the frame has, so what it shows
     // waits for that.
     let condition = alone.then(|| CONDITION.lock().unwrap_or_else(|e| e.into_inner()).clone()).flatten();

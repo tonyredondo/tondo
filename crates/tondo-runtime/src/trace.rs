@@ -1056,14 +1056,14 @@ impl Stderr {
 }
 
 /// Writes to a file descriptor, as a signal handler may.
-fn write_all(fd: i32, bytes: &[u8]) -> usize {
+pub(crate) fn write_all(fd: i32, bytes: &[u8]) -> usize {
     let mut written = 0;
     while written < bytes.len() {
-        let n = unsafe { libc::write(fd, bytes[written..].as_ptr().cast(), bytes.len() - written) };
-        if n <= 0 {
-            break;
+        match unsafe { libc::write(fd, bytes[written..].as_ptr().cast(), bytes.len() - written) } {
+            n @ 1.. => written += n as usize,
+            -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {}
+            _ => break,
         }
-        written += n as usize;
     }
     written
 }
@@ -1522,6 +1522,9 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
             }
         }
         REPORTED.store(signal as usize, Ordering::Relaxed);
+        // In a debug build each object that the report makes would walk the
+        // stack that faulted, which may have hundreds of thousands of frames.
+        let _quiet = crate::heap::Quiet::enter();
         let mut watchdog: libc::sigaction = std::mem::zeroed();
         watchdog.sa_sigaction = unfinished as *const () as usize;
         watchdog.sa_flags = libc::SA_ONSTACK;
@@ -1678,10 +1681,8 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
         crate::diagnostics::faulted_at(if in_c { link } else { pc }, fp, bounds);
         crate::diagnostics::crash_dump("fault", &message, frames.clone(), false);
         if let Some(why) = crate::diagnostics::values_left_out() {
-            let _ = std::io::Write::write_all(
-                &mut std::io::stderr(),
-                format!("tondo runtime: the dump has no values of the bindings: {why}\n").as_bytes(),
-            );
+            let line = format!("tondo runtime: the dump has no values of the bindings: {why}\n");
+            crate::console::tell_at_crash(line.as_bytes());
         }
         // A fault of the runtime has no line of the program to show, nor
         // has a block the runtime freed. Last, as this reads the executable,
@@ -1694,10 +1695,8 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
         };
         if function_at(pc).is_none() {
             let names: Vec<String> = frames.iter().take(8).filter_map(|&address| named(address)).collect();
-            let _ = std::io::Write::write_all(
-                &mut std::io::stderr(),
-                format!("tondo runtime: the fault is in {}\n", names.join(" < ")).as_bytes(),
-            );
+            let line = format!("tondo runtime: the fault is in {}\n", names.join(" < "));
+            crate::console::tell_at_crash(line.as_bytes());
         }
         if freed.is_some() {
             // From the code that freed the block, past the allocator's own.
@@ -1711,7 +1710,7 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
                 true => "tondo runtime: the stack that freed the block is not known\n".to_string(),
                 false => format!("tondo runtime: the block was freed in {}\n", names.join(" < ")),
             };
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+            crate::console::tell_at_crash(line.as_bytes());
         }
         crate::debugger::crashed();
         if left {

@@ -245,13 +245,13 @@ pub(super) fn info() -> String {
 }
 
 pub(super) fn counters() -> String {
-    format!("{{\"uptime_ms\":{},\"counters\":{}}}", uptime_ms(), counter_list())
+    format!("{{\"uptime_ms\":{},\"counters\":{}}}", uptime_ms(), counter_list(&sample(None).0))
 }
 
 /// The counters as a JSON array.
-pub(super) fn counter_list() -> String {
+pub(super) fn counter_list(samples: &[Sample]) -> String {
     let mut out = String::from("[");
-    for (index, sample) in sample().iter().enumerate() {
+    for (index, sample) in samples.iter().enumerate() {
         let comma = if index == 0 { "" } else { "," };
         let kind = if sample.gauge { "gauge" } else { "counter" };
         let _ = write!(

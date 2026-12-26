@@ -972,10 +972,10 @@ impl Host for Stderr {
         // Keeps the order of output and errors where they meet, and the live
         // region below them.
         if !super::console::flush_before_errors() {
-            return std::io::stderr().write_all(data);
+            return super::console::write_error(data);
         }
         let mut written = Ok(());
-        super::console::region_around(|| written = std::io::stderr().write_all(data));
+        super::console::region_around(|| written = super::console::write_error(data));
         written
     }
 }

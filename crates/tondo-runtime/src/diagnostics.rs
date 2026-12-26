@@ -710,7 +710,7 @@ pub extern "C" fn tondo_rt_metric_value(id: i64) -> i64 {
 pub extern "C" fn tondo_rt_metrics(region: *mut crate::regions::Region) -> *mut crate::ArrayHeader {
     let kept = crate::replay::kept(|| {
         let lines: Vec<String> =
-            sample().iter().map(|s| format!("{}\t{}\t{}\t{}", s.name, s.unit, s.gauge as u8, s.value)).collect();
+            sample(None).0.iter().map(|s| format!("{}\t{}\t{}\t{}", s.name, s.unit, s.gauge as u8, s.value)).collect();
         lines.join("\0").into_bytes()
     });
     let lines: Vec<String> = String::from_utf8_lossy(&kept).split('\0').map(str::to_string).collect();
@@ -753,8 +753,10 @@ struct Sample {
     value: i64,
 }
 
-fn sample() -> Vec<Sample> {
-    let mut out = Vec::new();
+/// Every counter; and, with `until`, the locks that did not come by then, whose
+/// counters are left out.
+fn sample(until: Option<Instant>) -> (Vec<Sample>, Vec<&'static str>) {
+    let (mut out, mut held) = (Vec::new(), Vec::new());
     let mut add = |name: &str, gauge: bool, unit: &'static str, value: i64| {
         out.push(Sample { name: name.into(), gauge, unit, value });
     };
@@ -765,7 +767,10 @@ fn sample() -> Vec<Sample> {
     add("memory.allocations", false, "", total(|b| b.allocations.load(Ordering::Relaxed) as i64));
     add("memory.objects", true, "", super::LIVE_OBJECTS.live() as i64);
     add("memory.regions", true, "bytes", super::regions::held() as i64);
-    add("memory.regions_kept", true, "bytes", super::regions::shared_kept() as i64);
+    match super::regions::shared_kept(until) {
+        Some(kept) => add("memory.regions_kept", true, "bytes", kept as i64),
+        None => held.push("that of the chunks the threads share for regions (FREE)"),
+    }
     add("memory.region_allocations", false, "", total(|b| b.region_allocations.load(Ordering::Relaxed) as i64));
     add("collector.collections", false, "", COLLECTIONS.get());
     add("collector.freed", false, "", COLLECTED.get());
@@ -802,23 +807,33 @@ fn sample() -> Vec<Sample> {
     add("grpc.server.calls", false, "", GRPC_SERVER_CALLS.get());
     add("grpc.server.active", true, "", GRPC_SERVER_ACTIVE.get());
     add("grpc.server.failed", false, "", GRPC_SERVER_FAILED.get());
-    let open = descriptors();
-    add("sockets.tcp", true, "", open.tcp);
-    add("sockets.listening", true, "", open.listening);
-    add("sockets.udp", true, "", open.udp);
-    add("sockets.unix", true, "", open.unix);
-    add("descriptors.files", true, "", open.files);
-    add("descriptors.pipes", true, "", open.pipes);
-    add("descriptors.total", true, "", open.total);
-    add("processes.running", true, "", super::process::running() as i64);
+    match socket_by(until).map(descriptors) {
+        Some(open) => {
+            add("sockets.tcp", true, "", open.tcp);
+            add("sockets.listening", true, "", open.listening);
+            add("sockets.udp", true, "", open.udp);
+            add("sockets.unix", true, "", open.unix);
+            add("descriptors.files", true, "", open.files);
+            add("descriptors.pipes", true, "", open.pipes);
+            add("descriptors.total", true, "", open.total);
+        }
+        None => held.push("that of the tools' socket (SOCKET)"),
+    }
+    match super::process::running(until) {
+        Some(running) => add("processes.running", true, "", running as i64),
+        None => held.push("that of the processes the program started (LIVE)"),
+    }
     add("processes.started", false, "", PROCESSES_STARTED.get());
     add("os.cpu", false, "us", cpu_time());
     add("os.resident", true, "bytes", resident());
     add("os.threads", true, "", super::tasks::thread_ids().map_or(0, |threads| threads.len()) as i64);
-    for metric in METRICS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        add(&format!("program.{}", metric.name), metric.gauge, "", metric.value.load(Ordering::Relaxed));
+    match super::tasks::lock_until(&METRICS, until) {
+        Some(metrics) => metrics.iter().for_each(|metric| {
+            add(&format!("program.{}", metric.name), metric.gauge, "", metric.value.load(Ordering::Relaxed));
+        }),
+        None => held.push("that of the program's own counters (METRICS)"),
     }
-    out
+    (out, held)
 }
 
 /// The process's open descriptors by what they are.
@@ -833,10 +848,10 @@ struct Descriptors {
     unix: i64,
 }
 
-fn descriptors() -> Descriptors {
+/// Those of the process but for the diagnostics' own, whose socket is `ours`.
+fn descriptors(ours: Option<PathBuf>) -> Descriptors {
     let mut open = Descriptors::default();
     let Ok(numbers) = numbered(c"/dev/fd") else { return open };
-    let ours = socket();
     let ours = ours.as_ref().map(|path| path.as_os_str().as_encoded_bytes());
     // The listing's own descriptor is closed by now, and `fstat` skips it.
     for fd in numbers {

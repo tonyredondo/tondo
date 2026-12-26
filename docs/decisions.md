@@ -21196,3 +21196,51 @@ database wrote its journal back to the file there, and waited for the disk.
 `a_socket_let_go_as_garbage_holds_up_nothing` hold it, with a thread of the
 collector's and in the order of a seed, and `a_collection_waits_for_no_database`
 and `databases_let_go_together_share_the_threads_of_the_host` the database.
+
+## The dump of a fault goes without what a held lock guards
+
+The dump of a fault asked within 2 s for the locks of the tasks and of a debug
+build's objects, and waited for others with no deadline: the collector's, the
+debugger's table's, that of the errors nobody read, and those of four of its
+counters. A thread that faults with one of them waited for itself until the
+report's 30 s ended, with no dump. A fault may come with any lock held, as a signal
+that is sent, a watchdog's `SIGABRT`, comes at any instruction. A program that looks
+up its counters by name ended so in each of 5 runs, one that reads the results of
+40,000 failed tasks in 4 of 6, and one that writes its environment to the system's
+(`env.syncNative`) in 6 of 6: that one held the lock of the environment, in which the
+dump looked for the user's cache.
+
+Each now comes within 2 s, or the dump goes on without what it guards and says
+which one it was. With none of the dump's locks coming those waits are 14 s of the
+report's 30:
+
+- **The collector's.** The dump reads beside a collection that is not over. It is
+  only a debug build's objects that a collection could free as they are read, and
+  they are left out. The rest is there, where to leave out the tasks would give
+  a dump that says little.
+- **The debugger's table.** No copy is made and there are no values. Any dump gives
+  it 2 s, as only a reload holds it, for as long as it takes to add a patch's.
+- **The errors nobody read.** Their results are the program's own code's to write. In
+  the process that faulted, what broke the program could break the report. The copy
+  that reads the values now shows them too, before the values, as the frames of a
+  stack that overflowed take all the 3 s it has. Their list is held only
+  while the copies are made and read: held for longer, another thread that has one of
+  the tasks' locks and waits for the list would keep the dump from that lock.
+- **The counters.** One deadline for the four locks, and each leaves out its own: the
+  memory kept for regions, the sockets and files, the processes and the program's.
+- **The environment.** The cache's place and whether the program runs in a pod are read
+  as it starts, with the variables of Tondo's own. A program that changes `HOME` and
+  then calls `env.syncNative` leaves its dumps where they went before.
+- **The error output.** Rust's lock on it has no deadline, and panics where a signal
+  finds its own thread in a write: the line that says where the dump is was lost, and
+  with `TONDO_DUMP=stderr` the whole dump. The crash path writes past it. The errors
+  that the program prints take a lock of Tondo's too, which the crash asks for during
+  50 ms, so that an error of another task does not cut a dump in the log.
+
+Refused:
+
+- **One deadline for the whole dump.** The first lock that does not come would leave no
+  time for those that others take in turns, and the dump would lose what it could
+  have read.
+- **To make the whole dump in a copy.** macOS has only `fork`, which takes the locks of
+  C's allocator that the fault may hold.

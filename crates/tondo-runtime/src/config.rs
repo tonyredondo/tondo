@@ -9,6 +9,7 @@
 //! they mean to every program.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub(crate) struct Config {
@@ -153,6 +154,13 @@ pub(crate) struct Config {
     pub(crate) meta_request: Option<OsString>,
     /// `TONDO_META_RESPONSE`: the file of its response.
     pub(crate) meta_response: Option<OsString>,
+    /// The user's cache, as `XDG_CACHE_HOME`, `HOME` or else the temporary
+    /// directory say, where a crash's dump goes. Read with the rest, as the
+    /// thread that faults may hold the lock of the environment.
+    pub(crate) cache: PathBuf,
+    /// Whether the program runs in a pod of Kubernetes, by the variable it
+    /// gives them, which a dump says how to leave.
+    pub(crate) in_pod: bool,
 }
 
 /// The settings, read the first time, as the program starts.
@@ -217,6 +225,11 @@ impl Config {
             meta_memory: text("TONDO_META_MEMORY"),
             meta_request: os("TONDO_META_REQUEST"),
             meta_response: os("TONDO_META_RESPONSE"),
+            cache: os("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+                .unwrap_or_else(std::env::temp_dir),
+            in_pod: os("KUBERNETES_SERVICE_HOST").is_some(),
         }
     }
 }

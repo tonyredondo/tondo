@@ -1617,7 +1617,7 @@ pub fn redact(path: &std::path::Path, output: &std::path::Path) -> Result<(), St
     dump["values_off"] = json!(true);
     // What is kept is named, not what goes: a field added to dumps later
     // stays out until someone says it can be shared.
-    const KEPT: [&str; 18] = [
+    const KEPT: [&str; 19] = [
         "dump",
         "reason",
         "message",
@@ -1625,6 +1625,7 @@ pub fn redact(path: &std::path::Path, output: &std::path::Path) -> Result<(), St
         "time_ms",
         "stopped",
         "counters",
+        "counters_missing",
         "tasks",
         "heap",
         "sources",
@@ -4127,6 +4128,12 @@ fn summary(dump: &Value) -> String {
     if let Some(why) = dump["objects_missing"].as_str() {
         out.push_str(&format!("no objects: {why}\n"));
     }
+    if let Some(why) = dump["counters_missing"].as_str() {
+        out.push_str(&format!("not all the counters: {why}\n"));
+    }
+    if let Some(why) = dump["unread_missing"].as_str() {
+        out.push_str(&format!("the errors nobody read are not known: {why}\n"));
+    }
     if let Some(why) = values_missing(dump) {
         out.push_str(&format!("{}\n", values_line(why, kept_values(dump))));
     }
@@ -4482,6 +4489,14 @@ mod tests {
         assert!(super::summary(&dump).ends_with("\ntasks: none\n"));
         dump["counters"] = serde_json::json!([{ "name": "memory.held", "value": 0 }]);
         assert!(super::summary(&dump).contains("\nmemory: 0 B held, 0 objects, 0 B resident\n"));
+        // What a fault's dump went without, as it waits for no lock for long.
+        dump["counters_missing"] = "why".into();
+        dump["unread_missing"] = "why too".into();
+        let said = super::summary(&dump);
+        assert!(
+            said.contains("\nnot all the counters: why\nthe errors nobody read are not known: why too\n"),
+            "{said}"
+        );
     }
 
     #[cfg(target_os = "linux")]

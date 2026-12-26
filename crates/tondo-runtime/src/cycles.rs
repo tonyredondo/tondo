@@ -338,7 +338,7 @@ unsafe fn clear(node: &Node) -> Option<Taken> {
 // ---------------------------------------------------------------------------
 
 /// One collection at a time.
-static COLLECTING: Mutex<()> = Mutex::new(());
+pub(crate) static COLLECTING: Mutex<()> = Mutex::new(());
 /// The thread that has that lock to collect or to reload, or 0: one that
 /// faults as it does shows its dump under the lock it holds.
 static COLLECTS: AtomicUsize = AtomicUsize::new(0);
@@ -387,6 +387,18 @@ pub(crate) fn without_collections<R>(f: impl FnOnce() -> R) -> R {
     }
     let _one = COLLECTING.lock().unwrap_or_else(|e| e.into_inner());
     f()
+}
+
+/// `without_collections` for the dump of a fault, which waits for no lock
+/// without a deadline: `f` runs all the same when the collection that runs is
+/// not over by `until`, as one that waits for a lock of the thread that
+/// faulted, and is told whether one may run beside it.
+pub(crate) fn without_collections_at_fault<R>(until: std::time::Instant, f: impl FnOnce(bool) -> R) -> R {
+    if COLLECTS.load(Ordering::Relaxed) == super::tasks::this_thread() {
+        return f(false);
+    }
+    let one = super::tasks::soon_until(&COLLECTING, until);
+    f(one.is_none())
 }
 
 /// `without_collections` for one that may be told no: `None` when the

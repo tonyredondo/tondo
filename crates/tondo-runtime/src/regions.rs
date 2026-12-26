@@ -247,9 +247,17 @@ pub(crate) fn held() -> usize {
     HELD.load(Ordering::Relaxed)
 }
 
-/// The bytes of the chunks the threads share for the next regions.
-pub(crate) fn shared_kept() -> usize {
-    shared(|free| free.count) * CHUNK
+/// The bytes of the chunks the threads share for the next regions, unless
+/// their lock does not come by `until`.
+pub(crate) fn shared_kept(until: Option<std::time::Instant>) -> Option<usize> {
+    let count = match until {
+        Some(until) => {
+            let _held = shared_held(super::tasks::Waiting::Until(until)).ok()?;
+            unsafe { (*FREE.kept.get()).count }
+        }
+        None => shared(|free| free.count),
+    };
+    Some(count * CHUNK)
 }
 
 fn chunk_layout(size: usize) -> Layout {

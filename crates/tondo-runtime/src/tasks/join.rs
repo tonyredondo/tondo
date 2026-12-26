@@ -185,28 +185,30 @@ unsafe fn forget(join: *mut JoinObject) {
     UNREAD.lock().unwrap_or_else(|e| e.into_inner()).retain(|unread| unread.join != join as usize);
 }
 
+impl Unread {
+    /// The result, as the program's own code shows it: with `UNREAD` held, so
+    /// that nobody frees it meanwhile.
+    pub(crate) fn result(&self) -> String {
+        let join = self.join as *const JoinObject;
+        match unsafe { (*join).show } {
+            Some(show) => unsafe {
+                let mut builder = crate::Builder::new(0);
+                show.call(&mut builder, (*join).result);
+                let text = builder.finish();
+                let whole = String::from_utf8_lossy(crate::str_bytes(&text)).into_owned();
+                crate::tondo_rt_str_release(text);
+                whole
+            },
+            None => String::new(),
+        }
+    }
+}
+
 /// Each unread failure as the dump shows it: its task, where it was
 /// spawned, and the result.
 pub(crate) fn unread_failures() -> Vec<(u64, Vec<usize>, String)> {
     let unread = UNREAD.lock().unwrap_or_else(|e| e.into_inner());
-    unread
-        .iter()
-        .map(|unread| {
-            let join = unread.join as *const JoinObject;
-            let text = match unsafe { (*join).show } {
-                Some(show) => unsafe {
-                    let mut builder = crate::Builder::new(0);
-                    show.call(&mut builder, (*join).result);
-                    let text = builder.finish();
-                    let whole = String::from_utf8_lossy(crate::str_bytes(&text)).into_owned();
-                    crate::tondo_rt_str_release(text);
-                    whole
-                },
-                None => String::new(),
-            };
-            (unread.task, unread.spawned.clone(), text)
-        })
-        .collect()
+    unread.iter().map(|unread| (unread.task, unread.spawned.clone(), unread.result())).collect()
 }
 
 /// A spawned task's join, the task itself while it is alive, and a result
@@ -987,6 +989,9 @@ pub(crate) unsafe fn clear_join(join: *mut u8) -> Option<Taken> {
         return None;
     }
     let release = j.release?;
+    // A dump that shows the errors nobody read holds their list as it reads this
+    // one, whose result is whole until the collection has cleared all it frees.
+    unsafe { read(j) };
     j.taken = true;
     let mut result = vec![0u64; j.size.div_ceil(8).max(1)];
     unsafe { std::ptr::copy_nonoverlapping(j.result, result.as_mut_ptr() as *mut u8, j.size) };
@@ -1137,6 +1142,40 @@ mod tests {
         *BETWEEN.lock().unwrap() = Some(first_ends);
         ring(first);
         0
+    }
+
+    unsafe extern "C" fn fails(_: *mut u8) -> i64 {
+        0
+    }
+
+    /// The collector takes the error of a task that nobody read off the list a
+    /// dump reads before it lets go of the result.
+    unsafe extern "C" fn clears() -> i32 {
+        let unread = || UNREAD.lock().unwrap().len();
+        let release = unsafe { std::mem::transmute::<unsafe extern "C" fn(*mut u8), Release>(let_go) };
+        let body = crate::tondo_rt_fn_new(fails as *const u8, 0, None, None);
+        unsafe {
+            let join = tondo_rt_spawn(body.cast(), 1, 8, 8, Some(release), None, 0, None);
+            while unread() == 0 {
+                waits::tondo_rt_sleep(1_000_000);
+            }
+            let taken = clear_join(join.cast()).expect("a result");
+            assert_eq!(unread(), 0, "a dump would read a result that is let go");
+            taken();
+            tondo_rt_join_release(join);
+        }
+        0
+    }
+
+    unsafe extern "C" fn let_go(_: *mut u8) {}
+
+    #[test]
+    fn a_dead_cycle_takes_its_unread_error_off_the_list() {
+        let path = "tasks::join::tests::a_dead_cycle_takes_its_unread_error_off_the_list";
+        if crate::passes_alone(path, Some("it left the list")) {
+            assert_eq!(run_main(clears), 0);
+            eprintln!("it left the list");
+        }
     }
 
     /// A task that a collection of the end lists, and that ends before the look

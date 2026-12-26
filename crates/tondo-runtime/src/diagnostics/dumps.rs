@@ -226,12 +226,23 @@ pub(crate) fn tasks_held_text(lock: &str, within: std::time::Duration) -> String
     )
 }
 
-/// Why the dump of a fault has no objects: a lock of theirs stayed held.
-fn objects_held_text(lock: &str, within: std::time::Duration) -> String {
+/// Why the dump of a fault goes without something: a lock it is read with
+/// stayed held.
+fn lock_held_text(lock: &str, within: std::time::Duration) -> String {
     format!("{lock} stayed held for {} ms, by the thread that faulted or by another", within.as_millis())
 }
 
-/// Why another dump has none: the program ran on.
+/// Why the dump of a fault has not all the counters: these locks stayed held.
+fn counters_held_text(locks: &[&str], within: std::time::Duration) -> String {
+    format!(
+        "these locks did not come in {} ms, held by the thread that faulted or by another, and what they guard was \
+         not read: {}",
+        within.as_millis(),
+        locks.join(", ")
+    )
+}
+
+/// Why another dump has no objects: the program ran on.
 fn not_stopped_text() -> String {
     format!(
         "the program did not stop for the dump within {} s, as reading its objects needs: {RAN_ON}; take another dump",
@@ -292,9 +303,8 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
     // At a fault this thread may hold what the tasks are read with, as the
     // scheduler's queue, and would wait for itself until the report's time
     // ends, with no dump: this one goes without them, and says why.
-    if reason == "fault"
-        && let Err(lock) = crate::tasks::come(FAULT_LOCKS, false)
-    {
+    let fault = reason == "fault";
+    if fault && let Err(lock) = crate::tasks::come(FAULT_LOCKS, false) {
         let why = tasks_held_text(&crate::tasks::lock_name(lock), FAULT_LOCKS);
         let nothing = Gathered {
             stopped: false,
@@ -304,7 +314,8 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
             objects: Ok(None),
             ready: std::collections::BTreeMap::new(),
             scheduler: None,
-            unread: Vec::new(),
+            unread: Ok(Vec::new()),
+            until: None,
         };
         return written(reason, message, nothing);
     }
@@ -317,7 +328,7 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
     };
     // Only what runs the program's code is here, as that code may switch the
     // task to another thread: what reads thread-locals after it is `written`.
-    let (stopped, tasks, contexts, values, objects, (ready, scheduler)) = crate::cycles::without_collections(|| {
+    let gather = |collects: bool| {
         let stopped = wait.is_some_and(crate::tasks::stop_world);
         let current = here.is_some();
         let tasks = crate::tasks::snapshot(here);
@@ -326,13 +337,19 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
         let viewed = crate::tasks::views::viewed(&tasks, reason != "debugger", &unmoved, reason == "scheduler-rule");
         // The bindings of the frames, while nothing moves.
         let shown = values_shown();
-        let locks = if reason == "fault" { FAULT_LOCKS } else { crate::debugger::COPY_LOCKS };
-        let values = if shown { crate::debugger::values(current.then(here_now), locks) } else { (Vec::new(), None) };
+        let (values, unread) = match fault {
+            true => {
+                let (values, unread) = values_at_fault(current.then(here_now), shown);
+                (values, Some(unread))
+            }
+            false if shown => (crate::debugger::values(current.then(here_now), crate::debugger::COPY_LOCKS, &[]), None),
+            false => ((Vec::new(), None), None),
+        };
         // Each task's contexts (language 11.16), the fields a `with` set:
         // not at a fault, where showing them could not allocate.
         let contexts: Vec<String> = tasks
             .iter()
-            .map(|task| match crate::tasks::by_id(task.id).filter(|_| shown && reason != "fault") {
+            .map(|task| match crate::tasks::by_id(task.id).filter(|_| shown && !fault) {
                 Some(pointer) => contexts_json(unsafe { crate::contexts::described(pointer) }),
                 None => "[]".to_string(),
             })
@@ -340,13 +357,15 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
         // The objects of a debug build, read while nothing frees one: a
         // dump that could not stop the program, which may free an object
         // and give its memory back while it is read, goes without them.
-        // At a fault this thread may hold their lock, as that of the tasks.
-        let kept = match reason == "fault" && crate::heap::tracks_objects() {
-            true => crate::tasks::come(FAULT_LOCKS, true).err(),
+        // At a fault this thread may hold their lock, as that of the tasks,
+        // and a collection that is not over may free them meanwhile.
+        let held = match fault && crate::heap::tracks_objects() {
+            true if collects => Some("the collector's lock (COLLECTING)".to_string()),
+            true => crate::tasks::come(FAULT_LOCKS, true).err().map(crate::tasks::lock_name),
             false => None,
         };
-        let objects = match kept {
-            Some(lock) => Err(objects_held_text(&crate::tasks::lock_name(lock), FAULT_LOCKS)),
+        let objects = match held {
+            Some(lock) => Err(lock_held_text(&lock, FAULT_LOCKS)),
             None if stopped || wait.is_none() => Ok(crate::heap::objects()),
             None if crate::heap::tracks_objects() => Err(not_stopped_text()),
             None => Ok(None),
@@ -354,14 +373,62 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
         if stopped {
             crate::tasks::resume_world();
         }
-        (stopped, tasks, contexts, values, objects, viewed)
-    });
+        (stopped, tasks, contexts, values, unread, objects, viewed)
+    };
+    let (stopped, tasks, contexts, values, unread, objects, (ready, scheduler)) = match fault {
+        true => crate::cycles::without_collections_at_fault(Instant::now() + FAULT_LOCKS, gather),
+        false => crate::cycles::without_collections(|| gather(false)),
+    };
     // The tasks that ended with an error nobody read: what a program that
     // waits for them shows of its cause.
-    let unread = crate::tasks::unread_failures();
+    let unread = unread.unwrap_or_else(|| {
+        let unread = crate::tasks::unread_failures().into_iter();
+        Ok(unread.map(|(task, spawned, result)| (task, spawned, Some(quoted(&result)))).collect())
+    });
+    let until = fault.then(|| Instant::now() + FAULT_LOCKS);
     let scheduler = Some(scheduler);
-    written(reason, message, Gathered { stopped, tasks, contexts, values, objects, ready, scheduler, unread })
+    written(reason, message, Gathered { stopped, tasks, contexts, values, objects, ready, scheduler, unread, until })
 }
+
+/// The values that the dump of a fault shows, if they are, and the failures
+/// nobody read, whose results the same copy of the program shows: the
+/// program's own code writes them, and what broke the program could break it
+/// here, and the report with it. Their list is held only as the copies are
+/// made and read, which wait for no lock without a deadline: another thread
+/// may have one of those as it waits for the list.
+fn values_at_fault(here: Option<Here>, shown: bool) -> (Values, Unread) {
+    let unread = crate::tasks::soon_until(&crate::tasks::UNREAD, Instant::now() + FAULT_LOCKS);
+    let failures = unread.as_ref().map_or(&[][..], |unread| &unread[..]);
+    let (mut lines, missing) = match shown {
+        true => crate::debugger::values(here, FAULT_LOCKS, failures),
+        false => (Vec::new(), None),
+    };
+    // They come in the list's order, but for one that broke its copy.
+    let mut results = lines.extract_if(.., |line| line.starts_with("{\"unread\":")).peekable();
+    let failures = failures.iter().map(|unread| {
+        let start = crate::debugger::unread_line(unread.task);
+        let line = results.next_if(|line| line.starts_with(&start));
+        (unread.task, unread.spawned.clone(), line.map(|line| line[start.len()..line.len() - 1].to_string()))
+    });
+    let failures = failures.collect();
+    drop(results);
+    let unread = match unread {
+        Some(_) => Ok(failures),
+        None => Err(lock_held_text("the list of the failures nobody read (UNREAD)", FAULT_LOCKS)),
+    };
+    ((lines, missing), unread)
+}
+
+/// The values of the bindings, a line of JSON each, and why some are missing.
+type Values = (Vec<String>, Option<crate::debugger::Missing>);
+
+/// Each failure nobody read: its task, where it was spawned, and its result as
+/// JSON, unless the copy that was to show it did not. Or why they could not be
+/// read.
+type Unread = Result<Vec<(u64, Vec<usize>, Option<String>)>, String>;
+
+/// Where a task stands: the code of a fault, its frame and its stack.
+type Here = (Option<usize>, usize, (usize, usize));
 
 /// What a dump gathers, running the program's code that shows its values,
 /// the contexts of its tasks and the failures nobody read.
@@ -369,14 +436,16 @@ struct Gathered {
     stopped: bool,
     tasks: Vec<crate::tasks::Shot>,
     contexts: Vec<String>,
-    values: (Vec<String>, Option<crate::debugger::Missing>),
+    values: Values,
     /// Those of a debug build, or why they could not be read.
     objects: Result<Option<crate::heap::Objects>, String>,
     ready: std::collections::BTreeMap<u64, crate::tasks::views::Ready>,
     /// None when a lock the tasks are read with stayed held, which the
     /// counters take too.
     scheduler: Option<String>,
-    unread: Vec<(u64, Vec<usize>, String)>,
+    unread: Unread,
+    /// Until when the counters wait for their locks, at a fault.
+    until: Option<Instant>,
 }
 
 /// A dump's JSON, of what `dump` gathered: never inlined, so that the
@@ -385,7 +454,11 @@ struct Gathered {
 /// may have switched it (toolchain 7.19).
 #[inline(never)]
 fn written(reason: &str, message: &str, gathered: Gathered) -> String {
-    let Gathered { stopped, tasks, contexts, values, objects, ready, scheduler, unread } = gathered;
+    let Gathered { stopped, tasks, contexts, values, objects, ready, scheduler, unread, until } = gathered;
+    let (counters, held) = match scheduler {
+        Some(_) => sample(until),
+        None => (Vec::new(), Vec::new()),
+    };
     let (samples, dropped) = crate::heap::alive(false);
     let (region_samples, region_dropped) = crate::heap::alive(true);
     let mut frames = Frames::default();
@@ -395,7 +468,7 @@ fn written(reason: &str, message: &str, gathered: Gathered) -> String {
         quoted(reason),
         quoted(message),
         info(),
-        scheduler.as_ref().map_or("[]".to_string(), |_| counter_list())
+        counter_list(&counters)
     );
     for (index, task) in tasks.iter().enumerate() {
         let comma = if index == 0 { "" } else { "," };
@@ -442,10 +515,15 @@ fn written(reason: &str, message: &str, gathered: Gathered) -> String {
             contexts[index]
         );
     }
+    let (unread, unread_missing) = match unread {
+        Ok(unread) => (unread, None),
+        Err(why) => (Vec::new(), Some(why)),
+    };
     let unread: Vec<String> = unread
         .into_iter()
         .map(|(task, spawned, result)| {
-            let result = if values_shown() { format!(",\"result\":{}", quoted(&result)) } else { String::new() };
+            let result = result.filter(|_| values_shown());
+            let result = result.map_or(String::new(), |result| format!(",\"result\":{result}"));
             format!("{{\"task\":{task},\"spawned\":{}{result}}}", frames.list(&spawned))
         })
         .collect();
@@ -480,6 +558,13 @@ fn written(reason: &str, message: &str, gathered: Gathered) -> String {
     }
     if let Err(why) = &objects {
         let _ = write!(out, ",\"objects_missing\":{}", quoted(why));
+    }
+    if let Some(why) = unread_missing {
+        let _ = write!(out, ",\"unread_missing\":{}", quoted(&why));
+    }
+    if !held.is_empty() {
+        let why = counters_held_text(&held, FAULT_LOCKS);
+        let _ = write!(out, ",\"counters_missing\":{}", quoted(&why));
     }
     match values_shown() {
         true => {
@@ -540,7 +625,7 @@ pub(crate) fn faulted_registers() -> [Option<usize>; 32] {
 
 /// Where the task of this thread stands: at the fault that stopped it, or
 /// here. The code of a fault, its frame and its stack.
-pub(super) fn here_now() -> (Option<usize>, usize, (usize, usize)) {
+pub(super) fn here_now() -> Here {
     match FAULTED.each_ref().map(|slot| slot.load(Ordering::SeqCst)) {
         [pc, fp, low, high] if fp != 0 => ((pc != 0).then_some(pc), fp, (low, high)),
         _ => (None, crate::trace::frame_pointer(), crate::tasks::stack_bounds().unwrap_or((0, 0))),
@@ -583,8 +668,7 @@ fn for_a_log(text: &str) -> String {
 /// Whether the program runs in a container, whose files go with it: as
 /// Docker, Podman and Kubernetes mark it.
 fn contained() -> bool {
-    ["/.dockerenv", "/run/.containerenv"].iter().any(|mark| std::path::Path::new(mark).exists())
-        || std::env::var_os("KUBERNETES_SERVICE_HOST").is_some()
+    ["/.dockerenv", "/run/.containerenv"].iter().any(|mark| std::path::Path::new(mark).exists()) || config().in_pod
 }
 
 /// What says where a dump is, and in a container how it leaves it: `docker
@@ -646,11 +730,7 @@ fn crash_dir() -> Result<Option<(PathBuf, bool)>, String> {
     if config().dump.is_some() {
         return Ok(None);
     }
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("tondo").join("dumps");
+    let dir = config().cache.join("tondo").join("dumps");
     let made = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
     let private = std::fs::symlink_metadata(&dir)
         .is_ok_and(|m| m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0);
@@ -708,7 +788,10 @@ pub(crate) fn crash_dump(reason: &str, message: &str, here: Vec<usize>, stop: bo
         left = dump;
         said.into_bytes()
     });
-    let _ = std::io::stderr().write_all(&said);
+    match reason {
+        "fault" => crate::console::tell_at_crash(&said),
+        _ => _ = std::io::stderr().write_all(&said),
+    }
     let Some((path, cache)) = left else { return };
     let _outside = crate::replay::Outside::enter();
     if cache && let Some(dir) = path.parent() {
@@ -814,6 +897,7 @@ pub(super) const COMMAND_TIME: std::time::Duration = std::time::Duration::from_s
 pub(super) fn dumped(path: &std::path::Path) {
     let Some(command) = &config().dump_command else { return };
     let _outside = crate::replay::Outside::enter();
+    let say = |what: &str| crate::console::tell_at_crash(format!("tondo runtime: {what}\n").as_bytes());
     // At a fault, the command's own time is the report's too.
     crate::trace::watch_longer(COMMAND_TIME);
     let started = std::process::Command::new("/bin/sh")
@@ -827,7 +911,7 @@ pub(super) fn dumped(path: &std::path::Path) {
     let mut child = match started {
         Ok(child) => child,
         Err(e) => {
-            let _ = writeln!(std::io::stderr(), "tondo runtime: cannot run TONDO_DUMP_COMMAND: {e}");
+            say(&format!("cannot run TONDO_DUMP_COMMAND: {e}"));
             return;
         }
     };
@@ -836,15 +920,14 @@ pub(super) fn dumped(path: &std::path::Path) {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return,
             Ok(Some(status)) => {
-                let _ = writeln!(std::io::stderr(), "tondo runtime: TONDO_DUMP_COMMAND ended with {status}");
+                say(&format!("TONDO_DUMP_COMMAND ended with {status}"));
                 return;
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ =
-                    writeln!(std::io::stderr(), "tondo runtime: TONDO_DUMP_COMMAND took too long, and it is stopped");
+                say("TONDO_DUMP_COMMAND took too long, and it is stopped");
                 return;
             }
         }
@@ -1299,6 +1382,49 @@ mod tests {
         let text = text.expect("the dump waited for the queue");
         let why = "the scheduler's queue (QUEUE) stayed held for 2000 ms, by the thread that faulted or by another";
         assert!(text.contains("\"counters\":[],\"tasks\":[]") && text.contains(why), "{text}");
+    }
+
+    /// A thread that faults with a lock in its hands that its dump reads with,
+    /// each of them as the test holds it here, leaves the dump all the same,
+    /// with the rest, and says what it goes without.
+    #[test]
+    fn a_fault_that_holds_a_lock_leaves_the_rest() {
+        let path = "diagnostics::dumps::tests::a_fault_that_holds_a_lock_leaves_the_rest";
+        if !crate::alone_in_process(path, |status, out, err| assert!(status.success(), "{status}: {out}{err}")) {
+            return;
+        }
+        crate::heap::track_objects();
+        let whole = |held: Box<dyn std::any::Any>, lock: &str, missing: &str| {
+            let (tell, told) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tell.send(dump("fault", "", None, None)));
+            let text = told.recv_timeout(std::time::Duration::from_secs(20));
+            drop(held);
+            let text = text.unwrap_or_else(|_| panic!("the dump waited for {lock}"));
+            let json: Vec<&str> = ["values_left_out", "objects_missing", "unread_missing", "counters_missing"]
+                .into_iter()
+                .filter(|field| text.contains(&format!("\"{field}\":")))
+                .collect();
+            assert_eq!(json, [missing], "{lock}: {text}");
+            assert!(text.contains(lock) && text.contains("\"tasks.live\""), "{lock}: {text}");
+            text
+        };
+        fn held<T: 'static>(lock: &'static std::sync::Mutex<T>) -> Box<dyn std::any::Any> {
+            Box::new(lock.lock().unwrap_or_else(|e| e.into_inner()))
+        }
+        whole(held(&crate::cycles::COLLECTING), "(COLLECTING)", "objects_missing");
+        whole(held(&crate::tasks::UNREAD), "(UNREAD)", "unread_missing");
+        let counters = [
+            whole(held(&SOCKET), "(SOCKET)", "counters_missing"),
+            whole(held(&crate::process::LIVE), "(LIVE)", "counters_missing"),
+            whole(held(&METRICS), "(METRICS)", "counters_missing"),
+        ];
+        for (text, name) in counters.iter().zip(["\"sockets.tcp\"", "\"processes.running\"", "\"program."]) {
+            assert!(!text.contains(name), "{text}");
+        }
+        let chunks = crate::regions::shared_held(crate::tasks::Waiting::Each).ok().unwrap();
+        let text = whole(Box::new(chunks), "(FREE)", "counters_missing");
+        assert!(!text.contains("\"memory.regions_kept\""), "{text}");
+        whole(Box::new(crate::debugger::hold_table()), "(TABLE)", "values_left_out");
     }
 
     /// A queue that another thread lets go of only after the time a copy's

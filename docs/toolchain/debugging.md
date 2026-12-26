@@ -318,6 +318,20 @@ names the lock. The summary of `tondo dump read` then says `tasks: not
 read`. In a debug build it asks so for the locks of the objects too, and
 without them `objects_missing` says why.
 
+Every other lock that a dump reads under has the same 2 s, and only what it guards is
+left out, each with its reason. A collection that has not ended by then goes
+on beside the dump, which in a debug build leaves the objects out. Without
+the list of the errors nobody read, `unread` is empty and `unread_missing`
+says why. The counters of a lock that does not come are missing from
+`counters`, and `counters_missing` names the lock: the program's own, the
+processes it started, its sockets and files, or the memory kept for regions.
+The results of the errors nobody read are shown by the copy that reads the
+values, so a dump without that copy lists them with no `result`.
+
+A signal may end a program as it writes an error. The report and the dump then go
+to the error output all the same, after an error that another thread is writing
+when that one ends in a moment.
+
 `tondo dump read` gives either reason in a line that begins `no values:`,
 or `values cut short:` when the dump kept some of them. `locals` and `print`
 give it as well: as their answer when the dump has no values, and after

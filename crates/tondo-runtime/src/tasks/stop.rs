@@ -417,6 +417,15 @@ pub(crate) fn soon_until<T>(lock: &'static Mutex<T>, until: Instant) -> Option<M
     held_within(lock, Waiting::Until(until))
 }
 
+/// `soon_until` for what a fault's dump reads, which has a deadline, and the
+/// program and its tools too, which have none.
+pub(crate) fn lock_until<T>(lock: &'static Mutex<T>, until: Option<Instant>) -> Option<MutexGuard<'static, T>> {
+    match until {
+        Some(until) => soon_until(lock, until),
+        None => Some(lock.lock().unwrap_or_else(|e| e.into_inner())),
+    }
+}
+
 /// How long a fork waits for the locks another thread may keep: fifty
 /// tries a millisecond apart for each; or, until a deadline, a stopper for
 /// its turn and the copy of a dump or a logpoint for its locks
