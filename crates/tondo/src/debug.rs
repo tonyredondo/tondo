@@ -2268,6 +2268,13 @@ fn origins_text(causes: &[Value], indent: &str) -> String {
     text
 }
 
+/// Whether the program said it by itself, as it came, and it answers no
+/// command: a logpoint's message, a capture, a watch that ended or a program
+/// it started.
+pub fn aside(value: &Value) -> bool {
+    ["logged", "captured", "unwatched", "child"].iter().any(|key| value.get(key).is_some())
+}
+
 /// A replay's probe of a line the history lists, to `seek`; none outside
 /// a replay, where it is zero.
 fn tick_of(line: &Value) -> String {
@@ -2462,13 +2469,7 @@ impl Session {
             if self.checkpointed(&value) {
                 continue;
             }
-            // A logpoint's message, a capture or a watch that ended, as it
-            // comes.
-            if value.get("logged").is_some()
-                || value.get("unwatched").is_some()
-                || value.get("captured").is_some()
-                || value.get("child").is_some()
-            {
+            if aside(&value) {
                 self.show(&value);
                 continue;
             }
@@ -2491,14 +2492,7 @@ impl Session {
                 Ok(value) if value.get("stopped").is_some() || value.get("exited").is_some() => {
                     self.events.push(value);
                 }
-                Ok(value)
-                    if value.get("logged").is_some()
-                        || value.get("child").is_some()
-                        || value.get("unwatched").is_some()
-                        || value.get("captured").is_some() =>
-                {
-                    self.show(&value)
-                }
+                Ok(value) if aside(&value) => self.show(&value),
                 Ok(value) if self.checkpointed(&value) => {}
                 // `pause` failed, and the program runs: another Ctrl-C asks again.
                 Ok(value) if value.get("error").is_some() => {

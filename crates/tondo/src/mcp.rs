@@ -650,9 +650,10 @@ impl Server {
                 // The first message answers: a value, `running` for a
                 // command that runs the program, or the stop itself, as a
                 // replay's `back`, `why` or `last` answers. What a program it
-                // attached to said meanwhile comes with it.
+                // attached to said meanwhile comes with it, and so does what a
+                // logpoint says, which answers no command.
                 let attached = session.attached;
-                let answers = |value: &Value| !(attached && event(value));
+                let answers = |value: &Value| !(attached && event(value) || crate::debug::aside(value));
                 let mut heard = session.hear(answers, wait.max(Duration::from_secs(10)));
                 if heard.said.last().is_some_and(|answer| answer["running"] == true) {
                     let more = session.hear(event, wait);

@@ -841,6 +841,38 @@ fn reads_dumps_sources_and_a_running_program() {
     }
 }
 
+/// What a logpoint says between two commands comes with the next one's answer
+/// and is not taken for it: each command then had the message before it.
+#[test]
+fn what_a_logpoint_says_is_no_answer_to_a_command() {
+    let turns = "import std.time\n\nfn main() {\n    var turns = 0\n    for {\n        turns += 1\n        \
+                 time.sleep(time.milliseconds(1))\n    }\n}\n";
+    let dir = project("mcp-logged", &[("turns.to", turns)]);
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built = common::command(tondo).args(["build", "--debug", "turns.to"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{built:?}");
+    // Ended with the test, however it ends.
+    let program = common::Group::start(common::command(dir.join("turns")).env("TONDO_DIAGNOSTICS", "1"));
+    let mut agent = Agent::start(&dir);
+    let (started, _) = agent.call("debug_start", json!({ "target": program.child.id().to_string() }));
+    let mut debug = |command: &str| -> Vec<Value> {
+        let (said, _) = agent.call("debug", json!({ "session": started["session"], "command": command }));
+        said["said"].as_array().unwrap().clone()
+    };
+    let set = debug("break turns.to:7 log at {turns}");
+    assert!(set.last().unwrap()["breakpoint"].is_object(), "{set:?}");
+    // Until it logged between two of them, which no command waits for.
+    common::until("a message between two commands", || {
+        let said = debug("tasks");
+        let (answer, before) = said.split_last().unwrap();
+        assert!(answer["tasks"].is_array(), "{said:?}");
+        assert!(before.iter().all(|value| value["logged"].is_string()), "{said:?}");
+        (!before.is_empty()).then_some(())
+    });
+    agent.call("debug_stop", json!({ "session": started["session"] }));
+    agent.stop();
+}
+
 #[test]
 fn tests_by_what_changed_and_by_commit() {
     let main = "pub fn twice(n: Int): Int {\n    n * 2\n}\n\npub fn alone(n: Int): Int {\n    n\n}\n\nfn main() {}\n";
