@@ -118,8 +118,10 @@ fn ordered(slot: usize, table: &Table) -> bool {
     }
 }
 
-/// The function a return address is in: its table, its start and its
-/// entry.
+/// The function a return address is in, or an instruction's address, one past
+/// it, as traces keep the place where the code stopped: its table, its start
+/// and its entry. The address of a function's first instruction, as it is, is
+/// in none, or in the function before.
 fn find(address: usize) -> Option<(&'static Table, usize, usize)> {
     let inside = |f: &Function| f.code < address && address <= f.code + f.size as usize;
     tables().find_map(|(slot, table)| {
@@ -1480,7 +1482,7 @@ unsafe fn comes_once(signal: i32, info: *const libc::siginfo_t) -> bool {
 /// tell a signal sent from a fault.
 unsafe fn hosts(here: Option<&crate::tasks::Here>, signal: i32, info: *const libc::siginfo_t, pc: usize) -> bool {
     let no_task = || here.is_none_or(|here| here.current().is_null());
-    let outside = || no_task() && find(pc).is_none();
+    let outside = || no_task() && !compiled(pc);
     let was_sent = !cfg!(target_os = "macos") && signal != libc::SIGABRT && unsafe { sent(info) };
     crate::library() && (was_sent || outside())
 }
@@ -1554,7 +1556,7 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
         // On macOS the copy that reads the values is made by `fork`, which
         // takes the locks of C's allocator that a fault outside the
         // program's own code may hold.
-        if cfg!(target_os = "macos") && function_at(pc).is_none() {
+        if cfg!(target_os = "macos") && !compiled(pc) {
             crate::diagnostics::leave_values_out();
         }
         // Under `tondo test --fuzz`, the input that faulted.
@@ -1655,7 +1657,7 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
         // The function that touched it, unless a call it was making says so,
         // or the stack ended in a recursion of it.
         let within = |address| function_at(address).map(|(function, _)| function);
-        let told = in_c || first.is_some() || overflow && walk.clone().next().and_then(within) == within(pc);
+        let told = in_c || first.is_some() || overflow && walk.clone().next().and_then(within) == within(pc + 1);
         let at = || stopped(if told { None } else { line_at(pc, true) });
         let calls = || first.into_iter().chain(walk.clone()).flat_map(frames);
         let origin = if task.is_null() { None } else { crate::tasks::origin_of(task) };
@@ -1688,7 +1690,8 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
             }
             None => message,
         };
-        let frames: Vec<usize> = std::iter::once(pc).chain(first).chain(walk).collect();
+        // Where it stopped is kept one past it, as return addresses are.
+        let frames: Vec<usize> = std::iter::once(pc + 1).chain(first).chain(walk).collect();
         crate::diagnostics::fault_registers(&fault_registers(context), !in_c);
         crate::diagnostics::faulted_at(if in_c { link } else { pc }, fp, bounds);
         crate::diagnostics::crash_dump("fault", &message, frames.clone(), false);
@@ -1703,9 +1706,9 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
         // writes them.
         let named = |address: usize| match describe(address) {
             Some(code) => Some(code.function.to_string()),
-            None => crate::symbols::name(address).map(crate::profiling::demangled),
+            None => crate::symbols::name(address.saturating_sub(1)).map(crate::profiling::demangled),
         };
-        if function_at(pc).is_none() {
+        if !compiled(pc) {
             let names: Vec<String> = frames.iter().take(8).filter_map(|&address| named(address)).collect();
             let line = format!("tondo runtime: the fault is in {}\n", names.join(" < "));
             crate::console::tell_at_crash(line.as_bytes());

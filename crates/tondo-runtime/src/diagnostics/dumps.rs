@@ -1276,7 +1276,7 @@ pub unsafe extern "C" fn tondo_rt_dump_to(path: *const std::ffi::c_char, pc: usi
     }
     let path = unsafe { std::ffi::CStr::from_ptr(path) }.to_string_lossy().into_owned();
     let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
-    let here = std::iter::once(pc).chain(crate::trace::interrupted(pc, fp, bounds)).collect();
+    let here = std::iter::once(pc + 1).chain(crate::trace::interrupted(pc, fp, bounds)).collect();
     let text = dump("debugger", "asked by a debugger", Some(here), None);
     std::fs::write(path, text).is_ok() as i32
 }

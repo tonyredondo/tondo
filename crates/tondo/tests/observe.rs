@@ -1662,6 +1662,58 @@ fn a_fault_at_exit_ends_with_its_report() {
     assert!(stderr.contains("a dump of the program is in") && !stderr.contains("did not finish"), "{stderr}");
 }
 
+/// A fault at a function's first instruction, as arm64 has a stack overflow,
+/// is in that function: its dump names it, and no line says that it is in the
+/// runtime. Here C, which the function calls once, makes that instruction one
+/// that the processor refuses: it is where the function keeps its caller's
+/// frame, the nearest such place before the call.
+#[test]
+fn a_fault_at_a_functions_first_instruction_is_in_it() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let code = r#"
+#include <stdint.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#if defined(__x86_64__)
+static const unsigned char keeps[] = {0x55, 0x48, 0x89, 0xe5}, refused[] = {0x0f, 0x0b};
+#else
+static const unsigned char keeps[] = {0xfd, 0x7b, 0xbf, 0xa9}, refused[] = {0, 0, 0, 0};
+#endif
+
+int spoils(void) {
+    char *at = __builtin_return_address(0);
+    while (memcmp(at, keeps, sizeof keeps) != 0) at--;
+    uintptr_t size = sysconf(_SC_PAGESIZE);
+    if (mprotect((void *)((uintptr_t)at & ~(size - 1)), size, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 1;
+    memcpy(at, refused, sizeof refused);
+    __builtin___clear_cache(at, at + sizeof refused);
+    return 0;
+}
+"#;
+    let program = "import std.console\nimport std.ffi\n\nextern fn spoils(): ffi.CInt\n\n\
+        fn first(n: Int): Int {\n    if n > 0 {\n        return n\n    }\n    Int(unsafe { spoils() })\n}\n\n\
+        fn main() {\n    console.println(\"spoilt: {first(0)}\")\n    \
+        console.println(\"went on: {first(1)}\")\n}\n";
+    // A debug build inlines nothing.
+    let Some(dir) = built_with_c("first-instruction", code, program, &["--debug"]) else { return };
+    let mut command = common::command(dir.join("app"));
+    command.env("TONDO_DUMP", dir.join("dumps")).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let output = common::ended(command.spawn().unwrap(), "first-instruction");
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert_eq!(stdout, "spoilt: 0\n", "{stderr}");
+    assert!(stderr.contains("fatal: SIGILL: illegal instruction at"), "{stderr}");
+    let dump = std::fs::read(dumps_in(&dir.join("dumps")).pop().expect("a dump")).unwrap();
+    let dump: Value = serde_json::from_slice(&dump).unwrap();
+    let task = dump["tasks"].as_array().unwrap().iter().find(|task| task["main"] == true).unwrap();
+    let stopped = &dump["frames"][task["stack"][0].as_str().unwrap()];
+    assert_eq!(stopped["function"], "first", "{stopped}: {stderr}");
+    assert!(!stderr.contains("the fault is in"), "{stderr}");
+}
+
 /// A signal of a fault that was sent, which no instruction brings back when
 /// its report returns, ends the program by it, and no line after it runs.
 #[test]
@@ -11126,7 +11178,14 @@ fn a_faults_dump_shows_the_errors_nobody_read() {
         let dump: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         std::fs::remove_file(&file).unwrap();
         let results: Vec<&Value> = dump["unread"].as_array().unwrap().iter().map(|unread| &unread["result"]).collect();
-        assert_eq!(results, ["err(fs.FsError.NotFound)"; 2], "{build:?}: {}", dump["unread"]);
+        // A debug build's overflow may be in the runtime, which each line
+        // calls: macOS leaves the values of such a fault out, and says so.
+        let why = dump["values_left_out"].as_str().unwrap_or_default();
+        if cfg!(target_os = "macos") && build[1] == "--debug" && why.contains("outside the program's own code") {
+            assert_eq!(results, [&Value::Null; 2], "{}", dump["unread"]);
+            continue;
+        }
+        assert_eq!(results, ["err(fs.FsError.NotFound)"; 2], "{build:?}: {}, {why}", dump["unread"]);
         let values = dump["values"].as_array().unwrap();
         assert!(values.iter().all(|value| value["name"].is_string()), "{build:?}: {values:?}");
         assert!(dump["unread_missing"].is_null() && dump["counters_missing"].is_null(), "{build:?}");
