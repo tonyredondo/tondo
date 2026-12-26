@@ -702,7 +702,9 @@ pub(super) fn end_detached() {
 /// that a dead cycle holds, or that a collection found and another thread is
 /// closing: what the program wrote to it is in it before the program ends,
 /// whether a collection came or not. With none, which is nearly always, it is a
-/// read. A program that a panic or a signal ends leaves them as they are.
+/// read. A program that a panic or a signal ends leaves them as they are;
+/// `process.exit` and a deadlock write them, whoever holds them
+/// (`io::write_open_files`).
 #[inline(never)]
 fn write_files() {
     if crate::io::files_left() && ENDING.load(Ordering::SeqCst) == usize::MAX {

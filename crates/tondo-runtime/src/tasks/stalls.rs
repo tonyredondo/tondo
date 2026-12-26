@@ -152,10 +152,13 @@ pub(crate) enum Point {
     /// or that ran an expression for one, before it sends the answer: the
     /// program may end meanwhile (`diagnostics::Writing`).
     Answer,
+    /// A task that writes out what its file gathered, with the file held, before
+    /// the write: the program may end meanwhile (`io::write_open_files`).
+    Write,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 23] = [
+const POINTS: [Point; 24] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -179,6 +182,7 @@ const POINTS: [Point; 23] = [
     Point::Handed,
     Point::Convert,
     Point::Answer,
+    Point::Write,
 ];
 
 impl Point {
@@ -196,7 +200,8 @@ impl Point {
     /// 61 at most, a lock others wait for is let go of often, the main task
     /// registers a few contexts once, a stop ends seldom, a body is copied over
     /// a file seldom, a collection finds a join seldom, a reload converts
-    /// values seldom, and a tool asks for a dump or brings a patch seldom.
+    /// values seldom, a tool asks for a dump or brings a patch seldom, and a file
+    /// writes out what it gathered now and then.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -222,6 +227,7 @@ impl Point {
             Point::Handed => 4,
             Point::Convert => 4,
             Point::Answer => 4,
+            Point::Write => 8,
         }
     }
 
@@ -251,6 +257,7 @@ impl Point {
             Point::Handed => "handed",
             Point::Convert => "convert",
             Point::Answer => "answer",
+            Point::Write => "write",
         }
     }
 }

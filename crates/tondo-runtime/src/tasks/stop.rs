@@ -598,11 +598,12 @@ pub(crate) fn held_within<T>(lock: &'static Mutex<T>, waiting: Waiting) -> Optio
 /// Forks a copy of the process that goes on running, on this thread alone.
 /// What another thread is in the middle of stays so in the copy, with no
 /// one to end it: the scheduler's locks, those of the threads it knows, those
-/// of the objects a tool may follow, of the positions of long texts and of
-/// the chunks regions share, are held across the fork, so that the copy has
-/// them free, and a stop of the world ends there. When another thread keeps
-/// one of them longer than a fork waits, as on a machine too busy to run it,
-/// there is no copy, which would wait for it forever.
+/// of the objects a tool may follow, of the positions of long texts, of the
+/// chunks regions share and of the list of open files, are held across the
+/// fork, so that the copy has them free, and a stop of the world ends there.
+/// When another thread keeps one of them longer than a fork waits, as on a
+/// machine too busy to run it, there is no copy, which would wait for it
+/// forever.
 pub(crate) fn fork_copy() -> std::io::Result<i32> {
     // In order, and none after one that does not come.
     let held = (|| {
@@ -617,6 +618,7 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
             crate::strings::positions_held(Waiting::Each).ok()?,
             crate::heap::objects_held(Waiting::Each).ok()?,
             crate::regions::shared_held(Waiting::Each).ok()?,
+            crate::io::files_held()?,
         ))
     })();
     let Some(mut held) = held else {

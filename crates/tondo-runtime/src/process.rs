@@ -1668,6 +1668,7 @@ fn here() -> std::io::Result<OwnedFd> {
 pub extern "C" fn tondo_rt_process_exit(code: i64) -> ! {
     super::terminal::give_back();
     let _ = super::finish_stdout();
+    super::io::write_open_files();
     super::tasks::exit(code as i32)
 }
 

@@ -14,7 +14,7 @@ pub(super) static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new
 /// What the other tasks have at least from when a program that ends cancels
 /// them, which may be late in its time, or past it: a cleanup reaches its
 /// `within`, or does what is short.
-const LEAST: Duration = Duration::from_secs(1);
+pub(crate) const LEAST: Duration = Duration::from_secs(1);
 
 /// How often the thread that ends the program looks.
 const PACE: Duration = Duration::from_millis(10);

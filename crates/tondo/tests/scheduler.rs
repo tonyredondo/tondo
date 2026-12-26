@@ -2152,6 +2152,300 @@ fn a_file_in_a_dead_cycle_is_whole_once_the_program_ends() {
     assert_eq!(String::from_utf8_lossy(&read.stdout), "whole", "{}", String::from_utf8_lossy(&read.stderr));
 }
 
+/// Ends with files that hold text not written yet, by `process.exit` or by a
+/// deadlock: one of `main`'s; one that another task holds as it waits; one that a
+/// dead cycle does; from a `defer`; behind two FIFOs, full, that nobody reads; and
+/// as other tasks open, write, close and let go of files of their own; and, once
+/// told, as a task writes one out, or waits for the lock of one.
+const EXITS: &str = r#"import std.console
+import std.env
+import std.fs
+import std.process
+import std.sync
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    file: fs.File
+}
+
+fn opened(path: String, text: String = "whole"): fs.File ! fs.FsError {
+    var log = fs.open(path, fs.OpenMode.Write)?
+    log.write(text)?
+    log
+}
+
+fn holds(path: String, held: Sender[Int], never: Receiver[Int]): !fs.FsError {
+    let log = opened(path)?
+    held.send(1)
+    _ = never.receive()
+    log.close()?
+}
+
+fn churns(path: String, held: Sender[Int]): !fs.FsError {
+    for turn in 0..1_000_000_000 {
+        let log = opened("{path}-{turn % 7}")?
+        if turn % 2 == 0 {
+            log.close()?
+        }
+        if turn == 10 {
+            held.send(1)
+        }
+    }
+}
+
+fn leaves(path: String): !fs.FsError {
+    let _log = opened(path)?
+    defer {
+        process.exit(3)
+    }
+}
+
+/// More than a file gathers, which its task writes out.
+fn gathers(path: String): !fs.FsError {
+    let log = opened(path, "whole ".repeat(12_000))?
+    log.close()?
+}
+
+fn locks(path: String): !fs.FsError {
+    var log = opened(path)?
+    log.lock()?
+    log.close()?
+}
+
+/// Ends the program once told to, and says that it does.
+fn leavesTold() {
+    _ = console.readLine()
+    console.eprintln("leaves")
+    process.exit(3)
+}
+
+fn main(): !fs.FsError {
+    let args = env.args()
+    let path = args[1]
+    let (hold, held) = channel[Int](8)
+    let (keep, never) = channel[Int]()
+    match args[0] {
+        "task" => {
+            let _job = spawn holds(path, hold.copy(), never)
+            _ = held.receive()
+            process.exit(3)
+        }
+        "cycle" => {
+            let node = Ref(Node { next: sync.Mutex(none), file: opened(path)? })
+            node.value.next.set(node)
+        }
+        "plain" => {
+            let _log = opened(path)?
+            process.exit(3)
+        }
+        "defer" => leaves(path)?
+        "churn" => {
+            let _jobs = [1, 2, 3, 4].map(i => spawn churns("{path}-{i}", hold.copy()))
+            for _ in 0..4 {
+                _ = held.receive()
+            }
+            let _log = opened(path)?
+            process.exit(3)
+        }
+        "disk" => {
+            let _job = spawn gathers(path)
+            leavesTold()
+        }
+        "lock" => {
+            let _job = spawn locks(path)
+            let _log = opened("{path}-other")?
+            leavesTold()
+        }
+        "deadlock" => {
+            let log = opened(path)?
+            let job = spawn holds("{path}-other", hold.copy(), never)
+            job.wait()?
+            keep.send(1)
+            log.close()?
+        }
+        _ => {
+            var before: Array[fs.File] = []
+            for i in 2..args.length() {
+                before.push(opened(args[i], "text ".repeat(12_000))?)
+            }
+            let _log = opened(path)?
+            process.exit(3)
+        }
+    }
+    process.exit(3)
+}
+"#;
+
+/// The path of the end that programs write to.
+fn terminal_path(terminal: &std::os::fd::OwnedFd) -> std::path::PathBuf {
+    let mut name = [0; 128];
+    let fd = std::os::fd::AsRawFd::as_raw_fd(terminal);
+    assert_eq!(unsafe { libc::ttyname_r(fd, name.as_mut_ptr(), name.len()) }, 0);
+    unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_str().unwrap().into()
+}
+
+/// Builds `EXITS` in `dir`, new and empty.
+fn exits_built(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("exits.to"), EXITS).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "exits.to", "--output", "exits"]).current_dir(dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+}
+
+/// What a `write` took is in the file once `process.exit` or a deadlock ended the
+/// program, whoever holds the file, and the status is the one asked for.
+#[test]
+fn the_open_files_are_written_as_the_program_leaves() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-exits");
+    exits_built(&dir);
+    let (path, fifos) = (dir.join("file"), [dir.join("fifo"), dir.join("other")]);
+    let started = |way: &str, name: &str, value: &str, before: &[std::path::PathBuf]| {
+        let mut command = common::command(dir.join("exits"));
+        command.arg(way).arg(&path).args(before).env(name, value).env("TONDO_DUMP", "off");
+        command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        command.spawn().unwrap()
+    };
+    let modes = [("TONDO_WORKERS", "4"), ("TONDO_WORKERS", "1"), ("TONDO_RT_SCHEDULE", "0")];
+    for (name, value) in modes {
+        for (way, status) in [("plain", 3), ("task", 3), ("cycle", 3), ("defer", 3), ("deadlock", 101)] {
+            let _ = std::fs::remove_file(&path);
+            let run = common::ended(started(way, name, value, &[]), way);
+            let told = String::from_utf8_lossy(&run.stderr).into_owned();
+            assert_eq!(run.status.code(), Some(status), "{way}, {name}={value}: {told}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"whole", "{way}, {name}={value}: {told}");
+        }
+        // Behind what nobody reads, whose text is lost.
+        let _ = std::fs::remove_file(&path);
+        let full = fifos.each_ref().map(|fifo| {
+            let _ = std::fs::remove_file(fifo);
+            full_fifo(fifo)
+        });
+        let run = common::ended(started("fifos", name, value, &fifos), "fifos");
+        assert_eq!(run.status.code(), Some(3), "{name}={value}: {}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole", "{name}={value}");
+        drop(full);
+        // Nor a terminal, which says that it has room and not how much.
+        let _ = std::fs::remove_file(&path);
+        let (_unread, terminal) = common::pseudo_terminal();
+        let run = common::ended(started("fifos", name, value, &[terminal_path(&terminal)]), "fifos");
+        assert_eq!(run.status.code(), Some(3), "{name}={value}: {}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole", "{name}={value}");
+        // Whoever reads has it all.
+        let _ = std::fs::remove_file(&fifos[0]);
+        let name_of = std::ffi::CString::new(fifos[0].to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name_of.as_ptr(), 0o600) }, 0);
+        let run = started("fifos", name, value, &fifos[..1]);
+        let from = fifos[0].clone();
+        let text = capped("the end of the FIFO", move || std::fs::read(from).unwrap());
+        assert_eq!(String::from_utf8(text).unwrap(), "text ".repeat(12_000), "{name}={value}");
+        assert_eq!(common::ended(run, "fifos").status.code(), Some(3), "{name}={value}");
+    }
+    for _ in 0..10 {
+        let _ = std::fs::remove_file(&path);
+        let run = common::ended(started("churn", "TONDO_WORKERS", "4", &[]), "churn");
+        assert_eq!(run.status.code(), Some(3), "{}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+    }
+}
+
+/// `exits` started `way`, with its input to say when it leaves.
+fn exits_told(dir: &Path, way: &str, envs: &[(&str, &std::ffi::OsStr)]) -> std::process::Child {
+    let mut command = common::command(dir.join("exits"));
+    command.arg(way).arg(dir.join("file")).envs(envs.iter().copied()).env("TONDO_DUMP", "off");
+    command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null());
+    command.stderr(std::process::Stdio::piped()).spawn().unwrap()
+}
+
+/// Tells it to leave, and waits until it says that it does.
+fn leaves(run: &mut std::process::Child) {
+    use std::io::BufRead;
+    drop(run.stdin.take());
+    let mut said = String::new();
+    std::io::BufReader::new(run.stderr.as_mut().unwrap()).read_line(&mut said).unwrap();
+    assert_eq!(said, "leaves\n");
+}
+
+/// A disk has the time that it takes, whoever writes to it: the program that ends
+/// waits for a task that is writing its file out.
+#[test]
+fn the_end_waits_for_a_file_that_a_task_is_writing_to_a_disk() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-exits-disk");
+    exits_built(&dir);
+    let notes = dir.join("notes");
+    std::fs::create_dir(&notes).unwrap();
+    let held = notes.join("write");
+    let envs = [
+        ("TONDO_CHECK_SCHEDULER", "1".as_ref()),
+        ("TONDO_RT_STALLS_HOLD", "write 1".as_ref()),
+        ("TONDO_RT_STALLS_NOTE", notes.as_os_str()),
+    ];
+    let mut run = exits_told(&dir, "disk", &envs);
+    common::until("the write", || held.exists().then_some(()));
+    leaves(&mut run);
+    // Time is what is under test: longer than what nobody takes has.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(run.try_wait().unwrap().is_none(), "it left a file half written");
+    std::fs::remove_file(&held).unwrap();
+    let run = common::ended(run, "exits");
+    assert_eq!(run.status.code(), Some(3), "{}", String::from_utf8_lossy(&run.stderr));
+    assert_eq!(std::fs::read_to_string(dir.join("file")).unwrap(), "whole ".repeat(12_000));
+}
+
+/// A recorded program writes its files too, behind a FIFO that nobody reads, and a
+/// replay of it ends the same and writes none.
+#[test]
+fn a_recorded_end_writes_the_open_files_and_its_replay_none() {
+    use std::io::Write;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-exits-recorded");
+    exits_built(&dir);
+    let (path, fifo) = (dir.join("file"), dir.join("fifo"));
+    let full = full_fifo(&fifo);
+    let tondo = |args: &[&str]| {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.args(args).current_dir(&dir).env("TONDO_DUMP", "off").stdin(std::process::Stdio::piped());
+        command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap()
+    };
+    let args = ["run", "--record", "rec", "exits.to", "--", "fifos", path.to_str().unwrap(), fifo.to_str().unwrap()];
+    let run = common::ended(tondo(&args), "the recorded run");
+    assert_eq!(run.status.code(), Some(3), "{}", String::from_utf8_lossy(&run.stderr));
+    assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+    drop(full);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&fifo).unwrap();
+    let mut replay = tondo(&["debug", "--replay", "rec"]);
+    replay.stdin.take().unwrap().write_all(b"continue\nquit\n").unwrap();
+    let replay = common::ended(replay, "the replay");
+    let told = String::from_utf8_lossy(&replay.stdout).into_owned();
+    assert_eq!(replay.status.code(), Some(3), "{told}{}", String::from_utf8_lossy(&replay.stderr));
+    assert!(told.contains("the program ended"), "{told}");
+    assert!(!path.exists(), "the replay wrote the file again: {told}");
+}
+
+/// A task that waits for the lock of a file, which another process has, holds that
+/// file and not the end of the program, nor what the other files hold.
+#[test]
+fn the_end_does_not_wait_for_the_lock_of_a_file() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-exits-lock");
+    exits_built(&dir);
+    let locked = std::fs::File::create(dir.join("file")).unwrap();
+    locked.lock().unwrap();
+    let mut run = exits_told(&dir, "lock", &[]);
+    #[cfg(target_os = "linux")]
+    common::until("the wait for the lock", || {
+        let locks = std::fs::read_to_string("/proc/locks").unwrap();
+        let of = format!(" {} ", run.id());
+        locks.lines().any(|lock| lock.contains("->") && lock.contains(&of)).then_some(())
+    });
+    leaves(&mut run);
+    let run = common::ended(run, "exits");
+    assert_eq!(run.status.code(), Some(3), "{}", String::from_utf8_lossy(&run.stderr));
+    assert_eq!(std::fs::read(dir.join("file-other")).unwrap(), b"whole");
+    drop(locked);
+}
+
 /// A task that let go of the file first would wait there, already done, and the
 /// program end with no panic told; or `main` would, with the last count of its
 /// `Join`, and never end. Told, the program has its five seconds, and may leave

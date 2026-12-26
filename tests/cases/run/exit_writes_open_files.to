@@ -1,0 +1,83 @@
+// What the open files hold is written as `process.exit` and a deadlock end the
+// program, whoever holds them (standard library 10.5): `main`, a task that waits,
+// or a function whose `defer` calls `process.exit`. The status is the one asked for.
+// The program runs itself again, to read its files once it ended.
+import std.console
+import std.env
+import std.fs
+import std.process
+
+fn holds(path: String, held: Sender[Unit]): !fs.FsError {
+    let (_kept, never) = channel[Unit](1)
+    let log = opened(path)?
+    held.send(())
+    _ = never.receive()
+    log.close()?
+}
+
+fn opened(path: String): fs.File ! fs.FsError {
+    var log = fs.open(path, fs.OpenMode.Write)?
+    log.write("whole")?
+    log
+}
+
+fn leaves(path: String): !fs.FsError {
+    let _log = opened(path)?
+    defer {
+        process.exit(4)
+    }
+}
+
+fn ends(way: String, path: String): !fs.FsError {
+    let (held, holding) = channel[Unit](1)
+    match way {
+        "exit" => {
+            let _log = opened(path)?
+            process.exit(3)
+        }
+        "defer" => leaves(path)?
+        "task" => {
+            let job = spawn holds(path, held)
+            _ = holding.receive()
+            defer {
+                _ = job.wait()
+            }
+            process.exit(5)
+        }
+        _ => {
+            let (_kept, never) = channel[Unit](1)
+            let _log = opened(path)?
+            _ = never.receive()
+        }
+    }
+}
+
+fn asks(): !(fs.FsError | process.ProcessError) {
+    let directory = fs.createTemporaryDirectory()?
+    defer {
+        _ = fs.remove(directory, recursive: true)
+    }
+    for way in ["exit", "defer", "task", "deadlock"] {
+        let path = "{directory}/{way}"
+        let run =
+            process
+                .command(env.executable())
+                .env("PROBE_WAY", way)
+                .env("PROBE_PATH", path)
+                .env("TONDO_DUMP", "off")
+                .output()?
+        console.println("{way}: {run.statuses[0].code}, {fs.readText(path)?}")
+    }
+}
+
+fn main(): !(fs.FsError | process.ProcessError) {
+    match env.get("PROBE_WAY") {
+        some(way) => ends(way, env.get("PROBE_PATH") ?? "")?
+        none => asks()?
+    }
+}
+
+// expect-stdout: exit: 3, whole
+// expect-stdout: defer: 4, whole
+// expect-stdout: task: 5, whole
+// expect-stdout: deadlock: 101, whole

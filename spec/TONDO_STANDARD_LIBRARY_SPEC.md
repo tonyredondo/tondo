@@ -1373,12 +1373,17 @@ pub fn File.reader(self): io.Reader
 - Un `File` tiene un único dueño y no es `Copy`. Se cierra solo al abandonarse
   y sus escrituras pendientes se vuelcan entonces; los errores de ese cierre
   implícito se pierden. Cuando `main` termina, también se vuelca y se cierra el
-  que solo retiene un ciclo inalcanzable (16.7 del lenguaje); si el programa
-  acaba por `process.exit`, un pánico o una señal, no. `close()` cierra en el
-  momento y devuelve sus errores; `flush()` vuelca las escrituras pendientes sin
-  cerrar. `writer()` y `reader()` entregan el archivo como stream de `std.io`
-  (10.3), por ejemplo para redirigir la consola a él; el archivo se cierra con
-  la última copia del stream.
+  que solo retiene un ciclo inalcanzable (16.7 del lenguaje). Al terminar por
+  `process.exit` o por un deadlock (`P0013`) se vuelca lo pendiente de todos los
+  archivos abiertos, y el código de salida no cambia. A un disco se le espera lo
+  que tarde, como al acabar `main`; a quien lee de una FIFO, mientras siga
+  tomando: lo que en un segundo nadie toma se pierde. Lo que otra tarea escriba
+  mientras el programa termina puede quedar o no. Con un pánico o una señal, el
+  que ningún cleanup cierra no se vuelca.
+  `close()` cierra en el momento y devuelve sus errores; `flush()` vuelca las
+  escrituras pendientes sin cerrar. `writer()` y `reader()` entregan el archivo
+  como stream de `std.io` (10.3), por ejemplo para redirigir la consola a él; el
+  archivo se cierra con la última copia del stream.
 - `FsError` no incluye paths ni contenido; `Host` reúne los demás fallos, con
   el número que el sistema les da, `errno`, o 0 si no da ninguno. `Display`
   escribe su número y el texto del sistema: `os error 28: No space left on
@@ -8816,8 +8821,9 @@ Vida de un `Process` (20.9 del lenguaje):
   que acaben: la llamada no da nada (11.15 del lenguaje) y no deja zombies.
   No espera a que se cierren sus tuberías, que puede retener lo que ellas
   lanzaron: eso sigue, salvo con `group()`.
-- `exit(code)` entrega la salida pendiente de la consola y termina el programa
-  con ese código, sin ejecutar los `defer` ni esperar a otras tareas.
+- `exit(code)` entrega la salida pendiente de la consola y la de los archivos
+  abiertos (10.5), y termina el programa con ese código, sin ejecutar los
+  `defer` ni esperar a otras tareas.
 
 Señales:
 

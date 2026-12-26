@@ -7,9 +7,11 @@ use super::sync::TaskLock;
 use super::tasks::{HOST_WORK, Wait, current};
 use super::{ArrayHeader, LIVE_OBJECTS, Str, str_bytes};
 use crate::array_items;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::FileTypeExt;
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 // ---------------------------------------------------------------------------
@@ -574,6 +576,14 @@ pub(crate) trait Host: Send {
     fn closing_may_wait(&self) -> bool {
         false
     }
+    /// How many bytes it takes now with no wait for whoever reads them.
+    fn room(&self) -> usize {
+        usize::MAX
+    }
+    /// That of a file, or -1.
+    fn descriptor(&self) -> i32 {
+        -1
+    }
 }
 
 /// What `Host::other_end_gone` waits for.
@@ -789,6 +799,22 @@ impl<P: Pieces> std::task::Wake for Waited<P> {
 impl Host for std::fs::File {
     fn closing_may_wait(&self) -> bool {
         self.metadata().is_ok_and(|file| !file.is_file())
+    }
+    fn room(&self) -> usize {
+        let Some(kind) = self.metadata().ok().map(|file| file.file_type()).filter(|kind| !kind.is_file()) else {
+            return usize::MAX;
+        };
+        let mut asked = libc::pollfd { fd: self.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+        // An error is the write's to give.
+        if unsafe { libc::poll(&mut asked, 1, 0) } <= 0 {
+            return 0;
+        }
+        // A pipe with room takes as many whole. A terminal says that it has
+        // some, not how much.
+        if kind.is_fifo() { libc::PIPE_BUF } else { 1 }
+    }
+    fn descriptor(&self) -> i32 {
+        self.as_raw_fd()
     }
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         Read::read(self, buffer)
@@ -1071,6 +1097,11 @@ pub struct StreamObject {
     /// such a stream. Said as it is made, as a stream under another may be
     /// locked for as long as an operation of its own waits.
     file: bool,
+    /// Its place in `FILES`, changed with that lock held, or `NOT_LISTED` for
+    /// good.
+    place: AtomicUsize,
+    /// That of a file, for who finds `state` held (`on_disk`), or -1.
+    descriptor: AtomicI32,
     state: Mutex<StreamState>,
 }
 
@@ -1102,20 +1133,105 @@ pub(crate) struct StreamState {
     utf8: bool,
 }
 
-/// How many streams that gather their writes, files all of them, are not let
-/// go of yet: as `main` ends, more than none are what a dead cycle may hold
-/// (`tasks::join::write_files`).
-static FILES: AtomicUsize = AtomicUsize::new(0);
+/// The streams that gather their writes, files all of them, that are not let go
+/// of yet. As `main` ends, one that is left is what a dead cycle may hold
+/// (`tasks::join::write_files`); an end that leaves the tasks where they are
+/// writes them all (`write_open_files`).
+static FILES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// The place of a stream that gathers nothing.
+const NOT_LISTED: usize = usize::MAX;
+
+fn files() -> MutexGuard<'static, Vec<usize>> {
+    FILES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The list, held while the process is copied, which could not have it free
+/// otherwise.
+pub(crate) fn files_held() -> Option<impl Sized> {
+    super::tasks::soon(&FILES)
+}
 
 /// Whether the program has a file yet.
 pub(crate) fn files_left() -> bool {
-    FILES.load(Ordering::SeqCst) > 0
+    !files().is_empty()
 }
 
-impl Drop for StreamState {
+impl Drop for StreamObject {
     fn drop(&mut self) {
-        if self.buffered {
-            FILES.fetch_sub(1, Ordering::SeqCst);
+        if self.place.load(Ordering::Relaxed) == NOT_LISTED {
+            return;
+        }
+        let mut files = files();
+        // The last one takes its place, which the lock says now.
+        let place = self.place.load(Ordering::Relaxed);
+        files.swap_remove(place);
+        if let Some(&moved) = files.get(place) {
+            unsafe { (*(moved as *const StreamObject)).place.store(place, Ordering::Relaxed) };
+        }
+        drop(files);
+        // The end of the program may hold it yet, found in the list before.
+        drop(self.state.lock());
+    }
+}
+
+/// Writes what the open files have pending, for a program that ends and leaves
+/// its tasks where they are, whoever holds the files. A file of a disk is
+/// waited for as long as the disk takes, as at `main`'s end, also when its task
+/// is writing it. The rest, as FIFOs, for as long as one of them takes something,
+/// and one second more for all that take nothing (`tasks::ending::LEAST`).
+pub(crate) fn write_open_files() {
+    if files_left() {
+        super::tasks::out_of_tondo(write_listed);
+    }
+}
+
+fn write_listed() {
+    // What each has pending now: what tasks that go on write later is not
+    // waited for, or the end would not come.
+    let mut left: Vec<(usize, Option<usize>)> = files().iter().map(|&file| (file, None)).collect();
+    let mut since = std::time::Instant::now();
+    loop {
+        // Taken with the list locked, as one freed is taken out of it first, and
+        // held until written, which the one that frees it waits for (`Drop`):
+        // the list is free meanwhile, for the tasks that open files.
+        let (mut held, mut written, mut disk) = (Vec::new(), false, false);
+        let files = files();
+        let open: BTreeSet<usize> = files.iter().copied().collect();
+        left.retain(|&(file, pending)| {
+            if !open.contains(&file) {
+                return false;
+            }
+            let stream = unsafe { &*(file as *const StreamObject) };
+            match stream.state.try_lock() {
+                Ok(state) => held.push((file, pending, state)),
+                Err(std::sync::TryLockError::Poisoned(_)) => return false,
+                // Its task writes it, or closes it.
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    disk |= stream.on_disk();
+                    return true;
+                }
+            }
+            false
+        });
+        drop(files);
+        for (file, mut pending, mut state) in held {
+            let (done, wrote) = state.written(&mut pending);
+            written |= wrote;
+            if !done {
+                left.push((file, pending));
+            }
+        }
+        if left.is_empty() {
+            return;
+        }
+        if written || disk {
+            since = std::time::Instant::now();
+        } else if since.elapsed() >= super::tasks::LEAST {
+            return;
+        }
+        if !written {
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 }
@@ -1128,9 +1244,52 @@ fn closed() -> std::io::Error {
     ErrorKind::NotConnected.into()
 }
 
+/// `file.lock()`, which may wait for another process for good: the end of the
+/// program does not take it for a write to a disk meanwhile.
+pub(crate) fn lock_file(stream: *mut StreamObject, shared: bool) -> std::io::Result<bool> {
+    let object = stream as usize;
+    run(stream, move |state| {
+        let descriptor = unsafe { &(*(object as *const StreamObject)).descriptor };
+        let was = descriptor.swap(-1, Ordering::SeqCst);
+        let locked = state.lock(shared, true);
+        descriptor.store(was, Ordering::SeqCst);
+        locked
+    })
+}
+
+impl StreamObject {
+    /// Whether it is a file of a disk that its holder is at, and not at a lock
+    /// that another process has (`lock_file`). A recording has the calls of one
+    /// thread alone, and a copy of a process that replays one lost the others.
+    fn on_disk(&self) -> bool {
+        let mut found: libc::stat = unsafe { std::mem::zeroed() };
+        !super::replay::on()
+            && unsafe { libc::fstat(self.descriptor.load(Ordering::SeqCst), &mut found) } == 0
+            && found.st_mode & libc::S_IFMT == libc::S_IFREG
+    }
+}
+
 impl StreamState {
     fn host(&mut self) -> std::io::Result<&mut Box<dyn Host>> {
         self.host.as_mut().ok_or_else(closed)
+    }
+
+    /// Writes as much as the host takes now of the first `left` bytes that are
+    /// pending, which are all of them at first. Says whether none of those is
+    /// left, or can be written, and whether it wrote some.
+    fn written(&mut self, left: &mut Option<usize>) -> (bool, bool) {
+        let left = left.get_or_insert(self.pending.len());
+        *left = self.pending.len().min(*left);
+        let Some(host) = self.host.as_mut().filter(|_| *left > 0) else { return (true, false) };
+        let count = host.room().min(*left);
+        if count > 0 {
+            if crate::indirect::write(&mut **host, &self.pending[..count]).is_err() {
+                return (true, false);
+            }
+            self.pending.drain(..count);
+            *left -= count;
+        }
+        (*left == 0, count > 0)
     }
 
     pub(crate) fn lock(&mut self, shared: bool, wait: bool) -> std::io::Result<bool> {
@@ -1140,6 +1299,7 @@ impl StreamState {
     pub(crate) fn flush(&mut self) -> std::io::Result<()> {
         if !self.pending.is_empty() {
             let pending = std::mem::take(&mut self.pending);
+            super::tasks::stalls::here(super::tasks::stalls::Point::Write);
             crate::indirect::write(&mut **self.host()?, &pending)?;
         }
         crate::indirect::flush(&mut **self.host()?)
@@ -1332,9 +1492,7 @@ pub(crate) unsafe fn stream_in(
     buffered: bool,
 ) -> *mut StreamObject {
     let sized = host.left().is_some();
-    if buffered {
-        FILES.fetch_add(1, Ordering::SeqCst);
-    }
+    let descriptor = AtomicI32::new(host.descriptor());
     let state = StreamState {
         host: Some(host),
         ahead: Vec::new(),
@@ -1348,12 +1506,16 @@ pub(crate) unsafe fn stream_in(
         memory: false,
         utf8: false,
     };
-    unsafe {
-        crate::objects::make(
-            region,
-            StreamObject { rc: AtomicUsize::new(1), mode, file: buffered, state: Mutex::new(state) },
-        )
+    let place = AtomicUsize::new(NOT_LISTED);
+    let rc = AtomicUsize::new(1);
+    let object = StreamObject { rc, mode, file: buffered, place, descriptor, state: Mutex::new(state) };
+    let made = unsafe { crate::objects::make(region, object) };
+    if buffered {
+        let mut files = files();
+        unsafe { (*made).place.store(files.len(), Ordering::Relaxed) };
+        files.push(made as usize);
     }
+    made
 }
 
 /// A stream shared with a host thread for one operation.
@@ -2205,7 +2367,14 @@ pub unsafe extern "C" fn tondo_rt_io_reader(
     unsafe {
         crate::objects::make(
             region,
-            StreamObject { rc: AtomicUsize::new(1), mode: Mode::Inline, file: false, state: Mutex::new(state) },
+            StreamObject {
+                rc: AtomicUsize::new(1),
+                mode: Mode::Inline,
+                file: false,
+                place: AtomicUsize::new(NOT_LISTED),
+                descriptor: AtomicI32::new(-1),
+                state: Mutex::new(state),
+            },
         )
     }
 }

@@ -22160,3 +22160,53 @@ another task may be changing the terminal at that moment. It does not wait for
 good: a thread that crashed may hold the lock itself, and a terminal that takes
 nothing holds who writes to it. What a task holds for longer than that is left as
 it is.
+
+## `process.exit` and a deadlock write what the open files still hold
+
+Decision 540. A file keeps what is written to it until it has 64 KiB, or closes.
+A program that ended by `process.exit` or by a deadlock (`P0013`) delivered what
+the console had pending and left the files as they were: one just written stayed
+empty, with a status that said nothing of it.
+
+Both write now what every open file has pending, whoever holds it: `main`,
+another task, a dead cycle, or the caller of a `defer` that calls
+`process.exit`. The runtime keeps the open files in a list, in place of the count
+it kept. Opening and closing a file does 76 instructions more, of the 2,300 that it
+does outside the system; one that is written between the two, 80 of 2,770.
+
+- **A disk is waited for as long as it takes**, as at `main`'s end: what the
+  program wrote and was told had been taken is worth more than an end that comes
+  soon, on a disk that is busy or a share that is away. So is a file that its own
+  task is writing out at that moment.
+- **What is no file of a disk has a second.** It is written for as long as one of
+  them takes something, and what takes nothing for a second is lost, one second for
+  all of them together, as the output has: a FIFO that nobody reads neither keeps
+  the program nor the files opened after it. The status does not change.
+- **A task that waits for a file's lock** (`File.lock`), which another process may
+  keep for good, has that second too, and then its file loses what it had pending.
+  The lock is not a reason to write first: a program may gather a record, take the
+  lock and only then flush it, for others to find it whole.
+- **The other tasks go on meanwhile**, as no end by `process.exit` waits for
+  them. Each file has written what it had as the end reached it; what a task
+  writes later may be in it or not. One that a task closes or lets go of
+  meanwhile is written by that close.
+- **A write that a task had begun into a FIFO** counts for nothing taken until it
+  is whole, however slowly it is read: it is one call to the system, which tells no
+  step. A reader that takes over a second for it loses the rest.
+- **A recorded program** writes its files on the thread that ends it, as any other,
+  and a replay writes none.
+- **A library** is as it was: its `_stop` ends its tasks, which close their
+  files.
+- **A panic and a signal** are as they were: their cleanups close what they
+  hold, and the rest is not written.
+- **A stream over a file** is not a file: a writer of gzip keeps its last block
+  until it closes, and `process.exit` does not close it.
+
+Refused:
+
+- **A second without progress for a disk too**, by a thread that writes for the one
+  that ends. It bounds every end, and loses a log to a disk that stood still for
+  longer, which is when one wants to read it.
+- **To say in the documentation that `flush()` comes first**, which is what it said:
+  a program loses its log the day it forgets.
+- **To run the `defer`s of the tasks**, which `process.exit` promises not to do.

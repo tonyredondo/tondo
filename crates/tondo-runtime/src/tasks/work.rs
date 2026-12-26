@@ -1158,6 +1158,7 @@ pub(super) fn deadlock() -> ! {
     );
     // Told already, the program waits for whoever reads its output.
     flush_stdout();
+    crate::io::write_open_files();
     std::process::exit(crate::PANIC_EXIT_CODE)
 }
 

@@ -442,7 +442,7 @@ pub unsafe extern "C" fn tondo_rt_fs_flush(file: *mut StreamObject) -> i64 {
 /// releases.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_fs_lock(file: *mut StreamObject, shared: i64) -> i64 {
-    finish(run(file, move |s| io(s.lock(shared != 0, true))), |_| ())
+    finish(io(crate::io::lock_file(file, shared != 0)), |_| ())
 }
 
 /// `file.tryLock(shared)`: whether it took the lock, without waiting.

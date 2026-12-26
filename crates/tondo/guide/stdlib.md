@@ -724,9 +724,11 @@ entries of one name, `readText`, `files` and `extract` take the last.
 
 A `fs.File`, as `fs.open` gives, keeps what is written to it until it has 64
 KiB, `flush()` or its close, and closes by itself once nothing holds it; as
-`main` ends, also one that only a cycle of values still holds. A program that
-`process.exit`, a panic nobody recovers or a signal ends may lose what a file
-still kept: `flush()` what must be there.
+`main` ends, also one that only a cycle of values still holds. `process.exit`
+and a deadlock write what every open file still keeps, for as long as the disk
+takes; what nobody takes for a second, as in a FIFO that nobody reads, is lost.
+A panic nobody recovers or a signal may lose what a file still kept: `flush()`
+what must be there.
 
 `fs.walk(root, enter: entry => not entry.path.endsWith("/node_modules"))`
 does not go into the directories `enter` refuses, and `skipUnreadable: true`,
