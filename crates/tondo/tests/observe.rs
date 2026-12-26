@@ -14948,10 +14948,11 @@ fn a_replay_of_the_end_of_a_run_leaves_the_files_it_mapped() {
     // Time is what is under test: that no copy is taken in several times what is
     // kept, though the run passes probes enough for one to be due.
     let goes_on = "    let started = time.now()\n    var last = 0\n    var going = true\n    \
-                   for going {\n        round = round + 1\n        if round % 20000 == 0 {\n            \
+                   for going {\n        round = round + 1\n        if round % 2000 == 0 {\n            \
+                   time.sleep(time.milliseconds(5))\n            \
                    last = Int(unsafe { all.pointer().read() })\n            \
                    unsafe { all.pointer().write(Byte(last % 90 + 1) ?? 0) }\n            \
-                   going = started.elapsed() < time.milliseconds(1500)\n        }\n    }\n    \
+                   going = started.elapsed() < time.seconds(1)\n        }\n    }\n    \
                    console.println(\"saw {last}\")\n    panic(\"the end\")\n}\n";
     let until_told = UNTIL_TOLD
         .replace("import std.time\n", "import std.os\nimport std.os.unix\nimport std.time\n")
@@ -15003,6 +15004,98 @@ fn a_replay_of_the_end_of_a_run_leaves_the_files_it_mapped() {
         assert!(said.lines().any(|line| line == saw), "{name}: {saw}: {said}");
         assert!(said.contains("the end") && !said.contains("the replay ends here"), "{name}: {said}");
     }
+}
+
+/// The last copies of a run that takes no more, as it mapped a file, live for
+/// as long as it does, past what `--hold` says: they are its recording.
+#[test]
+fn a_run_that_mapped_a_file_keeps_its_last_copies() {
+    let imports = "import std.os\nimport std.os.unix\nimport std.time\n";
+    let body = "    let file = unix.open(\"mapped\", unix.O_RDONLY)?
+    let all = unsafe { unix.Mapping.of(ref file, 5, unix.PROT_READ, unix.MAP_PRIVATE)? }
+    console.println(\"goes on {all.length()}\")
+";
+    keeps_its_last_copies("debug-last-map", imports, ": !os.Errno", body);
+}
+
+/// The same of one that started a thread of C.
+#[test]
+fn a_run_with_a_thread_of_c_keeps_its_last_copies() {
+    let imports = "import std.ffi
+import std.time
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+unsafe fn nothing(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    argument
+}
+";
+    let body = "    unsafe {
+        let thread = ffi.allocate[UInt64]()
+        pthread_create(thread, none, nothing, none)
+        ffi.free(thread)
+    }
+    console.println(\"goes on 5\")
+";
+    keeps_its_last_copies("debug-last-thread", imports, "", body);
+}
+
+fn keeps_its_last_copies(name: &str, imports: &str, gives: &str, body: &str) {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("mapped"), "aaaaa").unwrap();
+    let until_told =
+        UNTIL_TOLD.replace("import std.time\n", imports).replace("fn main() {", &format!("fn main(){gives} {{"));
+    let source = format!(
+        "{until_told}{body}    for not fs.exists(\"end\") {{\n        time.sleep(time.milliseconds(5))\n    }}\n    panic(\"the end\")\n}}\n"
+    );
+    std::fs::write(dir.join("long.to"), source).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "--record", "long", "--last", "200ms", "--hold", "1s", "long.to"])
+        .current_dir(&dir)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut printed = BufReader::new(child.stdout.take().unwrap());
+    let child = Started::new(child);
+    let held = || std::fs::read_to_string(dir.join("long/held")).ok();
+    until("the start of the run let go", || held().filter(|held| !held.starts_with("0 0\n")));
+    std::fs::write(dir.join("go"), "").unwrap();
+    let mut line = String::new();
+    while line != "goes on 5\n" {
+        line.clear();
+        assert!(printed.read_line(&mut line).unwrap() > 0, "the run ended before it went on");
+    }
+    let copies: Vec<i32> = held()
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.split_once(' ')?.1.parse().ok())
+        .filter(|&pid| pid > 1)
+        .collect();
+    assert!(!copies.is_empty());
+    // Time is what is under test: that several times what they wait ends none.
+    std::thread::sleep(Duration::from_secs(4));
+    // One that ended is still there, dead, until its parent, the run, does.
+    let lives = |copy: &i32| {
+        let state = common::command("ps").args(["-o", "stat=", "-p", &copy.to_string()]).output().unwrap();
+        let state = String::from_utf8_lossy(&state.stdout).trim().to_string();
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    let left: Vec<bool> = copies.iter().map(lives).collect();
+    // It fails, which leaves them to their time, from then on.
+    std::fs::write(dir.join("end"), "").unwrap();
+    assert!(!common::ended(child.take(), "the long run").status.success());
+    assert!(left.iter().all(|&left| left), "{left:?}");
+    until("the end of the copies", || (!copies.iter().any(lives)).then_some(()));
 }
 
 /// The editor that asks for a stop at the entry of a recording that let its

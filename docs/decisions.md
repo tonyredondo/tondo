@@ -21862,6 +21862,11 @@ back to copies of the process, and a shared map would change under them.
   database in use. The recording goes on from the oldest copy to the end, as it does
   whole with threads of C, so such a run is no longer bounded by the time that
   `--last` says.
+- **A copy is in use while its run goes on, and while a replay of it does.** What
+  `--hold` says counts from then. It counted from the copy's start, which renewing
+  them hid: a run that failed an hour after its last copy had lost it, and with it
+  the start of its recording. One that starts a thread of C takes no more copies
+  either, and lost them so before this too.
 
 A recording is replayed by the program that it keeps, whose runtime wrote it, so an
 older one replays as it did. The mark of the format is another all the same: calls of

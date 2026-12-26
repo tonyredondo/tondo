@@ -780,7 +780,7 @@ pub(super) fn checkpoint(table: &Table) -> Result<u32, String> {
     match forked {
         Err(error) => Err(format!("cannot fork the replay: {error}")),
         Ok(0) => {
-            kept(table);
+            kept(table, None);
             crate::diagnostics::listen_again();
             Ok(0)
         }
@@ -1675,7 +1675,7 @@ pub(super) fn periodic(table: &Table, mut here: Stop, every: u64) -> Option<Stop
     match crate::tasks::fork_copy() {
         Ok(0) => {
             drop((busy, client, state));
-            kept(table);
+            kept(table, None);
             here.bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
             Some(here)
         }
@@ -1794,9 +1794,10 @@ pub(super) fn copied(site: usize, frame: usize, addresses: usize, alive: usize) 
     let client = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
     let mut parent = Some((busy, client, state));
     let mut here = None;
+    let run = std::process::id() as i32;
     crate::replay::copy(|segment| {
         drop(parent.take());
-        let debugger = kept(&table);
+        let debugger = kept(&table, Some(run));
         crate::replay::replay_from(segment, debugger);
         let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
         here = Some(Stop { task, site, frame, bounds, addresses, alive, pc: 0, within: false, why: String::new() });
@@ -1808,8 +1809,9 @@ pub(super) fn copied(site: usize, frame: usize, addresses: usize, alive: usize) 
 /// returns. Only this thread is left: the tools' connections, and what they
 /// asked for, were the parent's, and are forgotten here. A descriptor's
 /// number above all: the first tool that connects to the copy gets the one
-/// the parent's debugger had. Gives the process of the debugger that asked.
-pub(super) fn kept(table: &Table) -> i32 {
+/// the parent's debugger had. `run` is the recorded run that this is a copy of.
+/// Gives the process of the debugger that asked.
+pub(super) fn kept(table: &Table, run: Option<i32>) -> i32 {
     use std::io::Write;
     WORKING.store(0, Ordering::SeqCst);
     *CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -1861,13 +1863,22 @@ pub(super) fn kept(table: &Table) -> i32 {
     let _ = std::fs::remove_file(&path);
     let Ok(listener) = std::os::unix::net::UnixListener::bind(&path) else { unsafe { libc::_exit(0) } };
     // One the debugger never heard of, or forgot, ends after an hour
-    // unused, or what `--hold` says; any, once the debugger is gone.
+    // unused, or what `--hold` says; any, once the debugger is gone. The run
+    // it is a copy of needs it until it ends, and a replay forked from it for
+    // as long as it runs: with the ends of its children ignored, asking for one
+    // gives 0 while there is any.
+    let needed = || {
+        run == Some(unsafe { libc::getppid() })
+            || unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } == 0
+    };
+    let [least, most] = [100, 10_000].map(std::time::Duration::from_millis);
+    let look = crate::replay::hold_for().clamp(least, most);
     let mut idle = libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(&listener), events: libc::POLLIN, revents: 0 };
     let mut unused = std::time::Duration::ZERO;
     loop {
-        match unsafe { libc::poll(&mut idle, 1, 10_000) } {
+        match unsafe { libc::poll(&mut idle, 1, look.as_millis() as i32) } {
             0 => {
-                unused += std::time::Duration::from_secs(10);
+                unused = if needed() { std::time::Duration::ZERO } else { unused + look };
                 if unused >= crate::replay::hold_for() || crate::replay::orphaned() {
                     let _ = std::fs::remove_file(&path);
                     unsafe { libc::_exit(0) };
