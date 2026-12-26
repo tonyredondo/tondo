@@ -97,8 +97,8 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
         "the end of a process a collection left, called through `indirect::run` or as a job of the host pool",
     ),
     (
-        "<tondo_runtime::library::Library as core::ops::drop::Drop>::drop::",
-        "the end of a library a collection left, called through `indirect::run`",
+        "tondo_runtime::cycles::ends<",
+        "the end of a value a collection left, called through `indirect::run` or as a job of the host pool",
     ),
     (
         "tondo_runtime::tasks::join::run_apart",

@@ -300,6 +300,18 @@ impl Connection {
     }
 }
 
+impl Drop for Database {
+    fn drop(&mut self) {
+        // The last connection to a file writes its journal back to it, and
+        // waits for the disk.
+        if let Database::Open(connection, _) = self
+            && let Some(connection) = connection.get_mut().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            crate::cycles::ends(move || drop(connection));
+        }
+    }
+}
+
 /// `open`: the database in the file at `path`, made if it is not there, or
 /// one in memory for `:memory:`.
 #[unsafe(no_mangle)]
@@ -818,6 +830,32 @@ mod tests {
             assert_eq!(tondo_rt_sqlite_answer(object, 2), 2);
             native::tondo_rt_native_release(object);
         }
+    }
+
+    /// A collection lets a database go and writes none of it: its journal is
+    /// back in its file, and gone, once the collection is over.
+    #[test]
+    fn a_collection_waits_for_no_database() {
+        let path = std::env::temp_dir().join(format!("tondo-let-go-{}.db", std::process::id()));
+        let journal = path.with_extension("db-wal");
+        unsafe {
+            let object = tondo_rt_sqlite_open(crate::strings::str_new(path.to_str().unwrap().as_bytes()));
+            for (number, sql) in [(1, "PRAGMA journal_mode = WAL"), (2, "CREATE TABLE t(x)")] {
+                let (sql, none) = (crate::strings::str_new(sql.as_bytes()), crate::arrays::byte_array(&[]));
+                tondo_rt_sqlite_run(object, sql, none, 1, 0, number, 0, std::ptr::null_mut());
+            }
+            assert!(journal.exists(), "it has no journal to write back");
+            crate::cycles::let_go_here(|| {
+                native::tondo_rt_native_release(object);
+                assert!(journal.exists(), "the collection closed it");
+            });
+        }
+        let since = Instant::now();
+        while journal.exists() {
+            assert!(since.elapsed() < Duration::from_secs(600), "nobody closed it");
+            std::thread::yield_now();
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     /// A statement that never ends, and gives no row.

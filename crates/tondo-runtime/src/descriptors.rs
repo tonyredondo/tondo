@@ -17,8 +17,9 @@ impl Drop for Descriptor {
     fn drop(&mut self) {
         let number = *self.number.get_mut();
         if self.owned && number >= 0 {
-            // An error here has no one to tell: `close` gives it.
-            unsafe { libc::close(number as libc::c_int) };
+            // A socket may wait as it closes for who reads what it sent
+            // (`SO_LINGER`). An error has no one to tell: `close` gives it.
+            super::cycles::ends(move || _ = unsafe { libc::close(number as libc::c_int) });
         }
     }
 }

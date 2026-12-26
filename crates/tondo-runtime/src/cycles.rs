@@ -409,6 +409,15 @@ pub(crate) fn apart(work: impl FnOnce() + Send + 'static) {
     APART.lock().unwrap_or_else(|e| e.into_inner()).push(Box::new(work));
 }
 
+/// Does `end`, with which a value goes and which may wait: here, or once this
+/// collection is over, as a collection waits for nothing.
+pub(crate) fn ends(end: impl FnOnce() + Send + 'static) {
+    match collecting_here() {
+        true => apart(move || super::io::host(true, end)),
+        false => end(),
+    }
+}
+
 /// The work left so far.
 fn left_apart() -> Vec<Work> {
     std::mem::take(&mut *APART.lock().unwrap_or_else(|e| e.into_inner()))

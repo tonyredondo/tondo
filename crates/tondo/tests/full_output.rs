@@ -680,3 +680,101 @@ fn a_screen_let_go_as_garbage_holds_up_no_quit() {
         }
     });
 }
+
+/// A connected socket whose close waits, for an hour, until its peer takes what
+/// it was sent, held by a dead cycle alone.
+#[cfg(target_os = "linux")]
+const LINGERS: &str = r#"import std.console
+import std.env
+import std.ffi
+import std.os.unix
+import std.sync
+import std.time
+
+extern fn socket(domain: ffi.CInt, kind: ffi.CInt, protocol: ffi.CInt): ffi.CInt
+
+extern fn connect(fd: ffi.CInt, address: Pointer[Byte], length: ffi.CUInt): ffi.CInt
+
+extern fn setsockopt(
+    fd: ffi.CInt,
+    level: ffi.CInt,
+    name: ffi.CInt,
+    value: Pointer[Int32],
+    length: ffi.CUInt,
+): ffi.CInt
+
+extern fn send(fd: ffi.CInt, bytes: Pointer[Byte], count: ffi.CSize, flags: ffi.CInt): Int
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Ref[unix.Fd]?
+}
+
+fn circle(held: Ref[unix.Fd]?) {
+    let node = Ref(Node { next: sync.Mutex(none), held })
+    node.value.next.set(node)
+}
+
+unsafe fn lingers(port: Int): unix.Fd {
+    let fd = socket(2, 1, 0)
+    // 127.0.0.1, as the system lays it out.
+    let address = ffi.allocate[Byte](16)
+    for i in 0..16 {
+        address.offset(i).write(0)
+    }
+    address.write(2)
+    address.offset(2).write(Byte(port / 256) ?? 0)
+    address.offset(3).write(Byte(port % 256) ?? 0)
+    address.offset(4).write(127)
+    address.offset(7).write(1)
+    if connect(fd, address, 16u32) != 0 {
+        panic("not connected")
+    }
+    let linger = ffi.allocate[Int32](2)
+    linger.write(1)
+    linger.offset(1).write(3600)
+    // SOL_SOCKET and SO_LINGER, then MSG_DONTWAIT.
+    _ = setsockopt(fd, 1, 13, linger, 8u32)
+    let bytes = ffi.allocate[Byte](65536)
+    for send(fd, bytes, 65536u64, 0x40) > 0 {}
+    unix.Fd.adopt(fd)
+}
+
+fn main() {
+    circle(Ref(unsafe { lingers(Int.parse(env.args()[0]) ?? 0) }))
+    for _ in 0..20 {
+        for _ in 0..1000 {
+            circle(none)
+        }
+        time.sleep(time.milliseconds(1))
+    }
+    console.eprintln("it made its garbage")
+    time.sleep(time.hours(1))
+}
+"#;
+
+/// The collector lets a socket go and waits for no peer to close it: the
+/// program goes on meanwhile, and the socket is closed once the peer reads.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_socket_let_go_as_garbage_holds_up_nothing() {
+    let dir = &built("full-output-lingers", LINGERS, &[]);
+    std::thread::scope(|scope| {
+        for seed in [None, Some("7")] {
+            scope.spawn(move || {
+                let listens = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let mut command = common::command(dir.join("full"));
+                command.arg(listens.local_addr().unwrap().port().to_string());
+                command.envs(seed.map(|seed| ("TONDO_RT_SCHEDULE", seed))).env("TONDO_DUMP", "off");
+                command.stderr(Stdio::piped());
+                let mut child = command.spawn().unwrap();
+                let errors = errors(&mut child);
+                let _program = Started::new(child);
+                let (mut peer, _) = listens.accept().unwrap();
+                assert_eq!(errors.recv_timeout(common::CAP).as_deref(), Ok("it made its garbage"), "seed {seed:?}");
+                peer.set_read_timeout(Some(common::CAP)).unwrap();
+                peer.read_to_end(&mut Vec::new()).expect("the socket closed");
+            });
+        }
+    });
+}

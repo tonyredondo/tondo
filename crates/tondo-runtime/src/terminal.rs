@@ -223,12 +223,11 @@ struct Taken {
 
 impl Drop for Taken {
     fn drop(&mut self) {
-        // A collection waits for nothing, and the screen may wait for who
-        // reads the output: the level ends once it is over.
+        // The screen may wait for who reads the output. One that did not take
+        // the terminal has no level to end.
         let id = self.id;
-        match super::cycles::collecting_here() {
-            true => super::cycles::apart(move || super::io::host(true, move || release(id))),
-            false => release(id),
+        if id != 0 {
+            super::cycles::ends(move || release(id));
         }
     }
 }
