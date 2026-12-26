@@ -12663,6 +12663,27 @@ which C has not. So a signal to the program's whole group, or one that the threa
 back, is sent as C asks, and the replay ends at it, by name. `raise` needs nothing, as
 the replay makes it again; only the `si_pid` that its handler finds is of the replay.
 
+## What C waits for is recorded where it is of the world
+
+`select`, `ppoll`, `preadv2`, `sigwait`, `getgroups`, `clock` or `arc4random` were made
+again in a replay, and C went another way in silence. They have wrappers now, as
+`getnameinfo` and `if_indextoname` have.
+
+What C waits for with no descriptor, as `usleep`, `select` for a time alone, or `ppoll`
+with a mask of signals, is made again and not recorded. It ends as C's own threads,
+timers and handlers have it, and a loop of `usleep` until a thread of C's is done takes
+another number of turns each time: recorded, the replay ended at the first one that the
+run did not have. A replayed `sigwait` takes the signal too where the replay sends it
+again, as `raise` and a timer of the program's do, or it would end the program once let
+in. Where a signal ended a wait on descriptors, the replay lets in what the mask of the
+wait let in, and runs its handler there; it ends, with words, where that signal is not
+there and C has a handler that may have run.
+
+What gives its answer in memory of the C library's own, or calls the program back
+meanwhile, as `getpwnam`, `glob` or `nftw`, is asked again as before. To end the replay
+there was weighed: it only reads the machine, C libraries call `getpwuid` often, and
+most replays run where the run did.
+
 ## A live process's manifest is known by when it started
 
 Once a patch went in, the toolchain kept the process's manifest as

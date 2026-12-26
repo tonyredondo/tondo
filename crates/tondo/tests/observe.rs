@@ -9243,6 +9243,319 @@ void sends(void) {
     }
 }
 
+/// What C waits for with `select` and its like, reads with `preadv2`, or asks of the
+/// system, the replay gives as the run got it, though nothing is there now and the clocks
+/// and the random bytes would be others. A call that gives what it found in memory of the
+/// C library's, or calls the program back, is made again.
+#[test]
+fn a_replay_gives_what_c_waited_for_and_asked() {
+    const CODE: &str = r#"#define _GNU_SOURCE
+#include <fcntl.h>
+#include <ftw.h>
+#include <glob.h>
+#include <grp.h>
+#include <net/if.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pwd.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#endif
+#include <sys/select.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/times.h>
+#include <sys/uio.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <sys/random.h>
+#endif
+
+static char text[4096];
+static size_t length;
+
+static void says(const char *name, long gave, long more) {
+    length += snprintf(text + length, sizeof text - length, "%s %ld %ld\n", name, gave, more);
+}
+
+void asks(void) {
+    int ends[2], came = 0;
+    pipe(ends);
+    write(ends[1], "z", 1);
+    fd_set reads, writes;
+    FD_ZERO(&reads);
+    FD_ZERO(&writes);
+    FD_SET(ends[0], &reads);
+    FD_SET(ends[1], &writes);
+    struct timeval second = {1, 0};
+    int ready = select(ends[1] + 1, &reads, &writes, 0, &second);
+    says("select", ready, FD_ISSET(ends[0], &reads) && FD_ISSET(ends[1], &writes));
+    struct timespec wait = {0, 0};
+    ready = pselect(ends[1] + 1, &reads, 0, 0, &wait, 0);
+    says("pselect", ready, FD_ISSET(ends[0], &reads) != 0);
+#ifdef __linux__
+    struct pollfd polled = {ends[0], POLLIN, 0};
+    ready = ppoll(&polled, 1, &wait, 0);
+    says("ppoll", ready, polled.revents);
+    int file = open("kept", O_RDWR);
+    char first[4] = {0}, second_part[4] = {0};
+    struct iovec parts[2] = {{first, 3}, {second_part, 3}};
+    long count = preadv2(file, parts, 2, 1, 0);
+    says("preadv2", count, first[0] * 256 + second_part[0]);
+    says("pwritev2", pwritev2(file, parts, 2, 0, 0), 0);
+    count = pwritev2(1, &(struct iovec){"as writev\n", 10}, 1, -1, 0);
+    says("to the output", count, 0);
+    int epoll = epoll_create1(0);
+    struct epoll_event event = {.events = EPOLLIN, .data.ptr = &came}, given = {0};
+    epoll_ctl(epoll, EPOLL_CTL_ADD, ends[0], &event);
+    ready = epoll_pwait(epoll, &given, 1, 0, 0);
+    says("epoll_pwait", ready, given.data.ptr == &came);
+#endif
+    sigset_t only;
+    sigemptyset(&only);
+    sigaddset(&only, SIGUSR2);
+    pthread_sigmask(SIG_BLOCK, &only, 0);
+    raise(SIGUSR2);
+    int waited = sigwait(&only, &came);
+    says("sigwait", waited, came == SIGUSR2);
+    gid_t groups[256];
+    int all = getgroups(256, groups);
+    says("getgroups", all, all > 0 ? groups[all - 1] : 0);
+    says("getegid", getegid(), getpgrp() == getpgid(0));
+    unsigned long random = 0;
+    int got = getentropy(&random, sizeof random);
+    says("getentropy", got, random >> 1);
+    struct timespec now;
+    int base = timespec_get(&now, TIME_UTC);
+    says("timespec_get", base, now.tv_nsec);
+    struct tms used;
+    long passed = times(&used);
+    says("times", passed, used.tms_utime);
+    says("clock", clock(), 0);
+    struct sockaddr_in here = {.sin_family = AF_INET, .sin_port = htons(80)};
+    here.sin_addr.s_addr = htonl(0x7f000001);
+    char host[40] = "", port[40] = "";
+    int named = getnameinfo((void *)&here, sizeof here, host, 40, port, 40, NI_NUMERICHOST | NI_NUMERICSERV);
+    says(strcat(host, port), named, 0);
+    char login[256] = "", link_name[IF_NAMESIZE] = "", pattern[] = "none-XXXXXX";
+    says("getlogin_r", getlogin_r(login, sizeof login), login[0]);
+    says("if_indextoname", if_indextoname(1, link_name) == link_name, link_name[0]);
+    says(mktemp(pattern), 0, 0);
+    struct statvfs system;
+    int asked = fstatvfs(ends[0], &system);
+    says("fstatvfs", asked, system.f_bsize);
+    write(1, text, length);
+}
+
+static int visits(const char *path, const struct stat *found, int kind, struct FTW *at) {
+    length++;
+    return 0;
+}
+
+void leaves(void) {
+    const char *asked = getenv("LEAVES");
+    glob_t found;
+    if (!strcmp(asked, "glob")) length = glob("k*", 0, 0, &found) == 0 ? found.gl_pathc : 0;
+    if (!strcmp(asked, "nftw")) nftw(".", visits, 4, 0);
+    if (!strcmp(asked, "getpwuid")) length = getpwuid(getuid()) != 0;
+    if (!strcmp(asked, "getgrgid")) length = getgrgid(getgid()) != 0;
+    dprintf(1, "%s %zu\n", asked, length);
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "import std.env
+
+extern fn asks()
+extern fn leaves()
+
+fn main() {
+    match env.get(\"LEAVES\") {
+        some(_) => unsafe { leaves() }
+        none => unsafe { asks() }
+    }
+}
+";
+    let Some(dir) = built_with_c("replay-asks", CODE, program, &["--debug"]) else { return };
+    let (real, elsewhere) = (dir.join("real"), dir.join("elsewhere"));
+    std::fs::create_dir(&real).unwrap();
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(real.join("kept"), "0123456789").unwrap();
+    let run = ran_in(&dir, "TONDO_RT_RECORD", &real, &[]);
+    assert_eq!(run.0, Some(0), "{run:?}");
+    let linux = ["ppoll 1 1", "preadv2 6 12596", "pwritev2 6 0", "as writev", "to the output 10 0", "epoll_pwait 1 1"];
+    let lines = ["select 2 1", "pselect 1 1", "sigwait 0 1", "127.0.0.180 0 0"];
+    for line in lines.iter().chain(linux.iter().filter(|_| cfg!(target_os = "linux"))) {
+        assert!(run.1.lines().any(|said| said == *line), "{line}: {run:?}");
+    }
+    assert_eq!(ran_in(&dir, "TONDO_RT_REPLAY", &elsewhere, &[]), run);
+    for (name, count) in [("glob", 1), ("nftw", 2), ("getpwuid", 1), ("getgrgid", 1)] {
+        let run = ran_in(&dir, "TONDO_RT_RECORD", &real, &[("LEAVES", name)]);
+        // A machine may have no name for who runs this.
+        let said = |count: i32| (Some(0), format!("{name} {count}\n"), String::new());
+        assert!(run == said(count) || name.starts_with("get") && run == said(0), "{name}: {run:?}");
+        assert_eq!(ran_in(&dir, "TONDO_RT_REPLAY", &real, &[("LEAVES", name)]), run);
+    }
+}
+
+/// A wait of C's that a signal ends, or that is for time alone, goes in the replay as in
+/// the run: the signal is taken, or its handler runs, and a loop until a thread of C's is
+/// done may take another number of turns. A signal that nothing brings again ends the
+/// replay, which says at which wait.
+#[test]
+fn a_replay_ends_the_waits_of_c_that_a_signal_ends() {
+    const CODE: &str = r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#endif
+#include <sys/select.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t came;
+static _Atomic int done;
+static int ends[2];
+
+static void takes(int number) { came++; }
+
+static void *works(void *none) {
+    volatile long turns = 0;
+    while (turns < 30000000) turns++;
+    done = 1;
+    return 0;
+}
+
+static void ticks(void) {
+    struct itimerval every = {{0, 5000}, {0, 5000}};
+    setitimer(ITIMER_REAL, &every, 0);
+}
+
+void waits(void) {
+    const char *way = getenv("WAITS");
+    int gave = 0, error = 0, signal_came = 0;
+    sigset_t held, none;
+    sigemptyset(&none);
+    sigemptyset(&held);
+    sigaddset(&held, SIGUSR1);
+    sigaddset(&held, SIGALRM);
+    pipe(ends);
+    fd_set reads;
+    FD_ZERO(&reads);
+    FD_SET(ends[0], &reads);
+    struct timespec long_time = {60, 0};
+    pthread_t thread;
+    int is_taken = !strncmp(way, "sig", 3);
+    if (!is_taken) {
+        signal(SIGUSR1, takes);
+        signal(SIGALRM, takes);
+    }
+    if (is_taken || !strncmp(way, "mask", 4)) {
+        pthread_sigmask(SIG_BLOCK, &held, 0);
+        if (strstr(way, "timer")) ticks();
+        else raise(SIGUSR1);
+    }
+    errno = 0;
+    if (!strcmp(way, "sigwait") || !strcmp(way, "sigwait-timer")) gave = sigwait(&held, &signal_came);
+    if (!strcmp(way, "mask-pselect")) gave = pselect(0, 0, 0, 0, &long_time, &none);
+    if (!strcmp(way, "mask-pselect-on")) gave = pselect(ends[0] + 1, &reads, 0, 0, &long_time, &none);
+    if (!strcmp(way, "mask-timer")) while (!came) pselect(0, 0, 0, 0, 0, &none);
+#ifdef __linux__
+    struct pollfd polled = {ends[0], POLLIN, 0};
+    siginfo_t info = {0};
+    struct epoll_event event;
+    if (!strcmp(way, "sigtimedwait")) signal_came = sigtimedwait(&held, &info, &long_time);
+    if (!strcmp(way, "sigwaitinfo")) signal_came = sigwaitinfo(&held, &info);
+    if (is_taken && info.si_signo) gave = info.si_signo == signal_came && info.si_pid != 0;
+    if (!strcmp(way, "mask-ppoll")) gave = ppoll(0, 0, &long_time, &none);
+    if (!strcmp(way, "mask-ppoll-on")) gave = ppoll(&polled, 1, &long_time, &none);
+    if (!strcmp(way, "mask-epoll")) gave = epoll_pwait(epoll_create1(0), &event, 1, 60000, &none);
+#endif
+    error = errno;
+    if (is_taken) {
+        struct itimerval off = {0};
+        setitimer(ITIMER_REAL, &off, 0);
+        sigset_t left;
+        // The timer may have come again.
+        while (sigpending(&left) == 0 && sigismember(&left, SIGALRM)) sigwait(&held, &gave), gave = 0;
+        pthread_sigmask(SIG_UNBLOCK, &held, 0);
+    }
+    if (!strncmp(way, "ticks", 5)) {
+        ticks();
+        while (came < 3) {
+            if (!strcmp(way, "ticks-usleep")) usleep(1000);
+            else if (!strcmp(way, "ticks-select")) select(0, 0, 0, 0, 0);
+            else select(ends[0] + 1, &reads, 0, 0, 0);
+        }
+        came = 1;
+    }
+    if (!strncmp(way, "thread", 6)) {
+        pthread_create(&thread, 0, works, 0);
+        while (!done) {
+            struct timeval little = {0, 1000};
+            if (!strcmp(way, "thread-usleep")) usleep(1000);
+            else select(0, 0, 0, 0, &little);
+        }
+        pthread_join(thread, 0);
+    }
+    int once = came > 0;
+    signal(SIGALRM, SIG_IGN);
+    printf("%s %d %d %d %d\n", way, gave, error == EINTR, once, signal_came == SIGUSR1 || signal_came == SIGALRM);
+    fflush(stdout);
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "extern fn waits()\n\nfn main() {\n    unsafe { waits() }\n}\n";
+    let Some(dir) = built_with_c("replay-waits", CODE, program, &["--debug"]) else { return };
+    let mut ways = vec![
+        ("sigwait", "0 0 0 1"),
+        ("sigwait-timer", "0 0 0 1"),
+        ("mask-pselect", "-1 1 1 0"),
+        ("mask-pselect-on", "-1 1 1 0"),
+        ("mask-timer", "0 1 1 0"),
+        ("ticks-usleep", "0 0 1 0"),
+        ("ticks-select", "0 0 1 0"),
+        ("thread-usleep", "0 0 0 0"),
+        ("thread-select", "0 0 0 0"),
+    ];
+    if cfg!(target_os = "linux") {
+        ways.extend([
+            ("sigtimedwait", "1 0 0 1"),
+            ("sigwaitinfo", "1 0 0 1"),
+            ("mask-ppoll", "-1 1 1 0"),
+            ("mask-ppoll-on", "-1 1 1 0"),
+            ("mask-epoll", "-1 1 1 0"),
+        ]);
+    }
+    for (way, said) in ways {
+        let run = ran_in(&dir, "TONDO_RT_RECORD", &dir, &[("WAITS", way)]);
+        assert_eq!(run, (Some(0), format!("{way} {said}\n"), String::new()));
+        assert_eq!(ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[("WAITS", way)]), run);
+    }
+    let run = ran_in(&dir, "TONDO_RT_RECORD", &dir, &[("WAITS", "ticks-on")]);
+    assert_eq!(run, (Some(0), "ticks-on 0 0 1 0\n".into(), String::new()));
+    let (status, stdout, stderr) = ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[("WAITS", "ticks-on")]);
+    let why = "the replay ends here: a signal ended a wait of the program's by `select`";
+    assert!(stderr.contains(why), "{stdout}{stderr}");
+    assert_eq!((status, stdout.as_str()), (Some(70), ""), "{stderr}");
+}
+
 /// What `diagnostics.metrics()` gives is of the process, with the memory and
 /// the descriptors of the runtime, which records in the run and reads in the
 /// replay: the replay gives the program what the run had.

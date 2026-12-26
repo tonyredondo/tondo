@@ -216,9 +216,11 @@ pub(super) const RECORDED: &[&str] = &[
     "pause",
     "pipe",
     "poll",
+    "posix_spawn",
     "posix_spawnp",
     "pread",
     "preadv",
+    "pselect",
     "pthread_create",
     "pwrite",
     "pwritev",
@@ -234,6 +236,7 @@ pub(super) const RECORDED: &[&str] = &[
     "rename",
     "renameat",
     "rmdir",
+    "select",
     "send",
     "sendmsg",
     "sendto",
@@ -305,7 +308,6 @@ pub(super) const RECORDED: &[&str] = &[
     "mkostemps",
     "mkstemp",
     "mkstemps",
-    "posix_spawn",
     "remove",
     "renameatx_np",
     "renamex_np",
@@ -325,6 +327,28 @@ pub(super) const RECORDED: &[&str] = &[
     "wait",
     "wait3",
     "wait4",
+    // What else it reads.
+    "arc4random",
+    "arc4random_buf",
+    "arc4random_uniform",
+    "clock",
+    "clock_getres",
+    "fstatvfs",
+    "getegid",
+    "getgroups",
+    "getloadavg",
+    "getlogin_r",
+    "getnameinfo",
+    "getpgid",
+    "getpgrp",
+    "getsid",
+    "if_indextoname",
+    "if_nametoindex",
+    "mktemp",
+    "sigwait",
+    "times",
+    "timespec_get",
+    "ttyname_r",
     // What no recording has (`left_out` of the runtime): a replay ends at it.
     "acct",
     "acl_set_fd",
@@ -434,7 +458,9 @@ fn imported(function: &str) -> String {
     let inode64 =
         ["stat", "lstat", "fstat", "fstatat", "opendir", "fdopendir", "readdir", "readdir_r", "statfs", "fstatfs"];
     match function {
-        "fdopen" | "fopen" | "popen" | "realpath" | "syslog" => format!("{function}$DARWIN_EXTSN"),
+        "fdopen" | "fopen" | "getgroups" | "popen" | "pselect" | "realpath" | "select" | "syslog" => {
+            format!("{function}$DARWIN_EXTSN")
+        }
         // As the Rust library calls it there.
         "close" if cfg!(target_arch = "x86_64") => "close$NOCANCEL".into(),
         _ if cfg!(target_arch = "x86_64") && inode64.contains(&function) => format!("{function}$INODE64"),
@@ -448,8 +474,13 @@ const VARIANTS: &[(&str, &str)] = &[
     ("close", "close"),
     ("fdopen", "fdopen"),
     ("fopen", "fopen"),
+    ("getgroups", "getgroups"),
     ("popen", "popen"),
+    ("pselect", "pselect"),
+    ("pselect$1050", "pselect"),
     ("realpath", "realpath"),
+    ("select", "select"),
+    ("select$1050", "select"),
     ("syslog", "syslog"),
     // What libSystem calls inside itself, and a program may.
     ("accept$NOCANCEL", "accept"),

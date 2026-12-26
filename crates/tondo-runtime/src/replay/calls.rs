@@ -107,14 +107,19 @@ const NAMES: &[&str] = &[
     "pipe",
     "pipe2",
     "poll",
+    "posix_spawn",
     "posix_spawnp",
+    "ppoll",
     "pread",
     "pread64",
     "preadv",
+    "preadv2",
+    "pselect",
     "pthread_create",
     "pwrite",
     "pwrite64",
     "pwritev",
+    "pwritev2",
     "read",
     "readdir",
     "readdir64",
@@ -129,6 +134,7 @@ const NAMES: &[&str] = &[
     "renameat",
     "rmdir",
     "sched_getaffinity",
+    "select",
     "send",
     "sendfile",
     "sendfile64",
@@ -254,7 +260,6 @@ const NAMES: &[&str] = &[
     "fsmount",
     "fsopen",
     "fspick",
-    "futimes",
     "futimesat",
     "getpt",
     "getxattr",
@@ -320,7 +325,6 @@ const NAMES: &[&str] = &[
     "popen",
     "posix_fallocate",
     "posix_openpt",
-    "posix_spawn",
     "process_madvise",
     "process_mrelease",
     "process_vm_readv",
@@ -328,7 +332,6 @@ const NAMES: &[&str] = &[
     "ptrace",
     "pututline",
     "pututxline",
-    "pwritev2",
     "pwritev64v2",
     "quotactl",
     "reboot",
@@ -345,7 +348,6 @@ const NAMES: &[&str] = &[
     "semget",
     "semop",
     "semtimedop",
-    "sendfile",
     "sendmmsg",
     "setattrlist",
     "setattrlistat",
@@ -435,6 +437,37 @@ const NAMES: &[&str] = &[
     "shmsys",
     "tgkill",
     "undelete",
+    "__getlogin_r_chk",
+    "arc4random",
+    "arc4random_buf",
+    "arc4random_uniform",
+    "clock",
+    "clock_getres",
+    "eaccess",
+    "epoll_pwait",
+    "epoll_pwait2",
+    "euidaccess",
+    "fstatvfs",
+    "get_nprocs",
+    "getegid",
+    "getgroups",
+    "getloadavg",
+    "getlogin_r",
+    "getnameinfo",
+    "getpgid",
+    "getpgrp",
+    "getresgid",
+    "getresuid",
+    "getsid",
+    "if_indextoname",
+    "if_nametoindex",
+    "mktemp",
+    "sigtimedwait",
+    "sigwait",
+    "sigwaitinfo",
+    "times",
+    "timespec_get",
+    "ttyname_r",
     "wordexp",
 ];
 
@@ -1087,6 +1120,24 @@ wrap!(pwritev(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::of
     r,
     room(iov, count)
 ));
+#[cfg(target_os = "linux")]
+wrap!(
+    preadv2(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t, flags: c_int) -> ssize_t,
+    |r| spread(iov, count, r),
+    |r| fits(r, room(iov, count), "bytes")
+);
+#[cfg(target_os = "linux")]
+wrap!(
+    pwritev2(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t, flags: c_int) -> ssize_t,
+    |r| none(r),
+    |r| {
+        wrote(r, room(iov, count));
+        // At no offset it writes where the descriptor is, as `writev` does.
+        if offset == -1 {
+            shown(fd, spread(iov, count, r));
+        }
+    }
+);
 wrap!(send(fd: c_int, buf: *const c_void, length: size_t, flags: c_int) -> ssize_t, |r| none(r), |r| wrote(r, length));
 wrap!(
     sendto(
@@ -1165,8 +1216,14 @@ wrap!(fstatat64(dir: c_int, path: *const c_char, out: *mut libc::stat, flags: c_
 wrap!(fstatfs(fd: c_int, out: *mut libc::statfs) -> c_int, |r| [of(out)]);
 #[cfg(target_os = "linux")]
 wrap!(fstatfs64(fd: c_int, out: *mut libc::statfs) -> c_int, |r| [of(out)]);
+wrap!(statfs(path: *const c_char, out: *mut libc::statfs) -> c_int, |r| [of(out)]);
 wrap!(statvfs(path: *const c_char, out: *mut libc::statvfs) -> c_int, |r| [of(out)]);
+wrap!(fstatvfs(fd: c_int, out: *mut libc::statvfs) -> c_int, |r| [of(out)]);
 wrap!(access(path: *const c_char, mode: c_int) -> c_int, |r| none(r));
+#[cfg(target_os = "linux")]
+wrap!(eaccess(path: *const c_char, mode: c_int) -> c_int, |r| none(r));
+#[cfg(target_os = "linux")]
+wrap!(euidaccess(path: *const c_char, mode: c_int) -> c_int, |r| none(r));
 // Whether `.` may be searched, which cap-std asks of a directory as it
 // resolves a `..` itself.
 wrap!(faccessat(dir: c_int, path: *const c_char, mode: c_int, flags: c_int) -> c_int, |r| none(r));
@@ -1741,6 +1798,151 @@ wrap!(poll(fds: *mut libc::pollfd, count: libc::nfds_t, timeout: c_int) -> c_int
     fds.cast::<u8>(),
     count as usize * std::mem::size_of::<libc::pollfd>()
 )]);
+/// The words of a set of descriptors that a call with `count` of them writes: a
+/// program may give no more of the set.
+fn watched(set: *mut libc::fd_set, count: c_int) -> (*mut u8, usize) {
+    #[cfg(target_os = "linux")]
+    type Word = c_long;
+    #[cfg(target_os = "macos")]
+    type Word = i32;
+    (set.cast(), (count.max(0) as usize).div_ceil(Word::BITS as usize) * std::mem::size_of::<Word>())
+}
+
+/// The calls that wait for descriptors, or for none.
+macro_rules! waits_on {
+    ($($name:ident($($arg:ident: $ty:ty),*), $asks:expr, $mask:expr, $outs:expr;)*) => {$(
+        #[allow(clippy::missing_safety_doc)]
+        pub mod $name {
+            use super::*;
+            weak!(stringify!($name));
+            unsafe extern "C" {
+                #[link_name = concat!("tondo_real_", stringify!($name))]
+                fn real($($arg: $ty),*) -> c_int;
+            }
+            #[unsafe(export_name = concat!("tondo_rr_", stringify!($name)))]
+            pub unsafe extern "C" fn wrapper($($arg: $ty),*) -> c_int {
+                let real = || unsafe { real($($arg),*) };
+                waited_on(id(stringify!($name)), stringify!($name), $asks, $mask, || $outs.into_iter().collect(), real)
+            }
+        }
+    )*};
+}
+
+/// A wait of `name` on descriptors, if it `asks` of any. One of C's for time or a signal
+/// alone is made again in a replay: it ends as C's own threads and handlers have it, which
+/// the recording does not know. Nor is it within the recorder's own call: a handler of C's
+/// that runs meanwhile is the program's.
+fn waited_on(
+    id: u32,
+    name: &str,
+    asks: bool,
+    mask: *const libc::sigset_t,
+    outs: impl FnOnce() -> Vec<(*mut u8, usize)>,
+    real: impl FnOnce() -> c_int,
+) -> c_int {
+    match here() {
+        Here::Pass => {
+            makes(name, &mut []);
+            real()
+        }
+        _ if !asks && !holds() => real(),
+        Here::Record => {
+            let result = outside(real);
+            record(id, result as i64, &outs());
+            result
+        }
+        Here::Replay => {
+            let result = replay(id, name, |_| outs()) as c_int;
+            if result == -1 && unsafe { *errno() } == libc::EINTR {
+                interrupted(name, mask);
+            }
+            result
+        }
+    }
+}
+
+/// `waiting_inside`, for a wait in which a handler of C's may run and call what a
+/// recording has.
+fn outside(real: impl FnOnce() -> c_int) -> c_int {
+    let had = holds();
+    waits();
+    let result = real();
+    if had {
+        let error = unsafe { *errno() };
+        waited();
+        unsafe { *errno() = error };
+    }
+    result
+}
+
+/// A signal ended this wait in the run. One that the thread holds back and `mask` lets in
+/// is here too, and its handler runs now. Of another nothing says which it was: the replay
+/// ends, if C has a handler that it may have run.
+fn interrupted(name: &str, mask: *const libc::sigset_t) {
+    let none = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    #[cfg(target_os = "linux")]
+    let came = || {
+        unsafe extern "C" {
+            #[link_name = "tondo_real_syscall"]
+            fn real(number: c_long, ...) -> c_long;
+        }
+        let mut none = none;
+        unsafe {
+            real(libc::SYS_ppoll, std::ptr::null::<libc::pollfd>(), 0usize, &raw mut none, mask, OF_SIGNALS) == -1
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let came = || {
+        unsafe extern "C" {
+            #[link_name = "tondo_real_pselect"]
+            fn real(
+                count: c_int,
+                reads: *mut libc::fd_set,
+                writes: *mut libc::fd_set,
+                faults: *mut libc::fd_set,
+                timeout: *const libc::timespec,
+                mask: *const libc::sigset_t,
+            ) -> c_int;
+        }
+        let no = std::ptr::null_mut();
+        unsafe { real(0, no, no, no, &none, mask) == -1 }
+    };
+    if (mask.is_null() || !came()) && inside(|| (1..32).any(crate::signals::by_c)) {
+        ended(&format!("a signal ended a wait of the program's by `{name}`, and a recording does not have which"));
+    }
+    unsafe { *errno() = libc::EINTR };
+}
+
+/// The bytes of a set of signals that Linux takes.
+#[cfg(target_os = "linux")]
+const OF_SIGNALS: usize = 8;
+
+#[cfg(target_os = "linux")]
+waits_on! {
+    ppoll(fds: *mut libc::pollfd, count: libc::nfds_t, timeout: *const libc::timespec, mask: *const libc::sigset_t),
+        count > 0, mask, [(fds.cast::<u8>(), count as usize * std::mem::size_of::<libc::pollfd>())];
+}
+waits_on! {
+    select(
+        count: c_int,
+        reads: *mut libc::fd_set,
+        writes: *mut libc::fd_set,
+        faults: *mut libc::fd_set,
+        timeout: *mut libc::timeval
+    ),
+        // Linux leaves in the timeout what was left of it.
+        count > 0, std::ptr::null(),
+        [watched(reads, count), watched(writes, count), watched(faults, count), of(timeout)];
+    pselect(
+        count: c_int,
+        reads: *mut libc::fd_set,
+        writes: *mut libc::fd_set,
+        faults: *mut libc::fd_set,
+        timeout: *const libc::timespec,
+        mask: *const libc::sigset_t
+    ),
+        count > 0, mask, [watched(reads, count), watched(writes, count), watched(faults, count)];
+}
 #[cfg(target_os = "linux")]
 wrap!(inotify_init1(flags: c_int) -> c_int, |r| none(r));
 #[cfg(target_os = "linux")]
@@ -1762,6 +1964,37 @@ wrap!(
     |r| [filled(buf, r, length)],
     |r| fits(r, length, "bytes")
 );
+wrap!(clock_getres(clock: libc::clockid_t, out: *mut libc::timespec) -> c_int, |r| [of(out)]);
+wrap!(timespec_get(out: *mut libc::timespec, base: c_int) -> c_int, |r| [of(out)]);
+wrap!(times(out: *mut libc::tms) -> libc::clock_t, |r| [of(out)]);
+wrap!(clock() -> libc::clock_t, |r| none(r));
+wrap!(arc4random() -> u32, |r| none(r));
+wrap!(arc4random_uniform(bound: u32) -> u32, |r| none(r));
+wrap!(getentropy(buf: *mut c_void, length: size_t) -> c_int, |r| [(buf.cast::<u8>(), length)]);
+
+weak!("arc4random_buf");
+
+/// Random bytes, with no result.
+#[unsafe(export_name = "tondo_rr_arc4random_buf")]
+pub unsafe extern "C" fn arc4random_buf_wrapper(buf: *mut c_void, length: size_t) {
+    unsafe extern "C" {
+        #[link_name = "tondo_real_arc4random_buf"]
+        fn real(buf: *mut c_void, length: size_t);
+    }
+    const ID: u32 = id("arc4random_buf");
+    match here() {
+        Here::Pass => unsafe { real(buf, length) },
+        Here::Record => {
+            inside(|| unsafe { real(buf, length) });
+            record(ID, length as i64, &[(buf.cast(), length)]);
+        }
+        Here::Replay => {
+            let given = replay(ID, "arc4random_buf", |given| vec![filled(buf, given, length)]);
+            fits(given, length, "bytes");
+        }
+    }
+}
+
 wrap!(uname(out: *mut libc::utsname) -> c_int, |r| [of(out)]);
 wrap!(gethostname(name: *mut c_char, length: size_t) -> c_int, |r| [(name.cast::<u8>(), length)]);
 wrap!(sysconf(name: c_int) -> c_long, |r| none(r));
@@ -1789,8 +2022,7 @@ weak!(
     "readdir64",
     "getaddrinfo",
     "freeaddrinfo",
-    "pthread_create",
-    "epoll_wait"
+    "pthread_create"
 );
 
 /// The process's ID in the run, once a replay gave it to the program.
@@ -1958,6 +2190,159 @@ fn comes(pid: libc::pid_t, signal: c_int, value: Option<*mut c_void>) {
         unsafe { libc::raise(signal) };
     }
     unsafe { *errno() = error };
+}
+
+weak!("sigwait");
+#[cfg(target_os = "linux")]
+weak!("sigwaitinfo", "sigtimedwait");
+
+/// Takes one of `signals` once it comes, by the system's own call, which says who sent it
+/// as it is: glibc's functions do not.
+#[cfg(target_os = "linux")]
+fn taken(
+    signals: *const libc::sigset_t,
+    came: *mut libc::siginfo_t,
+    timeout: *const libc::timespec,
+    goes_on: bool,
+) -> c_int {
+    unsafe extern "C" {
+        #[link_name = "tondo_real_syscall"]
+        fn real(number: c_long, ...) -> c_long;
+    }
+    loop {
+        let taken = unsafe { real(libc::SYS_rt_sigtimedwait, signals, came, timeout, OF_SIGNALS) } as c_int;
+        if taken != -1 || !goes_on || unsafe { *errno() } != libc::EINTR {
+            return taken;
+        }
+    }
+}
+
+/// A wait of `name` for one of `signals`, which gives it, or -1. The replay takes the
+/// signal too where it sends it again, as `raise` and the timers do, or it would end the
+/// program once it lets it in.
+#[cfg(target_os = "linux")]
+fn waited_signal(
+    name: &str,
+    signals: *const libc::sigset_t,
+    came: *mut libc::siginfo_t,
+    timeout: *const libc::timespec,
+    goes_on: bool,
+) -> c_int {
+    let mut found: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let result = match here() {
+        Here::Pass => {
+            makes(name, &mut []);
+            taken(signals, &mut found, timeout, goes_on)
+        }
+        Here::Record => {
+            let result = outside(|| taken(signals, &mut found, timeout, goes_on));
+            record(id(name), result as i64, &[of(&mut found)]);
+            result
+        }
+        Here::Replay => {
+            let result = replay(id(name), name, |_| vec![of(&mut found)]) as c_int;
+            let error = unsafe { *errno() };
+            if result > 0 {
+                let timer = [libc::SIGALRM, libc::SIGVTALRM, libc::SIGPROF].contains(&result);
+                let again = match found.si_code {
+                    libc::SI_TKILL | libc::SI_TIMER => true,
+                    libc::SI_KERNEL => timer,
+                    _ => false,
+                };
+                let mut only = unsafe { std::mem::zeroed() };
+                unsafe { libc::sigemptyset(&mut only) };
+                unsafe { libc::sigaddset(&mut only, result) };
+                let none = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+                taken(&only, std::ptr::null_mut(), if again { std::ptr::null() } else { &none }, true);
+            }
+            unsafe { *errno() = error };
+            result
+        }
+    };
+    if result > 0 && !came.is_null() {
+        if cfg!(target_env = "gnu") && found.si_code == libc::SI_TKILL {
+            found.si_code = libc::SI_USER;
+        }
+        unsafe { *came = found };
+    }
+    result
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(export_name = "tondo_rr_sigwait")]
+pub unsafe extern "C" fn sigwait_wrapper(signals: *const libc::sigset_t, came: *mut c_int) -> c_int {
+    let error = unsafe { *errno() };
+    let result = match waited_signal("sigwait", signals, std::ptr::null_mut(), std::ptr::null(), true) {
+        -1 => unsafe { *errno() },
+        signal => {
+            unsafe { *came = signal };
+            0
+        }
+    };
+    unsafe { *errno() = error };
+    result
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(export_name = "tondo_rr_sigwaitinfo")]
+pub unsafe extern "C" fn sigwaitinfo_wrapper(signals: *const libc::sigset_t, came: *mut libc::siginfo_t) -> c_int {
+    waited_signal("sigwaitinfo", signals, came, std::ptr::null(), cfg!(target_env = "musl"))
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(export_name = "tondo_rr_sigtimedwait")]
+pub unsafe extern "C" fn sigtimedwait_wrapper(
+    signals: *const libc::sigset_t,
+    came: *mut libc::siginfo_t,
+    timeout: *const libc::timespec,
+) -> c_int {
+    waited_signal("sigtimedwait", signals, came, timeout, cfg!(target_env = "musl"))
+}
+
+/// macOS does not say who sent it. The replay takes the signal too if it is there, or is
+/// a timer's.
+#[cfg(target_os = "macos")]
+#[unsafe(export_name = "tondo_rr_sigwait")]
+pub unsafe extern "C" fn sigwait_wrapper(signals: *const libc::sigset_t, came: *mut c_int) -> c_int {
+    unsafe extern "C" {
+        #[link_name = "tondo_real_sigwait"]
+        fn real(signals: *const libc::sigset_t, came: *mut c_int) -> c_int;
+    }
+    let mut taken = 0;
+    match here() {
+        Here::Pass => unsafe { real(signals, came) },
+        Here::Record => {
+            let result = outside(|| unsafe { real(signals, came) });
+            record(id("sigwait"), result as i64, &[of(came)]);
+            result
+        }
+        Here::Replay => {
+            let result = replay(id("sigwait"), "sigwait", |_| vec![of(came)]) as c_int;
+            let signal = unsafe { *came };
+            let (mut there, mut only) = unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+            unsafe { libc::sigpending(&mut there) };
+            let timer = [libc::SIGALRM, libc::SIGVTALRM, libc::SIGPROF].contains(&signal);
+            if result == 0 && (timer || unsafe { libc::sigismember(&there, signal) } == 1) {
+                unsafe { libc::sigemptyset(&mut only) };
+                unsafe { libc::sigaddset(&mut only, signal) };
+                unsafe { real(&only, &mut taken) };
+            }
+            result
+        }
+    }
+}
+
+/// musl's `usleep` calls its `nanosleep`, which a recording has. A wait of C's for time is
+/// made again (`waited_on`).
+#[cfg(target_os = "linux")]
+#[unsafe(export_name = "tondo_rr_usleep")]
+pub unsafe extern "C" fn usleep_wrapper(wanted: libc::useconds_t) -> c_int {
+    unsafe extern "C" {
+        #[link_name = "tondo_real_nanosleep"]
+        fn real(wanted: *const libc::timespec, left: *mut libc::timespec) -> c_int;
+    }
+    let wanted = libc::timespec { tv_sec: (wanted / 1_000_000).into(), tv_nsec: (wanted % 1_000_000 * 1000).into() };
+    unsafe { real(&wanted, std::ptr::null_mut()) }
 }
 
 #[cfg(target_os = "linux")]
@@ -2439,10 +2824,73 @@ wrap!(shutdown(fd: c_int, how: c_int) -> c_int, |r| none(r));
 wrap!(sleep(seconds: c_uint) -> c_uint, |r| none(r));
 wrap!(pause() -> c_int, |r| none(r));
 wrap!(isatty(fd: c_int) -> c_int, |r| none(r));
+wrap!(ttyname_r(fd: c_int, name: *mut c_char, room: size_t) -> c_int, |r| [(name.cast::<u8>(), if r == 0 { room } else { 0 })]);
+wrap!(if_nametoindex(name: *const c_char) -> c_uint, |r| none(r));
+wrap!(getlogin_r(name: *mut c_char, room: size_t) -> c_int, |r| [(name.cast::<u8>(), if r == 0 { room } else { 0 })]);
+wrap!(
+    getnameinfo(
+        address: *const libc::sockaddr,
+        length: libc::socklen_t,
+        host: *mut c_char,
+        host_room: libc::socklen_t,
+        service: *mut c_char,
+        service_room: libc::socklen_t,
+        flags: c_int
+    ) -> c_int,
+    |r| [
+        (host.cast::<u8>(), if r == 0 { host_room as usize } else { 0 }),
+        (service.cast(), if r == 0 { service_room as usize } else { 0 })
+    ]
+);
+#[cfg(target_os = "linux")]
+wrap!(get_nprocs() -> c_int, |r| none(r));
+
+weak!("if_indextoname", "mktemp");
+
+#[unsafe(export_name = "tondo_rr_if_indextoname")]
+pub unsafe extern "C" fn if_indextoname_wrapper(index: c_uint, name: *mut c_char) -> *mut c_char {
+    unsafe extern "C" {
+        #[link_name = "tondo_real_if_indextoname"]
+        fn real(index: c_uint, name: *mut c_char) -> *mut c_char;
+    }
+    path_call("if_indextoname", name, libc::IF_NAMESIZE, || unsafe { real(index, name) })
+}
+
+/// A name that no file had in the run.
+#[unsafe(export_name = "tondo_rr_mktemp")]
+pub unsafe extern "C" fn mktemp_wrapper(pattern: *mut c_char) -> *mut c_char {
+    unsafe extern "C" {
+        #[link_name = "tondo_real_mktemp"]
+        fn real(pattern: *mut c_char) -> *mut c_char;
+    }
+    path_call("mktemp", pattern, unsafe { libc::strlen(pattern) } + 1, || unsafe { real(pattern) })
+}
+wrap!(getloadavg(out: *mut f64, count: c_int) -> c_int, |r| [filled(out.cast(), r * 8, count.max(0) as usize * 8)]);
 #[cfg(target_os = "linux")]
 wrap!(sysinfo(out: *mut libc::sysinfo) -> c_int, |r| [of(out)]);
 wrap!(getrusage(who: c_int, out: *mut libc::rusage) -> c_int, |r| [of(out)]);
 wrap!(getgid() -> libc::gid_t, |r| none(r));
+wrap!(getegid() -> libc::gid_t, |r| none(r));
+wrap!(getpgid(pid: libc::pid_t) -> libc::pid_t, |r| none(r));
+wrap!(getpgrp() -> libc::pid_t, |r| none(r));
+wrap!(getsid(pid: libc::pid_t) -> libc::pid_t, |r| none(r));
+wrap!(
+    getgroups(count: c_int, groups: *mut libc::gid_t) -> c_int,
+    // Asked for none, it says how many there are and writes none.
+    |r| [filled(groups.cast(), r * 4, count.max(0) as usize * 4)]
+);
+#[cfg(target_os = "linux")]
+wrap!(getresuid(own: *mut libc::uid_t, user: *mut libc::uid_t, saved: *mut libc::uid_t) -> c_int, |r| [
+    of(own),
+    of(user),
+    of(saved)
+]);
+#[cfg(target_os = "linux")]
+wrap!(getresgid(own: *mut libc::gid_t, group: *mut libc::gid_t, saved: *mut libc::gid_t) -> c_int, |r| [
+    of(own),
+    of(group),
+    of(saved)
+]);
 wrap!(chroot(path: *const c_char) -> c_int, |r| none(r));
 wrap!(fchown(fd: c_int, user: libc::uid_t, group: libc::gid_t) -> c_int, |r| none(r));
 wrap!(lchown(path: *const c_char, user: libc::uid_t, group: libc::gid_t) -> c_int, |r| none(r));
@@ -2752,24 +3200,46 @@ fn translated(epoll: c_int, events: *mut libc::epoll_event, count: c_int, back: 
     }
 }
 
+/// The calls that wait for an epoll's events, which differ in what they take past where
+/// the events go.
 #[cfg(target_os = "linux")]
-#[unsafe(export_name = "tondo_rr_epoll_wait")]
-pub unsafe extern "C" fn epoll_wait_wrapper(
+macro_rules! waits_events {
+    ($($name:ident($($arg:ident: $ty:ty),*), $mask:expr;)*) => {$(
+        weak!(stringify!($name));
+        #[unsafe(export_name = concat!("tondo_rr_", stringify!($name)))]
+        pub unsafe extern "C" fn $name(epoll: c_int, events: *mut libc::epoll_event, most: c_int, $($arg: $ty),*) -> c_int {
+            unsafe extern "C" {
+                #[link_name = concat!("tondo_real_", stringify!($name))]
+                fn real(epoll: c_int, events: *mut libc::epoll_event, most: c_int, $($arg: $ty),*) -> c_int;
+            }
+            let real = || unsafe { real(epoll, events, most, $($arg),*) };
+            events_of(id(stringify!($name)), stringify!($name), epoll, events, most, $mask, real)
+        }
+    )*};
+}
+
+#[cfg(target_os = "linux")]
+waits_events! {
+    epoll_wait(timeout: c_int), std::ptr::null();
+    epoll_pwait(timeout: c_int, mask: *const libc::sigset_t), mask;
+    epoll_pwait2(timeout: *const libc::timespec, mask: *const libc::sigset_t), mask;
+}
+
+#[cfg(target_os = "linux")]
+fn events_of(
+    id: u32,
+    name: &str,
     epoll: c_int,
     events: *mut libc::epoll_event,
     most: c_int,
-    timeout: c_int,
+    mask: *const libc::sigset_t,
+    real: impl FnOnce() -> c_int,
 ) -> c_int {
-    unsafe extern "C" {
-        #[link_name = "tondo_real_epoll_wait"]
-        fn real(epoll: c_int, events: *mut libc::epoll_event, most: c_int, timeout: c_int) -> c_int;
-    }
-    const ID: u32 = id("epoll_wait");
     let size = std::mem::size_of::<libc::epoll_event>();
     match here() {
-        Here::Pass => unsafe { real(epoll, events, most, timeout) },
+        Here::Pass => real(),
         Here::Record => {
-            let result = inside(|| unsafe { real(epoll, events, most, timeout) });
+            let result = if mask.is_null() { inside(real) } else { outside(real) };
             let error = unsafe { *errno() };
             let _outside = Outside::enter();
             let count = result.max(0) as usize;
@@ -2777,16 +3247,18 @@ pub unsafe extern "C" fn epoll_wait_wrapper(
                 (0..count).map(|at| unsafe { events.add(at).read_unaligned() }).collect();
             translated(epoll, kept.as_mut_ptr(), result, false);
             unsafe { *errno() = error };
-            record(ID, result as i64, &[(kept.as_mut_ptr().cast(), count * size)]);
+            record(id, result as i64, &[(kept.as_mut_ptr().cast(), count * size)]);
             result
         }
         Here::Replay => {
             let room = most.max(0) as usize;
-            let result =
-                replay(ID, "epoll_wait", |r| vec![(events.cast::<u8>(), (r.max(0) as usize).min(room) * size)]);
+            let result = replay(id, name, |r| vec![(events.cast::<u8>(), (r.max(0) as usize).min(room) * size)]);
             fits(result, room, "events");
             let result = result as c_int;
             translated(epoll, events, result, true);
+            if result == -1 && !mask.is_null() && unsafe { *errno() } == libc::EINTR {
+                interrupted(name, mask);
+            }
             result
         }
     }
@@ -2892,6 +3364,20 @@ checked! {
         length <= room => recvfrom::wrapper(fd, buf, length, flags, from, from_length);
     __poll_chk(fds: *mut libc::pollfd, count: libc::nfds_t, timeout: c_int, room: size_t) -> c_int,
         count as usize <= room / std::mem::size_of::<libc::pollfd>() => poll::wrapper(fds, count, timeout);
+    __ppoll_chk(
+        fds: *mut libc::pollfd,
+        count: libc::nfds_t,
+        timeout: *const libc::timespec,
+        mask: *const libc::sigset_t,
+        room: size_t
+    ) -> c_int,
+        count as usize <= room / std::mem::size_of::<libc::pollfd>() => ppoll::wrapper(fds, count, timeout, mask);
+    __getgroups_chk(count: c_int, groups: *mut libc::gid_t, room: size_t) -> c_int,
+        count >= 0 && count as usize <= room / 4 => getgroups::wrapper(count, groups);
+    __getlogin_r_chk(name: *mut c_char, size: size_t, room: size_t) -> c_int,
+        size <= room => getlogin_r::wrapper(name, size);
+    __ttyname_r_chk(fd: c_int, name: *mut c_char, size: size_t, room: size_t) -> c_int,
+        size <= room => ttyname_r::wrapper(fd, name, size);
     __readlink_chk(path: *const c_char, buf: *mut c_char, size: size_t, room: size_t) -> ssize_t,
         size <= room => readlink::wrapper(path, buf, size);
     __readlinkat_chk(dir: c_int, path: *const c_char, buf: *mut c_char, size: size_t, room: size_t) -> ssize_t,
@@ -2935,7 +3421,11 @@ macro_rules! same {
 same! {
     preadv64(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t) -> ssize_t = preadv;
     pwritev64(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t) -> ssize_t = pwritev;
+    preadv64v2(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t, flags: c_int) -> ssize_t = preadv2;
+    pwritev64v2(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t, flags: c_int) -> ssize_t = pwritev2;
     statvfs64(path: *const c_char, out: *mut libc::statvfs) -> c_int = statvfs;
+    fstatvfs64(fd: c_int, out: *mut libc::statvfs) -> c_int = fstatvfs;
+    statfs64(path: *const c_char, out: *mut libc::statfs) -> c_int = statfs;
     creat64(path: *const c_char, mode: libc::mode_t) -> c_int = creat;
     truncate64(path: *const c_char, length: libc::off_t) -> c_int = truncate;
     fallocate64(fd: c_int, mode: c_int, offset: libc::off_t, length: libc::off_t) -> c_int = fallocate;
@@ -3100,32 +3590,32 @@ unsafe extern "C" fn left_noted(id: u32, arguments: *mut usize) {
 }
 
 left_out! {
-    acct adjtime aio_fsync aio_read aio_write backtrace_symbols_fd clock_settime daemon dprintf execl execle execlp fdopen
-    fopen forkpty freopen initgroups lio_listio
-    login login_tty logout logwtmp mount msgctl msgget msgrcv msgsnd openpty popen posix_openpt ptrace pututxline
-    quotactl reboot sem_open sem_unlink semctl semget semop sethostname setpriority
-    settimeofday shm_open shm_unlink shmat shmctl shmget syslog tmpfile vdprintf vsyslog wordexp
+    acct adjtime aio_fsync aio_read aio_write backtrace_symbols_fd clock_settime daemon dprintf
+    execl execle execlp fdopen fopen forkpty freopen initgroups lio_listio login login_tty logout
+    mount msgctl msgget msgrcv msgsnd openpty popen posix_openpt ptrace pututxline quotactl reboot
+    sem_open sem_unlink semctl semget semop sethostname setpriority settimeofday shm_open shm_unlink
+    shmat shmctl shmget syslog tmpfile vdprintf vsyslog wordexp
 }
 #[cfg(target_os = "linux")]
 left_out! {
-    __dprintf_chk __mq_open_2 __syslog_chk __vdprintf_chk __vsyslog_chk addmntent adjtimex aio_fsync64 aio_read64
-    aio_write64 clock_adjtime closefrom delete_module fanotify_init fanotify_mark fopen64 freopen64
-    fsconfig fsmount fsopen fspick getpt init_module klogctl lckpwdf lio_listio64
-     mount_setattr move_mount mq_getattr mq_notify mq_open mq_receive mq_send
-    mq_setattr mq_timedreceive mq_timedsend mq_unlink name_to_handle_at ntp_adjtime open_by_handle_at
-    open_tree openat2 pivot_root process_madvise process_mrelease process_vm_readv process_vm_writev
-    prlimit prlimit64
-    pututline pwritev2 pwritev64v2 recvmmsg sched_setaffinity
-    sched_setattr sched_setparam sched_setscheduler semtimedop sendmmsg setdomainname sethostid setmntent setns swapoff
-    swapon tee tgkill tmpfile64 umount umount2 updwtmp updwtmpx vhangup vmsplice
+    __dprintf_chk __mq_open_2 __syslog_chk __vdprintf_chk __vsyslog_chk addmntent adjtimex
+    aio_fsync64 aio_read64 aio_write64 clock_adjtime closefrom delete_module fanotify_init
+    fanotify_mark fopen64 freopen64 fsconfig fsmount fsopen fspick getpt init_module klogctl lckpwdf
+    lio_listio64 logwtmp mount_setattr move_mount mq_getattr mq_notify mq_open mq_receive mq_send
+    mq_setattr mq_timedreceive mq_timedsend mq_unlink name_to_handle_at ntp_adjtime
+    open_by_handle_at open_tree openat2 pivot_root prlimit prlimit64 process_madvise
+    process_mrelease process_vm_readv process_vm_writev pututline recvmmsg sched_setaffinity
+    sched_setattr sched_setparam sched_setscheduler semtimedop sendmmsg setdomainname sethostid
+    setmntent setns swapoff swapon tee tgkill tmpfile64 umount umount2 updwtmp updwtmpx vhangup
+    vmsplice
 }
 #[cfg(target_os = "macos")]
 left_out! {
-    acl_delete_def_file acl_set_fd acl_set_file acl_set_link_np aio_readv aio_writev chmodx_np connectx
-    dbm_open dbopen exchangedata execvP fchmodx_np ffsctl fmount fremovefile fsctl mkdirx_np mkdtempat_np
-    mkfifox_np mkostempsat_np mkpath_np mkpathat_np mkstemp_dprotected_np mkstempsat_np msgsys
-    open_dprotected_np openat_dprotected_np openx_np proc_terminate removefile removefileat revoke semsys
-    sendfile setattrlist setattrlistat shmsys undelete unmount
+    acl_delete_def_file acl_set_fd acl_set_file acl_set_link_np aio_readv aio_writev chmodx_np
+    connectx dbm_open dbopen exchangedata execvP fchmodx_np ffsctl fmount fremovefile fsctl
+    mkdirx_np mkdtempat_np mkfifox_np mkostempsat_np mkpath_np mkpathat_np mkstemp_dprotected_np
+    mkstempsat_np msgsys open_dprotected_np openat_dprotected_np openx_np proc_terminate removefile
+    removefileat revoke semsys sendfile setattrlist setattrlistat shmsys undelete unmount
 }
 
 // macOS's own calls.
@@ -3175,8 +3665,6 @@ wrap!(kqueue() -> c_int, |r| {
 #[cfg(target_os = "macos")]
 wrap!(CCRandomGenerateBytes(bytes: *mut c_void, count: size_t) -> c_int, |r| [(bytes.cast::<u8>(), count)]);
 #[cfg(target_os = "macos")]
-wrap!(getentropy(buf: *mut c_void, length: size_t) -> c_int, |r| [(buf.cast::<u8>(), length)]);
-#[cfg(target_os = "macos")]
 wrap!(
     sysctl(name: *mut c_int, count: c_uint, old: *mut c_void, length: *mut size_t, new: *mut c_void, new_length: size_t) -> c_int,
     |r| [of(length), (old.cast::<u8>(), if length.is_null() { 0 } else { unsafe { *length } })]
@@ -3191,8 +3679,6 @@ wrap!(confstr(name: c_int, buf: *mut c_char, length: size_t) -> size_t, |r| [(
     buf.cast::<u8>(),
     length.min(r.max(0) as usize)
 )]);
-#[cfg(target_os = "macos")]
-wrap!(statfs(path: *const c_char, out: *mut libc::statfs) -> c_int, |r| [of(out)]);
 #[cfg(target_os = "macos")]
 wrap!(chflags(path: *const c_char, flags: c_uint) -> c_int, |r| none(r));
 #[cfg(target_os = "macos")]
