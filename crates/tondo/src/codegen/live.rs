@@ -58,15 +58,20 @@ pub(super) struct Called {
     /// no one of them.
     of: Option<Callable>,
     pub(super) at: Option<(u32, u32)>,
-    calls: HashMap<Callable, Vec<CalledAt>>,
+    calls: HashMap<Callable, ByStatement>,
+    /// The questions asked and the calls each looked at, which a test holds
+    /// to the size of a function.
+    #[cfg(test)]
+    work: std::cell::Cell<usize>,
 }
 
-type CalledAt = (Option<(u32, u32)>, Callable);
+/// What a function's code or a piece of glue's calls, by statement, each once.
+type ByStatement = HashMap<Option<(u32, u32)>, HashSet<Callable>>;
 
 impl Called {
     pub(super) fn add(&mut self, called: Callable) {
         if let Some(of) = self.of {
-            self.calls.entry(of).or_default().push((self.at, called));
+            self.calls.entry(of).or_default().entry(self.at).or_default().insert(called);
         }
     }
 
@@ -74,15 +79,22 @@ impl Called {
     /// in all of it, or in one statement and in what is of none.
     fn functions(&self, index: usize, statement: Option<(u32, u32)>) -> std::collections::BTreeSet<u32> {
         let mut found = std::collections::BTreeSet::new();
-        let (mut seen, mut next) = (std::collections::HashSet::new(), Vec::new());
-        let own = self.calls.get(&Callable::Function(FnId(index as u32)));
-        let counts = |at: &Option<(u32, u32)>| statement.is_none() || at.is_none() || *at == statement;
-        next.extend(own.into_iter().flatten().filter(|(at, _)| counts(at)).map(|&(_, called)| called));
+        let (mut seen, mut next) = (HashSet::new(), Vec::new());
+        #[cfg(test)]
+        self.work.set(self.work.get() + 1);
+        if let Some(own) = self.calls.get(&Callable::Function(FnId(index as u32))) {
+            match statement {
+                Some(_) => next.extend([None, statement].iter().filter_map(|at| own.get(at)).flatten()),
+                None => next.extend(own.values().flatten()),
+            }
+        }
         while let Some(called) = next.pop() {
+            #[cfg(test)]
+            self.work.set(self.work.get() + 1);
             match called {
                 Callable::Function(id) => _ = found.insert(id.0),
                 Callable::Glue(_) if seen.insert(called) => {
-                    next.extend(self.calls.get(&called).into_iter().flatten().map(|&(_, called)| called));
+                    next.extend(self.calls.get(&called).into_iter().flat_map(HashMap::values).flatten());
                 }
                 Callable::Glue(_) => {}
             }
@@ -415,7 +427,7 @@ impl Codegen<'_> {
             // its statement can start again.
             let sited = |point| live.point_sites.contains_key(&(index, point));
             let called = |block, at| live.called.functions(index, Some((block, at)));
-            let mut sites: Vec<serde_json::Value> = crate::live::touches(self.types, body, &sited, &called)
+            let mut sites: Vec<serde_json::Value> = crate::live::touches(self.types, &body.locals, &body.blocks, &body.points, &sited, &called)
                 .into_iter()
                 .map(|(span, touches, after, next)| {
                     let (_, line, column) = self.sources.position(span.start);
@@ -699,5 +711,58 @@ impl Codegen<'_> {
         }
         self.module.define_data(id, &table).map_err(|e| e.to_string())?;
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::{BlockData, BlockId, Const, Local, Operand, Place, Rvalue, Statement, Terminator};
+
+    /// What a function of one statement asks of its calls: `calls` of them, in
+    /// blocks of ten that branch over one another, as an expression
+    /// of many parts that may fail does.
+    fn asked(calls: u32) -> (usize, usize) {
+        let mut called = Called { of: Some(Callable::Function(FnId(0))), ..Called::default() };
+        let blocks: Vec<BlockData> = (0..calls / 10)
+            .map(|block| {
+                let stmts = (0..10).map(|at| {
+                    called.at = Some((block, at));
+                    called.add(Callable::Function(FnId(1 + (block + at) % 5)));
+                    called.add(Callable::Glue(FuncId::from_u32(at % 3)));
+                    let callee = crate::hir::Callee::Fn(FnId(1));
+                    let span = Span { start: 1 + block * 10 + at, end: 2 + block * 10 + at };
+                    Statement::Assign(Place::local(Local(0)), Box::new(Rvalue::Call(callee, Vec::new())), span)
+                });
+                let stmts = stmts.collect();
+                let to = |next: u32| BlockId((block + next).min(calls / 10 - 1));
+                let terminator = match block + 1 == calls / 10 {
+                    true => Terminator::Return(Operand::Const(Const::Unit)),
+                    false => Terminator::Branch(Operand::Const(Const::Bool(true)), to(1), to(2)),
+                };
+                BlockData { stmts, terminator }
+            })
+            .collect();
+        for glue in 0..3 {
+            called.of = Some(Callable::Glue(FuncId::from_u32(glue)));
+            called.at = None;
+            called.add(Callable::Function(FnId(6 + glue)));
+        }
+        let of = |block, at| called.functions(0, Some((block, at)));
+        let sites = crate::live::touches(&Types::default(), &[Ty::INT], &blocks, &[], &|_| true, &of);
+        // The first may go on to every function, and the last to none.
+        assert_eq!(sites[0].2, (1..9).collect());
+        assert!(sites[sites.len() - 1].2.is_empty());
+        (sites.len(), called.work.get())
+    }
+
+    /// Eight times the calls is eight times the work, and not its square or
+    /// its cube: a derived `reflectDescription` is one statement of thousands
+    /// of calls, whose build took twenty minutes.
+    #[test]
+    fn what_a_statement_calls_is_asked_in_its_size() {
+        let ((few, small), (many, large)) = (asked(200), asked(1600));
+        assert_eq!((few, many), (200, 1600));
+        assert!(large <= small * 9, "{small} steps for {few} calls, and {large} for {many}");
     }
 }

@@ -515,6 +515,24 @@ pub(crate) fn taken(body: &crate::mir::Body) -> BTreeSet<u32> {
 /// the statements that may follow it.
 type Touched = (crate::source::Span, BTreeSet<String>, BTreeSet<u32>, BTreeSet<u32>);
 
+/// What a frame may do from a place on, up to where the next statement of the
+/// program starts: the nominal types it reaches, by their places in a list of
+/// them, the functions it calls, and the points where the next may start.
+#[derive(Clone, Default, PartialEq)]
+struct Rest {
+    names: BTreeSet<usize>,
+    calls: BTreeSet<u32>,
+    points: BTreeSet<u32>,
+}
+
+impl Rest {
+    fn add(&mut self, other: &Self) {
+        self.names.extend(&other.names);
+        self.calls.extend(&other.calls);
+        self.points.extend(&other.points);
+    }
+}
+
 /// For each call a frame may be in, by where it is: the nominal types that
 /// the rest of its statement, up to where the next starts, may reach through
 /// values with identity, which a reload converts in place, the functions of
@@ -522,17 +540,113 @@ type Touched = (crate::source::Span, BTreeSet<String>, BTreeSet<u32>, BTreeSet<u
 /// there, and the points where the next may start. One
 /// that starts in the middle of a line has no probe, `sited`, for its frame
 /// to move at: it goes on with this one.
+///
+/// Each block is read from its end, once and again only where a loop comes
+/// back to it: a statement of the program may be thousands of calls, and a
+/// walk from each to its end is the square of them.
 pub(crate) fn touches(
     types: &crate::types::Types,
-    body: &crate::mir::Body,
+    locals: &[crate::types::Ty],
+    blocks: &[crate::mir::BlockData],
+    points: &[crate::mir::Point],
     sited: &dyn Fn(u32) -> bool,
     called: &dyn Fn(u32, u32) -> BTreeSet<u32>,
 ) -> Vec<Touched> {
     use crate::mir::{Rvalue, Statement, Terminator};
-    let reached: Vec<Vec<String>> = body.locals.iter().map(|&ty| held(types, &[ty], true)).collect();
+    let reached: Vec<Vec<String>> = locals.iter().map(|&ty| held(types, &[ty], true)).collect();
+    let known: Vec<&String> = reached.iter().flatten().collect::<BTreeSet<_>>().into_iter().collect();
+    let place = |name: &String| known.binary_search(&name).expect("a known type");
+    let reached: Vec<Vec<usize>> = reached.iter().map(|names| names.iter().map(place).collect()).collect();
+    let names = |used: &[crate::mir::Local]| -> Vec<usize> {
+        used.iter().flat_map(|local| &reached[local.0 as usize]).copied().collect()
+    };
+    let restart = |statement: &Statement| match statement {
+        Statement::Assign(_, rvalue, _) => match **rvalue {
+            Rvalue::Restart(point) => Some(point),
+            _ => None,
+        },
+        _ => None,
+    };
+    // Past one without a probe: its frame does not move there.
+    let past = |point: u32| (!sited(point)).then(|| points[point as usize].continues.0 as usize);
+    // What is left from the start of a block, given that of each other;
+    // `each` is told what is left after each of its statements.
+    let from = |index: usize, starts: &[Rest], each: &mut dyn FnMut(usize, &Rest)| {
+        let block = &blocks[index];
+        let mut rest = Rest::default();
+        // What it returns is the caller's, whichever code it runs.
+        if !matches!(block.terminator, Terminator::Return(_)) {
+            let mut used = Vec::new();
+            crate::mir::terminator_uses(&block.terminator, &mut used);
+            rest.names.extend(names(&used));
+        }
+        crate::mir::successors(&block.terminator).into_iter().for_each(|next| rest.add(&starts[next]));
+        for (at, statement) in block.stmts.iter().enumerate().rev() {
+            each(at, &rest);
+            if let Some(point) = restart(statement) {
+                rest = match past(point) {
+                    Some(block) => starts[block].clone(),
+                    None => Rest { points: [point].into(), ..Rest::default() },
+                };
+                continue;
+            }
+            let mut used = Vec::new();
+            reaching(statement, &mut used);
+            rest.names.extend(names(&used));
+            rest.calls.extend(called(index as u32, at as u32));
+        }
+        rest
+    };
+    let next: Vec<Vec<usize>> = blocks
+        .iter()
+        .map(|block| {
+            let past = block.stmts.iter().filter_map(restart).filter_map(past);
+            crate::mir::successors(&block.terminator).into_iter().chain(past).collect()
+        })
+        .collect();
+    let mut before: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
+    for (index, next) in next.iter().enumerate() {
+        next.iter().for_each(|&next| before[next].push(index));
+    }
+    // Each block after those it goes on to, but where a loop comes back.
+    let (mut order, mut seen) = (Vec::new(), vec![false; blocks.len()]);
+    for first in 0..blocks.len() {
+        let mut way = if std::mem::replace(&mut seen[first], true) { Vec::new() } else { vec![(first, 0)] };
+        while let Some((index, place)) = way.last_mut() {
+            match next[*index].get(*place) {
+                Some(&next) => {
+                    *place += 1;
+                    if !std::mem::replace(&mut seen[next], true) {
+                        way.push((next, 0));
+                    }
+                }
+                None => {
+                    order.push(*index);
+                    way.pop();
+                }
+            }
+        }
+    }
+    let mut starts = vec![Rest::default(); blocks.len()];
+    let mut waiting = vec![true; blocks.len()];
+    let mut queue: std::collections::VecDeque<usize> = order.into();
+    while let Some(index) = queue.pop_front() {
+        waiting[index] = false;
+        let rest = from(index, &starts, &mut |_, _| {});
+        if rest != starts[index] {
+            starts[index] = rest;
+            for &index in &before[index] {
+                if !std::mem::replace(&mut waiting[index], true) {
+                    queue.push_back(index);
+                }
+            }
+        }
+    }
     let mut out = Vec::new();
-    for (index, block) in body.blocks.iter().enumerate() {
-        for (at, statement) in block.stmts.iter().enumerate() {
+    for (index, block) in blocks.iter().enumerate() {
+        let first = out.len();
+        from(index, &starts, &mut |at, rest| {
+            let statement = &block.stmts[at];
             let span = match statement {
                 Statement::Assign(_, rvalue, span)
                     if matches!(
@@ -545,61 +659,17 @@ pub(crate) fn touches(
                 // One that waits for a task or a process.
                 Statement::Release(_) => match crate::mir::release_place(&block.stmts, at) {
                     Some(span) => span,
-                    None => continue,
+                    None => return,
                 },
-                _ => continue,
+                _ => return,
             };
-            let (mut names, mut after, mut points) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-            let (mut seen, mut next) = (HashSet::new(), vec![(index, at + 1)]);
-            while let Some((index, from)) = next.pop() {
-                if !seen.insert((index, from)) {
-                    continue;
-                }
-                let block = &body.blocks[index];
-                let mut used = Vec::new();
-                let mut stops = false;
-                // Past one without a probe: its frame does not move there.
-                let mut past = None;
-                for (at, statement) in block.stmts.iter().enumerate().skip(from) {
-                    if let Statement::Assign(_, rvalue, _) = statement
-                        && let Rvalue::Restart(point) = **rvalue
-                    {
-                        match sited(point) {
-                            true => _ = points.insert(point),
-                            false => past = Some(body.points[point as usize].continues),
-                        }
-                        stops = true;
-                        break;
-                    }
-                    reaching(statement, &mut used);
-                    after.extend(called(index as u32, at as u32));
-                }
-                next.extend(past.map(|block| (block.0 as usize, 0)));
-                if !stops {
-                    // What it returns is the caller's, whichever code it runs.
-                    if !matches!(block.terminator, Terminator::Return(_)) {
-                        crate::mir::terminator_uses(&block.terminator, &mut used);
-                    }
-                    match &block.terminator {
-                        Terminator::Goto(target) => next.push((target.0 as usize, 0)),
-                        Terminator::Branch(_, then, otherwise) => {
-                            next.extend([(then.0 as usize, 0), (otherwise.0 as usize, 0)])
-                        }
-                        _ => {}
-                    }
-                }
-                for local in used {
-                    names.extend(reached[local.0 as usize].iter().cloned());
-                }
-            }
             // What the call itself reaches too.
             let mut used = Vec::new();
             reaching(statement, &mut used);
-            for local in used {
-                names.extend(reached[local.0 as usize].iter().cloned());
-            }
-            out.push((span, names, after, points));
-        }
+            let names = rest.names.iter().copied().chain(names(&used)).map(|name| known[name].clone()).collect();
+            out.push((span, names, rest.calls.clone(), rest.points.clone()));
+        });
+        out[first..].reverse();
     }
     out
 }
