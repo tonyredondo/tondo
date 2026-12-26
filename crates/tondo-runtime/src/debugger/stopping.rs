@@ -1543,7 +1543,7 @@ pub(super) static DUMP_TABLE: AtomicPtr<Raw> = AtomicPtr::new(std::ptr::null_mut
 
 /// Its text, which a build deflates after a mark as only a dump reads it.
 fn table_text(bytes: &[u8]) -> String {
-    match bytes.strip_prefix(b"TONDOBINDINGS2\n") {
+    match bytes.strip_prefix(b"TONDOBINDINGS3\n") {
         Some(deflated) => {
             use std::io::Read;
             let mut text = String::new();

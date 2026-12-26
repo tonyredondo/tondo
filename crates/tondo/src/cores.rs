@@ -124,12 +124,16 @@ const EVENTS: usize = 1 << 16;
 pub const BINDINGS: &str = "TONDOBINDINGS1\n";
 /// What starts the same text deflated, as a build writes it now: the mark,
 /// then the rest of the text compressed, which only a dump reads.
-pub const DEFLATED: &str = "TONDOBINDINGS2\n";
+pub const DEFLATED: &str = "TONDOBINDINGS3\n";
+/// What an older build deflated it after, which did not say from where in the
+/// code on a register is saved: one that reads only that would show the values
+/// of this one wrong, and finds none.
+const DEFLATED_2: &str = "TONDOBINDINGS2\n";
 
 /// The text of a table of bindings, from its bytes: as it is, or inflated
-/// after `DEFLATED`.
+/// after `DEFLATED`, or the mark before it.
 pub fn table_text(bytes: &[u8]) -> String {
-    match bytes.strip_prefix(DEFLATED.as_bytes()) {
+    match [DEFLATED, DEFLATED_2].iter().find_map(|mark| bytes.strip_prefix(mark.as_bytes())) {
         Some(deflated) => {
             use std::io::Read;
             let mut text = String::from(BINDINGS);
@@ -603,7 +607,7 @@ impl Record {
 /// without probes keeps, and how values show (`codegen::shape`).
 fn bindings(program: &[u8]) -> (HashMap<usize, Bindings>, Vec<String>) {
     let (mut functions, mut shapes): (HashMap<usize, Bindings>, Vec<String>) = Default::default();
-    let found = [DEFLATED, BINDINGS].iter().find_map(|mark| {
+    let found = [DEFLATED, DEFLATED_2, BINDINGS].iter().find_map(|mark| {
         let mark = mark.as_bytes();
         program.windows(mark.len()).position(|window| window == mark)
     });
