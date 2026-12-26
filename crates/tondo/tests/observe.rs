@@ -15984,6 +15984,67 @@ fn renamed(value: &Value, from: &str, to: &str) -> Value {
     }
 }
 
+/// The dump of a crash, which stops nobody, is made of many looks at a program that
+/// starts and ends tasks all the time, until one finds each in its place: none that
+/// runs is left with no frame.
+#[test]
+fn a_crash_of_a_busy_program_shows_where_each_task_is() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "import std.console
+import std.ffi
+
+fn small(n: Int): Int {
+    var total = n
+    for i in 0..2000 {
+        total = total ^ (i * 31)
+    }
+    total
+}
+
+fn starts(n: Int, began: Sender[Int]): Int {
+    var total = (spawn small(n)).wait()
+    began.send(n)
+    for {
+        total = total ^ (spawn small(n)).wait()
+    }
+}
+
+fn main() {
+    let (begins, began) = channel[Int](4)
+    let _all = (0..4).collect().map((n) { spawn starts(n, begins.copy()) })
+    for _ in 0..4 {
+        _ = began.receive()
+    }
+    unsafe {
+        let bad = ffi.allocate[Int](1)
+        bad.write(8)
+        console.println(\"{bad.cast[Pointer[Int]]().read().read()}\")
+    }
+}
+";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crash-busy");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("busy.to"), program).unwrap();
+    let tondo_bin = env!("CARGO_BIN_EXE_tondo");
+    let built = common::command(tondo_bin).args(["build", "busy.to", "--output", "busy"]).current_dir(&dir).output();
+    let built = built.unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for round in 0..3 {
+        let dumps = dir.join(format!("dumps-{round}"));
+        let run = common::command(dir.join("busy")).env("TONDO_DUMP", &dumps).env("TONDO_WORKERS", "8").output();
+        let said = String::from_utf8_lossy(&run.unwrap().stderr).into_owned();
+        let dump = std::fs::read_dir(&dumps).unwrap().next().expect(&said).unwrap().path();
+        let dump: Value = serde_json::from_slice(&std::fs::read(dump).unwrap()).unwrap();
+        let tasks = dump["tasks"].as_array().unwrap();
+        assert!(tasks.len() > 4, "{dump}");
+        let nowhere = tasks.iter().find(|task| task["state"] == "runs" && task["stack"] == json!([]));
+        assert!(nowhere.is_none(), "{nowhere:?}");
+    }
+}
+
 /// A dump of a program that does not stop, one of whose threads keeps the signal
 /// that asks where it is from coming, as a library of C may, is there soon. It has
 /// the locks of a task that waits, and none, not an empty list, of one that may

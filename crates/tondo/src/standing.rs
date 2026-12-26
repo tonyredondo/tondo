@@ -277,6 +277,9 @@ impl Standing {
             "children" => self.children(rest),
             "print" => self.print(rest),
             "context" => match self.task(self.selected.0) {
+                Some(task) if task["contexts"].is_null() => {
+                    Err("this task's contexts were not read, as it may have run meanwhile".to_string())
+                }
                 Some(task) => Ok(json!({ "contexts": task["contexts"] })),
                 None => Err("the program runs: a breakpoint, or `pause`, shows it".to_string()),
             },

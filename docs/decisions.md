@@ -21278,9 +21278,11 @@ there; without it, the profile had whatever the memory held.
 - **A thread that never answers is asked five times.** One that C keeps from the
   signal, as a library does with threads of its own, has a task with no frame at
   each try, and there were a thousand, of 100 ms each. With the others standing
-  meanwhile, and at a crash, whose report has 30 s, the tries end at the fifth
-  with a thread that did not answer. Not at the first, as a busy machine may leave
-  a thread unrun for longer than one of them.
+  meanwhile, and at a crash, whose report has 30 s, the tries end at the fifth in a
+  row with a thread that did not answer. Not at the first, as a busy machine may leave
+  a thread unrun for longer than one of them. One that came into Tondo code after
+  the question was not asked, and does not count: in a busy program there is one at
+  nearly every try, and a crash's dump needs many to find each task in its place.
 - **When another stop does not end in time** nobody is held, and only the task
   that asks has its locks and contexts.
 - **A crash waits for nobody**, and takes no lock that it did not take before. It

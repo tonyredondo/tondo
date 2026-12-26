@@ -80,8 +80,13 @@ pub(crate) fn signal_workers(signal: i32) {
     }
 }
 
-/// Asks the threads that still run Tondo code where they are, a while.
-pub(super) fn ask_where(runners: &[&'static Runner]) -> Vec<(*mut Task, Vec<usize>, &'static Runner)> {
+/// Where a thread that was asked says that it is: its task, the stack and it.
+type Answer = (*mut Task, Vec<usize>, &'static Runner);
+
+/// Asks the threads that still run Tondo code where they are, a while: what they
+/// answer, and whether one did not in that time, or cannot be asked. One that
+/// came into Tondo code meanwhile was not asked, and is not such a one.
+pub(super) fn ask_where(runners: &[&'static Runner]) -> (Vec<Answer>, bool) {
     crate::recorder::install();
     // Only threads still in the list, under its lock, which a thread that
     // ends takes to leave it.
@@ -103,15 +108,17 @@ pub(super) fn ask_where(runners: &[&'static Runner]) -> Vec<(*mut Task, Vec<usiz
         std::thread::sleep(Duration::from_millis(1));
     }
     let mut out = Vec::new();
+    let mut silent = cfg!(target_os = "macos") && runners.iter().any(|r| of_c(r) && r.inside());
     for runner in asked {
         if runner.asked.swap(false, Ordering::AcqRel) {
+            silent = true;
             continue;
         }
         let count = runner.answered.load(Ordering::Relaxed);
         let stack = runner.answer[..count].iter().map(|a| a.load(Ordering::Relaxed)).collect();
         out.push((runner.answers_for.load(Ordering::Relaxed), stack, *runner));
     }
-    out
+    (out, silent)
 }
 
 /// Why a stopped world does not say every frame of a task.
@@ -274,13 +281,13 @@ pub(crate) fn snapshot(here: Option<Vec<usize>>, others: Others) -> Vec<Shot> {
     let mut tries = 0;
     // A thread that does not answer, as one that C keeps from the signal, has a
     // task with no frame in every try, each after the time an answer has, and
-    // the others may stand meanwhile. A few times are for one that a busy
-    // machine did not run: half a second at most, and what reading takes.
+    // the others may stand meanwhile. A few times in a row are for one that a
+    // busy machine did not run: half a second, and what reading takes.
     const SILENT: u32 = 5;
     let mut silent = 0;
     loop {
-        let (shots, unsaid) = snapshot_once(here.clone(), others);
-        silent += u32::from(unsaid);
+        let (shots, unanswered) = snapshot_once(here.clone(), others);
+        silent = if unanswered { silent + 1 } else { 0 };
         // Bounds that the system does not tell are told at no other try.
         let nowhere = |shot: &Shot| shot.state == "runs" && shot.stack.is_empty() && Some(shot.id) != me;
         let between = shots.iter().any(|shot| nowhere(shot) && shot.unseen != Some(Unseen::Bounds));
@@ -292,8 +299,8 @@ pub(crate) fn snapshot(here: Option<Vec<usize>>, others: Others) -> Vec<Shot> {
     }
 }
 
-/// Every task and where it is, once; and whether a thread that runs on did not
-/// say which task it runs.
+/// Every task and where it is, once; and whether a thread did not say where it
+/// is when it was asked.
 fn snapshot_once(here: Option<Vec<usize>>, kept: Others) -> (Vec<Shot>, bool) {
     let places = Places::now();
     let held = held_here();
@@ -305,7 +312,8 @@ fn snapshot_once(here: Option<Vec<usize>>, kept: Others) -> (Vec<Shot>, bool) {
         .copied()
         .filter(|r| !places.stopped && Some(*r).map(|r| r as *const Runner) != me_runner.map(|r| r as *const Runner))
         .collect();
-    let answers = ask_where(&others);
+    let (answers, unanswered) = ask_where(&others);
+    // Whether one runs a task that is not known, asked or come since.
     let unsaid = others.iter().any(|&r| r.inside() && !answers.iter().any(|&(_, _, it)| std::ptr::eq(it, r)));
     let ready: std::collections::BTreeSet<usize> =
         queue().runnable.iter().copied().chain(waiting_next()).chain(waiting_local()).map(|t| t as usize).collect();
@@ -417,7 +425,7 @@ fn snapshot_once(here: Option<Vec<usize>>, kept: Others) -> (Vec<Shot>, bool) {
         same.then(|| (text, on, object, millis().saturating_sub(since)))
     };
     let waited = |(shot, on): (Shot, Option<_>)| Shot { wait: on.and_then(|on| waits(shot.id, on)), ..shot };
-    (shots.into_iter().map(waited).collect(), unsaid)
+    (shots.into_iter().map(waited).collect(), unanswered)
 }
 
 /// What a task is blocked on, its kind and the object, and since when.
