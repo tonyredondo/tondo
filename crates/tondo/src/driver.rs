@@ -2300,7 +2300,8 @@ pub fn optimizations_against(
     let now = side(analyzed(path, tests)?, "the code as it is does not compile")?;
     let now = optimizations(&now, function, kind, None)?;
     let (commit, dir) = revision(path, reference)?;
-    let then = side(analyzed(&dir, tests)?, &revision_refused(reference)).map_err(|why| as_given(&why, &dir, path))?;
+    let then = side(analyzed(&dir, tests)?, &revision_refused(reference))
+        .map_err(|why| as_given(&why, &commit, &dir, path))?;
     // A file on its own is named as given, the revision's in the cache.
     let (cached, given) = (dir.display().to_string(), path.display().to_string());
     let mut then = optimizations(&then, function, kind, None)?;
@@ -2352,17 +2353,29 @@ fn revision_refused(reference: &str) -> String {
     format!("the code of {reference} does not compile")
 }
 
-/// What is said of a revision's code, whose files are in the cache at
-/// `dir`, with the names the files at `path` have.
-fn as_given(said: &str, dir: &Path, path: &Path) -> String {
+/// What is said of the code of the revision `commit`, whose files are in the
+/// cache at `dir`, with the names the files at `path` have; those beside the
+/// project, as a package it depends on, with the names they have here.
+fn as_given(said: &str, commit: &str, dir: &Path, path: &Path) -> String {
     let within = |path: &Path| match path.display().to_string().trim_end_matches('/') {
-        "." => String::new(),
+        "" | "." => String::new(),
         path => format!("{path}/"),
     };
-    match path.is_dir() {
+    let said = match path.is_dir() {
         true => said.replace(&within(dir), &within(path)),
         false => said.replace(&dir.display().to_string(), &path.display().to_string()),
-    }
+    };
+    // Where the repository is, in the cache and here.
+    let tree = dir.ancestors().find(|at| at.ends_with(commit)).unwrap_or(dir);
+    let below = dir.strip_prefix(tree).map_or(0, |rest| rest.components().count());
+    let (Ok(given), Ok(here)) = (path.canonicalize(), std::env::current_dir()) else { return said };
+    let root = given.ancestors().nth(below).unwrap_or(&given);
+    // From the working directory, or whole when it is outside, as any place.
+    let said = match here.strip_prefix(root) {
+        Ok(rest) => said.replace(&within(&tree.join(rest)), ""),
+        Err(_) => said,
+    };
+    said.replace(&within(tree), &within(root.strip_prefix(&here).unwrap_or(root)))
 }
 
 fn nothing_to_compare(refused: &str, said: &str) -> String {
@@ -3035,7 +3048,7 @@ pub fn assembly_against(
     let now = compiled_assembly(path, function, "the code as it is does not compile", tests)?;
     let (commit, dir) = revision(path, reference)?;
     let then = compiled_assembly(&dir, function, &revision_refused(reference), tests)
-        .map_err(|why| as_given(&why, &dir, path))?;
+        .map_err(|why| as_given(&why, &commit, &dir, path))?;
     Ok((commit, compared(&then, &now, function.is_none(), None)))
 }
 

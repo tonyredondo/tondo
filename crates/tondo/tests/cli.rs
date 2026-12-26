@@ -2736,6 +2736,48 @@ fn what_a_release_build_makes_differently_since_a_revision() {
     }
 }
 
+/// A package beside the project that does not compile in the revision is told
+/// with the name it has here, and not that of its copy in the cache.
+#[test]
+fn a_package_beside_the_project_has_its_name_in_a_comparison() {
+    let wrong: &[u8] = b"pub fn two(): Int {\n    \"2\"\n}\n";
+    let dir = project_at(
+        "against-beside",
+        &[
+            ("lib/tondo.toml", b"[package]\nname = \"lib\"\n"),
+            ("lib/src/root.to", wrong),
+            ("app/tondo.toml", b"[package]\nname = \"app\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n"),
+            ("app/src/main.to", b"import lib\n\nfn main() {\n    _ = lib.two()\n}\n"),
+        ],
+    );
+    let git = |args: &[&str]| {
+        let status = common::command("git").args(args).current_dir(&dir).status().unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "wrong"]);
+    let root = dir.canonicalize().unwrap();
+    for (from, project) in [(".", "app"), ("app", "."), ("app/src", "..")] {
+        let at = dir.join(from);
+        std::fs::write(dir.join("lib/src/root.to"), wrong).unwrap();
+        // As the code as it is says it.
+        let (_, stderr, _) = tondo(&at, &["check", project]);
+        let place = stderr.lines().find(|line| line.starts_with(" --> ")).expect("a place").to_string();
+        let beside = match from {
+            "." => "lib/src/root.to".to_string(),
+            _ => root.join("lib/src/root.to").display().to_string(),
+        };
+        assert!(place.contains(&beside), "{place}");
+        std::fs::write(dir.join("lib/src/root.to"), "pub fn two(): Int {\n    2\n}\n").unwrap();
+        for command in [&["optimizations", project][..], &["asm", project, "--all"]] {
+            let (_, stderr, status) = tondo(&at, &[command, &["--against", "HEAD"]].concat());
+            assert_eq!(status, 3, "{stderr}");
+            assert!(stderr.contains(&format!("\n{place}\n")), "from {from}: {stderr}");
+        }
+    }
+}
+
 /// `tondo optimizations` says what a release build makes of the program's
 /// own code, at each place, in the functions whose code it is in: the
 /// calls inlined and those kept, with why, the texts made in the frame or
