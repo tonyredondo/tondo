@@ -208,8 +208,9 @@ fn waits(how: String): Unit ! (cli.TerminalError | io.IoError) {
         }
     }
     if how == "exits" {
-        // The other task ends the program.
-        _ = console.readLine()
+        // The other task ends the program, which waits for the one that reads
+        // the line: taken here, the line would never reach it.
+        time.sleep(time.hours(1))
     }
     console.setOutput(own)
     _ = output.close()
