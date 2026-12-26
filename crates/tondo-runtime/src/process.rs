@@ -1552,10 +1552,7 @@ pub unsafe extern "C" fn tondo_rt_process_exec(plan: *mut PlanObject, _out: *mut
     // The program that takes the process's place finds the terminal as this
     // one did; when it cannot start, this one goes on with it taken again.
     error_status(&super::terminal::around(|| {
-        let before = match Before::of(stage) {
-            Ok(before) => before,
-            Err(error) => return error,
-        };
+        let before = Before::of(stage);
         let error = command.exec();
         let Err((what, why)) = before.put_back() else { return error };
         // Changed as it is, the program is not told that all that happened is
@@ -1566,12 +1563,14 @@ pub unsafe extern "C" fn tondo_rt_process_exec(plan: *mut PlanObject, _out: *mut
 }
 
 /// What `Command::exec` sets on this process, and on the thread that calls it,
-/// before it starts the program, to put back when it cannot.
+/// before it starts the program, to put back when it cannot. What cannot be
+/// kept refuses no command: why is said if the command fails.
 struct Before {
     /// Those of the standard streams that the command redirects; none for one
     /// that was closed.
-    streams: Vec<(i32, Option<OwnedFd>)>,
-    directory: Option<OwnedFd>,
+    streams: Vec<(i32, std::io::Result<Option<OwnedFd>>)>,
+    /// The directory and its path, when the command has one of its own.
+    directory: Option<(std::io::Result<OwnedFd>, Option<PathBuf>)>,
     group: Option<libc::pid_t>,
     /// What SIGPIPE does, which the command has by default.
     pipe: libc::sigaction,
@@ -1580,78 +1579,79 @@ struct Before {
 }
 
 impl Before {
-    fn of(stage: &Stage) -> std::io::Result<Before> {
+    fn of(stage: &Stage) -> Before {
         let redirected = [
             !matches!(stage.stdin, None | Some(Input::Inherit)),
             !matches!(stage.stdout, None | Some(Output::Inherit)),
             !matches!(stage.stderr, None | Some(Output::Inherit)),
         ];
-        let mut streams = Vec::new();
-        for fd in (0..3).filter(|&fd| redirected[fd as usize]) {
-            let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
-            let kept = match copy {
-                -1 => match std::io::Error::last_os_error() {
-                    closed if closed.raw_os_error() == Some(libc::EBADF) => None,
-                    error => return Err(error),
-                },
-                copy => Some(unsafe { OwnedFd::from_raw_fd(copy) }),
-            };
-            streams.push((fd, kept));
-        }
-        let directory = match stage.directory {
-            Some(_) => Some(here()?),
-            None => None,
+        let copy = |fd| match unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) } {
+            -1 => match std::io::Error::last_os_error() {
+                closed if closed.raw_os_error() == Some(libc::EBADF) => Ok(None),
+                error => Err(error),
+            },
+            copy => Ok(Some(unsafe { OwnedFd::from_raw_fd(copy) })),
         };
+        let streams = (0..3).filter(|&fd| redirected[fd as usize]).map(|fd| (fd, copy(fd))).collect();
+        let directory = stage.directory.is_some().then(|| (here(), std::env::current_dir().ok()));
         let group = stage.group.then(|| unsafe { libc::getpgrp() });
         unsafe {
             let (mut pipe, mut blocked) = (std::mem::zeroed(), std::mem::zeroed());
             libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut pipe);
             libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut blocked);
-            Ok(Before { streams, directory, group, pipe, blocked })
+            Before { streams, directory, group, pipe, blocked }
         }
     }
 
     /// Puts everything back, or all but what could not be, and says the first
     /// of that and why.
     fn put_back(self) -> Result<(), (&'static str, std::io::Error)> {
-        let mut outcome = Ok(());
-        let mut done = |what, call: &dyn Fn() -> i32| {
+        let call = |call: &dyn Fn() -> i32| {
             while call() == -1 {
                 let error = std::io::Error::last_os_error();
                 if !matches!(error.raw_os_error(), Some(libc::EINTR | libc::EBUSY)) {
-                    if outcome.is_ok() {
-                        outcome = Err((what, error));
-                    }
-                    return;
+                    return Err(error);
                 }
+            }
+            Ok(())
+        };
+        let mut outcome = Ok(());
+        let mut put = |what, done: std::io::Result<()>| {
+            if let (Ok(()), Err(error)) = (&outcome, done) {
+                outcome = Err((what, error));
             }
         };
         unsafe {
             // First, as another task may be writing to who left.
             libc::sigaction(libc::SIGPIPE, &self.pipe, std::ptr::null_mut());
             libc::pthread_sigmask(libc::SIG_SETMASK, &self.blocked, std::ptr::null_mut());
-            for (fd, kept) in &self.streams {
-                let what = ["standard input", "standard output", "standard error"][*fd as usize];
+            for (fd, kept) in self.streams {
+                let what = ["standard input", "standard output", "standard error"][fd as usize];
                 match kept {
-                    Some(kept) => done(what, &|| libc::dup2(kept.as_raw_fd(), *fd)),
+                    Ok(Some(kept)) => put(what, call(&|| libc::dup2(kept.as_raw_fd(), fd))),
                     // Not there when the command failed before this one.
-                    None => _ = libc::close(*fd),
+                    Ok(None) => _ = libc::close(fd),
+                    Err(error) => put(what, Err(error)),
                 }
             }
-            if let Some(directory) = &self.directory {
-                done("directory", &|| libc::fchdir(directory.as_raw_fd()));
+            match self.directory {
+                Some((Ok(kept), _)) => put("directory", call(&|| libc::fchdir(kept.as_raw_fd()))),
+                // The command may have failed before it changed it. One with no
+                // path, as one deleted has none, is the same while it has none.
+                Some((Err(error), path)) if path != std::env::current_dir().ok() => put("directory", Err(error)),
+                _ => {}
             }
             // The leader of a session keeps its own, and may not even ask for it.
             if let Some(group) = self.group.filter(|&group| group != libc::getpgrp()) {
-                done("process group", &|| libc::setpgid(0, group));
+                put("process group", call(&|| libc::setpgid(0, group)));
             }
         }
         outcome
     }
 }
 
-/// The program's directory, to come back to: Linux needs no permission to read
-/// it for that.
+/// The program's directory, to come back to. Linux needs no permission to read
+/// it for that; without the one to enter it nothing opens it.
 fn here() -> std::io::Result<OwnedFd> {
     #[cfg(target_os = "linux")]
     let access = libc::O_PATH;
@@ -1962,7 +1962,7 @@ mod tests {
         // One that cannot be put back is said, and the others are: with no
         // descriptor allowed, none can be made again.
         let stage = Stage { stdin: None, ..stage };
-        let kept = Before::of(&stage).unwrap();
+        let kept = Before::of(&stage);
         std::env::set_current_dir("/").unwrap();
         let outcome = unsafe {
             let mut limit: libc::rlimit = std::mem::zeroed();
@@ -2003,6 +2003,52 @@ mod tests {
         let status = unsafe { tondo_rt_process_exec(plan(vec![stage]), std::ptr::null_mut()) };
         assert_ne!(status, HOST);
         assert_eq!(unsafe { libc::getpgrp() }, std::process::id() as i32);
+    }
+
+    /// A directory that the program may not enter, as root's is for who `sudo -u`
+    /// makes it, refuses no command. One that fails says that the program is not
+    /// there any more, and only when it is not.
+    #[test]
+    fn a_directory_that_may_not_be_entered_refuses_no_exec() {
+        const NAME: &str = "process::tests::a_directory_that_may_not_be_entered_refuses_no_exec";
+        if !crate::passes_alone(NAME, None) {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let shut = std::env::temp_dir().join(format!("tondo-shut-{}", std::process::id()));
+        std::fs::create_dir(&shut).unwrap();
+        std::env::set_current_dir(&shut).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let root = unsafe { libc::geteuid() } == 0;
+        if root {
+            // Who may enter any is made one who may not.
+            assert_eq!(unsafe { libc::seteuid(65534) }, 0);
+        }
+        let stage = |directory: &str| Stage {
+            program: "/no-such-program".into(),
+            arguments: Vec::new(),
+            directory: Some(directory.into()),
+            clear_env: false,
+            env: Vec::new(),
+            stdin: None,
+            stdout: None,
+            stderr: None,
+            merge: false,
+            group: false,
+            grace: None,
+            invoked: None,
+        };
+        let unchanged = Before::of(&stage("/no-such-directory")).put_back();
+        let changed = Before::of(&stage("/"));
+        std::env::set_current_dir("/").unwrap();
+        let changed = changed.put_back();
+        if root {
+            unsafe { libc::seteuid(0) };
+        }
+        std::fs::remove_dir(&shut).unwrap();
+        assert!(unchanged.is_ok(), "{unchanged:?}");
+        let (what, why) = changed.unwrap_err();
+        assert_eq!((what, why.raw_os_error()), ("directory", Some(libc::EACCES)));
     }
     use std::collections::BTreeMap;
     use std::ffi::CString;

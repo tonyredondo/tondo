@@ -20406,13 +20406,14 @@ redirections, directory and group, and with SIGPIPE's default action. All that
 the program printed after that went to the command's files.
 
 `exec()` now keeps what the command changes, as copies of the descriptors and of
-the directory, and puts it back when the call fails. A copy that the system
-refuses, with no descriptor left, fails the `exec` before anything changes.
-Looking for the program first would not do, as the system also refuses one that
-is there: not executable, of another architecture, with an interpreter that is
-missing. Until it comes back, other tasks still see the command's streams and
-directory, and SIGPIPE has its default action: a write of theirs then to who
-left ends the program.
+the directory, and puts it back when the call fails. What cannot be kept, as the
+directory of a program that may not enter it, or a stream with no descriptor
+left, refuses no command: an `exec` that succeeds needs none of it. Looking for
+the program first would not do, as the system also refuses one that is there: not
+executable, of another architecture, with an interpreter that is missing. Until
+it comes back, other tasks still see the command's streams and directory, and
+SIGPIPE has its default action: a write of theirs then to who left ends the
+program.
 
 Putting back can fail too, as in a directory that the program may no longer
 enter. The rest is put back all the same, and `exec` gives `ProcessError.Host`

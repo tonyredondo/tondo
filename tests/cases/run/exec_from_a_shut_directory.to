@@ -1,0 +1,15 @@
+// A program in a directory that it may not enter, as root's is for who `sudo -u`
+// makes it, becomes a command that has a directory of its own.
+import std.env
+import std.fs
+import std.process
+
+fn main(): !(env.EnvError | fs.FsError | process.ProcessError) {
+    let place = fs.createTemporaryDirectory()?
+    env.setCurrentDirectory(place)?
+    fs.setPermissions(place, 0)?
+    process.command("/bin/sh", "-c", "rmdir \"$0\" && echo became", place).directory("/").exec()?
+}
+
+// expect-stdout: became
+// expect-no-replay: a program that becomes another has no recording
