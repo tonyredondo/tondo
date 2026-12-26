@@ -15986,8 +15986,8 @@ fn renamed(value: &Value, from: &str, to: &str) -> Value {
 
 /// The dump of a crash, which stops nobody, is made of many looks at a program that
 /// starts and ends tasks all the time, until one finds each in its place: none that
-/// runs is left with no frame. A machine busy enough may end that search first, so one
-/// such dump of three is asked for: where the looks were too few, none was.
+/// runs is left with no frame. A machine busy enough may end that search first, so two
+/// such dumps of three are asked for: where the looks were too few, one in twenty was.
 #[test]
 fn a_crash_of_a_busy_program_shows_where_each_task_is() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -16043,11 +16043,11 @@ fn main() {
         let tasks = dump["tasks"].as_array().unwrap();
         assert!(tasks.len() > 4, "{dump}");
         match tasks.iter().filter(|task| task["state"] == "runs" && task["stack"] == json!([])).count() {
-            0 => return,
+            0 => {}
             count => lost.push(count),
         }
     }
-    panic!("tasks that run and have no frame, in each dump: {lost:?}");
+    assert!(lost.len() < 2, "tasks that run and have no frame, in each dump that has one: {lost:?}");
 }
 
 /// A dump of a program that does not stop, one of whose threads keeps the signal
