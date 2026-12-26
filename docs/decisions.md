@@ -21112,3 +21112,43 @@ while a task did both in one step. It now takes every place under the locks of
 all the limits, in the order of their addresses, or none, and waits for the
 first that is full. testing/models/tests/limits.to has the three ways: at once,
 both tasks end; one by one, a loop; holding what it has, both stop.
+
+## A recording ends where the program becomes another
+
+The calls of a recorded run wait in memory for a whole block, and `exec` replaces
+that memory: a program that became another left a recording of 8 bytes, which no
+replay read. The recording is written now just before the program calls `execvp`,
+or from C `execv`, `execve` or `fexecve`, its log held until the program is
+another, so that no other thread is in the middle of writing it. That call is one
+of those recorded, so where it failed in the run a replay gives its error and
+starts nothing, which it did before if the program was there by then.
+
+A replay ends at the call that has nothing after it, and says that the program
+became another. For that to be true, an `exec` that fails is written at once and does
+not wait for its block: a run killed later would end at the call before too. The
+status of that end is 0, as the run's own is the other program's, which its recording
+does not have. No handler of C's for the end runs there, as `exec` runs none.
+
+Two runs that something killed are told as if they had become another: one killed
+between that write and the call, and one killed after an `exec` that failed and as it
+was to make the next, with no block written since.
+
+A child that C makes with `vfork` runs in the program's memory until it is another.
+Its calls went to the program's recording, a replay started it again, and the lock
+that `execvp` holds would have stayed taken for good. In every debug build, whether
+it records or not, `vfork` is `fork`, as ThreadSanitizer has it: every call of the
+child is then its own. What a debug build loses is to read what its child wrote in
+its memory, as the error of an `execvp`, which POSIX leaves undefined; a release
+build has it still. No wrapper can choose as the run records, since one that calls
+`vfork` cannot return to its caller twice. Where the C library is static, the child
+of its `posix_spawn` has that memory too, and calls the wrapper of `execve`: the
+wrapper does nothing in a process that is not the one recorded, nor in one that the
+library calls from within another. A copy of a replay that goes on in its place, as
+when the debugger goes back, is the one recorded.
+
+Not covered: `execl`, `execle` and `execlp`, whose arguments are as many as the call
+has, and `syscall(SYS_execve)`. A program that becomes another by one of them loses its
+last calls as before.
+
+Refused: an entry before the call that says it is about to be made. The end of the
+file says it, and the replay would have one more thing to skip where the call failed.

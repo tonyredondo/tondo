@@ -45,6 +45,9 @@ const NAMES: &[&str] = &[
     "epoll_ctl",
     "epoll_wait",
     "eventfd",
+    "execv",
+    "execve",
+    "execvp",
     "faccessat",
     "fchdir",
     "fchmod",
@@ -52,6 +55,7 @@ const NAMES: &[&str] = &[
     "fcntl64",
     "fdatasync",
     "fdopendir",
+    "fexecve",
     "fork",
     "fstat",
     "fstat64",
@@ -218,11 +222,12 @@ macro_rules! weak {
     };
 }
 
-/// Runs the real function, its own calls not recorded.
+/// Runs the real function, its own calls not recorded. It may be in another's, as a
+/// static C library's `execvp` calls `execve`.
 fn inside<T>(real: impl FnOnce() -> T) -> T {
-    set_inside(true);
+    let was = set_inside(true);
     let result = real();
-    set_inside(false);
+    set_inside(was);
     result
 }
 
@@ -1042,6 +1047,10 @@ wrap!(sched_getaffinity(pid: libc::pid_t, size: size_t, mask: *mut libc::cpu_set
 weak!(
     "getpid",
     "fork",
+    "execv",
+    "execve",
+    "execvp",
+    "fexecve",
     "syscall",
     "getcwd",
     "realpath",
@@ -1119,6 +1128,84 @@ pub unsafe extern "C" fn fork_wrapper() -> libc::pid_t {
             pid
         }
         Here::Replay => replay(ID, "fork", none_vec) as libc::pid_t,
+    }
+}
+
+/// A child of `vfork` runs in the program's memory until it is another: its calls would
+/// go to the program's recording, or come from it, with the locks they take. It is a
+/// child of `fork`, which a program that keeps to POSIX does not tell from it.
+#[unsafe(export_name = "tondo_rr_vfork")]
+pub unsafe extern "C" fn vfork_wrapper() -> libc::pid_t {
+    unsafe { fork_wrapper() }
+}
+
+/// The calls that make the program another, each its function's and what it makes of
+/// `becomes`.
+macro_rules! becomes {
+    ($($name:ident($($argument:ident: $kind:ty),*);)*) => {$(
+        #[unsafe(export_name = concat!("tondo_rr_", stringify!($name)))]
+        pub unsafe extern "C" fn $name($($argument: $kind),*) -> c_int {
+            unsafe extern "C" {
+                #[link_name = concat!("tondo_real_", stringify!($name))]
+                fn real($($argument: $kind),*) -> c_int;
+            }
+            becomes(id(stringify!($name)), stringify!($name), || unsafe { real($($argument),*) })
+        }
+    )*};
+}
+
+becomes! {
+    execv(path: *const c_char, arguments: *const *const c_char);
+    execve(path: *const c_char, arguments: *const *const c_char, environment: *const *const c_char);
+    execvp(program: *const c_char, arguments: *const *const c_char);
+}
+#[cfg(target_os = "linux")]
+becomes! {
+    fexecve(fd: c_int, arguments: *const *const c_char, environment: *const *const c_char);
+}
+
+/// A program that becomes another takes with it the memory its last calls wait in,
+/// so its recording is written first, and ends at this call. One that cannot goes
+/// on, and that is written at once too: a recording that ends here, as of a program
+/// killed later, would be of one that did become another.
+fn becomes(id: u32, name: &str, real: impl FnOnce() -> c_int) -> c_int {
+    // The child of a static C library's `posix_spawn` calls this with the program's
+    // memory: the lock it took would stay taken.
+    if inside(|| unsafe { libc::getpid() }) != PROCESS.load(Ordering::Relaxed) {
+        return real();
+    }
+    match here() {
+        Here::Pass => real(),
+        Here::Record => {
+            // Held until then, so that no other thread is writing the file.
+            let mut log = log();
+            if log.cut {
+                // The run ends here, by another thread, which has said so.
+                drop(log);
+                loop {
+                    std::thread::park();
+                }
+            }
+            store_in(&mut log, true);
+            let result = inside(real);
+            drop(log);
+            record(id, result as i64, &[]);
+            let error = unsafe { *errno() };
+            store(true);
+            unsafe { *errno() = error };
+            result
+        }
+        Here::Replay => {
+            let held = held();
+            let log = log();
+            if log.at >= log.recorded.len() {
+                drop(log);
+                became_another();
+            }
+            drop(log);
+            drop(held);
+            replay(id, name, none_vec) as c_int
+        }
     }
 }
 

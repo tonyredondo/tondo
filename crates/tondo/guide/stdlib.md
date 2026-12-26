@@ -1105,7 +1105,8 @@ records its own run, which `follow` in the replay names to replay it. A panic or
 a deadlock says where the run left its dump, and the replay leaves no other. A
 run that a signal ended, or the end of the time its cleanups had, replays to that
 place and ends with the same status, or stops there under the debugger, or in
-a query says so and ends. C
+a query says so and ends. One that `exec` made another program replays to that `exec`,
+with status 0, and starts nothing. C
 runs again in a replay, its threads too, and each of their calls to the
 program waits for its place in the recording: C that depends only on what it
 is given replays the same, but what it reads or writes by itself from its

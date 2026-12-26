@@ -7264,6 +7264,219 @@ fn a_recorded_run_that_a_signal_ends_replays_to_that_end() {
     assert!(format!("{shown}{said}").contains("ended the recorded run here, with exit status 143"), "{shown}{said}");
 }
 
+/// A recording of a program that `exec` made another has its calls until then,
+/// and its replay ends there and starts nothing: neither that one, nor one that
+/// was not there in the run and is now. A run killed after an `exec` that failed
+/// did not become another.
+#[test]
+fn a_replay_ends_where_the_program_became_another() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-exec");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = |line: &str, last: &str| {
+        format!(
+            "import std.console\nimport std.process\n\nfn main() {{\n    let line = {line}\n    \
+             match process.command(\"./later\").exec() {{\n        err(error) => console.println(\"{{line}}: \
+             {{error}}\")\n    }}\n{last}}}\n"
+        )
+    };
+    let becomes = "    _ = process.command(\"sh\", \"-c\", \"echo the other; exit 3\").exec()\n";
+    std::fs::write(dir.join("becomes.to"), program("console.readLine() ?? \"none\"", becomes)).unwrap();
+    let mut run = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "--record", "becomes.rec", "becomes.to"])
+        .current_dir(&dir)
+        .env("TONDO_DUMP", "off")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut run.stdin.take().unwrap(), b"ada\n").unwrap();
+    let run = run.wait_with_output().unwrap();
+    let printed = String::from_utf8(run.stdout).unwrap();
+    assert_eq!(run.status.code(), Some(3));
+    let own = printed.strip_suffix("the other\n").expect(&printed);
+    assert!(own.starts_with("ada: "), "{printed}");
+
+    let waits = "    console.eprintln(\"ready\")\n    _ = console.readLine()\n";
+    let (mut tondo, _errors, program) = recording_ready(&dir, "killed", &program("\"eve\"", waits), "off");
+    unsafe { libc::kill(program, libc::SIGKILL) };
+    tondo.wait().unwrap();
+
+    // Now it is there, and a replay that made the call would become it.
+    std::fs::write(dir.join("later"), "#!/bin/sh\necho later >> ran\n").unwrap();
+    std::fs::set_permissions(dir.join("later"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(replayed_alone(&dir, "becomes"), (Some(0), own.to_string(), String::new()));
+    let debugged = |name: &str| {
+        let (shown, said) = with_dumps_in(&dir, Some("off"), &["debug", "--replay", name]);
+        format!("{shown}{said}")
+    };
+    let told = debugged("becomes.rec");
+    assert!(told.contains("the recorded program became another here, with `exec`") && told.contains(own), "{told}");
+    let told = debugged("killed.rec");
+    assert!(told.contains("the replay ends here: ") && !told.contains("became another"), "{told}");
+
+    // Back before the one that failed, a copy of the replay goes on from there.
+    let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"));
+    debugger.args(["debug", "--replay", "becomes.rec"]).current_dir(&dir).env("TONDO_DUMP", "off");
+    let mut debugger = debugger.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let asked = b"break becomes.to:9\ncontinue\nback 2\ncontinue\nquit\n";
+    std::io::Write::write_all(&mut debugger.stdin.take().unwrap(), asked).unwrap();
+    let told = String::from_utf8(debugger.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(told.matches("stopped at becomes.to:9 in main (breakpoint 1)").count(), 2, "{told}");
+    assert!(!dir.join("ran").exists(), "a replay started the program: {told}");
+}
+
+/// A static C library's own calls go to the wrappers too: its `execvp` calls `execve`,
+/// and so does the child of its `posix_spawn`, which has the program's memory.
+#[test]
+fn a_static_program_records_its_children_and_its_exec() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-static");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "import std.console
+import std.process
+
+fn main() {
+    for name in [\"/bin/echo\", \"./none\", \"echo\"] {
+        match process.command(name, \"a child\").output() {
+            ok(_) => console.println(\"{name} ran\")
+            err(_) => console.println(\"{name} did not\")
+        }
+    }
+    _ = process.command(\"./none\").exec()
+    _ = process.command(\"/bin/echo\", \"the other\").exec()
+}
+";
+    std::fs::write(dir.join("solid.to"), program).unwrap();
+    let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let built = build.args(["build", "--static", "--debug", "solid.to"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let ran = |mode: &str| {
+        let mut solid = common::command(dir.join("solid"));
+        solid.env(mode, dir.join("calls")).env("TONDO_RT_SCHEDULE", "7").env("TONDO_DUMP", "off").current_dir(&dir);
+        let solid = solid.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let ended = common::ended(solid, mode);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (ended.status.code(), text(&ended.stdout), text(&ended.stderr))
+    };
+    let own = "/bin/echo ran\n./none did not\necho ran\n".to_string();
+    assert_eq!(ran("TONDO_RT_RECORD"), (Some(0), format!("{own}the other\n"), String::new()));
+    assert_eq!(ran("TONDO_RT_REPLAY"), (Some(0), own, String::new()));
+}
+
+/// C of the program that starts another with `vfork`, whose child has the program's
+/// memory and calls `close`, `dup2`, `write` and `execvp` there: the recording has
+/// none of them, no lock of its stays taken, and the replay starts nobody. A child of
+/// `clone` with that memory, as a static C library's `posix_spawn` makes, leaves the lock
+/// alone too. An `execv` and an `execve` that failed fail in the replay, where they
+/// would not, and one that did not ends it, with none of C's handlers for the end.
+#[test]
+fn a_replay_starts_no_child_of_vfork() {
+    const CODE: &str = "#define _GNU_SOURCE
+#include <fcntl.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static char *environment[] = {0};
+
+static void bye(void) { write(1, \"bye\\n\", 4); }
+
+static int spawned(void *none) {
+    char *arguments[] = {\"sh\", \"-c\", \"exit 5\", 0};
+    execve(\"/bin/sh\", arguments, environment);
+    return 98;
+}
+
+static int shares_memory(void) {
+#ifdef __linux__
+    static _Alignas(16) char stack[65536];
+    int status = 0;
+    pid_t child = clone(spawned, stack + sizeof stack, CLONE_VM | CLONE_VFORK | SIGCHLD, 0);
+    waitpid(child, &status, 0);
+    return WEXITSTATUS(status) == 5;
+#else
+    return 1;
+#endif
+}
+
+void becomes(void) {
+    char *arguments[] = {\"echo\", \"the other\", 0};
+#ifdef __linux__
+    fexecve(open(\"/bin/echo\", O_RDONLY), arguments, environment);
+#else
+    execve(\"/bin/echo\", arguments, environment);
+#endif
+}
+
+long runs(void) {
+    atexit(bye);
+    char *later[] = {\"later\", 0};
+    if (execv(\"./later\", later) != -1 || execve(\"./later\", later, environment) != -1) return -2;
+    if (!shares_memory()) return -3;
+    char *arguments[] = {\"sh\", \"-c\", \"echo started >> started; echo from sh; exit 7\", 0};
+    int out[2];
+    if (pipe(out)) return -1;
+    pid_t child = vfork();
+    if (child == 0) {
+        dup2(out[1], 1);
+        close(out[0]);
+        close(out[1]);
+        write(1, \"from C, \", 8);
+        execvp(\"sh\", arguments);
+        _exit(99);
+    }
+    close(out[1]);
+    char said[64] = {0};
+    size_t length = 0;
+    ssize_t came;
+    while ((came = read(out[0], said + length, sizeof said - 1 - length)) > 0) length += came;
+    int status = 0;
+    waitpid(child, &status, 0);
+    return WEXITSTATUS(status) * 100 + (strcmp(said, \"from C, from sh\\n\") ? 1 : 0);
+}
+";
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "import std.console
+
+extern fn runs(): Int
+extern fn becomes()
+
+fn main() {
+    let gave = unsafe { runs() }
+    console.println(\"gave {gave}\")
+    unsafe { becomes() }
+}
+";
+    let Some(dir) = built_with_c("replay-vfork", CODE, program, &["--debug"]) else { return };
+    let ran = |mode: &str| {
+        let mut app = common::command(dir.join("app"));
+        app.env(mode, dir.join("calls")).env("TONDO_RT_SCHEDULE", "7").env("TONDO_DUMP", "off").current_dir(&dir);
+        let app = app.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let ended = common::ended(app, mode);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (ended.status.code(), text(&ended.stdout), text(&ended.stderr))
+    };
+    assert_eq!(ran("TONDO_RT_RECORD"), (Some(0), "gave 700\nthe other\n".into(), String::new()));
+    std::fs::write(dir.join("later"), "#!/bin/sh\necho later\n").unwrap();
+    std::fs::set_permissions(dir.join("later"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(ran("TONDO_RT_REPLAY"), (Some(0), "gave 700\n".into(), String::new()));
+    assert_eq!(std::fs::read_to_string(dir.join("started")).unwrap(), "started\n");
+}
+
 /// What `diagnostics.metrics()` gives is of the process, with the memory and
 /// the descriptors of the runtime, which records in the run and reads in the
 /// replay: the replay gives the program what the run had.

@@ -26,6 +26,8 @@ const RECORD: u8 = 1;
 const REPLAY: u8 = 2;
 
 static MODE: AtomicU8 = AtomicU8::new(OFF);
+/// The process that records or replays (`is_the_program`).
+static PROCESS: AtomicI32 = AtomicI32::new(0);
 /// The linker gave the program the wrappers: `tondo_rr_getpid` ran.
 static WRAPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The probes the program's thread passed, which place each call.
@@ -498,6 +500,7 @@ pub(crate) fn on() -> bool {
 /// what the program writes from the probe `tick` on. The thread that watches
 /// for the end stayed in the other.
 pub(crate) fn goes_on_from(tick: u64) {
+    is_the_program();
     SHOWN_FROM.store(tick, Ordering::Relaxed);
     if replaying() && END_AT.load(Ordering::Relaxed) != u64::MAX {
         watch_the_end();
@@ -599,11 +602,27 @@ fn ends_here() -> ! {
         crate::tasks::stop_point();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    crate::debugger::stops_for_good(&why_it_ends());
-    // C that the program called made the call that has no more recording.
-    while crate::debugger::stops_in_c(&why_it_ends()) {}
-    crate::debugger::says(&why_it_ends());
+    tells_the_end(&why_it_ends());
     end_as_the_run()
+}
+
+/// The program became another in its run (`calls::becomes`), whose status
+/// nobody here knows: its replay ends well, with 0. The run had no handler of C's
+/// for its end, so neither has this; the runtime's own tell the tools.
+fn became_another() -> ! {
+    set_inside(true);
+    tells_the_end("the replay ends here: the recorded program became another here, with `exec`");
+    crate::tasks::pause_here(crate::trace::frame_pointer());
+    crate::run_at_exit();
+    crate::terminal::give_back();
+    unsafe { libc::_exit(0) }
+}
+
+fn tells_the_end(why: &str) {
+    crate::debugger::stops_for_good(why);
+    // C that the program called made the call that has no more recording.
+    while crate::debugger::stops_in_c(why) {}
+    crate::debugger::says(why);
 }
 
 fn why_it_ends() -> String {
@@ -896,6 +915,14 @@ pub(crate) fn clock() -> std::time::Instant {
     std::time::Instant::now()
 }
 
+/// Says that this process is the one that records or replays: the program's, or a copy
+/// of it that goes on in its place.
+fn is_the_program() {
+    let was = set_inside(true);
+    PROCESS.store(unsafe { libc::getpid() }, Ordering::Relaxed);
+    set_inside(was);
+}
+
 /// Reads the settings, before the program's first call: the file to record
 /// to, or the recording to replay. Gives whether either is on.
 pub(crate) fn start() -> bool {
@@ -904,7 +931,8 @@ pub(crate) fn start() -> bool {
     if asked && !cfg!(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))) {
         super::runtime_fault("a run is recorded and replayed on Linux and macOS");
     }
-    let able = unsafe { libc::getpid() } != 0 && WRAPPED.load(Ordering::Relaxed);
+    is_the_program();
+    let able = WRAPPED.load(Ordering::Relaxed);
     if asked && !able {
         super::runtime_fault("this executable cannot record its runs: it is not a debug build that tondo linked");
     }
