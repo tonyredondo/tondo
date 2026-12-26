@@ -1108,7 +1108,11 @@ pub(crate) fn tasks_to_stderr() {
     for task in tasks {
         let main = if task.main { " (main)" } else { "" };
         let title = format!("task {}{main} {}", task.id, task.state);
-        crate::trace::write_stack(&mut report, &title, || task.stack.iter().copied(), None);
+        match crate::trace::running(&task.stack, None, &title) {
+            // As one that has not run yet. Left out, it would seem to have ended.
+            none if none.is_empty() => report.push_str(&format!("\n{title}, at no place of the program")),
+            stack => report.push_str(&stack),
+        }
     }
     report.push('\n');
     let written = report.clone();

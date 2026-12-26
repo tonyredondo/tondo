@@ -8671,6 +8671,89 @@ fn a_quit_ends_a_program_whose_output_nobody_reads() {
     }
 }
 
+const QUITS: &str = r#"import std.console
+import std.env
+
+fn computes() {
+    var n = 0
+    for n >= 0 {
+        n = (n + 1) % 1_000_003
+    }
+}
+
+fn calls() {
+    for true {
+        console.eprintln("called")
+    }
+}
+
+fn main() {
+    console.eprintln("ready")
+    if env.args()[0] == "calls" {
+        calls()
+    }
+    for _ in 0..300 {
+        spawn detached computes()
+    }
+    console.eprintln("spawned")
+    computes()
+}
+"#;
+
+/// `kill -QUIT` says where every task is, also in a release build: one that
+/// computes, which the signal finds at any instruction and not at a call, and
+/// one that has not run yet were left out.
+#[test]
+fn a_quit_says_where_every_task_is() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("quit-every");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("quits.to"), QUITS).unwrap();
+    let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let built = build.args(["build", "quits.to", "--output", "quits"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let quits = |how: &str, last: &str| {
+        let mut command = common::command(dir.join("quits"));
+        command.arg(how).env("TONDO_DUMP", "off").env("TONDO_WORKERS", "1").stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let mut errors = BufReader::new(child.stderr.take().unwrap());
+        let program = Started::new(child);
+        let mut said = String::new();
+        while said != last {
+            said.clear();
+            assert!(errors.read_line(&mut said).unwrap() > 0, "{how}: it ended");
+        }
+        if how == "calls" {
+            // Until it waits in the call for whoever reads.
+            let mut before = -1;
+            until("the pipe full", || {
+                let mut held = 0;
+                let pipe = std::os::fd::AsRawFd::as_raw_fd(errors.get_ref());
+                unsafe { libc::ioctl(pipe, libc::FIONREAD, &mut held) };
+                (held > 0 && std::mem::replace(&mut before, held) == held).then_some(())
+            });
+        }
+        assert_eq!(unsafe { libc::kill(program.id() as i32, libc::SIGQUIT) }, 0);
+        said.clear();
+        errors.read_to_string(&mut said).unwrap();
+        common::ended(program.take(), "a program asked where it is");
+        said.replace("called\n", "")
+    };
+    let main_at = |said: &str| {
+        let at = said.lines().skip_while(|line| !line.starts_with("task 1 (main) ")).nth(1).unwrap_or_default();
+        at.trim().to_string()
+    };
+    let said = quits("calls", "ready\n");
+    assert!(main_at(&said).starts_with("calls  quits.to:1"), "{said}");
+    let said = quits("computes", "spawned\n");
+    assert!(main_at(&said).contains("  quits.to:"), "{said}");
+    assert_eq!(said.lines().filter(|line| line.starts_with("task ")).count(), 301, "{said}");
+    assert!(said.contains(" ready, at no place of the program\n"), "{said}");
+}
+
 /// A reader that is slow but reads has all that the program left to print as
 /// `kill -QUIT` ends it: only one that takes nothing is not waited for.
 #[test]

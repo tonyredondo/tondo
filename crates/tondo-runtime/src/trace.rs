@@ -1019,15 +1019,19 @@ fn stopped(place: Option<(&'static str, u32, &'static str, Inlined)>) -> impl It
     frame.into_iter().chain(outer)
 }
 
-/// The stack of a task that runs, under `title`, and the origins of the
-/// task: its first address is where a signal found it, at any instruction,
-/// which has a line and no column, and not only at a call.
+/// The frames of a stack whose first address may be where a signal found its
+/// task, at any instruction, and not only at a call.
+fn found(stack: &[usize]) -> impl Iterator<Item = Frame> {
+    let at = stack.first().filter(|&&first| call(first).is_none()).and_then(|first| located(first - 1));
+    let called = &stack[usize::from(at.is_some())..];
+    stopped(at).chain(called.iter().copied().flat_map(frames))
+}
+
+/// The stack of a task found where it was (`found`), under `title`, and the
+/// origins of the task.
 pub(crate) fn running(stack: &[usize], origin: Option<&Origin>, title: &str) -> String {
     let mut out = String::new();
-    let Some((&first, callers)) = stack.split_first() else { return out };
-    let at = || stopped(if call(first).is_none() { located(first - 1) } else { None });
-    let called = if at().next().is_some() { callers } else { stack };
-    write_lines(&mut out, title, || at().chain(called.iter().copied().flat_map(frames)));
+    write_lines(&mut out, title, || found(stack));
     write_origins(&mut out, origin);
     out
 }
