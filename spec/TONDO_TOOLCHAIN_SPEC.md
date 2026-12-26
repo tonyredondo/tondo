@@ -2620,7 +2620,7 @@ significan lo de siempre.
 | `TONDO_DEBUG` | `tondo debug`, el editor y un programa depurado a los hijos que sigue | `1` espera al depurador antes de `main`. |
 | `TONDO_TRACE` | `tondo trace` | `1` traza desde el principio; `cpu` muestrea el procesador sin contar la memoria. |
 | `TONDO_RACE` | `tondo test`, salvo con `--bench`, y `tondo debug` de un test | `1` busca actualizaciones perdidas. |
-| `TONDO_LIVE_HOLD` | `tondo run --watch` y las sesiones de las herramientas | `1` retiene un pánico hasta que cambia el código. |
+| `TONDO_LIVE_HOLD` | `tondo run --watch` y las sesiones de las herramientas | `1` retiene un pánico hasta que cambia el código o hasta que termina el proceso que arrancó el programa, y entonces el pánico lo termina. |
 | `TONDO_RT_CHECK_LEAKS` | Los tests del toolchain | Cuenta los objetos vivos al terminar el programa. |
 | `TONDO_RT_RECORD` | `tondo run --record` y `tondo test --record` | El archivo donde graba la ejecución. |
 | `TONDO_RT_RECORD_CHILDREN` | Un programa grabado | El directorio de la grabación del padre, entre la que un hijo graba la suya. |

@@ -64,7 +64,8 @@ pub(crate) struct Config {
     /// looks for lost updates.
     pub(crate) race: Option<OsString>,
     /// `TONDO_LIVE_HOLD`, set by `tondo run --watch` and the tools' sessions:
-    /// `1` holds a panic until the code changes.
+    /// `1` holds a panic until the code changes, or until the process that
+    /// started the program ends, and then the panic ends it.
     pub(crate) live_hold: Option<OsString>,
     /// `TONDO_CHECK_LIFETIMES`: `1` makes the memory of a region that ended
     /// unreadable, never given again (`regions::checked`).
