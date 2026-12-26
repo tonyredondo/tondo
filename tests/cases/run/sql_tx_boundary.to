@@ -1,0 +1,146 @@
+// Middleware may add comments to what begins and ends a transaction or a
+// savepoint, and may change only the `BEGIN`, to another that begins one.
+// Another change is refused: that of the `BEGIN` before the callback runs, and
+// the rest before the database has them, so that nothing stays.
+import std.console
+import std.fs
+import std.sql
+import std.sync
+
+fn inserts(tx: sql.Database, value: Int): !sql.SqlError {
+    _ = tx.execute("INSERT INTO t VALUES ({value})")?
+}
+
+/// Runs a transaction with a savepoint in it, whose boundary `from` a
+/// middleware changes to `to`, and says what became of it and what stays.
+fn tried(from: String, to: String): !(fs.FsError | sql.SqlError) {
+    // A file, as a savepoint that cannot be undone ends its connection.
+    let dir = fs.createTemporaryDirectory()?
+    defer {
+        _ = fs.remove(dir, recursive: true)
+    }
+    let plain = sql.open("sqlite:{dir}/boundary.db")?
+    // What a crash of the system leaves is not what is tested.
+    _ = plain.execute("PRAGMA synchronous = OFF")?
+    _ = plain.execute("CREATE TABLE t(v INTEGER)")?
+    let ran = sync.Atomic(false)
+    var db = plain
+    db.use(
+        (st, next): sql.Outcome ! sql.SqlError {
+            next(if st.text == from { st with { text: to } } else { st })?
+        },
+    )
+    let done = db.transaction(
+        (tx): !sql.SqlError {
+            ran.store(true)
+            inserts(tx, 1)?
+            tx.transaction((inner): !sql.SqlError { inserts(inner, 2)? })?
+        },
+    )
+    let said = match done {
+        ok(_) => "done"
+        err(error) => "{error.kind}: {error.message}"
+    }
+    let stays = plain.query[Int]("SELECT v FROM t ORDER BY v")?
+    console.println("{shown(to)}: {shown(said)}, {stays}, ran {ran.load()}")
+    // Whatever was refused, the next transaction is one.
+    plain.transaction((tx): !sql.SqlError { inserts(tx, 3)? })?
+    assert(plain.queryOne[Int]("SELECT count(*) FROM t WHERE v = 3")? == 1)
+    plain.close()
+}
+
+fn shown(text: String): String {
+    text.replace("\n", "\\n").replace("\r", "\\r").replace("\u{0}", "\\0")
+}
+
+/// Runs a savepoint that fails in a transaction that goes on, with `mark`
+/// before each statement that undoes, and says what stays.
+fn undoes(mark: String): !(fs.FsError | sql.SqlError) {
+    let dir = fs.createTemporaryDirectory()?
+    defer {
+        _ = fs.remove(dir, recursive: true)
+    }
+    let plain = sql.open("sqlite:{dir}/undoes.db", connections: 1)?
+    // What a crash of the system leaves is not what is tested.
+    _ = plain.execute("PRAGMA synchronous = OFF")?
+    _ = plain.execute("CREATE TABLE t(v INTEGER CHECK (v > 0))")?
+    var db = plain
+    db.use(
+        (st, next): sql.Outcome ! sql.SqlError {
+            let undoing = st.operation == sql.Operation.Rollback
+            next(if undoing { st with { text: "{mark}{st.text}" } } else { st })?
+        },
+    )
+    let done = db.transaction(
+        (tx): !sql.SqlError {
+            inserts(tx, 1)?
+            let inner = tx.transaction(
+                (point): !sql.SqlError {
+                    inserts(point, 2)?
+                    inserts(point, 0)?
+                },
+            )
+            assert(inner.isErr())
+        },
+    )
+    let stays = plain.query[Int]("SELECT v FROM t ORDER BY v")?
+    console.println("undone after {shown(mark)}: {done.isOk()}, {stays}")
+    plain.close()
+}
+
+fn main(): !(fs.FsError | sql.SqlError) {
+    // Comments, and another beginning.
+    tried("COMMIT", "/* trace='1' */ COMMIT -- the end")?
+    tried("SAVEPOINT tondo_1", "SAVEPOINT /* one */ tondo_1")?
+    tried("RELEASE SAVEPOINT tondo_1", "-- one\nRELEASE SAVEPOINT tondo_1")?
+    tried("BEGIN", "BEGIN IMMEDIATE")?
+    // What is no beginning, and what is more than a comment.
+    tried("BEGIN", "SELECT 1")?
+    tried("COMMIT", "SELECT 1")?
+    tried("COMMIT", "COMMIT; BEGIN")?
+    tried("COMMIT", "COMMIT /* a */ ; BEGIN")?
+    tried("COMMIT", "COMMIT -- a\n; BEGIN")?
+    tried("COMMIT", "COM/**/MIT")?
+    // A server may run or read these.
+    tried("COMMIT", "COMMIT /*! AND CHAIN */")?
+    tried("COMMIT", "COMMIT /*M! AND CHAIN */")?
+    tried("COMMIT", "COMMIT /* /* */ */")?
+    tried("COMMIT", "COMMIT /* open")?
+    // A carriage return ends a line's comment for some of them, and SQLite
+    // stops at a NUL.
+    tried("COMMIT", "-- x\r\nCOMMIT -- y\r")?
+    tried("COMMIT", "-- x\rCOMMIT")?
+    tried("COMMIT", "/* \u{0} */ COMMIT")?
+    tried("COMMIT", "-- \u{0}\nCOMMIT")?
+    undoes("-- trace\n")?
+    undoes("-- trace\r\n")?
+    undoes("-- trace\r")?
+    tried("SAVEPOINT tondo_1", "SAVEPOINT other")?
+    // The rollback of a savepoint is part of ending it, so it goes with the
+    // whole transaction where that is changed too.
+    tried("RELEASE SAVEPOINT tondo_1", "SELECT 1")?
+}
+
+// expect-stdout: /* trace='1' */ COMMIT -- the end: done, [1, 2], ran true
+// expect-stdout: SAVEPOINT /* one */ tondo_1: done, [1, 2], ran true
+// expect-stdout: -- one\nRELEASE SAVEPOINT tondo_1: done, [1, 2], ran true
+// expect-stdout: BEGIN IMMEDIATE: done, [1, 2], ran true
+// expect-stdout: SELECT 1: Other: the transaction did not begin: middleware changed `BEGIN` to a statement that begins none, [], ran false
+// expect-stdout: SELECT 1: Other: middleware changed `COMMIT` to `SELECT 1`, which was not sent: it may add comments to it, and nothing else, [], ran true
+// expect-stdout: COMMIT; BEGIN: Other: middleware changed `COMMIT` to `COMMIT; BEGIN`, which was not sent: it may add comments to it, and nothing else, [], ran true
+// expect-stdout: COMMIT /* a */ ; BEGIN: Other: middleware changed `COMMIT` to `COMMIT /* a */ ; BEGIN`, which was not sent: it may add comments to it, and nothing else, [], ran true
+// expect-stdout: COMMIT -- a\n; BEGIN: Other: middleware changed `COMMIT` to `COMMIT -- a…`, which was not sent: it may add comments to it, and nothing else, [], ran true
+// expect-stdout: COM/**/MIT: Other: middleware changed `COMMIT` to `COM/**/MIT`, which was not sent: it may add comments to it, and nothing else, [], ran true
+// expect-stdout: COMMIT /*! AND CHAIN */: Other: middleware changed `COMMIT` to `COMMIT /*! AND CHAIN */`, which was not sent: it may add comments to it, and nothing else, [], ran true
+// expect-stdout: COMMIT /*M! AND CHAIN */: Other: middleware changed `COMMIT` to `COMMIT /*M! AND CHAIN */`, which was not sent: it may add comments to it, and nothing else, [], ran true
+// expect-stdout: COMMIT /* /* */ */: Other: middleware changed `COMMIT` to `COMMIT /* /* */ */`, which was not sent: it may add comments to it, and nothing else, [], ran true
+// expect-stdout: COMMIT /* open: Other: middleware changed `COMMIT` to `COMMIT /* open`, which was not sent: it may add comments to it, and nothing else, [], ran true
+// expect-stdout: -- x\r\nCOMMIT -- y\r: done, [1, 2], ran true
+// expect-stdout: -- x\rCOMMIT: Other: middleware changed `COMMIT` to `-- x\rCOMMIT`, which was not sent: it may add comments to it, and nothing else, [], ran true
+// expect-stdout: /* \0 */ COMMIT: Other: middleware changed `COMMIT` to `/* \0 */ COMMIT`, which was not sent: it may add comments to it, and nothing else, [], ran true
+// expect-stdout: -- \0\nCOMMIT: Other: middleware changed `COMMIT` to `-- \0…`, which was not sent: it may add comments to it, and nothing else, [], ran true
+// expect-stdout: undone after -- trace\n: true, [1]
+// expect-stdout: undone after -- trace\r\n: true, [1]
+// expect-stdout: undone after -- trace\r: false, []
+// expect-stdout: SAVEPOINT other: Other: middleware changed `SAVEPOINT tondo_1` to `SAVEPOINT other`, which was not sent: it may add comments to it, and nothing else, [], ran true
+// expect-stdout: SELECT 1: Other: middleware changed `RELEASE SAVEPOINT tondo_1` to `SELECT 1`, which was not sent: it may add comments to it, and nothing else, [], ran true

@@ -677,6 +677,10 @@ Wraps each statement, as `App.use` wraps each request: `middleware`
 gets the statement and `next`, which runs it, so it can time it, trace
 it, change it or refuse it. The first added is the outermost.
 
+Of the statements that begin and end a transaction or a savepoint it may
+change only the `BEGIN`, to another that begins one, as `BEGIN IMMEDIATE`.
+It may add comments to any. Another change is an `ErrorKind.Other`.
+
 #### Database.execute
 
 ```tondo

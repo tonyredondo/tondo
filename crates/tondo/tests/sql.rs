@@ -443,15 +443,18 @@ fn main(): !sql.SqlError {
         })
         let level = serial.transaction((tx): String ! sql.SqlError { tx.queryOne[String]("SHOW transaction_isolation")? })?
         assert(level == "serializable", level)
-        // The one that a middleware's COMMIT begins is not for the next.
+        // A middleware's COMMIT that begins another is refused, unsent.
         var chained = db
         chained.use((statement, next) {
             let commits = statement.operation == sql.Operation.Commit
             next(if commits { statement with { text: "COMMIT AND CHAIN" } } else { statement })?
         })
-        chained.transaction((tx): !sql.SqlError { _ = tx.execute("INSERT INTO fails VALUES (1)")? })?
+        match chained.transaction((tx): !sql.SqlError { _ = tx.execute("INSERT INTO fails VALUES (1)")? }) {
+            ok(_) => panic("a COMMIT that begins another was sent")
+            err(error) => assert(error.kind == sql.ErrorKind.Other and error.message.contains("which was not sent"), "{error}")
+        }
         _ = db.execute("INSERT INTO fails VALUES (10)")?
-        assert(rows(other)? == [1, 10], "{rows(other)?}")
+        assert(rows(other)? == [10], "{rows(other)?}")
         _ = db.execute("DELETE FROM fails")?
         // A COPY that waits for its rows is refused, and the connection
         // answers what comes after it.

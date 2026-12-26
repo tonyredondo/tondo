@@ -7071,6 +7071,12 @@ Transacciones y migraciones:
   sigue. `work` recibe un `Database` que ejecuta en esa conexión, así que una
   función que toma un `Database` trabaja dentro; una transacción dentro de
   otra es un `SAVEPOINT`, que se libera o se deshace.
+- El middleware puede añadir comentarios a las sentencias con las que
+  `transaction` abre y termina una transacción o un savepoint. De ellas solo
+  puede cambiar el `BEGIN`, por otra que también abra una transacción.
+  Cualquier otro cambio da `ErrorKind.Other`: el del `BEGIN`, sin llamar a
+  `work`; los demás, sin enviar la sentencia, y la transacción o el savepoint
+  se deshace.
 - El `Database` que recibe `work`, y sus copias, solo sirven mientras se
   ejecuta esa llamada, también desde otras tareas. Cuando `work` termina,
   por éxito, error, cancelación, vencimiento del plazo o pánico, deja de

@@ -141,7 +141,9 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   back and fails with `ErrorKind.Other`. Write `db.transaction(...)`. A text
   with its `BEGIN` and its `COMMIT` in it runs, and is rolled back if it
   fails between them. To begin another way, as with `BEGIN IMMEDIATE` in
-  SQLite, change the text of `Operation.Begin` in a middleware. MySQL with
+  SQLite, change the text of `Operation.Begin` in a middleware. Of the other
+  statements that `transaction` writes, a middleware may only add comments:
+  another text is not sent, and the transaction is undone. MySQL with
   `autocommit` off opens a transaction at each statement, and nothing
   refuses those.
 - If middleware fails after a confirmed commit, the error keeps its kind

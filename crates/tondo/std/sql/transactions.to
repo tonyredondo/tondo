@@ -241,6 +241,15 @@ fn Connection.fate(self): Int {
     }
 }
 
+// Whether a transaction is open after a `BEGIN` that the server accepted, for
+// a driver that can tell.
+fn Session.began(self): Bool {
+    match self.state.value.connection.left {
+        some(left) => [Whole, Replaced].contains(left())
+        none => true
+    }
+}
+
 // Whether a statement of the pool left a transaction open, for a driver
 // that can tell.
 fn Session.open(self): Bool {
@@ -262,8 +271,16 @@ type LeaseState = {
     departure: __sync.Once[Departure]
     // Made by a read of rows, or by the drain that asks it to end.
     ending: __sync.Once[Ending]
-    // The answer to the control statement this lease is for.
-    control: __sync.Atomic[Int]?
+    // The control statement this lease is for.
+    control: Boundary?
+}
+
+// A statement that `transaction` begins or ends a transaction or a savepoint
+// with, as it wrote it, and the driver's answer to it.
+type Boundary = {
+    operation: Operation
+    text: String
+    answered: __sync.Atomic[Int]
 }
 
 // How the last call tells a drain that it left.
@@ -295,7 +312,7 @@ fn Departure.of(): Departure {
     Departure { finished: __sync.Mutex(finished), idle }
 }
 
-fn Session.lease(self, depth: Int, control: __sync.Atomic[Int]? = none): Lease {
+fn Session.lease(self, depth: Int, control: Boundary? = none): Lease {
     Lease {
         state: Ref(
             LeaseState {
@@ -327,6 +344,69 @@ fn uncertain(): SqlError {
     SqlError.of(
         ErrorKind.Connection,
         "the transaction lost its connection. Check its result before trying again",
+    )
+}
+
+// Middleware may add comments to a boundary. Of the rest it may change only
+// the `BEGIN` of a transaction, and what it wrote is looked at once it ran.
+fn Boundary.allowed(self, statement: Statement): Statement ! SqlError {
+    if self.text == "BEGIN" or
+        (statement.parameters.isEmpty() and uncommented(statement.text).words() == self.text.words()) {
+        return statement with { operation: self.operation }
+    }
+    fail SqlError.of(
+        ErrorKind.Other,
+        "middleware changed `{self.text}` to `{brief(statement.text)}`, which was not sent: it may add comments to it, and nothing else",
+    )
+}
+
+// A statement without its comments, each a space. One that a server may run
+// or read otherwise stays, as `/*! ... */` of MySQL, one within another, or a
+// line's with a carriage return inside, where PostgreSQL ends it and SQLite
+// goes on. SQLite reads nothing after a NUL, wherever it is.
+fn uncommented(text: String): String {
+    if text.contains("\u{0}") {
+        return text
+    }
+    var out = ""
+    var rest = text
+    for {
+        let block = rest.splitOnce("/*")
+        let line = rest.splitOnce("--")
+        let blockAt = block.map(found => found.0.byteLength()) ?? rest.byteLength()
+        let lineAt = line.map(found => found.0.byteLength()) ?? rest.byteLength()
+        if blockAt < lineAt {
+            let (before, comment) = block ?? (rest, "")
+            match comment.splitOnce("*/") {
+                some((said, after)) if not (said.startsWith("!") or
+                    said.startsWith("M!") or
+                    said.contains("/*")) => {
+                    out = "{out}{before} "
+                    rest = after
+                }
+                _ => return "{out}{rest}"
+            }
+        } else {
+            match line {
+                some((before, comment)) => {
+                    let (said, after) = comment.splitOnce("\n") ?? (comment, "")
+                    if said.removeSuffix("\r").contains("\r") {
+                        return "{out}{rest}"
+                    }
+                    out = "{out}{before} "
+                    rest = after
+                }
+                none => return "{out}{rest}"
+            }
+        }
+    }
+}
+
+// A `BEGIN` of middleware that left no transaction open.
+fn unbegun(): SqlError {
+    SqlError.of(
+        ErrorKind.Other,
+        "the transaction did not begin: middleware changed `BEGIN` to a statement that begins none",
     )
 }
 
@@ -448,10 +528,14 @@ fn Lease.drain(self) {
 // when children use the same transaction.
 fn Session.run(
     self,
-    statement: Statement,
-    control: __sync.Atomic[Int]? = none,
+    given: Statement,
+    control: Boundary? = none,
     reading: Reading? = none,
 ): Outcome ! SqlError {
+    let statement = match control {
+        some(boundary) => boundary.allowed(given)?
+        none => given
+    }
     // Do not wait behind a call that never answers.
     self.intact()?
     let permit = self.state.value.serial.acquire()
@@ -472,7 +556,7 @@ fn Session.run(
     defer self.rested()
     // From here to the driver nothing can stop a cancelled task.
     match control {
-        some(answered) => match answered.compareExchange(Pending, Sent) {
+        some(boundary) => match boundary.answered.compareExchange(Pending, Sent) {
             __sync.CompareExchange.Exchanged(_) => {}
             __sync.CompareExchange.Mismatch(_) => fail expired()
         }
@@ -485,7 +569,7 @@ fn Session.run(
             self.state.value.broken.store(true)
         } else {
             match control {
-                some(answered) => answered.store(answer)
+                some(boundary) => boundary.answered.store(answer)
                 none => {}
             }
         }
@@ -556,6 +640,11 @@ fn Database.control(
             if reply != Accepted {
                 fail undone(operation, text)
             }
+            if text == "BEGIN" and not self.layers.isEmpty() and not session.began() {
+                // There is nothing to undo.
+                session.state.value.fate.store(Ended)
+                fail unbegun()
+            }
         }
     }
 }
@@ -572,11 +661,12 @@ fn Database.answer(
 ): !SqlError {
     let statement = self.statement(operation, text, [])
     // Without middleware there is no next to retain, and no call to wait for.
+    let boundary = Boundary { operation, text, answered }
     if self.layers.isEmpty() {
-        _ = session.run(statement, answered)?
+        _ = session.run(statement, boundary)?
         return
     }
-    let lease = session.lease(0, answered)
+    let lease = session.lease(0, boundary)
     defer {
         lease.seal()
         if lease.busy() {

@@ -22316,3 +22316,32 @@ data, and the process's own output is not what the program said. The console's o
 streams stay to the last.
 
 A second end that comes while the first delivers does not wait for it, as before.
+
+## Middleware changes only the `BEGIN` of a transaction
+
+Decision 562. A middleware of `std.sql` that gave `SELECT 1` where it had `COMMIT` got a
+transaction that ended well, and a later `ROLLBACK` took its rows away. Comparing the
+text would refuse the comment that a tracer adds, and one that asks for
+`BEGIN IMMEDIATE` or an isolation level has a use, as `transaction` has no option for it.
+
+A statement that begins or ends a transaction or a savepoint may now have comments that
+`transaction` did not write, and nothing else (`Boundary.allowed` in
+`transactions.to`). Another is not sent, and the transaction or the savepoint is undone.
+The `BEGIN` may be any that begins one: the driver says after it whether a transaction is
+open, and where none is, the callback does not run.
+
+- **What a server may run is no comment**: `/*! ... */` of MySQL, `/*M! ... */` of
+  MariaDB, one within another, which PostgreSQL reads as one and the rest do not, and
+  one that is never closed. Nor is a line's with a carriage return in it, where it ends
+  for PostgreSQL and not for SQLite, or a text with a NUL, where SQLite stops: `-- x`,
+  a carriage return and `COMMIT` is to SQLite an empty text, which it runs.
+- **A driver of a package does not say whether a transaction is open**, so another
+  `BEGIN` with one is not looked at.
+- **A middleware that changes also what undoes** a savepoint has that refused too. The
+  connection is closed then, and all of the transaction goes with it.
+
+It breaks a middleware that wrote `COMMIT AND CHAIN`, which decision 492 let through and
+rolled back what it began.
+
+Refused: to look at the state after every one of them and let any change pass. A
+`COMMIT; BEGIN` leaves the state that a `SAVEPOINT` does.
