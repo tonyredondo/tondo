@@ -5,7 +5,7 @@
 // it. The functions it writes for the contract and the interface keep their
 // parameters' names, which the modules' functions share (7.4), and the
 // `Command` that `start` takes is the prelude's, though the module declares
-// its own.
+// its own, as are the `Send` and `Share` that a plugin is held to.
 
 import derived_names.counting
 import derived_names.kinds

@@ -62,6 +62,31 @@ pub trait Greeter {
     fn greet(self, who: String): String ! plugin.Error
 }
 
+// The value that a contract serves, and what an exported function gives, are
+// held to the prelude's `Send` and `Share`, not to these.
+pub trait Send {
+    fn send(self): String
+}
+
+pub trait Share {
+    fn share(self): String
+}
+
+type Greets = {
+    word: String
+}
+
+impl Greeter for Greets {
+    fn greet(self, who: String): String ! plugin.Error {
+        "{self.word}, {who}"
+    }
+}
+
+@plugin.Export
+pub fn greeter(): impl Greeter {
+    Greets { word: "hi" }
+}
+
 type Adds = {
     base: Int32
 }
@@ -204,6 +229,9 @@ pub fn report(): Array[String] {
     lines.push("{text} {read.name} {read.contact}")
     let counter = unsafe { counting.CounterObject.of(ffi.object(Adds { base: 40i32 })) }
     lines.push("{counter.add(2i32)} {GreeterPlugin.load("missing").isErr()}")
+    if lines.isEmpty() {
+        serveGreeter(Greets { word: "hello" }) ?? ()
+    }
     // What C is given lives until it is released.
     _ = counter.release()
     let names = [

@@ -47,7 +47,8 @@ pub fn derive(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut
                             // The host calls it from any task, so its type
                             // is held to both without the author writing it.
                             for name in ["Send", "Share"] {
-                                let segments = vec![ast::Ident { name: name.into(), span: *span }];
+                                let name = format!("{}.{name}", crate::modules::PRELUDE);
+                                let segments = vec![ast::Ident { name, span: *span }];
                                 let kind = ast::TypeKind::Path { segments, args: Vec::new() };
                                 bounds.push(ast::TypeExpr { kind, span: *span });
                             }
@@ -212,7 +213,7 @@ impl {name} for {name}Plugin {{
 
 /// Serves `implementation` to the program that started this one, over
 /// its standard input and output, until that program closes its end.
-pub fn serve{name}[__Implementation: {name} + Send + Share](implementation: __Implementation): !{p}.Error {{
+pub fn serve{name}[__Implementation: {name} + {prelude}.Send + {prelude}.Share](implementation: __Implementation): !{p}.Error {{
     {p}.serve({name}Plugin.contract(), (__method, __given) => {name}Plugin.answer(implementation, __method, __given))
 }}
 

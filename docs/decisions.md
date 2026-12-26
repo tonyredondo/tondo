@@ -11650,6 +11650,14 @@ today; the other prelude types they spell no module can declare. A
 public alias, as `process.Command`, would have done it too, at the
 price of a second name for one type in the library.
 
+Since 2026-12-26 it holds for the prelude's traits too, which a module
+other than the root may declare as its own: the `Display` written for an
+enum whose variants hold nothing, in the header of its `impl`, and the
+`Send` and `Share` that a plugin is held to, in the bounds of its `serve`
+and in the result of the function that exports it. That function is the
+program's, where the path still names nothing: what the compiler adds to
+it is one name with the dot inside, which no source can spell.
+
 ## A dump's copy takes its locks before it is made
 
 On 2026-12-09 a panic's dump came out with no values, in a gate's run of

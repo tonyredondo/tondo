@@ -1278,11 +1278,11 @@ impl Linker<'_> {
             None if top => self.declared(&mut f.name),
             None => {}
         }
+        let held = f.written.then(|| f.params.iter().filter(|p| p.ty.is_some()).map(|p| p.name.name.clone()).collect());
+        let written = std::mem::replace(&mut self.written, held);
         self.generics(&mut f.owner_generics);
         self.generics(&mut f.generics);
         self.uses(&mut f.uses);
-        let held = f.written.then(|| f.params.iter().filter(|p| p.ty.is_some()).map(|p| p.name.name.clone()).collect());
-        let written = std::mem::replace(&mut self.written, held);
         for param in &mut f.params {
             self.uses(&mut param.uses);
             if let Some(ty) = &mut param.ty {
@@ -1340,7 +1340,14 @@ impl Linker<'_> {
     fn ty(&mut self, ty: &mut TypeExpr) {
         match &mut ty.kind {
             TypeKind::Path { segments, args } => {
-                match segments.as_slice() {
+                match segments.as_mut_slice() {
+                    // As one name, which no source spells, it is what the
+                    // compiler adds to a function of the program's.
+                    [Ident { name, .. }]
+                        if let Some(bare) = name.strip_prefix(PRELUDE).and_then(|rest| rest.strip_prefix('.')) =>
+                    {
+                        *name = bare.to_string();
+                    }
                     [prelude, name]
                         if self.written.is_some()
                             && prelude.name == PRELUDE
