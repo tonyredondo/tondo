@@ -7206,6 +7206,69 @@ fn weakly(a: sync.Atomic[Int]): Join[Int] {
 
 test theLastReferenceGoes { assert(weakly(sync.Atomic(0)).wait() != 1) }
 
+fn takes(weak: WeakRef[Node]): Ref[Node]? { weak.get() }
+
+fn finds(weak: WeakRef[Node]): Bool { weak.get() != none }
+
+// What `takes` gives lives until both have ended, so no drop is the last once
+// it has it.
+fn twoDrop(): (Join[Ref[Node]?], Join[Unit], Join[Unit]) {
+    let node = Ref(Node { n: 1 })
+    let weak = WeakRef(node)
+    let taken = spawn takes(weak)
+    (taken, spawn dropsNode(node), spawn dropsNode(node))
+}
+
+test bothGoBeforeItIsTaken {
+    let (a, b, c) = twoDrop()
+    let taken = a.wait()
+    b.wait()
+    c.wait()
+    assert(taken != none)
+}
+
+fn heldBefore(node: Ref[Node], weak: WeakRef[Node]): (Join[Ref[Node]?], Join[Unit]) {
+    let taken = spawn takes(weak)
+    (taken, spawn dropsNode(node))
+}
+
+fn dropsItsOwn(): (Join[Ref[Node]?], Join[Unit]) {
+    let node = Ref(Node { n: 1 })
+    let pair = heldBefore(node, WeakRef(node))
+    dropsNode(node)
+    pair
+}
+
+test theOtherGoesBeforeItIsTaken {
+    let (a, b) = dropsItsOwn()
+    let taken = a.wait()
+    b.wait()
+    assert(taken != none)
+}
+
+fn dropsFirst(): (Join[Unit], Join[Bool]) {
+    let node = Ref(Node { n: 1 })
+    let weak = WeakRef(node)
+    let gone = spawn dropsNode(node)
+    (gone, spawn finds(weak))
+}
+
+test theOnlyOneGoesAfterTheLook {
+    let (a, b) = dropsFirst()
+    a.wait()
+    assert(not b.wait())
+}
+
+fn dropsAfterAWait(): Join[Bool] {
+    let node = Ref(Node { n: 1 })
+    let found = spawn finds(WeakRef(node))
+    let other = spawn dropsNode(Ref(Node { n: 2 }))
+    other.wait()
+    found
+}
+
+test theOnlyOneGoesAfterTheWeakOne { assert(dropsAfterAWait().wait()) }
+
 context Lazy = {
     shared: sync.Atomic[Int] = sync.Atomic(0)
     first: Int = Lazy.shared.load()

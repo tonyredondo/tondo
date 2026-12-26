@@ -1605,8 +1605,11 @@ pub fn touches(symbol: &str) -> Option<(Touches, usize)> {
     const MAKING: [&str; 4] = ["_parse", "_reader", "_stream_writer", "_writer"];
     let name = symbol.strip_prefix("tondo_rt_")?;
     let first = match name {
+        // It takes a reference, so whether another's is the last to go is a
+        // matter of which came first.
+        "weak_get" => Touches::Changes,
         // Two that add come to the same.
-        "metric_add" | "weak_get" => Touches::Reads,
+        "metric_add" => Touches::Reads,
         "io_buffer_bytes" | "io_buffer_length" | "io_buffer_reader" | "io_buffer_text" => Touches::Reads,
         "counter_next" | "hasher_finish" | "hasher_update" | "io_buffer_clear" | "metric_set" | "metric_value" => {
             Touches::Changes

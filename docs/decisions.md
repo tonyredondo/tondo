@@ -22049,7 +22049,11 @@ the runtime to hold each to its answer, and a function with none turns it red.
 Letting go would make an order of each way in which n tasks may do it. Those
 that are not the last come to the same among themselves, so they are reads, and
 the last is a change: it is turned around with each, which finds who could have
-been the last. Two that add to a counter are reads for the same reason.
+been the last. The `get` of a `WeakRef` is a change as well, though it looks like
+a question: what it gives is one more reference, so it says who of the others is
+the last. For the same reason the only one to hold a `Ref` with weak references
+says that it goes, where any other value that nobody else had says nothing. Two
+that add to a counter are reads.
 
 A program pays for none of it, nor does a benchmark. The compiler writes those
 calls in builds of tests alone, and not in those of `--bench`, which tries no
@@ -22078,7 +22082,9 @@ for each task by name and shared no more than that, so they saw neither of the
 two faults above. Of 480 more, which leave tasks to the end of a block or share
 buffers, counters and what goes with its last reference, 415 ended within 1,500
 orders and met all their 1,865 outcomes and no other; before the two were mended,
-44 of the 480 missed some. That program knows nothing of cancellations
+44 of the 480 missed some. And of 240 over a `WeakRef`, 212 ended within 1,500
+orders and met all their 614 outcomes and no other; while its `get` was a read, 51
+of the 235 that ended missed some. That program knows nothing of cancellations
 nor of time. So 160 random tests of cancellations ran
 in 400 orders by seed too, and 400 with sleeps, time limits, deadlines and the
 virtual clock of a test ran 250 times with their choices at random: none of

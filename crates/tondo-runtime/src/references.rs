@@ -99,6 +99,11 @@ pub(crate) fn ref_mark_dead(r: *mut u8) {
     header.dead.store(true, Ordering::Release);
 }
 
+/// Whether a weak reference to the object of `r`, which lives, is left.
+pub(crate) unsafe fn watched(r: *const RefHeader) -> bool {
+    unsafe { (*r).weak.load(Ordering::Relaxed) > 1 }
+}
+
 /// `WeakRef(reference)`: a weak reference to the same object.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_weak_new(r: *mut RefHeader) -> *mut RefHeader {

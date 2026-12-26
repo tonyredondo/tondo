@@ -80,7 +80,8 @@ static LEFT: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
 /// see: it closes a channel, gives a permit back, waits for a task, empties a
 /// `WeakRef`, or lets go in turn of something that does. Who holds the last one
 /// ends it, so each that goes before the last comes before it or, in another
-/// order, is the last itself; between two of those there is nothing to see.
+/// order, is the last itself; between two of those there is nothing to see. A
+/// `get` of a `WeakRef` changes which is the last, so it is no read.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_goes(object: usize, what: u8) {
     if !crate::race::on() || object == 0 {
@@ -99,8 +100,14 @@ pub unsafe extern "C" fn tondo_rt_goes(object: usize, what: u8) {
     match what {
         RECEIVER => return channels::receiver_goes(object as _),
         FUNCTION if unsafe { (*(object as *const crate::functions::FnObject)).release.is_none() } => return,
-        // Nobody else had it, or they have it still.
-        _ if count() == 1 && !left().contains(&object) => return,
+        // Nobody else had it, nor may a `WeakRef` ask for it. One that did and is
+        // gone was given a reference too, which was let go of as this one was held.
+        _ if count() == 1
+            && !left().contains(&object)
+            && !(what == REF && unsafe { crate::references::watched(object as _) }) =>
+        {
+            return;
+        }
         _ => {}
     }
     apart();
