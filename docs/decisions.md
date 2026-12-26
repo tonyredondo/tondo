@@ -21607,9 +21607,10 @@ It is carried as it is, as 27.10 has for any part without a `Reflect`: it shows 
 `<Ref[Own]>`, and it is not set. What `std.sync` shares is reflected by its name
 alone, so a `sync.Mutex` of what is not `Copy` has its `Reflect` too.
 
-The derived code asks for a description without asking that the type be `Copy`. That
-is something only derived code can write, and `reflect.typeInfo` and
-`reflect.opaqueInfo` keep their signatures.
+A description takes no value, so `reflect.typeInfo` and `reflect.opaqueInfo` ask no
+`Copy` of the type (decision 566), and a program describes its own types that are not.
+`reflect.annotationsOf`, which only the derived code calls, asks it in its signature
+still, and that code writes the call so that it is not asked.
 
 - To leave the `Reflect` of such a type out was not taken, as with `Send`: a type
   that holds one would show it by its name alone.

@@ -3466,14 +3466,14 @@ pub type Field = { name: String, value: Value }
 
 pub fn valueOf[T: Reflect + Send](value: T): Value
 pub fn opaqueOf[T: Send](value: T): Value            // tal cual: se muestra como <T>
-pub fn opaqueInfo[T](): TypeInfo                     // un TypeKind.Opaque con su nombre
+pub fn opaqueInfo[T: ~Copy](): TypeInfo              // un TypeKind.Opaque con su nombre
 pub fn get[T: Reflect, S: Reflect](value: S, path: String): T ! ReflectError
 pub fn set[S: Reflect](value: mut S, path: String, new: Value): Unit ! ReflectError
 pub fn call[R: Reflect, S: Reflect](target: S, method: String, args: ...Value): R ! ReflectError
 pub fn callMut[R: Reflect, S: Reflect](target: mut S, method: String, args: ...Value): R ! ReflectError
 pub fn convert[T: Reflect, S: Reflect + Send](value: S): T
 pub fn typeOf[T: Reflect](value: T): TypeInfo
-pub fn typeInfo[T: Reflect](): TypeInfo
+pub fn typeInfo[T: ~Copy + Reflect](): TypeInfo
 
 pub fn Value.typeName(self): String
 pub fn Value.typeInfo(self): TypeInfo

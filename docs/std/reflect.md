@@ -132,15 +132,16 @@ for a type asks for; its values come from the annotations themselves
 #### typeInfo
 
 ```tondo
-pub fn typeInfo[T: Reflect](): TypeInfo
+pub fn typeInfo[T: ~Copy + Reflect](): TypeInfo
 ```
 
-The description of the type `T`.
+The description of the type `T`, which need not be `Copy`: it takes no
+value of it.
 
 #### opaqueInfo
 
 ```tondo
-pub fn opaqueInfo[T](): TypeInfo
+pub fn opaqueInfo[T: ~Copy](): TypeInfo
 ```
 
 The description of a type reflection carries as it is (`opaqueOf`):

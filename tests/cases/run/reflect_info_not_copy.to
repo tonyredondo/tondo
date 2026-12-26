@@ -1,0 +1,56 @@
+// A description takes no value of its type, so a type that is not `Copy` has
+// one too (library 14.8): of its parts where it has a `Reflect`, and of its
+// name alone where it has none, as a `fs.File`.
+import std.console
+import std.fs
+import std.reflect
+
+/// A file and what it is for.
+pub type Held = {
+    file: fs.File?
+    n: Int
+}
+
+pub type Wrapped = Held
+
+pub enum Choice {
+    One(fs.File)
+    Two(Held, Int)
+}
+
+fn described[T: ~Copy + reflect.Reflect]() {
+    let info = reflect.typeInfo[T]()
+    let fields = info.fields().map(field => "{field.name()}: {field.typeInfo()}")
+    let variants = info.variants().map(variant => variant.name())
+    let copy = info.capabilities().contains(reflect.TypeCapability.Copy)
+    console.println("{info} {info.kind()} {fields} {variants} copy {copy} {info.docs() ?? "-"}")
+}
+
+fn named[T: ~Copy]() {
+    let info = reflect.opaqueInfo[T]()
+    let copy = info.capabilities().contains(reflect.TypeCapability.Copy)
+    console.println("{info} {info.kind()} {info.fields().length()} copy {copy}")
+}
+
+fn main() {
+    described[Held]()
+    described[Wrapped]()
+    described[Choice]()
+    described[Int]()
+    named[fs.File]()
+    named[Array[Held]]()
+    named[Held]()
+    let part = reflect.typeInfo[Held]().fields()[0].typeInfo()
+    console.println(
+        "{part.id() == reflect.opaqueInfo[fs.File?]().id()} {reflect.typeInfo[Held]().id() == reflect.typeInfo[Wrapped]().id()}",
+    )
+}
+
+// expect-stdout: Held Record [file: fs.File?, n: Int] [] copy false A file and what it is for.
+// expect-stdout: Wrapped Newtype [] [] copy false -
+// expect-stdout: Choice Enum [] [One, Two] copy false -
+// expect-stdout: Int Primitive(Int) [] [] copy true -
+// expect-stdout: fs.File Opaque 0 copy false
+// expect-stdout: Array[Held] Opaque 0 copy false
+// expect-stdout: Held Opaque 0 copy false
+// expect-stdout: true false

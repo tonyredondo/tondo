@@ -176,7 +176,7 @@ impl<'a> Checker<'a> {
             return self.unsupported_expr(span, "generic calls");
         };
         let names: Vec<&str> = segments.iter().map(|s| s.name.as_str()).collect();
-        // The description of a type, for a derived reflection: it takes no
+        // The annotations of a type, for a derived reflection: it takes no
         // value, so the type need not be `Copy`.
         if let (["__described"], [_], [described]) = (names.as_slice(), type_args, args)
             && self.sources.file_of(span.start).derived()

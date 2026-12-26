@@ -976,7 +976,7 @@ impl Generator<'_> {
     fn info_of(&self, ty: &ast::TypeExpr) -> String {
         let r = self.alias;
         let ty_text = self.text(ty);
-        let info = |function: &str| format!("__described[{ty_text}]({r}.{function}[{ty_text}]())");
+        let info = |function: &str| format!("{r}.{function}[{ty_text}]()");
         match (self.opaque)(ty) {
             true => info("opaqueInfo"),
             false => self.if_reflected(ty, info("typeInfo"), &info("opaqueInfo")),
@@ -1470,7 +1470,7 @@ impl Generator<'_> {
                     let text = match crosses(inner) {
                         true => text,
                         false => format!(
-                            "if __described[{name}]({}.typeInfo[{name}]()).secret() {{ \"<secret>\" }} else {{ {text} }}",
+                            "if {}.typeInfo[{name}]().secret() {{ \"<secret>\" }} else {{ {text} }}",
                             self.alias
                         ),
                     };
@@ -1601,7 +1601,7 @@ impl Generator<'_> {
     /// with their documentation, variants and methods.
     fn reflect_description(&self, item: &ast::Item, methods: &[Method]) -> String {
         let r = self.alias;
-        let info = |ty: &str| format!("__described[{ty}]({r}.typeInfo[{ty}]())");
+        let info = |ty: &str| format!("{r}.typeInfo[{ty}]()");
         // The program's annotations of a thing (27.13), which the checker
         // gives as their values: where it is, and a method by its name.
         let target = self.target();
