@@ -998,8 +998,10 @@ fn main() {
     // system's clock is slower, ten blocks for each went past the bound in
     // these three seconds.
     const BLOCKS: u64 = 10_000;
-    let mut rounds = 800;
-    loop {
+    // Twice the rounds until there are as many: more than enough for the
+    // fastest machine, so that samples that stop coming fail the test.
+    let mut took = 0;
+    for rounds in (0..8).map(|n| 800 << n) {
         let run = common::command(dir.join("spins"))
             .arg(rounds.to_string())
             .env("TONDO_HEAP_CHECK", "1")
@@ -1008,12 +1010,12 @@ fn main() {
             .unwrap();
         let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
         assert!(run.status.success() && stderr.is_empty(), "{rounds} rounds: {stdout}{stderr}");
-        let took: u64 = stdout.split_whitespace().last().and_then(|ms| ms.parse().ok()).expect(&stdout);
+        took = stdout.split_whitespace().last().and_then(|ms| ms.parse().ok()).expect(&stdout);
         if took > 3000 {
             break;
         }
-        rounds *= 2;
     }
+    assert!(took > 3000, "only {took} ms sampled");
 }
 
 /// What the host's futures allocate, outside any task, is sampled with its
