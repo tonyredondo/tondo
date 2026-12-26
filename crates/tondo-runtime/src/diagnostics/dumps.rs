@@ -1433,6 +1433,47 @@ mod tests {
         whole(Box::new(crate::debugger::hold_table()), "(TABLE)", "values_left_out");
     }
 
+    /// A thread that faults with the list of the threads in its hands, where the
+    /// stack of a call from a thread of C is found, leaves its dump, with that
+    /// call and no frames of it: it does not look for them again and again, nor
+    /// waits for the list at each look that another task makes it take.
+    #[test]
+    fn a_fault_that_holds_the_threads_list_leaves_a_dump() {
+        use std::sync::mpsc::{Sender, channel};
+        let path = "diagnostics::dumps::tests::a_fault_that_holds_the_threads_list_leaves_a_dump";
+        if !crate::passes_alone(path, None) {
+            return;
+        }
+        static INSIDE: std::sync::Mutex<Option<Sender<()>>> = std::sync::Mutex::new(None);
+        // A call of the program's function that calls C, which does not return.
+        unsafe extern "C" fn calls_c(_: *mut u8) {
+            crate::tasks::tondo_rt_foreign_enter();
+            INSIDE.lock().unwrap().take().unwrap().send(()).unwrap();
+            loop {
+                std::thread::park();
+            }
+        }
+        let (inside, is_inside) = channel();
+        *INSIDE.lock().unwrap() = Some(inside);
+        std::thread::spawn(|| unsafe {
+            crate::tasks::tondo_rt_callback(crate::compiled::Run::new(calls_c), std::ptr::null_mut(), None)
+        });
+        is_inside.recv().unwrap();
+        crate::tasks::a_task_in_no_place();
+        let (tell, told) = channel();
+        std::thread::spawn(move || {
+            // As the thread of a program that faults, it is in the list.
+            crate::tasks::kept();
+            let _held = crate::tasks::hold_threads();
+            tell.send(dump("fault", "", None, None))
+        });
+        let text = told.recv_timeout(std::time::Duration::from_secs(20));
+        let text = text.expect("the dump looked for the call's frames until the report's time ended");
+        // The call and the task in no place.
+        let frameless = text.matches("\"state\":\"runs\",\"cancelled\":false,\"stack\":[]").count();
+        assert_eq!(frameless, 2, "{text}");
+    }
+
     /// A queue that another thread lets go of only after the time a copy's
     /// locks have costs a fault's dump nothing it reads, nor does a lock that
     /// only the values need, held all along.

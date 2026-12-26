@@ -287,12 +287,20 @@ pub(crate) fn snapshot(here: Option<Vec<usize>>, others: Others) -> Vec<Shot> {
     // busy machine did not run: half a second, and what reading takes.
     const SILENT: u32 = 5;
     let mut silent = 0;
+    // Whether the list of the threads may come: a crash waits for it once, and
+    // not for each call of C's at each try, as its own thread may hold it.
+    let mut comes = true;
     loop {
-        let (shots, unanswered) = snapshot_once(here.clone(), others);
-        // Bounds that the system does not tell are told at no other try.
-        let nowhere = |shot: &&Shot| {
-            shot.state == "runs" && shot.stack.is_empty() && Some(shot.id) != me && shot.unseen != Some(Unseen::Bounds)
+        let (shots, unanswered) = snapshot_once(here.clone(), others, &mut comes);
+        // Bounds that the system does not tell are told at no other try, nor at a
+        // crash those in a list that did not come.
+        let untold = |shot: &Shot| match shot.unseen {
+            Some(Unseen::Bounds) => true,
+            Some(Unseen::Threads) => others == Others::Free,
+            Some(Unseen::Deep) | None => false,
         };
+        let nowhere =
+            |shot: &&Shot| shot.state == "runs" && shot.stack.is_empty() && Some(shot.id) != me && !untold(shot);
         let between = shots.iter().any(|shot| nowhere(&shot));
         // macOS asks no thread of C where it is: one of them is waited for as one
         // that does not answer, and only when no other task is left.
@@ -307,8 +315,8 @@ pub(crate) fn snapshot(here: Option<Vec<usize>>, others: Others) -> Vec<Shot> {
 }
 
 /// Every task and where it is, once; and whether a thread did not say where it
-/// is when it was asked.
-fn snapshot_once(here: Option<Vec<usize>>, kept: Others) -> (Vec<Shot>, bool) {
+/// is when it was asked. `comes` as in `snapshot`.
+fn snapshot_once(here: Option<Vec<usize>>, kept: Others, comes: &mut bool) -> (Vec<Shot>, bool) {
     let places = Places::now();
     let held = held_here();
     let me_runner = worker(|w| w.runner.get());
@@ -333,7 +341,8 @@ fn snapshot_once(here: Option<Vec<usize>>, kept: Others) -> (Vec<Shot>, bool) {
     let shots: Vec<(Shot, Option<Blocked>)> = living(&all)
         .into_iter()
         .filter_map(|task| unsafe {
-            let known = bounds_of(task);
+            let known = if (*task).native && !*comes { Err(Unseen::Threads) } else { bounds_of(task) };
+            *comes &= kept != Others::Free || known != Err(Unseen::Threads);
             let bounds = known.ok().flatten().unwrap_or((0, 0));
             let place = places.of(task, bounds);
             // A call of C's on its thread's stack that is nowhere there has
@@ -756,6 +765,20 @@ pub(crate) fn lock_name(address: usize) -> String {
 #[cfg(test)]
 pub(crate) fn hold_queue() -> impl Sized {
     queue()
+}
+
+/// The list of what each thread keeps held, as by a thread that faults with it.
+#[cfg(test)]
+pub(crate) fn hold_threads() -> impl Sized {
+    super::threads::EVERY_KEPT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A task that no thread, queue nor wait has at any look, as each is for a
+/// moment between two of them, for a test in a process of its own.
+#[cfg(test)]
+pub(crate) fn a_task_in_no_place() {
+    use std::ptr::{null, null_mut};
+    super::new_task(null_mut(), None, null_mut(), null(), super::ResultKind::Nothing, null_mut(), null_mut(), None);
 }
 
 /// The runtime's lock at `address`, of those a copy of the process may wait
