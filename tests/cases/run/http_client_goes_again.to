@@ -5,6 +5,10 @@
 // into it may have been done, and is not sent again: the server counts as
 // many as were answered. Before, 22 of 120 ended with "operation was
 // canceled" and were never sent.
+//
+// On a new connection it fails, as a server that hangs up on one means it: one
+// that closes each as it takes it has as many as there are requests. Of 300,
+// 277 were never sent.
 import std.console
 import std.http
 import std.net
@@ -35,6 +39,14 @@ fn serve(listener: net.Listener, taken: sync.Atomic[Int]) {
     }
 }
 
+/// Closes each connection as it takes it.
+fn hangUp(listener: net.Listener, taken: sync.Atomic[Int]) {
+    for stream in listener {
+        _ = taken.add(1)
+        _ = stream.close()
+    }
+}
+
 fn main(): !net.NetError {
     let listener = net.listen("127.0.0.1", 0)?
     let taken = sync.Atomic(0)
@@ -48,6 +60,17 @@ fn main(): !net.NetError {
         }
     }
     console.println("{unsent} never sent, each answer of one request: {answered == taken.load()}")
+
+    let closing = net.listen("127.0.0.1", 0)?
+    let opened = sync.Atomic(0)
+    spawn detached hangUp(closing, opened)
+    var failed = 0
+    for _ in 0..100 {
+        let new = http.Client(baseUrl: "http://127.0.0.1:{closing.address().port}")
+        failed += if new.post("/", body: http.Body.text("x")).isErr() { 1 } else { 0 }
+    }
+    console.println("{failed} failed, on {opened.load()} new connections")
 }
 
 // expect-stdout: 0 never sent, each answer of one request: true
+// expect-stdout: 100 failed, on 100 new connections
