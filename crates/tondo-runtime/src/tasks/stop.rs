@@ -509,7 +509,7 @@ impl Waiting {
                 tries < 50
             }
             Waiting::Until(until) => {
-                let left = until.saturating_duration_since(Instant::now());
+                let left = until.saturating_duration_since(now());
                 match (left.is_zero(), tries <= YIELDS) {
                     (true, _) => return false,
                     (false, true) => std::thread::yield_now(),
@@ -529,6 +529,16 @@ impl Waiting {
     }
 }
 
+/// The time that a wait until a deadline looks at: a test of this thread may
+/// give one that no stall of the machine moves.
+fn now() -> Instant {
+    #[cfg(test)]
+    if let Some(now) = GIVEN_NOW.get() {
+        return now;
+    }
+    Instant::now()
+}
+
 /// Sleeps for `length`, which a test of this thread reads back.
 fn nap(length: Duration) {
     #[cfg(test)]
@@ -544,12 +554,26 @@ thread_local! {
     /// What a test of this thread runs after each wait for a lock until a
     /// deadline, before the next try: where it holds that try.
     static AFTER_WAIT: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    static GIVEN_NOW: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
-/// Runs `after` in this thread after each wait of its own for a lock until a
-/// deadline.
+/// Gives this thread's waits for a lock until a deadline a clock of their own,
+/// by which each lasts a millisecond, and runs `then` once they lasted `most`
+/// in all, where that clock stops: how long the machine takes counts for
+/// nothing.
 #[cfg(test)]
-pub(crate) fn after_each_wait(after: impl FnMut() + 'static) {
+pub(crate) fn once_waited(most: Duration, then: impl FnOnce() + 'static) {
+    let (mut now, mut then) = (Instant::now(), Some(then));
+    let end = now + most;
+    GIVEN_NOW.set(Some(now));
+    let after = move || {
+        if now < end {
+            now += Duration::from_millis(1);
+            GIVEN_NOW.set(Some(now));
+        } else if let Some(then) = then.take() {
+            then();
+        }
+    };
     AFTER_WAIT.with(|hook| *hook.borrow_mut() = Some(Box::new(after)));
 }
 

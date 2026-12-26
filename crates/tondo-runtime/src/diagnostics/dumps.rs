@@ -1474,6 +1474,27 @@ mod tests {
         assert_eq!(frameless, 2, "{text}");
     }
 
+    /// The dump of a fault on a thread that waits for what `held` keeps for
+    /// twice the time a copy's locks have, by a clock that a stall of the
+    /// machine does not move, and gets it at its next try; and whether it
+    /// waited.
+    fn faulted_while(held: impl Sized) -> (String, bool) {
+        let (ask, asked) = std::sync::mpsc::channel();
+        let (let_go, gone) = std::sync::mpsc::channel::<()>();
+        let faulted = std::thread::spawn(move || {
+            crate::tasks::once_waited(2 * crate::debugger::COPY_LOCKS, move || {
+                let _ = ask.send(());
+                let _ = gone.recv();
+            });
+            dump("fault", "", None, None)
+        });
+        // An error is a dump that ended with it held.
+        let waited = asked.recv().is_ok();
+        drop(held);
+        drop(let_go);
+        (faulted.join().unwrap(), waited)
+    }
+
     /// A queue that another thread lets go of only after the time a copy's
     /// locks have costs a fault's dump nothing it reads, nor does a lock that
     /// only the values need, held all along.
@@ -1481,22 +1502,8 @@ mod tests {
     fn a_fault_waits_for_a_queue_that_others_let_go() {
         let _one = crate::tasks::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let _positions = crate::strings::POSITIONS[0].lock().unwrap_or_else(|e| e.into_inner());
-        let held = crate::tasks::hold_queue();
-        let (ask, asked) = std::sync::mpsc::channel();
-        let faulted = std::thread::spawn(move || {
-            let from = std::time::Instant::now();
-            crate::tasks::after_each_wait(move || {
-                if from.elapsed() > 2 * crate::debugger::COPY_LOCKS {
-                    let _ = ask.send(());
-                }
-            });
-            dump("fault", "", None, None)
-        });
-        // An error is a dump that ended with the queue held.
-        let _ = asked.recv();
-        drop(held);
-        let text = faulted.join().unwrap();
-        assert!(!text.contains("\"scheduler\":null") && !text.contains("\"counters\":[]"), "{text}");
+        let (text, waited) = faulted_while(crate::tasks::hold_queue());
+        assert!(waited && !text.contains("\"scheduler\":null") && !text.contains("\"counters\":[]"), "{text}");
     }
 
     /// A lock that only the values need, which another thread lets go of after
@@ -1506,20 +1513,7 @@ mod tests {
         let _one = crate::tasks::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let _table = crate::debugger::with_a_table();
         let held = crate::strings::POSITIONS[0].lock().unwrap_or_else(|e| e.into_inner());
-        let (ask, asked) = std::sync::mpsc::channel();
-        let faulted = std::thread::spawn(move || {
-            let from = std::time::Instant::now();
-            crate::tasks::after_each_wait(move || {
-                if from.elapsed() > 2 * crate::debugger::COPY_LOCKS {
-                    let _ = ask.send(());
-                }
-            });
-            dump("fault", "", None, None)
-        });
-        // An error is a dump that ended with the lock held.
-        let waited = asked.recv().is_ok();
-        drop(held);
-        let text = faulted.join().unwrap();
+        let (text, waited) = faulted_while(held);
         assert!(waited && !text.contains("stayed held") && !text.contains("\"values_left_out\""), "{text}");
     }
 

@@ -33,6 +33,11 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "AFTER_WAIT",
         "what a unit test runs after a stopper's wait for a lock, set and run on the test's own thread, which runs no task",
     ),
+    (
+        "tasks/stop.rs",
+        "GIVEN_NOW",
+        "the time a unit test gives a thread's waits for a lock, set and read on that thread, which runs no task",
+    ),
     ("debugger/stopping.rs", "PANIC_REGISTERS", "written and read in one panic's report, which never waits"),
     ("debugger/stopping.rs", "PANIC_NUMBERS", "written and read in one panic's report, which never waits"),
     ("debugger/bindings.rs", "SHOWING", "outside any task; a task keeps its own"),
