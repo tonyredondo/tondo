@@ -1,0 +1,47 @@
+// A fault inside C says so however deep it is: here past twenty calls of C,
+// each made by a function that the one before called back.
+import std.ffi
+
+extern fn strlen(text: Pointer[UInt8]?): ffi.CSize
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+fn measure(): ffi.CSize {
+    let text: Pointer[UInt8]? = none
+    unsafe { strlen(text) }
+}
+
+unsafe fn compare(left: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    let deep = left.cast[Int]().read()
+    if deep > 1 {
+        nest(deep - 1)
+    } else {
+        _ = measure()
+    }
+    0
+}
+
+fn nest(deep: Int) {
+    unsafe {
+        let values = ffi.allocate[Int](2)
+        values.write(deep)
+        values.offset(1).write(deep)
+        qsort(values.cast[ffi.Void](), 2u64, 8u64, compare)
+        ffi.free(values)
+    }
+}
+
+fn main() {
+    nest(20)
+}
+
+// expect-crash
+// expect-stderr: fatal: SIGSEGV: invalid memory access at 0x0, inside a function of C
+// expect-stderr: stack:
+// expect-stderr:   measure  fault_in_c_deep.to:16:14
+// expect-stderr:   compare  fault_in_c_deep.to:24:13

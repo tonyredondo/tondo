@@ -21441,3 +21441,19 @@ have put the end off for ever.
 
 Refused: the bound of a test for this too. A busy machine takes over ten seconds
 to start a program, and `--timeout 1` is said of tests.
+
+## Every call of C in progress keeps where it was made
+
+A thread kept the places of its first eight calls of C nested in one another. A
+fault inside a ninth did not say `inside a function of C`, and a dump or a sample
+taken there named the eighth as the last. The first eight stay beside their count,
+and such a call costs one instruction more, of 208. A deeper one puts its place in a list made as the
+thread first goes so deep, each twice as long as the one before, which stays for
+the next. What reads them, a fault's handler or another thread, takes no lock.
+
+A reload still refuses a program with a task inside more than eight, and a panic
+there still ends one under `--watch`: what is known now would let both go on, and
+the first is a sentence of the toolchain's specification.
+
+Refused: to keep the last eight in place of the first. Back from the ninth, the
+place of the first would be the ninth's.

@@ -7,15 +7,19 @@ use super::*;
 /// A worker's calls of C: how deeply it is inside them, and a count of
 /// entries and exits that changes whenever a call starts or ends; and, for
 /// stack traces, where the program made each call.
+#[derive(Default)]
 pub(super) struct InC {
     pub(super) depth: AtomicUsize,
     pub(super) calls: AtomicUsize,
-    /// For each call deep, the frame of the code that called C, and where
-    /// it called from.
-    pub(super) frames: [AtomicUsize; 8],
-    pub(super) returns: [AtomicUsize; 8],
-    /// When each call started, while a tool traces the program.
-    pub(super) started: [AtomicU64; 8],
+    /// For each of the first calls deep, the outermost first, the frame of the
+    /// code that called C, and where it called from.
+    frames: [AtomicUsize; FIRST],
+    returns: [AtomicUsize; FIRST],
+    /// When each started, while a tool traces the program.
+    started: [AtomicU64; FIRST],
+    /// The same of those past them, in lists each twice as long as the one
+    /// before, made as a thread first goes so deep and kept with it.
+    more: [std::sync::OnceLock<Box<[Deep]>>; 20],
     /// Whether another worker took this one's place during the current call.
     pub(super) replaced: AtomicBool,
     /// Whether the thread is one of C's, not a worker, whose calls of C hold
@@ -23,21 +27,73 @@ pub(super) struct InC {
     pub(super) native: AtomicBool,
 }
 
+/// A call past the first ones: the frame of the code that called C, where it
+/// called from, and when it started.
+type Deep = (AtomicUsize, AtomicUsize, AtomicU64);
+
+/// How many calls deep are kept beside their count, where no list is needed.
+const FIRST: usize = 8;
+
 impl InC {
+    /// Where the call `at` deep was made, the frame of the code that called C
+    /// and where in it, and when it started: there once such a call was made. A
+    /// signal's handler may ask it.
+    fn made(&self, at: usize) -> Option<(usize, usize, u64)> {
+        let (frame, from, started) = match self.frames.get(at) {
+            Some(frame) => (frame, &self.returns[at], &self.started[at]),
+            None => {
+                let (list, place) = InC::list(at)?;
+                let (frame, from, started) = self.more.get(list)?.get()?.get(place)?;
+                (frame, from, started)
+            }
+        };
+        let relaxed = Ordering::Relaxed;
+        Some((frame.load(relaxed), from.load(relaxed), started.load(relaxed)))
+    }
+
+    /// Keeps a call past the first ones, whose list is made if it is the first
+    /// there. Apart from them, so that a call that is no deeper pays nothing.
+    #[cold]
+    #[inline(never)]
+    fn keep_deep(&self, at: usize, (frame, from, started): (usize, usize, u64)) {
+        let Some((kept, place, list)) = InC::list(at).and_then(|(list, at)| Some((self.more.get(list)?, at, list)))
+        else {
+            return;
+        };
+        let call = &kept.get_or_init(|| (0..FIRST << (list + 1)).map(|_| Default::default()).collect())[place];
+        call.0.store(frame, Ordering::Relaxed);
+        call.1.store(from, Ordering::Relaxed);
+        call.2.store(started, Ordering::Relaxed);
+    }
+
+    /// When a call past the first ones started, or 0.
+    #[cold]
+    #[inline(never)]
+    fn started_deep(&self, at: usize) -> u64 {
+        self.made(at).map_or(0, |(_, _, started)| started)
+    }
+
+    /// The list of `more` that holds the call `at` deep, past the first ones,
+    /// and its place there.
+    fn list(at: usize) -> Option<(usize, usize)> {
+        let past = at.checked_add(FIRST)?;
+        let list = (past / FIRST).ilog2();
+        Some((list as usize - 1, past - (FIRST << list)))
+    }
+
     /// The calls in progress that the task whose stack has these bounds
     /// made, innermost first: the frame of the code that called C, which
     /// says whose the call is, so that no call pays to say it, and where in
-    /// it it called. Of more than are kept (`deeper`), the first ones.
+    /// it it called.
     pub(super) fn calls_on(&self, bounds: (usize, usize)) -> impl Iterator<Item = (usize, usize)> + Clone {
-        let kept = self.depth.load(Ordering::SeqCst).min(self.frames.len());
-        let call = |at: usize| (self.frames[at].load(Ordering::Relaxed), self.returns[at].load(Ordering::Relaxed));
-        (0..kept).rev().map(call).filter(move |&(frame, _)| within(frame, bounds))
+        let calls = (0..self.depth.load(Ordering::SeqCst)).rev().filter_map(|at| self.made(at));
+        calls.map(|(frame, from, _)| (frame, from)).filter(move |&(frame, _)| within(frame, bounds))
     }
 
-    /// Whether it is inside more calls than are kept, so that where the last
-    /// ones were made is not known.
+    /// Whether it is inside more calls than a live build changes under: past
+    /// eight a reload is refused (toolchain 7.10) and a panic is not held.
     pub(super) fn deeper(&self) -> bool {
-        self.depth.load(Ordering::SeqCst) > self.frames.len()
+        self.depth.load(Ordering::SeqCst) > FIRST
     }
 }
 
@@ -79,17 +135,7 @@ pub(super) fn in_c() -> &'static InC {
         return unsafe { &*here };
     }
     let spare = SPARE_CALLERS.lock().unwrap_or_else(|e| e.into_inner()).pop();
-    let new: &'static InC = spare.unwrap_or_else(|| {
-        Box::leak(Box::new(InC {
-            depth: AtomicUsize::new(0),
-            calls: AtomicUsize::new(0),
-            frames: Default::default(),
-            returns: Default::default(),
-            started: Default::default(),
-            replaced: AtomicBool::new(false),
-            native: AtomicBool::new(false),
-        }))
-    });
+    let new: &'static InC = spare.unwrap_or_else(|| Box::leak(Box::default()));
     new.native.store(unsafe { current().as_ref() }.is_some_and(|task| task.native), Ordering::SeqCst);
     CALLERS.lock().unwrap_or_else(|e| e.into_inner()).push(new);
     worker(|w| w.in_c.set(new));
@@ -122,14 +168,16 @@ pub extern "C" fn tondo_rt_foreign_enter() {
     let state = in_c();
     state.calls.fetch_add(1, Ordering::SeqCst);
     let depth = state.depth.load(Ordering::Relaxed);
+    // The caller's frame lives while C runs; this function's own is gone once
+    // it returns, and C may write over it.
+    let fp = crate::trace::frame_pointer();
+    let (caller, address) = unsafe { (*(fp as *const usize), *((fp + 8) as *const usize)) };
     if let (Some(frame), Some(returns)) = (state.frames.get(depth), state.returns.get(depth)) {
-        // The caller's frame lives while C runs; this function's own is gone
-        // once it returns, and C may write over it.
-        let fp = crate::trace::frame_pointer();
-        let (caller, address) = unsafe { (*(fp as *const usize), *((fp + 8) as *const usize)) };
         frame.store(caller, Ordering::Relaxed);
         returns.store(address, Ordering::Relaxed);
         state.started[depth].store(if recorder::on() { recorder::now() } else { 0 }, Ordering::Relaxed);
+    } else {
+        state.keep_deep(depth, (caller, address, if recorder::on() { recorder::now() } else { 0 }));
     }
     state.depth.fetch_add(1, Ordering::SeqCst);
     // C follows no references of Tondo values. Only now, with the call
@@ -166,7 +214,8 @@ pub(crate) fn under_c() -> bool {
 }
 
 /// The frame of the code of the running task, whose stack has these bounds,
-/// that made its innermost call of C in progress; 0 when it was not kept.
+/// that made its innermost call of C in progress; 0 when it is past those a
+/// live build holds a panic under (`InC::deeper`).
 pub(crate) fn innermost_call(bounds: (usize, usize)) -> usize {
     match unsafe { in_c_here().as_ref() }.filter(|state| !state.deeper()) {
         Some(state) => state.calls_on(bounds).next().map_or(0, |(frame, _)| frame),
@@ -189,9 +238,7 @@ pub(super) fn c_frame_of(runner: Option<&Runner>, in_c: *const InC) -> Option<(u
         return None;
     }
     let state = unsafe { in_c.as_ref()? };
-    let depth = state.depth.load(Ordering::Relaxed).checked_sub(1)?;
-    let frame = state.frames.get(depth)?.load(Ordering::Relaxed);
-    let address = state.returns.get(depth)?.load(Ordering::Relaxed);
+    let (frame, address, _) = state.made(state.depth.load(Ordering::Relaxed).checked_sub(1)?)?;
     (frame != 0).then_some((frame, address))
 }
 
@@ -206,14 +253,15 @@ pub extern "C" fn tondo_rt_foreign_leave() {
     enter_tondo();
     let state = in_c();
     let depth = state.depth.load(Ordering::Relaxed).wrapping_sub(1);
-    if let Some(started) = state.started.get(depth).map(|s| s.load(Ordering::Relaxed))
-        && started != 0
-        && recorder::on()
-    {
+    let started = match state.started.get(depth) {
+        Some(started) => started.load(Ordering::Relaxed),
+        None => state.started_deep(depth),
+    };
+    if started != 0 && recorder::on() {
         let took = recorder::now().saturating_sub(started);
-        if took >= LONG_CALL {
-            let (frame, from) =
-                (state.frames[depth].load(Ordering::Relaxed), state.returns[depth].load(Ordering::Relaxed));
+        if took >= LONG_CALL
+            && let Some((frame, from, _)) = state.made(depth)
+        {
             let walk = crate::trace::own(frame, stack_bounds().unwrap_or((0, 0)));
             let at = recorder::frames(std::iter::once(from).chain(walk));
             let task = unsafe { current().as_ref().map_or(0, |task| task.id) };
@@ -818,7 +866,30 @@ unsafe fn run_here(inner: crate::compiled::Run, frame: *mut u8, kept: &Kept) {
 #[cfg(test)]
 mod tests {
     use super::{ADD_AFTER, GIVE_WAY, GIVE_WAY_AFTER, asks_to_give_way, puts_beside, stayed, watches_nexts};
+    use super::{InC, Ordering};
     use std::time::{Duration, Instant};
+
+    /// Each call deep keeps its own place, past the first ones too, and one
+    /// that returned gives it to the next.
+    #[test]
+    fn every_call_deep_has_its_place() {
+        let state = InC::default();
+        let enter = |at: usize, frame: usize| {
+            match state.frames.get(at) {
+                Some(kept) => kept.store(frame, Ordering::Relaxed),
+                None => state.keep_deep(at, (frame, 0, 0)),
+            }
+            state.depth.store(at + 1, Ordering::SeqCst);
+        };
+        let calls = || state.calls_on((0, usize::MAX)).map(|(frame, _)| frame).collect::<Vec<_>>();
+        (0..300).for_each(|at| enter(at, 8 * (1000 - at)));
+        assert_eq!(calls(), (0..300).rev().map(|at| 8 * (1000 - at)).collect::<Vec<_>>());
+        // Back to five deep, whose places those past them did not take.
+        state.depth.store(5, Ordering::SeqCst);
+        enter(5, 8);
+        assert_eq!(calls(), [8, 8 * 996, 8 * 997, 8 * 998, 8 * 999, 8 * 1000]);
+        assert!(state.made(usize::MAX).is_none());
+    }
 
     /// A worker whose tasks change, as tasks of 2 ms each change it, never
     /// stays on one long enough to give way or to get a worker beside it,
