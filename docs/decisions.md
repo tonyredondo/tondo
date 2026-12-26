@@ -21925,9 +21925,9 @@ the values that had converted once as they were, and the program read past them.
   by itself. With the lock, a tool asks for the count once more: what it built is for
   the patches that the program had as it began.
   A tool of another machine, by `--via`, sees neither the lock nor the manifest. The
-  count keeps it from going on, all but between its last look and its patch: there
-  the program refuses the patch if the one that went in first added a place where a
-  breakpoint stops, and takes it otherwise.
+  count keeps it from going on, and between its last look and its patch the program
+  does: every patch adds the places where a breakpoint stops in the whole program,
+  and the program refuses one made for fewer than it has.
 - **Two give up, as nobody could end their wait.** The MCP server answers nothing else
   while it reloads, so its tool `reload` waits for 60 seconds, as `tondo eval` does,
   and the debugger of an editor for the ten it has for any answer, as its session goes
