@@ -1448,9 +1448,14 @@ pub(crate) fn watch_longer(more: std::time::Duration) {
 }
 
 /// Whether the signal may have been sent, by `kill`, `raise` or `sigqueue`,
-/// and not come of an instruction. macOS says the same of both, whatever the
-/// signal: every one may have been there.
+/// or by the system of its own accord, as when it finds a page of memory
+/// broken that nothing reads yet, and not come of an instruction. macOS says
+/// the same of both, whatever the signal: every one may have been there.
 unsafe fn sent(info: *const libc::siginfo_t) -> bool {
+    #[cfg(target_os = "linux")]
+    if unsafe { ((*info).si_signo, (*info).si_code) } == (libc::SIGBUS, libc::BUS_MCEERR_AO) {
+        return true;
+    }
     cfg!(target_os = "macos") || unsafe { (*info).si_code } <= 0
 }
 
@@ -1763,11 +1768,11 @@ mod tests {
         }
     }
 
-    /// In a child, an abort reported with the report doing `what`: the
-    /// signal that ended the child and what it wrote to its error output.
+    /// In a child, what `faults` does, reported with the report doing `what`:
+    /// the signal that ended the child and what it wrote to its error output.
     /// An abort, as a fault of the signal being handled, which the handler
     /// blocks, is one the system ends the process for at once.
-    fn reported(what: u8) -> (i32, String) {
+    fn reported(what: u8, faults: impl FnOnce()) -> (i32, String) {
         unsafe {
             let mut ends = [0; 2];
             assert_eq!(libc::pipe(ends.as_mut_ptr()), 0);
@@ -1788,9 +1793,11 @@ mod tests {
                     action.sa_sigaction = super::fault as *const () as usize;
                     action.sa_flags = libc::SA_SIGINFO;
                     libc::sigemptyset(&mut action.sa_mask);
-                    libc::sigaction(libc::SIGSEGV, &action, std::ptr::null_mut());
-                    libc::sigaction(libc::SIGABRT, &action, std::ptr::null_mut());
-                    libc::abort()
+                    for signal in [libc::SIGSEGV, libc::SIGABRT, libc::SIGBUS] {
+                        libc::sigaction(signal, &action, std::ptr::null_mut());
+                    }
+                    faults();
+                    libc::_exit(0)
                 }
                 pid => {
                     libc::close(ends[1]);
@@ -1826,7 +1833,7 @@ mod tests {
     /// the first held.
     #[test]
     fn a_fault_inside_the_report_ends_it_by_the_first() {
-        let (signal, said) = reported(1);
+        let (signal, said) = reported(1, || std::process::abort());
         assert_eq!(signal, libc::SIGABRT, "{said}");
         assert!(said.contains("tondo runtime: the report of a fault faulted in its turn"), "{said}");
     }
@@ -1835,9 +1842,32 @@ mod tests {
     /// foresaw, is ended by the watchdog, by the fault's own signal.
     #[test]
     fn a_report_that_never_finishes_ends_by_its_fault() {
-        let (signal, said) = reported(2);
+        let (signal, said) = reported(2, || std::process::abort());
         assert_eq!(signal, libc::SIGABRT, "{said}");
         assert!(said.contains("tondo runtime: the crash report did not finish in 30 s"), "{said}");
+    }
+
+    /// The system tells of a page of memory that broke before anything reads
+    /// it: no instruction brings that signal back, and it ends the process as
+    /// any other, though its code is a fault's and not that of one sent.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn memory_found_broken_ends_the_process() {
+        // Its report is a whole one, which may wait for a lock that another
+        // test's thread holds as the child is made.
+        const PATH: &str = "trace::tests::memory_found_broken_ends_the_process";
+        if !crate::alone_in_process(PATH, |ended, out, errors| assert!(ended.success(), "{out}{errors}")) {
+            return;
+        }
+        let (signal, said) = reported(0, || unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            info.si_signo = libc::SIGBUS;
+            info.si_code = libc::BUS_MCEERR_AO;
+            // A process may send itself any code.
+            assert_eq!(libc::syscall(libc::SYS_rt_sigqueueinfo, libc::getpid(), libc::SIGBUS, &info), 0);
+        });
+        assert_eq!(signal, libc::SIGBUS, "{said}");
+        assert!(said.contains("fatal: SIGBUS"), "{said}");
     }
 
     /// A frame pointer near the top of memory, as one a library's frame
