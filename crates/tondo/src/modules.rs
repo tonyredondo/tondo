@@ -432,6 +432,25 @@ pub(crate) fn shown(text: &str) -> String {
     text.split(MARK).step_by(2).collect()
 }
 
+/// `text` with each name by the module that declares it, as
+/// `app.models.User`, whatever the compiler shows for it, and those names.
+pub(crate) fn identified(text: &str) -> (String, Vec<String>) {
+    let (mut written, mut names) = (String::new(), Vec::new());
+    // Between the marks: what is written, a path and a name, what is shown,
+    // and nothing.
+    for (at, piece) in text.split(MARK).enumerate() {
+        match at % 4 {
+            0 => written.push_str(piece),
+            1 => {
+                names.push(piece.replace(' ', "."));
+                written.push_str(names.last().unwrap());
+            }
+            _ => {}
+        }
+    }
+    (written, names)
+}
+
 /// Who may import whom, for what the compiler writes into a file: a name of
 /// another module goes there as that file writes it, with the import it lacks.
 #[derive(Debug, Default)]

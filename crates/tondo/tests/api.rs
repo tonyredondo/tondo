@@ -365,6 +365,581 @@ fn a_change_of_the_api_breaks_who_no_longer_compiles() {
     });
 }
 
+/// Each change that the text of a declaration does not show, as it names a
+/// type by its last name or not at all: one replacement in the files of a
+/// library, with a program of another package that uses it, whether that
+/// compiles after it, and what the comparison says.
+#[test]
+fn a_change_that_no_text_shows_breaks_who_no_longer_compiles() {
+    use Said::{Breaks, Same};
+    const HELD: &str = "pub type Config = {
+    port: Int
+    priv attempts: Int
+}
+
+type Within = { n: Int }
+
+pub fn make(): Config {
+    Config { port: 1, attempts: 1 }
+}
+";
+    const BOX: &str = "pub type Box[T] = {
+    port: Int
+    priv inner: Array[Int]
+}
+
+pub fn make[T](x: T): Box[T] {
+    Box[T] { port: 1, inner: [1] }
+}
+";
+    const CIRCLES: [(&str, &str); 2] = [
+        (
+            "one/shapes/shapes.to",
+            "pub type Circle = { r: Int }\n\npub annotation Mark = {\n    n: Int\n}\n\npub trait Shape {\n    fn sides(self): Int {\n        0\n    }\n}\n",
+        ),
+        (
+            "two/shapes/shapes.to",
+            "pub type Circle = { r: String }\n\npub annotation Mark = {\n    n: Int\n}\n\npub trait Shape {\n    fn sides(self): Int {\n        0\n    }\n}\n",
+        ),
+    ];
+    const THING: &str = "pub type Thing = { n: Int }\n\npub fn Thing.go(self): Int {\n    1\n}\n";
+    const GIVES: &str = "import lib.internal.things\n\npub fn thing(): things.Thing {\n    things.Thing { n: 1 }\n}\n";
+    const Y: &str = "pub type Y = { n: Int }\n\n";
+    const NAMED_FOR: &str = "impl WHAT {\n    fn name(self): Int {\n        1\n    }\n}\n\n";
+    const ENCODE: &str = "impl serialization.Encode for Config {
+    fn encode[S: serialization.Sink](self, out: S) {
+        out.int(self.port)
+    }
+}
+
+";
+    let two_impls = |one: &str, other: &str| {
+        let brought =
+            if one.contains("a.Circle") { "import lib.one.shapes as a\nimport lib.two.shapes as b\n\n" } else { "" };
+        let types = "pub type Box[T] = { v: T }\n\npub type Pair[A, B] = { a: A, b: B }\n\n";
+        let traits =
+            "pub trait Named {\n    fn name(self): Int\n}\n\npub trait Codec[T] {\n    fn name(self): Int\n}\n\n";
+        let impls = [one, other].map(|what| NAMED_FOR.replace("WHAT", what).replace("impl [", "impl[")).concat();
+        format!("{brought}{Y}{types}{traits}{impls}")
+    };
+    let options = |text: &str| vec![("options/options.to", text.to_string())];
+    let with = |text: &str| -> Vec<(&str, String)> {
+        CIRCLES.iter().map(|(path, text)| (*path, text.to_string())).chain(options(text)).collect()
+    };
+    let main = |body: &str| format!("fn main() {{\n    {body}\n}}\n");
+    let need = |bound: &str| format!("fn need[T: {bound}](x: T) {{}}\n\nfn main() {{\n    need(options.make())\n}}\n");
+    let own = |methods: &str| {
+        format!("type Own = {{ n: Int }}\n\nimpl options.Named for Own {{\n{methods}}}\n\n{}", main("_ = Own { n: 1 }"))
+    };
+    let named = "    fn name(self): Int {\n        1\n    }\n";
+    let function = "attempts: fn(): Int";
+    // What takes it from the record, with what gives it a value.
+    let taken = |ty: &str, value: &str| {
+        vec![
+            ("priv attempts: Int".into(), format!("priv attempts: {ty}")),
+            ("attempts: 1".into(), format!("attempts: {value}")),
+        ]
+    };
+    let alias = |text: &str| options(&format!("alias Id = Int\n\n{text}"));
+    let other = || vec![("alias Id = Int".into(), "alias Id = String".into())];
+    let elsewhere = || vec![("import lib.one.shapes".into(), "import lib.two.shapes".into())];
+    let same = |from: &str, to: &str| vec![(from.to_string(), to.to_string())];
+    // A change, the library, what is replaced in it, who uses it, whether that
+    // compiles after it, and what the comparison says.
+    type Files = Vec<(&'static str, String)>;
+    type Change = Vec<(String, String)>;
+    let changes: Vec<(&str, Files, Change, String, bool, Said)> = vec![
+        // What a private field takes from its record.
+        (
+            "equality",
+            options(HELD),
+            taken("fn(): Int", "() { 1 }"),
+            main("_ = options.make() == options.make()"),
+            false,
+            Breaks,
+        ),
+        (
+            "equality, by a type within",
+            options(
+                &HELD.replace("attempts: Int", "attempts: Within").replace("attempts: 1", "attempts: Within { n: 1 }"),
+            ),
+            vec![("{ n: Int }".into(), "{ n: fn(): Int }".into()), ("{ n: 1 }".into(), "{ n: () { 1 } }".into())],
+            main("_ = options.make() == options.make()"),
+            false,
+            Breaks,
+        ),
+        ("a key", options(HELD), taken("Float", "1.0"), need("Key"), false, Breaks),
+        (
+            "the copy",
+            options(&format!("{HELD}\nfn one(): Int {{\n    1\n}}\n")),
+            taken("Join[Int]", "spawn one()"),
+            main("let a = options.make()\n    let b = a\n    _ = a.port + b.port"),
+            false,
+            Breaks,
+        ),
+        ("what goes to a task", options(HELD), taken("Pointer[Int]?", "none"), need("Send"), false, Breaks),
+        (
+            "its text",
+            options(HELD),
+            taken("fn(): Int", "() { 1 }"),
+            format!("import std.console\n\n{}", main("console.println(\"{options.make()}\")")),
+            false,
+            Breaks,
+        ),
+        (
+            "what is written as JSON, which only who uses it does",
+            options(HELD),
+            taken("fn(): Int", "() { 1 }"),
+            format!("import std.json\n\n{}", main("_ = json.encode(options.make())")),
+            false,
+            Breaks,
+        ),
+        (
+            "a key of a generic type, where its type is one",
+            options(&BOX.replace("Array[Int]", "T").replace("[1]", "x")),
+            vec![("inner: T".into(), "inner: Array[T]".into()), ("inner: x".into(), "inner: [x]".into())],
+            need("Key").replace("make()", "make(1)"),
+            false,
+            Breaks,
+        ),
+        (
+            "equality of a generic type, of its type now",
+            options(BOX),
+            vec![("inner: Array[Int]".into(), "inner: Array[T]".into()), ("inner: [1]".into(), "inner: [x]".into())],
+            format!(
+                "type Own = {{ f: fn(): Int }}\n\n{}",
+                main("let own = Own { f: () { 1 } }\n    _ = options.make(own) == options.make(own)")
+            ),
+            false,
+            Breaks,
+        ),
+        ("nothing: a field as able as it was", options(HELD), taken("String", "\"a\""), need("Key"), true, Same),
+        // What a name is of.
+        (
+            "an alias of a parameter",
+            alias("pub fn go(id: Id): Int {\n    1\n}\n"),
+            other(),
+            main("_ = options.go(1)"),
+            false,
+            Breaks,
+        ),
+        (
+            "an alias of an alias",
+            alias("pub alias Name = Id\n"),
+            other(),
+            main("let n: options.Name = 1\n    _ = n"),
+            false,
+            Breaks,
+        ),
+        (
+            "an alias of a field",
+            alias("pub type R = { id: Id }\n"),
+            other(),
+            main("_ = options.R { id: 1 }"),
+            false,
+            Breaks,
+        ),
+        (
+            "an alias of a case",
+            alias("pub enum E {\n    A(Id)\n}\n"),
+            other(),
+            main("_ = options.E.A(1)"),
+            false,
+            Breaks,
+        ),
+        ("an alias of a newtype", alias("pub type W = Id\n"), other(), main("_ = options.W(1)"), false, Breaks),
+        (
+            "an alias of a trait's method",
+            alias("pub trait Named {\n    fn name(self): Id\n}\n"),
+            other(),
+            own(named),
+            false,
+            Breaks,
+        ),
+        (
+            "an alias of an implementation",
+            alias(
+                "pub trait Named {\n    fn name(self): Int\n}\n\nimpl Named for Id {\n    fn name(self): Int {\n        1\n    }\n}\n",
+            ),
+            other(),
+            "fn need[T: options.Named](x: T) {}\n\nfn main() {\n    need(1)\n}\n".into(),
+            false,
+            Breaks,
+        ),
+        (
+            "an alias of a bound",
+            alias("pub fn go[C: Iterator[Id]](c: C): Int {\n    1\n}\n"),
+            other(),
+            format!(
+                "type Own = {{ n: Int }}\n\nimpl Iterator[Int] for Own {{\n    fn next(mut self): Int? {{\n        none\n    }}\n}}\n\n{}",
+                main("_ = options.go(Own { n: 1 })")
+            ),
+            false,
+            Breaks,
+        ),
+        (
+            "a type of another module",
+            with("import lib.one.shapes\n\npub fn go(c: shapes.Circle): Int {\n    1\n}\n"),
+            elsewhere(),
+            format!("import lib.one.shapes\n\n{}", main("_ = options.go(shapes.Circle { r: 1 })")),
+            false,
+            Breaks,
+        ),
+        (
+            "a public alias of a type of another module",
+            with("import lib.one.shapes\n\npub alias Circle = shapes.Circle\n"),
+            elsewhere(),
+            main("_ = options.Circle { r: 1 }"),
+            false,
+            Breaks,
+        ),
+        (
+            "a trait of another module, which one requires",
+            with("import lib.one.shapes\n\npub trait Named: shapes.Shape {\n    fn name(self): Int\n}\n"),
+            elsewhere(),
+            format!("import lib.one.shapes\n\n{}\nimpl shapes.Shape for Own {{}}\n", own(named)),
+            false,
+            Breaks,
+        ),
+        (
+            "what makes a trait an interface of C",
+            options("import std.ffi\n\n@ffi.Interface\npub trait Named {\n    fn name(self): Int32\n}\n"),
+            vec![("import std.ffi\n\n@ffi.Interface\n".into(), String::new())],
+            format!(
+                "import std.ffi\n\n@ffi.Interface\npub trait Own: options.Named {{\n    fn own(self): Int32\n}}\n\n{}",
+                main("")
+            ),
+            false,
+            Breaks,
+        ),
+        (
+            "what makes a trait a plugin's contract",
+            options(
+                "import std.plugin\n\n@plugin.Contract\npub trait Named {\n    fn name(self): Int ! plugin.Error\n}\n",
+            ),
+            same("@plugin.Contract\n", ""),
+            main("_ = options.NamedPlugin.load(\"a\")"),
+            false,
+            Breaks,
+        ),
+        // An `impl` is of what its names are of, whatever they read.
+        (
+            "one of two implementations of types of one name",
+            with(&two_impls("Named for a.Circle", "Named for b.Circle")),
+            same(&NAMED_FOR.replace("WHAT", "Named for a.Circle"), ""),
+            format!(
+                "import lib.one.shapes\n\nfn need[T: options.Named](x: T) {{}}\n\n{}",
+                main("need(shapes.Circle { r: 1 })")
+            ),
+            false,
+            Breaks,
+        ),
+        (
+            "one of two implementations of traits of one name",
+            with(&format!(
+                "import lib.one.shapes as a\nimport lib.two.shapes as b\n\n{Y}impl a.Shape for Y {{}}\n\nimpl b.Shape for Y {{}}\n"
+            )),
+            same("impl a.Shape for Y {}\n\n", ""),
+            format!(
+                "import lib.one.shapes\n\nfn need[T: shapes.Shape](x: T) {{}}\n\n{}",
+                main("need(options.Y { n: 1 })")
+            ),
+            false,
+            Breaks,
+        ),
+        (
+            "one of two implementations of a trait by its argument",
+            with(&two_impls("Codec[a.Circle] for Y", "Codec[b.Circle] for Y")),
+            same(&NAMED_FOR.replace("WHAT", "Codec[a.Circle] for Y"), ""),
+            format!(
+                "import lib.one.shapes\n\nfn need[T: options.Codec[shapes.Circle]](x: T) {{}}\n\n{}",
+                main("need(options.Y { n: 1 })")
+            ),
+            false,
+            Breaks,
+        ),
+        (
+            "the name of an implementation's type parameter",
+            options(&two_impls("[T: Display] Named for Box[T]", "Named for Y")),
+            same("[T: Display] Named for Box[T]", "[U: Display] Named for Box[U]"),
+            need("options.Named").replace("make()", "Box { v: 1 }"),
+            true,
+            Same,
+        ),
+        (
+            "the order of an implementation's type parameters",
+            options(&two_impls("[A: Display, B] Named for Pair[A, B]", "Named for Y")),
+            same("[A: Display, B]", "[B, A: Display]"),
+            need("options.Named").replace("make()", "Pair { a: 1, b: 2 }"),
+            true,
+            Same,
+        ),
+        (
+            "an implementation for the same type by an alias",
+            options(&format!("alias Id = Int\n\n{}", two_impls("Named for Int", "Named for Y"))),
+            same("Named for Int", "Named for Id"),
+            need("options.Named").replace("options.make()", "1"),
+            true,
+            Same,
+        ),
+        // A type that writes its own of what the compiler wrote for it.
+        (
+            "how a type is encoded",
+            options(&format!("import std.serialization\n\n{HELD}")),
+            same("pub fn make", &format!("{ENCODE}pub fn make")),
+            format!("import std.json\n\n{}", main("_ = json.encode(options.make())")),
+            true,
+            Same,
+        ),
+        (
+            "reflection, which no type loses",
+            options(&format!(
+                "import std.reflect\n\n{HELD}\nfn shown(): reflect.Value {{\n    reflect.valueOf(make())\n}}\n"
+            )),
+            vec![
+                ("import std.reflect\n\n".into(), String::new()),
+                ("\nfn shown(): reflect.Value {\n    reflect.valueOf(make())\n}\n".into(), String::new()),
+            ],
+            format!("import std.reflect\n\n{}", main("_ = reflect.valueOf(options.make())")),
+            true,
+            Same,
+        ),
+        (
+            "an annotation by another name of its module",
+            options("import std.validate\n\npub type A = {\n    @validate.Min(1)\n    n: Int\n}\n"),
+            vec![
+                ("import std.validate".into(), "import std.validate as v".into()),
+                ("@validate.".into(), "@v.".into()),
+            ],
+            main("_ = options.A { n: 1 }"),
+            true,
+            Same,
+        ),
+        (
+            "an annotation of the same name from another module",
+            with("import lib.one.shapes\n\npub type A = {\n    @shapes.Mark(1)\n    n: Int\n}\n"),
+            elsewhere(),
+            main("_ = options.A { n: 1 }"),
+            true,
+            Breaks,
+        ),
+        (
+            "a type that is secret now",
+            options("pub type Id = { n: Int }\n"),
+            same("pub type Id", "@secret\npub type Id"),
+            format!(
+                "context Trace = {{\n    @log\n    id: options.Id = options.Id {{ n: 1 }}\n}}\n\n{}",
+                main("_ = Trace.id")
+            ),
+            false,
+            Breaks,
+        ),
+        // What the compiler writes of a file, or finds in a body.
+        (
+            "a field of a message",
+            vec![("options.proto", "syntax = \"proto3\";\n\nmessage User {\n  string name = 1;\n}\n".into())],
+            same("string name", "int32 name"),
+            main("_ = options.User { name: \"a\" }"),
+            false,
+            Breaks,
+        ),
+        // The same declaration, said in another way.
+        (
+            "the order of bounds",
+            options("pub fn go[T: Display + Key](x: T): T {\n    x\n}\n"),
+            same("Display + Key", "Key + Display"),
+            main("_ = options.go(1)"),
+            true,
+            Same,
+        ),
+        (
+            "the name of a type parameter",
+            options("pub fn go[T](x: Array[T]): T? {\n    none\n}\n"),
+            vec![("[T]".into(), "[U]".into()), ("T?".into(), "U?".into())],
+            main("_ = options.go([1])"),
+            true,
+            Same,
+        ),
+        (
+            "the same type by an alias",
+            alias("pub fn go(x: Int): Int {\n    x\n}\n"),
+            same("x: Int", "x: Id"),
+            main("_ = options.go(1)"),
+            true,
+            Same,
+        ),
+        (
+            "the order of errors",
+            options(
+                "pub type A = { a: Int }\n\npub type B = { b: Int }\n\npub fn go(x: Int): Int ! (A | B) {\n    x\n}\n",
+            ),
+            same("A | B", "B | A"),
+            main("_ = options.go(1)"),
+            true,
+            Same,
+        ),
+    ];
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-unseen");
+    let _ = std::fs::remove_dir_all(&root);
+    let check =
+        |at: usize, (what, before, change, consumer, compiles, said): &(&str, Files, Change, String, bool, Said)| {
+            let (lib, app) = (root.join(format!("{at}/lib")), root.join(format!("{at}/app")));
+            write(lib.join("tondo.toml"), "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n");
+            write(
+                app.join("tondo.toml"),
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n",
+            );
+            write(app.join("src/main.to"), &format!("import lib.options\n{consumer}"));
+            before.iter().for_each(|(path, text)| write(lib.join("src").join(path), text));
+            let (out, err, code) = tondo(&app, &["check"]);
+            assert_eq!(code, 0, "{what}, before: {out}{err}");
+            commit(&lib);
+            for (path, text) in before {
+                let text = change.iter().fold(text.clone(), |text, (from, to)| text.replace(from, to));
+                write(lib.join("src").join(path), &text);
+            }
+            let (out, err, code) = tondo(&lib, &["check"]);
+            assert_eq!(code, 0, "{what}, the library: {out}{err}");
+            let (out, err, code) = tondo(&app, &["check"]);
+            assert_eq!(code == 0, *compiles, "{what}, after: {out}{err}");
+            let (out, err, code) = tondo(&lib, &["api", "--diff", "HEAD", "--json"]);
+            assert_eq!((code, err.as_str()), (i32::from(*said == Breaks), ""), "{what}: {out}");
+            let found: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{what}: {out}"));
+            assert_eq!(found["breaks"], *said == Breaks, "{what}: {out}");
+            let none = serde_json::json!([]);
+            // An `impl` is what it is of: for another type, another one.
+            assert_eq!(found["changed"] == none && found["removed"] == none, *said == Same, "{what}: {out}");
+            assert!(*compiles || *said == Breaks, "{what}: who uses it no longer compiles");
+            // Nothing of what is private (language 7.6).
+            assert!(
+                !["attempts", "Within", "inner", function].iter().any(|private| out.contains(private)),
+                "{what}: {out}"
+            );
+        };
+    std::thread::scope(|scope| {
+        for part in 0..4 {
+            let (changes, check) = (&changes, &check);
+            scope.spawn(move || {
+                for (at, change) in changes.iter().enumerate().filter(|(at, _)| at % 4 == part) {
+                    check(at, change);
+                }
+            });
+        }
+    });
+    // What it does not compare, it says: a type of an `internal` module that a
+    // public declaration gives, which its own package may change at will.
+    let dir = root.join("internal");
+    write(dir.join("tondo.toml"), "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n");
+    write(dir.join("src/internal/things/things.to"), THING);
+    write(dir.join("src/options/options.to"), GIVES);
+    commit(&dir);
+    write(dir.join("src/internal/things/things.to"), &THING.replace("fn Thing.go(self)", "fn Thing.go(self, by: Int)"));
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, out.as_str()), (0, "the public API is as it was at HEAD\n"), "{err}");
+    assert!(
+        err.contains("`lib.internal.things.Thing` is `internal`, so `lib.internal.things.Thing.go` was not compared"),
+        "{err}"
+    );
+    // A name of nothing.
+    write(dir.join("src/internal/things/things.to"), THING);
+    write(
+        dir.join("src/options/options.to"),
+        &GIVES.replace("pub fn thing(): things.Thing", "pub fn thing(): things.Gone"),
+    );
+    let (out, err, _) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert!(err.contains("`lib.options.thing` names what is not there, so it was compared by its text"), "{out}{err}");
+    // A dependency that is another, where what is public names a type of it.
+    let dir = root.join("dependency");
+    write(dir.join("units/tondo.toml"), "[package]\nname = \"units\"\nversion = \"0.1.0\"\n");
+    write(dir.join("units/src/length/length.to"), "pub type Meter = { n: Int }\n");
+    write(
+        dir.join("tondo.toml"),
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n\n[dependencies]\nunits = { path = \"units\" }\n",
+    );
+    write(dir.join("src/options/options.to"), "import units.length\n\npub fn go(m: length.Meter): Int {\n    1\n}\n");
+    commit(&dir);
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    write(dir.join("units/src/length/length.to"), "pub type Meter = { n: String }\n");
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        err.contains("the dependency `units`, which is not as it was at HEAD: what changed in it was not compared"),
+        "{err}"
+    );
+}
+
+/// Two packages of one name are numbered as they are found: a private
+/// dependency that comes gives its number to neither a type nor a change.
+#[test]
+fn another_package_of_the_same_name_changes_no_type() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-packages");
+    let _ = std::fs::remove_dir_all(&dir);
+    for version in ["one", "two"] {
+        let units = dir.join(version);
+        write(units.join("tondo.toml"), "[package]\nname = \"units\"\nversion = \"0.1.0\"\n");
+        write(
+            units.join("src/length/length.to"),
+            "pub type Meter = { n: Int }\n\npub annotation Of = {\n    s: String\n}\n",
+        );
+    }
+    let lib = dir.join("lib");
+    let manifest = |old: &str| {
+        format!(
+            "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n\n[dependencies]\n{old}units = {{ path = \"../two\" }}\n"
+        )
+    };
+    let go = "import units.length\n\npub fn go(m: length.Meter): Int {\n    m.n\n}\n\nimpl Display for Held {\n    fn display(self): String {\n        \"held\"\n    }\n}\n\npub type Held = {\n    @length.Of(\"units.count\")\n    @name(\"units.m\")\n    m: length.Meter\n}\n\npub enum Kept {\n    @length.Of(\"units.count\")\n    All\n}\n";
+    write(lib.join("tondo.toml"), &manifest(""));
+    write(lib.join("src/options/options.to"), go);
+    commit(&dir);
+    // It comes first, by its name here.
+    write(lib.join("tondo.toml"), &manifest("before = { path = \"../one\" }\n"));
+    write(lib.join("src/own/own.to"), "import before.length\n\nfn own(m: length.Meter): Int {\n    m.n\n}\n");
+    let (out, err, code) = tondo(&lib, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, err.as_str(), out.as_str()), (0, "", "the public API is as it was at HEAD\n"));
+    // The dependency's path goes to the other one, which has the same files.
+    std::fs::remove_dir_all(lib.join("src/own")).unwrap();
+    write(lib.join("tondo.toml"), &manifest("").replace("../two", "../one"));
+    let (out, err, code) = tondo(&lib, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, out.as_str()), (0, "the public API is as it was at HEAD\n"), "{err}");
+    assert!(err.contains("the dependency `units`, which is not as it was at HEAD"), "{err}");
+    write(lib.join("tondo.toml"), &manifest("before = { path = \"../one\" }\n"));
+    // A type that comes from the other one is another.
+    write(lib.join("src/options/options.to"), &go.replace("import units.length", "import before.length"));
+    let (out, err, code) = tondo(&lib, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    let changed = ["go", "Held", "Kept"].map(|name| format!("changed lib.options.{name} at "));
+    assert!(changed.iter().all(|line| out.contains(line)), "{out}");
+}
+
+/// A body that starts to need a feature of the processor asks it of who calls
+/// the function, and nothing written says so (toolchain 7.8).
+#[test]
+fn a_feature_that_a_body_needs_is_part_of_the_api() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-features");
+    let _ = std::fs::remove_dir_all(&dir);
+    write(dir.join("tondo.toml"), "[package]\nname = \"lib\"\nversion = \"0.1.0\"\narchitectures = [\"x64\"]\n");
+    let source = |body: &str| {
+        format!(
+            "import std.cpu.x64\n\npub fn go(n: UInt): UInt {{\n    {body}\n}}\n\nfn spread(n: UInt): UInt {{\n    x64.depositBits(n, 0xF0)\n}}\n"
+        )
+    };
+    write(dir.join("src/lib.to"), &source("n"));
+    commit(&dir);
+    write(dir.join("src/lib.to"), &source("spread(n)"));
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    assert!(out.starts_with("changed lib.go at src/lib.to:3\n"), "{out}");
+    let guarded = "if cpu.has(cpu.Feature.Bmi2) {\n        return spread(n)\n    }\n    n";
+    write(
+        dir.join("src/lib.to"),
+        &source(guarded).replace("import std.cpu.x64\n", "import std.cpu\nimport std.cpu.x64\n"),
+    );
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+}
+
 /// Makes a repository of `dir` with what it holds as its commit.
 fn commit(dir: &Path) {
     for args in [&["init", "--quiet"][..], &["add", "-A"], &["commit", "--quiet", "-m", "one"]] {

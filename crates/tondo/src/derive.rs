@@ -155,10 +155,13 @@ pub(crate) fn alias_of(file: &ast::Module, module: &str) -> Option<String> {
         .map(|i| i.alias.as_ref().unwrap_or(i.path.last().unwrap()).name.clone())
 }
 
-/// Writes the automatic implementations of every kind the program asks for.
+/// Writes the automatic implementations of every kind the program asks for,
+/// and those of `serialization` too when `serialized`: a package's types have
+/// them in the programs that use it, whether it does or not.
 pub fn derive(
     modules: &mut [ModuleSource],
     packages: &[PackageInfo],
+    serialized: bool,
     sources: &mut SourceMap,
     diags: &mut Diagnostics,
 ) {
@@ -167,7 +170,8 @@ pub fn derive(
     crate::plugins::derive(modules, sources, diags);
     derive_display(modules, sources, diags);
     for kind in [Kind::Serialization, Kind::Reflect] {
-        if modules.iter().any(|m| m.files.iter().any(|(f, _)| kind.brought(f))) {
+        let asked = serialized && kind == Kind::Serialization;
+        if asked || modules.iter().any(|m| m.files.iter().any(|(f, _)| kind.brought(f))) {
             derive_kind(kind, modules, packages, sources, diags);
         }
     }

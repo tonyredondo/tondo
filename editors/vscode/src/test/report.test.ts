@@ -28,6 +28,7 @@ import {
   place,
   dumpPage,
   apiMarks,
+  apiSummary,
   failureMarks,
   logpointArgs,
   lineValues,
@@ -694,6 +695,11 @@ test('the failures of dumps go to the lines of the program', () => {
     { file: 'a.to', line: 3, text: '`m.f` was `pub fn f()`: who uses it still compiles', breaks: false },
     { file: 'a.to', line: 3, text: '`m.f` was `pub fn f()` on macOS: this breaks who uses it', breaks: true },
   ]);
+  assert.equal(apiSummary(1, [{ name: 'm.g' }, { name: 'm.h' }], ''), '1 declarations changed. Removed: m.g, m.h.');
+  assert.equal(
+    apiSummary(0, [], 'the dependency `units` is not as it was\n'),
+    '0 declarations changed. Nothing was removed.\nthe dependency `units` is not as it was',
+  );
   const orders = failureMarks([
     { count: 1, at: null, lock_orders: ['locks taken in orders that can deadlock: here a.to:3 then b.to:9, and elsewhere <std>/x.to:1 then a.to:7'] },
   ]);

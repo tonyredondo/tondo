@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { exec, via } from './cli';
 import { start } from './process';
-import { ApiChange, Failure, apiMarks, counterRows, dumpPage, failureMarks, logpointArgs, running, traced } from './report';
+import { ApiChange, Failure, apiMarks, apiSummary, counterRows, dumpPage, failureMarks, logpointArgs, running, traced } from './report';
 
 /** A running program, picked: its process ID, or nothing. */
 export async function pickProcess(): Promise<string | undefined> {
@@ -356,9 +356,7 @@ async function apiDiff(): Promise<void> {
   for (const [file, marked] of byFile) {
     breaking.set(vscode.Uri.file(path.resolve(root, file)), marked);
   }
-  const gone = found.removed.map((item) => item.name).join(', ');
-  const said = gone ? `Removed: ${gone}.` : 'Nothing was removed.';
-  void vscode.window.showInformationMessage(`${found.changed.length} declarations changed. ${said}`);
+  void vscode.window.showInformationMessage(apiSummary(found.changed.length, found.removed, ran.stderr));
 }
 
 /** The page of failures this window serves, one at a time. */

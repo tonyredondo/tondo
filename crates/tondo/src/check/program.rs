@@ -322,6 +322,7 @@ impl<'a> Checker<'a> {
         self.check_witnesses(&functions);
         self.check_needs(&functions);
         self.check_features(&mut functions, main, &closures);
+        self.index_public(&module.items, &bodies, &functions);
         self.vector_places(&functions);
         if module.c_library && self.c_functions.is_empty() {
             let message = "the library publishes no function: C calls a `pub extern fn name(...) { ... }` of the package by its name";

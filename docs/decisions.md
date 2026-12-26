@@ -15998,9 +15998,8 @@ method of a trait may meet a pattern or a name of theirs.
 and after each change, beside what the comparison says. A text that loses
 something loses it from both sides, and only the compiler can tell.
 
-It reads the text of one target and resolves no names. What needs that waits
-for the versioned model of the API that the issue asks for, in
-[what is pending](pending.md).
+It read the text of one target and resolved no names. Decision 531 brought
+the other targets, and decision 546 the names.
 
 ## The compiler's digests are the `sha2` crate's
 
@@ -21477,3 +21476,56 @@ the first is a sentence of the toolchain's specification.
 
 Refused: to keep the last eight in place of the first. Back from the ninth, the
 place of the first would be the ninth's.
+
+## `tondo api --diff` compares what the compiler resolved
+
+Decision 546, the second half of what issue 64 asks as D8. `tondo api --diff`
+compared the text of each declaration, and a text names a type by its last name.
+Three changes that break who uses a package went as compatible: another target of a
+private `alias` in a public signature, a type of the same name from another module,
+and a private field that takes `==` or another capability from its record. The same
+cause hid more: a trait required from another module, a message of a `.proto` file,
+and a function whose body starts to need a feature of the processor.
+
+The checker now leaves what each public declaration is to who uses it, from the
+signatures that it resolved (`check/public.rs`), and the comparison reads that
+(`apimodel.rs`). A type is there by the module that declares it, and a type parameter
+by its place. What a type can do is there as a result: `Key` with what it needs of
+the type parameters, found by asking the checker with parameters that can do all but
+one thing. A bound counts whether it is written or only the body needs it.
+
+- **An `impl` is found by its trait and its target**, as the compiler resolved them,
+  and not by its text: two for types of one name from two modules are two, and one
+  written with an alias or with other type parameters is the same.
+- **Packages that share a name are told apart by where they are**, or by their files.
+  They are numbered as they are found, as `units@2`, and another dependency changes
+  which is which.
+- **What is private is never named.** The language exposes the result of each
+  capability and not the field that decides it, so the output says that the type
+  changed and no more. A test looks for the names of the private fields and types in
+  each output.
+- **What it cannot compare, it says.** A line on standard error names a declaration
+  whose names do not resolve, which is compared by its text; a dependency that is
+  not as it was and whose types a public declaration names; and what changed of a
+  type of an `internal` module that a public declaration gives out.
+- **The same thing said in another way is no change**: the order of bounds or of the
+  errors of a union, the name of a type parameter, and a type by an alias or by its
+  own name.
+- **Another value of a constant still breaks nobody**, as decision 476 has it,
+  although a `match` that lists it beside the same number no longer compiles.
+- **A default that names a private constant** is compared as it is written, so
+  another value of that constant goes unseen. It breaks nobody.
+
+The issue asks for a versioned model from which the text, the JSON and the comparison
+come. The model has no version and is not written anywhere, and the text and the JSON
+of `tondo api` stay as they were. The comparison reads both versions with the same
+`tondo`, so no file has to be understood by a later one, and a format that nobody
+reads would have to be kept. The text shows what the author wrote, as `alias` names,
+which is what a person looks for there and not what decides whether others compile.
+
+Refused:
+
+- **To write the resolved names in the text and go on comparing it.** What a private
+  field takes from its record has no text.
+- **To compile the package's users against both versions.** The command does not know
+  them.

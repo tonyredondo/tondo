@@ -2,72 +2,288 @@
 //! lost, changed or gained since a commit, and which of it breaks who uses
 //! it.
 
-use crate::api::Files;
+use crate::apimodel::{Change, Declared};
+use crate::diag::{Diagnostic, Severity};
+use crate::driver::Analysis;
 use crate::project::{Target, shown_targets};
+use crate::source::{SourceFile, Span};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+/// By module, kind and name; an `impl`, which has none, by its trait and its
+/// target as the compiler resolved them.
 type Api = BTreeMap<(String, String, String), Public>;
 
-/// A public declaration: its text, what it asks of who uses it, and where
-/// it is.
+/// A public declaration: what it is called, its text, what it is to who uses
+/// it, and where it is.
 struct Public {
+    name: String,
     declaration: String,
     contract: crate::api::Contract,
+    /// None when it names what is not there.
+    declared: Option<Declared>,
     file: String,
     line: usize,
 }
 
-/// The public declarations of the project at `dir`, by module, kind and name,
-/// from the text `read` gives of each file.
-fn public(dir: &Path, read: impl Fn(&Path) -> Result<String, String>) -> Result<Api, String> {
-    let packages = crate::deps::resolve(dir, None)?;
-    let package = packages.first().ok_or("the project has no package")?;
-    let (files, _) = package.sources(Some(crate::driver::target()))?;
-    let mut found = BTreeMap::new();
-    // What is internal is the package's own, to change at will.
-    for file in files.into_iter().filter(|file| !file.module.iter().skip(1).any(|part| part == "internal")) {
-        let text = read(&file.path)?;
-        let module = file.module.join(".");
-        let path = file.path.strip_prefix(&package.dir).unwrap_or(&file.path).display().to_string();
+/// What a version of the project has: its public declarations, by module,
+/// kind and name; those of its `internal` modules, which are its own to
+/// change at will; and its dependencies.
+#[derive(Default)]
+struct Version {
+    api: Api,
+    internal: Api,
+    dependencies: BTreeMap<String, Dependency>,
+}
+
+#[derive(Default, PartialEq)]
+struct Dependency {
+    /// Its commit in its repository, or where it is from the project: how
+    /// many directories up, and the path from there.
+    place: String,
+    files: BTreeMap<String, String>,
+}
+
+impl Version {
+    /// `whole` when neither version has errors, as what the bodies of one
+    /// that has them need is not all known.
+    fn of(analysis: &Analysis, whole: bool) -> Version {
+        let mut version = Version::default();
+        let package = analysis.source_id.strip_prefix("pkg:").unwrap_or_default();
+        let of = |module: &str| module.split('.').next().unwrap_or_default().to_string();
+        for file in analysis.sources.files() {
+            if file.dependency {
+                let label = of(&file.module);
+                let inside = file.logical.strip_prefix(&format!("{label}/")).unwrap_or(&file.logical).to_string();
+                version.dependencies.entry(label).or_default().files.insert(inside, file.text.clone());
+                continue;
+            }
+            // A `.proto` file is what the compiler writes of it.
+            let made = file.logical.starts_with("<proto>/") || file.logical.starts_with("<generated>/");
+            if of(&file.module) != package || !made && !(file.own && file.path.extension().is_some_and(|e| e == "to")) {
+                continue;
+            }
+            let internal = file.module.split('.').skip(1).any(|part| part == "internal");
+            version.read(analysis, file, whole, internal);
+        }
+        for (label, dir, commit) in analysis.project.iter().flat_map(|project| &project.dependencies) {
+            let root = analysis.project.as_ref().map_or(Path::new(""), |project| &project.dir);
+            let mut above = root.ancestors().enumerate();
+            let place = match commit {
+                Some(commit) => format!("{commit:?}"),
+                None => format!("{:?}", above.find_map(|(up, from)| Some((up, dir.strip_prefix(from).ok()?)))),
+            };
+            if let Some(dependency) = version.dependencies.get_mut(label) {
+                dependency.place = place;
+            }
+        }
+        version
+    }
+
+    fn read(&mut self, analysis: &Analysis, file: &SourceFile, whole: bool, internal: bool) {
+        let index = analysis.index.as_ref();
+        let text = match index {
+            Some(index) if whole => index.bounded(file, Span::new(file.base, file.base + file.text.len() as u32)),
+            _ => file.text.clone(),
+        };
+        let items = crate::parser::parse_file(file, &mut Default::default()).items;
+        let written =
+            |one: &&SourceFile| one.module == file.module && one.path.extension().is_some_and(|e| e == "proto");
+        let written = analysis.sources.files().find(written);
         for shown in crate::api::render_each(&text, false) {
             let Some(declared) = crate::api::declarations(&shown.text).into_iter().next() else { continue };
             let text_of = |key: &str| declared[key].as_str().unwrap_or_default().to_string();
-            let declaration = text_of("declaration");
-            let first = declaration.lines().next().unwrap_or_default();
-            let line = text
-                .lines()
-                .position(|line| line.trim() == first.trim() || line.contains(first.trim_end_matches(" {")));
-            let place = (module.clone(), text_of("kind"), text_of("name"));
-            let line = line.map_or(1, |line| line + 1);
-            found.insert(place, Public { declaration, contract: shown.contract, file: path.clone(), line });
+            let start = crate::fmt::item_span(&items[shown.item]).start;
+            // Of what a `.proto` file declares, the line that names it there.
+            let (path, line) = match written {
+                Some(proto) => {
+                    let name = text_of("name");
+                    let named = |line: &str| line.split_whitespace().nth(1) == Some(name.trim_end_matches('{'));
+                    (proto.logical.clone(), proto.text.lines().position(named).map_or(1, |line| line + 1))
+                }
+                None => (file.logical.clone(), file.line_col(start).0),
+            };
+            let declared = index.and_then(|index| index.public.as_ref()?.get(&start).cloned());
+            // Its module says nothing: that of its trait or of its target.
+            let key = match declared.as_ref().and_then(|declared| declared.is.clone()) {
+                Some(is) => (String::new(), text_of("kind"), is),
+                None => (file.module.clone(), text_of("kind"), text_of("name")),
+            };
+            let name = format!("{}.{}", file.module, text_of("name"));
+            let public = Public {
+                name,
+                declaration: text_of("declaration"),
+                contract: shown.contract,
+                declared,
+                file: path,
+                line,
+            };
+            let api = if internal { &mut self.internal } else { &mut self.api };
+            api.insert(key, public);
         }
     }
-    Ok(found)
+
+    /// Packages that share a name are numbered as they are found, `units` and
+    /// `units@2`, and another dependency changes which is which. One that is
+    /// where one of `old` is, or has its files, is that one.
+    fn numbered_as(&mut self, old: &Version) {
+        let base = |label: &str| label.split('@').next().unwrap_or_default().to_string();
+        let mut labels = BTreeMap::<String, String>::new();
+        let place = |new: &Dependency, was: &Dependency, _: bool| new.place == was.place;
+        let number = |new: &Dependency, was: &Dependency, same: bool| same && new.files == was.files;
+        let files = |new: &Dependency, was: &Dependency, _: bool| new.files == was.files;
+        for is in [&place as &dyn Fn(&Dependency, &Dependency, bool) -> bool, &number, &files] {
+            for (label, new) in &self.dependencies {
+                let found = old.dependencies.iter().find(|(other, was)| {
+                    let free = !labels.contains_key(label) && !labels.values().any(|taken| taken == *other);
+                    free && base(other) == base(label) && is(new, was, label == *other)
+                });
+                if let Some((other, _)) = found {
+                    labels.insert(label.clone(), other.clone());
+                }
+            }
+        }
+        // One that is no other keeps its number, or takes a free one.
+        for label in self.dependencies.keys().filter(|label| !labels.contains_key(*label)).cloned().collect::<Vec<_>>()
+        {
+            let taken = |one: &String| labels.values().any(|other| other == one);
+            let mut free = std::iter::once(label.clone()).chain((2..).map(|n| format!("{}@{n}", base(&label))));
+            let one = free.find(|one| !taken(one)).unwrap_or_default();
+            labels.insert(label, one);
+        }
+        if labels.iter().all(|(label, one)| label == one) {
+            return;
+        }
+        // The first name of each path, as `units@2` in `Map[units@2.len.Meter, Int]`.
+        let path = |text: &str| -> String {
+            let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '@' | '.');
+            let mut written = String::new();
+            for piece in text.split_inclusive(|c| !part(c)) {
+                let (first, rest) = piece.split_at(piece.find('.').unwrap_or(0));
+                written.push_str(labels.get(first).map_or(first, String::as_str));
+                written.push_str(rest);
+            }
+            written
+        };
+        for api in [&mut self.api, &mut self.internal] {
+            *api = std::mem::take(api)
+                .into_iter()
+                .map(|((module, kind, name), mut public)| {
+                    public.declared = public.declared.map(|declared| declared.renamed(&path));
+                    let name = public.declared.as_ref().and_then(|declared| declared.is.clone()).unwrap_or(name);
+                    ((module, kind, name), public)
+                })
+                .collect();
+        }
+        self.dependencies = std::mem::take(&mut self.dependencies)
+            .into_iter()
+            .map(|(label, files)| (labels.remove(&label).unwrap_or(label), files))
+            .collect();
+    }
+
+    /// What `public`, a declaration of the other version, is in this one. An
+    /// `impl` that did not resolve in one of the two is found by its text.
+    fn same(&self, key: &(String, String, String), public: &Public) -> Option<&Public> {
+        self.api.get(key).or_else(|| {
+            let by_text =
+                |other: &&Public| other.name == public.name && (other.declared.is_none() || public.declared.is_none());
+            (key.1 == "impl").then(|| self.api.values().find(by_text)).flatten()
+        })
+    }
+
+    /// The types and the traits that the public declarations name, and those
+    /// that the `internal` ones among them name in turn.
+    fn named(&self) -> BTreeSet<&str> {
+        let mut found: BTreeSet<&str> = self.api.values().flat_map(Public::names).collect();
+        loop {
+            let before = found.len();
+            let given = |public: &&Public| {
+                public.declared.as_ref().and_then(|d| d.of.as_deref()).is_some_and(|of| found.contains(of))
+            };
+            let more: Vec<&str> = self.internal.values().filter(given).flat_map(Public::names).collect();
+            found.extend(more);
+            if found.len() == before {
+                return found;
+            }
+        }
+    }
 }
 
-/// The public API of two versions of a project for a target, empty for a
-/// version that does not run on it, and which version has errors. What the
-/// bodies need of type parameters is compared when both could be checked, or
-/// else one would seem to have lost it.
-fn both(now: Option<&Path>, before: Option<&Path>) -> Result<(Api, Api, Option<&'static str>), String> {
-    let read = |dir: Option<&Path>, read: &dyn Fn(&Path) -> Result<String, String>| match dir {
-        Some(dir) => public(dir, read),
-        None => Ok(Api::new()),
-    };
-    let [new, old] = [now, before].map(|dir| dir.map(Files::of));
-    let text = |files: &Option<Files>, path: &Path| files.as_ref().expect("the files of a version").text(path);
-    let found = (read(now, &|path| text(&new, path))?, read(before, &|path| text(&old, path))?);
-    let whole = |files: &Option<Files>| files.as_ref().is_none_or(Files::whole);
+impl Public {
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.declared.iter().flat_map(|declared| &declared.names).map(String::as_str)
+    }
+
+    /// What changed since `old`. Another value of a default or of a constant
+    /// changes what a program does, and not whether it compiles.
+    fn since(&self, old: &Public, whole: bool) -> Change {
+        match (&self.declared, &old.declared) {
+            (Some(new), Some(was)) if self.contract.values == old.contract.values => new.since(was, whole),
+            (Some(new), Some(was)) => new.since(was, whole).max(Change::Kept),
+            _ if self.contract == old.contract => Change::None,
+            _ if self.contract.breaks(&old.contract) => Change::Breaks,
+            _ => Change::Kept,
+        }
+    }
+}
+
+/// The two versions of a project for a target, each empty when it does not
+/// run on it, and which one has errors.
+fn both(now: Option<&Path>, before: Option<&Path>) -> Result<(Version, Version, Option<&'static str>), String> {
+    let analyzed = |dir: Option<&Path>| dir.map(crate::driver::analyze_public).transpose();
+    let (new, old) = (analyzed(now)?, analyzed(before)?);
+    // A function that is not the same on every target is no error of a body.
+    let hides = |d: &Diagnostic| d.severity == Severity::Error && d.code != Some("E1808");
+    let whole = |analysis: &Option<Analysis>| analysis.as_ref().is_none_or(|a| !a.diags.list.iter().any(hides));
     let wrong = match (whole(&new), whole(&old)) {
-        (true, true) => return Ok((found.0, found.1, None)),
-        (true, false) => "the version compared with",
-        (false, _) => "the project",
+        (true, true) => None,
+        (true, false) => Some("the version compared with"),
+        (false, _) => Some("the project"),
     };
-    let written =
-        |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()));
-    Ok((read(now, &written)?, read(before, &written)?, Some(wrong)))
+    let version = |analysis: Option<Analysis>| {
+        analysis.map_or_else(Version::default, |analysis| Version::of(&analysis, wrong.is_none()))
+    };
+    let (mut new, old) = (version(new), version(old));
+    new.numbered_as(&old);
+    Ok((new, old, wrong))
+}
+
+/// What changed, or may have, that the comparison does not say, for a person
+/// to look at.
+fn unsaid(new: &Version, old: &Version, whole: bool, rev: &str) -> Vec<String> {
+    let mut said = Vec::new();
+    for ((_, kind, _), public) in new.api.iter().chain(&old.api) {
+        // A `derive` is what it writes.
+        if public.declared.is_none() && kind != "derive" {
+            said.push(format!(
+                "`{}` names what is not there, so it was compared by its text, which does not say where a name comes from",
+                public.name
+            ));
+        }
+    }
+    let (named, once) = (new.named(), old.named());
+    let named: BTreeSet<&str> = named.union(&once).copied().collect();
+    for (package, now) in &new.dependencies {
+        let used = named.iter().any(|name| name.split('.').next() == Some(package));
+        if used && old.dependencies.get(package).is_some_and(|was| was != now) {
+            said.push(format!(
+                "public declarations name types of the dependency `{package}`, which is not as it was at {rev}: what changed in it was not compared"
+            ));
+        }
+    }
+    for (key, was) in &old.internal {
+        let Some(of) = was.declared.as_ref().and_then(|d| d.of.as_deref()).filter(|of| named.contains(of)) else {
+            continue;
+        };
+        if new.internal.get(key).is_none_or(|is| is.since(was, whole) == Change::Breaks) {
+            said.push(format!(
+                "`{of}` is `internal`, so `{}` was not compared, but it changed and public declarations give it to who uses them",
+                was.name
+            ));
+        }
+    }
+    said
 }
 
 /// The targets either version runs on, this machine's first, in groups that
@@ -130,36 +346,38 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
     let (worktree, project) = crate::bisect::Worktree::at(root, rev)?;
     let groups = targets(root, &project)?;
     let (mut removed, mut changed, mut added) = (Changes::default(), Changes::default(), Changes::default());
-    let mut wrong = None;
+    let (mut wrong, mut notes) = (None, BTreeSet::new());
     for (targets, new, old) in &groups {
         let (now, before, errors) =
             crate::driver::for_target(targets[0], || both(new.then_some(root), old.then_some(&project)))?;
         wrong = wrong.or(errors);
-        let item = |(module, _, name): &(String, String, String)| format!("{module}.{name}");
-        for (key, old) in &before {
-            match now.get(key) {
-                None => removed.add(json!({ "name": item(key), "was": old.declaration }), targets),
-                // Another value of a default or of a constant changes what a
-                // program does, and not whether it compiles.
-                Some(new) if new.contract != old.contract => {
-                    let change = json!({
-                        "name": item(key), "was": old.declaration, "is": new.declaration, "file": new.file,
-                        "line": new.line, "breaks": new.contract.breaks(&old.contract),
-                    });
-                    changed.add(change, targets);
-                }
-                Some(_) => {}
+        for (key, old) in &before.api {
+            let Some(new) = now.same(key, old) else {
+                removed.add(json!({ "name": old.name, "was": old.declaration }), targets);
+                continue;
+            };
+            let change = new.since(old, errors.is_none());
+            if change != Change::None {
+                let change = json!({
+                    "name": old.name, "was": old.declaration, "is": new.declaration, "file": new.file,
+                    "line": new.line, "breaks": change == Change::Breaks,
+                });
+                changed.add(change, targets);
             }
         }
-        for (key, new) in now.iter().filter(|(key, _)| !before.contains_key(key)) {
-            let change = json!({ "name": item(key), "is": new.declaration, "file": new.file, "line": new.line });
+        notes.extend(unsaid(&now, &before, errors.is_none(), rev));
+        for (_, new) in now.api.iter().filter(|(key, new)| before.same(key, new).is_none()) {
+            let change = json!({ "name": new.name, "is": new.declaration, "file": new.file, "line": new.line });
             added.add(change, targets);
         }
     }
     drop(worktree);
     if let Some(which) = wrong {
-        eprintln!("{which} has errors, so what functions need of `Send` and `Share` without saying it is not compared");
+        eprintln!(
+            "{which} has errors, so what functions need without saying it, as `Send` or a feature of the processor, is not compared"
+        );
     }
+    notes.iter().for_each(|note| eprintln!("{note}"));
     let all: Vec<Target> = groups.iter().flat_map(|(targets, ..)| targets.clone()).collect();
     let [removed, changed, added] = [removed, changed, added].map(|changes| changes.listed(&all));
     let breaks = !removed.is_empty() || changed.iter().any(|one| one["breaks"] == true);

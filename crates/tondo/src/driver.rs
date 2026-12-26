@@ -455,6 +455,12 @@ pub fn analyze_for_editor(
     analysis
 }
 
+/// Checks a project for what its public declarations are to who uses them,
+/// which its index then has, errors or not.
+pub fn analyze_public(path: &Path) -> Result<Analysis, String> {
+    analyze_with(path, false, false, true, Root::Public)
+}
+
 /// Reads, parses and checks a program: a project directory (toolchain 3)
 /// or a single source file.
 pub fn analyze(path: &Path) -> Result<Analysis, String> {
@@ -794,11 +800,15 @@ enum Root {
     /// Sources checked without being run, which need no `main`: what
     /// `tondo check` and editors see, and what a test build tests.
     Checked,
+    /// The same, for what its public declarations are to who uses them
+    /// (`Index::public`).
+    Public,
     /// A library for C (toolchain 7).
     CLibrary,
 }
 
 fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) -> Result<Analysis, String> {
+    let public = root == Root::Public;
     let parsing = crate::times::part("parse");
     let mut expansions = Vec::new();
     let mut sources = SourceMap::default();
@@ -1035,7 +1045,7 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
         let expanding = crate::times::part("meta, derive and templates");
         expansions = crate::meta::generate(&mut modules, &packages, &generators, &mut sources, &mut diags);
         expansions.extend(crate::meta::expand(&mut modules, &packages, &providers, &mut sources, &mut diags));
-        crate::derive::derive(&mut modules, &packages, &mut sources, &mut diags);
+        crate::derive::derive(&mut modules, &packages, public, &mut sources, &mut diags);
         crate::templates::compile(&mut modules, &mut sources, &mut diags);
         drop(expanding);
         let loading = crate::times::part("std");
@@ -1082,7 +1092,7 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
             }];
             let expanding = crate::times::part("meta, derive and templates");
             expansions = crate::meta::expand(&mut modules, &packages, &[], &mut sources, &mut diags);
-            crate::derive::derive(&mut modules, &packages, &mut sources, &mut diags);
+            crate::derive::derive(&mut modules, &packages, public, &mut sources, &mut diags);
             crate::templates::compile(&mut modules, &mut sources, &mut diags);
             drop(expanding);
             let loading = crate::times::part("std");
@@ -1107,7 +1117,7 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
         let earlier = diags.has_errors();
         let mut checked = Diagnostics::default();
         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            check::check_indexed(&module, &sources, &mut checked)
+            check::check_indexed(&module, &sources, &mut checked, public)
         }))
         .ok();
         let (program, index) = match found {
@@ -1213,7 +1223,7 @@ pub fn analyze_fence(
         dev_dependencies: Default::default(),
     }];
     crate::meta::expand(&mut modules, &packages, &[], &mut sources, &mut diags);
-    crate::derive::derive(&mut modules, &packages, &mut sources, &mut diags);
+    crate::derive::derive(&mut modules, &packages, false, &mut sources, &mut diags);
     crate::templates::compile(&mut modules, &mut sources, &mut diags);
     let replaced: Vec<&str> = universe.iter().map(|(name, _)| name.as_str()).collect();
     stdlib::add_except(&mut modules, &mut packages, &mut sources, &mut diags, &replaced);

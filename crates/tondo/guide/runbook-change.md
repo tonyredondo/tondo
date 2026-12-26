@@ -127,7 +127,9 @@ test {"affected": "HEAD"}
 For a package that others import, `api_diff` with a commit says what its
 public API lost, changed and gained since then, with `breaks` for each change:
 whether who uses it may no longer compile. Another value of a default or of a
-constant does not break, though their program may do something else. A change
+constant does not break, though their program may do something else. Where a
+change shows the same text before and after, what it names is another type, or
+the type can no longer do what it could, as be a key of a `Map`. A change
 that only some targets have, as one in `watch_macos.to`, names them in
 `targets`.
 

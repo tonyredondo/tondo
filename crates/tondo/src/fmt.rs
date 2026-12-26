@@ -1722,7 +1722,7 @@ fn annotations(annotations: &[Annotation]) -> Doc {
     concat(parts)
 }
 
-fn item_span(item: &Item) -> Span {
+pub(crate) fn item_span(item: &Item) -> Span {
     match item {
         Item::Const(c) => c.span,
         Item::Fn(f) => f.span,

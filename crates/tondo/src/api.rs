@@ -493,20 +493,22 @@ pub fn render(source: &str, private: bool) -> String {
     if shown.is_empty() { String::new() } else { shown.join("\n\n") + "\n" }
 }
 
-/// A declaration as `render` shows it, and what `tondo api --diff` compares
-/// of it.
+/// A declaration as `render` shows it, which of the file's it is, and what
+/// `tondo api --diff` compares of its text.
 pub struct Shown {
     pub text: String,
+    pub item: usize,
     pub contract: Contract,
 }
 
 /// A declaration without its comments and with no regard to its lines: the
 /// tokens of what it asks of who uses it, where `MAY` stands for what one may
-/// leave out, and the values it has there.
+/// leave out, and the values it has there. The tokens name no more than the
+/// text does: they are compared only where `crate::apimodel` has nothing.
 #[derive(PartialEq)]
 pub struct Contract {
     tokens: Vec<String>,
-    values: Vec<Vec<String>>,
+    pub values: Vec<Vec<String>>,
 }
 
 /// What stands in a contract for a default, for the body of a trait's method
@@ -623,7 +625,7 @@ pub fn render_each(source: &str, private: bool) -> Vec<Shown> {
         .collect();
     let mut out: Vec<Shown> = Vec::new();
     let mut previous = base;
-    for item in &module.items {
+    for (index, item) in module.items.iter().enumerate() {
         let (public, span) = match item {
             ast::Item::Fn(f) => (f.public, f.span),
             ast::Item::Type(t) => (t.public, t.span),
@@ -713,7 +715,7 @@ pub fn render_each(source: &str, private: bool) -> Vec<Shown> {
         for (alias, name) in &aliases {
             text = renamed(&text, alias, name);
         }
-        out.push(Shown { text, contract });
+        out.push(Shown { text, item: index, contract });
     }
     out
 }

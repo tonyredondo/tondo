@@ -101,6 +101,9 @@ pub struct Index {
     /// it (16.13), in the order of the source: where the declaration of each
     /// ends, and the bound to write there, as `: Send`.
     pub needs: Vec<(u32, String)>,
+    /// When asked for, what each public declaration of the package is to who
+    /// uses it, by where it starts, but for those that name what is not there.
+    pub public: Option<HashMap<u32, crate::apimodel::Declared>>,
     keys: HashMap<Key, usize>,
 }
 

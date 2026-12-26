@@ -1273,6 +1273,14 @@ export function apiMarks(changes: ApiChange[]): { file: string; line: number; te
   });
 }
 
+/** What a comparison of the public API says in all, with what it could not
+ *  compare, which `tondo` writes on standard error. */
+export function apiSummary(changed: number, removed: { name: string }[], notes: string): string {
+  const gone = removed.map((item) => item.name).join(', ');
+  const said = gone ? `Removed: ${gone}.` : 'Nothing was removed.';
+  return [`${changed} declarations changed. ${said}`, ...notes.split('\n').filter((line) => line.trim())].join('\n');
+}
+
 /** A failure of `tondo dump group --json`. */
 export interface Failure {
   count: number;

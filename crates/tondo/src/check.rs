@@ -22,6 +22,7 @@ mod owners;
 mod patterns;
 mod plugins;
 mod program;
+mod public;
 mod reach;
 pub(crate) use reach::{each_expr, each_in, expr_until};
 mod routes;
@@ -56,13 +57,17 @@ pub fn check<'a>(
 }
 
 /// Checks a program and records, for an editor, every declaration and
-/// every name that refers to one.
+/// every name that refers to one; with `public`, only what
+/// `Index::public` asks for besides.
 pub fn check_indexed<'a>(
     module: &'a ast::Module,
     sources: &'a SourceMap,
     diags: &'a mut Diagnostics,
+    public: bool,
 ) -> (Option<hir::Program>, crate::index::Index) {
-    let (program, index) = check_with(module, sources, diags, false, Some(crate::index::Index::default()));
+    let mut index = crate::index::Index::default();
+    index.public = public.then(HashMap::new);
+    let (program, index) = check_with(module, sources, diags, false, Some(index));
     (program, index.unwrap_or_default())
 }
 
@@ -77,13 +82,14 @@ fn check_with<'a>(
     // program that has none does without.
     let deprecated = deprecated_names(module);
     let asked = index.is_some();
+    let editor = index.as_ref().is_some_and(|index| index.public.is_none());
     let mut index = index.or_else(|| (!deprecated.is_empty()).then(crate::index::Index::default));
     if let Some(index) = &mut index {
         index.links = module.links.clone();
     }
     // An editor, and a test of the standard library, see every body.
     let every_body =
-        asked || ["TONDO_CHECK_STD", "TONDO_STD_WARNINGS"].iter().any(|name| std::env::var_os(name).is_some());
+        editor || ["TONDO_CHECK_STD", "TONDO_STD_WARNINGS"].iter().any(|name| std::env::var_os(name).is_some());
     let mut checker = Checker {
         index,
         every_body,

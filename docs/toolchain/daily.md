@@ -258,10 +258,11 @@ who uses it may no longer compile. A default that came, or another value of a
 default or of a constant, is shown as changed and breaks nobody, though a
 program that relies on the value may do something else. It compares every
 target the package runs on, and a change that only some have, as one of
-`watch_macos.to`, names them: `changed app.name on macOS`. It reads the
-code as it is written: it does not see another target of a private alias, a
-type of the same name from another module, or what a private field takes from
-its record, as `==`.
+`watch_macos.to`, names them: `changed app.name on macOS`. It compares what
+the compiler resolved, so another target of a private alias, a type of the
+same name from another module and what a private field takes from its record,
+as `==`, are changes too, although the text may read the same. What it cannot
+compare, as a dependency that changed, it says on standard error.
 `tondo guide` is the language on a few pages, a topic at a time, and
 [the standard library](../std/README.md) has all of `tondo api` as pages.
 
