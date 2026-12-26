@@ -115,8 +115,6 @@ static LOG: Mutex<Log> = Mutex::new(Log {
 /// for the end of a replay does not take: a copy of the process, as a
 /// checkpoint is, may be made meanwhile, and would have it locked for good.
 static GOING: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
-/// A write counted in `Log::printing` is in the recording.
-static PRINTED: std::sync::Condvar = std::sync::Condvar::new();
 
 fn log() -> std::sync::MutexGuard<'static, Log> {
     LOG.lock().unwrap_or_else(|e| e.into_inner())
@@ -724,8 +722,11 @@ pub(crate) fn cut(status: i32, delivers: bool) -> bool {
         if from.elapsed() >= most {
             break;
         }
-        let pace = std::time::Duration::from_millis(10);
-        log = PRINTED.wait_timeout(log, pace).unwrap_or_else(|e| e.into_inner()).0;
+        drop(log);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        // Another that ends the run may have begun to write it, for good.
+        let Some(again) = log_at_the_end() else { return true };
+        log = again;
     }
     if log.cut {
         return false;
@@ -865,7 +866,6 @@ impl Drop for Printing {
         let _outside = Outside::enter();
         GOING[self.at].fetch_sub(u32::from(self.going), Ordering::SeqCst);
         log().printing -= 1;
-        PRINTED.notify_all();
     }
 }
 

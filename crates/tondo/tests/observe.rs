@@ -8660,7 +8660,7 @@ static void waits(int seconds) {
 static ssize_t held(writes *real, int file, const void *bytes, size_t count) {
     static int stored;
     const char *when = getenv(\"HOLDS\");
-    int stores = when && (*when == 's' || *when == 'f');
+    int stores = when && (*when == 's' || *when == 'f' || *when == 'p');
     if (when && *when == 'l' && file > 2 && count == 4 && !stored++) {
         ssize_t written = real(file, bytes, count);
         waits(1);
@@ -8675,7 +8675,7 @@ static ssize_t held(writes *real, int file, const void *bytes, size_t count) {
     if (!when || file != 1 || count != 5 || memcmp(bytes, \"held\\n\", 5)) return real(file, bytes, count);
     ssize_t written = *when == 'b' ? 0 : real(file, bytes, count);
     real(2, \"holds\\n\", 6);
-    if (!stores) waits(*when == 'l' ? 8 : 3);
+    if (!stores || *when == 'p') waits(*when == 'l' || *when == 'p' ? 8 : 3);
     return *when == 'b' ? real(file, bytes, count) : written;
 }
 
@@ -8877,12 +8877,15 @@ fn a_signal_more_ends_a_run_whose_recording_waits() {
         ("quit", &[libc::SIGQUIT], true, false),
         ("early", two, false, false),
         ("unread", two, true, true),
+        // Both threads that end the run wait for the print when the write begins.
+        ("print", two, true, false),
     ];
     std::thread::scope(|scope| {
         for (name, first, goes_on, unread) in runs {
             let dir = &dir;
             scope.spawn(move || {
-                let (mut run, mut says) = starts_held(dir, "TONDO_RT_RECORD", "forever", name);
+                let holds = if name == "print" { "print, then forever" } else { "forever" };
+                let (mut run, mut says) = starts_held(dir, "TONDO_RT_RECORD", holds, name);
                 for &signal in first {
                     asks(&run, signal);
                 }
