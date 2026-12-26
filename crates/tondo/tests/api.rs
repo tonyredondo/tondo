@@ -913,6 +913,40 @@ fn another_package_of_the_same_name_changes_no_type() {
     assert!(changed.iter().all(|line| out.contains(line)), "{out}");
 }
 
+/// The version compared with is in a worktree of its own, which goes also when
+/// a signal ends the comparison.
+#[cfg(unix)]
+#[test]
+fn a_signal_leaves_no_worktree() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-signal");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (lib, temporary) = (dir.join("lib"), dir.join("tmp"));
+    std::fs::create_dir_all(&temporary).unwrap();
+    write(lib.join("tondo.toml"), "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n");
+    write(lib.join("src/options/options.to"), "import std.http\n\npub fn go(request: http.Request): Int {\n    1\n}\n");
+    commit(&lib);
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["api", "--diff", "HEAD"])
+            .current_dir(&lib)
+            .env("TMPDIR", &temporary)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // Git has written the project there: the comparison goes on.
+        let made =
+            || std::fs::read_dir(&temporary).unwrap().flatten().find(|one| one.path().join("tondo.toml").exists());
+        common::until("the worktree", made);
+        assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+        let status = child.wait().unwrap();
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(signal), "{status}");
+        assert_eq!(std::fs::read_dir(&temporary).unwrap().count(), 0, "{signal}");
+        let listed = common::command("git").args(["worktree", "list"]).current_dir(&lib).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&listed.stdout).lines().count(), 1, "{signal}");
+    }
+}
+
 /// A body that starts to need a feature of the processor asks it of who calls
 /// the function, and nothing written says so (toolchain 7.8).
 #[test]

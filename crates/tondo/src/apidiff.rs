@@ -348,6 +348,9 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
     let (mut removed, mut changed, mut added) = (Changes::default(), Changes::default(), Changes::default());
     let (mut wrong, mut notes) = (None, BTreeSet::new());
     for (targets, new, old) in &groups {
+        if worktree.asked_to_end() {
+            break;
+        }
         let (now, before, errors) =
             crate::driver::for_target(targets[0], || both(new.then_some(root), old.then_some(&project)))?;
         wrong = wrong.or(errors);

@@ -9,6 +9,7 @@
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let ran = Command::new("git").args(args).current_dir(dir).output().map_err(|e| format!("cannot run git: {e}"))?;
@@ -27,6 +28,15 @@ enum Verdict {
     Unknown,
 }
 
+/// The signal that asked `tondo` to end while it has a worktree.
+static ENDING: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn ending(signal: libc::c_int) {
+    ENDING.store(signal, Ordering::SeqCst);
+    // A second one ends it there and then.
+    unsafe { libc::signal(signal, libc::SIG_DFL) };
+}
+
 /// A worktree that goes away with its value.
 pub(crate) struct Worktree {
     repository: PathBuf,
@@ -43,9 +53,18 @@ impl Worktree {
         let inside = root.strip_prefix(&top).unwrap_or(Path::new("")).to_path_buf();
         let dir = std::env::temp_dir().join(format!("tondo-worktree-{}", std::process::id()));
         let shown = dir.to_string_lossy().into_owned();
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            unsafe { libc::signal(signal, ending as *const () as libc::sighandler_t) };
+        }
         git(&top, &["worktree", "add", "--quiet", "--detach", &shown, rev])?;
         let project = dir.join(&inside);
         Ok((Worktree { repository: top, dir }, project))
+    }
+
+    /// Whether a signal asked `tondo` to end, as it does once the worktree
+    /// has gone: whoever works in it stops.
+    pub(crate) fn asked_to_end(&self) -> bool {
+        ENDING.load(Ordering::SeqCst) != 0
     }
 }
 
@@ -53,6 +72,13 @@ impl Drop for Worktree {
     fn drop(&mut self) {
         let dir = self.dir.to_string_lossy().into_owned();
         let _ = git(&self.repository, &["worktree", "remove", "--force", &dir]);
+        if self.asked_to_end() {
+            let signal = ENDING.load(Ordering::SeqCst);
+            unsafe {
+                libc::signal(signal, libc::SIG_DFL);
+                libc::raise(signal);
+            }
+        }
     }
 }
 
