@@ -144,12 +144,18 @@ pub(super) fn show(glue: Show, address: usize) -> String {
 /// runs meanwhile passes its probes.
 pub(super) fn shown_here(glue: Show, address: usize) -> String {
     let _showing = Showing::enter();
-    let mut builder = crate::Builder::new(0);
-    unsafe { glue.call(&mut builder, address as *const u8) };
-    let text = builder.finish();
-    let shown = String::from_utf8_lossy(unsafe { str_bytes(&text) }).into_owned();
-    unsafe { crate::tondo_rt_str_release(text) };
-    shown
+    let text = || {
+        let mut builder = crate::Builder::new(0);
+        unsafe { glue.call(&mut builder, address as *const u8) };
+        let text = builder.finish();
+        let shown = String::from_utf8_lossy(unsafe { str_bytes(&text) }).into_owned();
+        unsafe { crate::tondo_rt_str_release(text) };
+        shown
+    };
+    match VIEWED.load(Ordering::Relaxed) {
+        true => crate::panics::viewed(text),
+        false => text(),
+    }
 }
 
 /// Code the debugger runs to inspect a value must pass its probes, even

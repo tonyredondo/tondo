@@ -14075,6 +14075,58 @@ fn debugger_steps_over_a_call_that_panics() {
     assert!(text.contains("failed: true"), "{text}");
 }
 
+const FAILING_VIEW: &str = r#"import std.console
+import std.debug
+
+type Seen = { value: Int }
+
+impl debug.View[String] for Seen {
+    fn view(self): String {
+        if self.value < 0 {
+            panic("no view of {self.value}")
+        }
+        "seen {self.value}"
+    }
+}
+
+fn work(n: Int): Int {
+    let all = [Seen { value: 1 }, Seen { value: n }, Seen { value: 3 }]
+    console.println("at {n} of {all.length()}")
+    n * 2
+}
+
+fn main() {
+    match recover { work(-7) } {
+        ok(doubled) => console.println("made {doubled}")
+        err(crash) => console.println("crashed: {crash.message}")
+    }
+}
+"#;
+
+/// A view that panics as the debugger shows its value ends the program with its
+/// report, and does not go to a `recover` that the program runs.
+#[test]
+fn debugger_shows_a_view_that_panics() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-failing-view");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("failing.to"), FAILING_VIEW).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "failing.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let script = "break failing.to:17\ncontinue\nlocals\ncontinue\n";
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let (text, told) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(told.contains("panic[P0008]: explicit-panic: no view of -7\n --> failing.to:9:13"), "{told}");
+    assert!(!told.contains("SIGSEGV") && !text.contains("crashed"), "{text}\n{told}");
+}
+
 /// A breakpoint that captures gives the stack and the bindings where its
 /// condition holds, and the program goes on.
 #[test]

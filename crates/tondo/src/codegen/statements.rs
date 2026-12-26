@@ -812,7 +812,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 Val::Scalar(self.e.fb.ins().iconst(types::I8, 0))
             }
             Rvalue::Unwinding | Rvalue::UnwindingOwn => {
-                let reasons = self.attention();
+                let reasons = self.e.attention();
                 let (ask, done) = (self.e.fb.create_block(), self.e.fb.create_block());
                 let answer = self.e.fb.append_block_param(done, types::I8);
                 let none = self.e.fb.ins().iconst(types::I8, 0);
@@ -826,7 +826,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             }
             Rvalue::Cancelled(stops) => {
                 // Without a reason to ask the runtime, nearly always, no call.
-                let reasons = self.attention();
+                let reasons = self.e.attention();
                 let (ask, done) = (self.e.fb.create_block(), self.e.fb.create_block());
                 let answer = self.e.fb.append_block_param(done, types::I8);
                 let none = self.e.fb.ins().iconst(types::I8, 0);

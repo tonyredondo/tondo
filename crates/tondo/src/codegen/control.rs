@@ -118,7 +118,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             self.e.fb.ins().jump(otherwise, &[]);
             return;
         }
-        let reasons = self.attention();
+        let reasons = self.e.attention();
         let ask = self.e.fb.create_block();
         self.e.fb.ins().brif(reasons, ask, &[], otherwise, &[]);
         self.e.fb.set_cold_block(ask);
@@ -147,7 +147,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             self.e.call_rt(Rt::Checkpoint, &[]);
             return;
         }
-        let reasons = self.attention();
+        let reasons = self.e.attention();
         let id = self.e.cg.checkpoint_asks();
         let asks = self.e.global(id);
         let address = self.e.fb.ins().symbol_value(POINTER, asks);
@@ -160,15 +160,6 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         self.e.call_rt(Rt::Checkpoint, &[]);
         self.e.fb.ins().jump(done, &[]);
         self.e.fb.switch_to_block(done);
-    }
-
-    /// The reasons the runtime has to be asked, as the flag of attention
-    /// holds them now.
-    pub(super) fn attention(&mut self) -> ir::Value {
-        let id = self.e.cg.attention();
-        let attention = self.e.global(id);
-        let address = self.e.fb.ins().symbol_value(POINTER, attention);
-        self.e.fb.ins().load(types::I32, flags(), address, 0)
     }
 
     pub(super) fn terminator(&mut self, terminator: &Terminator) {

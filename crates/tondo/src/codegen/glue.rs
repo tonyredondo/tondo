@@ -165,6 +165,8 @@ pub(super) fn define_glue(
             let size = e.cg.layout(shown).size.max(8);
             let slot = e.fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, 3));
             let at = e.fb.ins().stack_addr(POINTER, slot, 0);
+            // A view that panics gives nothing to show.
+            let before = e.cg.recovers().then(|| e.unless_unwinding());
             let viewed = match e.cg.class(shown) {
                 Class::Memory => {
                     call_body(e.cg, &mut e.fb, view, &[&[at][..], &args].concat());
@@ -181,8 +183,13 @@ pub(super) fn define_glue(
                     Val::Zero
                 }
             };
+            let after = e.cg.recovers().then(|| e.unless_unwinding());
             e.call_glue(Glue::Show, shown, &[params[0], at]);
             e.refcount(shown, viewed, true);
+            for panicked in [before, after].into_iter().flatten() {
+                e.fb.ins().jump(panicked, &[]);
+                e.fb.switch_to_block(panicked);
+            }
             e.fb.ins().return_(&[]);
         }
         (Glue::Show | Glue::ShowRaw, _) => {

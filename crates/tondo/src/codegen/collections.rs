@@ -115,7 +115,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 let display = self.e.glue_address(self.e.display_glue(element), element);
                 let region = self.region_or_null();
                 self.e.call_rt(Rt::SbJoin, &[builder, array, size, display, separator, region]);
-                Val::Scalar(self.e.call_rt(Rt::SbFinish, &[builder]).unwrap())
+                let runs = self.e.runs_display(element);
+                Val::Scalar(self.e.finish_shown(builder, runs))
             }
             ArrayOp::NativeOrder | ArrayOp::SortedNatively => {
                 let element = self.e.cg.types().repr(element_of(self.operand_ty(&operands[0])));

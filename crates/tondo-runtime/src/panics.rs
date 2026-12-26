@@ -149,6 +149,25 @@ pub(crate) struct Panic {
     pub context: Vec<(String, String)>,
 }
 
+/// The `@log` fields for the report of a panic of the running task. That panic
+/// is the task's: one of a field's `Display` meanwhile is told as suppressed,
+/// and the report has no fields.
+fn logged() -> Vec<(String, String)> {
+    // Where nothing stops a panic, the one of the `Display` ends the program.
+    if !recoverable(8) {
+        return crate::contexts::shown(false);
+    }
+    let shown = evaluated(|| {
+        let fields = crate::contexts::shown(false);
+        match task().and_then(|task| task.unwinding.as_ref()) {
+            Some(record) if record.deadline.is_none() => record.print(false, true),
+            _ => {}
+        }
+        Ok(fields)
+    });
+    shown.unwrap_or_default()
+}
+
 impl Panic {
     /// The panic that `code` of the language raises with `message`, and
     /// what the program staged for it: its own code and its data. A code
@@ -159,7 +178,7 @@ impl Panic {
         if let Some((code, location, _)) = staged.resumed {
             let number = code.strip_prefix('P').and_then(|c| c.parse::<u32>().ok());
             let given = number.is_none_or(|n| n == 8 || n == 17);
-            let (name, data, context) = (number.map(crate::panic_name), staged.data, crate::contexts::shown(false));
+            let (name, data, context) = (number.map(crate::panic_name), staged.data, logged());
             return Panic { code, name, message, data, given, location, context };
         }
         let mut given = !staged.data.is_empty() && !staged.language;
@@ -174,7 +193,7 @@ impl Panic {
             }
             None => (format!("P{code:04}"), Some(name)),
         };
-        Panic { code, name, message, data, given, location, context: crate::contexts::shown(false) }
+        Panic { code, name, message, data, given, location, context: logged() }
     }
 
     /// The report's lines after the first: the location, and the fields of
@@ -807,6 +826,24 @@ pub(crate) fn evaluated<T>(evaluate: impl FnOnce() -> Result<T, String>) -> Resu
     match evaluated_failed(task, before) {
         Some(why) => Err(why),
         None => said,
+    }
+}
+
+/// What `show` gives, which runs a `debug.View` of the program for the debugger.
+/// A view that panics ends the program (14.42 of the library), also where the
+/// task runs a `recover`, which is not around the view.
+pub(crate) fn viewed<T>(show: impl FnOnce() -> T) -> T {
+    let Some(task) = task().filter(|_| recoverable(8)) else { return show() };
+    let before = evaluates(task);
+    let shown = show();
+    let panicked = task.unwinding.take_if(|record| record.deadline.is_none());
+    if panicked.is_some() {
+        crate::tasks::attend(false);
+    }
+    evaluated_failed(task, before);
+    match panicked {
+        Some(record) => end_with(record),
+        None => shown,
     }
 }
 
@@ -1512,7 +1549,7 @@ pub unsafe extern "C" fn tondo_rt_panic_report(
     let stack = format!("\n{}", text(stack).trim_start_matches('\n'));
     let number = code.strip_prefix('P').and_then(|c| c.parse::<u32>().ok());
     // Its data shows, with what the report adds, as which request it was.
-    let (name, context) = (number.map(crate::panic_name), crate::contexts::shown(false));
+    let (name, context) = (number.map(crate::panic_name), logged());
     let panic = Panic { code, name, message, data: staged.data, given: true, location, context };
     let frames = frames_of(&stack);
     Record::new(panic, frames, stack).print(true, false);

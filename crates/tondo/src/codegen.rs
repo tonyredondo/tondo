@@ -516,6 +516,7 @@ fn generate(program: &Program, bodies: &[Body], sources: &SourceMap, options: Op
         live: None,
         current: 0,
         takes_osr: bodies.iter().map(|body| body.osr.is_some()).collect(),
+        recovers: crate::lower::recovers(bodies),
         forwarders: HashMap::new(),
         pending_forwarders: Vec::new(),
         coverage: None,
@@ -946,6 +947,8 @@ struct Codegen<'a> {
     current: usize,
     /// Which bodies take a live build's hidden parameter.
     takes_osr: Vec<bool>,
+    /// Whether a panic may unwind in the program (`lower::recovers`).
+    recovers: bool,
     /// In a live build, what closures call their bodies through.
     forwarders: HashMap<FnId, FuncId>,
     pending_forwarders: Vec<(FnId, FuncId)>,
@@ -1801,6 +1804,9 @@ trait Gen<'t> {
     fn function_signature(&self, id: FuncId) -> ir::Signature;
     /// In a live build, the table of slots and a function's slot.
     fn live(&self) -> bool;
+    /// Whether a panic may unwind: a call of the program's code may then come
+    /// back with nothing.
+    fn recovers(&self) -> bool;
     fn slot_of(&self, id: FnId) -> Option<(DataId, u32)>;
     /// The number a patch's debugger sites start from.
     fn site_base(&self) -> u32;
@@ -1958,6 +1964,9 @@ impl<'t> Gen<'t> for Codegen<'t> {
     }
     fn live(&self) -> bool {
         self.live.is_some()
+    }
+    fn recovers(&self) -> bool {
+        self.recovers || self.live.is_some()
     }
     fn contexts(&self) -> Option<&[(u32, Vec<u32>)]> {
         self.live.as_ref().map(|live| &live.contexts[..])
@@ -2864,6 +2873,46 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         }
     }
 
+    /// The reasons the runtime has to be asked, as the flag of attention
+    /// holds them now.
+    fn attention(&mut self) -> ir::Value {
+        let id = self.cg.attention();
+        let attention = self.global(id);
+        let address = self.fb.ins().symbol_value(POINTER, attention);
+        self.fb.ins().load(types::I32, flags(), address, 0)
+    }
+
+    /// Goes on where no panic unwinds the task, and gives the block for where
+    /// one does. What calls the program's code by itself, as the text of an
+    /// array does for each element, looks here before each call: after one that
+    /// panicked it runs no more of that code (language 15.9).
+    fn unless_unwinding(&mut self) -> ir::Block {
+        let (go, next) = (self.fb.create_block(), self.fb.create_block());
+        if !self.cg.live() {
+            let reasons = self.attention();
+            let ask = self.fb.create_block();
+            self.fb.ins().brif(reasons, ask, &[], go, &[]);
+            self.fb.set_cold_block(ask);
+            self.fb.switch_to_block(ask);
+        }
+        let unwinds = self.call_rt(Rt::UnwindingOwn, &[]).unwrap();
+        self.fb.ins().brif(unwinds, next, &[], go, &[]);
+        self.fb.switch_to_block(go);
+        next
+    }
+
+    /// Whether the text of a value of `ty` may be written by the program's code.
+    fn runs_display(&self, ty: Ty) -> bool {
+        self.cg.display().contains_key(&ty) || !crate::lower::plain(self.cg.types(), ty)
+    }
+
+    /// The text that `builder` holds; none when a part of it that the program's
+    /// code writes, as `runs` says it may have, panicked.
+    fn finish_shown(&mut self, builder: ir::Value, runs: bool) -> ir::Value {
+        let rt = if runs && self.cg.recovers() { Rt::SbFinishShown } else { Rt::SbFinish };
+        self.call_rt(rt, &[builder]).unwrap()
+    }
+
     fn append_display(&mut self, builder: ir::Value, ty: Ty, value: Val) {
         if self.shows_parts(ty) {
             // Through its glue, which a part that holds the type again
@@ -2895,10 +2944,20 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
                 Val::Scalar(v) | Val::Memory(v) => vec![v],
                 Val::Zero => Vec::new(),
             };
+            let next = self.cg.recovers().then(|| self.unless_unwinding());
             let call = call_body(self.cg, &mut self.fb, id, &args);
             let text = self.fb.inst_results(call)[0];
-            self.call_rt(Rt::SbStr, &[builder, text]);
-            self.call_rt(Rt::StrRelease, &[text]);
+            match next {
+                Some(next) => {
+                    self.call_rt(Rt::SbShown, &[builder, text]);
+                    self.fb.ins().jump(next, &[]);
+                    self.fb.switch_to_block(next);
+                }
+                None => {
+                    self.call_rt(Rt::SbStr, &[builder, text]);
+                    self.call_rt(Rt::StrRelease, &[text]);
+                }
+            }
             return;
         }
         let types = self.cg.types();
@@ -3519,7 +3578,7 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
             let room = self.fb.ins().iconst(types::I64, 32);
             self.call_rt(Rt::SbStart, &[builder, room]);
             self.append_display(builder, ty, value);
-            return self.call_rt(Rt::SbFinish, &[builder]).unwrap();
+            return self.finish_shown(builder, true);
         }
         let types = self.cg.types();
         let repr = types.repr(ty);

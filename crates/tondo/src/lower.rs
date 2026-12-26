@@ -84,11 +84,7 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
     let held = crate::verify::holders(&plain, &program.types);
     let waits = waiting(&plain, &program.types, held, live);
     // A program with a `recover` unwinds to it from any panic (15.9).
-    let recovering = plain.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(|s| {
-        matches!(s, Statement::Assign(_, r, _)
-            if matches!(**r, Rvalue::Call(hir::Callee::Std(hir::StdFn::RecoverEnter | hir::StdFn::WithinEnter), _)))
-    });
-    let recovering = recovering || live;
+    let recovering = recovers(&plain) || live;
     // What the program writes or reads by events is marked in the plain bodies.
     let asks = waits.any() || !program.by_events.is_empty();
     let mut bodies = match !asks && !recovering {
@@ -100,6 +96,15 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
         bodies[clone.0 as usize].widest = true;
     }
     bodies
+}
+
+/// Whether a panic may unwind in a program: it has a `recover`, or a `within`,
+/// whose deadline unwinds as one.
+pub fn recovers(bodies: &[Body]) -> bool {
+    bodies.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(|s| {
+        matches!(s, Statement::Assign(_, r, _)
+            if matches!(**r, Rvalue::Call(hir::Callee::Std(hir::StdFn::RecoverEnter | hir::StdFn::WithinEnter), _)))
+    })
 }
 
 /// Drops the checks for a panic after statements the optimizations made
@@ -360,7 +365,6 @@ pub(crate) fn may_panic(types: &Types, place_ty: &dyn Fn(&Place) -> Ty, statemen
                             | hir::StdFn::LimitEnter
                             | hir::StdFn::LimitLeave
                             | hir::StdFn::ContextGet(_)
-                            | hir::StdFn::ContextSet(..)
                             | hir::StdFn::ContextRestore
                             | hir::StdFn::RecoverEnd
                             | hir::StdFn::RecoverLeave
@@ -432,7 +436,7 @@ fn rooted(mut expr: &hir::Expr, local: LocalId) -> bool {
 }
 
 /// Whether a value of `ty` is written into a text by no code of the program.
-fn plain(types: &Types, ty: Ty) -> bool {
+pub(crate) fn plain(types: &Types, ty: Ty) -> bool {
     matches!(
         types.kind(types.repr(ty)),
         TyKind::String | TyKind::Int(_) | TyKind::Byte | TyKind::Float(_) | TyKind::Bool | TyKind::Char

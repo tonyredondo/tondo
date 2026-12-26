@@ -665,6 +665,18 @@ pub unsafe extern "C" fn tondo_rt_sb_str(b: *mut Builder, s: *const Str) {
     }
 }
 
+/// Appends the text that a type's own `Display` gave, and lets go of it: in a
+/// program with a `recover`, where one that panicked gives none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_sb_shown(b: *mut Builder, s: *mut Str) {
+    if !s.is_null() {
+        unsafe {
+            tondo_rt_sb_str(b, s);
+            tondo_rt_str_release(s);
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_sb_i64(b: *mut Builder, value: i64) {
     let mut digits = [0; 20];
@@ -808,6 +820,19 @@ pub unsafe extern "C" fn tondo_rt_sb_quoted(b: *mut Builder, s: *const Str) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_sb_finish(b: *mut Builder) -> *mut Str {
     unsafe { b.read() }.finish()
+}
+
+/// The string the builder built, or none, and nothing left of it, when a
+/// `Display` that wrote a part of it panicked: the task unwinds to a `recover`,
+/// on whose way no one lets go of what this statement did not give.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_sb_finish_shown(b: *mut Builder) -> *mut Str {
+    let text = unsafe { b.read() }.finish();
+    if crate::panics::unwinds() {
+        unsafe { tondo_rt_str_release(text) };
+        return std::ptr::null_mut();
+    }
+    text
 }
 
 #[cfg(test)]

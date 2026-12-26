@@ -55,6 +55,7 @@ pub(super) struct Shared<'s, 't> {
     loans: &'s [Vec<bool>],
     functions: &'s [FuncId],
     takes_osr: &'s [bool],
+    recovers: bool,
     /// Each function declared so far: its signature and whether it is in
     /// the object; and each data object: whether it is, and is thread-local.
     declared: HashMap<FuncId, (ir::Signature, bool)>,
@@ -97,6 +98,7 @@ impl<'s, 't> Shared<'s, 't> {
             loans: &cg.loans,
             functions: &cg.functions,
             takes_osr: &cg.takes_osr,
+            recovers: Gen::recovers(cg),
             declared,
             data,
             live: cg.live.as_ref().map(|live| (live.slots, &live.slot_of[..], Gen::site_base(cg))),
@@ -265,6 +267,9 @@ impl<'t> Gen<'t> for Worker<'_, '_, 't> {
     }
     fn live(&self) -> bool {
         self.shared.live.is_some()
+    }
+    fn recovers(&self) -> bool {
+        self.shared.recovers
     }
     fn slot_of(&self, id: FnId) -> Option<(DataId, u32)> {
         self.shared.live.map(|(slots, slot_of, _)| (slots, slot_of[id.0 as usize]))

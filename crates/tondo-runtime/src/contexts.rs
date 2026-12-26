@@ -406,8 +406,8 @@ unsafe fn fields(entry: &Entry, slot: *mut RefHeader, set: u64, origin: Option<A
 }
 
 /// The names and texts of the fields of the running task's contexts marked
-/// `@log`, or `@label`, that do not have their initial values. A `Display`
-/// that panics while they are shown shows none.
+/// `@log`, or `@label`, that do not have their initial values: none when a
+/// `Display` of theirs panicked, from which the task then unwinds.
 pub(crate) fn shown(label: bool) -> Vec<(String, String)> {
     thread_local! {
         static SHOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -425,6 +425,10 @@ pub(crate) fn shown(label: bool) -> Vec<(String, String)> {
     for entry in entries() {
         let Some(show) = (if label { entry.label } else { entry.log }) else { continue };
         let text = unsafe { show.call(std::ptr::null()) };
+        if text.is_null() {
+            out.clear();
+            break;
+        }
         let mut parts = unsafe { super::str_bytes(&text) }.split(|&b| b == 0);
         while let (Some(name), Some(value)) = (parts.next(), parts.next()) {
             out.push((String::from_utf8_lossy(name).into_owned(), String::from_utf8_lossy(value).into_owned()));
@@ -606,6 +610,13 @@ pub unsafe extern "C" fn tondo_rt_context_set(
     // Its labels, which the new values give.
     if registry().labelled {
         let labels = shown(true);
+        // The `with` does not begin: the contexts are again what they were, and
+        // the panic goes on from there.
+        if super::panics::unwinds() {
+            held.0 = saved;
+            unsafe { release(made) };
+            return std::ptr::null_mut();
+        }
         unsafe { (*made).labels = labels };
         super::labels::refresh();
     }

@@ -286,7 +286,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 }
             }
         }
-        let built = self.e.call_rt(Rt::SbFinish, &[builder]).unwrap();
+        let runs = pieces.iter().any(|piece| matches!(piece, Piece::Value(_, ty) if self.e.runs_display(*ty)));
+        let built = self.e.finish_shown(builder, runs);
         if let Some((adopted, text)) = released {
             let (release, next) = (self.e.fb.create_block(), self.e.fb.create_block());
             self.e.fb.ins().brif(adopted, next, &[], release, &[]);

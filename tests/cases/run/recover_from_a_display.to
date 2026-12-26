@@ -1,0 +1,411 @@
+// A `Display` of the program that panics where a text that holds its value is
+// made: the panic is the one that `"{cell}"` alone gives, at the same place,
+// and the `recover` around has it, whatever holds the value and whoever makes
+// the text. No other element is shown after it, and nothing of what was made
+// until then is left. So do the program's other functions that the library's
+// call: an order, a sum, an encoder, a closure.
+
+import std.console
+import std.diagnostics
+import std.format
+import std.json
+import std.log
+import std.reflect
+import std.serialization
+import std.sync
+import std.yaml
+
+// Shows as its number, and one that is negative panics.
+pub type Cell = {
+    value: Int
+}
+
+impl Display for Cell {
+    fn display(self): String {
+        if self.value < 0 {
+            panic("no text for {self.value}")
+        }
+        "cell {self.value}"
+    }
+}
+
+impl serialization.Encode for Cell {
+    fn encode[S: serialization.Sink](self, out: S) {
+        out.text("{self}")
+    }
+}
+
+impl Ordered for Cell {
+    fn compare(self, other: Cell): Int {
+        if self.value < 0 or other.value < 0 {
+            panic("no order")
+        }
+        self.value - other.value
+    }
+}
+
+impl Additive for Cell {
+    fn zero(): Self {
+        Cell { value: 0 }
+    }
+
+    fn plus(self, other: Self): Self {
+        if other.value < 0 {
+            panic("no sum")
+        }
+        Cell { value: self.value + other.value }
+    }
+
+    fn minus(self, other: Self): Self {
+        Cell { value: self.value - other.value }
+    }
+}
+
+type Row = {
+    name: String
+    cell: Cell
+}
+
+enum Shape {
+    Empty
+    Held(Cell)
+}
+
+// Says that it is shown.
+type Told = {
+    value: Int
+}
+
+impl Display for Told {
+    fn display(self): String {
+        console.println("  shows {self.value}")
+        "{Cell { value: self.value }}"
+    }
+}
+
+context Request = {
+    @log
+    cell: Cell? = none
+}
+
+context Marked = {
+    @label
+    cell: Cell? = none
+}
+
+fn shows[T: Display](value: T): String {
+    "<{value}>"
+}
+
+fn bad(): Cell {
+    Cell { value: -7 }
+}
+
+fn good(n: Int): Cell {
+    Cell { value: n }
+}
+
+fn fails(): Int ! Cell {
+    fail bad()
+}
+
+fn tried(name: String, run: fn(): String) {
+    match recover { run() } {
+        ok(text) => console.println("{name}: gives {text}")
+        err(crash) => console.println(
+            "{name}: {crash.message} at {crash.location.split("/").last() ?? ""}",
+        )
+    }
+}
+
+// Every type whose text holds that of another.
+fn values(cells: Array[Cell]) {
+    tried("alone", () => "{bad()}")
+    tried("between others", () => "a {good(1)} b {bad()} c {good(3)}")
+    tried("array", () => "{cells}")
+    tried("array.display()", () => cells.display())
+    tried("array of arrays", () => "{[[good(1)], [bad()], [good(3)]]}")
+    tried(
+        "deque",
+        () {
+            var held = Deque[Cell]()
+            held.push(good(1))
+            held.push(bad())
+            "{held}"
+        },
+    )
+    tried(
+        "map",
+        () {
+            let held: Map[String, Cell] = ["a": good(1), "b": bad(), "c": good(3)]
+            "{held}"
+        },
+    )
+    tried(
+        "map's key",
+        () {
+            let held: Map[Cell, Int] = [good(1): 1, bad(): 2, good(3): 3]
+            "{held}"
+        },
+    )
+    tried(
+        "set",
+        () {
+            var held = Set[Cell]()
+            held.insert(good(1))
+            held.insert(bad())
+            "{held}"
+        },
+    )
+    tried("some", () => "{some(bad())}")
+    tried(
+        "ok",
+        () {
+            let got: Cell ! String = ok(bad())
+            "{got}"
+        },
+    )
+    tried("err", () => "{fails()}")
+    tried("tuple", () => "{(1, bad(), good(3))}")
+    tried(
+        "union",
+        () {
+            let held: Int | Cell = bad()
+            "{held}"
+        },
+    )
+    tried("record", () => "{Row { name: "a", cell: bad() }}")
+    tried("enum", () => "{Shape.Held(bad())}")
+    tried(
+        "array of records",
+        () => "{[Row { name: "a", cell: bad() }, Row { name: "b", cell: good(1) }]}",
+    )
+    tried("generic", () => shows(cells))
+    tried(
+        "elements after it",
+        () => "{[1, -1, 3].map(n => Told { value: n })} {[Told { value: 4 }]}",
+    )
+}
+
+// Every function that makes such a text, or is given one.
+fn made(cells: Array[Cell]) {
+    tried("join", () => cells.join(", "))
+    tried("joins", () => "{[cells.join(", ")].join("; ")}")
+    tried("format.apply", () => "{format.apply(cells, ">40") ?? "no"}")
+    tried(
+        "format.Builder",
+        () {
+            var out = format.Builder()
+            out.add("a")
+            let got = recover { out.add(cells) }
+            console.println("  {got.isErr()}, and it has {out.text()}")
+            out.add(cells)
+            "no"
+        },
+    )
+    tried(
+        "a binding keeps its text",
+        () {
+            var text = "before"
+            let got =
+                recover {
+                    text = "{text}{cells}"
+                }
+            "{text}, {got.isErr()}"
+        },
+    )
+    tried(
+        "assert",
+        () {
+            assert(cells == [good(1)])
+            "no"
+        },
+    )
+    tried(
+        "assert's message",
+        () {
+            assert(cells == [good(1)], "{cells}")
+            "no"
+        },
+    )
+    tried("panic", () => panic("{cells}"))
+    tried(
+        "println",
+        () {
+            console.println("{cells}")
+            "no"
+        },
+    )
+    tried(
+        "log",
+        () {
+            log.info("told", ["cells": "{cells}"])
+            "no"
+        },
+    )
+    tried("json", () => json.encode(cells) ?? "no")
+    tried("yaml", () => yaml.encode(cells))
+    tried("reflect", () => "{[reflect.valueOf(bad())]}")
+    tried(
+        "a mutex's update",
+        () {
+            let held = sync.Mutex(cells)
+            let got = recover { held.update(all => all.push(good("{all}".length()))) }
+            "{got.isErr()}, and it has {held.get().length()}"
+        },
+    )
+    tried(
+        "a cleanup",
+        () {
+            defer {
+                console.println("{cells}")
+            }
+            "no"
+        },
+    )
+}
+
+// The fields of a context, which an event, a panic's report and a profile show.
+fn contexts() {
+    tried(
+        "@log in an event",
+        () {
+            with Request { cell: bad() }
+            log.info("told")
+            "no"
+        },
+    )
+    tried(
+        "@log in a panic's report",
+        () {
+            with Request { cell: bad() }
+            panic("its own")
+        },
+    )
+    tried(
+        "@label",
+        () {
+            with Marked { cell: bad() }
+            "no"
+        },
+    )
+    tried("@label after it", () => "{Marked.cell.isSome()}")
+}
+
+// The program's other functions.
+fn others(cells: Array[Cell]) {
+    tried("sorted", () => "{cells.sorted().length()}")
+    tried("max", () => "{cells.max().isSome()}")
+    tried("<", () => "{good(1) < bad()}")
+    tried("sum", () => "{cells.sum().value}")
+    tried("map(f)", () => "{cells.map(c => "{c}")}")
+    tried("sortedBy", () => "{cells.sortedBy(c => "{c}").length()}")
+    tried(
+        "sortedWith",
+        () => "{cells.sortedWith((a, b) => "{a}".length() - "{b}".length()).length()}",
+    )
+    tried("reduce", () => cells.reduce("", (text, c) => "{text}{c}"))
+    tried("keyedBy", () => "{cells.keyedBy(c => "{c}").length()}")
+    tried(
+        "retain",
+        () {
+            var kept = cells
+            kept.retain(c => "{c}" != "")
+            "no"
+        },
+    )
+    tried(
+        "mapValues",
+        () {
+            let held: Map[String, Cell] = ["a": good(1), "b": bad()]
+            "{held.mapValues(c => "{c}")}"
+        },
+    )
+}
+
+fn objects(): Int {
+    diagnostics
+        .metrics()
+        .find(metric => metric.name == "memory.objects")
+        .map(metric => metric.value) ??
+        -1
+}
+
+fn main() {
+    let cells = [good(1), bad(), good(3)]
+    values(cells)
+    made(cells)
+    contexts()
+    others(cells)
+
+    let before = objects()
+    for n in 0..100 {
+        _ = recover { "{cells}" }
+        _ =
+            recover {
+                "a text that takes a block of the heap from its start, {n}: {[some(good(n)), some(bad())]}"
+            }
+        _ = recover { cells.join(", a separator that takes a block of the heap") }
+        _ = recover { "{["a": good(n), "b": bad()]}" }
+        _ =
+            recover {
+                with Marked { cell: bad() }
+            }
+    }
+    console.println("{objects() - before} objects left")
+}
+
+// expect-stdout: alone: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: between others: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: array: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: array.display(): no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: array of arrays: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: deque: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: map: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: map's key: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: set: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: some: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: ok: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: err: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: tuple: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: union: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: record: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: enum: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: array of records: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: generic: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout:   shows 1
+// expect-stdout:   shows -1
+// expect-stdout: elements after it: no text for -1 at recover_from_a_display.to:26:13
+// expect-stdout: join: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: joins: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: format.apply: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout:   true, and it has a
+// expect-stdout: format.Builder: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: a binding keeps its text: gives before, true
+// expect-stdout: assert: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: assert's message: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: panic: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: println: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: log: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: json: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: yaml: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: reflect: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: a mutex's update: gives true, and it has 3
+// expect-stdout: a cleanup: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: @log in an event: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: @log in a panic's report: its own at recover_from_a_display.to:282:13
+// expect-stdout: @label: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: @label after it: gives false
+// expect-stdout: sorted: no order at recover_from_a_display.to:41:13
+// expect-stdout: max: no order at recover_from_a_display.to:41:13
+// expect-stdout: <: no order at recover_from_a_display.to:41:13
+// expect-stdout: sum: no sum at recover_from_a_display.to:54:13
+// expect-stdout: map(f): no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: sortedBy: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: sortedWith: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: reduce: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: keyedBy: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: retain: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: mapValues: no text for -7 at recover_from_a_display.to:26:13
+// expect-stdout: 0 objects left
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: no text for -7

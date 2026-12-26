@@ -20975,3 +20975,43 @@ nothing.
 
 unix_socket_of_the_next.to has the three, closed twice and let go of late, and
 unix_socket_taken_as_the_program_ends.to the server of a program told to end.
+
+## A `Display` that panics gives no text
+
+Compiled code looks for a panic after each statement that may give one, and goes
+to the `recover`. The code the compiler makes for a type, as the one that writes a
+value of it into a text, and the runtime's loops over an array or a map call the
+program's `Display` in the middle of a statement, and did not look. With the panic
+recorded for a `recover`, `display` came back with nothing, and that nothing was
+written into the text: `recover { "{cells}" }` ended the program with a fault, for
+an array, a map, an optional, a record or any other type that holds the value,
+where `"{cell}"` alone gave the panic to the `recover`. So did `join`,
+`format.apply`, an `assert` that shows its sides, a field `@log` or `@label` of a
+context, and a `debug.View` that the debugger showed.
+
+All of them come to one call of the program's `Display`, and it is mended there.
+Before it, the code looks whether a panic unwinds the task, and then calls nothing:
+the loops go on to their end with the program's code run no more, and need no
+change. After it, a text that is not there is not written. Where the text is
+finished, one made while the task unwinds is let go of and none is given, which is
+what the way to the `recover` expects of a statement that did not end. The panic
+is the one of `"{cell}"`: the same message, place and stack.
+
+The compiler writes this only in a program where a panic may unwind, one with a
+`recover`, a `within` or a live build. In any other the panic ended the program
+inside `display`, and the code is the same as before.
+
+A panic whose report shows the contexts' `@log` fields has their `Display` run
+while it is made. One that panics there does not take its place: it is told as
+suppressed, as one of a cleanup is, and the report goes without fields. A `with`
+whose `@label` panics does not begin. A view that panics as the debugger shows its
+value ends the program with its report, as the library says of it, also where the
+stopped task runs a `recover`: that one is around the program's code and not around
+what a tool runs.
+
+Refused:
+
+- **To look after each element in the runtime's loops.** Every program would pay
+  for it, those with no `recover` too, and each new loop would have to remember.
+- **To leave the array where the panic was and jump out of the loops.** Nothing in
+  the runtime unwinds: its frames are left by returning.
