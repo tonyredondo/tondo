@@ -323,13 +323,35 @@ pub(crate) fn via(command: &str, name: &str) -> Result<Program, String> {
     let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
     let mut to_relay = theirs.try_clone().map_err(|e| e.to_string())?;
     let mut from_relay = theirs;
-    std::thread::spawn(move || passed(&mut to_relay, &mut input));
+    std::thread::spawn(move || {
+        fails_unread(&input);
+        passed(&mut to_relay, &mut input)
+    });
     std::thread::spawn(move || {
         passed(&mut output, &mut from_relay);
         let _ = from_relay.shutdown(std::net::Shutdown::Both);
         let _ = child.wait();
     });
     Ok(Program { pid: pid as u32, reader: BufReader::new(ours.try_clone().map_err(|e| e.to_string())?), writer: ours })
+}
+
+/// From now on, a write of this thread's to `pipe` once nobody reads it fails,
+/// and does not end this process by `SIGPIPE`: a relay may end at any time.
+/// macOS sends that signal to the process, but lets a pipe send none.
+fn fails_unread(pipe: &std::process::ChildStdin) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use std::os::fd::AsRawFd;
+        libc::fcntl(pipe.as_raw_fd(), libc::F_SETNOSIGPIPE, 1);
+    }
+    #[cfg(not(target_os = "macos"))]
+    unsafe {
+        let _ = pipe;
+        let mut only: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut only);
+        libc::sigaddset(&mut only, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &only, std::ptr::null_mut());
+    }
 }
 
 /// `tondo relay <pid|name>`: joins its standard input and output to a
@@ -548,6 +570,8 @@ fn silent(error: &std::io::Error) -> bool {
 /// said, and one more Ctrl-C ends the wait.
 #[derive(Default)]
 struct Wait {
+    /// When it ends by itself, if that was said by then.
+    until: Option<std::time::Instant>,
     /// How many reads in a row had nothing.
     silent: u32,
     /// How many times Ctrl-C had come when that was said.
@@ -556,7 +580,10 @@ struct Wait {
 
 impl Wait {
     fn over(&self) -> bool {
-        self.told.is_some_and(|told| INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) > told)
+        self.told.is_some_and(|told| {
+            INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) > told
+                || self.until.is_some_and(|until| std::time::Instant::now() >= until)
+        })
     }
 
     fn silence(&mut self) {
@@ -576,6 +603,34 @@ pub(crate) fn say(text: &str) {
         let _ = std::io::stderr().write_all(text.as_bytes());
         libc::signal(libc::SIGPIPE, before);
     }
+}
+
+/// Why a trace's connection ended with no word of the program's end, and a new
+/// connection to the program where it runs on, which only its answer says: one
+/// that a signal ends closes its sockets one after another, and may still take a
+/// connection when the trace's is gone. No program closes one that asks and
+/// listens, so an end with no answer is the program's; but not through
+/// `--via`, whose command ends by itself too.
+fn let_go(pid: u32, wait: &mut Wait) -> (&'static str, Option<Program>) {
+    use std::io::ErrorKind::{ConnectionRefused, ConnectionReset, InvalidInput};
+    let (connected, ended) = match VIA.get() {
+        Some(command) => (via(command, &pid.to_string()).ok(), false),
+        None => match Program::connect(pid) {
+            Ok(program) => (Some(program), true),
+            // macOS refuses to set the timeout of one that closed meanwhile, as
+            // invalid. A socket that is not there may have been removed.
+            Err(e) => (None, matches!(e.kind(), ConnectionRefused | ConnectionReset | InvalidInput) || !alive(pid)),
+        },
+    };
+    if let Some(mut program) = connected
+        && program.answer("info", wait).is_some()
+    {
+        return ("the program let the trace go, as nobody read it for a second", Some(program));
+    }
+    if ended && !wait.over() {
+        return ("the program ended before it said all of it", None);
+    }
+    ("the program's connection ended, and it has not answered since", None)
 }
 
 /// Has a program record what it does for this trace: its `info`, and its
@@ -739,15 +794,17 @@ pub(crate) fn record(
             Err(_) => break,
         }
     }
-    // One that ended takes no other connection.
-    let mut other = (cut && !wait.over()).then(|| connect(&program.pid.to_string()));
-    let cut = other.as_ref().map(|other| match other {
-        Ok(_) => "the program let the trace go, as nobody read it for a second",
-        Err(_) => "the program ended before it said all of it",
-    });
+    let (cut, mut other) = if cut && !wait.over() {
+        // What it is asked later is waited for as long as it takes, and so is this.
+        let until = duration.filter(|_| ask.is_none()).and_then(|duration| started_at.checked_add(duration));
+        let (why, other) = let_go(program.pid, &mut Wait { until, ..Wait::default() });
+        (Some(why), other)
+    } else {
+        (None, None)
+    };
     // It answers what it is asked without its trace too: when the trace was to
     // end, unless it ends first.
-    if let (Some(Ok(other)), Some(request), false) = (&mut other, ask, stopping) {
+    if let (Some(other), Some(request), false) = (&mut other, ask, stopping) {
         while !stopping && other.runs() {
             stopping = over();
         }

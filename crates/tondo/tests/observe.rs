@@ -9417,8 +9417,8 @@ fn a_trace_that_the_program_let_go_ends() {
     // runs once for each connection.
     let ran = |name: &str, first: &str, then: &str, stop: &str, command: &[&str]| {
         let answers = format!(
-            r#"echo '{{"relay":7}}'
-{first}
+            r#"{first}
+echo '{{"relay":7}}'
 while read -r asked; do
     case $asked in
     info) echo '{{"pid":7,"program":"/far","arguments":[]}}' ;;
@@ -9466,8 +9466,13 @@ done
     let told: Value = serde_json::from_str(&told).unwrap();
     assert!(told["samples"] == 1 && told["duration_ms"].as_u64() >= Some(1000), "{told} {said}");
     assert!(!said.contains("cut"), "{said}");
-    let (well, told, said) = ran("ends", "[ -e ended ] && exit; : > ended", &gone, ":", &profile);
-    assert!(!well && (told + &said).contains("and gave no answer about its memory, so there is no profile"), "{said}");
+    // It reads nothing any more when it is asked whether the program runs.
+    let ends = r#"if [ -e ended ]; then exec <&-; echo '{"relay":7}'; exit; fi; : > ended"#;
+    let (well, told, said) = ran("ends", ends, &gone, ":", &profile);
+    // That its command reaches it no more is not said to be the program's end.
+    let why = "it has not answered since, and gave no answer about its memory, so there is no profile";
+    let all = told + &said;
+    assert!(!well && all.contains(why), "{all}");
 }
 
 /// Of a program that a signal ends in the middle of its trace, it says that it
@@ -9480,6 +9485,110 @@ fn a_trace_of_a_program_that_is_killed_says_so() {
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(said.contains("this trace is cut short: the program ended before it said all of it"), "{said}");
     assert!(said.contains("the program ended by signal 9 (SIGKILL)") && !said.contains("let the trace go"), "{said}");
+}
+
+/// The connection of a trace that `tondo trace` began of a process, which the
+/// test answers in its place.
+struct Begun {
+    stream: std::os::unix::net::UnixStream,
+    listener: std::os::unix::net::UnixListener,
+    socket: PathBuf,
+    tool: u32,
+    errors: BufReader<std::process::ChildStderr>,
+    said: String,
+}
+
+impl Begun {
+    /// Ends the trace's connection, and takes the one that the tool makes then.
+    fn again(&mut self) -> std::os::unix::net::UnixStream {
+        self.stream.shutdown(std::net::Shutdown::Both).unwrap();
+        self.listener.accept().unwrap().0
+    }
+
+    /// Until the tool says that it waits for an answer, or ends.
+    fn waited_for(&mut self) {
+        while !self.said.contains("the program has not answered yet") {
+            if self.errors.read_line(&mut self.said).unwrap() == 0 {
+                return;
+            }
+        }
+    }
+}
+
+/// Answers what a tool asks on `stream`, if it asks anything.
+fn answers(stream: &std::os::unix::net::UnixStream, answer: &str) {
+    if BufReader::new(stream).read_line(&mut String::new()).is_ok_and(|read| read > 0) {
+        let _ = writeln!(&mut &*stream, "{answer}");
+    }
+}
+
+const STANDS: &str = r#"{"pid":7,"program":"/stands","arguments":[]}"#;
+
+/// Whether a program whose trace ended with no word of its end runs on is what
+/// it answers then: one that is ending may take a connection still, and one
+/// that runs may take long to answer. With no answer, only the end of that
+/// connection is the program's.
+#[test]
+fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
+    use std::os::unix::fs::DirBuilderExt;
+    let served = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() }));
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&served).unwrap();
+    // What it says of a process that runs all the while.
+    let said = |name: &str, arguments: &[&str], then: &dyn Fn(&mut Begun)| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("trace-no-word-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut process = common::command("sleep").arg("1000").spawn().unwrap();
+        let socket = served.join(process.id().to_string());
+        let _ = std::fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let mut tool = common::command(env!("CARGO_BIN_EXE_tondo"));
+        tool.args(["trace", &process.id().to_string(), "--output", "of"]).args(arguments).current_dir(&dir);
+        let mut tool = tool.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let errors = BufReader::new(tool.stderr.take().unwrap());
+        let (stream, _) = listener.accept().unwrap();
+        answers(&stream, STANDS);
+        answers(&stream, r#"{"tracing":true,"clock":0}"#);
+        let mut begun = Begun { stream, listener, socket, tool: tool.id(), errors, said: String::new() };
+        then(&mut begun);
+        let ran = common::ended(tool, "a trace that ended with no word");
+        begun.errors.read_to_string(&mut begun.said).unwrap();
+        let _ = std::fs::remove_file(&begun.socket);
+        process.kill().unwrap();
+        process.wait().unwrap();
+        assert!(ran.status.success(), "{name}: {}", begun.said);
+        begun.said
+    };
+    let (ended, runs) =
+        ("cut short: the program ended before it said all of it", "cut short: the program let the trace go");
+    let unknown = "cut short: the program's connection ended, and it has not answered since";
+    let ending = said("ending", &[], &|begun| drop(begun.again()));
+    assert!(ending.contains(ended), "{ending}");
+    let late = said("late", &[], &|begun| {
+        let stream = begun.again();
+        begun.waited_for();
+        answers(&stream, STANDS);
+    });
+    assert!(late.contains(runs), "{late}");
+    // Neither, of one that does not answer when a Ctrl-C or the trace's time
+    // ends the wait, or whose socket was removed.
+    let left = said("left", &[], &|begun| {
+        let _stream = begun.again();
+        begun.waited_for();
+        signal(begun.tool as i32, libc::SIGINT);
+        begun.errors.read_to_string(&mut begun.said).unwrap();
+    });
+    assert!(left.contains(unknown), "{left}");
+    let timed = said("timed", &["--duration", "1"], &|begun| {
+        let _stream = begun.again();
+        begun.errors.read_to_string(&mut begun.said).unwrap();
+    });
+    assert!(timed.contains("has not answered yet") && timed.contains(unknown), "{timed}");
+    let removed = said("removed", &[], &|begun| {
+        std::fs::remove_file(&begun.socket).unwrap();
+        begun.stream.shutdown(std::net::Shutdown::Both).unwrap();
+    });
+    assert!(removed.contains(unknown), "{removed}");
 }
 
 /// A program that a trace started and that let the trace go runs on, and ends
@@ -9510,13 +9619,16 @@ fn a_program_that_let_its_trace_go_ends_when_it_was_to() {
         writeln!(&stream, r#"{{"pid":7,"program":"/stands","arguments":[]}}"#).unwrap();
         assert_eq!(asked.next().unwrap().unwrap(), "trace");
         writeln!(&stream, r#"{{"tracing":true,"clock":0}}"#).unwrap();
+        stream.shutdown(std::net::Shutdown::Both).unwrap();
+        answers(&listener.accept().unwrap().0, STANDS);
     });
     let mut tool = common::command(env!("CARGO_BIN_EXE_tondo"));
     tool.args(["trace", "--duration", "1", "--output", "of", "--", "./stands"]).current_dir(&dir);
     let tool = tool.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     let ran = common::ended(tool, "a trace whose program runs on");
     let said = String::from_utf8_lossy(&ran.stderr);
-    assert!(ran.status.success() && said.contains("this trace is cut short"), "{}: {said}", ran.status);
+    let why = "this trace is cut short: the program let the trace go";
+    assert!(ran.status.success() && said.contains(why), "{}: {said}", ran.status);
     answering.join().unwrap();
     let process = std::fs::read_to_string(dir.join("process")).unwrap().trim().parse().unwrap();
     std::fs::remove_file(served.join(format!("{process}"))).unwrap();
