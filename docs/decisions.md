@@ -17411,13 +17411,13 @@ does not count while a write that the recording gave is still to be shown.
 - Whoever does not want to wait for that disk sends one more `SIGINT` or `SIGTERM`,
   once the run ends at one. The handler keeps when the last came, as the thread
   that reads them may be the one that is held: then the timer of the cleanups ends
-  the run, once their five seconds are over. It ends the wait for a recording that
-  another thread is writing and no other: the lock is tried before the signals are
-  looked at, as it is free while the end waits for a print. A `SIGQUIT` does not
-  count as one more, as it may only ask for a dump. It starts a timer of its own,
-  which ends the run only if the thread that reads the signals is held as it writes
-  the recording: the end is that thread's otherwise, however late, as it then says
-  where the tasks are.
+  the run, once their five seconds are over. It ends the wait for a write of the
+  recording that began before it, and no other: one that came sooner, as the end
+  waited for a print, says nothing of a write that is late by a second. A `SIGQUIT`
+  does not count as one more, as it may only ask for a dump. It starts a timer of
+  its own, which ends the run only if the thread that reads the signals is held as
+  it writes the recording: the end is that thread's otherwise, however late, as it
+  then says where the tasks are.
 - Whoever comes second, as a second signal once the time of the cleanups
   ended the run, gives the first a second to end the process, which a handler
   of C's in `exit` may hold for good, and then ends it with the status that the

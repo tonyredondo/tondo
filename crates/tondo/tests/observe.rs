@@ -8121,6 +8121,11 @@ static ssize_t held(writes *real, int file, const void *bytes, size_t count) {
     static int stored;
     const char *when = getenv(\"HOLDS\");
     int stores = when && (*when == 's' || *when == 'f');
+    if (when && *when == 'l' && file > 2 && count == 4 && !stored++) {
+        ssize_t written = real(file, bytes, count);
+        waits(1);
+        return written;
+    }
     if (stores && file > 2 && count == 4 && !stored++) {
         ssize_t written = real(file, bytes, count);
         real(2, \"stores\\n\", 7);
@@ -8288,8 +8293,9 @@ fn a_quit_says_where_the_tasks_are_after_a_late_write() {
     });
 }
 
-/// One more signal, while the end of a run waits for its last write, ends no other
-/// wait: nobody writes the recording then, and it is whole.
+/// One more signal, while the end of a run waits for its last print, asks nothing of
+/// the recording: nobody writes it then, and it is whole though its own write takes a
+/// second later on.
 #[test]
 fn a_signal_more_loses_no_recording_that_nobody_writes() {
     let Some(dir) = held_writer("late-more") else { return };

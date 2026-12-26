@@ -70,14 +70,16 @@ pub(crate) fn pending() -> bool {
 }
 
 /// Whether another signal asked for the end of a recorded run after the one it
-/// began to end at, or after `since` with none, and not together with it. The
-/// thread that reads them may be the one that is held, and never read it.
-pub(crate) fn asked_again(since: u64) -> bool {
+/// began to end at, or after `since` with none, and not together with it; and after
+/// the write that is waited for began, at `writes`, as one before it asked for nothing
+/// of that write. The thread that reads them may be the one that is held, and never
+/// read it.
+pub(crate) fn asked_again(since: u64, writes: u64) -> bool {
     let from = match ENDED_AT.load(Ordering::SeqCst) {
         0 => since,
         ended => ended.min(since),
     };
-    ASKED.load(Ordering::SeqCst) > from + TOGETHER
+    ASKED.load(Ordering::SeqCst) > (from + TOGETHER).max(writes)
 }
 
 /// Keeps a signal of a recorded run for the worker's next turn, and says

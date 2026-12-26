@@ -738,15 +738,18 @@ pub(crate) fn cut_by_another() -> bool {
     }
 }
 
+/// When the write of the recording that is under way began, as `tasks::nanos` says; past
+/// every moment while there is none.
+static STORES: AtomicU64 = AtomicU64::new(u64::MAX);
+
 /// How long the end of a run waits for what another thread does in a moment.
 pub(crate) const SOON: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The recording, for the end of the run. Another thread may be writing it to
 /// its file, which the end of the process would cut: it waits for a slow disk or
 /// a busy machine as for a write of the program's, but not once another signal
-/// asks for the end. That ends no wait of who has the recording for a print, so one
-/// that nobody writes is taken whatever was asked. Without it, says that the recording
-/// is not whole, once.
+/// asks for the end while it is written. Without it, says that the recording is not
+/// whole, once.
 fn log_at_the_end() -> Option<std::sync::MutexGuard<'static, Log>> {
     // It reads the clock, which is not the program's.
     let _outside = Outside::enter();
@@ -756,7 +759,7 @@ fn log_at_the_end() -> Option<std::sync::MutexGuard<'static, Log>> {
         if log.is_some() {
             return log;
         }
-        if from.elapsed() >= STUCK || crate::signals::asked_again(since) {
+        if from.elapsed() >= STUCK || crate::signals::asked_again(since, STORES.load(Ordering::SeqCst)) {
             break;
         }
     }

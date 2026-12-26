@@ -260,11 +260,13 @@ pub(super) fn store_in(log: &mut Log, compressed: bool) {
     let Log { file, buffer, .. } = log;
     if let Some(file) = file.as_mut().filter(|_| !buffer.is_empty()) {
         let _outside = Outside::enter();
+        STORES.store(crate::tasks::nanos(), Ordering::SeqCst);
         let packed = compressed.then(|| packed(buffer)).flatten().filter(|packed| packed.len() < buffer.len());
         let stored = packed.as_ref().unwrap_or(buffer);
         let _ = file.write_all(&(buffer.len() as u32).to_le_bytes());
         let _ = file.write_all(&(stored.len() as u32).to_le_bytes());
         let _ = file.write_all(stored);
+        STORES.store(u64::MAX, Ordering::SeqCst);
         buffer.clear();
     }
 }
