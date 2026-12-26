@@ -1683,8 +1683,8 @@ fn importing_testing(text: &str) -> String {
     if text.lines().any(|line| line.trim() == "import std.testing") {
         return text.to_string();
     }
-    let opening: usize = text.lines().take_while(|line| line.starts_with("//!")).map(|line| line.len() + 1).sum();
-    let (head, rest) = text.split_at(opening.min(text.len()));
+    let opening: usize = text.split_inclusive('\n').take_while(|line| line.starts_with("//!")).map(str::len).sum();
+    let (head, rest) = text.split_at(opening);
     let gap = match rest.trim_start().starts_with("import ") {
         true => "",
         false => "\n",
@@ -4509,6 +4509,18 @@ fn object_text(object: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The import goes after the whole of the documentation that opens a file,
+    /// whichever way its lines end.
+    #[test]
+    fn an_import_goes_after_the_documentation() {
+        for end in ["\n", "\r\n"] {
+            let documentation = format!("//! Tests{end}//! of{end}//! ñandúé{end}");
+            let rest = format!("{end}test one {{{end}}}{end}");
+            let written = super::importing_testing(&format!("{documentation}{rest}"));
+            assert_eq!(written, format!("{documentation}import std.testing\n\n{rest}"));
+        }
+    }
+
     /// Programs that answer take nothing from the time to spare; the first
     /// that hang use it up, and those after them wait as long as each may.
     #[test]

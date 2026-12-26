@@ -3604,7 +3604,7 @@ impl Server {
         // it or run it later.
         let after = line_end + 1;
         let next = text[after.min(text.len())..].lines().position(|l| !l.trim().is_empty())?;
-        let next_start = after + text[after..].lines().take(next).map(|l| l.len() + 1).sum::<usize>();
+        let next_start = after + text[after..].split_inclusive('\n').take(next).map(str::len).sum::<usize>();
         let next_end = text[next_start..].find('\n').map_or(text.len(), |i| next_start + i);
         let use_at = (used.start - base) as usize;
         if use_at < next_start || use_at > next_end || !text[next_start..next_end].starts_with(&indent) {

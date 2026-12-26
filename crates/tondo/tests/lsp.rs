@@ -2509,6 +2509,25 @@ fn opens_a_file_with_a_percent_before_a_wide_character() {
     }
 }
 
+/// A binding read once, past a line with nothing, is written there instead
+/// whichever way the lines of the file end.
+#[test]
+fn inlines_a_binding_past_an_empty_line() {
+    let main = "fn main() {\n    let count = 1\n\n\n    _ = count + 1\n}\n";
+    let manifest = "[package]\nname = \"app\"\n";
+    for (name, main) in [("inline-lf", main.to_string()), ("inline-crlf", main.replace('\n', "\r\n"))] {
+        let dir = project(name, &[("tondo.toml", manifest), ("src/main.to", &main)]);
+        let mut editor = Editor::start();
+        let uri = editor.open(&dir.join("src/main.to"));
+        let here = json!({ "line": 1, "character": 8 });
+        let params = json!({ "textDocument": { "uri": uri }, "range": { "start": here, "end": here }, "context": { "diagnostics": [], "triggerKind": 1 } });
+        let found = editor.request("textDocument/codeAction", params);
+        let inline = found.as_array().unwrap().iter().find(|a| a["kind"] == "refactor.inline");
+        let inline = inline.unwrap_or_else(|| panic!("{name}: {found}"));
+        assert_eq!(inline["edit"]["changes"][&uri][1]["newText"], "1", "{name}: {inline}");
+    }
+}
+
 /// Every program of the cases in an editor: asked what an editor asks in
 /// places of it, and cut where writing it could have left it. The Nightly's:
 /// it takes minutes, and a server that ends loses all that is open.
