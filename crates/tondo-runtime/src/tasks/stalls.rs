@@ -366,7 +366,12 @@ fn stop(point: Point) {
         && held == point
         && HOLD_PASSES.fetch_add(1, Ordering::SeqCst) + 1 == pass
     {
-        hold(point);
+        match point {
+            // It stands there, as one that waits for memory to register one, or
+            // no dump would read the contexts of its task.
+            Point::Contexts => super::out_of_tondo(|| hold(point)),
+            _ => hold(point),
+        }
     }
     if !SEEDED.load(Ordering::Relaxed) {
         return;

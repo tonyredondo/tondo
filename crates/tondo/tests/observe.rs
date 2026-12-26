@@ -12327,8 +12327,9 @@ fn a_signal_before_main_starts_cancels_it() {
 
 /// A tool that looks at a program before it registered its contexts, which
 /// its main task does as it starts, finds none and changes nothing: the
-/// program reads them as ever, and a later look shows them. The main task is
-/// held there (`stalls::Point::Contexts`) until the first look came back.
+/// program reads them as ever, and a later look shows them. The main task
+/// stands there (`stalls::Point::Contexts`) until the first look came back, which
+/// reads its contexts, as it does of no task that may run.
 #[test]
 fn a_look_before_the_contexts_are_registered_keeps_none_from_the_program() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
