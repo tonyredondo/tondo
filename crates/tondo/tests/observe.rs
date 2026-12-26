@@ -1690,7 +1690,10 @@ int spoils(void) {
     uintptr_t size = sysconf(_SC_PAGESIZE);
     if (mprotect((void *)((uintptr_t)at & ~(size - 1)), size, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return 1;
     memcpy(at, refused, sizeof refused);
-    __builtin___clear_cache(at, at + sizeof refused);
+#if defined(__aarch64__)
+    // `__builtin___clear_cache` calls libgcc, which not every link has.
+    __asm__ volatile("dc cvau, %0\n dsb ish\n ic ivau, %0\n dsb ish\n isb" : : "r"(at) : "memory");
+#endif
     return 0;
 }
 "#;
