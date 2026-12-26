@@ -303,19 +303,25 @@ mod tests {
             assert!(!allowed, "the system lets the program count itself");
             return;
         };
-        let mut sum = 0u64;
-        for i in 0..1_000_000u64 {
-            sum = std::hint::black_box(sum.wrapping_add(i * i));
-        }
-        let [instructions, cycles, branches, ..] = counters.read();
-        assert!(instructions.unwrap() > 1_000_000.0 && cycles.unwrap() > 0.0, "{instructions:?} {cycles:?} {sum}");
+        let work = || {
+            for i in 0..1_000_000u64 {
+                std::hint::black_box(i * i);
+            }
+        };
+        work();
+        let [instructions, cycles, ..] = counters.read();
+        drop(counters);
+        assert!(instructions.unwrap() > 1_000_000.0 && cycles.unwrap() > 0.0, "{instructions:?} {cycles:?}");
+        // Those are of every thread, and so of the tests that run meanwhile, which
+        // only add to them: what bounds a count from above counts this one alone.
+        let branches = counted(linux::EVENTS[2], false, work);
         assert!(branches.is_none_or(|branches| branches < 1_000_000.0), "{branches:?}");
     }
 
-    /// What this thread's counter counts of `work`, or nothing where the
-    /// system does not open it.
-    fn counted(inherit: bool, work: impl FnOnce()) -> Option<f64> {
-        let file = linux::open(0, linux::EVENTS[0], inherit).ok()?;
+    /// What this thread's counter of `event` counts of `work`, or nothing where
+    /// the system does not open it.
+    fn counted(event: (u32, u64), inherit: bool, work: impl FnOnce()) -> Option<f64> {
+        let file = linux::open(0, event, inherit).ok()?;
         work();
         let count = linux::read(file);
         unsafe { libc::close(file) };
@@ -334,12 +340,13 @@ mod tests {
             let count = "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done";
             assert!(std::process::Command::new("sh").args(["-c", count]).status().unwrap().success());
         };
+        let counted = |inherit, work: &dyn Fn()| counted(linux::EVENTS[0], inherit, work);
         // Before Linux 5.13 there is no such counter.
-        let Some(with) = counted(true, thread) else { return };
+        let Some(with) = counted(true, &thread) else { return };
         assert!(with > 1_000_000.0, "{with}");
-        let without = counted(false, thread).unwrap();
+        let without = counted(false, &thread).unwrap();
         assert!(without < 1_000_000.0, "{without}");
-        let started = counted(true, process).unwrap();
+        let started = counted(true, &process).unwrap();
         assert!(started < 1_000_000.0, "{started}");
     }
 }
