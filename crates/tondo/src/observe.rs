@@ -1649,7 +1649,9 @@ pub fn redact(path: &std::path::Path, output: &std::path::Path) -> Result<(), St
             continue;
         };
         fields.retain(|key, _| OF_TASK.contains(&key.as_str()));
-        fields.insert("contexts".to_string(), json!([]));
+        if let Some(contexts) = fields.get_mut("contexts") {
+            *contexts = json!([]);
+        }
         if task["wait"].is_object() {
             task["wait"]["for"] = json!("a value");
         }
@@ -2725,7 +2727,7 @@ fn tasks(dump: &Value) -> Vec<Value> {
         out.push(json!({
             "id": task["id"], "runs": runs, "state": task["state"], "at": at, "cancelled": task["cancelled"],
             "stack": words(&task["stack"]), "spawned": words(&task["spawned"]), "locks": task["locks"],
-            "contexts": task.get("contexts").cloned().unwrap_or_else(|| json!([])),
+            "contexts": task["contexts"],
             "frames": frames, "wait": task["wait"], "woken": task["woken"], "wakes": wakes, "request": task["request"],
             "ready": task["ready"],
         }));
@@ -2759,6 +2761,9 @@ fn task_text(task: &Value, whole: bool) -> String {
     }
     if let Some(spawned) = task["spawned"].as_array().and_then(|s| s.iter().find_map(Value::as_str)) {
         out.push_str(&format!("  spawned at {spawned}\n"));
+    }
+    if task["locks"].is_null() {
+        out.push_str("  its locks and contexts were not read, as it may have run meanwhile\n");
     }
     for lock in task["locks"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         out.push_str(&format!("  holds a lock it took at {lock}\n"));

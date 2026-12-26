@@ -21271,9 +21271,16 @@ there; without it, the profile had whatever the memory held.
   give up as they did.
 - **A task that may run says so.** It is `runs`, with the stack its thread
   answered the signal with, or none, as before. Its locks and contexts, which a
-  running task changes and lets go of, are not read, and the dump's `stopped` is
-  still false. A task that calls C is taken for one that may run only if a thread
+  running task changes and lets go of, are not read: a dump has no `locks` nor
+  `contexts` for it, rather than empty ones, and `tondo dump` says so. The dump's
+  `stopped` is still false. A task that calls C is taken for one that may run only if a thread
   that ran on did not say which task it has, as C may have called the program back.
+- **A thread that never answers is asked five times.** One that C keeps from the
+  signal, as a library does with threads of its own, has a task with no frame at
+  each try, and there were a thousand, of 100 ms each. With the others standing
+  meanwhile, and at a crash, whose report has 30 s, the tries end at the fifth
+  with a thread that did not answer. Not at the first, as a busy machine may leave
+  a thread unrun for longer than one of them.
 - **When another stop does not end in time** nobody is held, and only the task
   that asks has its locks and contexts.
 - **A crash waits for nobody**, and takes no lock that it did not take before. It

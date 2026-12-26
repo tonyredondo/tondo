@@ -15984,6 +15984,102 @@ fn renamed(value: &Value, from: &str, to: &str) -> Value {
     }
 }
 
+/// A dump of a program that does not stop, one of whose threads keeps the signal
+/// that asks where it is from coming, as a library of C may, is there soon. It has
+/// the locks of a task that waits, and none, not an empty list, of one that may
+/// have run meanwhile: `tondo dump` says that they were not read.
+#[test]
+fn a_dump_says_whose_locks_it_did_not_read() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let program = "import std.console
+import std.ffi
+import std.sync
+
+extern fn sigemptyset(set: Pointer[UInt64]): ffi.CInt
+extern fn sigaddset(set: Pointer[UInt64], signal: ffi.CInt): ffi.CInt
+extern fn pthread_sigmask(how: ffi.CInt, set: Pointer[UInt64], old: Pointer[UInt64]?): ffi.CInt
+extern fn sleep(seconds: ffi.CUInt): ffi.CUInt
+
+context Run = {
+    over: sync.Atomic[Int] = sync.Atomic(0)
+}
+
+fn computes(began: Sender[Int]): Int {
+    unsafe {
+        let set = ffi.allocate[UInt64](16)
+        _ = sigemptyset(set)
+        _ = sigaddset(set, 27)
+        _ = pthread_sigmask(0, set, none)
+        ffi.free(set)
+    }
+    let over = Run.over
+    began.send(1)
+    var turns = 0
+    for over.load() == 0 {
+        turns += 1
+    }
+    turns
+}
+
+fn keeps(cell: sync.Mutex[Int], began: Sender[Int]) {
+    cell.update((_) {
+        began.send(1)
+        _ = unsafe { sleep(3600u32) }
+    })
+}
+
+fn main() {
+    let (begins, began) = channel[Int](2)
+    let computer = spawn computes(begins.copy())
+    let keeper = spawn keeps(sync.Mutex(0), begins)
+    _ = began.receive()
+    _ = began.receive()
+    console.println(\"ready\")
+    _ = console.flush()
+    _ = began.receive()
+    keeper.wait()
+    console.println(\"{computer.wait()}\")
+}
+";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dump-unread-locks");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("keeps.to"), program).unwrap();
+    let tondo_bin = env!("CARGO_BIN_EXE_tondo");
+    let built = common::command(tondo_bin).args(["build", "keeps.to", "--output", "keeps"]).current_dir(&dir).output();
+    let built = built.unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut child = Started::new(
+        common::command(dir.join("keeps")).env("TONDO_DIAGNOSTICS", "1").stdout(Stdio::piped()).spawn().unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    let path = dir.join("keeps.dump.json");
+    // It says that it began just before it calls C.
+    let dump = until("a dump with the task in C", || {
+        let asked = common::command(tondo_bin).args(["dump", &child.id().to_string(), "--output"]).arg(&path).output();
+        let asked = asked.unwrap();
+        assert!(asked.status.success(), "{}", String::from_utf8_lossy(&asked.stderr));
+        let dump: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        dump["tasks"].as_array().unwrap().iter().any(|task| task["state"] == "in C").then_some(dump)
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(dump["stopped"], false, "{dump}");
+    let of = |state: &str| dump["tasks"].as_array().unwrap().iter().find(|task| task["state"] == state).expect(state);
+    for state in ["in C", "runs"] {
+        let task = of(state);
+        assert!(task.get("locks").is_none() && task.get("contexts").is_none(), "{state}: {task}");
+    }
+    assert_eq!(of("waits")["locks"], json!([]), "{dump}");
+    let shown = common::command(tondo_bin).args(["dump", "read"]).arg(&path).arg("tasks").output().unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+    assert_eq!(shown.matches("its locks and contexts were not read").count(), 2, "{shown}");
+}
+
 /// A dump of a debug build stops a task that computes, without calling
 /// anything, at its next line, and has its bindings there, which `dump
 /// test --bench` makes a benchmark of.

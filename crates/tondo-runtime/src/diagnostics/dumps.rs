@@ -477,7 +477,14 @@ fn written(reason: &str, message: &str, gathered: Gathered) -> String {
     );
     for (index, task) in tasks.iter().enumerate() {
         let comma = if index == 0 { "" } else { "," };
-        let locks: Vec<String> = task.locks.iter().map(|l| quoted(l)).collect();
+        // Left out of a task that may have run meanwhile, as it was not read.
+        let kept = match task.still {
+            true => {
+                let locks: Vec<String> = task.locks.iter().map(|l| quoted(l)).collect();
+                format!(",\"locks\":[{}],\"contexts\":{}", locks.join(","), contexts[index])
+            }
+            false => String::new(),
+        };
         let serving = task.request.as_ref().filter(|_| values_shown());
         let serving = serving.map_or(String::new(), |request| format!(",\"request\":{}", quoted(request)));
         let wait = task.wait.as_ref().map_or(serving.clone(), |(text, on, object, ms)| {
@@ -509,15 +516,13 @@ fn written(reason: &str, message: &str, gathered: Gathered) -> String {
         let ready = ready.get(&task.id).map_or(String::new(), |at| format!(",\"ready\":{}", at.json()));
         let _ = write!(
             out,
-            "{comma}{{\"id\":{},\"main\":{},\"state\":\"{}\",\"cancelled\":{},\"stack\":{},\"spawned\":{},\"locks\":[{}],\"contexts\":{}{wait}{woken}{wakes}{ready}}}",
+            "{comma}{{\"id\":{},\"main\":{},\"state\":\"{}\",\"cancelled\":{},\"stack\":{},\"spawned\":{}{kept}{wait}{woken}{wakes}{ready}}}",
             task.id,
             task.main,
             task.state,
             task.cancelled,
             frames.list(&task.stack),
-            frames.list(&task.spawned),
-            locks.join(","),
-            contexts[index]
+            frames.list(&task.spawned)
         );
     }
     let (unread, unread_missing) = match unread {

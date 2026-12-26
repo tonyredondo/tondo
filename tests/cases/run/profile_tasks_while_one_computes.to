@@ -24,9 +24,10 @@ fn small(n: Int): Int {
     "text {n}".length()
 }
 
-/// Starts tasks that end at once, until told.
-fn starts(): Int {
-    var total = 0
+/// Starts tasks that end at once, until told, and says that it began.
+fn starts(began: Sender[Int]): Int {
+    var total = (spawn small(0)).wait()
+    began.send(1)
     for Run.over.load() == 0 {
         for n in 0..20 {
             total += (spawn small(n)).wait()
@@ -43,7 +44,12 @@ fn main() {
     let (tell, told) = channel[Int](1)
     let waiter = spawn waits(told)
     let computer = spawn computes()
-    let starters = [spawn starts(), spawn starts(), spawn starts()]
+    let (begins, began) = channel[Int](3)
+    let starters = [spawn starts(begins.copy()), spawn starts(begins.copy()), spawn starts(begins)]
+    // A slow machine may start none before the profiles are taken.
+    for _ in 0..3 {
+        _ = began.receive()
+    }
     // Until it is in its wait: it may not have run yet.
     for not profile.tasks().folded().contains("waits") {}
     var shown = 0
@@ -60,5 +66,7 @@ fn main() {
 }
 
 // expect-stdout: true, and the task that waits is in 10 of 10
+// `computes` keeps a worker until it is told, and `main` one while it takes profiles:
+// expect-env: TONDO_WORKERS=4
 // expect-no-replay: a recorded run has one worker, which the task that computes keeps
 // expect-no-schedule: one worker runs the tasks, and the task that computes keeps it

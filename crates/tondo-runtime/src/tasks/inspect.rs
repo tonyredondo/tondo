@@ -272,22 +272,29 @@ pub(crate) fn snapshot(here: Option<Vec<usize>>, others: Others) -> Vec<Shot> {
     // How long it waits for them is not the program's either.
     let _outside = crate::replay::Outside::enter();
     let mut tries = 0;
-    // One that did not answer in its time is not asked again while the others
-    // are held: they stand for no more than one such time.
-    let mut silent = Vec::new();
+    // A thread that does not answer, as one that C keeps from the signal, has a
+    // task with no frame in every try, each after the time an answer has, and
+    // the others may stand meanwhile. A few times are for one that a busy
+    // machine did not run: half a second at most, and what reading takes.
+    const SILENT: u32 = 5;
+    let mut silent = 0;
     loop {
-        let shots = snapshot_once(here.clone(), others, &mut silent);
-        let between = shots.iter().any(|shot| shot.state == "runs" && shot.stack.is_empty() && Some(shot.id) != me);
+        let (shots, unsaid) = snapshot_once(here.clone(), others);
+        silent += u32::from(unsaid);
+        // Bounds that the system does not tell are told at no other try.
+        let nowhere = |shot: &Shot| shot.state == "runs" && shot.stack.is_empty() && Some(shot.id) != me;
+        let between = shots.iter().any(|shot| nowhere(shot) && shot.unseen != Some(Unseen::Bounds));
         tries += 1;
-        if !between || tries >= 1000 || stopped_here() {
+        if !between || tries >= 1000 || silent >= SILENT || stopped_here() {
             return shots;
         }
         std::thread::sleep(std::time::Duration::from_micros(100));
     }
 }
 
-/// Every task and where it is, once.
-fn snapshot_once(here: Option<Vec<usize>>, kept: Others, silent: &mut Vec<*const Runner>) -> Vec<Shot> {
+/// Every task and where it is, once; and whether a thread that runs on did not
+/// say which task it runs.
+fn snapshot_once(here: Option<Vec<usize>>, kept: Others) -> (Vec<Shot>, bool) {
     let places = Places::now();
     let held = held_here();
     let me_runner = worker(|w| w.runner.get());
@@ -298,11 +305,8 @@ fn snapshot_once(here: Option<Vec<usize>>, kept: Others, silent: &mut Vec<*const
         .copied()
         .filter(|r| !places.stopped && Some(*r).map(|r| r as *const Runner) != me_runner.map(|r| r as *const Runner))
         .collect();
-    let asked: Vec<&Runner> = others.iter().copied().filter(|&r| !silent.contains(&(r as *const Runner))).collect();
-    let answers = ask_where(&asked);
-    // Those that run on and did not say which task they run.
-    let unsaid = others.iter().filter(|&&r| r.inside() && !answers.iter().any(|&(_, _, it)| std::ptr::eq(it, r)));
-    let unsaid: Vec<*const Runner> = unsaid.map(|&r| r as *const Runner).collect();
+    let answers = ask_where(&others);
+    let unsaid = others.iter().any(|&r| r.inside() && !answers.iter().any(|&(_, _, it)| std::ptr::eq(it, r)));
     let ready: std::collections::BTreeSet<usize> =
         queue().runnable.iter().copied().chain(waiting_next()).chain(waiting_local()).map(|t| t as usize).collect();
     let me = current();
@@ -368,7 +372,7 @@ fn snapshot_once(here: Option<Vec<usize>>, kept: Others, silent: &mut Vec<*const
                     || places.runner(task).is_some()
                     || match place {
                         Some(Place::Stands(_) | Place::Waits(_)) => true,
-                        Some(Place::InC(..)) => answered.is_none() && unsaid.is_empty(),
+                        Some(Place::InC(..)) => answered.is_none() && !unsaid,
                         None => false,
                     }
             };
@@ -405,7 +409,6 @@ fn snapshot_once(here: Option<Vec<usize>>, kept: Others, silent: &mut Vec<*const
         })
         .collect();
     drop(all);
-    *silent = if held { unsaid } else { Vec::new() };
     let waits = |id: u64, (kind, object, since): Blocked| {
         let (text, on) = crate::debugger::waits_on(kind, object)?;
         // With nobody held, as at a crash, it may have gone on meanwhile, and
@@ -414,7 +417,7 @@ fn snapshot_once(here: Option<Vec<usize>>, kept: Others, silent: &mut Vec<*const
         same.then(|| (text, on, object, millis().saturating_sub(since)))
     };
     let waited = |(shot, on): (Shot, Option<_>)| Shot { wait: on.and_then(|on| waits(shot.id, on)), ..shot };
-    shots.into_iter().map(waited).collect()
+    (shots.into_iter().map(waited).collect(), unsaid)
 }
 
 /// What a task is blocked on, its kind and the object, and since when.
@@ -711,9 +714,10 @@ pub(crate) fn staying() -> Vec<Staying> {
 pub(crate) fn waiting() -> Vec<(u64, &'static str, usize, (usize, usize))> {
     let ready: std::collections::BTreeSet<usize> =
         queue().runnable.iter().copied().chain(waiting_next()).chain(waiting_local()).map(|t| t as usize).collect();
-    let all: Vec<*mut Task> = tasks().iter().map(|&t| t as *mut Task).collect();
+    // While the set is locked no task in it is freed.
+    let all = tasks();
     let mut out = Vec::new();
-    for task in all {
+    for task in all.iter().map(|&t| t as *mut Task) {
         let state = match unsafe { (*task).state.load(Ordering::Acquire) } {
             PARKED => "waits",
             _ if ready.contains(&(task as usize)) => "ready",
