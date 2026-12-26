@@ -364,6 +364,7 @@ impl<'a> Checker<'a> {
             clones: HashMap::new(),
             by_events: std::mem::take(&mut self.by_events),
             views: HashMap::new(),
+            viewless: false,
             types: std::mem::take(&mut self.types),
             functions,
             main,

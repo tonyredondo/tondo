@@ -7,6 +7,7 @@ use crate::{ast, check, codegen, deps, hir, lower, modules, mono, parser, projec
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::Ordering::Relaxed;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 // The archives the compiler carries, compressed; each is written to the
@@ -1151,6 +1152,9 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
     let program = if diags.has_errors() { None } else { check::check(&module, &sources, &mut diags, meta) };
     drop(checking);
     let _monomorphizing = crate::times::part("mono");
+    // The debugger stops a debug build, and a logpoint shows the values of one
+    // that leaves it a place.
+    let views = root != Root::Checked && (DEBUG.load(Relaxed) || logpoints && !NO_LOGPOINTS.load(Relaxed));
     let program = program.and_then(|program| {
         // A test build has every function of the project that is not
         // generic, so that coverage counts those no test calls (testing
@@ -1164,7 +1168,7 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
             .map(|i| hir::FnId(i as u32))
             .filter(|&id| own(&program.functions[id.0 as usize]) && !program.unchecked.contains(&id))
             .collect();
-        mono::monomorphize_with(program, &roots, &mut diags)
+        mono::monomorphize_with(program, &roots, views, &mut diags)
     });
     drop_dependency_warnings(&mut diags, &sources, &dependencies);
     diags.sort(&sources);
@@ -1589,6 +1593,7 @@ pub fn object_counting(
     fuzz: bool,
 ) -> Result<(Vec<u8>, Vec<codegen::Counted>), String> {
     let program = analysis.program.as_ref().expect("object_counting() requires a checked program");
+    debug_assert!(!(debug && program.viewless), "`set_debug` comes before the analysis of a debug build");
     let cpu = cpu(analysis, target)?;
     let bodies = lower::lower(program, false, debug, None);
     let mut counted = Vec::new();
@@ -1617,6 +1622,7 @@ pub fn compile(
 ) -> Result<Vec<u8>, String> {
     let program = analysis.program.as_ref().expect("object() requires a checked program");
     let debug = debug || live.is_some();
+    debug_assert!(!(debug && program.viewless), "`set_debug` comes before the analysis of a debug build");
     let cpu = cpu(analysis, target)?;
     let lowering = crate::times::part("lower");
     let mut bodies = lower::lower(program, live.is_some(), debug, live.as_ref().map(|build| &build.catch_ups));
@@ -3765,6 +3771,15 @@ static NO_LOGPOINTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// `--no-logpoints` asks.
 pub fn set_no_logpoints() {
     NO_LOGPOINTS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether what this command analyzes is for a debug build.
+static DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says whether what is analyzed from here on is for a debug build, which has
+/// the views of `debug.View` whatever its logpoints.
+pub fn set_debug(debug: bool) {
+    DEBUG.store(debug, Relaxed);
 }
 
 /// Whether a build without probes of `analysis` leaves a place at the start

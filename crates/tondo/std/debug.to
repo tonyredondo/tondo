@@ -22,7 +22,9 @@
 /// at hand as its `raw()`. A linked list shows as an array, a matrix as
 /// its rows, a money amount as its text. It runs on the stopped task while
 /// the program stands still, so it should only read: a view that panics
-/// ends the program, as any panic does.
+/// ends the program, as any panic does. A view that cannot be made for a
+/// type shows its plain value, and so does every value in a dump of a build
+/// without logpoints.
 ///
 /// ```tondo
 /// import std.debug

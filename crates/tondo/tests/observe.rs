@@ -15713,6 +15713,252 @@ fn debugger_shows_views() {
     assert_eq!(parts.len(), 4);
 }
 
+/// Each way in which a value holds another: the binding's type, where `V` is
+/// the type held and `ManyV` a newtype of an array of it, what makes it, where
+/// `V(1)` is one, and how it shows, where `<>` is the view.
+const WITHIN: &[(&str, &str, &str, &str)] = &[
+    ("reference", "Ref[V]", "Ref(V(1))", "Ref { value: <> }"),
+    ("mutex", "sync.Mutex[V]", "sync.Mutex(V(1))", "sync.Mutex { value: <> }"),
+    ("lock", "sync.RwLock[V]", "sync.RwLock(V(1))", "sync.RwLock { value: <> }"),
+    ("atomic", "sync.Atomic[V]", "sync.Atomic(V(1))", "sync.Atomic { value: <> }"),
+    ("variant", "Choice[V]", "Choice.One(V(1))", "Choice[OfVariant].One(<>)"),
+    ("named", "Choice[V]", "Choice.Named { part: V(1) }", "Choice[OfNamed].Named(<>)"),
+    ("pair", "(V, Int)", "(V(1), 2)", "(<>, 2)"),
+    ("optional", "V?", "V(1)", "some(<>)"),
+    ("good", "V ! String", "ok(V(1))", "ok(<>)"),
+    ("bad", "String ! V", "err(V(1))", "err(<>)"),
+    ("array", "Array[V]", "[V(1)]", "[<>]"),
+    ("deque", "Deque[V]", "Deque[V]()\n    deque.push(V(1))", "[<>]"),
+    ("key", "Map[V, Int]", "[V(1): 2]", "[<>: 2]"),
+    ("entry", "Map[Int, V]", "[2: V(1)]", "[2: <>]"),
+    ("set", "Set[V]", "Set[V(1)]", "Set[<>]"),
+    ("union", "V | Int", "V(1)", "OfUnion: <>"),
+    ("record", "Holder[V]", "Holder { part: V(1) }", "Holder[OfRecord] { part: <> }"),
+    ("newtype", "ManyV", "ManyV([V(1)])", "[<>]"),
+    ("deep", "Ref[Choice[ManyV]]", "Ref(Choice.One(ManyV([V(1)])))", "Ref { value: Choice[ManyOfDeep].One([<>]) }"),
+    ("viewed", "Giving[V]", "Giving { part: V(1) }", "Ref { value: <> }"),
+];
+
+/// A type with a `debug.View` shows as its view within whatever holds it,
+/// where no function has one in a binding of its own: also what a closure
+/// captured, and what a function returns.
+#[test]
+fn debugger_shows_views_within_every_value() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-views-within");
+    std::fs::create_dir_all(&dir).unwrap();
+    let viewed = |name: &str| {
+        format!(
+            "type {name} = Int\n\nimpl debug.View[String] for {name} {{\n    fn view(self): String {{\n        \"a {name}\"\n    }}\n}}\n\n"
+        )
+    };
+    let mut program = "import std.console\nimport std.debug\nimport std.sync\n\n\
+        enum Choice[T] {\n    One(T)\n    Named { part: T }\n}\n\n\
+        type Holder[T] = { part: T }\n\n\
+        type Giving[T] = { part: T }\n\n\
+        impl[T: Copy] debug.View[Ref[T]] for Giving[T] {\n    fn view(self): Ref[T] {\n        Ref(self.part)\n    }\n}\n\n"
+        .to_string();
+    let own = |name: &str| format!("Of{}{}", name[..1].to_uppercase(), &name[1..]);
+    for (name, ..) in WITHIN {
+        program += &viewed(&own(name));
+        program += &format!("type Many{0} = Array[{0}]\n\n", own(name));
+    }
+    program += &(viewed("Captured") + &viewed("Returned"));
+    program += "fn gives(): Ref[Returned] {\n    Ref(Returned(1))\n}\n\nfn main() {\n";
+    let of = |text: &str, name: &str| text.replace("V", &own(name));
+    for (name, ty, made, _) in WITHIN {
+        let word = if made.contains('\n') { "var" } else { "let" };
+        program += &format!("    {word} {name}: {} = {}\n", of(ty, name), of(made, name));
+    }
+    program += "    let held = Ref(Captured(1))\n    let inside = () {\n        let same = held == held\n        \
+                console.println(\"inside {same}\")\n    }\n    inside()\n    console.println(\"{gives() == gives()}\")\n}\n";
+    std::fs::write(dir.join("within.to"), &program).unwrap();
+    let line = |text: &str| program.lines().position(|l| l.contains(text)).unwrap() + 1;
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "within.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let script = format!(
+        "break within.to:{}\nbreak within.to:{}\nbreak within.to:{}\ncontinue\nlocals\ncontinue\nlocals\ncontinue\nfinish\ncontinue\n",
+        line("    inside()"),
+        line("inside {same}"),
+        line("    Ref(Returned(1))"),
+    );
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let stops: Vec<&Vec<Value>> = lines.iter().filter_map(|l| l["locals"].as_array()).collect();
+    let shown = |stop: usize, name: &str| {
+        let local = stops.get(stop).and_then(|locals| locals.iter().find(|l| l["name"] == name));
+        local.map_or(String::new(), |l| l["value"].as_str().unwrap_or_default().to_string())
+    };
+    let mut wrong: Vec<String> = Vec::new();
+    for (name, _, _, expected) in WITHIN {
+        let expected = expected.replace("<>", &format!("\"a {}\"", own(name)));
+        let found = shown(0, name);
+        if found != expected {
+            wrong.push(format!("{name}: {found}, not {expected}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{text}\n{}", wrong.join("\n"), String::from_utf8_lossy(&output.stderr));
+    assert_eq!(shown(1, "held"), "Ref { value: \"a Captured\" }", "{text}");
+    let returned: Vec<&str> = lines.iter().filter_map(|l| l["stopped"]["returned"]["value"].as_str()).collect();
+    assert_eq!(returned, ["Ref { value: \"a Returned\" }"], "{text}");
+}
+
+const LARGER_VIEWS: &str = r#"import std.console
+import std.debug
+import std.reflect
+
+type Wrap[T] = { part: T }
+
+impl[T: Copy] debug.View[(Wrap[Array[T]], Wrap[T?])] for Wrap[T] {
+    fn view(self): (Wrap[Array[T]], Wrap[T?]) {
+        (Wrap { part: [self.part] }, Wrap { part: self.part })
+    }
+}
+
+type There[T] = { there: T }
+
+type Back[T] = { back: T }
+
+impl[T: Copy] debug.View[Back[T?]] for There[T] {
+    fn view(self): Back[T?] {
+        Back { back: self.there }
+    }
+}
+
+impl[T: Copy] debug.View[There[T]] for Back[T] {
+    fn view(self): There[T] {
+        There { there: self.back }
+    }
+}
+
+type Later[T] = { make: fn(): T }
+
+impl[T: Copy] debug.View[(String, T)] for Later[T] {
+    fn view(self): (String, T) {
+        let make = self.make
+        ("later", make())
+    }
+}
+
+type Deep[T] = { deep: T }
+
+fn deeper[T](value: T, levels: Int): Int {
+    if levels == 0 { 0 } else { deeper([value], levels - 1) }
+}
+
+impl[T: Copy] debug.View[Int] for Deep[T] {
+    fn view(self): Int {
+        deeper(self.deep, 3)
+    }
+}
+
+type Point = { x: Int }
+
+type Made[T] = { made: T }
+
+impl[T: reflect.Reflect + Send] debug.View[Point] for Made[T] {
+    fn view(self): Point {
+        reflect.convert(self.made)
+    }
+}
+
+type Own[T] = { own: T }
+
+impl[T: Copy + Send] debug.View[String] for Own[T] {
+    fn view(self): String {
+        "owned"
+    }
+}
+
+type Told = Int
+
+impl debug.View[String] for Told {
+    fn view(self): String {
+        "only the view says it"
+    }
+}
+
+fn main() {
+    let wrap = Wrap { part: 1 }
+    let there = There { there: 2 }
+    let nested = Later[Later[Int]] { make: () => Later[Int] { make: () => 3 } }
+    let deep = Deep { deep: 4 }
+    let made = Made { made: "5" }
+    let owned = Own { own: 6 }
+    let lent: Own[Pointer[Int]?] = Own { own: none }
+    let told = Told(7)
+    console.println("{wrap.part} {there.there} {deep.deep} {made.made} {told.value}")
+    _ = nested
+    _ = owned
+    _ = lent
+}
+"#;
+
+/// A view may give a larger type that has the same view, and so on without end:
+/// that one is shown as it is. A smaller type has its view, as one within itself.
+/// A view that would not compile for its type is none, as the program never calls
+/// it: the value is shown as it is, and nothing is said of the program.
+#[test]
+fn debugger_ends_the_views_of_ever_larger_types() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-larger-views");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("larger.to"), LARGER_VIEWS).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "larger.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stop = LARGER_VIEWS.lines().position(|l| l.contains("console.println")).unwrap() + 1;
+    let script = format!("break larger.to:{stop}\ncontinue\nlocals\ncontinue\n");
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let locals = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|l| l["locals"].is_array());
+    let locals = locals.unwrap_or_else(|| panic!("no locals: {text}"));
+    let shown: Vec<(&str, &str)> = locals["locals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| (l["name"].as_str().unwrap(), l["value"].as_str().unwrap()))
+        .collect();
+    let expected = [
+        ("wrap", "(Wrap[Array[Int]] { part: [1] }, Wrap[Int?] { part: some(1) })"),
+        ("there", "There[Int?] { there: some(2) }"),
+        ("nested", "(\"later\", (\"later\", 3))"),
+        ("deep", "Deep[Int] { deep: 4 }"),
+        ("made", "Made[String] { made: \"5\" }"),
+        ("owned", "\"owned\""),
+        ("lent", "Own[Pointer[Int]?] { own: none }"),
+        ("told", "\"only the view says it\""),
+    ];
+    assert_eq!(shown, expected, "{text}");
+    // A build that nothing stops has none of them.
+    for (flags, has) in [(&["--no-logpoints"][..], false), (&["--no-logpoints", "--debug"], true), (&[], true)] {
+        let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["build", "larger.to", "--output", "larger"])
+            .args(flags)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&built.stderr);
+        assert!(built.status.success() && said.is_empty(), "{flags:?}: {said}");
+        let bytes = std::fs::read(dir.join("larger")).unwrap();
+        let told = b"only the view says it";
+        assert_eq!(bytes.windows(told.len()).any(|w| w == told), has, "{flags:?}");
+    }
+}
+
 const PANICKING_STEP: &str = r#"import std.console
 
 fn named(n: Int): String {

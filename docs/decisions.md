@@ -21779,3 +21779,30 @@ before: they came from the line that made it, where the first call of all was na
 Refused: a budget of probes or of time for the report, past the 24 lines that `origins`
 looks at. What is left is one replay from the start for each value set long before the
 end, and one that is cut names no line for it.
+
+## A view of the debugger is no part of the program
+
+A `debug.View` was looked for only where a function held the value itself, or in
+an array, a map, an option or a record of it. Within a `Ref`, a cell of `std.sync`, an
+enum's variant or a newtype it showed raw. The compiler looks now into all that the
+debugger shows, and into what a view gives, which may be the only one that makes its
+type.
+
+A view may give a larger type that has the same view, `View[Wrap[Array[T]]] for
+Wrap[T]`, and that one a larger one, without end. An implementation is taken again
+only for a type with fewer parts than the one it was taken for; any other shows as it
+is. So `Wrap[Int]` shows as a `Wrap[Array[Int]] { part: [1] }`, and a value within
+itself, `Later[Later[Int]]`, has its view at each level.
+
+The program does not call its views, so none can make it wrong. One that does not
+compile for a type, as a `reflect.convert` that cannot convert there, is left out for
+that type, whose value shows as it is, and nothing is said.
+
+A build has the views when it is a debug one or leaves a place for logpoints. With
+`--no-logpoints` or `logpoints = false` a release build has none, and its size and its
+code are those of a program without them; a dump of it shows the values as they are.
+
+Refused:
+
+- **A depth.** It would show an array of arrays of a type with a view as its view down
+  to one level and raw from there, and still make as many types as double at each.

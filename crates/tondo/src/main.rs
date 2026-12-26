@@ -1297,6 +1297,7 @@ fn build_tests(path: &Path, build: &TestBuild) -> Result<Option<(PathBuf, tondo:
         say_again(&dir, build.diagnostics_json);
         return Ok(Some((executable, tree)));
     }
+    driver::set_debug(build.debug || build.live);
     let analysis = driver::analyze_tests(path, build.library)?;
     if build.diagnostics_json {
         eprint!("{}", analysis.diags.render_json(&analysis.sources, &analysis.source_id));
@@ -3240,6 +3241,7 @@ fn build_command(args: &[OsString]) -> Result<ExitCode, String> {
         Some(output) => output,
         None => program_name(&path)?,
     };
+    driver::set_debug(options.debug || options.live);
     let mut analysis = driver::analyze(&path)?;
     if !links {
         analysis.project = None;
@@ -3312,6 +3314,7 @@ fn library_command(args: &[OsString]) -> Result<ExitCode, String> {
     let path = source.unwrap_or_else(|| PathBuf::from("."));
     // A library is named after its package, or its file.
     let name = driver::library_name(&path)?;
+    driver::set_debug(debug);
     let analysis = driver::analyze_library(&path)?;
     let diagnostics = analysis.diags.json(&analysis.sources, &analysis.source_id);
     if !json {
@@ -3700,6 +3703,7 @@ fn cached_executable(path: &Path, options: &BuildOptions) -> Result<Option<PathB
         tondo::times::cached();
         say_again(&dir, options.shown == Shown::Json);
     } else {
+        driver::set_debug(options.debug || options.live);
         let Some(analysis) = analyze(path, false, options.shown)? else {
             return Ok(None);
         };

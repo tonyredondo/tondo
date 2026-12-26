@@ -59,6 +59,7 @@ pub struct Weighed {
 /// Builds the program or the tests at `path` as `options` say, aside, and
 /// weighs the executable.
 pub fn weigh(path: &Path, options: Options) -> Result<Weighed, String> {
+    driver::set_debug(options.debug);
     let analysis: Analysis = match options.tests {
         true => driver::analyze_tests(path, false)?,
         false => driver::analyze(path)?,

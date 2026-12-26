@@ -1250,6 +1250,7 @@ fn patch(
     };
     let dir = std::path::Path::new(manifest["dir"].as_str().unwrap_or("."));
     let functions: Vec<_> = bringing.iter().map(|b| (dir.join(&b.2.file), b.0.clone(), added(b).0)).collect();
+    crate::driver::set_debug(true);
     let mut analysis = crate::driver::with_added(&functions, || match manifest["tests"] == true {
         true => crate::driver::analyze_tests(path, false),
         false => crate::driver::analyze(path),

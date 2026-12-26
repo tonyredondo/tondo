@@ -10,7 +10,7 @@ use crate::hir::{
     Program, Protocol, ReflectOp, Segment, Stmt, TraitId, TraitInfo,
 };
 use crate::source::Span;
-use crate::types::{AdtKind, CursorKind, Payload, SOME, Ty, TyKind, Types};
+use crate::types::{AdtKind, CursorKind, Handle, Payload, SOME, Ty, TyKind, Types};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The instances waiting to be made past which the last one goes first. A
@@ -21,12 +21,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 const MANY_WAITING: usize = 10_000;
 
 pub fn monomorphize(program: Program, diags: &mut Diagnostics) -> Option<Program> {
-    monomorphize_with(program, &[], diags)
+    monomorphize_with(program, &[], false, diags)
 }
 
 /// The same, with more functions that are not generic built as if called:
 /// a test build's own, which coverage counts even when nothing calls them.
-pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnostics) -> Option<Program> {
+/// With `views`, those the debugger shows values with, which a build that it
+/// cannot stop needs none of.
+pub fn monomorphize_with(program: Program, roots: &[FnId], views: bool, diags: &mut Diagnostics) -> Option<Program> {
     let Program {
         mut types,
         functions,
@@ -67,7 +69,7 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         origins: HashMap::new(),
         out: Vec::new(),
         display: HashMap::new(),
-        shown_parts: HashSet::new(),
+        shown_parts: HashMap::new(),
         runaway: None,
         conversions: Vec::new(),
         held: None,
@@ -120,17 +122,20 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
     mono.drain();
     mono.types.reveal_definitions();
     // The views the debugger shows the values of a type as, for every type
-    // a function holds, when the program implements `debug.View`.
+    // a function holds or gives, when the program implements `debug.View`. A
+    // view gives a value too, and may be the only one that makes its type.
     let view = traits.iter().position(|t| t.name == "debug.View").map(|i| TraitId(i as u32));
-    let mut views = HashMap::new();
-    if let Some(view) = view.filter(|&view| impls.iter().any(|i| i.trait_id == view)) {
-        let held: Vec<Ty> = mono.out.iter().flatten().flat_map(|f| f.locals.iter().map(|l| l.ty)).collect();
-        let mut seen = HashSet::new();
-        for ty in held {
-            mono.collect_view(view, ty, &mut seen, &mut views);
+    let view = view.filter(|&view| impls.iter().any(|i| i.trait_id == view));
+    let mut found = Views::default();
+    if let Some(view) = view.filter(|_| views && mono.sound(&Mark::default())) {
+        found.waiting.push_back((mono.held_since(0), Vec::new()));
+        while let Some((held, chain)) = found.waiting.pop_front() {
+            for ty in held {
+                mono.collect_view(view, ty, &chain, &mut found);
+            }
         }
-        mono.drain();
     }
+    let viewless = view.is_some() && !views;
     if let Some(runaway) = mono.runaway.take() {
         let (span, message) = mono.growth(&runaway);
         // What the compiler wrote for a union has no place.
@@ -177,9 +182,10 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         return None;
     }
     let display = std::mem::take(&mut mono.display);
-    let shown_parts = std::mem::take(&mut mono.shown_parts);
+    let shown_parts = std::mem::take(&mut mono.shown_parts).into_keys().collect();
     // Each view with the type it gives.
-    let views: HashMap<Ty, (FnId, Ty)> = views
+    let views: HashMap<Ty, (FnId, Ty)> = found
+        .found
         .into_iter()
         .map(|(ty, view)| (ty, (view, mono.out[view.0 as usize].as_ref().expect("a view's instance").result)))
         .collect();
@@ -196,6 +202,7 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         bounds: HashMap::new(),
         call_bounds: HashMap::new(),
         views,
+        viewless,
         externs,
         exports,
         c_api,
@@ -314,6 +321,34 @@ impl ImplIndex {
     }
 }
 
+/// The implementations of the views that led to a type, each with how many
+/// parts the type it was taken for has.
+type Chain = Vec<(usize, u32)>;
+
+/// The views the debugger shows values with, as they are looked for.
+#[derive(Default)]
+struct Views {
+    /// The `view` of each type that has one.
+    found: HashMap<Ty, FnId>,
+    /// The types looked at, and whether one is shown as it is for the views
+    /// that led to it.
+    seen: HashMap<Ty, bool>,
+    /// The types still to look at, with the views that led to them. A view may
+    /// give a larger type that the same implementation takes, and that one a
+    /// larger one without end: an implementation is taken again only for a
+    /// smaller type, and any other is shown as it is.
+    waiting: VecDeque<(Vec<Ty>, Chain)>,
+}
+
+/// How far monomorphization was before it made a view.
+#[derive(Default)]
+struct Mark {
+    out: usize,
+    conversions: usize,
+    widest: usize,
+    past_bound: usize,
+}
+
 struct Runaway {
     id: FnId,
     args: Vec<Ty>,
@@ -347,8 +382,8 @@ struct Mono<'a> {
     /// The user `Display.display` of types displayed inside collections.
     display: HashMap<Ty, FnId>,
     /// The records and enums that show their parts, whose parts' `Display`
-    /// is collected.
-    shown_parts: HashSet<Ty>,
+    /// is collected, and how many functions there were then.
+    shown_parts: HashMap<Ty, usize>,
     queue: VecDeque<(FnId, Vec<Ty>, FnId, usize)>,
     out: Vec<Option<Function>>,
     /// The function being made and the place in it that needs an instance,
@@ -1284,10 +1319,55 @@ impl<'a> Mono<'a> {
         (span, message)
     }
 
+    fn mark(&self) -> Mark {
+        Mark {
+            out: self.out.len(),
+            conversions: self.conversions.len(),
+            widest: self.widest.len(),
+            past_bound: self.types.past_bound.len(),
+        }
+    }
+
+    /// Whether what was made since `mark` has no error.
+    fn sound(&self, mark: &Mark) -> bool {
+        self.runaway.is_none()
+            && self.widest.len() == mark.widest
+            && self.types.past_bound.len() == mark.past_bound
+            && self.conversions[mark.conversions..]
+                .iter()
+                .all(|&(_, from, to)| self.types.converts(from, to, &mut Vec::new()).is_ok())
+    }
+
+    /// Forgets what was made since `mark`, when nothing was left to make.
+    fn back_to(&mut self, mark: &Mark) {
+        let kept = |id: &FnId| (id.0 as usize) < mark.out;
+        self.runaway = None;
+        self.queue.clear();
+        self.made.clear();
+        self.out.truncate(mark.out);
+        self.conversions.truncate(mark.conversions);
+        self.widest.truncate(mark.widest);
+        self.types.past_bound.truncate(mark.past_bound);
+        self.instances.retain(|_, id| kept(id));
+        self.unions.retain(|_, id| kept(id));
+        self.display.retain(|_, id| kept(id));
+        self.clone_of.retain(|id, _| kept(id));
+        self.origins.retain(|id, _| kept(id));
+        self.shown_parts.retain(|_, functions| *functions <= mark.out);
+    }
+
+    /// The types of what the functions made from `start` on hold and give.
+    fn held_since(&self, start: usize) -> Vec<Ty> {
+        let made = self.out[start..].iter().flatten();
+        made.flat_map(|f| f.locals.iter().map(|l| l.ty).chain([f.result])).collect()
+    }
+
     /// Records the `debug.View.view` of `ty` and of the types inside it, for
-    /// those that implement it.
-    fn collect_view(&mut self, view: TraitId, ty: Ty, seen: &mut HashSet<Ty>, views: &mut HashMap<Ty, FnId>) {
-        if !seen.insert(ty) {
+    /// those that implement it, where `chain` has the views that led to `ty`.
+    fn collect_view(&mut self, view: TraitId, ty: Ty, chain: &[(usize, u32)], views: &mut Views) {
+        let known = views.seen.insert(ty, false);
+        // One left as it is may have a view by another way.
+        if known == Some(false) {
             return;
         }
         if let TyKind::Adt(_) = self.types.kind(ty) {
@@ -1297,22 +1377,42 @@ impl<'a> Mono<'a> {
                 if !self.types.matches(implementation.target, ty, &implementation.generics, &mut map) {
                     continue;
                 }
-                if let Some(id) = implementation.methods.first().copied().flatten() {
+                let parts = self.types.measure(ty).parts;
+                if chain.iter().any(|&(before, larger)| before == at && larger <= parts) {
+                    views.seen.insert(ty, true);
+                } else if implementation.generics.iter().all(|&param| self.holds(param, &map, &mut HashSet::new()))
+                    && let Some(id) = implementation.methods.first().copied().flatten()
+                {
                     let binders: Vec<Ty> = implementation.generics.iter().map(|g| map[g]).collect();
+                    let mark = self.mark();
                     let instance = self.instance(id, binders);
-                    views.insert(ty, instance);
+                    self.drain();
+                    // The program has no call of it, so nothing in it is an
+                    // error of the program: the value is shown as it is.
+                    if !self.sound(&mark) {
+                        self.back_to(&mark);
+                        break;
+                    }
+                    self.conversions.truncate(mark.conversions);
+                    views.found.insert(ty, instance);
+                    let chain = chain.iter().copied().chain([(at, parts)]).collect();
+                    views.waiting.push_back((self.held_since(mark.out), chain));
                 }
                 break;
             }
         }
-        let parts = match self.types.kind(ty).clone() {
-            TyKind::Array(t) | TyKind::Deque(t) | TyKind::Set(t) | TyKind::Option(t) => vec![t],
-            TyKind::Map(k, v) | TyKind::Result(k, v) => vec![k, v],
-            TyKind::Union(members) => members,
-            _ => self.types.components(ty).unwrap_or_default(),
+        if known.is_some() {
+            return;
+        }
+        // The debugger looks into a newtype that has no view, and into what
+        // holds a value by its address, where a text of the program does not.
+        let repr = self.types.repr(ty);
+        let parts = match *self.types.kind(repr) {
+            TyKind::Handle(Handle::Ref | Handle::Mutex | Handle::RwLock | Handle::Atomic, state) => vec![state],
+            _ => self.types.shown_parts(repr),
         };
         for part in parts {
-            self.collect_view(view, part, seen, views);
+            self.collect_view(view, part, chain, views);
         }
     }
 
@@ -1466,7 +1566,7 @@ impl<'a> Mono<'a> {
     /// which code generation calls element by element.
     fn collect_display(&mut self, ty: Ty) {
         if matches!(self.types.kind(ty), TyKind::Adt(_)) {
-            if self.display.contains_key(&ty) || self.shown_parts.contains(&ty) {
+            if self.display.contains_key(&ty) || self.shown_parts.contains_key(&ty) {
                 return;
             }
             if let Resolved::Fn(function, types) = self.resolve(DISPLAY, 0, &[ty]) {
@@ -1476,7 +1576,7 @@ impl<'a> Mono<'a> {
             }
             // A record or an enum without an `impl Display`, which
             // shows its parts with theirs (language 9.4).
-            self.shown_parts.insert(ty);
+            self.shown_parts.insert(ty, self.out.len());
         }
         for part in self.types.shown_parts(ty) {
             self.collect_display(part);

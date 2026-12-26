@@ -32,6 +32,9 @@ pub struct Program {
     /// function holds that has one, which the debugger shows its values as
     /// (toolchain 7.6).
     pub views: HashMap<Ty, (FnId, Ty)>,
+    /// Whether it implements `debug.View` and `views` was left empty, for a
+    /// build that the debugger cannot stop.
+    pub viewless: bool,
     /// The `extern fn` declarations, by `Callee::Extern` index.
     pub externs: Vec<Extern>,
     /// The `extern fn`s with a body, which C calls by their symbols.

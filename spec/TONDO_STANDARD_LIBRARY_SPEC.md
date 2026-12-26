@@ -9126,4 +9126,6 @@ pub trait View[T] {
 
 `view` corre en la tarea parada mientras el programa está quieto, y sus
 líneas no paran: solo debe leer. Un pánico en ella termina el programa,
-como cualquier pánico. Un build sin `--debug` no la llama.
+como cualquier pánico. Un build sin `--debug` la llama solo al mostrar un
+valor en un logpoint, en un volcado o en una parada de `tondo debug`, y uno
+sin logpoints no la llama nunca.
