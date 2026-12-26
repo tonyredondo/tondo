@@ -20647,3 +20647,42 @@ and the regions grew by is worth fewer than four samples it says so now, with
 what grew, how far apart the samples are and the variable that takes more, and
 the JSON has it in `few_samples` (toolchain, 7.5). With four, chance leaves the
 only place that grows out of every sample less than 2 times in 100.
+
+## A frame touches each page of the stack that it takes
+
+A function took its whole frame at once, by lowering the stack pointer, and
+wrote where its code happened to. A task's stack has a guard of 64 KiB below it,
+and a frame larger than that, as one with a value of some MiB in it, passed the
+guard and wrote in what the system had mapped next: the stack of another task.
+Safe code did it. The function gave its result, and tasks that had nothing to do
+with it ended with `SIGSEGV`. With nothing mapped there it was a `SIGSEGV` with
+no word of the stack.
+
+Now a function whose frame passes 4 KiB touches each page of it as it
+is entered, from the top, so one that does not fit faults in the guard, and the
+report is that of a stack overflow. Cranelift writes it (`enable_probestack`,
+inline), for x86-64 and arm64.
+
+- **A page, and not the guard's 64 KiB.** A callback runs on the stack of the
+  thread of C that made it, and glibc's guard there is one page. On arm64 a call
+  writes nothing on the stack, so what a frame leaves untouched adds to what the
+  native that it calls takes before it touches anything: with the whole guard
+  between two touches, that would pass it.
+- **Who pays, and how much.** Only a function whose frame passes a page: of the
+  code of 1,054 programs, the examples and the benchmarks with their tests and
+  the cases, 105 functions of theirs and 64 of the library, and nothing else
+  changes in any. A frame of 28 KiB costs 31 instructions more a call. One of
+  220 KiB costs 223, and 1,200 cycles, as it writes in pages that it may not use.
+- **What else lowers the stack by much.** Rust's code, the runtime's natives,
+  touches each page already. The C that is linked in has no frame over 5 KiB. The
+  call of a C function with `...` copies its arguments past the registers from
+  the last, so that many of them reach the guard first too. The switch to a task,
+  the call of a logpoint and a reload's entry take less than a page, or enter by
+  a function's own beginning.
+
+Refused:
+
+- **A frame's limit, refused when it is built.** How much is left of the stack
+  is known only as the program runs.
+- **A wider guard.** Any frame may pass it, and the one of a C thread is not
+  ours.

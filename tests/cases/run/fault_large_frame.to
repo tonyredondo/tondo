@@ -1,0 +1,43 @@
+// A function whose frame is larger than its task's stack ends the program as a
+// recursion with no end does: the frame touches each page that it takes, and
+// the first that is not there is the guard's. It passed the guard, and wrote in
+// what is mapped below it, which may be the stack of another task.
+import std.console
+import std.env
+
+enum Eight[T] {
+    Empty
+    Full(T, T, T, T, T, T, T, T)
+}
+
+fn wide(n: Int): Int {
+    let under = if n == 0 { 0 } else { wide(n - 1) }
+    let held: Eight[Eight[Eight[Eight[Eight[Eight[Eight[Int]]]]]]] = Eight.Empty
+    match held {
+        Eight.Empty => under + 1
+        _ => 0
+    }
+}
+
+fn narrow(n: Int): Int {
+    n
+}
+
+// Which one is known only as it runs, so that none is inlined.
+fn start(): Int {
+    let runs = [wide, narrow]
+    runs[env.args().length()](3)
+}
+
+fn main() {
+    let job = spawn start()
+    console.println("{job.wait()}")
+}
+
+// expect-crash
+// expect-stderr: fatal: stack overflow: a task used all of its 8 MiB stack
+// expect-stderr: stack:
+// expect-stderr:   wide   fault_large_frame.to:14
+// expect-stderr:   start  fault_large_frame.to:29:5
+// expect-stderr: in a task spawned at:
+// expect-stderr:   main  fault_large_frame.to:33:15

@@ -382,6 +382,16 @@ fn generate(program: &Program, bodies: &[Body], sources: &SourceMap, options: Op
         flags.set("log2_min_function_alignment", "5").map_err(|e| e.to_string())?;
     }
     flags.set("is_pic", "true").map_err(|e| e.to_string())?;
+    // A frame touches each page of the stack that it takes, from the top, so
+    // that one larger than what is left of the stack faults in the guard and
+    // does not pass it. A page, and not a task's guard: a callback runs on the
+    // stack of the thread of C that made it, whose guard may be a page. Only a
+    // function whose frame passes one has a probe.
+    for (flag, value) in
+        [("enable_probestack", "true"), ("probestack_strategy", "inline"), ("probestack_size_log2", "12")]
+    {
+        flags.set(flag, value).map_err(|e| e.to_string())?;
+    }
     // Integers of 128 bits pass as C passes them, in two registers.
     flags.set("enable_llvm_abi_extensions", "true").map_err(|e| e.to_string())?;
     // Cranelift checks the IR of every function it compiles, more than

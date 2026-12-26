@@ -304,6 +304,12 @@ unsafe fn named(table: &Table, index: u32) -> &'static str {
 /// The file and line of the statement whose code holds `pc`, and the call
 /// it was inlined at, when it was.
 fn located(pc: usize) -> Option<(&'static str, u32, &'static str, Inlined)> {
+    line_at(pc, false)
+}
+
+/// `located`, which with `entry` gives a function's first line for the code
+/// before it, where the function takes its frame.
+fn line_at(pc: usize, entry: bool) -> Option<(&'static str, u32, &'static str, Inlined)> {
     let (table, start, index) = find(pc + 1)?;
     let of = Of::new(table, index);
     let (file, mut cursor, end) = of.lines();
@@ -315,7 +321,7 @@ fn located(pc: usize) -> Option<(&'static str, u32, &'static str, Inlined)> {
             let zigzag = leb128(table.blob, &mut cursor, end);
             line += (zigzag >> 1) as i64 ^ -((zigzag & 1) as i64);
             let inlined = leb128(table.blob, &mut cursor, end);
-            if at > offset {
+            if at > offset && !(entry && found.0 == 0) {
                 break;
             }
             found = (line, inlined);
@@ -932,7 +938,7 @@ pub(crate) fn report() -> String {
 /// further back, and how many `times` it repeats in a row.
 pub(crate) fn report_json() -> String {
     let mut out = String::new();
-    write_frames_json(&mut out, here(), crate::tasks::origin());
+    write_frames_json(&mut out, here().flat_map(frames), crate::tasks::origin());
     out
 }
 
@@ -955,29 +961,40 @@ pub(crate) fn write_quoted(out: &mut dyn Write, text: &str) {
 
 /// The frames of a stack and of the tasks that started it, as a JSON array
 /// (see `report_json`), without allocating.
-fn write_frames_json(out: &mut dyn Write, addresses: impl Iterator<Item = usize>, origin: Option<&Origin>) {
+fn write_frames_json(out: &mut dyn Write, stack: impl Iterator<Item = Frame>, origin: Option<&Origin>) {
     let mut first = true;
-    let mut push = |out: &mut dyn Write, task: usize, addresses: &mut dyn Iterator<Item = usize>| {
-        for (frame, times) in runs(addresses.flat_map(frames)) {
+    let mut push = |out: &mut dyn Write, task: usize, stack: &mut dyn Iterator<Item = Frame>| {
+        for (frame, times) in runs(stack) {
             let _ = out.write_str(if first { "{\"function\":" } else { ",{\"function\":" });
             first = false;
             write_quoted(out, frame.function);
-            let _ = write!(out, ",\"source\":{{\"column\":{},\"file\":", frame.column);
+            let _ = write!(out, ",\"source\":{{\"column\":{},\"file\":", frame.column.max(1));
             write_quoted(out, frame.file);
             let _ = write!(out, ",\"line\":{}}},\"task\":{task},\"times\":{times}}}", frame.line);
         }
     };
     let _ = out.write_char('[');
-    let mut addresses = addresses;
-    push(out, 0, &mut addresses);
+    let mut stack = stack;
+    push(out, 0, &mut stack);
     let mut origin = origin;
     let mut task = 1;
     while let Some(Origin::Spawned { addresses, count, parent, .. }) = origin {
-        push(out, task, &mut addresses[..*count].iter().copied());
+        push(out, task, &mut addresses[..*count].iter().copied().flat_map(frames));
         task += 1;
         origin = *parent;
     }
     let _ = out.write_char(']');
+}
+
+/// The frames of code that was stopped at any instruction, whose place has a
+/// line and no column, innermost first.
+fn stopped(place: Option<(&'static str, u32, &'static str, Inlined)>) -> impl Iterator<Item = Frame> {
+    let (frame, outer) = match place {
+        Some((file, line, function, outer)) => (Some(Frame { function, file, line, column: 0, ty: None }), outer),
+        None => (None, Inlined { of: None, record: u32::MAX }),
+    };
+    let outer = outer.map(|(function, file, line, column)| Frame { function, file, line, column, ty: None });
+    frame.into_iter().chain(outer)
 }
 
 /// The stack of a task that runs, under `title`, and the origins of the
@@ -986,15 +1003,7 @@ fn write_frames_json(out: &mut dyn Write, addresses: impl Iterator<Item = usize>
 pub(crate) fn running(stack: &[usize], origin: Option<&Origin>, title: &str) -> String {
     let mut out = String::new();
     let Some((&first, callers)) = stack.split_first() else { return out };
-    let at = || {
-        let found = if call(first).is_none() { located(first - 1) } else { None };
-        let (frame, outer) = match found {
-            Some((file, line, function, outer)) => (Some(Frame { function, file, line, column: 0, ty: None }), outer),
-            None => (None, Inlined { of: None, record: u32::MAX }),
-        };
-        let outer = outer.map(|(function, file, line, column)| Frame { function, file, line, column, ty: None });
-        frame.into_iter().chain(outer)
-    };
+    let at = || stopped(if call(first).is_none() { located(first - 1) } else { None });
     let called = if at().next().is_some() { callers } else { stack };
     write_lines(&mut out, title, || at().chain(called.iter().copied().flat_map(frames)));
     write_origins(&mut out, origin);
@@ -1536,17 +1545,22 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
             let _ = out.write_str("{\"code\":null,\"data\":null,\"error_type\":null,\"format\":\"tondo-panic-0.1/1\",");
             if let Some(freed) = &freed {
                 let _ = write!(out, "\"freed\":{{\"offset\":{},\"size\":{},\"stack\":", freed.offset, freed.size);
-                write_frames_json(&mut out, freed_frames(), None);
+                write_frames_json(&mut out, freed_frames().flat_map(frames), None);
                 let _ = out.write_str("},");
             }
             let _ = out.write_str("\"kind\":\"fault\",\"message\":\"");
         }
         if overflow {
-            let size = (bounds.1 - bounds.0 + crate::tasks::GUARD) >> 20;
+            // A thread of C's may have less than one MiB.
+            let size = bounds.1 - bounds.0;
+            let (size, unit) = match (size + crate::tasks::GUARD) >> 20 {
+                0 => (size >> 10, "KiB"),
+                whole => (whole, "MiB"),
+            };
             let whose = if !task.is_null() && crate::tasks::is_main(task) { "the main task" } else { "a task" };
             let _ = match json {
-                true => write!(out, "{whose} used all of its {size} MiB stack"),
-                false => write!(out, "fatal: stack overflow: {whose} used all of its {size} MiB stack"),
+                true => write!(out, "{whose} used all of its {size} {unit} stack"),
+                false => write!(out, "fatal: stack overflow: {whose} used all of its {size} {unit} stack"),
             };
         } else {
             let (name, what) = match signal {
@@ -1598,14 +1612,21 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
         let (fp, link) = called.unwrap_or((fp, link));
         let walk = own(fp, bounds);
         let first = (resolve(link).is_some() && walk.clone().next() != Some(link)).then_some(link);
+        // The function that touched it, unless a call it was making says so,
+        // or the stack ended in a recursion of it.
+        let within = |address| function_at(address).map(|(function, _)| function);
+        let told = in_c || first.is_some() || overflow && walk.clone().next().and_then(within) == within(pc);
+        let at = || stopped(if told { None } else { line_at(pc, true) });
+        let calls = || first.into_iter().chain(walk.clone()).flat_map(frames);
         let origin = if task.is_null() { None } else { crate::tasks::origin_of(task) };
         match json {
             true => {
-                write_frames_json(&mut out, first.into_iter().chain(walk.clone()), origin);
+                write_frames_json(&mut out, at().chain(calls()), origin);
                 let _ = out.write_char('}');
             }
             false => {
-                write_stack(&mut out, "stack", || first.into_iter().chain(walk.clone()), origin);
+                write_lines(&mut out, "stack", || at().chain(calls()));
+                write_origins(&mut out, origin);
                 write_stack(&mut out, "freed at", freed_frames, None);
             }
         }

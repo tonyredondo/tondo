@@ -1,0 +1,34 @@
+// `fault_large_frame.to` in the main task, whose stack has 64 MiB.
+import std.console
+import std.env
+
+enum Eight[T] {
+    Empty
+    Full(T, T, T, T, T, T, T, T)
+}
+
+fn wide(n: Int): Int {
+    let under = if n == 0 { 0 } else { wide(n - 1) }
+    let held: Eight[Eight[Eight[Eight[Eight[Eight[Eight[Eight[Int]]]]]]]] = Eight.Empty
+    match held {
+        Eight.Empty => under + 1
+        _ => 0
+    }
+}
+
+fn narrow(n: Int): Int {
+    n
+}
+
+fn main() {
+    // Which one is known only as it runs, so that none is inlined.
+    let runs = [wide, narrow]
+    let given = runs[env.args().length()](3)
+    console.println("{given}")
+}
+
+// expect-crash
+// expect-stderr: fatal: stack overflow: the main task used all of its 64 MiB stack
+// expect-stderr: stack:
+// expect-stderr:   wide  fault_large_frame_in_main.to:11
+// expect-stderr:   main  fault_large_frame_in_main.to:26:17

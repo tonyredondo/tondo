@@ -1,0 +1,26 @@
+// A recursion whose frames are each larger than the guard below the stack, and
+// smaller than the stack: the one that does not fit ends the program.
+import std.console
+
+enum Eight[T] {
+    Empty
+    Full(T, T, T, T, T, T, T, T)
+}
+
+fn wide(n: Int): Int {
+    let under = if n == 0 { 0 } else { wide(n - 1) }
+    let held: Eight[Eight[Eight[Eight[Eight[Int]]]]] = Eight.Empty
+    match held {
+        Eight.Empty => under + 1
+        _ => 0
+    }
+}
+
+fn main() {
+    let job = spawn wide(1000000)
+    console.println("{job.wait()}")
+}
+
+// expect-crash
+// expect-stderr: fatal: stack overflow: a task used all of its 8 MiB stack
+// expect-stderr: in a task spawned at:

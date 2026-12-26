@@ -97,7 +97,8 @@ pub unsafe extern "C" fn tondo_rt_memory_store(bytes: *mut ArrayHeader, to: *mut
 /// and of vector registers used, then the stack words. The results come
 /// back where the first registers were. A function with `...` learns from
 /// `al` how many vector registers carry arguments, which compiled code
-/// cannot set.
+/// cannot set. The words are copied from the last, whose place is the
+/// highest: so many of them that they pass the stack's end touch its guard.
 #[cfg(target_arch = "x86_64")]
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
@@ -113,13 +114,11 @@ pub unsafe extern "C" fn tondo_rt_c_variadic(target: *const u8, frame: *mut u64)
         "lea rax, [rcx * 8 + 15]",
         "and rax, -16",
         "sub rsp, rax",
-        "xor rdx, rdx",
         "2:",
-        "cmp rdx, rcx",
-        "jae 3f",
-        "mov rax, [rbx + rdx * 8 + 128]",
-        "mov [rsp + rdx * 8], rax",
-        "inc rdx",
+        "sub rcx, 1",
+        "jb 3f",
+        "mov rax, [rbx + rcx * 8 + 128]",
+        "mov [rsp + rcx * 8], rax",
         "jmp 2b",
         "3:",
         "movsd xmm0, [rbx + 48]",

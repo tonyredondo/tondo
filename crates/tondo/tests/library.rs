@@ -272,6 +272,25 @@ pub extern fn sends_inside(f: extern fn(ffi.CInt), n: ffi.CInt) {
 pub extern fn sends_twice(n: ffi.CLong): ffi.CLong {
     n * 2
 }
+
+enum Eight[T] {
+    Empty
+    Full(T, T, T, T, T, T, T, T)
+}
+
+fn wide(n: Int): Int {
+    let held: Eight[Eight[Eight[Eight[Eight[Eight[Eight[Int]]]]]]] = Eight.Empty
+    let under = if n == 0 { 0 } else { wide(n - 1) }
+    match held {
+        Eight.Empty => under + 1
+        _ => 0
+    }
+}
+
+/// Runs a function whose frame is larger than its stack.
+pub extern fn sends_wide(n: Int64): Int64 {
+    wide(n)
+}
 "#;
 
 const SENDER: &str = r#"#include <signal.h>
@@ -290,6 +309,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[2], "inside")) sends_inside(sends, SIGSEGV);
     if (!strcmp(argv[2], "outside")) raise(SIGSEGV);
     if (!strcmp(argv[2], "fault")) *(volatile int *)8 = 1;
+    if (!strcmp(argv[2], "wide")) printf("%d\n", (int)sends_wide(3));
     printf("went on, heard %d\n", (int)heard);
     return 0;
 }
@@ -346,6 +366,12 @@ fn a_signal_sent_to_the_host_of_a_library_is_the_hosts() {
         let line = if signal.is_none() { format!("went on, heard {heard}\n") } else { String::new() };
         assert_eq!((&*stdout, &*stderr), (&*line, ""), "{before}, {how}");
     }
+    // A fault of the library's own, whose tasks have their stacks: a frame
+    // that does not fit in one touches the guard and does not pass it.
+    let run = common::command(dir.join("host")).args(["none", "wide"]).env("TONDO_DUMP", "off").output().unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.signal(), ended, "{stderr}");
+    assert!(stderr.starts_with("fatal: stack overflow: a task used all of its 8 MiB stack\n"), "{stderr}");
 }
 
 const ENDS: &str = r#"import std.console
