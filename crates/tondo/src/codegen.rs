@@ -4378,6 +4378,10 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         fbc: &'a mut FunctionBuilderContext,
     ) -> Self {
         let mut fb = FunctionBuilder::new(func, fbc);
+        // Cranelift keeps a location as its distance from the first it is given,
+        // and reads -1 as none: that one is the lowest, `site`'s first, and not
+        // the one of a `latent_site`, which comes before its statement's.
+        fb.func.params.ensure_base_srcloc(ir::SourceLoc::new(1));
         let blocks: Vec<ir::Block> = body.blocks.iter().map(|_| fb.create_block()).collect();
         // The way out of a cancel or a panic's unwinding runs once a call at
         // most: its first block goes to the function's end, out of the loops

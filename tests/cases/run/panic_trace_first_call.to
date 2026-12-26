@@ -1,0 +1,47 @@
+// A stack trace has the frame of a function whose first statement is the call:
+// a Release build left out `main` here, as the place of that statement was
+// lost. What it calls is long, so that it is not inlined.
+import std.console
+
+fn checks(n: Int) {
+    if n > 100 {
+        console.println("over 100: {n * 100}")
+    }
+    if n > 101 {
+        console.println("over 101: {n * 101}")
+    }
+    if n > 102 {
+        console.println("over 102: {n * 102}")
+    }
+    if n > 103 {
+        console.println("over 103: {n * 103}")
+    }
+    if n > 104 {
+        console.println("over 104: {n * 104}")
+    }
+    if n > 105 {
+        console.println("over 105: {n * 105}")
+    }
+    if n > 106 {
+        console.println("over 106: {n * 106}")
+    }
+    if n > 107 {
+        console.println("over 107: {n * 107}")
+    }
+    if n == 7 {
+        panic("seven")
+    }
+}
+
+fn main() {
+    checks(7)
+    checks(8)
+    checks(9)
+}
+
+// expect-panic: P0008
+// expect-stderr: panic[P0008]: explicit-panic: seven
+// expect-stderr:  --> panic_trace_first_call.to:32:9
+// expect-stderr: stack:
+// expect-stderr:   checks  panic_trace_first_call.to:32:9
+// expect-stderr:   main    panic_trace_first_call.to:37:5

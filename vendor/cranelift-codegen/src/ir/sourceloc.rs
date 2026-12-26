@@ -70,7 +70,11 @@ impl RelSourceLoc {
         } else {
             // Wrap within the 31-bit source-location range, reserving the
             // high bit for MaybeRelSourceLoc's relative/absolute tag.
-            Self(offset.bits().wrapping_sub(base.bits()) & MaybeRelSourceLoc::MASK)
+            let relative = Self(offset.bits().wrapping_sub(base.bits()) & MaybeRelSourceLoc::MASK);
+            // Tondo: the location before the base reads as none, and its code
+            // would lose its place in silence.
+            debug_assert!(!relative.is_default(), "the location {offset} is before the base, {base}");
+            relative
         }
     }
 

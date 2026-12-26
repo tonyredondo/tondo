@@ -49,6 +49,10 @@ the block it is: Cranelift wrote the starts in the order it emits the blocks, co
 and read them by index, so that with a cold block the edges of the blocks after it took other
 blocks' starts. Both are marked `Tondo:`.
 
+A source location one before its function's first is refused in debug builds, in
+`src/ir/sourceloc.rs`, marked `Tondo:`: kept as its distance from that one, it
+read as no location, and its code lost its line.
+
 And a feature, `isle-rules`, marked `Tondo:` in `Cargo.toml` and
 `build.rs`, has each ISLE rule that matches log itself, as `trace-log`
 does but without regalloc2's logs: `tondo asm --rules`, in a `tondo` built

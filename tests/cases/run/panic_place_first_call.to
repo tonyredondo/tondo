@@ -1,0 +1,47 @@
+// The place of a panic inside the standard library is that of the program's own
+// call, also where it is the first statement of its function: a Release build
+// named the call of that function instead. The function is long, so that it is
+// not inlined.
+import std.console
+import std.math
+
+fn powered(base: math.BigInt, by: Int): math.BigInt {
+    let power = base.pow(by)
+    if by > 100 {
+        console.println("over 100: {by * 100}")
+    }
+    if by > 101 {
+        console.println("over 101: {by * 101}")
+    }
+    if by > 102 {
+        console.println("over 102: {by * 102}")
+    }
+    if by > 103 {
+        console.println("over 103: {by * 103}")
+    }
+    if by > 104 {
+        console.println("over 104: {by * 104}")
+    }
+    if by > 105 {
+        console.println("over 105: {by * 105}")
+    }
+    if by > 106 {
+        console.println("over 106: {by * 106}")
+    }
+    if by > 107 {
+        console.println("over 107: {by * 107}")
+    }
+    power
+}
+
+fn main() {
+    let two = math.BigInt.parse("2") ?? panic("no")
+    console.println("{powered(two, -1)}")
+    console.println("{powered(two, 3)}")
+    console.println("{powered(two, 4)}")
+}
+
+// expect-panic: P0008
+// expect-stderr:  --> panic_place_first_call.to:9:17
+// expect-stderr:   powered          panic_place_first_call.to:9:17
+// expect-stderr:   main             panic_place_first_call.to:39:23
