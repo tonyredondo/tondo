@@ -126,20 +126,8 @@ pub(crate) fn held_json() -> String {
 
 /// A patch went in: the tasks a panic holds start their statements again.
 fn let_held_go() -> usize {
-    if STAYING.swap(false, Ordering::SeqCst) {
-        return 0;
-    }
     let held = std::mem::take(&mut *PANICKED.lock().unwrap_or_else(|e| e.into_inner()));
     held.into_iter().map(|held| super::tasks::Wait::fire(held.wait, 0)).filter(|&went| went).count()
-}
-
-/// The next patch only adds what a tool runs: a panic goes on waiting.
-static STAYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// `stay`: what the next patch is for.
-pub(crate) fn stay() -> String {
-    STAYING.store(true, Ordering::SeqCst);
-    "{\"staying\":true}".to_string()
 }
 
 /// `eval <slot>`: what the function of a patch gives, run by a task of its
@@ -225,7 +213,8 @@ pub(crate) fn describe() -> String {
 /// breakpoint's condition compiled for the patch's code: `?<breakpoint>
 /// [<hash of its bindings> [<slot> <binding>...]]`. When the patch's code has a
 /// breakpoint's line whose condition it does not bring so, it does not go in,
-/// and the answer is what it `asks` for.
+/// and the answer is what it `asks` for. The part `!stay` says that it only adds
+/// what a tool runs: a panic goes on waiting for a fix.
 ///
 /// The tasks stopped for the reload of `tool` go on as it ends, in or refused,
 /// as the tool has nothing left to ask of them. A patch of a tool whose stop
@@ -265,19 +254,27 @@ fn passes(message: &str) -> String {
     format!("{{\"error\":{},\"passes\":true}}", super::diagnostics::quoted(message))
 }
 
+const STAY: &str = "!stay";
+const CHANGED: &str = "the program changed since the patch was made: reload again";
+
 fn patched(request: &str) -> String {
     let mut parts = request.split('\t');
     let path = parts.next().unwrap_or_default();
+    let mut stays = false;
+    let parts = parts.filter(|&part| {
+        stays |= part == STAY;
+        part != STAY
+    });
     let (conditions, guarded): (Vec<&str>, Vec<&str>) = parts.partition(|part| part.starts_with('?'));
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) => return refused(&format!("cannot read the patch {path}: {e}")),
     };
     if !converts_in_place(&bytes) {
-        return put_in(&bytes, &guarded, &conditions);
+        return put_in(&bytes, &guarded, &conditions, stays);
     }
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    super::cycles::without_collections_until(until, || put_in(&bytes, &guarded, &conditions))
+    super::cycles::without_collections_until(until, || put_in(&bytes, &guarded, &conditions, stays))
         .unwrap_or_else(|| passes("a collection of garbage was not over within 2 s: reload again"))
 }
 
@@ -296,10 +293,12 @@ fn converts_in_place(patch: &[u8]) -> bool {
 }
 
 /// `patched`, with no collection running when it converts in place.
-fn put_in(patch: &[u8], guarded: &[&str], conditions: &[&str]) -> String {
-    let answer = |result: Result<String, String>| result.unwrap_or_else(|e| refused(&e));
+fn put_in(patch: &[u8], guarded: &[&str], conditions: &[&str], stays: bool) -> String {
+    let answer = |result: Result<String, String>| {
+        result.unwrap_or_else(|e| if e == CHANGED { passes(CHANGED) } else { refused(&e) })
+    };
     if guarded.is_empty() {
-        return answer(apply(patch, conditions));
+        return answer(apply(patch, conditions, stays));
     }
     if !super::tasks::stop_world(std::time::Duration::from_secs(2)) {
         return refused(&format!(
@@ -328,14 +327,14 @@ fn put_in(patch: &[u8], guarded: &[&str], conditions: &[&str]) -> String {
         }
     }
     let result = match alive.is_empty() {
-        true => answer(apply(patch, conditions)),
+        true => answer(apply(patch, conditions, stays)),
         false => format!("{{\"error\":\"alive\",\"alive\":[{}]}}", alive.join(",")),
     };
     super::tasks::resume_world();
     result
 }
 
-fn apply(bytes: &[u8], conditions: &[&str]) -> Result<String, String> {
+fn apply(bytes: &[u8], conditions: &[&str], stays: bool) -> Result<String, String> {
     let info = unsafe { INFO.load(Ordering::Acquire).as_ref() }.ok_or("the program is not a live build")?;
     let word = |at: usize| -> Result<u64, String> {
         let slice = bytes.get(at..at + 8).ok_or("the patch is cut short")?;
@@ -417,7 +416,7 @@ fn apply(bytes: &[u8], conditions: &[&str]) -> Result<String, String> {
         .collect();
     let current = super::debugger::sites() as u64;
     if debug != 0 && sites != current {
-        return Err("the program changed since the patch was made: reload again".into());
+        return Err(CHANGED.into());
     }
     // Then what values with identity hold that converts in place, which
     // happens while every task waits at the reload's barrier: all of it is
@@ -560,7 +559,7 @@ fn apply(bytes: &[u8], conditions: &[&str]) -> Result<String, String> {
     *MOVES.write().unwrap_or_else(|e| e.into_inner()) = moves;
     PENDING.store(moving > 0, Ordering::Release);
     let patches = PATCHES.fetch_add(1, Ordering::AcqRel) + 1;
-    let retried = let_held_go();
+    let retried = if stays { 0 } else { let_held_go() };
     Ok(format!(
         "{{\"patched\":true,\"functions\":{slots},\"patches\":{patches},\"moves\":{moving},\"retried\":{retried}}}"
     ))
@@ -882,7 +881,7 @@ pub(crate) fn hold(tool: i32) -> String {
         let another = stop.holder.is_some_and(|holder| holder != tool);
         if stop.ends || another {
             stop.lost.push(tool);
-            return refused(if stop.ends { "the program is ending" } else { ANOTHER });
+            return if stop.ends { refused("the program is ending") } else { passes(ANOTHER) };
         }
         stop.holder = Some(tool);
         stop.number += 1;

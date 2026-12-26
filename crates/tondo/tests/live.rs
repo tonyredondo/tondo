@@ -3422,6 +3422,10 @@ fn a_reload_waits_for_a_patch_that_takes_long() {
     let mut said = String::new();
     BufReader::new(reloads.child.stderr.take().unwrap()).read_line(&mut said).unwrap();
     assert!(said.contains("still waiting for the program"), "{said}");
+    // The program answers nothing as it takes a patch in, and another tool says
+    // why.
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(!done && said.contains("another tool is reloading the program: reload again"), "{said}");
     // Time is what is under test: past the five seconds of other answers.
     std::thread::sleep(Duration::from_secs(5));
     assert!(reloads.child.try_wait().unwrap().is_none(), "the reload waited no more");
@@ -3487,11 +3491,48 @@ fn a_watched_program_takes_what_is_saved_as_a_patch_goes_in() {
     }
 }
 
+/// What is saved while the patch of another tool goes in is not lost: nobody
+/// else brings it, and the next save may never come. The test is that other tool,
+/// by its lock.
+#[test]
+fn a_watched_program_takes_what_is_saved_beside_another_tool() {
+    let dir = dir("live_watched_beside");
+    let file = dir.join("grows.to");
+    std::fs::write(&file, GROWS).unwrap();
+    let mut server = Running::start(&dir, &["run", "grows.to", "--watch"]);
+    assert_eq!(server.answer("a"), "a v1 1");
+    let program = common::command("pgrep").args(["-P", &server.pid()]).output().unwrap();
+    let program = String::from_utf8_lossy(&program.stdout).trim().to_string();
+    let said = |server: &Running, what: &str| loop {
+        let line = server.errors.recv_timeout(BUILDING).unwrap();
+        if line.contains("reload") {
+            assert!(line.contains(what), "{line}");
+            return;
+        }
+    };
+    // The first one makes the file that a tool locks.
+    edit(&file, "v1 {state.value.count}", "v2 {state.value.count}");
+    said(&server, "reloaded: 1 changed (shown)");
+    let locks = std::fs::read_dir(live_cache()).unwrap().map(|entry| entry.unwrap().path());
+    let of_program = |path: &PathBuf| {
+        let name = path.file_name().unwrap().to_string_lossy();
+        name.contains(&format!("-{program}-")) && name.ends_with(".lock")
+    };
+    let lock = std::fs::File::open(locks.into_iter().find(of_program).unwrap()).unwrap();
+    lock.lock().unwrap();
+    edit(&file, "v2 {state.value.count}", "v3 {state.value.count}");
+    said(&server, "not reloaded yet: another tool is reloading the program");
+    drop(lock);
+    // Said once, however many times it tried, and then that it is in.
+    said(&server, "reloaded: 1 changed (shown)");
+    assert_eq!(server.answer("b"), "b v3 1");
+    server.stop();
+}
+
 /// A reload is made for the code that the program ran as it began: with one of
 /// another tool in meanwhile, it does not go in. Its files are held as it reads
 /// them, a FIFO, which it does after what it asks of the program. The other one
-/// changes the program, or nothing, whose patch adds no place for a breakpoint,
-/// by which the runtime told the two apart.
+/// changes the program, or nothing.
 #[test]
 fn a_reload_made_before_another_does_not_go_in() {
     for changes in [true, false] {
@@ -5214,6 +5255,9 @@ fn a_panic_waits_for_a_fix() {
     let found: serde_json::Value = serde_json::from_slice(&told.stdout).unwrap();
     assert_eq!(found["held"][0]["at"], "panics.to:4 in share", "{found}");
     assert!(found["held"][0]["message"].as_str().unwrap().contains("P0003"), "{found}");
+    // One that does not compile leaves the fix as it was: what starts again.
+    let told = asked(&["eval", &program, "total +"]);
+    assert!(!told.status.success(), "{told:?}");
     // The fix is above the line that panicked.
     edit(&file, "    total / by\n", "    if by == 0 {\n        return 0\n    }\n    total / by\n");
     assert_eq!(server.lines.recv_timeout(BUILDING).unwrap(), "3 0");

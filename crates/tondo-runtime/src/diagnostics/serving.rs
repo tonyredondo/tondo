@@ -282,7 +282,6 @@ pub(super) fn answer(client: &mut UnixStream, pending: &mut Vec<u8>) -> bool {
             }
             "live" => crate::live::describe(),
             "barrier" => crate::live::hold(client.as_raw_fd()),
-            "stay" => crate::live::stay(),
             "held" => format!("{{\"held\":{}}}", crate::live::held_json()),
             "release" => crate::live::let_go(client.as_raw_fd()),
             _ if line.starts_with("again ") => crate::live::again(&line["again ".len()..]),

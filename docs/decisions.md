@@ -21938,6 +21938,16 @@ the values that had converted once as they were, and the program read past them.
   count keeps it from going on, and between its last look and its patch the program
   does: every patch adds the places where a breakpoint stops in the whole program,
   and the program refuses one made for fewer than it has.
+- **What passes is tried again by whoever has the change.** Another tool's patch
+  passes, and so does a collection that does not end in time. `tondo run --watch` says
+  once that the change waits, and brings it as soon as it can: whoever saved the file
+  has nothing else to do, and the next save may never come. Any other tool says why
+  and ends. It looks at the lock before it asks the program anything, as the program
+  answers nothing while it takes a patch in.
+- **A patch says itself that it only adds what a tool runs**, as an `eval`'s. A panic
+  that waits for a fix goes on waiting after it. Said in a request before the patch,
+  it stayed said when the expression did not compile, and the fix that came next did
+  not start the statement again.
 - **Two give up, as nobody could end their wait.** The MCP server answers nothing else
   while it reloads, so its tool `reload` waits for 60 seconds, as `tondo eval` does,
   and the debugger of an editor for the ten it has for any answer, as its session goes

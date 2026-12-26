@@ -2356,7 +2356,7 @@ fn handle(
             let pid = program.pid;
             match crate::live::reload(pid, &mut |request| program.answer(request)) {
                 Ok(reloaded) => Ok(reloaded.json()),
-                Err(crate::live::Refused::Failed(message)) => Err(message),
+                Err(crate::live::Refused::Failed(message) | crate::live::Refused::Passes(message)) => Err(message),
                 // Not done, which the editor shows apart from a failure.
                 Err(refused) => Ok(refused.json()),
             }

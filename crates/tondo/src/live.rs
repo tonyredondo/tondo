@@ -323,6 +323,22 @@ fn held_by_another(tried: Result<(), std::fs::TryLockError>) -> bool {
     matches!(tried, Err(std::fs::TryLockError::WouldBlock))
 }
 
+/// Whether another tool has a patch on its way to the process `pid`, which
+/// answers nothing as it takes one in: asked before the process is.
+fn another_at(pid: u32) -> bool {
+    let process = format!("-{pid}-");
+    let locked = |entry: std::fs::DirEntry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        name.ends_with(".lock")
+            && name.contains(&process)
+            && std::fs::File::open(entry.path()).is_ok_and(|lock| held_by_another(lock.try_lock_shared()))
+    };
+    std::fs::read_dir(crate::driver::cache_dir().join("live")).into_iter().flatten().flatten().any(locked)
+}
+
+/// What ends the message of a refusal that passes.
+pub const AGAIN: &str = ": reload again";
 const ANOTHER: &str = "another tool is reloading the program: reload again";
 const UNKNOWN: &str =
     "the program took a reload whose answer never came, so what it runs now is not known: start it again";
@@ -860,13 +876,18 @@ pub struct Reloaded {
     /// The breakpoints whose condition does not compile for the new code,
     /// where they do not stop, and why.
     pub conditions: Vec<String>,
+    /// The slots of the functions that the program is made of now, by their
+    /// identities.
+    slots: HashMap<String, u32>,
 }
 
-/// Why a reload did not happen: the program does not compile, or the
-/// change needs it started again.
+/// Why a reload did not happen: the program does not compile, the change needs
+/// it started again, or what is in the way is over in a moment and the same
+/// reload goes in after it.
 pub enum Refused {
     Diagnostics(String),
     Restart(String),
+    Passes(String),
     Failed(String),
 }
 
@@ -999,7 +1020,7 @@ fn with_conditions(
             Ok(Patched::Asks(asked)) => {
                 changes += 1;
                 if changes > CHANGES {
-                    return Err(Refused::Failed("the files change as the patch is made: reload again".into()));
+                    return Err(Refused::Passes("the files change as the patch is made: reload again".into()));
                 }
                 guessed = false;
                 for asked in asked {
@@ -1046,6 +1067,9 @@ fn manifest_of(
     pid: u32,
     ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>,
 ) -> Result<(serde_json::Value, serde_json::Value), Refused> {
+    if another_at(pid) {
+        return Err(Refused::Passes(ANOTHER.into()));
+    }
     let (live, manifest) = read_manifest(pid, ask)?;
     if of_its_patches(&live, &manifest) {
         return Ok((live, manifest));
@@ -1054,7 +1078,7 @@ fn manifest_of(
     // its lock none is, and one more look says.
     let lock = process_lock(live["build"].as_str().unwrap_or_default(), pid, &live)?;
     if held_by_another(lock.try_lock_shared()) {
-        return Err(Refused::Failed(ANOTHER.into()));
+        return Err(Refused::Passes(ANOTHER.into()));
     }
     let (live, manifest) = read_manifest(pid, ask)?;
     match of_its_patches(&live, &manifest) {
@@ -1088,7 +1112,7 @@ fn read_manifest(
 /// Why there is no manifest for what only a live build does, `needs`.
 fn without(refused: Refused, needs: &str) -> String {
     match refused {
-        Refused::Failed(message) if message != ANOTHER => format!("{message}: {needs}"),
+        Refused::Failed(message) => format!("{message}: {needs}"),
         refused => told(refused),
     }
 }
@@ -1257,9 +1281,13 @@ fn compiled(
     let (_, manifest) = manifest_of(pid, ask)
         .map_err(|refused| without(refused, "a function runs in a live build, debugged with --live"))?;
     let path = std::path::PathBuf::from(manifest["dir"].as_str().unwrap_or(".")).join(file);
-    ask("stay")?;
+    // It only adds what a tool runs: a panic goes on waiting for a fix.
+    let mut stays = |request: &str| match request.starts_with("patch ") {
+        true => ask(&format!("{request}\t!stay")),
+        false => ask(request),
+    };
     let function = [(path, name.to_string(), added.text())];
-    let done = crate::driver::with_added(&function, || patched(pid, ask, later)).map_err(told)?;
+    let done = crate::driver::with_added(&function, || patched(pid, &mut stays, later)).map_err(told)?;
     // It compiles the files as they are, so what was saved goes in with it.
     let saved: Vec<&str> = done.changed.iter().map(String::as_str).filter(|changed| *changed != name).collect();
     if !saved.is_empty() {
@@ -1268,11 +1296,9 @@ fn compiled(
     for line in &done.conditions {
         eprintln!("tondo: {line}");
     }
-    let (_, manifest) = manifest_of(pid, ask).map_err(told)?;
-    let slots = manifest["slots"].as_object().into_iter().flatten();
-    let slot = slots.into_iter().find(|(identity, _)| osr::shown(identity) == name).and_then(|(_, s)| s.as_u64());
+    let slot = done.slots.iter().find(|(identity, _)| osr::shown(identity) == name).map(|(_, &slot)| slot);
     let slot = slot.ok_or("the patch did not add the function")?;
-    Ok((slot, added.named().map(|(binding, _)| binding.clone()).collect()))
+    Ok((slot.into(), added.named().map(|(binding, _)| binding.clone()).collect()))
 }
 
 /// Why the code the debugger wrote did not compile: the compiler's errors,
@@ -1281,7 +1307,7 @@ fn compiled(
 fn told(refused: Refused) -> String {
     let text = match &refused {
         Refused::Diagnostics(text) => text,
-        Refused::Restart(message) | Refused::Failed(message) => return message.clone(),
+        Refused::Restart(message) | Refused::Passes(message) | Refused::Failed(message) => return message.clone(),
     };
     let place = |line: &str| {
         let line = line.trim_start();
@@ -1582,7 +1608,7 @@ fn patch(
     // Another may have had it since this one read the manifest, whose patch this
     // one knows nothing of.
     if held_by_another(lock.try_lock()) || ask("live")?["patches"] != live["patches"] {
-        return Err(Refused::Failed(ANOTHER.into()));
+        return Err(Refused::Passes(ANOTHER.into()));
     }
     // Of this tool alone, as another may patch the program meanwhile.
     let patch_file = crate::driver::cache_dir().join("live").join(format!("patch-{pid}-{}.bin", std::process::id()));
@@ -1639,7 +1665,7 @@ fn patch(
     }
     if let Some(error) = answer["error"].as_str() {
         if answer["passes"] == true {
-            return Err(Refused::Failed(error.to_string()));
+            return Err(Refused::Passes(error.to_string()));
         }
         let object = answer["object"].as_u64().and_then(|object| build.objects.get(object as usize));
         let why = object.and_then(|index| refusals.get(index)).map_or(error, String::as_str);
@@ -1670,6 +1696,8 @@ fn patch(
             None => added.push(name),
         }
     }
+    let slots = build.slots.iter().filter(|(identity, _)| build.code.contains_key(*identity));
+    let slots = slots.map(|(identity, &slot)| (identity.clone(), slot)).collect();
     let mut code = known;
     // The slot of a closure numbered otherwise now leads to that one's code:
     // should its number come back, the patch that brings it sets it again.
@@ -1727,6 +1755,7 @@ fn patch(
         retried,
         stay_lines: moves.stay_lines,
         conditions: Vec::new(),
+        slots,
     })))
 }
 
@@ -1787,7 +1816,8 @@ fn stop_tasks(ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>, ol
     };
     let report = ask("barrier")?;
     if let Some(why) = report["error"].as_str() {
-        return Err(Refused::Failed(why.to_string()));
+        let refused = if report["passes"] == true { Refused::Passes } else { Refused::Failed };
+        return Err(refused(why.to_string()));
     }
     let mut again = Vec::new();
     for task in report["tasks"].as_array().into_iter().flatten() {
@@ -2027,7 +2057,9 @@ impl Refused {
     pub fn message(&self) -> String {
         match self {
             Refused::Diagnostics(text) => format!("{}\nnot reloaded: the program goes on as it was", text.trim_end()),
-            Refused::Restart(message) | Refused::Failed(message) => format!("not reloaded: {message}"),
+            Refused::Restart(message) | Refused::Passes(message) | Refused::Failed(message) => {
+                format!("not reloaded: {message}")
+            }
         }
     }
 

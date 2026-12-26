@@ -1661,7 +1661,7 @@ fn reload_command(args: &[OsString]) -> Result<ExitCode, String> {
     if json {
         let (ok, fields) = match reloaded {
             Ok(reloaded) => (true, reloaded.json()),
-            Err(tondo::live::Refused::Failed(message)) => return Err(message),
+            Err(tondo::live::Refused::Failed(message) | tondo::live::Refused::Passes(message)) => return Err(message),
             Err(refused) => (false, refused.json()),
         };
         print_json("reload", ok, fields);
@@ -1681,7 +1681,7 @@ fn reload_command(args: &[OsString]) -> Result<ExitCode, String> {
             eprintln!("tondo: not reloaded: {message}");
             Ok(ExitCode::FAILURE)
         }
-        Err(tondo::live::Refused::Failed(message)) => Err(message),
+        Err(tondo::live::Refused::Failed(message) | tondo::live::Refused::Passes(message)) => Err(message),
     }
 }
 
@@ -3572,7 +3572,8 @@ fn pass_endings_on(child: &std::process::Child) {
 /// `tondo run --watch` (toolchain 7.10): runs a live build of the program
 /// and, when its files change, reloads it; it runs the program again when
 /// it had ended or the change needs it, and goes on with the old code when
-/// the files do not compile. Ended by SIGTERM or SIGHUP, it ends the
+/// the files do not compile. A change that what passes kept out, as another
+/// tool's patch, it brings again by itself. Ended by SIGTERM or SIGHUP, it ends the
 /// program first.
 fn watch(path: &Path, program_args: &[OsString], options: &BuildOptions) -> Result<ExitCode, String> {
     // The program it runs again may end while a change is written to it.
@@ -3606,6 +3607,8 @@ fn watch(path: &Path, program_args: &[OsString], options: &BuildOptions) -> Resu
     // Read first: a change while it starts is a change.
     let mut seen = stamps();
     let mut child = start()?;
+    // Whether the last change waits for what passes, which it said.
+    let mut waits = false;
     loop {
         std::thread::sleep(std::time::Duration::from_millis(200));
         // Asked to end: the program, which the signal reached, ends first,
@@ -3625,10 +3628,12 @@ fn watch(path: &Path, program_args: &[OsString], options: &BuildOptions) -> Resu
             child = None;
         }
         let now = stamps();
-        if now == seen {
+        if now != seen {
+            seen = settled(now, &stamps);
+        } else if !waits {
             continue;
         }
-        seen = settled(now, &stamps);
+        let waited = std::mem::take(&mut waits);
         let Some(running) = child.as_mut() else {
             child = start()?;
             if options.tests {
@@ -3646,6 +3651,14 @@ fn watch(path: &Path, program_args: &[OsString], options: &BuildOptions) -> Resu
                 let _ = running.wait();
                 eprintln!("tondo: not reloaded: {message}; running it again");
                 child = start()?;
+            }
+            Err(tondo::live::Refused::Passes(message)) => {
+                waits = true;
+                if !waited {
+                    let why = message.strip_suffix(tondo::live::AGAIN).unwrap_or(&message);
+                    eprintln!("tondo: not reloaded yet: {why}");
+                }
+                continue;
             }
             Err(refused) => eprintln!("tondo: {}", refused.message()),
         }
