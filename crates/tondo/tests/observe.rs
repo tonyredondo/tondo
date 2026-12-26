@@ -13507,7 +13507,8 @@ fn count(name: String, done: Sender[String]) {
 }
 
 fn main() {
-    let (done, finished) = channel[String](1)
+    // With no room, one side of each send waits for the other.
+    let (done, finished) = channel[String](0)
     spawn count("a", done.copy())
     spawn count("b", done)
     console.println(finished.receive() ?? "")
@@ -13551,16 +13552,16 @@ fn debugger_stops_at_events_and_freezes_tasks() {
     // The first of the two tasks to start, as the workers take them.
     let (at, task, why) = stops[1];
     assert!(matches!(task.as_u64(), Some(2 | 3)), "{stops:?}");
-    let spawned = format!("task {task} starts, spawned at counted.to:{} in main", 14 + task.as_u64().unwrap());
+    let spawned = format!("task {task} starts, spawned at counted.to:{} in main", 15 + task.as_u64().unwrap());
     assert_eq!((at, why), ("counted.to:7 in count", spawned.as_str()));
     // Task 2 frozen at its first line, task 3 sends.
-    assert_eq!(stops[2], ("counted.to:11 in count", &json!(3), "sends on a channel that holds 0 of 1"));
+    assert_eq!(stops[2], ("counted.to:11 in count", &json!(3), "sends on a channel that holds 0 of 0"));
     let tasks = lines.iter().find_map(|l| l["tasks"].as_array()).unwrap();
     // Stands frozen, if it started: task 3 may have come first, and it then
     // stops at its first line once it runs.
     assert!(task != 2 || tasks.iter().any(|t| t["task"] == 2 && t["why"] == "frozen"), "{tasks:?}");
-    // Thawed, a task waits on the channel: main for a value, or task 2 for
-    // room, whichever ends its wait first.
+    // Thawed, a task waits on the channel, main for a value or another for
+    // main to take its own, whichever came first.
     let waited = stops[3].2;
     let on_channel = waited.ends_with(" ms to receive from a channel") || waited.ends_with(" ms to send on a channel");
     assert!(waited.starts_with("waited ") && on_channel, "{stops:?}");
