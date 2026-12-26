@@ -71,8 +71,19 @@ pub(super) fn makes(name: &str, arguments: &mut [i64]) {
     unsafe { *errno() = error };
 }
 
-/// Straight to the descriptor: another thread may hold the standard error's lock.
 fn ends(apart: Apart, name: &str) -> ! {
+    ends_as(apart, &format!("calls `{name}`"))
+}
+
+/// The replay ends here, as the program `does` what no recording has.
+pub(super) fn cannot(does: &str) {
+    if let Some(apart) = apart() {
+        ends_as(apart, does)
+    }
+}
+
+/// Straight to the descriptor: another thread may hold the standard error's lock.
+fn ends_as(apart: Apart, does: &str) -> ! {
     let when = match apart {
         Apart::Ended(status) => leaves_now(status),
         Apart::Starting => "before the program starts",
@@ -80,9 +91,7 @@ fn ends(apart: Apart, name: &str) -> ! {
         Apart::Child => "a process that C made",
         Apart::Ending => "after the program ended",
     };
-    let why = format!(
-        "tondo: the replay ends here: the program calls `{name}`, which a recording does not have from {when}\n"
-    );
+    let why = format!("tondo: the replay ends here: the program {does}, which a recording does not have from {when}\n");
     if matches!(apart, Apart::Child) {
         // It may have the memory of the program, and leaves it as it is.
         inside(|| unsafe { libc::write(2, why.as_ptr().cast(), why.len()) });

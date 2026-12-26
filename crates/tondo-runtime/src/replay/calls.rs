@@ -2,13 +2,13 @@
 //! them the C library's calls (docs/refactor.md, phase 6 gave them a
 //! file of their own).
 
-use super::*;
-use libc::{c_char, c_int, c_long, c_uint, c_ulong, c_void, size_t, ssize_t};
-
 mod apart;
+
+use super::*;
 #[cfg(target_os = "linux")]
 use apart::makes_numbered;
 use apart::{left_acts, left_makes, makes, unshared};
+use libc::{c_char, c_int, c_long, c_uint, c_ulong, c_void, size_t, ssize_t};
 
 #[derive(PartialEq)]
 enum Here {
@@ -500,6 +500,9 @@ macro_rules! weak {
         std::arch::global_asm!($(concat!(".weak_reference _tondo_real_", $name)),*);
     };
 }
+
+// Here, as it uses the one above.
+mod streams;
 
 /// Runs the real function, its own calls not recorded. It may be in another's, as a
 /// static C library's `execvp` calls `execve`.
@@ -3574,40 +3577,49 @@ unsafe extern "C" fn left_noted(id: u32, arguments: *mut usize) {
     let error = unsafe { *errno() };
     let acts = inside(|| left_acts(name, arguments));
     unsafe { *errno() = error };
-    if !acts {
-        return;
+    if acts {
+        leaves(id, name);
     }
-    if here == Here::Replay {
-        replay(id, name, none_vec);
-        ended(&format!("the program calls `{name}`, which a recording does not have"));
-    }
-    record(id, 0, &[]);
-    // The program may be another after it, with the memory its last calls wait in.
-    if name.starts_with("exec") {
-        store(true);
-        unsafe { *errno() = error };
+}
+
+/// The program makes a call that no recording has: its run notes it, and its replay ends.
+fn leaves(id: u32, name: &str) {
+    match here() {
+        Here::Pass => {}
+        Here::Record => {
+            let error = unsafe { *errno() };
+            record(id, 0, &[]);
+            // The program may be another after it, with the memory its last calls wait in.
+            if name.starts_with("exec") {
+                store(true);
+            }
+            unsafe { *errno() = error };
+        }
+        Here::Replay => {
+            replay(id, name, none_vec);
+            ended(&format!("the program calls `{name}`, which a recording does not have"));
+        }
     }
 }
 
 left_out! {
     acct adjtime aio_fsync aio_read aio_write backtrace_symbols_fd clock_settime daemon dprintf
-    execl execle execlp fdopen fopen forkpty freopen initgroups lio_listio login login_tty logout
-    mount msgctl msgget msgrcv msgsnd openpty popen posix_openpt ptrace pututxline quotactl reboot
-    sem_open sem_unlink semctl semget semop sethostname setpriority settimeofday shm_open shm_unlink
-    shmat shmctl shmget syslog tmpfile vdprintf vsyslog wordexp
+    execl execle execlp forkpty initgroups lio_listio login login_tty logout mount msgctl msgget
+    msgrcv msgsnd openpty popen posix_openpt ptrace pututxline quotactl reboot sem_open sem_unlink
+    semctl semget semop sethostname setpriority settimeofday shm_open shm_unlink shmat shmctl shmget
+    syslog vdprintf vsyslog wordexp
 }
 #[cfg(target_os = "linux")]
 left_out! {
     __dprintf_chk __mq_open_2 __syslog_chk __vdprintf_chk __vsyslog_chk addmntent adjtimex
     aio_fsync64 aio_read64 aio_write64 clock_adjtime closefrom delete_module fanotify_init
-    fanotify_mark fopen64 freopen64 fsconfig fsmount fsopen fspick getpt init_module klogctl lckpwdf
-    lio_listio64 logwtmp mount_setattr move_mount mq_getattr mq_notify mq_open mq_receive mq_send
-    mq_setattr mq_timedreceive mq_timedsend mq_unlink name_to_handle_at ntp_adjtime
-    open_by_handle_at open_tree openat2 pivot_root prlimit prlimit64 process_madvise
-    process_mrelease process_vm_readv process_vm_writev pututline recvmmsg sched_setaffinity
-    sched_setattr sched_setparam sched_setscheduler semtimedop sendmmsg setdomainname sethostid
-    setmntent setns swapoff swapon tee tgkill tmpfile64 umount umount2 updwtmp updwtmpx vhangup
-    vmsplice
+    fanotify_mark fsconfig fsmount fsopen fspick getpt init_module klogctl lckpwdf lio_listio64
+    logwtmp mount_setattr move_mount mq_getattr mq_notify mq_open mq_receive mq_send mq_setattr
+    mq_timedreceive mq_timedsend mq_unlink name_to_handle_at ntp_adjtime open_by_handle_at open_tree
+    openat2 pivot_root prlimit prlimit64 process_madvise process_mrelease process_vm_readv
+    process_vm_writev pututline recvmmsg sched_setaffinity sched_setattr sched_setparam
+    sched_setscheduler semtimedop sendmmsg setdomainname sethostid setmntent setns swapoff swapon
+    tee tgkill umount umount2 updwtmp updwtmpx vhangup vmsplice
 }
 #[cfg(target_os = "macos")]
 left_out! {

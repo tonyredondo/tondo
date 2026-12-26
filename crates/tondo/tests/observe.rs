@@ -8704,10 +8704,7 @@ static int visits(const char *path, const struct stat *found, int kind, struct F
 void leaves(void) {
     const char *asked = getenv("LEAVES");
     int file = open("kept", O_RDWR | O_APPEND);
-    if (!strcmp(asked, "fopen")) fclose(fopen("made", "w"));
-    if (!strcmp(asked, "freopen")) freopen("made", "a", fopen("kept", "r"));
-    if (!strcmp(asked, "fdopen")) fclose(fdopen(file, "r+"));
-    if (!strcmp(asked, "tmpfile")) fclose(tmpfile());
+    if (!strcmp(asked, "freopen")) freopen("made", "a", stderr);
     if (!strcmp(asked, "popen")) pclose(popen("echo popen >> ran", "r"));
     if (!strcmp(asked, "vdprintf")) prints(file, "", "six", 6);
     if (!strcmp(asked, "dprintf"))
@@ -8797,10 +8794,7 @@ fn main() {
     assert_eq!(ran("TONDO_RT_REPLAY", &beside, None), run);
     assert_eq!(there(&beside), before, "the replay changed a file");
     let left = [
-        ("fopen", "made", ""),
         ("freopen", "made", ""),
-        ("fdopen", "kept", "of the user\n"),
-        ("tmpfile", "kept", "of the user\n"),
         ("popen", "ran", "popen\n"),
         ("vdprintf", "kept", "of the user\nsix 6\n"),
         ("dprintf", "kept", "of the user\n1 2 3 4 5 6 7 8 9.5 10.5\n"),
@@ -9554,6 +9548,537 @@ void waits(void) {
     let why = "the replay ends here: a signal ended a wait of the program's by `select`";
     assert!(stderr.contains(why), "{stdout}{stderr}");
     assert_eq!((status, stdout.as_str()), (Some(70), ""), "{stderr}");
+}
+
+/// What C reads and writes by its own streams is in the recording, whatever it reads by, as
+/// `fscanf` or `getline`: the replay gives it where the files are others, writes none, and
+/// takes nothing from the program's files as it ends. In the run each stream does what the
+/// C library's does, which a run that nobody records has.
+#[test]
+fn a_replay_gives_what_c_read_by_its_streams() {
+    const CODE: &str = r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static char text[16384];
+static size_t length;
+
+static void says(const char *form, ...) {
+    va_list rest;
+    va_start(rest, form);
+    length += vsnprintf(text + length, sizeof text - length, form, rest);
+    va_end(rest);
+    text[length++] = '\n';
+}
+
+static void reads(void) {
+    char line[32] = {0}, word[8] = {0};
+    int number = 0;
+    FILE *file = fopen("kept", "r");
+    int got = fgets(line, sizeof line, file) == line;
+    says("fgets %d %s", got, line);
+    got = fscanf(file, "%7s %d", word, &number);
+    says("fscanf %d %s %d", got, word, number);
+    int next = getc(file);
+    says("ungetc %d %d", next, ungetc(next, file) == next && getc(file) == next);
+    says("ftell %ld", ftell(file));
+    got = fseek(file, 2, SEEK_SET);
+    says("fseek %d %c", got, getc(file));
+    rewind(file);
+    got = fread(line, 1, 5, file);
+    says("fread %d %.5s", got, line);
+    char *whole = 0;
+    size_t room = 0;
+    got = getline(&whole, &room, file);
+    says("getline %d %s", got, whole);
+    free(whole);
+    long left = 0;
+    while (getc(file) != EOF) left++;
+    says("end %ld %d %d", left, feof(file) != 0, ferror(file));
+    struct stat found;
+    got = fstat(fileno(file), &found);
+    says("fileno %d %ld", got, (long)found.st_size);
+    got = fputs("no", file) == EOF || fflush(file) == EOF;
+    says("no writing %d %d", got, ferror(file) != 0);
+    says("fclose %d", fclose(file));
+    errno = 0;
+    file = fopen("missing", "r");
+    says("missing %d %d", file == 0, errno == ENOENT);
+    errno = 0;
+    file = fopen("kept", "?");
+    says("no mode %d %d", file == 0, errno == EINVAL);
+    file = fopen("long", "rb");
+    static char most[70000];
+    size_t all = fread(most, 1, sizeof most, file), sum = 0;
+    for (size_t at = 0; at < all; at++) sum += (unsigned char)most[at] * (at % 7 + 1);
+    says("long %zu %zu %d", all, sum, fclose(file));
+}
+
+static void shows(const char *name) {
+    char all[200] = {0};
+    int file = open(name, O_RDONLY);
+    ssize_t count = read(file, all, sizeof all - 1);
+    close(file);
+    says("%s has %ld: %s", name, (long)count, all);
+}
+
+static void writes(void) {
+    char line[32] = {0};
+    FILE *file = fopen("made", "w+");
+    int put = fprintf(file, "%s %d\n", "one", 1);
+    says("fprintf %d %d", put, fflush(file));
+    rewind(file);
+    fgets(line, sizeof line, file);
+    says("read again %s", line);
+    fseek(file, 0, SEEK_END);
+    fputs("two\n", file);
+    long at = ftell(file);
+    says("fputs %ld %d", at, fclose(file));
+    file = fopen("made", "a");
+    long before = ftell(file);
+    fputs("three\n", file);
+    at = ftell(file);
+    says("appended %ld %ld %d", before, at, fclose(file));
+    file = fopen("made", "r+");
+    fseek(file, 4, SEEK_SET);
+    fputc('9', file);
+    fseek(file, 0, SEEK_CUR);
+    put = getc(file);
+    says("updated %d %d", put, fclose(file));
+    shows("made");
+    errno = 0;
+    file = fopen("made", "wx");
+    says("there %d %d", file == 0, errno == EEXIST);
+    file = fopen("line", "w");
+    setvbuf(file, 0, _IOLBF, 0);
+    fputs("at once\nlater", file);
+    shows("line");
+    says("then %d", fclose(file));
+    shows("line");
+    file = fopen("/dev/null", "r");
+    put = getc(file);
+    says("nothing to read %d %d", put == EOF, feof(file) != 0);
+    fclose(file);
+}
+
+static void opens_again(void) {
+    char line[32] = {0};
+    FILE *file = fopen("kept", "r");
+    int fd = fileno(file);
+    fgets(line, sizeof line, file);
+    FILE *same = freopen("made", "r", file);
+    fgets(line, sizeof line, file);
+    says("freopen %d %d %s", same == file, fileno(file) == fd, line);
+    same = freopen("again", "w", file);
+    says("to write %d %d", same == file, fputs("again\n", file) >= 0);
+    same = freopen("again", "r", file);
+    fgets(line, sizeof line, file);
+    says("to read %d %s", same == file, line);
+    errno = 0;
+    same = freopen("missing", "r", file);
+    says("to none %d %d", same == 0, errno == ENOENT);
+    int ends[2];
+    pipe(ends);
+    FILE *in = fdopen(ends[0], "r"), *out = fdopen(ends[1], "w");
+    fprintf(out, "through %d\n", 7);
+    fflush(out);
+    says("pipe %s", fgets(line, sizeof line, in));
+    says("not a file %d", fseek(in, 0, SEEK_SET) == -1);
+    fclose(out);
+    int next = getc(in);
+    says("closed %d %d", next == EOF, fclose(in));
+    errno = 0;
+    file = fdopen(-1, "r");
+    says("no descriptor %d %d", file == 0, errno == EBADF);
+    file = tmpfile();
+    fputs("a while", file);
+    rewind(file);
+    fgets(line, sizeof line, file);
+    says("tmpfile %s %d", line, fclose(file));
+    file = fopen("/dev/stdout", "w");
+    fputs("by its name\n", file);
+    says("printed %d", fclose(file));
+}
+
+void streams(void) {
+    reads();
+    writes();
+    opens_again();
+    // Written as the program ends.
+    fputs("late", fopen("late", "w"));
+    write(1, text, length);
+    fputs("the last\n", fdopen(1, "w"));
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "extern fn streams()\n\nfn main() {\n    unsafe { streams() }\n}\n";
+    let Some(dir) = built_with_c("replay-streams", CODE, program, &["--debug"]) else { return };
+    let placed = |name: &str, kept: &str| {
+        let at = dir.join(name);
+        std::fs::create_dir(&at).unwrap();
+        std::fs::write(at.join("kept"), kept).unwrap();
+        std::fs::write(at.join("long"), "x".repeat(65_000)).unwrap();
+        at
+    };
+    let kept = "first line\nword 12\nand the rest\n";
+    let alone = ran_in(&dir, "NOT_RECORDED", &placed("alone", kept), &[]);
+    let real = placed("real", kept);
+    let run = ran_in(&dir, "TONDO_RT_RECORD", &real, &[]);
+    assert_eq!(run, alone);
+    assert_eq!(run.0, Some(0), "{run:?}");
+    for line in ["fscanf 2 word 12", "to write 1 1", "closed 1 0", "the last"] {
+        assert!(run.1.lines().any(|said| said == line), "{line}: {run:?}");
+    }
+    let made = [("made", "one 9\ntwo\nthree\n"), ("line", "at once\nlater"), ("again", "again\n"), ("late", "late")];
+    for (name, text) in made {
+        assert_eq!(std::fs::read_to_string(real.join(name)).unwrap(), text, "{name}");
+        assert_eq!(std::fs::read_to_string(dir.join("alone").join(name)).unwrap(), text, "{name}");
+    }
+    let beside = placed("beside", "another\n");
+    assert_eq!(ran_in(&dir, "TONDO_RT_REPLAY", &beside, &[]), run);
+    assert_eq!(std::fs::read_to_string(beside.join("kept")).unwrap(), "another\n");
+    assert_eq!(std::fs::read_dir(&beside).unwrap().count(), 2, "the replay wrote a file");
+}
+
+/// glibc reads as wide characters only a stream of its own making: the streams of a
+/// program that names what does so are glibc's in a recorded run too, which goes on as any
+/// other. Its replay reads the file again, and ends where a stream writes one. Where they
+/// may be the program's own, they are.
+#[test]
+fn a_recorded_run_reads_wide_characters() {
+    const CODE: &str = r#"#include <stdio.h>
+#include <stdlib.h>
+#include <wchar.h>
+
+long wide(void) {
+    FILE *file = fopen("kept", "r");
+    long sum = 0;
+    for (wint_t next; (next = fgetwc(file)) != WEOF;) sum = sum * 256 + next;
+    fclose(file);
+    if (getenv("WRITES")) fclose(fopen("made", "w"));
+    return sum;
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "import std.console
+
+extern fn wide(): Int
+
+fn main() {
+    let sum = unsafe { wide() }
+    console.println(\"{sum}\")
+}
+";
+    let Some(dir) = built_with_c("replay-wide", CODE, program, &["--debug"]) else { return };
+    std::fs::write(dir.join("kept"), "ab").unwrap();
+    let run = ran_in(&dir, "TONDO_RT_RECORD", &dir, &[]);
+    assert_eq!(run, (Some(0), "24930\n".into(), String::new()));
+    let gnu = cfg!(all(target_os = "linux", target_env = "gnu"));
+    std::fs::write(dir.join("kept"), "cd").unwrap();
+    let replay = ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[]);
+    assert_eq!(replay, (Some(0), if gnu { "25444\n".into() } else { run.1 }, String::new()));
+    let run = ran_in(&dir, "TONDO_RT_RECORD", &dir, &[("WRITES", "1")]);
+    assert_eq!(run, (Some(0), "25444\n".into(), String::new()));
+    std::fs::remove_file(dir.join("made")).unwrap();
+    let (status, stdout, stderr) = ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[("WRITES", "1")]);
+    assert!(!dir.join("made").exists(), "the replay wrote a file");
+    if gnu {
+        let why = "the replay ends here: the program calls `fopen`, which a recording does not have";
+        assert!(stderr.contains(why), "{stdout}{stderr}");
+        assert_eq!((status, stdout.as_str()), (Some(70), ""), "{stderr}");
+    } else {
+        assert_eq!((status, stdout, stderr), run);
+    }
+}
+
+/// The ways to build a program whose streams are another library's: glibc's or macOS's, and
+/// musl's in a static one.
+fn libraries() -> &'static [&'static [&'static str]] {
+    if cfg!(target_os = "linux") { &[&["--debug"], &["--debug", "--static"]] } else { &[&["--debug"]] }
+}
+
+/// A stream that is opened again in any mode after any other, by a path or by none, and one
+/// of a descriptor, does in a recorded run what the C library's does, to the byte, as do
+/// hundreds of runs of calls taken at random; and the replay says the same and writes
+/// nothing.
+#[test]
+fn a_recorded_stream_opens_again_as_the_library_does() {
+    const CODE: &str = r#"#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static char text[262144];
+static size_t length;
+
+static void says(const char *form, ...) {
+    va_list rest;
+    va_start(rest, form);
+    length += vsnprintf(text + length, sizeof text - length, form, rest);
+    va_end(rest);
+}
+
+static void place(const char *name) {
+    int file = open(name, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    write(file, "0123456789", 10);
+    close(file);
+}
+
+static void shows(const char *name) {
+    char all[64] = {0};
+    int file = open(name, O_RDONLY);
+    long count = read(file, all, sizeof all - 1);
+    close(file);
+    says(" %s=%ld:%s", name, count, all);
+}
+
+static void uses(FILE *file, const char *mode) {
+    int writes = mode[0] != 'r' || mode[1] == '+', reads = mode[0] == 'r' || mode[1] == '+', did;
+    says(" at %ld", ftell(file));
+    if (writes) did = fputs("XY", file) >= 0, says(" put %d at %ld", did, ftell(file));
+    says(" seek %d", fseek(file, 2, SEEK_SET));
+    if (writes) did = fputc('Z', file), says(" put %d at %ld", did, ftell(file));
+    if (reads) {
+        says(" seek %d", fseek(file, 0, SEEK_CUR));
+        int got = getc(file);
+        says(" got %d at %ld", got, ftell(file));
+    } else {
+        says(" got %d", getc(file));
+    }
+    did = ferror(file) != 0;
+    says(" error %d closed %d", did, fclose(file));
+}
+
+static const char *modes[] = {"r", "r+", "w", "w+", "a", "a+"};
+static unsigned state;
+
+static unsigned any(unsigned below) {
+    state = state * 1103515245 + 12345;
+    return (state >> 16) % below;
+}
+
+/// Calls at random, but for a seek between a read and a write, as C asks.
+static void at_random(unsigned seed) {
+    static char most[5000];
+    memset(most, 'M', sizeof most);
+    state = seed;
+    place("one");
+    place("two");
+    int mode = any(6), did = 0;
+    FILE *file = fopen("one", modes[mode]);
+    says("%u %s:", seed, modes[mode]);
+    for (int turn = 0; turn < 16 && file; turn++) {
+        int call = any(8), kind = call < 2 ? 1 : call < 4 ? 2 : 0;
+        if (kind && did && kind != did) call = 4, kind = 0;
+        long gave = 0;
+        unsigned char some[40];
+        if (call == 0) gave = getc(file);
+        if (call == 1) {
+            size_t count = fread(some, 1, any(40), file);
+            for (size_t at = 0; at < count; at++) gave = gave * 31 % 65537 + some[at];
+        }
+        if (call == 2) gave = fputc('a' + any(26), file);
+        if (call == 3) gave = fwrite(most, 1, any(4) ? any(40) : 4200, file);
+        if (call == 4) gave = fseek(file, (long)any(9) - 4, SEEK_CUR);
+        if (call == 5) gave = fseek(file, any(40), any(2) ? SEEK_SET : SEEK_END);
+        if (call == 6) gave = ftell(file);
+        if (call == 7) {
+            const char *other = any(3) ? any(2) ? "one" : "two" : 0;
+            mode = any(6);
+            file = freopen(other, modes[mode], file);
+            says(" %s-%s", other ? other : "same", modes[mode]);
+            gave = file != 0;
+        }
+        if (call != 6) did = kind;
+        says(" %d=%ld", call, gave);
+    }
+    if (file) says(" closed %d", fclose(file));
+    const char *names[] = {"one", "two"};
+    for (int each = 0; each < 2; each++) {
+        long sum = 0, size = 0;
+        FILE *made = fopen(names[each], "r");
+        for (int next; (next = getc(made)) != EOF; size++) sum = (sum * 31 + next) % 65537;
+        fclose(made);
+        says(" %ld:%ld", size, sum);
+    }
+    says("\n");
+}
+
+void opens(void) {
+    for (unsigned seed = 0; seed < 300; seed++) at_random(seed);
+    for (int from = 0; from < 6; from++)
+        for (int to = 0; to < 6; to++)
+            for (int how = 0; how < 4; how++) {
+                place("one");
+                place("two");
+                says("%s %s %d:", modes[from], modes[to], how);
+                FILE *file = how == 3 ? fdopen(open("one", O_RDWR), modes[from]) : fopen("one", modes[from]);
+                if (how == 1) setvbuf(file, 0, _IONBF, 0);
+                if (from == 0) getc(file);
+                else fputs("abc", file);
+                file = freopen(how == 2 ? 0 : "two", modes[to], file);
+                if (!file) {
+                    says(" none\n");
+                    continue;
+                }
+                if (how == 1 && to > 1) {
+                    fputs("late", file);
+                    shows("two");
+                }
+                uses(file, modes[to]);
+                shows("one");
+                shows("two");
+                says("\n");
+            }
+    size_t at = 0;
+    while (at < length) at += write(1, text + at, length - at);
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "extern fn opens()\n\nfn main() {\n    unsafe { opens() }\n}\n";
+    for options in libraries() {
+        let name = format!("replay-opens-again-{}", options.len());
+        let Some(dir) = built_with_c(&name, CODE, program, options) else { return };
+        let empty = |name: &str| {
+            std::fs::create_dir(dir.join(name)).unwrap();
+            dir.join(name)
+        };
+        let alone = ran_in(&dir, "NOT_RECORDED", &empty("alone"), &[]);
+        assert_eq!((alone.0, alone.1.lines().count()), (Some(0), 444), "{alone:?}");
+        let run = ran_in(&dir, "TONDO_RT_RECORD", &empty("real"), &[]);
+        let differ = |other: &(Option<i32>, String, String)| {
+            let lines = alone.1.lines().zip(other.1.lines()).filter(|(a, b)| a != b);
+            lines.map(|(a, b)| format!("library: {a}\nhere:    {b}\n")).collect::<String>()
+        };
+        assert!(run == alone, "{options:?}, recorded:\n{}{}", differ(&run), run.2);
+        let beside = empty("beside");
+        let replay = ran_in(&dir, "TONDO_RT_REPLAY", &beside, &[]);
+        assert!(replay == alone, "{options:?}, replayed:\n{}{}", differ(&replay), replay.2);
+        assert_eq!(std::fs::read_dir(&beside).unwrap().count(), 0, "the replay wrote a file");
+    }
+}
+
+/// The standard streams are the library's, and so is their `freopen`, in a static program
+/// too: a recorded run reads and writes by them what a plain one does. The replay reads
+/// again, and ends where one is to write a file.
+#[test]
+fn a_recorded_run_opens_the_standard_streams_again() {
+    const CODE: &str = r#"#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+void opens(void) {
+    char word[8] = {0}, line[40];
+    printf("before\n");
+    fflush(stdout);
+    int same = freopen("/dev/null", "w", stderr) == stderr;
+    fprintf(stderr, "to nobody\n");
+    same += freopen("kept", "r", stdin) == stdin;
+    int got = fgets(word, sizeof word, stdin) == word;
+    snprintf(line, sizeof line, "%d %d %s\n", same, got, word);
+    write(1, line, strlen(line));
+    if (!getenv("LOGS")) return;
+    freopen("log", "w", stdout);
+    printf("in the log\n");
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "extern fn opens()\n\nfn main() {\n    unsafe { opens() }\n}\n";
+    for options in libraries() {
+        let name = format!("replay-standard-{}", options.len());
+        let Some(dir) = built_with_c(&name, CODE, program, options) else { return };
+        std::fs::write(dir.join("kept"), "a word").unwrap();
+        let alone = ran_in(&dir, "NOT_RECORDED", &dir, &[]);
+        assert_eq!(alone, (Some(0), "before\n2 1 a word\n".into(), String::new()), "{options:?}");
+        assert_eq!(ran_in(&dir, "TONDO_RT_RECORD", &dir, &[]), alone, "{options:?}");
+        assert_eq!(ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[]), alone, "{options:?}");
+        assert_eq!(ran_in(&dir, "TONDO_RT_RECORD", &dir, &[("LOGS", "1")]), alone, "{options:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("log")).unwrap(), "in the log\n", "{options:?}");
+        std::fs::remove_file(dir.join("log")).unwrap();
+        let (status, stdout, _) = ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[("LOGS", "1")]);
+        // The standard error is nobody's by then.
+        assert_eq!((status, stdout), (Some(70), alone.1), "{options:?}");
+        assert!(!dir.join("log").exists(), "{options:?}: the replay wrote a file");
+    }
+}
+
+/// A thread of C's that reads a stream of the program's: the replay reads the file again
+/// there, from where the stream was, and ends if the stream is of no file.
+#[test]
+fn a_thread_of_c_reads_a_stream_of_the_program() {
+    const CODE: &str = r#"#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static char line[40];
+
+static void *reads(void *file) {
+    if (!fgets(line, sizeof line, file)) strcpy(line, "nothing\n");
+    return 0;
+}
+
+static void read_there(FILE *file) {
+    pthread_t thread;
+    pthread_create(&thread, 0, reads, file);
+    pthread_join(thread, 0);
+    write(1, line, strlen(line));
+}
+
+void shares(void) {
+    char word[8];
+    FILE *file = fopen("kept", "r");
+    read_there(file);
+    fclose(file);
+    // The program reads the first of it, and has its rest from where the thread was.
+    file = fopen("kept", "r");
+    setvbuf(file, 0, _IONBF, 0);
+    fgets(word, 7, file);
+    read_there(file);
+    fgets(line, sizeof line, file);
+    write(1, line, strlen(line));
+    fclose(file);
+    if (!getenv("PIPES")) return;
+    int ends[2];
+    pipe(ends);
+    write(ends[1], "through\n", 8);
+    read_there(fdopen(ends[0], "r"));
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "extern fn shares()\n\nfn main() {\n    unsafe { shares() }\n}\n";
+    let Some(dir) = built_with_c("replay-shared-stream", CODE, program, &["--debug"]) else { return };
+    std::fs::write(dir.join("kept"), "first line\nsecond line\n").unwrap();
+    let run = ran_in(&dir, "TONDO_RT_RECORD", &dir, &[]);
+    assert_eq!(run, (Some(0), "first line\nline\nsecond line\n".into(), String::new()));
+    assert_eq!(ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[]), run);
+    let run = ran_in(&dir, "TONDO_RT_RECORD", &dir, &[("PIPES", "1")]);
+    assert_eq!(run, (Some(0), "first line\nline\nsecond line\nthrough\n".into(), String::new()));
+    let (status, stdout, stderr) = ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[("PIPES", "1")]);
+    let why = "the replay ends here: the program reads a stream that it opened, which a recording does not have from \
+               a thread of C's";
+    assert!(stderr.contains(why), "{stdout}{stderr}");
+    assert_eq!((status, stdout.as_str()), (Some(70), "first line\nline\nsecond line\n"), "{stderr}");
 }
 
 /// What `diagnostics.metrics()` gives is of the process, with the memory and

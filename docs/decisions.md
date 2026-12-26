@@ -12590,9 +12590,8 @@ What is not of that shape, as `popen`, `aio_write`, `shm_open`, `mount`, `execl`
 replay stops before it and says "the program calls `popen`, which a recording does not
 have", as one that goes on without it would be of another run, and one that makes it
 would act. The stub that notes it keeps every register, so it needs no signature and
-takes a call of any number of arguments. C's streams that write are in the list by
-their mode, and `dprintf` by its descriptor, as what goes to the standard output shows
-in a replay.
+takes a call of any number of arguments. `dprintf` is in the list by its descriptor, as
+what goes to the standard output shows in a replay.
 
 A test asks the glibc it runs on for each call of the kernel that it gives by name, and
 holds it to be recorded, in the list, or named with why neither is needed. On macOS a
@@ -12683,6 +12682,51 @@ What gives its answer in memory of the C library's own, or calls the program bac
 meanwhile, as `getpwnam`, `glob` or `nftw`, is asked again as before. To end the replay
 there was weighed: it only reads the machine, C libraries call `getpwuid` often, and
 most replays run where the run did.
+
+## C's own streams are the program's in a recording
+
+`fgets` and `fprintf` call the system inside the C library, where Tondo's linker sees no
+call: a replay read the files of that day and wrote on them. In a run that is recorded,
+and in its replay, `fopen`, `fdopen`, `freopen` and `tmpfile` give a stream made with
+`fopencookie`, or `funopen` on macOS, whose bytes go through the recorder's own `read`,
+`write`, `lseek` and `close`. The library's `fscanf`, `getline` or `setvbuf` work on it
+as on any. A recording has one entry for each buffer and its format did not change. To
+wrap each function of a stream was the other way: there are over fifty, and `fscanf` and
+`fprintf` cannot be written again here.
+
+What the program sees of its stream is what the library gives: the way it is opened,
+its place where it appends, its descriptor, by lines on a terminal. In a replay the
+descriptor is only a number, so what a stream flushes as the program ends, past the
+recording, goes nowhere, but to the standard output it shows. A write of a stream lets
+go of the program's turn, as another thread that writes in the same stream would wait
+for its lock with it.
+
+A thread of C's that reads a stream of the program's makes calls that no recording has.
+If the stream only reads a file, the replay reads that file again there, from where the
+stream was, as it did when the stream was the library's. Of any other, as a pipe, it
+has nothing to read, and ends with its words.
+
+`freopen` of one of these streams turns it to its new mode in the words that glibc and
+musl keep of a stream: that it reads no more, writes no more, or appends. A stream that
+appended and is opened again to write wrote at the end otherwise, and the recorded run
+left another file than the plain one. glibc moves the place it keeps of a stream past a
+write only for a file of its own, so the write of one of these moves it: a read after a
+write and an `fseek` from there found the byte before. The standard streams stay the
+library's: a program that is recorded finds them made. So `freopen` of one is the
+library's too, with musl's `fopen` inside it left alone, as musl takes the functions of
+the stream that it gives and not what they are of. What C reads by `scanf` or `getchar`
+is read again in a replay, and `freopen` of `stdout` to a file ends it.
+
+glibc ends the program that reads a stream of a program's own as wide characters. The
+linker knows whether a program, or a library of its own, names any function that does;
+if so its streams stay glibc's, as all were: the replay opens them again to read, and
+ends at an `fopen` that writes, which would act.
+
+To record the calls under the library's own streams was the first idea, and there is no
+place for it: glibc and libSystem call themselves, and musl has the instruction in its
+functions. To leave the library's stream alone in the run, and give the replay a copy
+of the file as it was at `fopen`, would be wrong in silence for a pipe, a device, a
+file that grows, a write that failed or a descriptor that the program reads too.
 
 ## A live process's manifest is known by when it started
 

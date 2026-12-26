@@ -399,6 +399,14 @@ pub(super) const RECORDED: &[&str] = &[
     "timespec_get",
     "ttyname_r",
     "usleep",
+    // C's own streams.
+    "fdopen",
+    "fopen",
+    "fopen64",
+    "freopen",
+    "freopen64",
+    "tmpfile",
+    "tmpfile64",
     // What no recording has (`left_out` of the runtime): a replay ends at it.
     "__dprintf_chk",
     "__mq_open_2",
@@ -425,15 +433,10 @@ pub(super) const RECORDED: &[&str] = &[
     "execlp",
     "fanotify_init",
     "fanotify_mark",
-    "fdopen",
     "fgetxattr",
     "flistxattr",
-    "fopen",
-    "fopen64",
     "forkpty",
     "fremovexattr",
-    "freopen",
-    "freopen64",
     "fsconfig",
     "fsetxattr",
     "fsmount",
@@ -512,8 +515,6 @@ pub(super) const RECORDED: &[&str] = &[
     "swapon",
     "syslog",
     "tee",
-    "tmpfile",
-    "tmpfile64",
     "umount",
     "umount2",
     "updwtmp",
@@ -538,6 +539,42 @@ pub(super) const RECORDED: &[&str] = &[
     "tgkill",
     "wordexp",
 ];
+
+/// What reads or writes a stream of C's as wide characters. glibc's ends the program where
+/// the stream is not of its own making, as those of a recorded run are.
+const WIDE: &[&str] = &[
+    "__fgetws_chk",
+    "__fgetws_unlocked_chk",
+    "__fwprintf_chk",
+    "__isoc23_fwscanf",
+    "__isoc23_vfwscanf",
+    "__isoc99_fwscanf",
+    "__isoc99_vfwscanf",
+    "__vfwprintf_chk",
+    "fgetwc",
+    "fgetwc_unlocked",
+    "fgetws",
+    "fgetws_unlocked",
+    "fputwc",
+    "fputwc_unlocked",
+    "fputws",
+    "fputws_unlocked",
+    "fwide",
+    "fwprintf",
+    "fwscanf",
+    "getwc",
+    "getwc_unlocked",
+    "putwc",
+    "putwc_unlocked",
+    "ungetwc",
+    "vfwprintf",
+    "vfwscanf",
+];
+
+/// The address the runtime looks at to know that the program calls one of `WIDE` with
+/// glibc, and so has the library's own streams when recorded too (`streams::wide`): none
+/// if it does not.
+const HAS_WIDE: &[u8] = b"tondo_rr_wide";
 
 /// The other names by which glibc's shared library has some of them, which its headers do
 /// not say and a program may. Another C library has functions of its own by such a name, as
@@ -859,6 +896,9 @@ struct Library<'a> {
     needed: bool,
     /// Whether it defines `GLIBC_ABI_DT_RELR`: its loader reads `DT_RELR`.
     relr: bool,
+    /// Whether it may call one of `WIDE` with a stream of the program's, or open that
+    /// one again. C++'s own does so only with the standard ones.
+    wide: bool,
 }
 
 /// A record of an input's `.eh_frame`: where it is, how long, and for a
@@ -1144,11 +1184,18 @@ impl<'a> Linker<'a> {
     /// symbols; what no one defines and is required is an error.
     fn resolve(&mut self) -> Result<(), String> {
         let mut missing = Vec::new();
+        let wide = self.libraries.iter().any(|l| l.soname == "libc.so.6")
+            && (self.libraries.iter().any(|l| l.wide)
+                || WIDE.iter().any(|name| self.names.contains_key(name.as_bytes())));
         for id in 0..self.globals.len() {
             if self.globals[id].def != Def::Undefined {
                 continue;
             }
             let name = self.globals[id].name;
+            if name == HAS_WIDE && wide {
+                self.globals[id].def = Def::Linker(Synthetic::HeaderStart);
+                continue;
+            }
             if let Some(synthetic) = synthetic(name) {
                 self.globals[id].def = Def::Linker(synthetic);
                 continue;
@@ -1939,7 +1986,12 @@ fn library<'a>(name: &str, data: &'a [u8]) -> Result<Library<'a>, String> {
     let endian = file.endian();
     let versions = file.elf_section_table().versions(endian, data).map_err(|e| error(name, e))?;
     let mut exports = FastMap::default();
+    let mut wide = false;
     for symbol in file.dynamic_symbols() {
+        if symbol.is_undefined() && !wide {
+            let name = symbol.name().unwrap_or_default();
+            wide = WIDE.contains(&name) || name == "freopen" || name == "freopen64";
+        }
         if symbol.is_undefined() || symbol.is_local() {
             continue;
         }
@@ -1979,7 +2031,8 @@ fn library<'a>(name: &str, data: &'a [u8]) -> Result<Library<'a>, String> {
         .section_by_name(".dynstr")
         .and_then(|s| s.data().ok())
         .is_some_and(|strings| strings.windows(RELR_VERSION.len()).any(|w| w == RELR_VERSION));
-    Ok(Library { soname, exports, needed: false, relr })
+    wide &= !soname.starts_with("libstdc++.") && !soname.starts_with("libc++.");
+    Ok(Library { soname, exports, needed: false, relr, wide })
 }
 
 /// The version a program that packs its relocations as `DT_RELR` asks
