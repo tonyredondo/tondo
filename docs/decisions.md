@@ -20832,3 +20832,28 @@ for fewer errors after it.
 Refused: to read the shown text back, by the longest module's path that starts
 it, as was done. `app.time.Duration` and `time.Duration` are apart only for who
 knows the modules of the whole program, and a type's name is no path.
+
+## A profile holds its samples in a few blocks
+
+A profile that a program takes of itself made five blocks of the heap for each
+sample, its stack, its values, its list of labels and the two texts of the one
+that names its thread, and copied them all as it was built. Ten blocks alive for
+each sample reached the 65,536 that the heap's check holds after some six seconds
+of processor time, and what the program allocated from then on went unchecked:
+the check was lost to the tool that ran beside it.
+
+The stacks and the values now lie one after another in one list each, a sample
+names its set of labels by a number, and its thread is a number until it is
+written. Profiles of memory, tasks and waits hold theirs the same way. What
+`pprof` and `folded` write is the same; only `since` gives the labels of a sample
+in another order, the thread's first as every other profile does. What still
+grows is one text for each different stack.
+
+Refused:
+
+- **To raise the check's bound**, for the case that failed or for all. The check
+  would hold until a profile a little longer, and each block costs a page.
+- **To leave the runtime's own blocks out of the check.** It finds the runtime's
+  faults too.
+- **To add equal samples up as they come.** It changes what is written, and
+  a program of many threads has few that are equal.

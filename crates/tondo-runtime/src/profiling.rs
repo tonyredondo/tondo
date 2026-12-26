@@ -205,13 +205,75 @@ struct Kept {
     kinds: Vec<(String, String)>,
     period: (String, String, i64),
     default: Option<String>,
-    samples: Vec<Weighed>,
+    samples: Samples,
     /// Which values add up from when sampling began, as allocations and
     /// waits do, and not what is alive now.
     cumulative: Vec<bool>,
     /// When it ends, in nanoseconds since 1970, and how long it covers.
     end: i64,
     duration: i64,
+}
+
+/// A stack, the thread it was on, if the profile tells them apart, and its
+/// labels.
+type Place<'a> = (&'a [usize], Option<u32>, &'a [(String, String)]);
+
+/// The samples of a profile, each a place and its values, in a few blocks
+/// of the heap however many they are: they stay with the profile, and the
+/// heap's check, which bounds the blocks alive, is the program's.
+#[derive(Clone, Default)]
+struct Samples {
+    /// The stacks and the values, each after those of the sample before.
+    addresses: Vec<usize>,
+    values: Vec<i64>,
+    /// The sets of labels, which samples name by their index.
+    labels: Vec<Vec<(String, String)>>,
+    /// Where the stack and the values of each end, its thread and its labels.
+    each: Vec<(usize, usize, Option<u32>, usize)>,
+}
+
+impl Samples {
+    /// A set of labels, for `push` to name.
+    fn labelled(&mut self, labels: Vec<(String, String)>) -> usize {
+        self.labels.push(labels);
+        self.labels.len() - 1
+    }
+
+    fn push(&mut self, stack: &[usize], values: &[i64], thread: Option<u32>, labels: usize) {
+        self.addresses.extend_from_slice(stack);
+        self.values.extend_from_slice(values);
+        self.each.push((self.addresses.len(), self.values.len(), thread, labels));
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (Place<'_>, &[i64])> {
+        let mut from = (0, 0);
+        self.each.iter().map(move |&(addresses, values, thread, labels)| {
+            let stack = &self.addresses[from.0..addresses];
+            let values = &self.values[std::mem::replace(&mut from, (addresses, values)).1..values];
+            ((stack, thread, &self.labels[labels][..]), values)
+        })
+    }
+
+    /// One sample for each place, its values those of its samples added up.
+    fn totals(mut self) -> Samples {
+        for labels in &mut self.labels {
+            labels.sort();
+        }
+        let mut summed = Samples { labels: self.labels.clone(), ..Samples::default() };
+        let mut at: HashMap<Place, usize> = HashMap::new();
+        for ((place, values), each) in self.iter().zip(&self.each) {
+            let next = summed.values.len();
+            let from = *at.entry(place).or_insert(next);
+            if from == next {
+                summed.push(place.0, values, place.1, each.3);
+                continue;
+            }
+            for (total, value) in summed.values[from..].iter_mut().zip(values) {
+                *total += value;
+            }
+        }
+        summed
+    }
 }
 
 /// The function, file and line of an address: the program's from its
@@ -293,15 +355,15 @@ fn modern(bytes: &[u8]) -> String {
     parts.join("::")
 }
 
-/// A profile of `kind`s from stacks, each with its values and labels, of
-/// which those `cumulative` says add up from when sampling began, that took
+/// A profile of `kind`s from samples, of whose values those `cumulative`
+/// says add up from when sampling began, that took
 /// `duration` nanoseconds until now.
 fn made(
     name: &str,
     kinds: &[(&str, &str)],
     period: (&str, &str, i64),
     default: Option<&str>,
-    samples: &[Weighed],
+    samples: Samples,
     cumulative: &[bool],
     duration: i64,
 ) -> Made {
@@ -311,7 +373,7 @@ fn made(
         kinds: kinds.iter().map(|(k, u)| (k.to_string(), u.to_string())).collect(),
         period: (period.0.to_string(), period.1.to_string(), period.2),
         default: default.map(str::to_string),
-        samples: samples.to_vec(),
+        samples,
         cumulative: cumulative.to_vec(),
         end: now.as_nanos() as i64,
         duration,
@@ -327,10 +389,9 @@ fn made_from(kept: Kept) -> Made {
     if let Some(default) = &kept.default {
         builder.default_type(default);
     }
-    let samples = &kept.samples;
     let mut names: HashMap<usize, Vec<(String, String, i64)>> = HashMap::new();
     let mut folded: HashMap<String, i64> = HashMap::new();
-    for (stack, values, labels) in samples {
+    for ((stack, thread, labels), values) in kept.samples.iter() {
         for &address in stack {
             names.entry(address).or_insert_with(|| named(address));
         }
@@ -345,7 +406,10 @@ fn made_from(kept: Kept) -> Made {
                 })
             })
             .collect();
-        let tags: Vec<(&str, &str)> = labels.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let thread = thread.map(|thread| thread.to_string());
+        let tags: Vec<(&str, &str)> = (thread.iter().map(|thread| ("thread", thread.as_str())))
+            .chain(labels.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .collect();
         builder.sample(&frames, values, &tags);
         let line: Vec<&str> =
             stack.iter().rev().flat_map(|address| names[address].iter().rev().map(|named| named.0.as_str())).collect();
@@ -374,34 +438,6 @@ fn kept_made(pprof: Vec<u8>, folded: String) -> (Vec<u8>, String) {
     (pprof.to_vec(), String::from_utf8_lossy(folded).into_owned())
 }
 
-/// A stack and its labels, in order.
-type Place = (Vec<usize>, Vec<(String, String)>);
-
-/// The values of each stack and its labels, added up.
-fn totals(samples: &[Weighed]) -> Vec<(Place, Vec<i64>)> {
-    let mut order: Vec<Place> = Vec::new();
-    let mut summed: HashMap<Place, Vec<i64>> = HashMap::new();
-    for (stack, values, labels) in samples {
-        let mut labels = labels.clone();
-        labels.sort();
-        let key = (stack.clone(), labels);
-        let entry = summed.entry(key.clone()).or_insert_with(|| {
-            order.push(key);
-            vec![0; values.len()]
-        });
-        for (total, value) in entry.iter_mut().zip(values) {
-            *total += value;
-        }
-    }
-    order
-        .into_iter()
-        .map(|key| {
-            let values = summed.remove(&key).unwrap_or_default();
-            (key, values)
-        })
-        .collect()
-}
-
 /// `Profile.since`: what `later` sampled after `earlier`, of the same kind:
 /// its values that add up less those of `earlier`, by stack and labels, and
 /// its others as they are, over the time between their ends.
@@ -412,20 +448,24 @@ pub extern "C" fn tondo_rt_profile_since(
 ) -> *mut super::native::NativeObject {
     let later = super::native::get::<Made>(later).map(|made| made.kept.clone()).unwrap_or_default();
     let earlier = super::native::get::<Made>(earlier).map(|made| made.kept.clone()).unwrap_or_default();
-    let before: HashMap<_, _> = totals(&earlier.samples).into_iter().collect();
-    let samples = totals(&later.samples)
-        .into_iter()
-        .filter_map(|((stack, labels), mut values)| {
-            if let Some(old) = before.get(&(stack.clone(), labels.clone())) {
-                for ((value, old), &adds) in values.iter_mut().zip(old).zip(&later.cumulative) {
-                    if adds {
-                        *value = (*value - old).max(0);
-                    }
+    let (added, before) = (later.samples.totals(), earlier.samples.totals());
+    let before: HashMap<Place, &[i64]> = before.iter().collect();
+    let mut samples = Samples { labels: added.labels.clone(), ..Samples::default() };
+    let mut values = Vec::new();
+    for ((place, now), each) in added.iter().zip(&added.each) {
+        values.clear();
+        values.extend_from_slice(now);
+        if let Some(old) = before.get(&place) {
+            for ((value, old), &adds) in values.iter_mut().zip(*old).zip(&later.cumulative) {
+                if adds {
+                    *value = (*value - old).max(0);
                 }
             }
-            values.iter().any(|&value| value != 0).then_some((stack, values, labels))
-        })
-        .collect();
+        }
+        if values.iter().any(|&value| value != 0) {
+            samples.push(place.0, &values, place.1, each.3);
+        }
+    }
     let duration = (later.end - earlier.end).max(0);
     super::native::new(made_from(Kept { samples, duration, ..later }))
 }
@@ -439,9 +479,6 @@ pub extern "C" fn tondo_rt_profile_kind(
     let kind = super::native::get::<Made>(profile).map_or("", |made| made.kept.name.as_str());
     crate::strings::str_in(region, kind.as_bytes())
 }
-
-/// A stack, its values, and its labels.
-type Weighed = (Vec<usize>, Vec<i64>, Vec<(String, String)>);
 
 /// `profile.startCpu(every:)`: false when a profile of the processor time
 /// is being made already. A trace or the tests' profiles that sample
@@ -475,7 +512,7 @@ pub extern "C" fn tondo_rt_profile_cpu_start(every: i64) -> u8 {
 pub extern "C" fn tondo_rt_profile_cpu_stop() -> *mut super::native::NativeObject {
     drain();
     let Some((samples, started, period)) = SESSION.lock().unwrap_or_else(|e| e.into_inner()).take() else {
-        return super::native::new(made("cpu", &[], ("cpu", "nanoseconds", 0), None, &[], &[], 0));
+        return super::native::new(made("cpu", &[], ("cpu", "nanoseconds", 0), None, Samples::default(), &[], 0));
     };
     // A trace or the tests' profiles go on sampling.
     if !super::recorder::on() && !on() {
@@ -491,7 +528,7 @@ pub extern "C" fn tondo_rt_profile_cpu_period() -> *mut super::native::NativeObj
     drain();
     let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     let Some((samples, started, period)) = session.as_mut() else {
-        return super::native::new(made("cpu", &[], ("cpu", "nanoseconds", 0), None, &[], &[], 0));
+        return super::native::new(made("cpu", &[], ("cpu", "nanoseconds", 0), None, Samples::default(), &[], 0));
     };
     let (taken, began, period) = (std::mem::take(samples), *started, *period);
     *started = std::time::Instant::now();
@@ -504,18 +541,16 @@ pub extern "C" fn tondo_rt_profile_cpu_period() -> *mut super::native::NativeObj
 fn cpu_profile(samples: &[Sample], started: std::time::Instant, period: i64) -> *mut super::native::NativeObject {
     let clocks: Vec<(u32, u64)> = samples.iter().map(|&(_, thread, _, _, cpu)| (thread, cpu)).collect();
     let weights = super::recorder::weights(&clocks, period);
-    let weighed: Vec<Weighed> = samples
-        .iter()
-        .zip(weights)
-        .map(|((_, thread, stack, set, _), weight)| {
-            let mut labels = vec![("thread".to_string(), thread.to_string())];
-            labels.extend(super::labels::get(*set).unwrap_or_default());
-            (stack.frames().to_vec(), vec![1, weight], labels)
-        })
-        .collect();
+    let mut weighed = Samples::default();
+    let mut sets: HashMap<u32, usize> = HashMap::new();
+    for ((_, thread, stack, set, _), weight) in samples.iter().zip(weights) {
+        let labels =
+            *sets.entry(*set).or_insert_with(|| weighed.labelled(super::labels::get(*set).unwrap_or_default()));
+        weighed.push(stack.frames(), &[1, weight], Some(*thread), labels);
+    }
     let took = started.elapsed().as_nanos() as i64;
     let kinds = [("samples", "count"), ("cpu", "nanoseconds")];
-    super::native::new(made("cpu", &kinds, ("cpu", "nanoseconds", period), None, &weighed, &[false, false], took))
+    super::native::new(made("cpu", &kinds, ("cpu", "nanoseconds", period), None, weighed, &[false, false], took))
 }
 
 /// `profile.startMemory(every:)`: samples what the program allocates from
@@ -546,22 +581,22 @@ pub extern "C" fn tondo_rt_profile_memory_sampled() -> u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_profile_memory() -> *mut super::native::NativeObject {
     let rate = super::heap::rate() as f64;
-    let mut weighed: Vec<Weighed> = Vec::new();
+    let mut weighed = Samples::default();
+    let none = weighed.labelled(Vec::new());
+    // The allocator is not where the memory was asked for.
+    let mut push = |stack: &[usize], values: [f64; 6]| {
+        let asked = stack.iter().position(|&a| !allocator(&named(a)[0].0)).unwrap_or(0);
+        weighed.push(&stack[asked..], &values.map(|value| value.round() as i64), None, none);
+    };
     for (size, stack) in super::heap::alive(false).0 {
         let weight = 1.0 / (1.0 - (-(size as f64) / rate).exp());
-        let values = vec![0, 0, weight.round() as i64, (weight * size as f64).round() as i64, 0, 0];
-        weighed.push((stack, values, Vec::new()));
+        push(&stack, [0.0, 0.0, weight, weight * size as f64, 0.0, 0.0]);
     }
     for (objects, bytes, stack) in super::heap::allocations(false).0 {
-        weighed.push((stack, vec![objects.round() as i64, bytes.round() as i64, 0, 0, 0, 0], Vec::new()));
+        push(&stack, [objects, bytes, 0.0, 0.0, 0.0, 0.0]);
     }
     for (objects, bytes, stack) in super::heap::allocations(true).0 {
-        weighed.push((stack, vec![0, 0, 0, 0, objects.round() as i64, bytes.round() as i64], Vec::new()));
-    }
-    // The allocator is not where the memory was asked for.
-    for (stack, ..) in &mut weighed {
-        let asked = stack.iter().position(|&a| !allocator(&named(a)[0].0)).unwrap_or(0);
-        stack.drain(..asked);
+        push(&stack, [0.0, 0.0, 0.0, 0.0, objects, bytes]);
     }
     let kinds = [
         ("alloc_objects", "count"),
@@ -577,7 +612,7 @@ pub extern "C" fn tondo_rt_profile_memory() -> *mut super::native::NativeObject 
         &kinds,
         ("space", "bytes", rate as i64),
         Some("inuse_space"),
-        &weighed,
+        weighed,
         &cumulative,
         0,
     ))
@@ -635,11 +670,14 @@ pub extern "C" fn tondo_rt_profile_tasks() -> *mut super::native::NativeObject {
     if paused {
         super::tasks::go_on_here();
     }
-    let weighed: Vec<Weighed> = shots
-        .into_iter()
-        .map(|shot| (shown_at(&shot), vec![1], vec![("state".to_string(), shot.state.to_string())]))
-        .collect();
-    super::native::new(made("tasks", &[("tasks", "count")], ("tasks", "count", 1), None, &weighed, &[false], 0))
+    let mut weighed = Samples::default();
+    let mut states: HashMap<&str, usize> = HashMap::new();
+    for shot in shots {
+        let labels = *(states.entry(shot.state))
+            .or_insert_with(|| weighed.labelled(vec![("state".to_string(), shot.state.to_string())]));
+        weighed.push(&shown_at(&shot), &[1], None, labels);
+    }
+    super::native::new(made("tasks", &[("tasks", "count")], ("tasks", "count", 1), None, weighed, &[false], 0))
 }
 
 // ---------------------------------------------------------------------------
@@ -727,13 +765,14 @@ pub extern "C" fn tondo_rt_profile_waits_sampled(kind: i64) -> u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_profile_waits(kind: i64) -> *mut super::native::NativeObject {
     let table = WAITED[kind.clamp(0, 1) as usize].lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
-    let weighed: Vec<Weighed> = table
-        .into_iter()
-        .map(|(stack, (count, nanos))| (stack, vec![count.round() as i64, nanos.round() as i64], Vec::new()))
-        .collect();
+    let mut weighed = Samples::default();
+    let none = weighed.labelled(Vec::new());
+    for (stack, (count, nanos)) in table {
+        weighed.push(&stack, &[count.round() as i64, nanos.round() as i64], None, none);
+    }
     let kinds = [("contentions", "count"), ("delay", "nanoseconds")];
     let name = if kind == 0 { "blocking" } else { "contention" };
-    super::native::new(made(name, &kinds, ("contentions", "count", 1), Some("delay"), &weighed, &[true, true], 0))
+    super::native::new(made(name, &kinds, ("contentions", "count", 1), Some("delay"), weighed, &[true, true], 0))
 }
 
 /// `Profile.pprof()`.
@@ -783,6 +822,34 @@ mod tests {
         assert_eq!(shown_at(&shot("ready", vec![0x10])), [0x10]);
         assert_eq!(shown_at(&shot("waits", vec![0x10])), [0x10]);
         assert!(shown_at(&shot("runs", Vec::new())).is_empty());
+    }
+
+    /// The samples of a place add up, whichever order its labels come in;
+    /// another thread, stack or label is another place.
+    #[test]
+    fn samples_add_up_by_place() {
+        let named = |names: [&str; 2]| names.map(|name| (name.to_string(), "1".to_string())).to_vec();
+        let mut samples = Samples::default();
+        let (ab, ba, none) =
+            (samples.labelled(named(["a", "b"])), samples.labelled(named(["b", "a"])), samples.labelled(Vec::new()));
+        samples.push(&[1, 2], &[1, 10], Some(1), ab);
+        samples.push(&[1, 2], &[1, 20], Some(1), ba);
+        samples.push(&[1, 2], &[1, 30], Some(2), ab);
+        samples.push(&[1], &[1, 40], Some(1), ab);
+        samples.push(&[], &[1, 50], None, none);
+        samples.push(&[1, 2], &[1, 60], Some(1), ab);
+        let summed = samples.totals();
+        let found: Vec<_> =
+            summed.iter().map(|((stack, thread, labels), v)| (stack, thread, labels.len(), v)).collect();
+        assert_eq!(
+            found,
+            [
+                (&[1, 2][..], Some(1), 2, &[3, 90][..]),
+                (&[1, 2], Some(2), 2, &[1, 30]),
+                (&[1], Some(1), 2, &[1, 40]),
+                (&[], None, 0, &[1, 50]),
+            ]
+        );
     }
 
     #[test]

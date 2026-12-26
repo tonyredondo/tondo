@@ -953,6 +953,69 @@ fn main(): !http.HttpError {
 }
 "#;
 
+/// A profile of the processor time takes a few blocks of the heap however
+/// many samples it has, so that one taken under the heap's check leaves it the
+/// blocks it checks.
+#[test]
+fn a_profile_leaves_the_heaps_check_its_blocks() {
+    let program = "\
+import std.console
+import std.env
+import std.profile
+
+fn spin(rounds: Int): Int {
+    var total = 0
+    for n in 0..rounds {
+        total = (total + n * 7) % 1_000_003
+    }
+    total
+}
+
+fn main() {
+    let cpu = profile.startCpu()
+    var total = 0
+    for _ in 0..(Int.parse(env.args()[0]) ?? 1) {
+        total += spin(1_000_000)
+    }
+    var nanos = 0
+    for line in cpu.stop().folded().lines() {
+        nanos += Int.parse(line.split(\" \").last() ?? \"\") ?? 0
+    }
+    console.println(\"{total} {nanos / 1_000_000}\")
+}
+";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("profile-blocks");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("spins.to"), program).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "spins.to", "--output", "spins"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // The names of the runtime's functions take some 4,000 blocks, whatever
+    // was sampled. With a sample for each millisecond, or for four where the
+    // system's clock is slower, ten blocks for each went past the bound in
+    // these three seconds.
+    const BLOCKS: u64 = 10_000;
+    let mut rounds = 800;
+    loop {
+        let run = common::command(dir.join("spins"))
+            .arg(rounds.to_string())
+            .env("TONDO_HEAP_CHECK", "1")
+            .env("TONDO_HEAP_CHECK_BLOCKS", BLOCKS.to_string())
+            .output()
+            .unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert!(run.status.success() && stderr.is_empty(), "{rounds} rounds: {stdout}{stderr}");
+        let took: u64 = stdout.split_whitespace().last().and_then(|ms| ms.parse().ok()).expect(&stdout);
+        if took > 3000 {
+            break;
+        }
+        rounds *= 2;
+    }
+}
+
 /// What the host's futures allocate, outside any task, is sampled with its
 /// stack. A worker polls them in its turns: one that ran before the
 /// sampling began, with no tools to watch it, looks its stack up at its
