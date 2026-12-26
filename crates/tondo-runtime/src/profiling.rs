@@ -817,6 +817,7 @@ mod tests {
         let shot = |state: &'static str, stack: Vec<usize>| super::super::tasks::Shot {
             id: 1,
             main: false,
+            native: false,
             state,
             runner: 0,
             stack,

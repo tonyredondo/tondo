@@ -21283,6 +21283,8 @@ there; without it, the profile had whatever the memory held.
   a thread unrun for longer than one of them. One that came into Tondo code after
   the question was not asked, and does not count: in a busy program there is one at
   nearly every try, and a crash's dump needs many to find each task in its place.
+  A thread of C's, which macOS does not ask, counts as one that does not answer only
+  when no other task is left without its frame.
 - **When another stop does not end in time** nobody is held, and only the task
   that asks has its locks and contexts.
 - **A crash waits for nobody**, and takes no lock that it did not take before. It

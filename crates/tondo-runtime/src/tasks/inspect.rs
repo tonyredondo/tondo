@@ -9,6 +9,8 @@ use crate::trace::Caller;
 pub(crate) struct Shot {
     pub id: u64,
     pub main: bool,
+    /// Whether it is a call from a thread of C's (`Task::native`).
+    pub native: bool,
     /// `waits`, `ready`, `runs` or `in C`.
     pub state: &'static str,
     /// The address of the state for stopping the world of the thread it was
@@ -84,8 +86,8 @@ pub(crate) fn signal_workers(signal: i32) {
 type Answer = (*mut Task, Vec<usize>, &'static Runner);
 
 /// Asks the threads that still run Tondo code where they are, a while: what they
-/// answer, and whether one did not in that time, or cannot be asked. One that
-/// came into Tondo code meanwhile was not asked, and is not such a one.
+/// answer, and whether one did not in that time. One that came into Tondo code
+/// meanwhile was not asked, and is not such a one.
 pub(super) fn ask_where(runners: &[&'static Runner]) -> (Vec<Answer>, bool) {
     crate::recorder::install();
     // Only threads still in the list, under its lock, which a thread that
@@ -108,7 +110,7 @@ pub(super) fn ask_where(runners: &[&'static Runner]) -> (Vec<Answer>, bool) {
         std::thread::sleep(Duration::from_millis(1));
     }
     let mut out = Vec::new();
-    let mut silent = cfg!(target_os = "macos") && runners.iter().any(|r| of_c(r) && r.inside());
+    let mut silent = false;
     for runner in asked {
         if runner.asked.swap(false, Ordering::AcqRel) {
             silent = true;
@@ -287,10 +289,15 @@ pub(crate) fn snapshot(here: Option<Vec<usize>>, others: Others) -> Vec<Shot> {
     let mut silent = 0;
     loop {
         let (shots, unanswered) = snapshot_once(here.clone(), others);
-        silent = if unanswered { silent + 1 } else { 0 };
         // Bounds that the system does not tell are told at no other try.
-        let nowhere = |shot: &Shot| shot.state == "runs" && shot.stack.is_empty() && Some(shot.id) != me;
-        let between = shots.iter().any(|shot| nowhere(shot) && shot.unseen != Some(Unseen::Bounds));
+        let nowhere = |shot: &&Shot| {
+            shot.state == "runs" && shot.stack.is_empty() && Some(shot.id) != me && shot.unseen != Some(Unseen::Bounds)
+        };
+        let between = shots.iter().any(|shot| nowhere(&shot));
+        // macOS asks no thread of C where it is: one of them is waited for as one
+        // that does not answer, and only when no other task is left.
+        let of_c = cfg!(target_os = "macos") && shots.iter().filter(nowhere).all(|shot| shot.native);
+        silent = if unanswered || of_c { silent + 1 } else { 0 };
         tries += 1;
         if !between || tries >= 1000 || silent >= SILENT || stopped_here() {
             return shots;
@@ -400,6 +407,7 @@ fn snapshot_once(here: Option<Vec<usize>>, kept: Others) -> (Vec<Shot>, bool) {
             let shot = Shot {
                 id: shown.id,
                 main: shown.main,
+                native: shown.native,
                 state,
                 runner,
                 stack,
