@@ -270,7 +270,7 @@ pub fn ps(json: bool) -> Result<(), String> {
     }
     let (programs, silent) = running();
     for pid in &silent {
-        say(&format!("tondo: the program {pid} did not answer in time: it is stopped, busy or stuck\n"));
+        say(&format!("tondo: the program {pid} did not answer in time: {SILENT}\n"));
     }
     if json {
         crate::cli::print_json("ps", true, json!({ "programs": programs }));
@@ -301,6 +301,9 @@ pub fn ps(json: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Why a program that listens may not answer, as far as it can be told.
+const SILENT: &str = "it is stopped, busy or stuck, or it ended and a process it started holds its socket";
+
 /// The program a command names: its process ID, or its file's name when
 /// one running program has it.
 fn target(name: &str) -> Result<u32, String> {
@@ -310,15 +313,20 @@ fn target(name: &str) -> Result<u32, String> {
     let (programs, silent) = running();
     let matching: Vec<u64> =
         programs.iter().filter(|info| program_name(info) == name).filter_map(|info| info["pid"].as_u64()).collect();
+    let silent: Vec<String> = silent.iter().map(u32::to_string).collect();
+    let silent = silent.join(", ");
     match matching.as_slice() {
-        [pid] => Ok(*pid as u32),
-        [] if !silent.is_empty() => {
-            let silent: Vec<String> = silent.iter().map(u32::to_string).collect();
-            Err(format!(
-                "no running Tondo program that answers is named `{name}`; it may be one that did not answer in time, as one that is stopped, busy or stuck: give its process ID, of {}",
-                silent.join(", ")
-            ))
+        [pid] => {
+            if !silent.is_empty() {
+                say(&format!(
+                    "tondo: `{name}` is the program {pid}; one that did not answer in time may have that name too, of {silent}\n"
+                ));
+            }
+            Ok(*pid as u32)
         }
+        [] if !silent.is_empty() => Err(format!(
+            "no running Tondo program that answers is named `{name}`; it may be one that did not answer in time ({SILENT}): give its process ID, of {silent}"
+        )),
         [] => Err(format!(
             "no running Tondo program is named `{name}`; `tondo ps` lists those started with TONDO_DIAGNOSTICS=1"
         )),

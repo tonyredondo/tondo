@@ -10260,9 +10260,22 @@ fn a_program_that_does_not_answer_keeps_its_socket() {
     }
     let (well, _, said) = ran(&["counters", "worker", "--count", "1"]);
     assert!(!well && said.contains(&format!("give its process ID, of {}", process.id())), "{said}");
+    // Where one that answers has the name, it is told that the other may too.
+    let mut starts = common::command("sleep").arg("1000").spawn().unwrap();
+    let well = served.join(starts.id().to_string());
+    let answering = std::os::unix::net::UnixListener::bind(&well).unwrap();
+    let info = format!(r#"{{"pid":{},"program":"/worker","arguments":[]}}"#, starts.id());
+    std::thread::spawn(move || {
+        for stream in answering.incoming().map_while(Result::ok) {
+            answers(&stream, &info);
+        }
+    });
+    let too =
+        format!("`worker` is the program {}; one that did not answer in time may have that name too", starts.id());
+    until("the word of the other", || ran(&["counters", "worker", "--count", "1"]).2.contains(&too).then_some(()));
+    std::fs::remove_file(&well).unwrap();
     // One that starts has made its socket, and does not listen yet.
     drop(listener);
-    let mut starts = common::command("sleep").arg("1000").spawn().unwrap();
     let starting = served.join(starts.id().to_string());
     drop(std::os::unix::net::UnixListener::bind(&starting).unwrap());
     let (well, told, said) = ran(&["ps"]);
