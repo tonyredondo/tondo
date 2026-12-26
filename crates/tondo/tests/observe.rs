@@ -14546,6 +14546,11 @@ fn ended(pid: i32) -> bool {
     if unsafe { libc::kill(pid, 0) } != 0 {
         return true;
     }
+    // BusyBox's `ps`, which is Alpine's, takes no process.
+    if cfg!(target_os = "linux") {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+        return stat.map_or(true, |stat| stat.rsplit_once(") ").is_none_or(|(_, state)| state.starts_with(['Z', 'X'])));
+    }
     let state = common::command("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
     String::from_utf8_lossy(&state.stdout).trim_start().starts_with('Z')
 }
@@ -15274,11 +15279,7 @@ fn keeps_its_last_copies(name: &str, imports: &str, gives: &str, body: &str) {
     // Time is what is under test: that several times what they wait ends none.
     std::thread::sleep(Duration::from_secs(4));
     // One that ended is still there, dead, until its parent, the run, does.
-    let lives = |copy: &i32| {
-        let state = common::command("ps").args(["-o", "stat=", "-p", &copy.to_string()]).output().unwrap();
-        let state = String::from_utf8_lossy(&state.stdout).trim().to_string();
-        !state.is_empty() && !state.starts_with('Z')
-    };
+    let lives = |copy: &i32| !ended(*copy);
     let left: Vec<bool> = copies.iter().map(lives).collect();
     // It fails, which leaves them to their time, from then on.
     std::fs::write(dir.join("end"), "").unwrap();
