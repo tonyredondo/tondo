@@ -1,6 +1,17 @@
-import std.console
 import shadowing.util
+import std.console
+import std.url
+
+// Nor in the root's module, where a call of `url.parse(url)` was one of the
+// module.
+fn times(util: Int): Int {
+    util * 2
+}
 
 fn main() {
-    console.println("{util.report()}")
+    let url = "address"
+    console.println("{util.report()} {times(2)} {url.parse(url).isOk()}")
 }
+
+// expect-error: E1003 `util` would shadow a visible binding with the same name
+// expect-error: E1003 `url` would shadow a visible binding with the same name

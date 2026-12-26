@@ -20808,6 +20808,20 @@ line out. Two modules by one name in a file are the same error whichever comes
 first, where one that the compiler implements could go unsaid before one that
 it does not, which took the name.
 
+## A binding hides no imported module in the root either
+
+"To hide the name of an imported module is an error" (7.4 of the language's
+specification). The root's module was let do it with a module written in Tondo,
+the package's own or the library's: the linker refused such a binding in the
+other modules and left the root's to the checker, whose tables have no such
+import. So after `import std.url`, `let url = Held { parse: _ => 5 }` and
+`url.parse("x")`, the call was of `std.url`, with no more than a warning that the
+binding is never used. The linker refuses it in every module now, E1003.
+
+A program that did so stops compiling, where the binding was read as a value
+too: `let work = work.next()` and then `work + 1`. It takes another name, or
+the import does, `import app.work as jobs`.
+
 ## One function writes a name into a file
 
 A repair, a hint or a completion puts a type, a trait or a pattern into a file,

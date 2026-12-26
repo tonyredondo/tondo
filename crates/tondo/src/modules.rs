@@ -866,17 +866,18 @@ impl Linker<'_> {
         }
     }
 
-    /// A local binding, which must not take the name of a value this module
-    /// declares or imports. The checker reports that in the root module,
-    /// whose names keep their spelling; elsewhere they are renamed by now.
+    /// A local binding, which must not take the name of a module the file
+    /// imports, nor of a value its module declares. The checker reports the
+    /// second in the root module, whose names keep their spelling; elsewhere
+    /// they are renamed by now.
     fn binding(&mut self, name: &Ident) {
         self.bound(name);
         if name.name == "self" {
             return;
         }
-        let declared =
-            || self.decls[self.module].values.contains_key(&name.name) || self.imports.contains_key(&name.name);
-        if self.hosted.contains_key(&name.name) || self.prefixes[self.module].is_some() && declared() {
+        let imported = self.hosted.contains_key(&name.name) || self.imports.contains_key(&name.name);
+        let declared = || self.decls[self.module].values.contains_key(&name.name);
+        if imported || self.prefixes[self.module].is_some() && declared() {
             let message =
                 format!("`{}` would shadow a visible binding with the same name: choose another name", name.name);
             self.diags.error("E1003", name.span, message);

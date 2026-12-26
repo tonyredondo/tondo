@@ -62,7 +62,8 @@ fn main() {
 ```
 
 No shadowing: a new binding needs a new name, also in inner blocks, closures
-and patterns, and it cannot reuse the name of a function of the module.
+and patterns, and it cannot reuse the name of a function of the module or of
+a module that the file imports: `import app.work as jobs` frees `work`.
 
 ```tondo error E1003
 fn main() {
