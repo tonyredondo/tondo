@@ -79,25 +79,75 @@ fn forget_others(dir: &Path, name: &str, own: &str, now: std::time::SystemTime) 
 /// fill the cache with every version of it. Each program's builds are in a
 /// directory of their own, so that a new one reads only those: a suite that
 /// builds hundreds of programs at once would otherwise read the whole cache
-/// for each.
+/// for each. One that is there is held (`hold`); who makes a new one holds it
+/// with `make_entry`.
 pub fn build_entry(kind: &str, owner: &[&[u8]], key: &str) -> PathBuf {
-    const KEPT: usize = 1;
     let entry = cache_entry(kind, &format!("{}/{key}", fingerprint(owner)));
-    if !entry.exists()
+    if hold(&entry).is_err()
         && let Some(builds) = entry.parent()
     {
-        let mut older: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(builds)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| Some((e.metadata().and_then(|m| m.modified()).ok()?, e.path())))
-            .collect();
-        older.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
-        for (_, path) in older.into_iter().skip(KEPT) {
-            let _ = std::fs::remove_dir_all(path);
-        }
+        forget_older(builds);
     }
     entry
+}
+
+/// Lets go of the builds of a program but the last, and but those in use.
+fn forget_older(builds: &Path) {
+    const KEPT: usize = 1;
+    let mut older: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(builds)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.metadata().and_then(|m| m.modified()).ok()?, e.path())))
+        .collect();
+    older.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    for (_, path) in older.into_iter().skip(KEPT) {
+        remove_unused(&path);
+    }
+}
+
+/// The builds this process holds, by the directory of their program.
+static HELD: std::sync::Mutex<std::collections::BTreeMap<PathBuf, std::fs::File>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Holds the build at `entry`, if it is there, until this process ends, runs
+/// another program in its place or holds another build of the same program: a
+/// lock on its directory, which says to every other build that this one is being
+/// written or used, so that none removes it.
+fn hold(entry: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let which = |m: std::fs::Metadata| (m.dev(), m.ino());
+    loop {
+        let dir = std::fs::File::open(entry)?;
+        // A file system with no locks holds none.
+        let _ = dir.lock_shared();
+        // Removed as this waited for the lock, it is gone, or another's.
+        if dir.metadata().ok().map(which) == std::fs::metadata(entry).ok().map(which) {
+            let program = entry.parent().unwrap_or(entry).to_path_buf();
+            HELD.lock().unwrap_or_else(|e| e.into_inner()).insert(program, dir);
+            return Ok(());
+        }
+    }
+}
+
+/// Makes the directory of a new build, `entry`, and holds it (`hold`).
+pub fn make_entry(entry: &Path) -> Result<(), String> {
+    loop {
+        std::fs::create_dir_all(entry).map_err(|e| format!("cannot create {}: {e}", entry.display()))?;
+        match hold(entry) {
+            // Another removed it before it was held.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            held => return held.map_err(|e| format!("cannot open {}: {e}", entry.display())),
+        }
+    }
+}
+
+/// Removes a build that no process holds: whether it did.
+fn remove_unused(entry: &Path) -> bool {
+    let dir = std::fs::File::open(entry);
+    let held = dir.as_ref().is_ok_and(|dir| matches!(dir.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+    // The lock stays until it is gone: who takes it meanwhile finds that out.
+    !held && std::fs::remove_dir_all(entry).is_ok()
 }
 
 /// The cache entry `key` of `kind` (`run`, `test`, `meta`, `revision` or
@@ -187,7 +237,7 @@ fn bound(cache: &Path, now: std::time::SystemTime, limit: u64) {
         if total <= limit {
             break;
         }
-        if std::fs::remove_dir_all(&entry).is_ok() {
+        if remove_unused(&entry) {
             total = total.saturating_sub(bytes);
             // Its program's directory, when it was the last.
             if let Some(program) = entry.parent() {
@@ -230,7 +280,7 @@ fn sweep(dir: &Path, now: std::time::SystemTime, programs: bool) {
         }
         for build in std::fs::read_dir(&path).into_iter().flatten().flatten() {
             if old(&build.path()) {
-                let _ = std::fs::remove_dir_all(build.path());
+                remove_unused(&build.path());
             }
         }
         // Empty, it goes; one a build just made a place in stays.
@@ -4186,6 +4236,35 @@ mod tests {
         assert!(!programs.join("a/old").exists() && programs.join("a/recent").exists());
         assert!(!programs.join("b").exists() && !programs.join("c0-d1").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A new build of a program lets go of the older ones but the last, and
+    /// of none that a process still writes or runs.
+    #[test]
+    fn keeps_the_builds_in_use() {
+        use std::os::unix::fs::PermissionsExt;
+        let program = std::env::temp_dir().join(format!("tondo-held-{}", std::process::id()));
+        let now = SystemTime::now();
+        super::make_entry(&program.join("held")).unwrap();
+        for (name, days) in [("held", 3), ("old", 2), ("last", 1)] {
+            std::fs::create_dir_all(program.join(name)).unwrap();
+            let file = std::fs::File::open(program.join(name)).unwrap();
+            file.set_modified(now - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
+        }
+        let left = || ["held", "old", "last"].map(|name| program.join(name).exists());
+        super::forget_older(&program);
+        assert_eq!(left(), [true, false, true]);
+        // Another held in its place, it goes as any other.
+        assert!(super::hold(&program.join("last")).is_ok() && super::hold(&program.join("old")).is_err());
+        super::forget_older(&program);
+        assert_eq!(left(), [false, false, true]);
+        // One that it cannot open is said, but to root, who opens any.
+        let shut = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(program.join("last"), shut(0o300)).unwrap();
+        let made = super::make_entry(&program.join("last"));
+        std::fs::set_permissions(program.join("last"), shut(0o700)).unwrap();
+        assert_eq!(made.is_ok(), unsafe { libc::geteuid() } == 0, "{made:?}");
+        std::fs::remove_dir_all(&program).unwrap();
     }
 
     /// Over the limit, the builds no one used for longest go first, those

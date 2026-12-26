@@ -1307,7 +1307,7 @@ fn build_tests(path: &Path, build: &TestBuild) -> Result<Option<(PathBuf, tondo:
     let locations = program.tests.iter().map(|n| analysis.sources.location(n.span)).collect();
     let machines = tondo::machine::unchecked(&analysis.sources);
     let tree = tondo::runner::Tree { nodes: program.tests.clone(), locations, machines };
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    driver::make_entry(&dir)?;
     let (sources, source_id) = (&analysis.sources, &analysis.source_id);
     keep_said(&dir, analysis.diags.render(sources), analysis.diags.render_json(sources, source_id))?;
     if build.list {
@@ -3704,7 +3704,7 @@ fn cached_executable(path: &Path, options: &BuildOptions) -> Result<Option<PathB
             return Ok(None);
         };
         let object = object(&analysis, path, options)?;
-        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        driver::make_entry(&dir)?;
         keep_said(&dir, shown_text(&analysis, Shown::Human), shown_text(&analysis, Shown::Json))?;
         let partial = dir.join(format!(".partial-{}", std::process::id()));
         let libraries = [analysis.libraries.clone(), libraries.to_vec()].concat();

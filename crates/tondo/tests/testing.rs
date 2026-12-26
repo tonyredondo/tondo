@@ -7417,3 +7417,48 @@ fn runs_the_tests_under_a_command() {
     assert_eq!(status, 2, "{stderr}");
     assert!(stderr.contains("--exec"), "{stderr}");
 }
+
+/// The tests that a process runs are of its own build until it ends, however
+/// many others of the project are made meanwhile: a test that panics has the
+/// next one start a new worker, from the executable that built them.
+#[test]
+fn a_run_keeps_its_build_while_others_are_made() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-build-kept");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("tondo.toml"), "[package]\nname = \"kept\"\n").unwrap();
+    std::fs::write(dir.join("src/main.to"), "fn main() {}\n").unwrap();
+    // No build of an earlier run of this is one of these.
+    let id = format!("{} {:?}", std::process::id(), std::time::SystemTime::now());
+    let edit = |round: u32| {
+        let tests = format!(
+            "import std.console\nimport std.fs\nimport std.testing\nimport std.time\n\n// {round} of {id}\ntest first {{\n    \
+             if fs.exists(\"waits\") {{\n        console.println(\"waits\")\n        for not fs.exists(\"go\") {{\n            \
+             time.sleep(time.milliseconds(5))\n        }}\n        testing.failNow(\"over\")\n    }}\n}}\n\ntest second {{}}\n"
+        );
+        std::fs::write(dir.join("src/main_test.to"), tests).unwrap();
+    };
+    let run = || {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.args(["test", "--timeout", "600", "--exec", "./begins"]).current_dir(&dir);
+        common::Started::new(command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+    };
+    common::script(&dir.join("begins"), "#!/bin/sh\necho >> began\nexec \"$@\"\n");
+    std::fs::write(dir.join("waits"), "").unwrap();
+    edit(1);
+    let waits = run();
+    common::until("the first run's test", || dir.join("began").exists().then_some(()));
+    std::fs::remove_file(dir.join("began")).unwrap();
+    // The one before the last is what a build lets go of.
+    for round in [2, 3] {
+        edit(round);
+        let other = run();
+        common::until("another run's test", || dir.join("began").exists().then_some(()));
+        std::fs::remove_file(dir.join("began")).unwrap();
+        drop(other);
+    }
+    std::fs::write(dir.join("go"), "").unwrap();
+    let ran = common::ended(waits.take(), "the first run");
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(said.contains("kept::unit::kept::second ... ok"), "{said}{}", String::from_utf8_lossy(&ran.stderr));
+}

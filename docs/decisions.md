@@ -21403,3 +21403,23 @@ float.
 `json.Number.toFloat()` gives the nearest `Float`, an infinity too, as its result
 has no place for an error: `text()` has the digits. `Float.parse` reads a text of
 the program and not of a format, and stays.
+
+## A build in use is no other build's to remove
+
+The cache keeps the last build of a program and the one before it, and a new
+build takes the older ones out. It took out one that another `tondo` was still
+writing, which then ended with `cannot write …`, and one whose tests another was
+running, whose next worker had no executable to start.
+
+Who writes a build, or runs its tests, holds a shared lock on its directory until
+it ends, and none removes a directory that it cannot lock for itself alone. A process that
+is killed leaves no lock, so there is nothing to clean. Who waited for the lock of
+a directory that was being removed sees that it is no longer the one there, and
+makes it again.
+
+`tondo run` becomes the program, which holds nothing: a program gets no descriptor
+that it did not open. It runs on when its build is taken out, as before.
+
+Refused: to spare the builds of the last minutes. A run of tests holds its build
+for as long as they take, and a machine under load can take that long to write
+one.
