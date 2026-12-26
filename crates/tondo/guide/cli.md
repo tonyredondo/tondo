@@ -164,7 +164,7 @@ A program started with `TONDO_DIAGNOSTICS=1`, or a debug build, can be
 observed by its process ID or name:
 
 ```text
-tondo ps                          the programs there are
+tondo ps                          the programs there are, and those that do not answer
 tondo counters api --interval 1   the runtime's counters and the program's own
 tondo trace api --duration 5      what its tasks do, for Perfetto, and a profile
 tondo profile api --cpu           where it spends its time; --memory, --tasks,

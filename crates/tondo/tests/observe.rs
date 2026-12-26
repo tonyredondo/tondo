@@ -10228,6 +10228,53 @@ fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
     assert!(!first.contains("cut"), "{first}");
 }
 
+/// `tondo ps` removes a socket only where nobody listens and no process has its
+/// number: one that does not answer may be of another container, whose number is
+/// nobody's here, and is told as such, there and where a program is named.
+#[test]
+fn a_program_that_does_not_answer_keeps_its_socket() {
+    use std::os::unix::fs::DirBuilderExt;
+    // A directory of its own, short, as a path to a socket is.
+    let temporary = std::env::temp_dir().join(format!("tondo-ps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temporary);
+    let served = temporary.join(format!("tondo-{}", unsafe { libc::geteuid() }));
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&served).unwrap();
+    let ran = |arguments: &[&str]| {
+        let mut tool = common::command(env!("CARGO_BIN_EXE_tondo"));
+        let tool = tool.args(arguments).env("TMPDIR", &temporary).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let ran = common::ended(tool.spawn().unwrap(), "a list of programs");
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (ran.status.success(), text(&ran.stdout), text(&ran.stderr))
+    };
+    // One that ended and is not collected yet, so that no other has its number.
+    let mut process = common::command("sleep").arg("1000").spawn().unwrap();
+    process.kill().unwrap();
+    soon("the end of the process", || ended(process.id() as i32));
+    let socket = served.join(process.id().to_string());
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let unanswered = format!("the program {} did not answer in time", process.id());
+    for arguments in [&["ps"][..], &["ps", "--json"]] {
+        let (well, told, said) = ran(arguments);
+        assert!(well && said.contains(&unanswered) && !told.contains("no Tondo program"), "{told}{said}");
+        assert!(socket.exists(), "the socket of a program that listens was removed");
+    }
+    let (well, _, said) = ran(&["counters", "worker", "--count", "1"]);
+    assert!(!well && said.contains(&format!("give its process ID, of {}", process.id())), "{said}");
+    // One that starts has made its socket, and does not listen yet.
+    drop(listener);
+    let mut starts = common::command("sleep").arg("1000").spawn().unwrap();
+    let starting = served.join(starts.id().to_string());
+    drop(std::os::unix::net::UnixListener::bind(&starting).unwrap());
+    let (well, told, said) = ran(&["ps"]);
+    let kept = (socket.exists(), starting.exists());
+    starts.kill().unwrap();
+    starts.wait().unwrap();
+    process.wait().unwrap();
+    std::fs::remove_dir_all(&temporary).unwrap();
+    assert!(well && !said.contains("did not answer"), "{told}{said}");
+    assert_eq!(kept, (false, true), "only the socket that nobody listens at, of no process, is removed");
+}
+
 /// A program that a trace started and that let the trace go runs on, and ends
 /// when the trace was to: `--duration` still bounds it.
 #[test]

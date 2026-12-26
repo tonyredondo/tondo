@@ -183,11 +183,13 @@ pub(crate) fn alive(pid: u32) -> bool {
     }
 }
 
-/// The programs running now, each with its `info`. A socket whose
-/// program is gone is removed.
-fn running() -> Vec<Value> {
-    let (mut found, seen) = elsewhere_running();
-    let Ok(entries) = std::fs::read_dir(directory()) else { return found };
+/// The programs running now, each with its `info`, and the process IDs of
+/// those that listen and did not answer in time. A socket that nobody listens
+/// at is removed; but not one whose process runs, as one that starts listens
+/// just after it made it.
+fn running() -> (Vec<Value>, Vec<u32>) {
+    let (mut found, mut silent, seen) = elsewhere_running();
+    let Ok(entries) = std::fs::read_dir(directory()) else { return (found, silent) };
     for entry in entries.flatten() {
         let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
         // A socket of another container that shares this directory is
@@ -195,46 +197,56 @@ fn running() -> Vec<Value> {
         if entry.metadata().is_ok_and(|file| seen.contains(&(file.dev(), file.ino()))) {
             continue;
         }
-        // One that does not answer soon must not hold the list up.
-        let info = Program::connect(pid).map_err(|e| e.to_string()).and_then(|mut p| {
-            let _ = p.reader.get_ref().set_read_timeout(Some(Duration::from_millis(500)));
-            p.ask("info")
-        });
-        match info {
-            Ok(info) => found.push(info),
-            Err(_) if !alive(pid) => {
+        match listed(pid) {
+            Ok(Some(info)) => found.push(info),
+            Ok(None) => silent.push(pid),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused && !alive(pid) => {
                 let _ = std::fs::remove_file(entry.path());
             }
             Err(_) => {}
         }
     }
     found.sort_by_key(|info| info["pid"].as_u64());
-    found
+    silent.sort_unstable();
+    (found, silent)
+}
+
+/// The `info` of a program that listens, or nothing where it does not answer
+/// soon, as one that is stopped, which must not hold the list up.
+fn listed(pid: u32) -> std::io::Result<Option<Value>> {
+    let mut program = Program::connect(pid)?;
+    program.reader.get_ref().set_read_timeout(Some(Duration::from_millis(500)))?;
+    match program.ask("info") {
+        Ok(info) => Ok(Some(info)),
+        Err(_) if program.runs() => Ok(None),
+        // It ended meanwhile.
+        Err(_) => Err(std::io::ErrorKind::UnexpectedEof.into()),
+    }
 }
 
 /// The programs of the processes this one sees that are in another file
 /// system, as another container's, whose sockets `/proc` reaches; each
-/// said by the process ID this one knows it by; and the sockets, by device
-/// and inode.
-fn elsewhere_running() -> (Vec<Value>, Vec<(u64, u64)>) {
-    let Ok(entries) = std::fs::read_dir("/proc") else { return (Vec::new(), Vec::new()) };
-    let (mut found, mut seen) = (Vec::new(), Vec::new());
+/// said by the process ID this one knows it by; those that did not answer in
+/// time; and the sockets, by device and inode.
+fn elsewhere_running() -> (Vec<Value>, Vec<u32>, Vec<(u64, u64)>) {
+    let (mut found, mut silent, mut seen) = (Vec::new(), Vec::new(), Vec::new());
+    let Ok(entries) = std::fs::read_dir("/proc") else { return (found, silent, seen) };
     for entry in entries.flatten() {
         let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
         let Some(socket) = elsewhere(pid).then(|| socket_elsewhere(pid)).flatten() else { continue };
         if let Ok(file) = std::fs::metadata(&socket) {
             seen.push((file.dev(), file.ino()));
         }
-        let info = Program::connect(pid).map_err(|e| e.to_string()).and_then(|mut p| {
-            let _ = p.reader.get_ref().set_read_timeout(Some(Duration::from_millis(500)));
-            p.ask("info")
-        });
-        if let Ok(mut info) = info {
-            info["pid"] = json!(pid);
-            found.push(info);
+        match listed(pid) {
+            Ok(Some(mut info)) => {
+                info["pid"] = json!(pid);
+                found.push(info);
+            }
+            Ok(None) => silent.push(pid),
+            Err(_) => {}
         }
     }
-    (found, seen)
+    (found, silent, seen)
 }
 
 pub(crate) fn program_name(info: &Value) -> &str {
@@ -256,13 +268,18 @@ pub fn ps(json: bool) -> Result<(), String> {
             .map_err(|e| format!("cannot run `{command}`: {e}"))?;
         return if status.success() { Ok(()) } else { Err(format!("`{command} tondo ps` failed")) };
     }
-    let programs = running();
+    let (programs, silent) = running();
+    for pid in &silent {
+        say(&format!("tondo: the program {pid} did not answer in time: it is stopped, busy or stuck\n"));
+    }
     if json {
         crate::cli::print_json("ps", true, json!({ "programs": programs }));
         return Ok(());
     }
     if programs.is_empty() {
-        println!("no Tondo program started with TONDO_DIAGNOSTICS=1 is running");
+        if silent.is_empty() {
+            println!("no Tondo program started with TONDO_DIAGNOSTICS=1 is running");
+        }
         return Ok(());
     }
     println!("{:<9} {:>9}  {:>9}  PROGRAM", "PID", "UPTIME", "WORKERS");
@@ -290,10 +307,18 @@ fn target(name: &str) -> Result<u32, String> {
     if let Ok(pid) = name.parse::<u32>() {
         return Ok(pid);
     }
+    let (programs, silent) = running();
     let matching: Vec<u64> =
-        running().iter().filter(|info| program_name(info) == name).filter_map(|info| info["pid"].as_u64()).collect();
+        programs.iter().filter(|info| program_name(info) == name).filter_map(|info| info["pid"].as_u64()).collect();
     match matching.as_slice() {
         [pid] => Ok(*pid as u32),
+        [] if !silent.is_empty() => {
+            let silent: Vec<String> = silent.iter().map(u32::to_string).collect();
+            Err(format!(
+                "no running Tondo program that answers is named `{name}`; it may be one that did not answer in time, as one that is stopped, busy or stuck: give its process ID, of {}",
+                silent.join(", ")
+            ))
+        }
         [] => Err(format!(
             "no running Tondo program is named `{name}`; `tondo ps` lists those started with TONDO_DIAGNOSTICS=1"
         )),

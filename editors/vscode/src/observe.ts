@@ -16,8 +16,10 @@ export async function pickProcess(): Promise<string | undefined> {
   const ran = await exec(['ps', ...via(), '--json'], os.tmpdir());
   const programs = running(ran.stdout);
   if (programs.length === 0) {
+    // What it wrote to its error output names those that did not answer.
     void vscode.window.showInformationMessage(
-      'No Tondo program is running that tools can see: start one with TONDO_DIAGNOSTICS=1, or a debug build.',
+      ran.stderr.trim() ||
+        'No Tondo program is running that tools can see: start one with TONDO_DIAGNOSTICS=1, or a debug build.',
     );
     return undefined;
   }
