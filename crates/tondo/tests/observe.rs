@@ -9528,6 +9528,36 @@ fn what_a_tool_asks_at_the_start_of_a_replay_does_not_end_it() {
     let _ = std::fs::remove_dir_all(&sockets);
 }
 
+/// The recording of a run killed as it started, with no call in it: its
+/// debugger is there as the replay ends, and says why.
+#[test]
+fn a_recording_with_no_call_ends_with_its_debugger_there() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-no-call");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hello.to"), "import std.console\n\nfn main() {\n    console.println(\"hello\")\n}\n")
+        .unwrap();
+    let tondo = |args: &[&str]| {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.args(args).current_dir(&dir).env("TONDO_DUMP", "off").stdin(Stdio::null());
+        let ran = common::ended(command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(), args[0]);
+        String::from_utf8_lossy(&[ran.stdout, ran.stderr].concat()).into_owned()
+    };
+    tondo(&["run", "--record", "run", "hello.to"]);
+    let calls = std::fs::read(dir.join("run/calls")).unwrap();
+    // Its name alone, and with a part of its first block.
+    for length in [8, 60] {
+        std::fs::write(dir.join("run/calls"), &calls[..length]).unwrap();
+        let said = tondo(&["debug", "--replay", "run"]);
+        assert!(said.contains("the program waits before main"), "{length}: {said}");
+        assert!(said.contains("the replay ends here: the recording ends before"), "{length}: {said}");
+        assert!(!said.contains("before it could be traced"), "{length}: {said}");
+    }
+}
+
 #[test]
 fn debugger_finds_who_changed_a_value_in_a_replay() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {

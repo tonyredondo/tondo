@@ -991,13 +991,17 @@ pub(crate) fn start() -> bool {
         // does: a call the recording has, made here, before any tool can ask,
         // and not where the first of them does. This thread is the first, which
         // has the baton (`begin`): with no number it would be another's as it
-        // takes it again after a call that lets go of it.
-        set_program(true);
-        NUMBER.set(1);
-        set_holds(true);
-        let _ = super::config::workers();
-        set_holds(false);
-        set_program(false);
+        // takes it again after a call that lets go of it. A recording that has
+        // no call, of a run killed as it started, ends once its debugger is
+        // there to say so.
+        if !(replaying() && log().recorded.is_empty()) {
+            set_program(true);
+            NUMBER.set(1);
+            set_holds(true);
+            let _ = super::config::workers();
+            set_holds(false);
+            set_program(false);
+        }
     }
     on()
 }
