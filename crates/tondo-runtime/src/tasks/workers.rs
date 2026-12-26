@@ -35,7 +35,8 @@ pub(super) struct Next {
     /// idle with the mark on (testing/models/tests/watcher.to).
     pub(super) held: AtomicBool,
     /// Its worker is one the monitor put beside a held one, which is given
-    /// none beside it in turn (language 16.14).
+    /// none beside it in turn (language 16.14), until the one it is beside
+    /// leaves it alone (`unmark_left`).
     pub(super) beside: AtomicBool,
     /// A thread works on it now: a worker, or a thread of C that runs tasks
     /// while its call waits; not one that retired.

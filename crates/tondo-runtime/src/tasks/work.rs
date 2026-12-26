@@ -290,10 +290,12 @@ fn work_loop(main: bool, until: Option<&Until>, seeks: Option<usize>) -> Option<
                         SEEKING[domain].store(false, Ordering::SeqCst);
                     }
                     // A mark set after `run` last read it is let go first: the
-                    // worker put beside it then retires in its place. The slot
-                    // is free from here, never marked again.
+                    // worker put beside it then retires in its place, or is
+                    // left in it (`unmark_left`). The slot is free from here,
+                    // never marked again.
                     if let Some(next) = own {
                         lets_one_go(next, &mut queue);
+                        next.beside.store(false, Ordering::Relaxed);
                         next.free.store(true, Ordering::Relaxed);
                     }
                     queue.surplus -= 1;

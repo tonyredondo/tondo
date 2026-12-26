@@ -339,6 +339,38 @@ pub(super) fn standing_in() -> usize {
     in_c + ASIDE.load(Ordering::SeqCst)
 }
 
+/// The workers that bound those put beside a held one (`puts_beside`): all but
+/// the ones that stand in, as one that waits in C, or whose task a tool holds,
+/// uses no core meanwhile. With them counted, a stand-in that a computation held
+/// left a program of one worker with nobody for a timer that came due
+/// (workers_awaited_in_c.to). Both counts are read under the queue's lock,
+/// which the caller holds and each of them changes under. One that owes its
+/// retirement counts until it retires: held by a computation, it is one more
+/// that runs, and past twice the workers held so 16.14 promises no progress.
+fn outside_c(queue: &Queue) -> usize {
+    queue.workers - standing_in()
+}
+
+/// A worker put beside a held one is given none, for as long as there is one it
+/// is beside. A stand-in that was held pays, as it looks, the retirement it owes
+/// itself, and leaves the one put beside it in its place: that one's mark comes
+/// off here, or it would stay alone with a computation (workers_left_in_place.to).
+/// Each one marked `beside` has a held worker or a retirement owed, and one more
+/// than those is beside none; which, does not matter, as each is as good to
+/// stand in. The marks and what is owed change under the queue's lock, which the
+/// caller holds. One that starts says that it is beside another once it has its
+/// slot, without the lock: until then it counts for none, and a later look
+/// finds it, where the one that left could not have told it.
+fn unmark_left(queue: &Queue) {
+    let marked = |mark: fn(&Next) -> &AtomicBool| nexts().filter(move |next| mark(next).load(Ordering::Relaxed));
+    let put = marked(|next| &next.beside).count();
+    if put > marked(|next| &next.held).count() + queue.surplus
+        && let Some(left) = marked(|next| &next.beside).next()
+    {
+        left.beside.store(false, Ordering::Relaxed);
+    }
+}
+
 /// The task goes on: one worker retires.
 pub(crate) fn step_back() {
     if exploring().is_none() {
@@ -520,7 +552,8 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
     // one does, and may take a task woken next to a held worker, which no
     // worker put beside would take (workers_two_held.to).
     super::workers::tell_poller(shared.polling);
-    let workers = shared.workers;
+    unmark_left(&shared);
+    let workers = outside_c(&shared);
     drop(shared);
     let given = crate::config::workers();
     let count = NEXT_COUNT.load(Ordering::Acquire).min(NEXTS.len());
@@ -564,7 +597,7 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
             // before it cleared `free`, and is not the one judged.
             if !next.free.load(Ordering::Acquire)
                 && next.turns.load(Ordering::Relaxed) == *seen
-                && puts_beside(still, false, next.beside.load(Ordering::Relaxed), queue.workers, given)
+                && puts_beside(still, false, next.beside.load(Ordering::Relaxed), outside_c(&queue), given)
                 && next.held.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
             {
                 crate::diagnostics::WORKERS_ADDED.add(1);
@@ -640,7 +673,8 @@ fn asks_to_give_way(still: Duration, asks: u32) -> bool {
 /// Whether the watcher puts a worker beside one that has stayed `still` on
 /// one task (16.14): only past the second interval, never beside one that
 /// has one already (`marked`) or was itself put beside another (`beside`),
-/// and never once the program has twice the workers `given`. A promise about
+/// and never once `workers`, those that stand in aside (`outside_c`), are
+/// twice the workers `given`. A promise about
 /// one choice, held by this function's test, where the checker holds those
 /// about what the scheduler does over time.
 fn puts_beside(still: Duration, marked: bool, beside: bool, workers: usize, given: usize) -> bool {

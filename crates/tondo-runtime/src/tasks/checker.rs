@@ -366,10 +366,17 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
 
     // A worker held past the watcher's intervals, with none beside it.
     let waits = !watch.ready.is_empty() || watch.due.is_some();
-    let room = look.workers < 2 * given;
+    // Those that stand in aside, as the watcher counts (`outside_c`).
+    let room = look.workers.saturating_sub(look.standing_in) < 2 * given;
+    // One more put beside than there are held ones and retirements owed is
+    // beside none, as the watcher counts (`unmark_left`), and excuses nobody.
+    // `beside` is read once the lock is let go, so one look may count wrong,
+    // never as many in a row as the rule asks for.
+    let count = |mark: fn(&Slot) -> bool| look.slots.iter().filter(|&state| mark(state)).count();
+    let left = count(|state| state.beside) > count(|state| state.held) + look.surplus;
     for (slot, state) in look.slots.iter().enumerate() {
         let watched = state.alive
-            && !state.beside
+            && (!state.beside || left)
             && !state.held
             && !state.free
             && !state.in_c
@@ -1226,15 +1233,32 @@ mod tests {
         // Nor does a worker that runs nothing, as one in the network's wait.
         let free = Look { slots: vec![Slot { free: true, ..busy(3) }], ..look };
         assert_eq!(run(&free, 600, 1), None);
-        // At the bound, the other worker standing in for a call of C.
+        // At the bound, two workers of a program of one, the first with another
+        // put beside it.
         let bound = Look {
             ready: vec![(7, Place::Shared)],
             workers: 2,
-            standing_in: 1,
-            slots: vec![busy(3), busy(5)],
+            marks: 1,
+            slots: vec![Slot { held: true, ..busy(3) }, busy(5)],
             ..Look::default()
         };
         assert_eq!(run(&bound, 600, 1), None);
+        // One that stands in for a call of C is not of the bound: it gets one
+        // beside it too.
+        let called = Slot { in_c: true, replaced: true, ..busy(3) };
+        let stands = Look { standing_in: 1, marks: 0, slots: vec![called, busy(5)], ..bound };
+        assert_eq!(run(&stands, 600, 1).map(|b| b.rule), Some("held-without-beside"));
+        // One put beside another holds while that one is there, or its
+        // retirement owed; left alone in the place of the one in C, it does not.
+        let put = |held, surplus| Look {
+            surplus,
+            workers: 2 + usize::from(held),
+            marks: usize::from(held),
+            slots: vec![called, Slot { beside: true, ..busy(5) }, Slot { held, alive: held, ..busy(7) }],
+            ..stands.clone()
+        };
+        assert_eq!(run(&put(true, 0), 600, 1), None);
+        assert_eq!(run(&put(false, 0), 600, 1).map(|b| b.rule), Some("held-without-beside"));
     }
 
     /// The chain: workers put beside ones put beside, past twice the number.

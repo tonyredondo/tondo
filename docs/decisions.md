@@ -9174,11 +9174,12 @@ asks, in testing/models/tests/watcher.to now, holds a worker put beside,
 and without the two limits the model finds the fifth worker. Now a
 worker put beside is given none, and the monitor adds none once the
 program has twice the workers it was given, those that stand in for a
-call of C counted with them. The limit is on what the monitor puts
-beside a computation and on nothing else: a worker in a call of C is
-replaced as it always was, whatever the count. Work with no core to run
-on waits: one worker and three computations run two, and the third when
-one ends.
+call of C counted with them, which they no longer are: "A worker that
+stands in is not one of twice the program's". The limit is on what the
+monitor puts beside a computation and on nothing else: a worker in a
+call of C is replaced as it always was, whatever the count. Work with no
+core to run on waits: one worker and three computations run two, and
+the third when one ends.
 
 ## A seeded order gives way as the runtime does
 
@@ -21643,3 +21644,44 @@ seeds, and in no plain run.
 keep out, the thread that waited for its stand-in among them.
 `ffi_two_tasks_wait_below_c.to` holds the program that hung, and
 `ffi_a_pipe_opens_beside_a_collection.to` the pipe.
+
+## A worker that stands in is not one of twice the program's
+
+"A task woken next to a worker that computes" bounds the workers the monitor puts
+beside held ones: none once the program has twice the workers it was given, "those
+that stand in for a call of C counted with them". That last part changes: those that
+stand in, for a call of C or for a task a tool holds, no longer count. The rest of
+that entry stays.
+
+The bound is for work with no core to run on, and a worker that waits in C, or whose
+task a tool holds, uses none. The one in its place is where the program's work goes
+on. With it counted, a program of one worker had its whole bound with nothing put
+beside: a task in a call of C, a computation that held the stand-in, and a timer that
+came due with nobody to fire it. `main` went on only once the computation or the call
+ended, and where either waited for `main`, never. So it was with a wait inside a
+function that C called, with two workers and three such waits, and with a task that
+`tondo debug` kept frozen beside one that computed. The checker's rule on a held
+worker had the same count, so it said nothing.
+
+A long call of C costs no thread more than before, as it always had its stand-in.
+What grows is how many workers the monitor may put beside held ones: up to twice the
+program's in all with every one that stands in left out, so as many as twice the
+program's and one for each long call. Before, it was the larger of twice the program's
+and the program's and one for each call, where the calls came first: at most the
+program's number of workers more. They compete for a core where the calls compute
+rather than wait, which the runtime cannot tell apart.
+
+A worker that owes its retirement counts until it retires, as its task leaves it. One
+that a computation holds is one more that computes, and once twice the program's
+workers are held so, 16.14 promises no progress: one worker, a call of C that ended
+and two computations that never ask are as the two computations with no call.
+
+A worker put beside a held one is given none beside it in turn, and that holds while
+the one it is beside is there. A stand-in whose computation ends, with its call still
+in C, pays the retirement it owes itself, and the worker put beside it stays in its
+place. That one kept its mark for good, so with a computation of its own it left the
+program's tasks waiting, with room for one more. Now the monitor takes the mark off as
+it looks, under the queue's lock, where more workers have one than there are held ones
+and retirements owed: which of them does not matter, as each is as good to stand in.
+The one that retires cannot do it, since the one put beside it may still be starting,
+and would say that it is beside another after that one had left.

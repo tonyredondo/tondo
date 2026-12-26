@@ -1,0 +1,82 @@
+// One worker runs the program's code. A task stays in a call of C, the worker in
+// its place is held by a computation, and the one put beside that takes a second
+// computation, which ends the first. The first's worker then retires, and leaves
+// the second's alone in its place: that one is beside no other any more, so
+// another is put beside it, where `main` goes on. Marked for good as one put
+// beside, it was given none, and `main` never did.
+
+import std.console
+import std.ffi
+import std.sync
+
+/// The two ends of a pipe, as `pipe` writes them.
+extern type Ends = {
+    reading: ffi.CInt
+    writing: ffi.CInt
+}
+
+extern fn pipe(ends: Pointer[Ends]): ffi.CInt
+
+extern fn read(fd: ffi.CInt, buffer: Pointer[ffi.CChar], count: ffi.CSize): ffi.CSSize
+
+extern fn close(fd: ffi.CInt): ffi.CInt
+
+/// Says it is about to call, then stays in C until the pipe has no writer.
+fn calls(ready: Sender[Bool], from: ffi.CInt) {
+    ready.send(true)
+    let byte = ffi.allocate[ffi.CChar](1)
+    unsafe {
+        _ = read(from, byte, 1u64)
+        ffi.free(byte)
+    }
+}
+
+/// Computes until told, without waiting.
+fn first(begun: Sender[Bool], other: sync.Atomic[Bool]) {
+    begun.send(true)
+    for not other.load() {}
+}
+
+/// Tells the first to end, and computes until `main` tells it.
+fn second(begun: Sender[Bool], other: sync.Atomic[Bool], now: sync.Atomic[Bool]) {
+    begun.send(true)
+    other.store(true)
+    for not now.load() {}
+}
+
+fn main() {
+    let made = ffi.allocate[Ends]()
+    let ends =
+        unsafe {
+            assert(pipe(made) == 0, "no pipe")
+            let ends = made.read()
+            ffi.free(made)
+            ends
+        }
+    let (ready, about) = channel[Bool](1)
+    let calling = spawn calls(ready, ends.reading)
+    _ = about.receive()
+    let (other, now) = (sync.Atomic(false), sync.Atomic(false))
+    let (begins, begun) = channel[Bool](1)
+    let one = spawn first(begins.copy(), other)
+    _ = begun.receive()
+    console.println("main beside the first")
+    let two = spawn second(begins, other, now)
+    _ = begun.receive()
+    console.println("main beside the second")
+    now.store(true)
+    one.wait()
+    two.wait()
+    unsafe {
+        _ = close(ends.writing)
+    }
+    calling.wait()
+    console.println("over")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-no-schedule: a seeded order runs the tasks on one worker that a call of C holds, as `--schedules` does
+// expect-no-replay: a recorded run, too, runs its tasks in one order on one worker that a call of C holds
+// expect-stdout: main beside the first
+// expect-stdout: main beside the second
+// expect-stdout: over

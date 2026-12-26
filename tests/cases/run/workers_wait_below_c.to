@@ -1,0 +1,54 @@
+// One worker runs the program's code. `main` waits inside a function that C
+// called, which keeps its thread, and the worker put in its place is held by a
+// computation that ends only once another task has run: the one that stands in
+// does not count against twice the program's workers, so another is put beside
+// it, which runs that task. Counted, the wait never ended.
+
+import std.console
+import std.ffi
+import std.sync
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+/// Says it has begun, and computes until told, without waiting.
+fn computes(begun: Sender[Bool], now: sync.Atomic[Bool]) {
+    begun.send(true)
+    for not now.load() {}
+}
+
+fn tells(now: sync.Atomic[Bool]) {
+    now.store(true)
+}
+
+unsafe fn compares(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    let now = sync.Atomic(false)
+    let (begins, begun) = channel[Bool](1)
+    let job = spawn computes(begins, now)
+    _ = begun.receive()
+    (spawn tells(now)).wait()
+    job.wait()
+    console.println("the wait below C ended")
+    0
+}
+
+fn main() {
+    unsafe {
+        let values = ffi.allocate[Int](2)
+        values.write(2)
+        values.offset(1).write(1)
+        qsort(values, 2u64, 8u64, compares)
+        ffi.free(values)
+    }
+    console.println("sorted")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-no-schedule: the explorer runs one worker and adds none, so the computation holds it, by design
+// expect-no-replay: a recorded run, too, runs its tasks on one worker that adds none
+// expect-stdout: the wait below C ended
+// expect-stdout: sorted

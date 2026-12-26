@@ -28,7 +28,9 @@
 //   gives its worker away (`tondo_rt_tasks_checkpoint`).
 // - A worker put beside another is marked so as it starts (`beside`), and is
 //   given none; the monitor adds none past twice the workers given, counting
-//   every worker there is (`queue.workers`).
+//   every worker but those that stand in for one in a call of C or whose task
+//   a tool holds (`outside_c`). Here no task calls C, so every one counts;
+//   retire.to has those that stand in.
 // - Tasks wait in one queue; the next of a worker, its own queue and the
 //   domains of cores are wake.to's and next.to's.
 import std.model

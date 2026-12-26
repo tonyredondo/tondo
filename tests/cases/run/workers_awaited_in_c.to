@@ -1,0 +1,69 @@
+// One worker runs the program's code. A task stays in a call of C, the worker
+// put in its place is held by a computation, and the call ends only by what
+// `main` does next, which waits for a worker: the one that stands in does not
+// count against twice the program's workers, so another is put beside it.
+// Counted, `main` never went on, nor the call ended.
+
+import std.console
+import std.ffi
+import std.sync
+
+/// The two ends of a pipe, as `pipe` writes them.
+extern type Ends = {
+    reading: ffi.CInt
+    writing: ffi.CInt
+}
+
+extern fn pipe(ends: Pointer[Ends]): ffi.CInt
+
+extern fn read(fd: ffi.CInt, buffer: Pointer[ffi.CChar], count: ffi.CSize): ffi.CSSize
+
+extern fn close(fd: ffi.CInt): ffi.CInt
+
+/// Says it is about to call, then stays in C until the pipe has no writer.
+fn calls(ready: Sender[Bool], from: ffi.CInt) {
+    ready.send(true)
+    let byte = ffi.allocate[ffi.CChar](1)
+    unsafe {
+        _ = read(from, byte, 1u64)
+        ffi.free(byte)
+    }
+}
+
+/// Says it has begun, and computes until told, without waiting.
+fn computes(begun: Sender[Bool], now: sync.Atomic[Bool]) {
+    begun.send(true)
+    for not now.load() {}
+}
+
+fn main() {
+    let made = ffi.allocate[Ends]()
+    let ends =
+        unsafe {
+            assert(pipe(made) == 0, "no pipe")
+            let ends = made.read()
+            ffi.free(made)
+            ends
+        }
+    let (ready, about) = channel[Bool](1)
+    let calling = spawn calls(ready, ends.reading)
+    _ = about.receive()
+    let now = sync.Atomic(false)
+    let (begins, begun) = channel[Bool](1)
+    let job = spawn computes(begins, now)
+    _ = begun.receive()
+    console.println("main goes on beside the computation")
+    now.store(true)
+    job.wait()
+    unsafe {
+        _ = close(ends.writing)
+    }
+    calling.wait()
+    console.println("the call ended")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-no-schedule: a seeded order runs the tasks on one worker that a call of C holds, as `--schedules` does
+// expect-no-replay: a recorded run, too, runs its tasks in one order on one worker that a call of C holds
+// expect-stdout: main goes on beside the computation
+// expect-stdout: the call ended

@@ -7371,7 +7371,7 @@ más de un intervalo corto en la misma tarea, la que pregunta con
 `tasks.checkpoint()` cede el suyo (11.15), y si ese worker sigue en la misma tarea
 un intervalo más, el runtime pone otro a su lado, que se retira cuando esa tarea
 deja el suyo: como mucho uno por cada worker que el programa tiene, y ninguno al
-lado de uno puesto así, así que nunca son más del doble. El número de workers, el de por defecto
+lado de uno puesto así, mientras lo siga estando, así que nunca son más del doble. El número de workers, el de por defecto
 o el que fija `TONDO_WORKERS`, es cuántos tiene el programa; el que se pone junto
 a uno retenido lo rebasa mientras esa tarea retiene el suyo. Si los cálculos que no esperan ni preguntan ocupan todos los workers,
 los puestos a su lado incluidos, Tondo no promete progreso. Las operaciones de la
@@ -7392,10 +7392,12 @@ que un proceso que el sistema detiene no rompe ninguna regla:
 - un worker que lleva quinientas miradas en la misma tarea mientras otras esperan
   y ninguno duerme tiene otro a su lado, o a las cinco mil si el monitor llega
   tarde, salvo que él mismo esté al lado de otro o el programa tenga ya el doble
-  de sus workers;
-- los workers, sin contar los que están en lugar de uno en una llamada de C o de
-  uno que retiene una herramienta, como el depurador, nunca son más del doble de
-  los que el programa tiene;
+  de sus workers, sin contar los que están en lugar de uno en una llamada de C o
+  de uno que retiene una herramienta;
+- los workers, contados como ya retirados los que deben retirarse, y sin contar
+  los que están en lugar de uno en una llamada de C o de uno que retiene una
+  herramienta, como el depurador, nunca son más del doble de los que el programa
+  tiene;
 - un worker que lleva quinientas miradas en una misma llamada de C mientras otras
   tareas esperan y ninguno duerme tiene otro en su lugar, o a las cinco mil si el
   monitor llega tarde;

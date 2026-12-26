@@ -15165,6 +15165,63 @@ fn a_task_held_before_the_workers_start_keeps_their_number() {
     assert!(text.contains("\nworkers at their number: true, 2 of 2\n"), "{text}{said}");
 }
 
+const FROZEN: &str = r#"import std.console
+import std.sync
+
+fn stays() {
+    console.println("held here")
+}
+
+fn computes(begun: Sender[Bool], now: sync.Atomic[Bool]) {
+    begun.send(true)
+    for not now.load() {}
+}
+
+fn main() {
+    let kept = spawn stays()
+    let now = sync.Atomic(false)
+    let (begins, begun) = channel[Bool](1)
+    let job = spawn computes(begins, now)
+    _ = begun.receive()
+    console.println("main goes on")
+    now.store(true)
+    job.wait()
+    kept.wait()
+    console.println("over")
+}
+"#;
+
+/// The worker in the place of one whose task a tool holds does not count
+/// against twice the program's workers: with one worker, a task frozen and
+/// another that computes in the place it left, `main` goes on. Counted, no
+/// worker was put beside that one, and `main` waited until the thaw.
+#[test]
+fn a_task_frozen_beside_one_that_computes_leaves_a_worker_for_main() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-frozen-beside");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("frozen.to"), FROZEN).unwrap();
+    let line = |text: &str| FROZEN.lines().position(|line| line.contains(text)).unwrap() + 1;
+    let (held, goes_on) = (line("\"held here\""), line("\"main goes on\""));
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "frozen.to"])
+        .env("TONDO_WORKERS", "1")
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let script = format!(
+        "break frozen.to:{held}\ncontinue\nfreeze 2\nbreak frozen.to:{goes_on}\ncontinue\nthaw 2\ndelete 2\ncontinue\n"
+    );
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = common::ended(child, "the debugger of a task frozen beside one that computes");
+    let (text, said) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let stopped = format!("task 1 stopped at frozen.to:{goes_on} in main");
+    assert!(output.status.success() && text.contains(&stopped) && text.contains("\nover\n"), "{text}{said}");
+}
+
 const RETAINED: &str = r#"import std.console
 
 type Entry = { name: String, data: Array[Int] }
