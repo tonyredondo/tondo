@@ -805,11 +805,15 @@ pub unsafe extern "C" fn tondo_rt_debug_state(handle: usize, reference: u8) -> *
 
 /// In a debug build, a function returns a value: while its task steps,
 /// the debugger keeps what it returned, from the program's own code or,
-/// for steps that go there, the standard library's.
+/// for steps that go there, the standard library's. One that a panic leaves
+/// returns nothing, and one that a tool runs is no step of the program's.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_debug_returned(site: i64, glue: Show, value: *const u8) {
     let stepping = STEPPING.load(Ordering::Relaxed);
     if stepping == 0 || stepping != super::tasks::current_id() {
+        return;
+    }
+    if crate::panics::unwinds() || showing() {
         return;
     }
     let Some(table) = table() else { return };

@@ -14031,6 +14031,50 @@ fn debugger_shows_views() {
     assert_eq!(parts.len(), 4);
 }
 
+const PANICKING_STEP: &str = r#"import std.console
+
+fn named(n: Int): String {
+    if n > 1 {
+        panic("too many: {n}")
+    }
+    "one"
+}
+
+fn main() {
+    let got = recover {
+        let first = named(1)
+        let second = named(2)
+        "{first} {second}"
+    }
+    console.println("failed: {got.isErr()}")
+}
+"#;
+
+/// A step over a call that panics goes to the `recover` around it, and shows
+/// nothing for what the function returned: a panic leaves it with no value.
+#[test]
+fn debugger_steps_over_a_call_that_panics() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-panicking-step");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("panicking.to"), PANICKING_STEP).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "panicking.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let script = "break panicking.to:12\ncontinue\nnext\nnext\ncontinue\n";
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let returned: Vec<&str> = text.lines().filter(|l| l.contains("\"returned\"")).collect();
+    assert_eq!(returned.len(), 1, "{text}");
+    assert!(returned[0].contains("\\\"one\\\""), "{text}");
+    assert!(text.contains("failed: true"), "{text}");
+}
+
 /// A breakpoint that captures gives the stack and the bindings where its
 /// condition holds, and the program goes on.
 #[test]
