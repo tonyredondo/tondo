@@ -874,6 +874,25 @@ fn reads_dumps_sources_and_a_running_program() {
     }
 }
 
+/// `debug_start` gives why `tondo debug` could not begin: of a process that
+/// serves no tools, and of a program that is not there.
+#[test]
+fn says_why_it_debugs_nothing() {
+    let dir = project("mcp-no-debug", &[]);
+    let process = common::Group::start(common::command("sleep").arg("1000"));
+    let mut agent = Agent::start(&dir);
+    let mut why = |target: &str| {
+        let result = agent.request("tools/call", json!({ "name": "debug_start", "arguments": { "target": target } }));
+        assert_eq!(result["isError"], true, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    let text = why(&process.id().to_string());
+    assert!(text.starts_with(&format!("no Tondo program with process ID {} answers", process.id())), "{text}");
+    let text = why("missing.to");
+    assert!(text.starts_with("cannot read missing.to"), "{text}");
+    agent.stop();
+}
+
 /// What a logpoint says between two commands comes with the next one's answer
 /// and is not taken for it: each command then had the message before it.
 #[test]

@@ -601,9 +601,15 @@ impl Server {
             },
             Duration::from_secs(600),
         );
-        let failed = heard.said.iter().find_map(|value| value["error"].as_str().map(String::from));
+        // A command that begins no debugging says why in its envelope, as every
+        // command with `--json` does.
+        let envelope = || {
+            let last = heard.output.lines().rev().find_map(|line| serde_json::from_str::<Value>(line).ok())?;
+            last["message"].as_str().filter(|_| last["format"] == "tondo-error-0.1/1").map(String::from)
+        };
+        let failed = heard.said.iter().find_map(|value| value["error"].as_str().map(String::from)).or_else(envelope);
         if session.ended || failed.is_some() {
-            let mut message = failed.unwrap_or_default();
+            let mut message = failed.map_or_else(String::new, |failed| failed + "\n");
             message.push_str(&session.stop());
             return Err(match message.trim().is_empty() {
                 true => format!("`tondo debug {target}` ended before debugging it"),
