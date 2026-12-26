@@ -521,6 +521,39 @@ fn main() {
     agent.stop();
 }
 
+/// An agent is told that a profile is cut, which `tondo profile` says on its
+/// error output. The program is this process, which answers the tool as one that
+/// lets the trace go.
+#[test]
+fn tells_that_a_profile_is_cut() {
+    use std::os::unix::fs::DirBuilderExt;
+    let served = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() }));
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&served).unwrap();
+    let socket = served.join(std::process::id().to_string());
+    let _ = std::fs::remove_file(&socket);
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            let mut asked = BufReader::new(&stream).lines().map_while(Result::ok);
+            if asked.next().as_deref() != Some("info") {
+                continue;
+            }
+            let _ = writeln!(&stream, r#"{{"pid":7,"program":"/far","arguments":[]}}"#);
+            if asked.next().as_deref() == Some("trace") {
+                let _ = writeln!(&stream, r#"{{"tracing":true,"clock":0}}"#);
+                let _ = writeln!(&stream, r#"{{"events":[],"samples":[[1,1,[],0,1000000]]}}"#);
+            }
+        }
+    });
+    let dir = project("mcp_profile_cut", &[("tondo.toml", "[package]\nname = \"app\"\n")]);
+    let mut agent = Agent::start(&dir);
+    let program = std::process::id().to_string();
+    let (_, text) = agent.call("profile", json!({ "program": program, "duration": 1 }));
+    assert!(text.starts_with("this profile is cut short: the program let the trace go"), "{text}");
+    agent.stop();
+    std::fs::remove_file(&socket).unwrap();
+}
+
 #[test]
 fn profiles_for_agents() {
     let files = [

@@ -1792,6 +1792,7 @@ fn profile(args: &Args) -> Result<Reply, String> {
     // Whether a program profiled for its tasks stood still for it.
     let mut stopped = None;
     let mut empty = None;
+    let mut cut = None;
     let (profiles, base): (Vec<PathBuf>, PathBuf) = if args.text("test").is_some() || args.flag("bench") {
         if kind == "tasks" {
             return Err("tests are profiled for cpu, instructions or memory".into());
@@ -1854,6 +1855,7 @@ fn profile(args: &Args) -> Result<Reply, String> {
             .unwrap_or(Value::Null);
         stopped = told["stopped"].as_bool();
         empty = told["no_samples"].as_str().map(str::to_string);
+        cut = ran.stderr.lines().find(|line| line.contains(crate::profile::CUT)).map(str::to_string);
         let base = if Path::new(&path).is_dir() {
             PathBuf::from(&path)
         } else {
@@ -1870,6 +1872,9 @@ fn profile(args: &Args) -> Result<Reply, String> {
     let mut text = String::new();
     if stopped == Some(false) {
         text.push_str(&format!("{}\n", crate::profile::NOT_STOPPED));
+    }
+    if let Some(cut) = &cut {
+        text.push_str(&format!("{}\n", cut.trim_start_matches("tondo: ")));
     }
     if let Some(empty) = &empty {
         text.push_str(&format!("no sample: {empty}\n"));

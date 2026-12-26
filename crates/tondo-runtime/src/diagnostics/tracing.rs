@@ -50,12 +50,23 @@ pub(super) fn send(stream: &mut impl std::io::Write, line: &str) -> std::io::Res
     stream.write_all(whole.as_bytes())
 }
 
+/// Writes a line of the trace, or says that it cannot, as when nobody reads it
+/// for a second. The connection ends then, or the tool would wait for the rest
+/// of a line cut short, or for an end of the trace that nothing sends.
+fn deliver(tracer: &mut Session, line: &str) -> bool {
+    let sent = send(&mut tracer.stream, line).is_ok();
+    if !sent {
+        let _ = tracer.stream.shutdown(std::net::Shutdown::Both);
+    }
+    sent
+}
+
 /// Sends the tool what was recorded since the last time; a tool that is
-/// gone ends the trace.
+/// gone, or does not read, ends the trace.
 pub(super) fn push(session: &mut Option<Session>) {
     let Some(tracer) = session.as_mut() else { return };
     let line = recorded(tracer);
-    if send(&mut tracer.stream, &line).is_err() {
+    if !deliver(tracer, &line) {
         crate::recorder::stop();
         *session = None;
     }
@@ -84,7 +95,7 @@ pub(super) fn end_trace(session: &mut Option<Session>, why: &str) {
         let sampled = format!("{{\"rounds\":{rounds},\"heard\":{heard},\"idle\":{idle},\"taken_ns\":{taken}}}");
         let ended =
             format!("{{\"end\":\"{why}\",\"memory\":{memory},\"sampled\":{sampled},\"frames\":{{{}}}}}", frames.json);
-        let _ = send(&mut tracer.stream, &ended);
+        deliver(&mut tracer, &ended);
     }
 }
 
@@ -264,4 +275,39 @@ pub(super) fn counter_list(samples: &[Sample]) -> String {
     }
     out.push(']');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// The end of a trace that cannot be written, as its tool does not read,
+    /// ends the connection: the tool finds that, after what it had not read,
+    /// though the thread that serves it holds the connection too.
+    #[test]
+    fn a_trace_that_cannot_be_written_ends_its_connection() {
+        const PATH: &str = "diagnostics::tracing::tests::a_trace_that_cannot_be_written_ends_its_connection";
+        // Of its own process, as to end a trace ends the recorder.
+        if !crate::alone_in_process(PATH, |status, _, said| assert!(status.success(), "{status}: {said}")) {
+            return;
+        }
+        let (mut client, mut tool) = UnixStream::pair().unwrap();
+        client.set_nonblocking(true).unwrap();
+        let mut unread = 0;
+        while let Ok(count) = client.write(&[b'.'; 64]) {
+            unread += count;
+        }
+        client.set_nonblocking(false).unwrap();
+        // The time it takes to see that nobody reads.
+        client.set_write_timeout(Some(std::time::Duration::from_millis(10))).unwrap();
+        let session =
+            Session { stream: client.try_clone().unwrap(), fd: client.as_raw_fd(), described: Default::default() };
+        end_trace(&mut Some(session), "stop");
+        // The cap of a tool that would wait for good.
+        tool.set_read_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
+        let mut read = Vec::new();
+        tool.read_to_end(&mut read).expect("the end of the connection");
+        assert!(read.len() >= unread, "{} of {unread}", read.len());
+    }
 }

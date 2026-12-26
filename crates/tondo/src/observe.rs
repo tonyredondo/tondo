@@ -82,6 +82,16 @@ impl Program {
         None
     }
 
+    /// Whether the program runs, after a look at it as long as `LISTENS`, for
+    /// one that was asked nothing.
+    fn runs(&mut self) -> bool {
+        let _ = self.reader.get_ref().set_read_timeout(Some(LISTENS));
+        match self.reader.fill_buf() {
+            Ok(read) => !read.is_empty(),
+            Err(e) => silent(&e) || e.kind() == std::io::ErrorKind::Interrupted,
+        }
+    }
+
     /// The program's answer to `request`, or why there is none.
     pub(crate) fn ask(&mut self, request: &str) -> Result<Value, String> {
         let (pid, word) = (self.pid, request.split(' ').next().unwrap_or(request));
@@ -560,7 +570,7 @@ impl Wait {
 
 /// Writes to the error output, which nobody may read any more: that neither
 /// ends this process, which would leave the program it started, nor matters.
-fn say(text: &str) {
+pub(crate) fn say(text: &str) {
     unsafe {
         let before = libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         let _ = std::io::stderr().write_all(text.as_bytes());
@@ -611,6 +621,9 @@ pub(crate) struct Recorded {
     pub(crate) exited: bool,
     /// Whether a Ctrl-C ended the wait for a program that did not answer.
     pub(crate) left: bool,
+    /// Why what came from the program ended with no word of its end, and is not
+    /// all that it did.
+    pub(crate) cut: Option<&'static str>,
 }
 
 /// Records what a program does until it ends, `duration` passes or
@@ -672,17 +685,21 @@ pub(crate) fn record(
     let mut recording = Recording { clock: reply["clock"].as_u64().unwrap_or(0), ..Recording::default() };
     let _ = program.reader.get_ref().set_read_timeout(Some(LISTENS));
     let started_at = std::time::Instant::now();
+    // Whether it is to stop: its time passed, or a Ctrl-C came.
+    let over = || {
+        INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) > 0
+            || duration.is_some_and(|duration| started_at.elapsed() >= duration)
+    };
     let mut stopping = false;
     let mut asked = None;
     let mut sampled = None;
     let mut exited = false;
+    let mut cut = true;
     let mut line = String::new();
     // One for both that it is asked, `ask` and the stop.
     let mut wait = Wait::default();
     while !wait.over() {
-        let interruptions = INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst);
-        let stop = interruptions > 0 || duration.is_some_and(|duration| started_at.elapsed() >= duration);
-        if stop && !stopping {
+        if !stopping && over() {
             stopping = true;
             if let Some(request) = ask {
                 asked = connect(&program.pid.to_string()).ok().and_then(|mut other| other.answer(request, &mut wait));
@@ -695,9 +712,14 @@ pub(crate) fn record(
                 wait.silent = 0;
                 let Ok(chunk) = serde_json::from_str::<Value>(&line) else { break };
                 line.clear();
+                // It let the trace go before, and no end of it comes.
+                if chunk.get("error").is_some() {
+                    break;
+                }
                 if chunk.get("end").is_some() {
                     sampled = chunk.get("sampled").cloned();
                     exited = chunk["end"] == "exit";
+                    cut = false;
                     // A program that exits says what memory it had.
                     if !chunk["memory"].is_null() && asked.is_none() {
                         if let Some(Value::Object(frames)) = chunk.get("frames") {
@@ -717,6 +739,22 @@ pub(crate) fn record(
             Err(_) => break,
         }
     }
+    // One that ended takes no other connection.
+    let mut other = (cut && !wait.over()).then(|| connect(&program.pid.to_string()));
+    let cut = other.as_ref().map(|other| match other {
+        Ok(_) => "the program let the trace go, as nobody read it for a second",
+        Err(_) => "the program ended before it said all of it",
+    });
+    // It answers what it is asked without its trace too: when the trace was to
+    // end, unless it ends first.
+    if let (Some(Ok(other)), Some(request), false) = (&mut other, ask, stopping) {
+        while !stopping && other.runs() {
+            stopping = over();
+        }
+        if stopping {
+            asked = other.answer(request, &mut wait);
+        }
+    }
     let left = wait.over();
     let mut end = None;
     if let Some(child) = child.as_mut() {
@@ -725,6 +763,13 @@ pub(crate) fn record(
         // before its handler is seen here.
         unsafe { libc::signal(libc::SIGINT, interrupted_at_the_end as *const () as libc::sighandler_t) };
         stopping |= INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) > 0;
+        // One that let the trace go runs on, but no longer than it was to.
+        while let Some(duration) = duration.filter(|_| cut.is_some() && !stopping)
+            && matches!(child.try_wait(), Ok(None))
+        {
+            std::thread::sleep(Duration::from_millis(20));
+            stopping = started_at.elapsed() >= duration;
+        }
         // A trace stopped early ends the program it started at once, even
         // one that computes without waiting, which `SIGINT` would cancel
         // only at its next wait; otherwise how the program ended is told,
@@ -745,13 +790,16 @@ pub(crate) fn record(
     }
     unsafe { libc::signal(libc::SIGINT, interrupted_as_it_writes as *const () as libc::sighandler_t) };
     let pid = program.pid;
-    Ok(Recorded { info, pid, recording, end, asked, started: started_at, sampled, exited, left })
+    Ok(Recorded { info, pid, recording, end, asked, started: started_at, sampled, exited, left, cut })
 }
 
 /// `tondo trace`: records until the program ends, `duration` passes or
 /// Ctrl-C, then writes the timeline and the profile.
 pub fn trace(traced: Traced, duration: Option<Duration>, output: Option<PathBuf>, as_json: bool) -> Result<(), String> {
-    let Recorded { info, pid, recording, end, .. } = record(traced, duration, None, true, false)?;
+    let Recorded { info, pid, recording, end, cut, .. } = record(traced, duration, None, true, false)?;
+    if let Some(why) = cut {
+        say(&format!("tondo: this trace is cut short: {why}, and what it did after that is missing\n"));
+    }
     // `<output>.json` and `<output>.folded`, as the name of either file
     // given names both: `worker.trace.json` is `worker.trace`'s.
     let base = output

@@ -83,7 +83,10 @@ tell the story.
 
 - What a test printed is shown when it fails, and with `--show-output`
   also when it passes.
-- `--timeout <seconds>` fails a test that runs longer.
+- `--timeout <seconds>` fails a test that runs longer. Outside its tests, as
+  before the first or after the last, a process has thirty times
+  `--timeout`, five minutes at most, or `--timeout` itself when that is
+  longer.
 - A test that ends with tasks still running fails, with where each waits
   or runs and where it was spawned. One about to end is waited for.
 - `--heap-check` runs the tests under the heap's check: a test that

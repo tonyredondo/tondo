@@ -9299,6 +9299,130 @@ fn a_profile_of_memory_says_that_a_program_that_stands_did_not_answer() {
     soon("the end of the program that stood", || ended(program));
 }
 
+/// A program that let the trace go, as when nobody read it for a while, ends
+/// the connection or answers the stop with an error, by itself or stuck to a
+/// piece cut short: the tool ends there, with what came until then, and says
+/// that it is cut.
+#[test]
+fn a_trace_that_the_program_let_go_ends() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trace-let-go");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let error = r#"{"error":"this tool does not trace the program"}"#;
+    let piece = r#"{"events":[["run",1,1,1]],"samples":[[1,1,[],0,1000000]]}"#;
+    let memory = r#"{"memory":{"rate":1,"dropped":0,"unstacked":0,"samples":[{"size":8,"stack":[]}],"allocated":[],"region_allocated":[]},"frames":{}}"#;
+    let end = r#"{"end":"stop","memory":null,"sampled":null,"frames":{}}"#;
+    let (whole, stuck) = (format!("echo '{error}'"), format!(r#"echo '{{"events":[["run",2{error}'"#));
+    // It answers as a program would, through the command that reaches it, which
+    // runs once for each connection.
+    let ran = |name: &str, first: &str, then: &str, stop: &str, command: &[&str]| {
+        let answers = format!(
+            r#"echo '{{"relay":7}}'
+{first}
+while read -r asked; do
+    case $asked in
+    info) echo '{{"pid":7,"program":"/far","arguments":[]}}' ;;
+    trace) echo '{{"tracing":true,"clock":0}}'; {then} ;;
+    stop) {stop} ;;
+    memory) echo '{memory}' ;;
+    esac
+done
+"#
+        );
+        let script = format!("{name}.sh");
+        std::fs::write(dir.join(&script), answers).unwrap();
+        let mut tool = common::command(env!("CARGO_BIN_EXE_tondo"));
+        tool.args(command).args(["--via", &format!("sh {script}"), "--duration", "1", "--output", name]);
+        let tool = tool.current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let ran = common::ended(tool.spawn().unwrap(), "a trace that the program let go");
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (ran.status.success(), text(&ran.stdout), text(&ran.stderr))
+    };
+    let far = |name: &str, then: &str, stop: &str, command: &[&str]| {
+        let (well, told, said) = ran(name, ":", then, stop, command);
+        assert!(well, "{name}: {told}{said}");
+        (told, said)
+    };
+    let (goes_on, gone) = (format!("echo '{piece}'"), format!("echo '{piece}'; exit"));
+    let trace = ["trace", "7"];
+    for (name, then, stop) in [("whole", &goes_on, &whole[..]), ("stuck", &goes_on, &stuck), ("gone", &gone, ":")] {
+        let (_, said) = far(name, then, stop, &trace);
+        assert!(said.contains("1 events and 1 samples"), "{name}: {said}");
+        assert!(said.contains("this trace is cut short: the program let the trace go"), "{name}: {said}");
+    }
+    // Beside the JSON too, and of a profile; and not of one that ended well.
+    let profile = ["profile", "7", "--cpu", "--json"];
+    let (told, said) = far("json", &gone, ":", &profile);
+    assert!(told.contains(r#""samples":1"#) && said.contains("this profile is cut short"), "{told}{said}");
+    // One with no sample yet says that, and not that the program took no time.
+    let (told, _) = far("empty", "exit", ":", &profile);
+    assert!(told.contains("the program let the trace go, as nobody read it for a second, and none had come"), "{told}");
+    let (_, said) = far("ended", &goes_on, &format!("echo '{end}'"), &trace);
+    assert!(said.contains("1 events and 1 samples") && !said.contains("cut"), "{said}");
+    // One of memory needs its answer, and not its trace: it is asked when the
+    // trace was to end, and there is none only where it ended first.
+    let profile = ["profile", "7", "--memory", "--json"];
+    let (told, said) = far("memory", &gone, ":", &profile);
+    let told: Value = serde_json::from_str(&told).unwrap();
+    assert!(told["samples"] == 1 && told["duration_ms"].as_u64() >= Some(1000), "{told} {said}");
+    assert!(!said.contains("cut"), "{said}");
+    let (well, told, said) = ran("ends", "[ -e ended ] && exit; : > ended", &gone, ":", &profile);
+    assert!(!well && (told + &said).contains("and gave no answer about its memory, so there is no profile"), "{said}");
+}
+
+/// Of a program that a signal ends in the middle of its trace, it says that it
+/// ended, and how, and not that it let the trace go.
+#[test]
+fn a_trace_of_a_program_that_is_killed_says_so() {
+    let (tool, _output, _, program) = begun("trace-killed", &["trace"], ENDLESS);
+    signal(program, libc::SIGKILL);
+    let ran = common::ended(tool, "a trace of a program that is killed");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(said.contains("this trace is cut short: the program ended before it said all of it"), "{said}");
+    assert!(said.contains("the program ended by signal 9 (SIGKILL)") && !said.contains("let the trace go"), "{said}");
+}
+
+/// A program that a trace started and that let the trace go runs on, and ends
+/// when the trace was to: `--duration` still bounds it.
+#[test]
+fn a_program_that_let_its_trace_go_ends_when_it_was_to() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trace-let-go-started");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The test listens where it can, as a path to a socket is short, and the
+    // program puts that where the tool looks for it, by its own process.
+    let temporary = std::env::temp_dir();
+    let served = temporary.join(format!("tondo-{}", unsafe { libc::geteuid() }));
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&served).unwrap();
+    let socket = temporary.join(format!("tondo-let-go-{}", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let program = dir.join("stands");
+    let script =
+        format!("#!/bin/sh\necho $$ > process\nmv '{}' '{}'/$$\nexec sleep 1000\n", socket.display(), served.display());
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let answering = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut asked = BufReader::new(&stream).lines();
+        assert_eq!(asked.next().unwrap().unwrap(), "info");
+        writeln!(&stream, r#"{{"pid":7,"program":"/stands","arguments":[]}}"#).unwrap();
+        assert_eq!(asked.next().unwrap().unwrap(), "trace");
+        writeln!(&stream, r#"{{"tracing":true,"clock":0}}"#).unwrap();
+    });
+    let mut tool = common::command(env!("CARGO_BIN_EXE_tondo"));
+    tool.args(["trace", "--duration", "1", "--output", "of", "--", "./stands"]).current_dir(&dir);
+    let tool = tool.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let ran = common::ended(tool, "a trace whose program runs on");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success() && said.contains("this trace is cut short"), "{}: {said}", ran.status);
+    answering.join().unwrap();
+    let process = std::fs::read_to_string(dir.join("process")).unwrap().trim().parse().unwrap();
+    std::fs::remove_file(served.join(format!("{process}"))).unwrap();
+    soon("the end of the program", || ended(process));
+}
+
 /// What a trace says where nobody reads it does not end it: it would leave the
 /// program that it started, which here goes on at the hangup that the system
 /// sends to one that is stopped as its tool ends.

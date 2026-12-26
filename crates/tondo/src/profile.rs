@@ -145,9 +145,18 @@ pub fn profile(
         Traced::Started(..) => "`tondo profile --tasks --duration <seconds> -- <program>`".to_string(),
     };
     let recorded = observe::record(traced, duration, ask, kind == Kind::Memory, kind == Kind::Instructions)?;
+    let what = if kind == Kind::Memory { "memory" } else { "tasks" };
     if recorded.left && recorded.asked.is_none() && ask.is_some() {
-        let what = if kind == Kind::Memory { "memory" } else { "tasks" };
         return Err(format!("the program did not answer when it was asked for its {what}, so there is no profile"));
+    }
+    if let Some(why) = recorded.cut {
+        match ask {
+            None => observe::say(&format!("tondo: {CUT}: {why}, and what it did after that is missing\n")),
+            Some(_) if recorded.asked.is_none() => {
+                return Err(format!("{why}, and gave no answer about its {what}, so there is no profile"));
+            }
+            Some(_) => {}
+        }
     }
     let mut frames = recorded.recording.frames.clone();
     if let Some(Value::Object(more)) = recorded.asked.as_ref().and_then(|a| a.get("frames")) {
@@ -172,8 +181,10 @@ pub fn profile(
     // The processor time the samples of a CPU profile stand for, and why
     // one that took none took none.
     let processor = (kind == Kind::Cpu).then(|| weights(&recording.samples).iter().sum::<i64>());
-    let empty = (count == 0 && matches!(kind, Kind::Cpu | Kind::Instructions))
-        .then(|| why_no_samples(recorded.sampled.as_ref(), recorded.exited, &waits));
+    let empty = (count == 0 && matches!(kind, Kind::Cpu | Kind::Instructions)).then(|| match recorded.cut {
+        Some(why) => format!("{why}, and none had come"),
+        None => why_no_samples(recorded.sampled.as_ref(), recorded.exited, &waits),
+    });
     if as_json {
         let mut fields = json!({
             "profile": path,
@@ -260,6 +271,9 @@ fn why_no_samples(sampled: Option<&Value>, exited: bool, waits: &str) -> String 
         _ => "the program ended before its first millisecond of processor time".into(),
     }
 }
+
+/// How the word that a profile is cut begins, on the error output.
+pub(crate) const CUT: &str = "this profile is cut short";
 
 /// What a profile of the tasks says of a program that did not stand still
 /// for it.
