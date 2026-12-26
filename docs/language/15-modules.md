@@ -138,6 +138,9 @@ pub fn Cart.total(self): money.Cents {
 - What it brings is used through the module's last name:
   `catalog.Product`, `http.App`. `as` gives it another, for a clash or a
   long name.
+- While a file imports `shop.catalog`, nothing in it may be called `catalog`: a
+  local, a parameter or a pattern that takes the name is `E1003`. The value
+  takes another name, or the import does: `import shop.catalog as products`.
 - There is no way to import a single name, or everything, into the file.
   A name with a dot before it came from an import, and one without was
   declared in this module or is the language's. Reading a file never
