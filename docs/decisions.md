@@ -20976,8 +20976,6 @@ nothing.
 unix_socket_of_the_next.to has the three, closed twice and let go of late, and
 unix_socket_taken_as_the_program_ends.to the server of a program told to end.
 
-## A `Display` that panics gives no text
-
 ## A `Display` that gives nothing leaves no text
 
 Compiled code looks after each statement that may panic whether one unwinds the

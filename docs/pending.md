@@ -21,55 +21,66 @@ How it is kept:
 - The order is changed here, with its reason, when a measure or the
   maintainer says so. Work that is not next in it waits or is said why not.
 
-Last gone through on 2026-11-23, at the end of a day's work that stopped
-where each line below says, so that the next session starts from this page;
-on 2026-11-25 the three pull requests of another session were added to it.
+Last gone through whole on 2026-12-25, each line against the code, when the
+order below was agreed.
 
 ## The order
 
 What is done next, and after it, with the reason for each place. A step's
-detail is in the tables below. The inliner's weighing of step 2 comes
-before the chain's rest because the chain's adapters wait for it too.
+detail is in the tables below. The maintainer agreed to this order on
+2026-12-25. Its rule: faults before speed, and among the faults those that
+say nothing first; what a design will change waits for its design; what
+nobody meets goes last. Each fault found names the tool that would have
+caught it, in its mend or in a row.
 
-Ahead of everything below since 2026-12-12, by the maintainer's word: [the
-stability round](#the-stability-round). The work on speed stops until each
-of its lines is closed, and what was under way waits where its line there
-says.
+1. **Faults that say nothing.** First because a program that is wrong in
+   silence costs the most to whoever meets it. In this order: `--schedules
+   all` says that it tried every order and did not; `tondo api --diff`
+   calls compatible three changes that break who compiles, which the whole
+   model of an API ends; a value whose end needs a call is lost when its
+   task stops as the call returns (a connection of `std.sql`, `App.start`,
+   `ffi.context` and the calls beside them), one mend for all; middleware
+   of `std.sql` that replaces a transaction's boundary, and a statement
+   that goes on in the server after its connection was dropped.
+2. **Waits without an end.** A read that nothing ends, by a deadline, a
+   cancel or its stream's close, as one design; the deadline of a loop
+   whose calls never wait; SQLite's wait for another connection's lock, and
+   then its orders; two tasks inside C with one worker; a dump behind a
+   collection; the virtual clock's `settle` and `within`; and a library's
+   end with the I/O pool, one piece by one author.
+3. **What the three designs change.** Tasks, ownership and the end of a
+   program each have a design under way since 2026-12-25, brought to the
+   maintainer before any code. Their rows are not mended one by one: how
+   cleanups end, `process.exit`, a deadlock and signals with the design of
+   endings; timers, wakes, the models and the scheduler's consolidation with
+   that of tasks; who lets go of what, and the counts taken out, with that of
+   ownership.
+4. **Faults of the tools and the tests**, which say so or are rare: the
+   small ones in batches, `tondo check` on programs of an odd shape, dumps
+   and replays under faults, and the tests that fail now and then.
+5. **Speed**: every row at or under Go's in time and in allocations, the
+   maintainer's goal. Once 1 and 2 are closed. The table against Go is taken
+   again first, as the rows are from before the stability round. Then by how
+   far each is behind and by what one piece moves: `shared/stack`; the texts,
+   `trim`, `split` and `readLines`; the map of a million; one kernel each for
+   gzip, base64 and `writeLines`; the rows within 1.13 times; and the
+   optimizer's program. `net/echo 1MiB` waits for a read that fills an array
+   its caller gives, which the maintainer decides. [The steps of
+   speed](#the-steps-of-speed) have what each piece is.
+6. **The library and the tools: what is wished for.** After the first four
+   pieces of speed: failures still lost without a word, a transaction's
+   handle held by the compiler, `App.uploads` with a tree, the archive read
+   on demand, processes on the poller, an array of tasks waited for as one
+   wait, `parallel for`, gRPC on the poller and a service shown end to end.
+   QUIC, HTTP/3 and WebTransport last, as the largest.
 
-Ahead of the steps since 2026-11-25, by the maintainer's word: the work of
-another session on speed, three pull requests taken in pieces (Owed now).
-The first two pieces of the first, the compiler's part and the library's
-and the texts', are in. Then the two left of it, the scheduler with the
-calls of C and the server with HTTP, each measured with the command that
-measures a series of commits, and the two other pull requests where the
-steps already had them, the second as step 2's trial, in since
-2026-12-10, and the third as step 5's views.
+What only the maintainer decides is under [Waiting for the
+maintainer](#waiting-for-the-maintainer), and holds nothing else back.
 
-The rows that handle large data, which the maintainer asked for on
-2026-11-26, were measured the next day and are in since 2026-12-02,
-twenty-one of them, with Go's time taken as the median of five runs; they
-and that median changed the list of rows behind Go more than any piece of
-work had. What comes next, by the maintainer's word of 2026-11-27 that the
-pull requests go on: the scheduler's piece. The retirement of a worker
-that main lost now and then was mended ahead of it, by itself, on
-2026-12-08, and a timer that the wakes for tasks left to no worker on
-2026-12-09. The piece begins with the monitor that a worker back from the
-network's wait does not tell, reproduced first, then with what the reviews
-of those mends met and left: the slots, the workers' count at their start
-and the checker after an unload (Owed now). Then the server's and HTTP's,
-which takes the mebibyte echoed through a stream with it if it reaches the
-stream's read, and weighs the network left unattended while every worker
-computes; then the two other pull requests.
-In the waits of their measures, as they run elsewhere or are small: main's
-tests that fail now and then, which made two pushes in two days read red
-(Tools and tests). The lines read and written follow the pull requests.
-By the maintainer's word of 2026-12-10, once main's checks pass again: the
-first two tools that the faults of that week asked for, a check of the heap
-that names who wrote to freed memory, which is in, the MIR's check of
-the points where the runtime may rethrow a panic being in since 2026-12-11
-with the mend of what it found, and then the scheduler's
-consolidation (Owed now), whose model comes first. Each fault found from
-then on names the tool that would have caught it, in a row below.
+### The steps of speed
+
+As they were when the stability round stopped them on 2026-12-12, for step 5
+above, which says their order now.
 
 1. **What is owed**: what is left of the cost the scheduler's pieces added
    to a spawn and a join, and what the Nightly's jobs under emulation showed
@@ -195,6 +206,9 @@ Each piece stopped where a session can take it up again from its branch.
 
 | What | Since | Detail |
 | --- | --- | --- |
+| `profile.tasks()`, and by reading a dump and a live reload's report, may read a task already freed: a snapshot is taken also where the world did not stop in its 100 ms, and it goes on with the list of tasks once its locks are let go. With the heap's check, 11 of 16 runs of a program written for it crash; without the check none did in 6. To do, in `snapshot` itself: the threads that stand keep standing while it reads, and of a task that may run only what is copied under the registry's locks | 2026-12-26 | `snapshot` in `crates/tondo-runtime/src/tasks` |
+| A program linked with C that names `environ`, compiled without `-fPIC`, has no environment on Linux with glibc: `env.get("HOME")` gives none and a child gets 3 variables of 62. glibc has one variable by three names, `environ`, `__environ` and `_environ`, and our linker copies the name that is used and leaves the others where they were. To do: every name that the library has at that address goes with the copy | 2026-12-26 | The linker; found with the recording of `exec` |
+| The end of a recorded run may wait for good, past its 30 s and any signal but SIGKILL, where a print was held and then the recording's own write never returns: the thread that waits for the print takes the lock again with no limit. A write that is only slow ends right | 2026-12-26 | `cut` in `crates/tondo-runtime/src/replay.rs` |
 | What a library's end leaves of its handlers of signals: it gives back the handlers it replaced and waits for those of its handlers that run, which count themselves, but a handler the system entered before the give-back and that has not counted itself yet, 7 instructions of the runtime's and 11 of a fault's, or that has uncounted itself and not returned, 6, runs in the library's code past the end, as does a fault that is the host's, uncounted before it is handed to the host's handler, which may never return: about 25 instructions to that handler, its own run, and 11 after it (x86-64, the build that ships). A host that unloads the library at once may have a thread return there into code that is gone. To weigh: the end waiting a short grace after the give-back, as a thread runs those first instructions as soon as the system runs it again, which narrows the window to a thread descheduled inside it for longer than the grace; and the count kept across a fault handed to a host whose handler returns | 2026-12-12 | [decisions](decisions.md): the entry of a library's end giving the host back its handlers; `crates/tondo-runtime/src/signals.rs`, `crates/tondo-runtime/src/trace.rs` |
 | A library builds its runtime of HTTP on a thread of its own (`http::built`) with `spawn_thread`, which at the system's limit of threads says "cannot start a thread" and ends the host. The end's own starts ask for a second and then do without, saying so (decision "A library's end asks the system for a thread for a second"). A library's end reaches that build too, by reading: a thread that is neither a task nor a turn, as a detached process's feeder on an `io.pipe()`, that waits there before the runtime of HTTP closes, or a close during the first drain that flushes into a full stream that waits without a thread, asks for the runtime of HTTP, which none built yet. To do: the build fails as a program's does, with a test that refuses threads as `THREADS_REFUSED` does | 2026-12-12 | `crates/tondo-runtime/src/http.rs`; the sixth round of the heap check's reviews: Codex's R8, Gemini's F5 |
 | The closes that a poll lets go of that never wait for long go to the I/O pool in one job, one after another (`io::closing`): one whose finish waits all the same, as a `fs.File` that writes to a FIFO whose reader reads nothing, holds those behind it, and a library's end waits for them all. Those that may wait for as long as what they write to takes, writers of gzip or zstd and `Tee`s, have threads of their own (decision "A close that may wait runs on a thread of its own"). To do: weigh a job for each close against the cost of a job, with the rows of the network | 2026-12-12 | `crates/tondo-runtime/src/io.rs` |
@@ -321,7 +335,7 @@ session against the code, with what the first piece of another session's
 work added on 2026-11-26, and what is left to try. A technique
 is tried on the rows, measured by the whole rule, and its numbers are
 kept in [decisions](decisions.md) whether it stays or not. Owed before
-step 8 starts: the techniques in the order the rows behind Go ask for
+step 8 of speed starts: the techniques in the order the rows behind Go ask for
 them, with the rows each is expected to move; three came out of the
 reading against the code and are in the table, a load that nothing in a
 loop writes marked so that the generator takes it out, checked arithmetic
