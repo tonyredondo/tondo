@@ -998,10 +998,11 @@ fn main() {
     // system's clock is slower, ten blocks for each went past the bound in
     // these three seconds.
     const BLOCKS: u64 = 10_000;
-    // Twice the rounds until there are as many: more than enough for the
-    // fastest machine, so that samples that stop coming fail the test.
+    // Twice the rounds until there are as many, up to eight times the first,
+    // which take the fastest machine longer than that: samples that stop
+    // coming fail the test soon.
     let mut took = 0;
-    for rounds in (0..8).map(|n| 800 << n) {
+    for rounds in (0..4).map(|n| 800 << n) {
         let run = common::command(dir.join("spins"))
             .arg(rounds.to_string())
             .env("TONDO_HEAP_CHECK", "1")

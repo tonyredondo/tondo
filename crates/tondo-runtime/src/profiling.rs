@@ -78,6 +78,7 @@ fn drain() {
 pub(crate) fn resume() {
     let Some(settings) = settings() else { return };
     if settings.memory {
+        let _own = super::heap::Unsampled::here();
         *ALLOCATED.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *BEFORE.lock().unwrap_or_else(|e| e.into_inner()) = Some([allocations(false), allocations(true)]);
     } else {
@@ -92,6 +93,7 @@ pub(crate) fn resume() {
 pub(crate) fn pause() {
     let Some(settings) = settings() else { return };
     if settings.memory {
+        let _own = super::heap::Unsampled::here();
         let Some(before) = BEFORE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
         let mut allocated = ALLOCATED.lock().unwrap_or_else(|e| e.into_inner());
         let allocated = allocated.get_or_insert_default();

@@ -20955,6 +20955,7 @@ allocates on the heap while it starts or makes a profile, of any kind, or takes 
 wait as a sample. The thread's count of bytes until its next sample is put aside
 meanwhile, and goes on after, so an allocation of the program costs what it did.
 The array of `pprof` and the text of `folded` are the program's, and are sampled.
+So is it with `tondo test --profile memory`, as it starts and stops at a test.
 
 Refused:
 
