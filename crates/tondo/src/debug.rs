@@ -61,7 +61,7 @@ pub(crate) fn disown(process: i32) {
 static STARTING: AtomicBool = AtomicBool::new(false);
 static PENDING: AtomicI32 = AtomicI32::new(0);
 
-extern "C" fn ending(signal: libc::c_int) {
+pub(crate) extern "C" fn ending(signal: libc::c_int) {
     if STARTING.load(Ordering::SeqCst) {
         PENDING.store(signal, Ordering::SeqCst);
         return;

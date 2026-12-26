@@ -626,6 +626,13 @@ extern "C" fn interrupted(_: i32) {
     INTERRUPTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// As `interrupted`, until the program answers that its trace began: one more
+/// ends both at once, as before the trace.
+extern "C" fn interrupted_as_it_begins(signal: i32) {
+    interrupted(signal);
+    unsafe { libc::signal(signal, crate::debug::ending as *const () as libc::sighandler_t) };
+}
+
 /// As `interrupted`, while what was recorded is written, which ends soon: it
 /// goes on, and only a second one ends it.
 extern "C" fn interrupted_as_it_writes(signal: i32) {
@@ -733,9 +740,11 @@ fn let_go(program: &Program, told: bool, wait: &mut Wait) -> (&'static str, Opti
 }
 
 /// Has a program record what it does for this trace: its `info`, and its
-/// answer.
+/// answer. A program that this started runs from when it is asked, and may end
+/// before its answer is read: from then on a Ctrl-C is the trace's.
 fn begin(program: &mut Program, instructions: bool) -> Result<(Value, Value), String> {
     let info = program.ask("info")?;
+    unsafe { libc::signal(libc::SIGINT, interrupted_as_it_begins as *const () as libc::sighandler_t) };
     let reply = program.ask(if instructions { "trace instructions" } else { "trace" })?;
     match reply["error"].as_str() {
         Some(error) => Err(format!("the program {} cannot be traced: {error}", program.pid)),

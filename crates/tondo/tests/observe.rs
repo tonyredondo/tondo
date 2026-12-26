@@ -9964,6 +9964,65 @@ fn a_program_that_a_trace_started_ends_with_it() {
     assert!(dir.join("whole.json").exists() && dir.join("whole.folded").exists(), "{said}");
 }
 
+/// A Ctrl-C that comes once the program was asked to begin, and may run, but
+/// before its answer is read, stops the trace, which is written, as it is for a
+/// profile. The program here is C that answers in its place: it interrupts the
+/// tool between the two.
+#[test]
+fn a_ctrl_c_before_a_program_answers_that_its_trace_began_keeps_it() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let code = r#"
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+__attribute__((constructor)) static void starts(void) {
+    struct sockaddr_un at = { .sun_family = AF_UNIX };
+    snprintf(at.sun_path, sizeof at.sun_path, "%s/%d", getenv("SOCKETS"), (int)getpid());
+    int tools = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (bind(tools, (struct sockaddr *)&at, sizeof at) || listen(tools, 8)) abort();
+    alarm(900);
+    int tool = accept(tools, 0, 0);
+    FILE *asked = fdopen(tool, "r");
+    char line[256];
+    while (fgets(line, sizeof line, asked)) {
+        const char *answer = "{\"program\":\"app\"}";
+        if (strncmp(line, "trace", 5) == 0) {
+            kill(getppid(), SIGINT);
+            answer = "{\"tracing\":true,\"clock\":1}";
+        } else if (strncmp(line, "stop", 4) == 0) {
+            answer = "{\"end\":\"stop\"}";
+        }
+        dprintf(tool, "%s\n", answer);
+    }
+    pause();
+}
+
+long one(void) { return 1; }
+"#;
+    let program = "extern fn one(): Int\n\nfn main() {\n    _ = unsafe { one() }\n}\n";
+    let Some(dir) = built_with_c("trace-begins", code, program, &[]) else { return };
+    let base = std::env::temp_dir().join(format!("tondo-begins-{}", std::process::id()));
+    let sockets = base.join(format!("tondo-{}", unsafe { libc::geteuid() }));
+    let mut made = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700).recursive(true).create(&sockets).unwrap();
+    for (tool, output, written) in [("trace", "whole", "whole.json"), ("profile", "whole.pprof", "whole.pprof")] {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.args([tool, "--output", output, "--", "."]).current_dir(&dir).stdin(Stdio::null());
+        command.env("TMPDIR", &base).env("SOCKETS", &sockets).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let ran = common::ended(command.spawn().unwrap(), "a trace interrupted as it begins");
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success() && dir.join(written).exists(), "{tool}: {}: {said}", ran.status);
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 /// A Ctrl-C that comes as the trace is written does not lose it; and where the
 /// program stands and does not answer the first, the tool says so, and one more
 /// ends the program and the wait, with what came until then.
