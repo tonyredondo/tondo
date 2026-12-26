@@ -1,27 +1,37 @@
 // When a task's panic ends the program, the other tasks run their cleanups
 // before it exits, those of a detached task that takes a while included,
-// though `main` ended before it (language 11.11).
+// though `main` ended before it (language 11.11). The cleanup has the time of
+// its `within`: with none it has five seconds from the panic, which a machine
+// that holds the program may use up.
 import std.console
 import std.time
 
-fn slow(inbox: Receiver[Int]) {
+fn slow(began: Sender[Bool], inbox: Receiver[Int]) {
     defer {
-        let started = time.now()
-        for started.elapsed() < time.milliseconds(200) {}
-        console.println("the slow cleanup ran")
+        _ =
+            within time.seconds(60) {
+                let started = time.now()
+                for started.elapsed() < time.milliseconds(200) {}
+                console.println("the slow cleanup ran")
+            }
     }
+    began.send(true)
     _ = inbox.receive()
 }
 
-fn boom() {
+fn boom(told: Receiver[Bool]) {
+    _ = told.receive()
+    // For the others to wait on workers of their own, and not beside this one:
+    // the cleanup would hold the thread of `main`, and the program with it.
     time.sleep(time.milliseconds(20))
     panic("in a task")
 }
 
 fn main() {
     let (sender, inbox) = channel[Int]()
-    spawn detached slow(inbox)
-    let failing = spawn boom()
+    let (began, told) = channel[Bool](1)
+    spawn detached slow(began, inbox)
+    let failing = spawn boom(told)
     failing.wait()
     sender.send(1)
 }
