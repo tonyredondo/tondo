@@ -1,0 +1,64 @@
+// Two tasks that each wait inside a function C called, where one thread at a
+// time runs the program. Each keeps its thread, and what the second waits for
+// is what the first does next: the first goes on while the thread that ran the
+// other in its place is still in C. That thread had to come back first, and
+// the program hung in about half of the orders, this one among them.
+
+import std.console
+import std.ffi
+import std.sync
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+context Meet = {
+    a: sync.Barrier = sync.Barrier(2)
+    b: sync.Barrier = sync.Barrier(2)
+}
+
+fn meets() {
+    _ = Meet.a.wait()
+}
+
+unsafe fn first(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    _ = Meet.a.wait()
+    0
+}
+
+unsafe fn second(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    let job = spawn meets()
+    _ = Meet.b.wait()
+    job.wait()
+    0
+}
+
+fn sorts(compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt) {
+    unsafe {
+        let values = ffi.allocate[Int](2)
+        values.write(1)
+        values.offset(1).write(2)
+        qsort(values.cast[ffi.Void](), 2u64, 8u64, compare)
+        ffi.free(values)
+    }
+}
+
+fn other() {
+    sorts(second)
+}
+
+fn main() {
+    let job = spawn other()
+    sorts(first)
+    console.println("main is out of C")
+    _ = Meet.b.wait()
+    job.wait()
+    console.println("done")
+}
+
+// expect-env: TONDO_RT_SCHEDULE=3
+// expect-stdout: main is out of C
+// expect-stdout: done

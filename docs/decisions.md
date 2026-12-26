@@ -21590,3 +21590,41 @@ the task waits now says whether its thread is a worker.
 `ffi_c_thread_waits_beside_a_computation.to` holds it: every seed tried ended
 in `P0013` before. `a_call_that_waits_below_c_delivers_what_it_printed` holds the
 library.
+
+## One thread at a time has the turn, and gives it
+
+In the order of a seed, in a recording and in its replay one thread at a time
+runs the program. A task that waits with C's frames on its stack keeps its
+thread, and another was started to stand in for it until the task was woken. If
+that one ran a second task into C it stayed there too, and the first thread
+waited for it to come back, for what only the first would do: the program hung
+with nothing said. Two tasks that each wait inside `qsort` hung in 23 of 40
+seeds, and in no plain run.
+
+- **The turn has one owner, in one atomic**, which alone runs tasks and looks
+  for them (`tasks/turn.rs`). It gives the turn at a look, to a task woken below
+  C or to a thread back from C, or as its own task waits below C, to a thread
+  that works in its place. Nobody waits for a given thread to come back.
+- **An owner in C is away**, and who needs the program to go on may take the
+  turn from it. Only then: with nobody waiting, nothing runs while the program is
+  in C, as before.
+- **The first stretch of a call from a thread of C runs beside the owner**, until
+  the call ends or waits, as before. `main` may be in `pthread_join` for it.
+- **A seed's order changes for programs that wait below C or are called by
+  threads of C.** A seed is a promise only for one `tondo`. A recording has its
+  own executable, runtime included, so one made before replays as it was made.
+- A plain run never comes here.
+- **A recording says which moves of its baton came as a thread waited for the
+  turn.** Who gives it comes from another wait with nothing recorded between the
+  two, and a replay took one for the other and stopped.
+- It costs an order or a recording two changes of thread for each call of C that
+  the program makes while a call of a thread of C waits: 7.6 microseconds a call
+  where it was 0.02, measured over 100,000 calls of `labs`. To give the turn only
+  when something could run would spare most of them, and has to know of every
+  timer, socket and job of the host that may bring something.
+- Refused: to say that the program cannot do this and end it. It is right, and
+  runs well without a seed.
+
+`testing/models/tests/turn.to` models it, with the mistakes that its rules
+keep out, the thread that waited for its stand-in among them.
+`ffi_two_tasks_wait_below_c.to` holds the program that hung.

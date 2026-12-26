@@ -80,9 +80,12 @@ pub(super) fn delivers(queue: MutexGuard<'static, Queue>) -> MutexGuard<'static,
 /// that waits for the deadlock check, which runs again now and then while
 /// only C could wake the program.
 pub(super) fn wait_pinned(task: *mut Task) {
-    let state = unsafe { &(*task).state };
     // Where it waits, for the report of a deadlock another thread says.
     let frame = crate::trace::frame_pointer();
+    if exploring().is_some() {
+        return turn::waits_below(task, frame);
+    }
+    let state = unsafe { &(*task).state };
     // The queue is let go first: a debugger reads it while it shows the
     // deadlock.
     let check = |mut queue: MutexGuard<'static, Queue>| {
@@ -100,18 +103,16 @@ pub(super) fn wait_pinned(task: *mut Task) {
     let works = !native && (!calling || crate::library());
     {
         let mut queue = queue();
-        queue.pinned.push(Pinned { task, frame, works });
+        queue.pinned.push(Pinned { task, frame, works, thread: 0 });
         check(delivers(queue));
     }
-    // One worker has no other to run what it waits for: a thread stands in
-    // for it meanwhile. A call of C's on that thread's stack needs the
-    // workers to run what it waits for. Either thread may be one of C's, as
-    // that of a call into a library is, which cannot call while it waits.
-    let standing_in = exploring().is_some().then(|| stand_in(state));
+    // A call of C's on that thread's stack needs the workers to run what it
+    // waits for. The thread may be one of C's too, as that of a call into a
+    // library is, which cannot call while it waits.
     if native {
         start_workers();
     }
-    let of_c = native || standing_in.is_some() || calling;
+    let of_c = native || calling;
     if of_c {
         kept().cannot_call();
     }
@@ -129,17 +130,7 @@ pub(super) fn wait_pinned(task: *mut Task) {
             break;
         }
         drop(lock);
-        // The thread that stands in for this one looks itself, as a worker,
-        // in its turn of a recorded run: a deadlock said here, at no place
-        // of the recording, was one its replay did not say.
-        if standing_in.is_none() {
-            check(delivers(queue()));
-        }
-    }
-    if let Some(thread) = standing_in {
-        // It reads the task's state, which is this thread's again.
-        thread.join();
-        crate::replay::waited();
+        check(delivers(queue()));
     }
     drop(outside);
     if of_c {
@@ -147,25 +138,6 @@ pub(super) fn wait_pinned(task: *mut Task) {
     }
     enter_tondo();
     queue().pinned.retain(|pinned| pinned.task != task);
-}
-
-/// Starts a thread that runs the program, with the baton, for a worker
-/// that waits with C's frames on its task's stack, until the task's `state`
-/// says it goes on, which comes at the same place of the program in a replay.
-pub(super) fn stand_in(state: &AtomicU8) -> RuntimeThread {
-    let state = state as *const AtomicU8 as usize;
-    let outside = crate::replay::Outside::enter();
-    let thread = spawn_thread(Some(256 * 1024), move || {
-        let state = unsafe { &*(state as *const AtomicU8) };
-        crate::replay::entered(0);
-        queue().workers += 1;
-        work_until(false, Some(&|| state.load(Ordering::Acquire) == RUNNING));
-        queue().workers -= 1;
-        crate::replay::left();
-    });
-    drop(outside);
-    crate::replay::waits();
-    thread
 }
 
 // ---------------------------------------------------------------------------

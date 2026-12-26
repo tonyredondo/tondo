@@ -1,11 +1,11 @@
 // A thread of C calls the program, whose task there calls `qsort`, and the
-// comparison waits at a barrier for main. In the order of a seed one worker
-// runs the tasks, main's thread, and another thread stands in where a task
-// waits with frames of C on its stack. The task on the thread of C was
-// counted as a worker that waits, so the thread that stood in and it made
-// two of two, and every task was judged stuck while main computed: a
-// deadlock that was not one. Main computes until the thread that stands in
-// rests, which it does once it has judged.
+// comparison waits at a barrier for main. In the order of a seed one thread
+// at a time runs the tasks. The task on the thread of C was counted as a
+// worker that waits, so the thread that worked beside main and it made two of
+// two, and every task was judged stuck while main computed: a deadlock that
+// was not one. Main computes until the comparison is about to wait, and then
+// for so many looks, or until another thread rests, which it does once it has
+// judged.
 
 import std.console
 import std.diagnostics
@@ -30,16 +30,19 @@ extern fn qsort(
 
 context Meet = {
     barrier: sync.Barrier = sync.Barrier(2)
+    comes: sync.Atomic[Bool] = sync.Atomic(false)
 }
 
 unsafe fn meets(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    Meet.comes.store(true)
     _ = Meet.barrier.wait()
     0
 }
 
 /// What the thread of C calls.
 unsafe fn sorts(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
-    with Meet { barrier: ffi.fromContext[sync.Barrier](argument?) }
+    let (barrier, comes) = ffi.fromContext[(sync.Barrier, sync.Atomic[Bool])](argument?)
+    with Meet { barrier, comes }
     let values = ffi.allocate[Int](2)
     values.write(1)
     values.offset(1).write(2)
@@ -57,15 +60,20 @@ fn resting(): Int {
 }
 
 fn main() {
-    let barrier = sync.Barrier(2)
+    let (barrier, comes) = (sync.Barrier(2), sync.Atomic(false))
     unsafe {
-        let context = ffi.context(barrier)
+        let context = ffi.context((barrier, comes))
         let thread = ffi.allocate[UInt64](1)
         _ = pthread_create(thread, none, sorts, context)
-        for resting() == 0 {}
+        for not comes.load() {}
+        for _ in 0..10_000 {
+            if resting() > 0 {
+                break
+            }
+        }
         _ = barrier.wait()
         _ = pthread_join(thread.read(), none)
-        ffi.freeContext[sync.Barrier](context)
+        ffi.freeContext[(sync.Barrier, sync.Atomic[Bool])](context)
         ffi.free(thread)
     }
     console.println("they met")

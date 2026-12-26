@@ -41,14 +41,16 @@ pub(crate) fn stop_runtime() {
     // Where one worker runs the tasks in an order, a library has none but the
     // threads that wait in a call of it (`tondo_rt_callback`). No call is
     // left, so this thread runs them to their end.
-    if exploring().is_some() && live_tasks() > 0 {
+    // The threads that worked for those calls end with it.
+    if exploring().is_some() {
         crate::replay::entered(0);
-        queue().workers += 1;
-        while live_tasks() > 0 {
-            work_until(false, Some(&ending::library_round_ended));
-            ending::library_stops();
-        }
-        queue().workers -= 1;
+        super::turn::works_again(|| {
+            while live_tasks() > 0 {
+                work_until(false, Some(&ending::library_round_ended));
+                ending::library_stops();
+            }
+        });
+        super::turn::spares_end();
         crate::replay::left();
     }
     while live_tasks() > 0 {
@@ -112,6 +114,7 @@ pub(crate) fn stop_runtime() {
     crate::recorder::give_back();
     crate::http::stop();
     join_threads();
+    super::turn::starts_again();
     // The host's futures still listed for a turn, which have all ended.
     work::drop_host_ready();
     give_back_kept();

@@ -714,6 +714,10 @@ pub(crate) struct Kept {
     /// there or as a task that leaves it if it waits, as a library's do.
     call: Cell<*mut std::mem::MaybeUninit<Task>>,
     pub(super) calling: AtomicBool,
+    /// Where one thread at a time runs the program (`turn`): its number, and
+    /// whether it runs the first stretch of a call, beside the owner.
+    pub(super) turn: Cell<u64>,
+    pub(super) beside: Cell<bool>,
     /// The numbers its calls take next, from a run the others do not.
     ids: Cell<(u64, u64)>,
     /// How many waits for a task of its own hold it, during which it cannot
@@ -773,6 +777,8 @@ pub(crate) fn kept() -> &'static Kept {
             here: Here::of_thread(),
             call: Cell::new(std::ptr::null_mut()),
             calling: AtomicBool::new(false),
+            turn: Cell::new(0),
+            beside: Cell::new(false),
             ids: Cell::new((0, 0)),
             waiting: AtomicU32::new(0),
             number: AtomicU64::new(0),

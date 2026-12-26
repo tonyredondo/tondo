@@ -49,8 +49,11 @@ const MOST_THREADS: usize = 64;
 /// thread's does.
 pub(crate) fn host<R: Send + 'static>(long: bool, job: impl FnOnce() -> R + Send) -> R {
     crate::cycles::none_collecting("a host operation runs");
-    if current().is_null() || super::replay::on() || (!long && super::tasks::deterministic()) {
+    if current().is_null() || super::replay::on() {
         return job();
+    }
+    if !long && super::tasks::deterministic() {
+        return super::tasks::beside_the_turn(job);
     }
     let result = Arc::new(Mutex::new(None));
     let wait = Wait::new();

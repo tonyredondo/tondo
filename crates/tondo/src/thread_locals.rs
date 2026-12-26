@@ -184,7 +184,7 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
         "the work a thread starts with, called on that thread before it runs any task",
     ),
     (
-        "tondo_runtime::tasks::park::stand_in::",
+        "tondo_runtime::tasks::turn::starts::",
         "the work a thread starts with, called on that thread before it runs any task",
     ),
     (

@@ -117,13 +117,43 @@ pub(super) fn work(main: bool) -> i32 {
 pub(super) fn program_ended(queue: &Queue) -> bool {
     let done = MAIN_DONE.load(Ordering::SeqCst);
     let ending = ENDING.load(Ordering::SeqCst) != usize::MAX || (done && crate::config::config().check_leaks.is_some());
-    done && !(exploring().is_some() && ending && !queue.runnable.is_empty())
+    done && !(exploring().is_some() && ending && (!queue.runnable.is_empty() || turn::is_owed(queue, true)))
 }
 
-/// `work` in a recorded run, on a thread other than the worker's until
-/// `until` says: the worker may be in C, and only the baton's runs anyway.
+/// `work`, or until `until` says.
 pub(super) fn work_until(main: bool, until: Option<&dyn Fn() -> bool>) -> i32 {
-    work_from(main, until, Started::Given, None)
+    work_from(main, turn::asks(until, true).as_ref(), Started::Given, None)
+}
+
+/// `work` of a thread that has the turn while another task's thread waits, or
+/// is in C, until it is told to end (`turn`).
+pub(super) fn work_until_told() {
+    work_from(false, turn::asks(None, false).as_ref(), Started::Given, None);
+}
+
+/// What a worker asks at each look, before it looks for a task.
+pub(super) struct Until<'a> {
+    /// It leaves its loop.
+    pub(super) stop: Option<&'a dyn Fn() -> bool>,
+    /// One thread at a time runs the program, and this one is the worker's own
+    /// or works in its place.
+    pub(super) turns: bool,
+    pub(super) worker: bool,
+}
+
+impl Until<'_> {
+    fn look(&self, queue: MutexGuard<'static, Queue>) -> turn::Look {
+        match self.stop {
+            Some(stop) if stop() => turn::Look::Leaves(queue),
+            _ if self.turns => turn::look(queue, self.worker),
+            _ => turn::Look::On(queue),
+        }
+    }
+
+    /// Whether a look is due, as it sleeps.
+    fn comes(&self, queue: &Queue) -> bool {
+        self.stop.is_some_and(|stop| stop()) || self.turns && turn::is_owed(queue, self.worker)
+    }
 }
 
 /// `work_until` no task is left. Under the queue's lock, where `until` is
@@ -147,7 +177,7 @@ pub(super) enum Started {
 
 /// `work_until`, by a worker `started` as it says, that `seeks` the tasks
 /// of a domain from its start.
-fn work_from(main: bool, until: Option<&dyn Fn() -> bool>, started: Started, seeks: Option<usize>) -> i32 {
+fn work_from(main: bool, until: Option<&Until>, started: Started, seeks: Option<usize>) -> i32 {
     crate::trace::guard_thread(true, kept());
     worker(|w| w.added.set(started != Started::Given));
     if exploring().is_none()
@@ -181,7 +211,7 @@ fn work_from(main: bool, until: Option<&dyn Fn() -> bool>, started: Started, see
 
 /// The loop of `work_from`, until the program ends, with its status, `until`
 /// says, with 0, or the worker retires, with none.
-fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>) -> Option<i32> {
+fn work_loop(main: bool, until: Option<&Until>, seeks: Option<usize>) -> Option<i32> {
     // Its slot, which stays its own while the thread works.
     let own = own_next();
     let added = worker(|w| w.added.get());
@@ -230,12 +260,28 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 // the program ended, while the ending waits for the other
                 // tasks' cleanups, as much as a thread with an end.
                 if main && program_ended(&queue) {
+                    let turns = until.is_some_and(|until| until.turns);
+                    if turns {
+                        turn::leaves(&mut queue);
+                    }
                     leaves(queue, seeker.take());
+                    if turns {
+                        turn::gone();
+                    }
                     return Some(MAIN_STATUS.load(Ordering::SeqCst) as i32);
                 }
-                if until.is_some_and(|until| until()) {
-                    leaves(queue, seeker.take());
-                    return Some(0);
+                if let Some(until) = until {
+                    queue = match until.look(queue) {
+                        turn::Look::On(queue) => queue,
+                        turn::Look::Again => {
+                            queue = self::queue();
+                            continue;
+                        }
+                        turn::Look::Leaves(queue) => {
+                            leaves(queue, seeker.take());
+                            return Some(0);
+                        }
+                    };
                 }
                 // Only a worker the runtime added retires, or every worker as
                 // the runtime stops (`unload`).
@@ -295,6 +341,17 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     time_passes(&mut queue);
                 }
                 fire_timers(&mut queue);
+                // What the look above gives may have come since: a timer woke
+                // a task below C, or a thread came back from C at the turn of
+                // a recorded run. No other wake says so, and a replay does not
+                // sleep. A task in the queue runs first, and the next look
+                // gives.
+                if let Some(until) = until
+                    && queue.runnable.is_empty()
+                    && until.comes(&queue)
+                {
+                    continue;
+                }
                 // Now and then a worker with tasks to run looks at the
                 // network first, so that what it woke does not wait behind
                 // a queue that never empties.
@@ -528,7 +585,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                         // for what it was sent for.
                         (None, Some(until)) => loop {
                             let (woken, waited) = ready.wait_timeout(queue, RECHECK).unwrap_or_else(|e| e.into_inner());
-                            if !waited.timed_out() || until() || worth_a_look(&woken, sleeps_in) {
+                            if !waited.timed_out() || until.comes(&woken) || worth_a_look(&woken, sleeps_in) {
                                 break woken;
                             }
                             queue = woken;
@@ -640,15 +697,15 @@ fn anything_waits(queue: &Queue) -> bool {
 /// after a panic its cleanup never ran and the end took the whole grace
 /// (crates/tondo/tests/scheduler.rs).
 /// Threads with an `until` run beside one worker alone, where orders are
-/// explored or a run is recorded or replayed (`exploring`): a thread of C
-/// whose call waits (foreign.rs) and the stand-in for a worker that waits
-/// in a call of C (park.rs); and, after a panic with one worker, there or
-/// with `TONDO_WORKERS=1` or one core, the main thread, that worker itself,
-/// which runs the other tasks' cleanups, and beside which the monitor may
-/// add workers. Two threads of C in calls need the wake: the timer one sets
-/// may wake the other, whose call the first ends before it leaves, and
-/// which then leaves as it comes back, with the worker asleep with no end
-/// (testing/models/tests/wake_domains.to, whose leave is both ways out).
+/// explored or a run is recorded or replayed (`exploring`): those that work
+/// in its place, one at a time (`turn`); and, after a panic with one
+/// worker, there or with `TONDO_WORKERS=1` or one core, the main thread,
+/// that worker itself, which runs the other tasks' cleanups, and beside
+/// which the monitor may add workers. Two threads of C in calls need the
+/// wake: the timer one sets may wake the other, whose call the first ends
+/// before it leaves, and which then leaves as it comes back, with the
+/// worker asleep with no end (testing/models/tests/wake_domains.to, whose
+/// leave is both ways out).
 fn leaves(queue: MutexGuard<'static, Queue>, sought: Option<usize>) {
     if let Some(domain) = sought {
         SEEKING[domain].store(false, Ordering::SeqCst);
@@ -1443,6 +1500,7 @@ mod tests {
                     }
                     looks == NOT_LOOKING || said.len() == 3
                 };
+                let until = Until { stop: Some(&until), turns: false, worker: false };
                 work_from(false, Some(&until), started, None);
                 said.into_inner()
             });

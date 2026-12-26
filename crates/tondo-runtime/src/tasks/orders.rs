@@ -24,6 +24,7 @@ pub(super) fn exploring() -> Option<&'static AtomicU64> {
         let seed = u64::from_str_radix(&text, 16).ok()?;
         // Every call that may wait gives way.
         attend(true);
+        turn::one_at_a_time();
         Some(AtomicU64::new(seed))
     })
     .as_ref()

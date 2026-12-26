@@ -342,18 +342,13 @@ impl Claim {
     /// mark, as it touches only what every task shares: a worker that took
     /// the task before the mark would wait for it.
     pub(crate) fn deliver(self) {
-        self.deliver_with(schedule_owing);
-    }
-
-    /// `deliver`, with `run` to make the task runnable and say what wake
-    /// that owes.
-    pub(super) fn deliver_with(self, run: impl FnOnce(*mut Task) -> Owed) {
-        self.delivered_owing(run).pay();
+        self.delivered_owing(schedule_owing).pay();
     }
 
     /// `deliver` but the wake it owes, which `deliver_all` pays once every
-    /// claim of a batch is delivered.
-    fn delivered_owing(self, run: impl FnOnce(*mut Task) -> Owed) -> Owed {
+    /// claim of a batch is delivered, with `run` to make the task runnable and
+    /// say what wake that owes.
+    pub(super) fn delivered_owing(self, run: impl FnOnce(*mut Task) -> Owed) -> Owed {
         let wait = self.0;
         std::mem::forget(self);
         let owed = unsafe {

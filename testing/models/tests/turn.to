@@ -1,0 +1,759 @@
+// Who runs the program where one thread at a time does, in a schedule tried
+// (`TONDO_RT_SCHEDULE`), a recording or its replay, when tasks wait with
+// frames of C on their stacks (crates/tondo-runtime/src/tasks/turn.rs). Such
+// a task keeps its thread, so another thread works in its place meanwhile,
+// and may take a second task that waits below C too. The code once let a task
+// go on when the thread that stood in for its own ended. That thread, held
+// below C by the second task, does not end, and where the second task waits
+// for the first nothing goes on and no deadlock is said.
+//
+// The turn has one owner, a thread, which may be away: in a call of C, over
+// as the program ends, or not there yet, as in a library.
+//
+// - The owner gives the turn only at a look, to a task woken below C, to a
+//   thread back from C or to the worker's own loop; and where its task waits
+//   below C, to a thread in its loop, one started if there is none. A thread
+//   that works stays in its loop, as a spare, when it gave the turn.
+// - From an owner that is away only a call of a thread of C that waits takes
+//   it, for a thread in its loop, or a thread that is back from C and found it
+//   taken so: with no such call nothing runs while the program is in C, and a
+//   seed's order is the program's alone.
+// - Who comes back from C has the turn if nobody took it, and otherwise waits
+//   to be given it.
+//
+// What it assumes of the code:
+// - Only the owner runs tasks or looks for one, but for a call's first
+//   stretch, which a thread of C runs beside it until it first waits.
+// - The owner and whether it is away are one atomic. To go away and to read
+//   whether anybody wants the turn are two steps, and so are to count one who
+//   does and to read whether the owner is away.
+// - A look, the choice of what to run and the word of a deadlock are one
+//   step, under the queue's lock. A wake that comes between the look and the
+//   sleep is not lost, and to ask for the turn wakes an owner that sleeps.
+// - Who gives the turn of an owner that is away, itself or another, chooses
+//   the thread in its loop and changes the owner in one step, which fails if
+//   somebody changed it.
+// - A library's host makes no call once it asked the library to stop.
+
+import std.model
+
+/// What a task does next. A script that is over ends its task.
+enum Act {
+    /// It calls C, which calls it back: its frames keep it on its thread.
+    Below
+    /// What C called back returns, and C goes on, as `InC` says, before it
+    /// returns too.
+    Above(Int)
+    /// It is in C, which calls nothing back, until the thread of C that called
+    /// this task has it done, or for a while where it is no task's.
+    InC(Int)
+    /// It takes a permit of an event, or waits for one.
+    Wait(Int)
+    /// It gives a permit of an event, or wakes who waits for one.
+    Wake(Int)
+    /// It begins again.
+    Again
+}
+
+enum State {
+    /// Of a thread of C that is still to call it.
+    New
+    /// In the queue.
+    Ready
+    Running
+    Waiting
+    /// Woken below C: its thread needs the turn.
+    Owed
+    Done
+}
+
+type Task = {
+    state: State
+    next: Int
+    below: Bool
+}
+
+enum Place {
+    /// In its loop: it looks for a task when it has the turn.
+    Loop
+    /// Runs this task, or waits below C with it.
+    Holds(Int)
+    /// In C, called by this task.
+    Abroad(Int)
+    /// Back from C with this task, it needs the turn.
+    Back(Int)
+    /// One of C's, which is still to call this task.
+    Comes(Int)
+    /// One of C's, which waits for the end of the task it called.
+    Calls(Int)
+    /// It ended, or did not start.
+    Gone
+}
+
+enum Mode {
+    /// The worker works until every task is done.
+    Whole
+    /// The program ends with its first task, which cancels nothing.
+    Exits
+    /// It ends so with a panic: the other tasks are cancelled and cleaned up.
+    Panics
+    /// No worker is there but those started for the calls, and no deadlock is
+    /// judged. Once they returned, the host stops the library.
+    Library
+}
+
+enum Rule {
+    /// What the code does.
+    Turn
+    /// The mistake: a task goes on once the thread that stood in for its own
+    /// is back in its loop.
+    Joined
+    /// The turn, with who is owed it always before the queue.
+    OwedFirst
+    /// The turn, which its owner keeps while it is in C.
+    KeptInC
+    /// The turn, which an owner that is away stores for a loop, once it read
+    /// that a call waits, without looking whether that call took it.
+    Stored
+}
+
+type Program = {
+    scripts: Array[Array[Act]]
+    mode: Mode
+    rule: Rule
+    /// How many of the last tasks threads of C call.
+    calls: Int
+}
+
+type Run = {
+    tasks: Array[Task]
+    permits: Array[Int]
+    /// The worker's thread, those started, and those of C.
+    threads: Array[Place]
+    /// The task whose wait each thread began to work for, or -1.
+    standsFor: Array[Int]
+    /// The thread that has the turn, or -1.
+    turn: Int
+    /// The owner is away.
+    away: Bool
+    /// The threads of C that run what they called beside the owner.
+    beside: Array[Int]
+    /// The threads that said they are away, or that they want the turn, and are
+    /// still to read the other.
+    reads: Array[Int]
+    /// The threads that read that they are to give the turn, and are still to
+    /// store it (`Rule.Stored`).
+    stores: Array[Int]
+    /// The last look gave the turn to who was owed it.
+    gave: Bool
+    /// The owner found nothing and sleeps.
+    asleep: Bool
+    /// Every wait ends at once: the program or the library ends.
+    ends: Bool
+    /// Events still to come from outside, as a timer's.
+    outside: Array[Int]
+    /// A deadlock was said.
+    said: Bool
+}
+
+fn task(run: Run, k: Int, change: Task): Run {
+    run with { tasks: run.tasks.replaced(k, change) }
+}
+
+fn place(run: Run, t: Int, at: Place): Run {
+    run with { threads: run.threads.replaced(t, at) }
+}
+
+fn thread(run: Run, at: Place): Int {
+    (0..run.threads.length()).find(t => run.threads[t] == at) ?? -1
+}
+
+/// Whether thread `t` is one of C's.
+fn ofC(run: Run, program: Program, t: Int): Bool {
+    t >= run.threads.length() - program.calls
+}
+
+/// Somebody may take the turn of an owner that is away: a call of a thread of
+/// C that waits, or did and goes on by the turn, or a thread back from C.
+fn wanted(run: Run, program: Program): Bool {
+    (0..run.threads.length()).any(
+        (t) {
+            let begun = match run.threads[t] {
+                Place.Gone => false
+                Place.Comes(_) => false
+                _ => true
+            }
+            let back = match run.threads[t] {
+                Place.Back(_) => true
+                _ => false
+            }
+            back or begun and ofC(run, program, t) and not run.beside.contains(t)
+        },
+    )
+}
+
+/// An event comes: the first task that waits for it goes on, or it stays.
+fn wake(run: Run, program: Program, event: Int): Run {
+    for k in 0..run.tasks.length() {
+        let waits = run.tasks[k]
+        if waits.state == State.Waiting and program.scripts[k][waits.next] == Act.Wait(event) {
+            return goesOn(run, k)
+        }
+    }
+    run with { permits: run.permits.replaced(event, run.permits[event] + 1) }
+}
+
+/// The wait of the task `k` ended.
+fn goesOn(run: Run, k: Int): Run {
+    let waits = run.tasks[k]
+    let state = if waits.below { State.Owed } else { State.Ready }
+    task(run, k, waits with { state, next: waits.next + 1 }) with { asleep: false }
+}
+
+/// The turn goes to a thread in its loop, the worker's first, or to one
+/// started, for the wait of the task `waits` if it is one's.
+fn toALoop(run: Run, waits: Int): Run {
+    let free = thread(run, Place.Loop)
+    // Not the worker's own, which the program's end or a library left.
+    let new = (1..run.threads.length()).find(o => run.threads[o] == Place.Gone) ?? -1
+    let t = if free >= 0 { free } else { new }
+    let given = place(run, t, Place.Loop) with { turn: t, away: false, asleep: false }
+    if free >= 0 { given } else { given with { standsFor: run.standsFor.replaced(t, waits) } }
+}
+
+/// Thread `t` stops to run its task, which waits below C if `waits` is one.
+fn rests(run: Run, t: Int, waits: Int): Run {
+    if run.turn == t {
+        return toALoop(run, waits)
+    }
+    // One of C's, after its first stretch: its call is one that waits.
+    run with { beside: run.beside.filter(b => b != t), reads: run.reads.concat([t]) }
+}
+
+/// Thread `t` goes into C, or back to it.
+fn leaves(run: Run, program: Program, t: Int, k: Int): Run {
+    let left = place(run, t, Place.Abroad(k))
+    if run.turn != t or program.rule == Rule.KeptInC {
+        left
+    } else {
+        left with { away: true, reads: run.reads.concat([t]) }
+    }
+}
+
+/// The next act of the task `k` that thread `t` runs.
+fn act(run: Run, program: Program, t: Int, k: Int): Run {
+    let runs = run.tasks[k]
+    let script = program.scripts[k]
+    if runs.next >= script.length() {
+        let done = task(run, k, runs with { state: State.Done }) with { asleep: false }
+        // Its caller goes on, wherever it ended. While a thread of C may call,
+        // an owner that sleeps looks now and then whether it still may.
+        let caller = thread(run, Place.Calls(k))
+        let told = if caller >= 0 { place(done, caller, Place.Gone) } else { done }
+        if not ofC(run, program, t) {
+            return place(told, t, Place.Loop)
+        }
+        let left = place(told, t, Place.Gone)
+        return if run.turn == t {
+            toALoop(left, -1)
+        } else {
+            left with { beside: run.beside.filter(b => b != t) }
+        }
+    }
+    let after = runs with { next: runs.next + 1 }
+    match script[runs.next] {
+        Act.Below => task(run, k, after with { below: true })
+        Act.Again => task(run, k, runs with { next: 0 })
+        Act.InC(_) => leaves(run, program, t, k)
+        Act.Above(_) => leaves(run, program, t, k)
+        Act.Wake(event) => wake(task(run, k, after), program, event)
+        Act.Wait(_) if run.ends => task(run, k, after)
+        Act.Wait(event) if run.permits[event] > 0 => task(run, k, after) with {
+            permits: run.permits.replaced(event, run.permits[event] - 1)
+        }
+        Act.Wait(_) => {
+            let waits = task(run, k, runs with { state: State.Waiting })
+            if runs.below {
+                rests(waits, t, k)
+            } else if ofC(run, program, t) {
+                rests(place(waits, t, Place.Calls(k)), t, -1)
+            } else {
+                place(waits, t, Place.Loop)
+            }
+        }
+    }
+}
+
+/// C returns to the task `k` on thread `t`.
+fn returns(run: Run, program: Program, t: Int, k: Int): Run {
+    let on = task(run, k, run.tasks[k] with { next: run.tasks[k].next + 1, below: false })
+    if run.beside.contains(t) or program.rule == Rule.KeptInC {
+        place(on, t, Place.Holds(k))
+    } else if run.turn == t {
+        place(on, t, Place.Holds(k)) with { away: false }
+    } else {
+        place(on, t, Place.Back(k)) with { reads: run.reads.concat([t]) }
+    }
+}
+
+/// Whether C returns to the task `k`, or may.
+fn mayReturn(run: Run, program: Program, k: Int): Bool {
+    match program.scripts[k][run.tasks[k].next] {
+        Act.InC(called) => called < 0 or run.tasks[called].state == State.Done
+        Act.Above(called) => called < 0 or run.tasks[called].state == State.Done
+        _ => true
+    }
+}
+
+/// Every thread but the one that looks rests until it is given something.
+fn atRest(run: Run): Bool {
+    run.threads.all(
+        at => match at {
+            Place.Holds(k) => run.tasks[k].state == State.Waiting
+            Place.Abroad(_) => false
+            Place.Back(_) => false
+            Place.Comes(_) => false
+            _ => true
+        },
+    )
+}
+
+/// Every task of the program's own is done.
+fn cleaned(run: Run): Bool {
+    run.tasks.all(one => one.state == State.Done or one.state == State.New)
+}
+
+/// What thread `t`, in its loop with the turn, may do at its look.
+fn look(run: Run, program: Program, t: Int): Array[model.Step[Run]] {
+    let tasks = 0..run.tasks.length()
+    let ready = tasks.filter(k => run.tasks[k].state == State.Ready).collect()
+    // The program ended: its worker cleans up first after a panic, and then
+    // is away for good.
+    if t == 0 and program.mode != Mode.Whole and run.tasks[0].state == State.Done {
+        if program.mode == Mode.Panics and not run.ends {
+            return [model.step("cancel", cancelled(run))]
+        }
+        if program.mode == Mode.Exits or cleaned(run) {
+            let ended = place(run, 0, Place.Gone) with { away: true, reads: run.reads.concat([0]) }
+            return [model.step("over", ended)]
+        }
+    }
+    // Who goes on now, if one does: back from C, or woken below it.
+    var owed: Array[Run] = []
+    for o in 0..run.threads.length() {
+        match run.threads[o] {
+            Place.Back(k) => owed.push(place(run, o, Place.Holds(k)) with { turn: o })
+            Place.Holds(k) if run.tasks[k].state == State.Owed and
+                (program.rule != Rule.Joined or run.standsFor[t] == k) => owed.push(
+                task(run, k, run.tasks[k] with { state: State.Running }) with { turn: o },
+            )
+            _ => {}
+        }
+    }
+    let waits = run.gave and program.rule != Rule.OwedFirst and not ready.isEmpty()
+    if not owed.isEmpty() and not waits {
+        return [model.step("give the turn", owed[0] with { gave: true })]
+    }
+    if t > 0 and run.threads[0] == Place.Loop {
+        return [model.step("give it to the worker", run with { turn: 0 })]
+    }
+    if not ready.isEmpty() {
+        return ready.map(
+            (k) {
+                let runs = task(run, k, run.tasks[k] with { state: State.Running })
+                model.step("run", place(runs, t, Place.Holds(k)) with { gave: false })
+            },
+        )
+    }
+    let judged = program.mode == Mode.Whole or run.tasks[0].state != State.Done
+    if judged and program.mode != Mode.Library and run.outside.isEmpty() and atRest(run) {
+        return [model.step("say a deadlock", run with { said: true })]
+    }
+    [model.step("sleep", run with { asleep: true })]
+}
+
+/// Every wait ends.
+fn cancelled(run: Run): Run {
+    var after = run with { ends: true }
+    for k in 0..run.tasks.length() {
+        if run.tasks[k].state == State.Waiting {
+            after = goesOn(after, k)
+        }
+    }
+    after
+}
+
+fn steps(run: Run, program: Program): Array[model.Step[Run]] {
+    if run.said or over(run, program) {
+        return []
+    }
+    var next: Array[model.Step[Run]] = []
+    for i in 0..run.outside.length() {
+        let left = (0..run.outside.length()).filter(o => o != i).map(o => run.outside[o]).collect()
+        let came = wake(run with { outside: left }, program, run.outside[i])
+        next.push(model.step("from outside", came))
+    }
+    for t in 0..run.threads.length() {
+        if run.reads.contains(t) {
+            // The second of its two steps, before it does anything else.
+            // Who wants the turn wakes an owner that sleeps, a call that waits
+            // too: it may be a deadlock now.
+            let read = run with { reads: run.reads.filter(r => r != t), asleep: false }
+            let takes = run.away and wanted(run, program)
+            let after = if takes and program.rule == Rule.Stored and run.turn == t {
+                read with { stores: run.stores.concat([t]) }
+            } else if takes {
+                toALoop(read, -1)
+            } else {
+                read
+            }
+            next.push(model.step("read", after))
+            continue
+        }
+        if run.stores.contains(t) {
+            let stored = run with { stores: run.stores.filter(o => o != t) }
+            next.push(model.step("store", toALoop(stored, -1)))
+            continue
+        }
+        match run.threads[t] {
+            Place.Comes(k) => {
+                let runs = task(run, k, run.tasks[k] with { state: State.Running })
+                let calls = place(runs, t, Place.Holds(k)) with { beside: run.beside.concat([t]) }
+                next.push(model.step("call", calls))
+            }
+            Place.Holds(k) if run.tasks[k].state == State.Running and
+                (t == run.turn or run.beside.contains(t)) => next.push(
+                model.step("act", act(run, program, t, k)),
+            )
+            Place.Abroad(k) if mayReturn(run, program, k) => next.push(
+                model.step("return", returns(run, program, t, k)),
+            )
+            Place.Loop if t == run.turn and not run.asleep => {
+                next = next.concat(look(run, program, t))
+            }
+            _ => {}
+        }
+    }
+    // The library stops: this thread works until every task is done, and the
+    // turn is its own from nobody, or given to it as to the worker's loop.
+    if program.mode == Mode.Library and not run.ends and returned(run, program) {
+        let stops = place(cancelled(run), 0, Place.Loop)
+        next.push(
+            model.step("stop", if run.away { stops with { turn: 0, away: false } } else { stops }),
+        )
+    }
+    next
+}
+
+/// Every call of a thread of C returned.
+fn returned(run: Run, program: Program): Bool {
+    (0..run.threads.length()).all(t => not ofC(run, program, t) or run.threads[t] == Place.Gone)
+}
+
+/// What the program is to do is done.
+fn over(run: Run, program: Program): Bool {
+    match program.mode {
+        Mode.Whole => run.tasks.all(one => one.state == State.Done)
+        Mode.Library => run.ends and run.tasks.all(one => one.state == State.Done)
+        // The process ends once the calls returned.
+        _ => run.threads[0] == Place.Gone and returned(run, program)
+    }
+}
+
+/// Nothing can go on: each task that is not done waits, for nothing to come,
+/// or is in C, which waits for one that is not done.
+fn stuck(run: Run, program: Program): Bool {
+    run.outside.isEmpty() and
+        (0..run.tasks.length()).all(
+            (k) {
+                let state = run.tasks[k].state
+                state == State.Done or
+                    state == State.Waiting or
+                    thread(run, Place.Abroad(k)) >= 0 and not mayReturn(run, program, k)
+            },
+        )
+}
+
+fn begins(program: Program, outside: Array[Int]): Run {
+    let own = program.scripts.length() - program.calls
+    // The worker's, one for each wait below C and one more, and those of C.
+    let threads = program.scripts.length() + 2 + program.calls
+    let library = program.mode == Mode.Library
+    Run {
+        tasks: (0..program.scripts.length())
+            .map(
+                k => Task {
+                    state: if k < own { State.Ready } else { State.New }
+                    next: 0
+                    below: false
+                },
+            )
+            .collect()
+        permits: [0, 0, 0]
+        threads: (0..threads)
+            .map(
+                t => if t >= threads - program.calls {
+                    Place.Comes(own + t - (threads - program.calls))
+                } else if t == 0 and not library {
+                    Place.Loop
+                } else {
+                    Place.Gone
+                },
+            )
+            .collect()
+        standsFor: (0..threads).map(_ => -1).collect()
+        turn: if library { -1 } else { 0 }
+        away: library
+        beside: []
+        reads: []
+        stores: []
+        gave: false
+        asleep: false
+        ends: false
+        outside
+        said: false
+    }
+}
+
+fn check(
+    scripts: Array[Array[Act]],
+    rule: Rule = Rule.Turn,
+    outside: Array[Int] = [],
+    calls: Int = 0,
+    mode: Mode = Mode.Whole,
+    holds: Array[model.Property[Run]] = [],
+): model.Checked ! model.Violation {
+    let program = Program { scripts, mode, rule, calls }
+    let one = model.always(
+        (run: Run) {
+            (0..run.threads.length()).all(
+                t => match run.threads[t] {
+                    Place.Holds(k) if run.tasks[k].state == State.Running => {
+                        run.beside.contains(t) or t == run.turn and not run.away
+                    }
+                    _ => true
+                },
+            )
+        },
+        name: "a task that runs has the turn",
+    )
+    let truth = model.always(
+        (run: Run) { not run.said or stuck(run, program) },
+        name: "a deadlock said is one",
+    )
+    let forever = (run: Run) {
+        // Where no deadlock is judged, or C holds a task that nothing ends.
+        let unjudged =
+            mode != Mode.Whole or
+                run.threads.any(
+                    at => match at {
+                        Place.Abroad(_) => true
+                        _ => false
+                    },
+                )
+        unjudged and stuck(run, program)
+    }
+    // A run that stops in another way hangs.
+    model.check(
+        begins(program, outside),
+        run => steps(run, program),
+        holds: [one, truth].concat(holds),
+        fair: ["act", "run", "give the turn", "give it to the worker", "read", "return"].map(
+            name => model.weak(name),
+        ),
+        ends: some((run: Run) { over(run, program) or run.said or forever(run) }),
+    )
+}
+
+/// A run that hangs, with nothing said, under a rule that is a mistake.
+fn hangs(checked: model.Checked ! model.Violation) {
+    match checked {
+        ok(_) => panic("a program that hangs went unseen")
+        err(hung) => assert(hung.property == none, "{hung}")
+    }
+}
+
+/// Two sorts whose comparisons wait: the first is woken by a task the second
+/// starts, and the second waits for the first.
+fn twoSorts(): Array[Array[Act]] {
+    [
+        [Act.Below, Act.Wait(0), Act.Above(-1), Act.Wake(1)],
+        [Act.Below, Act.Wake(2), Act.Wait(1), Act.Above(-1)],
+        [Act.Wait(2), Act.Wake(0)],
+    ]
+}
+
+test aTaskWokenBelowCGoesOnWhereverItsThreadIs {
+    _ = model.expect(check(twoSorts()))
+}
+
+// The code before: the thread that stood in for the first sort is below C
+// with the second, and never is back in its loop.
+test waitingForTheThreadThatStoodInHangs {
+    hangs(check(twoSorts(), rule: Rule.Joined))
+}
+
+/// Main joins a thread of C, whose call waits for a task it started.
+fn joined(): Array[Array[Act]] {
+    [[Act.InC(2)], [Act.Wait(1), Act.Wake(0)], [Act.Wake(1), Act.Wait(0)]]
+}
+
+test aCallThatWaitsIsWorkedForWhileMainIsInC {
+    _ = model.expect(check(joined(), calls: 1))
+    // And one that waits for a timer.
+    _ = model.expect(check([[Act.InC(1)], [Act.Wait(0)]], outside: [0], calls: 1))
+}
+
+test aTurnKeptInCHangs {
+    hangs(check(joined(), rule: Rule.KeptInC, calls: 1))
+}
+
+// The call takes the turn between what the owner, away, reads and what it does.
+test aTurnGivenWithoutALookHasTwoOwners {
+    let scripts = [
+        [Act.InC(2), Act.Wake(2)],
+        [Act.Below, Act.Wait(1), Act.Wake(0), Act.Above(-1)],
+        [Act.Wake(1), Act.Wait(0)],
+    ]
+    match check(scripts, rule: Rule.Stored, calls: 1) {
+        ok(_) => panic("two owners went unseen")
+        err(broken) => assert(broken.property == "a task that runs has the turn", "{broken}")
+    }
+    _ = model.expect(check(scripts, calls: 1))
+}
+
+/// Every script of a task that calls C, where it does two things.
+fn below(): Array[Array[Act]] {
+    let acts = [Act.Wait(0), Act.Wait(1), Act.Wake(0), Act.Wake(1)]
+    acts.flatMap(x => acts.map(y => [Act.Below, x, y, Act.Above(-1)]))
+}
+
+/// The scripts of a task that does one thing.
+fn oneAct(): Array[Array[Act]] {
+    [[Act.Wait(0)], [Act.Wait(1)], [Act.Wake(0)], [Act.Wake(1)]]
+}
+
+// Two tasks below C and one that is not, with every wait and wake of two
+// events that they may do, the last `calls` called by as many threads of C:
+// a run ends with its tasks done, or says a deadlock that is one.
+fn everyTwo(thirds: Array[Array[Act]], calls: Int = 0, mode: Mode = Mode.Whole) {
+    let scripts = below()
+    // The two events are alike: the first script begins with the first.
+    for first in scripts.filter(acts => acts[1] == Act.Wait(0) or acts[1] == Act.Wake(0)) {
+        for second in scripts {
+            for third in thirds {
+                match check([first, second, third], calls: calls, mode: mode) {
+                    ok(_) => {}
+                    err(broken) => panic("{first} {second} {third}: {broken}")
+                }
+            }
+        }
+    }
+}
+
+test everyTwoBelowCEndOrDeadlock {
+    everyTwo(below().map(acts => [acts[1], acts[2]]))
+}
+
+test everyTwoBelowCWithACallOfAThreadOfCEndOrDeadlock {
+    everyTwo(oneAct(), calls: 1)
+}
+
+test everyTwoBelowCInALibraryEnd {
+    everyTwo(oneAct(), calls: 2, mode: Mode.Library)
+}
+
+// Calls that come, wait and return while others do, and then the stop.
+test aLibraryIsWorkedForWhileACallWaits {
+    let calls = [
+        [Act.Wait(0)],
+        [Act.Wake(0)],
+        [Act.Wait(1), Act.Wake(2)],
+        [Act.Wake(1), Act.Wait(2)],
+    ]
+    _ = model.expect(check(calls, calls: 4, mode: Mode.Library))
+    // With tasks of its own in C, or below it, as the host stops it.
+    for own in [
+        [Act.InC(-1), Act.Wait(2)],
+        [Act.Below, Act.InC(-1), Act.Wait(2), Act.Above(-1)],
+        [Act.Below, Act.Wait(2), Act.InC(-1), Act.Above(-1)],
+    ] {
+        let other = [Act.Below, Act.Wait(2), Act.Above(-1)]
+        let tasks = [own, other, [Act.Wait(0)], [Act.Wake(0)]]
+        _ = model.expect(check(tasks, calls: 2, mode: Mode.Library))
+    }
+}
+
+test everyTwoBelowCEndWithTheProgram {
+    everyTwo(oneAct(), calls: 1, mode: Mode.Exits)
+}
+
+test everyTwoBelowCAreCleanedUpAfterAPanic {
+    everyTwo(oneAct(), calls: 1, mode: Mode.Panics)
+}
+
+/// What main does beside C, and what the threads of C call.
+fn abroad(): Array[Array[Act]] {
+    [
+        [Act.InC(-1), Act.Wait(0)],
+        [Act.InC(-1), Act.Wake(0)],
+        [Act.InC(2), Act.Wake(0)],
+        [Act.Below, Act.InC(-1), Act.Wait(0), Act.Above(-1)],
+        [Act.Below, Act.Wait(0), Act.InC(2), Act.Above(-1)],
+        // The loop of a library of C, which calls back and waits for the rest.
+        [Act.Below, Act.Wake(0), Act.Above(2)],
+    ]
+}
+
+// A task in C, a task of the queue and a call of a thread of C, each with
+// what they may do to each other.
+test everyOneInCWithACallEndsOrDeadlocks {
+    let calls = below().concat(
+        abroad().filter(acts => not acts.contains(Act.InC(2)) and not acts.contains(Act.Above(2))),
+    )
+    for first in abroad() {
+        for second in oneAct() {
+            for third in calls {
+                for mode in [Mode.Whole, Mode.Exits, Mode.Panics] {
+                    match check([first, second, third], calls: 1, mode: mode) {
+                        ok(_) => {}
+                        err(broken) => panic("{mode} {first} {second} {third}: {broken}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Woken from outside, as by a timer, while the thread that looks sleeps.
+test anEventFromOutsideWakesATaskBelowC {
+    let first = [Act.Below, Act.Wait(0), Act.Above(-1), Act.Wake(1)]
+    let second = [Act.Below, Act.Wait(1), Act.Wait(2), Act.Above(-1)]
+    _ = model.expect(check([first, second], outside: [0, 2]))
+}
+
+/// Two tasks below C that wake each other for ever, and one in the queue.
+fn thirdRuns(rule: Rule): model.Checked ! model.Violation {
+    let runs = model.leadsTo(
+        (run: Run) { run.tasks[2].state == State.Ready },
+        (run: Run) { run.tasks[2].state == State.Done },
+        name: "a task in the queue runs",
+    )
+    let scripts = [
+        [Act.Below, Act.Wait(0), Act.Wake(1), Act.Again],
+        [Act.Below, Act.Wake(0), Act.Wait(1), Act.Again],
+        [Act.Wake(2)],
+    ]
+    check(scripts, rule: rule, holds: [runs])
+}
+
+test twoTasksBelowCThatWakeEachOtherLeaveTheQueueItsTurn {
+    _ = model.expect(thirdRuns(Rule.Turn))
+}
+
+test withATaskOwedTheTurnAlwaysFirstTheQueueStarves {
+    match thirdRuns(Rule.OwedFirst) {
+        ok(_) => panic("a queue that starves went unseen")
+        err(starves) => assert(starves.property == "a task in the queue runs", "{starves}")
+    }
+}

@@ -184,8 +184,10 @@ pub extern "C" fn tondo_rt_foreign_enter() {
     // written: whoever stopped the world finds a task out of Tondo code
     // either in its call or switched out.
     leave_for_c();
-    // One worker, exploring orders, starts no other in its place.
+    // Where one thread at a time runs the program, no other is started in its
+    // place, unless a call of a thread of C waits for the turn.
     if exploring().is_some() {
+        super::turn::goes_away();
         crate::replay::calls_c();
         return;
     }
@@ -249,7 +251,10 @@ pub(super) const LONG_CALL: u64 = 1_000_000;
 /// one worker retire.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_foreign_leave() {
-    crate::replay::waited();
+    if super::turn::is_one_at_a_time() {
+        crate::replay::waited();
+        super::turn::comes_back();
+    }
     enter_tondo();
     let state = in_c();
     let depth = state.depth.load(Ordering::Relaxed).wrapping_sub(1);
@@ -686,7 +691,12 @@ pub unsafe extern "C" fn tondo_rt_callback(
     let task = current();
     if !task.is_null() {
         // A call back from C on a worker: Tondo code again until it returns.
-        let _held = crate::replay::held();
+        let turns = super::turn::is_one_at_a_time();
+        let _held = turns.then(|| {
+            let held = crate::replay::held();
+            super::turn::comes_back();
+            held
+        });
         enter_tondo();
         // The task stays on this thread, and returns here or never.
         unsafe {
@@ -695,6 +705,10 @@ pub unsafe extern "C" fn tondo_rt_callback(
             (*task).callbacks -= 1;
         }
         leave_for_c();
+        // C goes on, for as long as it likes.
+        if turns {
+            super::turn::goes_away();
+        }
         return;
     }
     // A library's call is counted from before it reads whether the runtime
@@ -754,39 +768,37 @@ pub unsafe extern "C" fn tondo_rt_callback(
         FOREIGN_CALLS.fetch_add(1, Ordering::SeqCst);
     }
     // On this thread until it ends or first waits.
+    if call.waits.is_some() {
+        super::turn::call_begins();
+    }
     kept.calling.store(true, Ordering::Release);
     run(task);
     kept.calling.store(false, Ordering::Release);
+    let wait = || {
+        let locked = call.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let waits = call.state.compare_exchange(CALL_RUNS, CALL_WAITED, Ordering::AcqRel, Ordering::Acquire).is_ok();
+        (locked, waits)
+    };
+    // Where one thread at a time runs the program, another works for what the
+    // call waits for, and gets the turn if this one was given it. Nor can this
+    // thread call back until the call ends, which says so and that it is done
+    // under the lock: before the one that works looks for a deadlock.
+    let wanted = call.waits.is_some_and(|kept| {
+        let (locked, waits) = wait();
+        if waits {
+            kept.cannot_call();
+        }
+        drop(locked);
+        super::turn::call_left(call.done())
+    });
     // The workers start when a call first waits: one that returns at once
     // needs none.
     if !call.done() {
         start_workers();
-        let wait = || {
-            let locked = call.lock.lock().unwrap_or_else(|e| e.into_inner());
-            let waits =
-                call.state.compare_exchange(CALL_RUNS, CALL_WAITED, Ordering::AcqRel, Ordering::Acquire).is_ok();
-            (locked, waits)
-        };
-        // The one worker may have ended: this thread runs what it waits for.
-        // Nor can it call back until the call ends, which says so and that
-        // it is done under the lock. In a library no deadlock is judged.
-        if let Some(kept) = call.waits {
-            let (locked, waits) = wait();
-            if waits {
-                kept.cannot_call();
-            }
-            drop(locked);
-            queue().workers += 1;
-            work_until(false, Some(&|| call.done()));
-            let mut queue = queue();
-            queue.workers -= 1;
-            // The worker that slept meanwhile saw this one at work.
-            look_again(queue);
-        } else {
-            // No worker is told of what the call printed here before it
-            // waited, and all may rest.
-            drop(delivers(queue()));
-        }
+        // No worker is told of what the call printed here before it waited,
+        // and all may rest.
+        drop(delivers(queue()));
+        crate::replay::waits();
         // Waited for from now, unless it ended meanwhile; its end stores
         // that it is done under the lock, so this thread sees it there.
         let (mut locked, _) = wait();
@@ -794,7 +806,9 @@ pub unsafe extern "C" fn tondo_rt_callback(
             locked = call.finished.wait(locked).unwrap_or_else(|e| e.into_inner());
         }
         drop(locked);
+        crate::replay::waited();
     }
+    super::turn::call_ended(wanted);
     crate::replay::left();
     FOREIGN_CALLS.fetch_sub(1, Ordering::SeqCst);
     // What a library wrote comes before what its caller writes next.

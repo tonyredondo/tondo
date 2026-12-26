@@ -34,7 +34,9 @@ use work::*;
 pub(crate) use work::{Gate, Inside, Turned, poll_soon, stand_still};
 
 mod park;
+mod turn;
 use park::*;
+pub(crate) use turn::beside_the_turn;
 
 mod stacks;
 pub(crate) use stacks::*;
@@ -480,6 +482,8 @@ struct Queue {
     monitor_until: Option<Instant>,
     /// The tasks that wait inside a function C called, each on its thread.
     pinned: Vec<Pinned>,
+    /// Those that wait for the turn, where one thread at a time has it.
+    asks: turn::Asks,
 }
 
 /// A task that waits on its thread, with C's frames on its stack.
@@ -490,6 +494,8 @@ struct Pinned {
     frame: usize,
     /// Its thread is a worker, or counts as one (`at_rest`).
     works: bool,
+    /// Its thread's number, where one thread at a time has the turn (`turn`).
+    thread: u64,
 }
 
 unsafe impl Send for Queue {}
@@ -519,6 +525,7 @@ impl Queue {
             ends: Vec::new(),
             monitor_until: None,
             pinned: Vec::new(),
+            asks: turn::Asks::new(),
         }
     }
 }
@@ -1061,6 +1068,9 @@ pub fn run_main(code: unsafe extern "C" fn() -> i32) -> i32 {
     if checker::asked() {
         stalls::start();
     }
+    if exploring().is_some() {
+        turn::begins();
+    }
     let task = new_task(
         std::ptr::null_mut(),
         Some(Stack::new(MAIN_STACK)),
@@ -1085,9 +1095,10 @@ pub fn run_main(code: unsafe extern "C" fn() -> i32) -> i32 {
     let status = work(true);
     tell_untaken();
     // After a panic, the other tasks' cleanups, which no other worker runs
-    // when this is the only one: exploring orders, recording or on one core.
-    if ENDING.load(Ordering::SeqCst) != usize::MAX && queue().workers == 1 {
-        work_until_none();
+    // when this is the only one: on one core, or with the turn, where one
+    // thread at a time runs the program.
+    if ENDING.load(Ordering::SeqCst) != usize::MAX && (exploring().is_some() || queue().workers == 1) {
+        turn::works_again(work_until_none);
     }
     // A thread of C that waits for the program finishes its call, as the
     // end of the program waits for it.

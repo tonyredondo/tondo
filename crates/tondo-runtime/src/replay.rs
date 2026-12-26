@@ -140,13 +140,16 @@ struct Baton {
     how: u8,
 }
 
-/// In a call of C, at a turn, in a wait, at the end of a call from C; and,
-/// in a replay, where a thread reads the recording and any move is due.
+/// In a call of C, at a turn, in a wait, at the end of a call from C; in a
+/// replay, where a thread reads the recording and any move is due; and in a
+/// wait for the turn of the program (`tasks/turn.rs`), to which the thread that
+/// gives it comes from another wait with nothing recorded between the two.
 const IN_C: u8 = 0;
 const AT_TURN: u8 = 1;
 const WAITS: u8 = 2;
 const CALL_ENDS: u8 = 3;
 const ANY: u8 = 4;
+const FOR_THE_TURN: u8 = 5;
 
 static BATON: Mutex<Baton> = Mutex::new(Baton { owner: 1, held: true, known: 1, tickets: 1, serving: 0, how: WAITS });
 static MOVED: std::sync::Condvar = std::sync::Condvar::new();
@@ -230,6 +233,12 @@ struct Hand {
 /// probe.
 fn next_hand(log: &Log) -> Option<Hand> {
     coming_hand(log).filter(|hand| hand.how != AT_TURN || log.turns >= hand.turns)
+}
+
+/// `next_hand`, for a thread that has the baton and lets it go only for that:
+/// one that comes as a thread waits for the turn comes there and not before.
+fn hand_due() -> bool {
+    next_hand(&log()).is_some_and(|hand| hand.how != FOR_THE_TURN)
 }
 
 /// `next_hand`, whether its turn came or not.
@@ -373,7 +382,7 @@ pub(crate) fn held() -> Held {
         return Held(false);
     }
     let had = holds();
-    if had && replaying() && next_hand(&log()).is_some() {
+    if had && replaying() && hand_due() {
         let_go(ANY);
     }
     take();
@@ -392,6 +401,13 @@ pub(crate) fn calls_c() {
 pub(crate) fn waits() {
     if on() {
         let_go(WAITS);
+    }
+}
+
+/// This thread waits for the turn, which it may have given to another.
+pub(crate) fn waits_for_the_turn() {
+    if on() {
+        let_go(FOR_THE_TURN);
     }
 }
 
@@ -1104,7 +1120,7 @@ fn look_for_shortages(log: &Log) {
 pub(crate) fn waiting() {
     // Another thread comes first, which may have ended what this one waits
     // for: the worker looks again.
-    if next_hand(&log()).is_some() {
+    if hand_due() {
         drop(held());
     } else {
         #[cfg(all(tondo_staticlib, any(target_os = "linux", target_os = "macos")))]

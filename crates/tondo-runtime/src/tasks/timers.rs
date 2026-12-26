@@ -28,10 +28,16 @@ pub(super) fn fire_timers(queue: &mut Queue) {
             Some(claim) => {
                 // The task holds the wait until the claim is delivered.
                 drop(wait);
-                claim.deliver_with(|task| {
+                let owed = claim.delivered_owing(|task| {
                     queue.runnable.push_back(task);
                     Owed::Nothing
                 });
+                // Where one thread at a time runs the program, this one has
+                // the turn, and gives it to a task below C as it looks again:
+                // the wake would take the queue's lock, which it holds.
+                if exploring().is_none() {
+                    owed.pay();
+                }
             }
             None => {
                 STALE.fetch_sub(1, Ordering::Relaxed);
