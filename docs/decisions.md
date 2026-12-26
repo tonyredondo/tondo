@@ -20673,6 +20673,11 @@ inline), for x86-64 and arm64.
   the cases, 105 functions of theirs and 64 of the library, and nothing else
   changes in any. A frame of 28 KiB costs 31 instructions more a call. One of
   220 KiB costs 223, and 1,200 cycles, as it writes in pages that it may not use.
+- **What a task that waits in one keeps.** The pages touched stay the task's while it
+  waits, also those with nothing in them: 2,000 tasks waiting in a function with a
+  frame of 87 KiB take 214 MB, and took 44. The largest frame of the library in four
+  of the examples is 17 KiB. A large value goes in an `Array`, whose elements are not
+  in the frame.
 - **What else lowers the stack by much.** Rust's code, the runtime's natives,
   touches each page already. The C that is linked in has no frame over 5 KiB. The
   call of a C function with `...` copies its arguments past the registers from
@@ -20877,3 +20882,39 @@ Refused:
 - **To leave the thread out of the counters too**, as those that serve the tools
   are. What a profile holds is let go of later, and would count as freed and never
   allocated.
+
+## A function that holds a large value stays a call
+
+A function took what was inlined into it with its locals, and so the caller's
+frame grew by them, at every call and on every way through it. That was room
+on the stack and nothing else, until a frame came to touch each page that it
+takes. Then a caller of `wide`, which holds a value of 18 MiB, ended with a stack
+overflow in release on each call, also where it never came to the call of
+`wide`. In a debug build, where `wide` is a call, it was right.
+
+Now a function that holds a value of more than 4 KiB is not inlined. `tondo
+optimizations` says it at the call: "it holds a value of 18 MiB, room that this
+function would take at every call".
+
+- **Why a page.** It is what a frame takes without touching anything. Many
+  functions with a little less, inlined into one, can still make its frame pass
+  it; that costs what a frame of that size does, and not a stack.
+- **By the largest value, and not the frame.** The size of a frame is known only
+  once Cranelift has laid it out, after the inliner. The bytes of a type are
+  about right, which is enough: values of some hundreds of bytes are far below
+  the page, and those that harm far above it.
+- **What it changes.** Of 1,120 programs, the examples and the benchmarks with their
+  tests and the cases, the code of two: the case written for it, and the one of
+  frames that go deep, whose `wide`, with a value of 292 KiB, stays a call too.
+
+Refused:
+
+- **To take the room only on the way that uses it.** Cranelift has one frame for a
+  function, taken as it is entered.
+- **To let a caller that holds as large a value take it.** Each value that it takes
+  adds to its frame: one with a value of 2.3 MiB and 12 calls, none of them reached,
+  of functions with the same type had a frame of 62 MB. And a call costs less than
+  the copies of such values: a method called in a loop on elements of 36 KiB took
+  30,000 million cycles inlined, and 100 million as a call.
+- **To count all of a function's values.** Many small ones share their places in
+  the frame, or live in registers, so the sum says little.

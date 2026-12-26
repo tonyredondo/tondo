@@ -53,10 +53,15 @@ const TRIALS: usize = 64;
 /// simplified, may pass what their trials foresaw, in statements, before
 /// it keeps its old body: the trials measure each call alone.
 const SLACK: usize = 8;
+/// The bytes that a value may take for a function that holds it to be
+/// inlined: a page. A caller takes its whole frame at each call, also on the
+/// ways that never come to the code inlined, and touches each page of it.
+const WIDE: u64 = 4096;
 
 pub fn inline(bodies: &mut Vec<Body>, types: &crate::types::Types) {
-    inline_small(bodies);
-    let refused = inline_by_trial(bodies, types);
+    inline_small(bodies, types);
+    let widths = widths(bodies, types);
+    let refused = inline_by_trial(bodies, types, &widths);
     let guards: Vec<Option<Guard>> = bodies.iter().map(Guard::of).collect();
     if guards.iter().any(Option::is_some) {
         crate::parallel::each_mut(bodies, |body| {
@@ -65,14 +70,14 @@ pub fn inline(bodies: &mut Vec<Body>, types: &crate::types::Types) {
             }
         });
     }
-    note_calls(bodies, &refused);
+    note_calls(bodies, &refused, &widths);
 }
 
 /// Notes, in a function whose MIR is to be written, why each call left
 /// stays a call: for one a trial weighed, the reason it gave (`refused`).
 /// A call in a block no way reaches, as a test a trial folded leaves, is
 /// not one.
-fn note_calls(bodies: &mut [Body], refused: &HashMap<CallSite, String>) {
+fn note_calls(bodies: &mut [Body], refused: &HashMap<CallSite, String>, widths: &[u64]) {
     let remarking = crate::mir_text::remarking();
     for index in 0..bodies.len() {
         let noting = crate::mir_text::noting(&bodies[index].name);
@@ -94,6 +99,13 @@ fn note_calls(bodies: &mut [Body], refused: &HashMap<CallSite, String>) {
                 false if !fits(&bodies[callee], &bodies[index]) => {
                     "it needs features of the processor this function does not (toolchain 7.8)".to_string()
                 }
+                false if widths[callee] > WIDE => format!(
+                    "it holds a value of {}, room that this function would take at every call",
+                    match widths[callee] >> 10 {
+                        kib @ ..1024 => format!("{kib} KiB"),
+                        kib => format!("{} MiB", kib >> 10),
+                    }
+                ),
                 false => match refused.get(&(index, bodies[index].scope(block), *span, callee)) {
                     Some(why) => why.clone(),
                     None => {
@@ -119,7 +131,15 @@ fn note_calls(bodies: &mut [Body], refused: &HashMap<CallSite, String>) {
     }
 }
 
-fn inline_small(bodies: &mut Vec<Body>) {
+/// The bytes of the largest value that each function holds, which what is
+/// inlined into it never brings past `WIDE`.
+fn widths(bodies: &[Body], types: &crate::types::Types) -> Vec<u64> {
+    let mut known = HashMap::new();
+    let mut widest = |body: &Body| body.locals.iter().map(|&ty| types.bytes(ty, &mut known)).max().unwrap_or(0);
+    bodies.iter().map(&mut widest).collect()
+}
+
+fn inline_small(bodies: &mut Vec<Body>, types: &crate::types::Types) {
     let mut copies = HashMap::new();
     // What each copy knows of its parameters, which code inlined into it
     // later calls through too.
@@ -132,7 +152,12 @@ fn inline_small(bodies: &mut Vec<Body>) {
             let made = made(body, &written, seed);
             call_bodies(body, &made, &shapes);
         }
-        let small: Vec<Option<Body>> = bodies.iter().map(|body| small(body).then(|| body.clone())).collect();
+        let widths = widths(bodies, types);
+        let small: Vec<Option<Body>> = bodies
+            .iter()
+            .zip(widths)
+            .map(|(body, width)| (width <= WIDE && small(body)).then(|| body.clone()))
+            .collect();
         if small.iter().all(Option::is_none) {
             return;
         }
@@ -1801,7 +1826,7 @@ fn callees_first(bodies: &[Body]) -> Vec<Vec<usize>> {
 /// order of the callers. Functions are weighed callees first; in each round,
 /// the calls that save the most for what they add go first. The reason each
 /// refused call stays a call is returned for its remark.
-fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<CallSite, String> {
+fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types, widths: &[u64]) -> HashMap<CallSite, String> {
     let mut refused: HashMap<CallSite, String> = HashMap::new();
     let total: usize = bodies.iter().map(cost).sum();
     // What each function takes lent, which opening a call does not change.
@@ -1827,7 +1852,7 @@ fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<
         }
         let indices: Vec<usize> = (0..bodies.len()).filter(|&index| wanted[index] && !made[index]).collect();
         let slots: Vec<Option<CalleeSlot>> = crate::parallel::map(&indices, 16, |&index| {
-            trial_eligible(&bodies[index]).then(|| CalleeSlot::new(&bodies[index]))
+            (widths[index] <= WIDE && trial_eligible(&bodies[index])).then(|| CalleeSlot::new(&bodies[index]))
         });
         for (index, slot) in indices.into_iter().zip(slots) {
             candidates[index] = slot;

@@ -1768,6 +1768,33 @@ impl Types {
         matches!(self.kind(component), TyKind::Adt(_)) && self.reaches(component, container)
     }
 
+    /// About how many bytes of a frame a value takes: what is boxed is an
+    /// address, and each scalar counts as a word. `known` keeps those asked.
+    pub fn bytes(&self, ty: Ty, known: &mut HashMap<Ty, u64>) -> u64 {
+        let ty = self.repr(ty);
+        if let Some(&bytes) = known.get(&ty) {
+            return bytes;
+        }
+        let mut all = |parts: Vec<Ty>| {
+            parts.into_iter().fold(0u64, |sum, part| {
+                sum.saturating_add(if self.is_boxed(ty, part) { 8 } else { self.bytes(part, known) })
+            })
+        };
+        let bytes = if let Some(parts) = self.components(ty) {
+            all(parts)
+        } else if let Some(variants) = self.variants(ty) {
+            variants.into_iter().map(all).max().unwrap_or(0).saturating_add(8)
+        } else {
+            match *self.kind(ty) {
+                TyKind::CArray(element, count) => self.bytes(element, known).saturating_mul(count as u64),
+                TyKind::Vector(width, _) | TyKind::Mask(width, _) => width.bits() as u64 / 8,
+                _ => 8,
+            }
+        };
+        known.insert(ty, bytes);
+        bytes
+    }
+
     /// Whether a value of zeros of `ty` has a null address where one that a
     /// program made never does: a collection, or a part of it in a box
     /// (`boxed_in_zeros`).

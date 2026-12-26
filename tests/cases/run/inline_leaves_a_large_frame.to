@@ -1,0 +1,106 @@
+// A function that holds a large value stays a call: its caller would take that
+// room at every call, and here its stack has none for what `wide` holds, on a
+// way that the program never takes. Nor has it for what the parts of `all`
+// hold together, though `all` holds as large a value as each.
+import std.console
+
+enum Eight[T] {
+    Empty
+    Full(T, T, T, T, T, T, T, T)
+}
+
+fn wide(n: Int): Int {
+    let held: Eight[Eight[Eight[Eight[Eight[Eight[Eight[Int]]]]]]] = Eight.Empty
+    match held {
+        Eight.Empty => n + 1
+        _ => 0
+    }
+}
+
+fn first(n: Int): Int {
+    if n > 1000 {
+        return wide(n)
+    }
+    n
+}
+
+fn second(n: Int): Int {
+    first(n) + 1
+}
+
+fn part0(n: Int): Int {
+    let held: Eight[Eight[Eight[Eight[Eight[Eight[Int]]]]]] = Eight.Empty
+    match held {
+        Eight.Empty => n + 0
+        _ => 0
+    }
+}
+
+fn part1(n: Int): Int {
+    let held: Eight[Eight[Eight[Eight[Eight[Eight[Int]]]]]] = Eight.Empty
+    match held {
+        Eight.Empty => n + 1
+        _ => 0
+    }
+}
+
+fn part2(n: Int): Int {
+    let held: Eight[Eight[Eight[Eight[Eight[Eight[Int]]]]]] = Eight.Empty
+    match held {
+        Eight.Empty => n + 2
+        _ => 0
+    }
+}
+
+fn part3(n: Int): Int {
+    let held: Eight[Eight[Eight[Eight[Eight[Eight[Int]]]]]] = Eight.Empty
+    match held {
+        Eight.Empty => n + 3
+        _ => 0
+    }
+}
+
+fn all(n: Int): Int {
+    let held: Eight[Eight[Eight[Eight[Eight[Eight[Int]]]]]] = Eight.Empty
+    var total = match held {
+        Eight.Empty => n
+        _ => 0
+    }
+    if n == 1000 {
+        total += part0(n)
+    }
+    if n == 1001 {
+        total += part1(n)
+    }
+    if n == 1002 {
+        total += part2(n)
+    }
+    if n == 1003 {
+        total += part3(n)
+    }
+    total
+}
+
+/// One that holds a value of less than a page is inlined.
+fn small(n: Int): Int {
+    let held: Eight[Eight[Int]] = Eight.Empty
+    match held {
+        Eight.Empty => n + 1
+        _ => 0
+    }
+}
+
+fn third(n: Int): Int {
+    small(n)
+}
+
+fn main() {
+    let ways = [second, all, third]
+    let job = spawn (() => ways[0](5) + ways[1](5) + ways[2](5))()
+    console.println("{job.wait()}")
+}
+
+// expect-stdout: 17
+// expect-optimization: 22:16 call stays a call of `wide`: it holds a value of 18 MiB, room that this function would take at every call
+// expect-optimization: 70:18 call stays a call of `part0`: it holds a value of 2 MiB, room that this function would take at every call
+// expect-optimization: 94:5 inlined is inlined: the body of `small` is copied here
