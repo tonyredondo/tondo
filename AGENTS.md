@@ -136,7 +136,7 @@ on arm64 are built here with zig, and read with them. After the clippy,
 without `TONDO_RUNTIME_FAST`:
 
 ```sh
-(export RUNNER_TEMP=$(mktemp -d); . .github/scripts/across.sh aarch64
+(export RUNNER_TEMP=$PWD/target/across; mkdir -p $RUNNER_TEMP; . .github/scripts/across.sh aarch64
  cargo check -p tondo --lib --target aarch64-unknown-linux-gnu)
 TONDO_RUNTIMES_OF="aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu aarch64-unknown-linux-musl" \
   cargo test -p tondo --lib thread_locals
