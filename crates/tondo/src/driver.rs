@@ -4279,7 +4279,14 @@ mod tests {
         assert_eq!(left(), [true, false, true]);
         // Another held in its place, it goes as any other.
         assert!(super::hold(&program.join("last")).is_ok() && super::hold(&program.join("old")).is_err());
-        super::forget_older(&program);
+        // Not at the first look for sure: a child that another test starts has a
+        // copy of what this process has open, the lock too, until it runs its
+        // program. The cap only bounds a build that never goes.
+        let asked = std::time::Instant::now();
+        while left() != [false, false, true] && asked.elapsed() < Duration::from_secs(60) {
+            super::forget_older(&program);
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(left(), [false, false, true]);
         // One that it cannot open is said, but to root, who opens any.
         let shut = |mode| std::fs::Permissions::from_mode(mode);
