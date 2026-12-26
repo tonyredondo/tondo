@@ -22345,3 +22345,32 @@ rolled back what it began.
 
 Refused: to look at the state after every one of them and let any change pass. A
 `COMMIT; BEGIN` leaves the state that a `SAVEPOINT` does.
+
+## A stop ends SQLite's wait for a lock
+
+Decision 563. A statement of SQLite that finds the file locked by another connection
+waits up to five seconds, in a handler of SQLite that sleeps and reads no request to
+stop. A write under a `within` of 300 ms came back after 5.005 s, and 14.37 said so as an
+exception. The wait is now the runtime's (`Runs::waits` in `sqlite.rs`): the same pauses
+and the same five seconds, on a condition that the request to stop signals.
+
+- **The transaction goes on.** A statement that waits for the lock to begin or to commit
+  fails as busy, with nothing written. One that waits to write a full cache to the file
+  goes on in memory without it, so a statement cut in that wait may have been done, as
+  any that ends as its deadline comes.
+  An interrupt would undo the whole transaction, as it does with a write that has its
+  lock. SQLite asks every 1,000 steps whether to go on, counted over all the runs of a
+  statement that is kept, so that question could fall in one that had just given up: it
+  is told to go on there.
+- **`PRAGMA busy_timeout` puts SQLite's handler back**, with the time that it says. Ours
+  takes its place as the text ends, with that time. A `PRAGMA busy_timeout` without a
+  value reads 0 since, as SQLite tells only the time of its own handler.
+- **A recorded run, its replay and an order of the tasks wait as before**, as nothing
+  stops a statement there.
+- `BEGIN`, `COMMIT` and the savepoints are not stopped, as 14.37 has it: a
+  `BEGIN IMMEDIATE` waits for its lock to the end of the time, which
+  [pending](pending.md) has.
+
+Refused: a file system of our own for SQLite whose sleep ends at the request. It keeps
+what the `PRAGMA` reads, but the handler goes on trying after it, and may get the lock
+and with it the interrupt that undoes the transaction.

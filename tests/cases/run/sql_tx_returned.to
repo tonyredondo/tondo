@@ -1,6 +1,7 @@
-// A cancellation cannot stop a statement that SQLite already runs. Once
-// it returns, the state of the connection is known, so the connection
-// goes on. Its temporary table says that it is still the same one.
+// A cancellation of a transaction whose insert or whose commit SQLite already
+// runs. Once it returns, the state of the connection is known, so the
+// connection goes on. Its temporary table says that it is still the same one.
+// `sql_sqlite_lock.to` has the insert with no transaction around it.
 import std.fs
 import std.sql
 import std.sync
@@ -23,17 +24,13 @@ fn hold(other: sql.Database, ready: Sender[Unit]) {
     )
 }
 
-fn insert(db: sql.Database, inside: Bool, held: Receiver[Unit]) {
+fn insert(db: sql.Database, held: Receiver[Unit]) {
     _ = held.receive()
-    if inside {
-        _ = db.transaction(
-            (tx): !sql.SqlError {
-                _ = tx.execute("INSERT INTO t VALUES (zeroblob(200000))")?
-            },
-        )
-    } else {
-        _ = db.execute("INSERT INTO t VALUES (zeroblob(200000))")
-    }
+    _ = db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (zeroblob(200000))")?
+        },
+    )
     never()
 }
 
@@ -50,9 +47,10 @@ fn writing(url: String): !sql.SqlError {
 }
 
 // The statement waits for the file when both tasks are cancelled: an
-// insert that does not fit in the cache, or the commit of one that does.
+// insert that does not fit in the cache, whose wait ends there, or the commit
+// of one that does, which goes on to its end.
 // Every task of a group is told before any is waited for.
-fn check(inside: Bool, fits: Bool, expected: Int): !sql.SqlError {
+fn check(fits: Bool, expected: Int): !sql.SqlError {
     let dir = fs.createTemporaryDirectory() ?? panic("temporary directory")
     defer {
         _ = fs.remove(dir, recursive: true)
@@ -72,7 +70,7 @@ fn check(inside: Bool, fits: Bool, expected: Int): !sql.SqlError {
     let other = sql.open(url, connections: 1)?
     let (ready, held) = channel[Unit](1)
     var both = Group[Unit]()
-    both.add(spawn insert(db, inside, held))
+    both.add(spawn insert(db, held))
     both.add(spawn hold(other, ready))
     writing(url)?
     both.cancel()
@@ -83,9 +81,8 @@ fn check(inside: Bool, fits: Bool, expected: Int): !sql.SqlError {
 }
 
 fn main(): !sql.SqlError {
-    check(true, false, 0)?
-    check(true, true, 1)?
-    check(false, true, 1)?
+    check(false, 0)?
+    check(true, 1)?
 }
 
 // expect-exit: 0

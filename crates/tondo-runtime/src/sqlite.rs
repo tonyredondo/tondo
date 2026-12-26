@@ -9,8 +9,8 @@ use crate::array_items;
 use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::hooks::{Action, AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 mod reading;
@@ -32,7 +32,6 @@ struct Stop {
     handle: rusqlite::InterruptHandle,
 }
 
-#[derive(Default)]
 struct Runs {
     /// Held to look at the numbers and act on them, and never while a run
     /// goes on: `sqlite3_interrupt` stops whatever runs on the connection,
@@ -40,7 +39,40 @@ struct Runs {
     numbers: Mutex<Numbers>,
     /// Whether the run that is on was asked to stop.
     stopped: AtomicBool,
+    /// Tells a run that waits for a lock that it was.
+    asked: Condvar,
+    /// Whether the run was stopped in such a wait. It has no lock, so it fails
+    /// by itself and changes nothing of the transaction, which an interrupt
+    /// would undo.
+    gave_up: AtomicBool,
+    /// How long a run waits for a lock in all, in milliseconds.
+    patience: AtomicU64,
+    /// Whether the program set another time, with `PRAGMA busy_timeout`, which
+    /// puts SQLite's own wait in the place of ours.
+    timed: AtomicBool,
+    /// Whether the run waited for a lock.
+    #[cfg(test)]
+    waiting: AtomicBool,
 }
+
+impl Default for Runs {
+    fn default() -> Self {
+        Self {
+            numbers: Mutex::default(),
+            stopped: AtomicBool::new(false),
+            asked: Condvar::new(),
+            gave_up: AtomicBool::new(false),
+            patience: AtomicU64::new(5000),
+            timed: AtomicBool::new(false),
+            #[cfg(test)]
+            waiting: AtomicBool::new(false),
+        }
+    }
+}
+
+/// How long to wait before each new try of a lock, as SQLite does, in
+/// milliseconds. The last stands for all that come after.
+const PAUSES: [u64; 12] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100];
 
 /// The numbers of runs, which start at 1.
 #[derive(Default)]
@@ -60,6 +92,33 @@ impl Runs {
         let mut numbers = self.numbers();
         numbers.on = number;
         self.stopped.store(numbers.asked == number, Ordering::Relaxed);
+        self.gave_up.store(false, Ordering::Relaxed);
+        #[cfg(test)]
+        self.waiting.store(false, Ordering::Relaxed);
+    }
+
+    /// What SQLite calls after each of the `tries` of a lock that another
+    /// connection has: waits, and says whether to try again.
+    fn waits(&self, tries: usize) -> bool {
+        let last = PAUSES[PAUSES.len() - 1];
+        let waited = PAUSES.iter().take(tries).sum::<u64>() + last * tries.saturating_sub(PAUSES.len()) as u64;
+        let left = self.patience.load(Ordering::Relaxed).saturating_sub(waited);
+        let pause = Duration::from_millis(left.min(*PAUSES.get(tries).unwrap_or(&last)));
+        if pause.is_zero() {
+            return false;
+        }
+        // Nothing stops a run there, and a recording has the call.
+        if crate::replay::on() {
+            std::thread::sleep(pause);
+            return true;
+        }
+        #[cfg(test)]
+        self.waiting.store(true, Ordering::Relaxed);
+        let going = |_: &mut Numbers| !self.stopped.load(Ordering::Relaxed);
+        drop(self.asked.wait_timeout_while(self.numbers(), pause, going));
+        let stopped = self.stopped.load(Ordering::Relaxed);
+        self.gave_up.store(stopped, Ordering::Relaxed);
+        !stopped
     }
 
     fn ends(&self) {
@@ -92,6 +151,7 @@ impl Stop {
         if numbers.on == number {
             between();
             self.runs.stopped.store(true, Ordering::Relaxed);
+            self.runs.asked.notify_all();
             self.handle.interrupt();
         }
     }
@@ -217,11 +277,19 @@ impl Connection {
     fn new(mut db: rusqlite::Connection) -> rusqlite::Result<Self> {
         let runs = Arc::new(Runs::default());
         let read = Arc::clone(&runs);
-        db.progress_handler(STEPS, Some(move || read.stopped.load(Ordering::Relaxed)))?;
+        let stops = move || read.stopped.load(Ordering::Relaxed) && !read.gave_up.load(Ordering::Relaxed);
+        db.progress_handler(STEPS, Some(stops))?;
+        waits(&mut db, &runs)?;
         db.set_prepared_statement_cache_capacity(CACHE);
         let evidence = Evident::default();
         let prepared = evidence.clone();
+        let told = Arc::clone(&runs);
         db.authorizer(Some(move |context: AuthContext<'_>| {
+            if let AuthAction::Pragma { pragma_name, pragma_value: Some(_) } = context.action
+                && pragma_name.eq_ignore_ascii_case("busy_timeout")
+            {
+                told.timed.store(true, Ordering::Relaxed);
+            }
             prepared.current().latest.authorize(context);
             Authorization::Allow
         }))?;
@@ -245,6 +313,18 @@ impl Connection {
             ended: Default::default(),
             runs,
         })
+    }
+
+    /// Waits for a lock as long as the program set in the text that ended, by
+    /// our wait again, which a stop ends.
+    fn keep_waits(&mut self) -> rusqlite::Result<()> {
+        if self.db.is_open() || !self.runs.timed.swap(false, Ordering::Relaxed) {
+            return Ok(());
+        }
+        let db = self.db.alone_whole();
+        let set: i64 = db.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
+        self.runs.patience.store(set.max(0) as u64, Ordering::Relaxed);
+        waits(db, &self.runs)
     }
 
     /// The next rows of the read that is open. SQLite cannot be left while
@@ -300,6 +380,12 @@ impl Connection {
     }
 }
 
+/// Has `runs` wait for the locks that others have.
+fn waits(db: &mut rusqlite::Connection, runs: &Arc<Runs>) -> rusqlite::Result<()> {
+    let runs = Arc::clone(runs);
+    db.busy_handler(Some(move |tries| runs.waits(tries as usize)))
+}
+
 impl Drop for Database {
     fn drop(&mut self) {
         // The last connection to a file writes its journal back to it, and
@@ -322,7 +408,6 @@ pub unsafe extern "C" fn tondo_rt_sqlite_open(path: *const Str) -> *mut NativeOb
             ":memory:" => rusqlite::Connection::open_in_memory(),
             _ => rusqlite::Connection::open(&path),
         }?;
-        connection.busy_timeout(Duration::from_secs(5))?;
         connection.execute_batch("PRAGMA foreign_keys = ON")?;
         Connection::new(connection)
     });
@@ -462,6 +547,8 @@ fn on_host(
         let none_open = connection.db.is_autocommit();
         let done = work(connection);
         connection.runs.ends();
+        // If it fails, SQLite waits by itself.
+        _ = connection.keep_waits();
         // A text that was stopped or failed after a BEGIN of its own leaves
         // that transaction to nobody: what others write next on the
         // connection would be lost with it.
@@ -965,6 +1052,47 @@ mod tests {
         });
         stop.ask(3);
         assert_eq!(ran(4, "SELECT 1"), Ok(()));
+        Ok(())
+    }
+
+    /// A run that waits for a lock is asked to stop there, however long it may
+    /// wait, and its transaction goes on.
+    #[test]
+    fn a_request_ends_a_wait_for_a_lock() -> rusqlite::Result<()> {
+        let path = std::env::temp_dir().join(format!("tondo-waits-{}.db", std::process::id()));
+        let holder = rusqlite::Connection::open(&path)?;
+        holder.execute_batch("CREATE TABLE t(x); BEGIN IMMEDIATE")?;
+        let mut connection = Connection::new(rusqlite::Connection::open(&path)?)?;
+        let stop = Stop { runs: connection.runs.clone(), handle: connection.db.interrupter() };
+        // As the program sets it: for an hour.
+        connection.batch("PRAGMA busy_timeout = 3600000")?;
+        connection.keep_waits()?;
+        connection.batch("CREATE TEMP TABLE mine(x); BEGIN; INSERT INTO mine VALUES(1)")?;
+        // The step at which SQLite asks whether to go on falls anywhere in a
+        // statement that is kept, also as it gives up.
+        for number in 1..400 {
+            connection.runs.starts(number);
+            let done = std::thread::scope(|scope| {
+                let asks = scope.spawn(|| {
+                    // Once it waits, as one that did not begin is interrupted.
+                    while !stop.runs.waiting.load(Ordering::Relaxed) {
+                        std::thread::yield_now();
+                    }
+                    stop.ask(number);
+                });
+                let done = single(&mut connection, "INSERT INTO t VALUES(1)", &[], false);
+                asks.join().unwrap();
+                done
+            });
+            connection.runs.ends();
+            assert_eq!(done.unwrap_err().sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy));
+            assert!(!connection.db.is_autocommit(), "the transaction was undone, at {number}");
+        }
+        holder.execute_batch("COMMIT")?;
+        connection.batch("INSERT INTO t SELECT x FROM mine; COMMIT")?;
+        assert_eq!(holder.query_row("SELECT count(*) FROM t", [], |row| row.get(0)), Ok(1));
+        drop((connection, holder));
+        std::fs::remove_file(path).unwrap();
         Ok(())
     }
 

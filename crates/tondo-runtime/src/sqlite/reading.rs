@@ -10,7 +10,8 @@ pub(super) struct Shared {
     /// Before `db`, so it is let go first.
     open: Option<Box<Open>>,
     /// Behind a pointer, as an open statement refers to it while this value
-    /// is moved or borrowed whole. Nothing here borrows it as `&mut`.
+    /// is moved or borrowed whole. Nothing here borrows it as `&mut` while
+    /// one is open.
     db: Rc<Connection>,
 }
 
@@ -52,6 +53,12 @@ impl Shared {
     pub(super) fn alone(&mut self) -> &Connection {
         self.close();
         &self.db
+    }
+
+    /// The same, to change what the connection calls.
+    pub(super) fn alone_whole(&mut self) -> &mut Connection {
+        self.close();
+        Rc::get_mut(&mut self.db).expect("no read is open")
     }
 
     /// Whether no transaction is open, which an open read does not change.

@@ -7099,8 +7099,8 @@ Transacciones y migraciones:
   `transaction`, las operaciones siguientes y la transacción dan
   `ErrorKind.Other` con la sentencia que la terminó, y nada de lo que `work`
   escriba después queda. La terminan, en SQLite, `OR ROLLBACK`,
-  `RAISE(ROLLBACK)`, una escritura interrumpida, que deshace la transacción
-  entera aunque haya un savepoint abierto, o un error grave por el que SQLite
+  `RAISE(ROLLBACK)`, una escritura interrumpida cuando ya tiene su bloqueo, que
+  deshace la transacción entera aunque haya un savepoint abierto, o un error grave por el que SQLite
   puede deshacerla, como el disco lleno o un fallo de lectura o escritura; en MySQL,
   un interbloqueo o una sentencia de definición, también una que falla, y el
   error dice entonces que las definiciones van fuera de una transacción; y en
@@ -7148,7 +7148,7 @@ Drivers:
 
 - SQLite está en el runtime y ejecuta en los hilos del host, con claves
   ajenas activadas y una espera de cinco segundos a un bloqueo. Una
-  cancelación o un plazo que vence interrumpe la sentencia en curso, salvo
+  cancelación o un plazo que vence interrumpe la sentencia en curso, también
   mientras espera un bloqueo, y la conexión sigue en uso. No interrumpe las
   sentencias con las que `transaction` abre y termina una transacción o un
   savepoint, ni la de un `defer`, que solo detiene el plazo de un `within` en

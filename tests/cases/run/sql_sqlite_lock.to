@@ -1,0 +1,108 @@
+// A deadline or a cancel ends the wait of SQLite for a lock that another
+// connection has, however long it may wait: here an hour, set by the program.
+// The connection goes on, and so does its transaction, and none of these
+// statements was done.
+import std.console
+import std.fs
+import std.sql
+import std.tasks
+import std.time
+
+fn open(path: String): sql.Database ! sql.SqlError {
+    let db = sql.open("sqlite:{path}", connections: 1)?
+    // The locks are what is tested, not what outlives a crash of the system.
+    _ = db.execute("PRAGMA synchronous = OFF")?
+    _ = db.execute("PRAGMA busy_timeout = 3600000")?
+    db
+}
+
+/// Has the lock of the file until it is told to go on.
+fn holds(db: sql.Database, held: Sender[Unit], release: Receiver[Unit]): !sql.SqlError {
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (1)")?
+            _ = held.send(())
+            _ = release.receive()
+        },
+    )?
+}
+
+fn inserts(db: sql.Database, value: Int): sql.Done ! sql.SqlError {
+    db.execute("INSERT INTO t VALUES ({value})")?
+}
+
+/// Reads in a transaction until it is told to go on, so that no other
+/// connection commits.
+fn reads(db: sql.Database, held: Sender[Unit], release: Receiver[Unit]): !sql.SqlError {
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.queryOne[Int]("SELECT count(*) FROM t")?
+            _ = held.send(())
+            _ = release.receive()
+        },
+    )?
+}
+
+/// Waits until a write of the file waits for its readers, which refuses new
+/// ones.
+fn writing(path: String): !sql.SqlError {
+    // It only reads, so it syncs nothing.
+    let probe = sql.open("sqlite:{path}", connections: 1)?
+    _ = probe.execute("PRAGMA busy_timeout = 0")?
+    for probe.queryOne[Int]("SELECT count(*) FROM t").isOk() {
+        tasks.checkpoint()
+    }
+    probe.close()
+}
+
+fn main(): !(fs.FsError | sql.SqlError) {
+    let dir = fs.createTemporaryDirectory()?
+    defer {
+        _ = fs.remove(dir, recursive: true)
+    }
+    let path = "{dir}/lock.db"
+    let (one, other) = (open(path)?, open(path)?)
+    _ = one.execute("CREATE TABLE t (v INTEGER)")?
+    _ = other.execute("CREATE TEMP TABLE mine (v INTEGER)")?
+
+    // A write that has all but the last lock, for its commit.
+    let (reading, isRead) = channel[Unit](1)
+    let (leave, left) = channel[Unit](1)
+    let reader = spawn reads(one, reading, left)
+    _ = isRead.receive()
+    let job = spawn inserts(other, 2)
+    writing(path)?
+    job.cancel()
+    console.println("cancelled")
+    _ = leave.send(())
+    reader.wait()?
+
+    let (held, waits) = channel[Unit](1)
+    let (release, goes) = channel[Unit](1)
+    let holder = spawn holds(one, held, goes)
+    _ = waits.receive()
+    let late = within time.milliseconds(20) { inserts(other, 3) }
+    console.println("past its deadline: {late.isErr()}")
+
+    other.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO mine VALUES (4)")?
+            let cut = within time.milliseconds(20) { inserts(tx, 5) }
+            console.println("in a transaction: {cut.isErr()}")
+            _ = release.send(())
+            // It waits for the other to end.
+            _ = tx.execute("INSERT INTO t SELECT v FROM mine")?
+        },
+    )?
+    holder.wait()?
+    console.println("{one.query[Int]("SELECT v FROM t ORDER BY v")?}")
+    one.close()
+    other.close()
+}
+
+// expect-stdout: cancelled
+// expect-stdout: past its deadline: true
+// expect-stdout: in a transaction: true
+// expect-stdout: [1, 4]
+// expect-no-replay: a recorded run makes the host's calls on its one thread, where nothing interrupts them
+// expect-no-schedule: in an order of the tasks a statement runs to its end, which here waits for an hour
