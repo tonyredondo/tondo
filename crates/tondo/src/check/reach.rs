@@ -268,8 +268,13 @@ impl<'a> Checker<'a> {
             TyKind::Adt(_) => {
                 self.reach_method(DISPLAY, 0, ty, reach);
                 // A record or an enum that shows its parts shows them with
-                // theirs (language 19.6).
-                if self.impl_candidates(DISPLAY, ty).is_empty() {
+                // theirs (language 19.6), as one of a generic type does where an
+                // `impl` is for another instance alone.
+                let own = self.impl_candidates(DISPLAY, ty).into_iter().any(|at| {
+                    let (target, generics) = (self.impls[at].target, self.impls[at].generics.clone());
+                    self.types.matches(target, ty, &generics, &mut HashMap::new())
+                });
+                if !own {
                     reach.may_run(Runs::Parts(ty));
                     if reach.shown_parts.insert(ty)
                         && let Some(parts) = self.displayed_parts(ty)

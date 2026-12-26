@@ -7421,6 +7421,14 @@ impl Iterator[Int] for Turns {
 
 pub type Holds = { inner: Count }
 
+pub type Box[T] = { item: T }
+
+impl Display for Box[Int] {
+    fn display(self): String { \"number\" }
+}
+
+pub fn shows[T: Display](item: T): String { \"{Box { item }}\" }
+
 pub const Act: fn(Count) = twice
 
 pub const Acts: Array[fn(Count)] = [twice]
@@ -7490,6 +7498,18 @@ test shownInRecord {
     assert(count.cell.get() == 2)
 }
 
+test shownInBox {
+    let count = made()
+    _ = \"{Box { item: count }}\"
+    assert(count.cell.get() == 2)
+}
+
+test shownInGenericBox {
+    let count = made()
+    _ = shows(count)
+    assert(count.cell.get() == 2)
+}
+
 test shownInUnion {
     let count = made()
     let either: Count | Int = count
@@ -7556,7 +7576,10 @@ suite started {
 
 suite quiet {
     let count = made()
-    test startsNone { assert(count.cell.get() == 0) }
+    test startsNone {
+        assert(count.cell.get() == 0)
+        assert(\"{Box { item: 1 }}\" == \"number\")
+    }
     test startsOne {
         twice(count)
         assert(count.cell.get() == 2)

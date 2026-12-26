@@ -1,0 +1,26 @@
+// An `impl Display` for one instance of a generic type leaves the others to
+// show their parts, with the `Display` of a part that the standard library
+// declares: beside such an `impl` it was not checked, and compiling the program
+// ended in a panic.
+
+import std.console
+
+type Box[T] = { item: T }
+
+impl Display for Box[Int] {
+    fn display(self): String { "number" }
+}
+
+fn shows[T: Display](item: T): String { "{some(Box { item })}" }
+
+fn main() {
+    console.println("{Box { item: 1 }}")
+    console.println("{Box { item: 1..3 }}")
+    console.println("{[Box { item: "text" }]}")
+    console.println(shows(4..=5))
+}
+
+// expect-stdout: number
+// expect-stdout: Box { item: 1..3 }
+// expect-stdout: [Box { item: text }]
+// expect-stdout: some(Box { item: 4..=5 })
