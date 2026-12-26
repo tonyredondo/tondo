@@ -269,8 +269,18 @@ fn settingsOf(url: String, port: Int): Settings ! SqlError {
             ("sslrootcert", "sslmode=disable")
         }
         options: parsed
-        opening: Opening { place, until: netNative.clock() + __time.seconds(10).nanoseconds() }
+        opening: Opening { place, until: untilAfter(__time.seconds(10)) }
     }
+}
+
+/// By the clock of the network's timeouts.
+fn untilAfter(time: __time.Duration): Int {
+    netNative.clock() + time.nanoseconds()
+}
+
+/// The settings for another connection to the server, which has `time` in all.
+fn Settings.renewed(self, time: __time.Duration): Settings {
+    self with { opening: self.opening with { until: untilAfter(time) } }
 }
 
 /// The database's name and host in a URL.

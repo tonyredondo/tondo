@@ -1376,6 +1376,37 @@ test aDeadlineEndsRowsThatNeverPause {
     stopped(within limit { second.query[Int]("CALL n").isOk() })
 }
 
+/// Answers one statement, and then nothing more, to any connection.
+fn silent(listener: net.Listener, asked: sync.Atomic[Bool]): !net.NetError {
+    let ready = message('Z', bytes([73]))
+    let stream = listener.accept()?
+    _ = stream.read()?
+    let key = message('K', bytes([0, 0, 0, 1, 0, 0, 0, 2]))
+    stream.writeBytes(message('R', bytes([0, 0, 0, 0])).concat(key).concat(ready))?
+    _ = stream.read()?
+    stream.writeBytes(message('C', "DO\0".bytes()).concat(ready))?
+    let other = listener.accept()?
+    asked.store(true)
+    _ = other.readAll()?
+    _ = stream.readAll()?
+    listener.close()
+}
+
+test aSilentServerIsAskedToStopForASecond {
+    let listener = net.listen("127.0.0.1", 0)?
+    let port = listener.address().port
+    let asked = sync.Atomic(false)
+    _ = spawn detached silent(listener, asked)
+    let db = sql.open("postgres://ada@127.0.0.1:{port}/app?sslmode=disable", connections: 1)?
+    _ = db.execute("FIRST")?
+    let began = time.now()
+    stopped(within time.milliseconds(300) { db.execute("SECOND").isOk() })
+    // Time is what is under test: a second more, and not the five of a cleanup.
+    let spent = began.elapsed()
+    assert(spent < time.seconds(4), "{spent}")
+    assert(asked.load(), "the server was not asked to stop it")
+}
+
 /// Its five seconds are real, as the rows leave the clock no pause.
 test rowsThatNeverPauseAreLeft {
     leaves(served("mysql", mysql)?)?
@@ -1388,7 +1419,12 @@ fn a_read_is_left_in_five_seconds() {
         "sql-leaving",
         LEAVING,
         &[],
-        &["fiveSecondsForNextAndClose", "aDeadlineEndsRowsThatNeverPause", "rowsThatNeverPauseAreLeft"],
+        &[
+            "fiveSecondsForNextAndClose",
+            "aDeadlineEndsRowsThatNeverPause",
+            "aSilentServerIsAskedToStopForASecond",
+            "rowsThatNeverPauseAreLeft",
+        ],
     );
 }
 
@@ -2068,6 +2104,74 @@ infinity | infinity | infinity
 [infinity, 0044-03-15 00:00:00 BC, 9999-12-31T00:00:00Z]
 ";
 
+/// A statement that a cancel or a deadline cut ends in the server too, which
+/// would go on with it for an hour, and lets go of what its transaction held.
+const STOPS: &str = r#"
+import std.env
+import std.sql
+import std.time
+
+/// Waits until the server runs, or no longer runs, a statement with `mark`.
+fn until(db: sql.Database, mark: String, running: Bool): !sql.SqlError {
+    for {
+        let count = db.queryOne[Int](
+            "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid() AND query LIKE {"%{mark}%"}",
+        )?
+        if (count > 0) == running {
+            return
+        }
+        time.sleep(time.milliseconds(5))
+    }
+}
+
+fn ended(db: sql.Database, mark: String) {
+    // A cap for a server that goes on.
+    match within time.minutes(2) { until(db, mark, false).isOk() } {
+        ok(asked) => assert(asked, "the server did not answer")
+        err(_) => panic("the server goes on with `{mark}`")
+    }
+}
+
+fn reads(db: sql.Database): !sql.SqlError {
+    for row in db.rows[String]("SELECT pg_sleep(n * 3600)::text /* by rows */ FROM generate_series(0, 1) AS n")? {
+        _ = row?
+    }
+}
+
+fn main(): !sql.SqlError {
+    let url = env.get("DATABASE_URL") ?? ""
+    let (db, watch) = (sql.open(url)?, sql.open(url)?)
+    _ = watch.execute("DROP TABLE IF EXISTS stops")?
+    _ = watch.execute("CREATE TABLE stops (v INT)")?
+    _ = watch.execute("INSERT INTO stops VALUES (1)")?
+
+    let job = spawn db.transaction((tx): !sql.SqlError {
+        _ = tx.execute("UPDATE stops SET v = 2")?
+        _ = tx.execute("SELECT pg_sleep(3600) /* by execute */")?
+    })
+    until(watch, "by execute", true)?
+    job.cancel()
+    ended(watch, "by execute")
+    // The row is free, with what it had.
+    assert(watch.execute("UPDATE stops SET v = v + 10")?.affected == 1)
+    assert(watch.queryOne[Int]("SELECT v FROM stops")? == 11)
+
+    let query = spawn db.query[String]("SELECT pg_sleep(3600)::text /* by query */")
+    until(watch, "by query", true)?
+    query.cancel()
+    ended(watch, "by query")
+
+    // Time is what is under test: a deadline cuts it.
+    assert((within time.seconds(1) { reads(db).isOk() }).isErr())
+    ended(watch, "by rows")
+
+    assert(db.queryOne[Int]("SELECT 7")? == 7)
+    _ = watch.execute("DROP TABLE stops")?
+    db.close()
+    watch.close()
+}
+"#;
+
 #[test]
 fn postgres() {
     check("postgres", "TONDO_TEST_POSTGRES", PROGRAM, EXPECTED);
@@ -2075,6 +2179,7 @@ fn postgres() {
     check("postgres-fails", "TONDO_TEST_POSTGRES", FAILS, "");
     check("postgres-rows", "TONDO_TEST_POSTGRES", ROWS, ROWS_GIVEN);
     check("postgres-times", "TONDO_TEST_POSTGRES", TIMES, TIMES_READ);
+    check("postgres-stops", "TONDO_TEST_POSTGRES", STOPS, "");
 }
 
 #[test]

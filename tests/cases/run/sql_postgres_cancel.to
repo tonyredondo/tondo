@@ -1,0 +1,286 @@
+// A cancel or a deadline that cuts a statement of PostgreSQL drops its
+// connection and asks the server, from another one and with the key it gave,
+// to stop the statement: before the first connection ends, and never for a
+// statement that ended, a loop that was left or a server that went away.
+import std.net
+import std.sql
+import std.sync
+import std.time
+
+type Server = {
+    listener: net.Listener
+    // What the server got, with the number of its connection.
+    log: sync.Mutex[Array[String]]
+    // Whether it gives the key that asks it to stop a statement.
+    keyed: Bool
+    // Told as a statement goes on without an answer.
+    waited: fn()
+}
+
+// A statement that never ends. As PostgreSQL, which reads no other message
+// while one runs, it leaves what comes without an answer.
+fn Server.runs(self, stream: net.Stream) {
+    (self.waited)()
+    for take(stream, 1).isSome() {}
+}
+
+fn number(value: Int, count: Int): Array[Byte] {
+    var out: Array[Byte] = []
+    for index in 0..count {
+        out.push(Byte(UInt8.wrapping(value >> ((count - 1 - index) * 8))))
+    }
+    out
+}
+
+fn message(kind: Char, body: Array[Byte]): Array[Byte] {
+    number(kind.code(), 1).concat(number(body.length() + 4, 4)).concat(body)
+}
+
+// The next `count` bytes, or none as the client goes.
+fn take(stream: net.Stream, count: Int): Array[Byte]? {
+    var out: Array[Byte] = []
+    for out.length() < count {
+        match stream.read(count - out.length()) {
+            ok(some(bytes)) => out.extend(bytes)
+            _ => return none
+        }
+    }
+    out
+}
+
+fn lengthOf(head: Array[Byte]): Int {
+    var length = 0
+    for byte in head {
+        length = length * 256 + Int(byte)
+    }
+    length
+}
+
+fn textOf(bytes: Array[Byte]): String {
+    String.fromBytes(bytes) ?? "?"
+}
+
+// The next message, or none as the client goes.
+fn received(stream: net.Stream): (Char, Array[Byte])? {
+    let head = take(stream, 5)?
+    let body = take(stream, lengthOf(head.slice(1, 5) ?? []) - 4)?
+    (textOf([head[0]]).get(0) ?? '?', body)
+}
+
+fn serve(server: Server, stream: net.Stream, connection: Int): !net.NetError {
+    let say = (what: String) { server.log.update(all => all.push("{connection}: {what}")) }
+    let startup = take(stream, lengthOf(take(stream, 4) ?? []) - 4) ?? []
+    if startup.length() == 12 and lengthOf(startup.slice(0, 4) ?? []) == 80877102 {
+        let process = lengthOf(startup.slice(4, 8) ?? [])
+        say("stop {process} {textOf(startup.slice(8, 12) ?? [])}")
+        return
+    }
+    let ready = message('Z', "I".bytes())
+    let key = number(connection, 4).concat("KEY{connection}".bytes())
+    let given = if server.keyed { message('K', key) } else { [] }
+    stream.writeBytes(message('R', number(0, 4)).concat(given).concat(ready))?
+    let row = message('D', number(1, 2).concat(number(1, 4)).concat("7".bytes()))
+    // How many rows the query under way gives before it stops answering.
+    var rows = 0
+    for {
+        let (kind, body) = match received(stream) {
+            some(found) => found
+            none => {
+                say("gone")
+                return
+            }
+        }
+        match kind {
+            'X' => {
+                say("end")
+                return
+            }
+            'Q' => {
+                let text = textOf(body.slice(0, body.length() - 1) ?? [])
+                say(text)
+                match text {
+                    "WAITS" => server.runs(stream)
+                    "LOST" => return
+                    _ => stream.writeBytes(message('C', "DO\0".bytes()).concat(ready))?
+                }
+            }
+            'P' => {
+                let text = textOf(body)
+                rows = if text.contains("SLOW") { 1 } else { 1000 }
+            }
+            // The end of a Parse, with a column `n` of text, or of a portal.
+            'D' => {
+                let column = number(1, 2)
+                    .concat("n\0".bytes())
+                    .concat(number(0, 6))
+                    .concat(number(25, 4))
+                    .concat(number(-1, 2))
+                    .concat(number(-1, 4))
+                    .concat(number(0, 2))
+                stream.writeBytes(
+                    message('1', []).concat(message('t', number(0, 2))).concat(message('T', column)),
+                )?
+            }
+            'B' => {
+                say("query")
+                stream.writeBytes(message('2', []))?
+            }
+            'C' => {
+                say("close")
+                stream.writeBytes(message('3', []))?
+            }
+            'E' => if rows > 0 {
+                rows -= 1
+                stream.writeBytes(row.concat(message('s', [])))?
+            } else {
+                server.runs(stream)
+            }
+            'S' => stream.writeBytes(ready)?
+            _ => {}
+        }
+    }
+}
+
+fn accepts(server: Server) {
+    var served = Group[!net.NetError]()
+    var connection = 0
+    for {
+        match server.listener.accept() {
+            ok(stream) => {
+                connection += 1
+                served.add(spawn serve(server, stream, connection))
+            }
+            err(_) => break
+        }
+    }
+    _ = served.wait()
+}
+
+// What a server got from `work`, which is told of each statement that waits.
+fn got(
+    work: fn(sql.Database, Receiver[Unit]),
+    keyed: Bool = true,
+): Array[String] ! (net.NetError | sql.SqlError) {
+    let (waiting, told) = channel[Unit](8)
+    let nothing: Array[String] = []
+    let teller = sync.Mutex(waiting)
+    let server = Server {
+        listener: net.listen("127.0.0.1", 0)?
+        log: sync.Mutex(nothing)
+        keyed
+        waited: () => teller.update(
+            (one) {
+                _ = one.send(())
+            },
+        )
+    }
+    let accepting = spawn accepts(server)
+    let port = server.listener.address().port
+    let db = sql.open("postgres://ada@127.0.0.1:{port}/app?sslmode=disable", connections: 1)?
+    work(db, told)
+    db.close()
+    server.listener.close()
+    accepting.wait()
+    server.log.get()
+}
+
+fn reads(db: sql.Database, query: String, leaves: Bool) {
+    match db.rows[String](sql.raw(query)) {
+        ok(rows) => for row in rows {
+            assert(row == ok("7"), "{row}")
+            if leaves {
+                break
+            }
+        }
+        err(error) => panic("{error}")
+    }
+}
+
+fn main(): !(net.NetError | sql.SqlError) {
+    let cancelled =
+        got(
+            (db, told) {
+                let job = spawn db.execute("WAITS")
+                _ = told.receive()
+                job.cancel()
+            },
+        )?
+    assert(cancelled == ["1: WAITS", "2: stop 1 KEY1", "1: gone"], "{cancelled}")
+
+    // With no key there is nothing to ask with.
+    let keyless =
+        got(
+            (db, told) {
+                let job = spawn db.execute("WAITS")
+                _ = told.receive()
+                job.cancel()
+            },
+            keyed: false,
+        )?
+    assert(keyless == ["1: WAITS", "1: gone"], "{keyless}")
+
+    let transaction =
+        got(
+            (db, told) {
+                let job =
+                    spawn db.transaction(
+                        (tx): !sql.SqlError {
+                            _ = tx.execute("WAITS")?
+                        },
+                    )
+                _ = told.receive()
+                job.cancel()
+            },
+        )?
+    assert(transaction == ["1: BEGIN", "1: WAITS", "2: stop 1 KEY1", "1: gone"], "{transaction}")
+
+    // The deadline is far enough for the statement to reach the server.
+    let late =
+        got(
+            (db, _) {
+                _ = db.execute("FIRST")
+                assert((within time.milliseconds(500) { db.execute("WAITS").isOk() }).isErr())
+            },
+        )?
+    assert(late == ["1: FIRST", "1: WAITS", "2: stop 1 KEY1", "1: gone"], "{late}")
+
+    // Between two rows of a query too.
+    let rows =
+        got(
+            (db, told) {
+                let job = spawn reads(db, "SELECT n FROM SLOW", false)
+                _ = told.receive()
+                job.cancel()
+            },
+        )?
+    assert(rows == ["1: query", "2: stop 1 KEY1", "1: gone"], "{rows}")
+
+    // A loop that was left closes its portal, and the connection goes on.
+    let left =
+        got(
+            (db, _) {
+                reads(db, "SELECT n", true)
+                _ = db.execute("AFTER")
+            },
+        )?
+    assert(left == ["1: query", "1: close", "1: AFTER", "1: end"], "{left}")
+
+    // One that is left while the server looks for the next row waits for it as
+    // long as a cleanup may, and is then stopped.
+    let busy =
+        got(
+            (db, told) {
+                for row in db.rows[String]("SELECT n FROM SLOW") ?? panic("no rows") {
+                    assert(row == ok("7"), "{row}")
+                    _ = told.receive()
+                    break
+                }
+            },
+        )?
+    assert(busy == ["1: query", "2: stop 1 KEY1", "1: gone"], "{busy}")
+
+    let lost = got((db, _) => assert(db.execute("LOST").isErr()))?
+    assert(lost == ["1: LOST"], "{lost}")
+}
+
+// expect-exit: 0

@@ -3,6 +3,7 @@
 import std.crypto as __crypto
 import std.encoding as __encoding
 import std.hash as __hash
+import std.net as __net
 import std.random as __random
 import std.sync as __sync
 import std.tasks as __tasks
@@ -31,6 +32,9 @@ type Postgres = {
     freed: __sync.Mutex[Array[String]]
     idle: __sync.Mutex[Bool]
     ended: __sync.Atomic[Bool]
+    /// Whether a statement was given to the server and neither answered nor
+    /// failed, as one that a cancel or a deadline cut.
+    halfway: __sync.Atomic[Bool]
 }
 
 /// A statement the server prepared: its name, the types of its parameters
@@ -53,15 +57,15 @@ const KeptStatements: Int = 512
 fn connectPostgres(url: String): Connection ! SqlError {
     let settings = settingsOf(url, 5432)?
     let plain = reached(settings)?
+    let server = plain.remoteAddress()
     var stream = plain
     var exposed = settings.exposed(plain)
+    var sealed = false
     if tlsWanted(settings, plain) {
-        // SSLRequest, 1234 5679, which the server answers with `S` or `N`.
-        let asking = Wire.of(plain, settings.opening)
-        asking.send(bigEndianBytes(8, 4).concat(bigEndianBytes(80877103, 4)))?
-        if asking.take(1)? == [Byte(UInt8.wrapping('S'.code()))] {
+        if offersTls(plain, settings)? {
             stream = upgraded(plain, settings)?
             exposed = none
+            sealed = true
         } else if settings.tls == "require" {
             fail settings.unoffered("sslmode=require")
         }
@@ -73,9 +77,10 @@ fn connectPostgres(url: String): Connection ! SqlError {
         freed: __sync.Mutex(names)
         idle: __sync.Mutex(true)
         ended: __sync.Atomic(false)
+        halfway: __sync.Atomic(false)
     }
-    match session.start(settings, exposed) {
-        ok(_) => {}
+    let key = match session.start(settings, exposed) {
+        ok(key) => key
         err(error) => {
             session.wire.close()
             fail error
@@ -83,15 +88,88 @@ fn connectPostgres(url: String): Connection ! SqlError {
     }
     session = session with { wire: session.wire.opened() }
     Connection {
-        run: (statement): Outcome ! SqlError { session.run(statement)? }
+        run: (statement): Outcome ! SqlError {
+            session.halfway.store(true)
+            let outcome = session.run(statement)
+            session.halfway.store(false)
+            outcome?
+        }
         close: () {
             defer session.wire.close()
-            _ = session.wire.send(framed('X', []))
+            // A server that gave no key has nothing to be asked with.
+            if session.halfway.load() and not key.isEmpty() {
+                _ = stopStatement(server, settings, sealed, key)
+            } else {
+                _ = session.wire.send(framed('X', []))
+            }
         }
-        rows: (statement): Cursor ! SqlError { session.rows(statement)? }
+        rows: (statement): Cursor ! SqlError {
+            session.halfway.store(true)
+            let opened = session.rows(statement)
+            session.halfway.store(opened.isOk())
+            let cursor = opened?
+            cursor with {
+                next: (): Array[Array[Value]] ! SqlError {
+                    let rows = (cursor.next)()
+                    // The connection failed by itself.
+                    if rows.err().map(error => error.kind == ErrorKind.Connection) ?? false {
+                        session.halfway.store(false)
+                    }
+                    rows?
+                }
+                close: (): !SqlError {
+                    let closed = (cursor.close)()
+                    let broke = closed.err().map(error => error.kind == ErrorKind.Connection)
+                    if not (broke ?? false) {
+                        session.halfway.store(false)
+                    }
+                    closed?
+                }
+            }
+        }
         left: () => session.left()
         holds: () => not session.idle.get()
     }
+}
+
+/// Whether the server offers TLS: SSLRequest, 1234 5679, which it answers with
+/// `S` or `N`.
+fn offersTls(plain: __net.Stream, settings: Settings): Bool ! SqlError {
+    let asking = Wire.of(plain, settings.opening)
+    asking.send(bigEndianBytes(8, 4).concat(bigEndianBytes(80877103, 4)))?
+    asking.take(1)? == [Byte(UInt8.wrapping('S'.code()))]
+}
+
+/// Asks the server to stop the statement of a connection that is dropped, by a
+/// CancelRequest, 1234 5678, with the `key` that it gave. It goes in another
+/// connection to where that one was, over TLS if that one was, and the server
+/// answers by closing it. A statement that ended meanwhile is no other's: the
+/// connection of the key runs nothing more. Who asked with a deadline waits for
+/// it, and the connection's place in the pool too, so all of it has one second:
+/// a server that is gone answers nothing.
+fn stopStatement(
+    server: __net.Address,
+    settings: Settings,
+    sealed: Bool,
+    key: Array[Byte],
+): !SqlError {
+    let again = settings.renewed(__time.seconds(1))
+    let plain = match __net.connect(server.ip, server.port, timeout: again.opening.left()?) {
+        ok(stream) => stream
+        err(error) => fail again.opening.failed(error)
+    }
+    var wire = Wire.of(plain, again.opening)
+    defer wire.close()
+    if sealed {
+        // The key is not sent in clear where it came sealed.
+        if not offersTls(plain, again)? {
+            return
+        }
+        wire = Wire.of(upgraded(plain, again)?, again.opening)
+    }
+    let request = bigEndianBytes(key.length() + 8, 4).concat(bigEndianBytes(80877102, 4))
+    wire.send(request.concat(key))?
+    _ = wire.take(1)
 }
 
 /// What the last statement did to the transaction. The server says after
@@ -122,8 +200,9 @@ fn Postgres.next(self): (Char, Array[Byte]) ! SqlError {
 }
 
 /// The startup and the authentication, by password, MD5 or SCRAM-SHA-256. The
-/// password itself is not sent where it is `exposed`.
-fn Postgres.start(self, settings: Settings, exposed: SqlError?): !SqlError {
+/// password itself is not sent where it is `exposed`. Gives the number of the
+/// server's process and its secret, which ask it to stop a statement.
+fn Postgres.start(self, settings: Settings, exposed: SqlError?): Array[Byte] ! SqlError {
     var startup = bigEndianBytes(196608, 4)
     var named = [
         ("user", settings.user),
@@ -147,6 +226,7 @@ fn Postgres.start(self, settings: Settings, exposed: SqlError?): !SqlError {
     // SCRAM is of both sides (RFC 5802): once it began, nothing opens before
     // the server showed that it knows the password too.
     var proven = true
+    var key: Array[Byte] = []
     for {
         let (kind, body) = self.next()?
         match kind {
@@ -205,8 +285,9 @@ fn Postgres.start(self, settings: Settings, exposed: SqlError?): !SqlError {
                 )
             }
             'E' => fail postgresError(body, connecting: true)
+            'K' => key = body
             'Z' if not proven => fail unproven()
-            'Z' => return
+            'Z' => return key
             _ => {}
         }
     }

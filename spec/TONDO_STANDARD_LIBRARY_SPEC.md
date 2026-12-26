@@ -7165,6 +7165,10 @@ Drivers:
   bytes, y las columnas en binario para los tipos que el driver lee. En
   PostgreSQL, una sentencia guardada cuya tabla cambió se prepara de nuevo una
   vez, fuera de una transacción.
+- En PostgreSQL, si una cancelación o un plazo corta una sentencia a medias, el
+  driver descarta la conexión y pide al servidor, desde otra, que detenga la
+  sentencia. En MySQL, el servidor la termina. En los dos, el resultado de una
+  escritura cortada así es incierto.
 - TLS: `sslmode` en PostgreSQL y `ssl-mode` en MySQL valen `disable`
   (`disabled`), `prefer` (`preferred`, por defecto) o `require`
   (`required`, y `verify-ca` y `verify-full`); con `sslrootcert` (`ssl-ca`)

@@ -22936,3 +22936,58 @@ the `defer` written there is registered. None of those programs lost anything th
   loop of 200,000 `json.parse` in a `recover` takes 874 million instructions with it and
   without it, and 993 to 995 million, against 993, while a cancelled task keeps every
   check asking.
+
+
+## With no `HOME`, the cache is a directory of the user's alone
+
+Where neither `XDG_CACHE_HOME` nor `HOME` gives a whole path the cache was
+`/tmp/tondo`, in a directory where every user writes: another could make it first, and
+`tondo run` ran the build that it found there.
+
+- **There the cache is the user's alone**, `tondo-cache-<uid>` in the temporary
+  directory, made with mode 700. One that is a link, another user's, or that others
+  may read or write is passed over for `tondo-cache-<uid>-1`, and so on: a build is
+  made again, and none of another's is run. After a hundred names, or where the
+  directory cannot be made or kept to its user, there is no cache, which is said with
+  what to set, and nothing is written or run.
+- **One file finds it, for `tondo` and for the runtime's dumps**
+  (`tondo-runtime/src/user_cache.rs`), and the check is that of the directory of the
+  tools' sockets. A program reads what the environment says as it starts, as before.
+- **The build of the runtime shares nothing there**: with no variable that gives a
+  whole path it has no shared directory, as before.
+- What was in `/tmp/tondo` is built again; nothing takes that directory away, as it
+  may not be the user's.
+
+Refused: a name of chance for each command, which leaves a directory at each and lets
+the runtime's dumps go where `tondo` does not look; and to fail where there is no
+`HOME`, as in a container, which would run nothing. A cache that a variable
+names is taken as it is: who sets it says whose it is.
+
+## PostgreSQL is asked to stop a statement that was cut
+
+Decision 564. A cancel or a deadline that cut a statement of PostgreSQL dropped the
+connection, and the server went on with it, with the locks of its transaction: an
+`UPDATE` of a row that one of them had waited 20 s more. As the pool drops such a
+connection, the driver now sends a `CancelRequest` from another one, with the number and
+the secret that the server gave as it opened, and waits for the server to close it
+(`stopStatement` in `postgres.to`).
+
+- **Only for a statement half-way**: given to the server, and neither answered nor
+  failed. A loop over `rows` that was left closes its portal, and its connection goes
+  on, so a write that was left early stays whole. Where the server still looks for the
+  next row after the five seconds of that close, it is stopped as one that was cut.
+- **It goes where the connection went**, to its address and not to its name, which may
+  lead to another server, and before that connection is closed: the server's process is
+  still there, so its number cannot be another's.
+- **Over TLS where the connection had it**, and to a server that no longer offers it
+  nothing is sent, as the secret would go in clear.
+- **In one second in all**, to connect, agree on TLS, ask and close. A server that is gone
+  answers nothing, and who gave a deadline waits that much more, with the connection's
+  place in the pool. What fails there is not told: the statement was cut already, and what it did is uncertain either way.
+
+A request that arrives before the server read the statement stops nothing, as the
+protocol has it, and the server ends that statement as before.
+
+MySQL has `KILL QUERY` for it, from a connection that has to authenticate and that a proxy
+may take to another server, where the number is of somebody else's: it stays in
+[pending](pending.md).
