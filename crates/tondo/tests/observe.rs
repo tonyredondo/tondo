@@ -9238,18 +9238,109 @@ fn a_trace_takes_a_ctrl_c_as_it_writes_and_for_a_program_that_stands() {
     let errors = BufReader::new(tool.stderr.take().unwrap()).lines();
     let (tells, told) = std::sync::mpsc::channel();
     std::thread::spawn(move || errors.map_while(Result::ok).try_for_each(|line| tells.send(line)));
-    if !told.recv_timeout(common::CAP).is_ok_and(|line| line.contains("the program does not answer")) {
+    if !told.recv_timeout(common::CAP).is_ok_and(|line| line.contains("the program has not answered yet")) {
         unsafe {
             libc::kill(program, libc::SIGKILL);
             libc::kill(tool.id() as i32, libc::SIGKILL);
         }
-        panic!("the tool did not say that the program does not answer");
+        panic!("the tool did not say that the program has not answered");
     }
     unsafe { libc::kill(tool.id() as i32, libc::SIGINT) };
     let ran = common::ended(tool, "a trace of a program that stands");
     let said: Vec<String> = told.iter().collect();
     assert!(ran.status.success() && said.iter().any(|line| line.contains("stands.json")), "{}: {said:?}", ran.status);
     soon("the end of the program that stood", || ended(program));
+}
+
+/// `program`, given to a command of `tondo` in a directory of its own: the
+/// tool, what it writes for the program, whose first line came, that line and
+/// the program's process.
+fn begun(name: &str, command: &[&str], program: &str) -> (std::process::Child, impl BufRead + use<>, String, i32) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.to"), program).unwrap();
+    let mut tool = common::command(env!("CARGO_BIN_EXE_tondo"));
+    tool.args(command).args(["--output", "of", "--", "main.to"]).current_dir(&dir).stdin(Stdio::null());
+    let mut tool = tool.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut output = BufReader::new(tool.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    let started = children(tool.id())[0];
+    (tool, output, line.trim().to_string(), started)
+}
+
+fn signal(process: i32, signal: i32) {
+    unsafe { libc::kill(process, signal) };
+}
+
+/// A profile of memory asks the program for it before it stops it. Of one that
+/// stands, it says that it did not answer, and not that it ended.
+#[test]
+fn a_profile_of_memory_says_that_a_program_that_stands_did_not_answer() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let (mut tool, _output, _, program) = begun("memory-stands", &["profile", "--memory"], ENDLESS);
+    signal(program, libc::SIGSTOP);
+    signal(tool.id() as i32, libc::SIGINT);
+    let mut errors = BufReader::new(tool.stderr.take().unwrap());
+    let mut said = String::new();
+    while !said.contains("the program has not answered yet") {
+        assert!(errors.read_line(&mut said).unwrap() > 0, "{said}");
+    }
+    signal(tool.id() as i32, libc::SIGINT);
+    errors.read_to_string(&mut said).unwrap();
+    assert!(!common::ended(tool, "a profile of a program that stands").status.success(), "{said}");
+    assert!(said.contains("the program did not answer when it was asked for its memory"), "{said}");
+    soon("the end of the program that stood", || ended(program));
+}
+
+/// What a trace says where nobody reads it does not end it: it would leave the
+/// program that it started, which here goes on at the hangup that the system
+/// sends to one that is stopped as its tool ends.
+#[test]
+fn a_trace_that_nobody_reads_ends_its_program() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let listens = "import std.console\nimport std.process\n\nfn main() {\n    \
+        let hangups = process.signals(process.Signal.Hangup)\n    console.println(\"listens\")\n    \
+        for _ in hangups {}\n}\n";
+    let (mut tool, _output, _, program) = begun("trace-unread", &["trace"], listens);
+    drop(tool.stderr.take());
+    signal(program, libc::SIGSTOP);
+    // Nobody hears when it says that one more ends it, two seconds after the
+    // first: one comes every three until it ends.
+    let sent = std::cell::Cell::new(None::<Instant>);
+    soon("the end of the tool", || {
+        if sent.get().is_none_or(|sent| sent.elapsed() > Duration::from_secs(3)) {
+            signal(tool.id() as i32, libc::SIGINT);
+            sent.set(Some(Instant::now()));
+        }
+        ended(tool.id() as i32)
+    });
+    let left = !ended(program);
+    signal(program, libc::SIGKILL);
+    let _ = tool.wait();
+    assert!(!left, "the program was left");
+}
+
+/// A Ctrl-C to a trace ends what its program started, too.
+#[test]
+fn a_trace_that_is_stopped_ends_what_its_program_started() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let parent = "import std.console\nimport std.process\n\nfn main(): !process.ProcessError {\n    \
+        let child = process.command(\"sleep\", \"900\").start()?\n    console.println(\"{child.id()}\")\n    \
+        _ = child.wait()?\n}\n";
+    let (tool, _output, child, _) = begun("trace-parent", &["trace"], parent);
+    signal(tool.id() as i32, libc::SIGINT);
+    let ran = common::ended(tool, "a trace of a program with a child");
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let child = child.parse().unwrap();
+    soon("the end of the program's child", || ended(child));
 }
 
 /// An editor that leaves as the adapter waits for a program to start has its

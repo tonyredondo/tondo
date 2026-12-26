@@ -66,6 +66,22 @@ impl Program {
         Ok(Program { pid, reader: BufReader::new(stream.try_clone()?), writer: stream })
     }
 
+    /// The program's answer to `request`, as long as it takes, unless `wait`
+    /// ends first.
+    fn answer(&mut self, request: &str, wait: &mut Wait) -> Option<Value> {
+        self.reader.get_ref().set_read_timeout(Some(LISTENS)).ok()?;
+        writeln!(self.writer, "{request}").ok()?;
+        let mut line = Vec::new();
+        while !wait.over() {
+            match self.reader.read_until(b'\n', &mut line) {
+                Ok(read) => return serde_json::from_slice(&line).ok().filter(|_| read > 0),
+                Err(e) if silent(&e) => wait.silence(),
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
     /// The program's answer to `request`, or why there is none.
     pub(crate) fn ask(&mut self, request: &str) -> Result<Value, String> {
         let (pid, word) = (self.pid, request.split(' ').next().unwrap_or(request));
@@ -508,6 +524,50 @@ extern "C" fn interrupted_at_the_end(signal: i32) {
     crate::debug::kill_owned();
 }
 
+/// How long one read of a program's answers waits, between two looks at
+/// whether a Ctrl-C came.
+const LISTENS: Duration = Duration::from_millis(200);
+
+/// Whether a read ended with nothing in its time.
+fn silent(error: &std::io::Error) -> bool {
+    matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+}
+
+/// The wait for a program that was asked to stop, which one that is stopped,
+/// or stuck, never answers: after two seconds with nothing from it that is
+/// said, and one more Ctrl-C ends the wait.
+#[derive(Default)]
+struct Wait {
+    /// How many reads in a row had nothing.
+    silent: u32,
+    /// How many times Ctrl-C had come when that was said.
+    told: Option<u32>,
+}
+
+impl Wait {
+    fn over(&self) -> bool {
+        self.told.is_some_and(|told| INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) > told)
+    }
+
+    fn silence(&mut self) {
+        self.silent += 1;
+        if self.silent == 10 {
+            self.told = Some(INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst));
+            say("tondo: the program has not answered yet: Ctrl-C ends the wait for it, with what came until now\n");
+        }
+    }
+}
+
+/// Writes to the error output, which nobody may read any more: that neither
+/// ends this process, which would leave the program it started, nor matters.
+fn say(text: &str) {
+    unsafe {
+        let before = libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        let _ = std::io::stderr().write_all(text.as_bytes());
+        libc::signal(libc::SIGPIPE, before);
+    }
+}
+
 /// Has a program record what it does for this trace: its `info`, and its
 /// answer.
 fn begin(program: &mut Program, instructions: bool) -> Result<(Value, Value), String> {
@@ -549,6 +609,8 @@ pub(crate) struct Recorded {
     pub(crate) sampled: Option<Value>,
     /// Whether the program ended while it was recorded.
     pub(crate) exited: bool,
+    /// Whether a Ctrl-C ended the wait for a program that did not answer.
+    pub(crate) left: bool,
 }
 
 /// Records what a program does until it ends, `duration` passes or
@@ -608,33 +670,29 @@ pub(crate) fn record(
     let mut child = running.and_then(crate::debug::Running::child);
     unsafe { libc::signal(libc::SIGINT, interrupted as *const () as libc::sighandler_t) };
     let mut recording = Recording { clock: reply["clock"].as_u64().unwrap_or(0), ..Recording::default() };
-    let _ = program.reader.get_ref().set_read_timeout(Some(Duration::from_millis(200)));
+    let _ = program.reader.get_ref().set_read_timeout(Some(LISTENS));
     let started_at = std::time::Instant::now();
     let mut stopping = false;
     let mut asked = None;
     let mut sampled = None;
     let mut exited = false;
     let mut line = String::new();
-    // How many reads in a row had no answer once it was asked to stop, and how
-    // many times Ctrl-C had come when that was told.
-    let (mut silent, mut told) = (0, None);
-    loop {
+    // One for both that it is asked, `ask` and the stop.
+    let mut wait = Wait::default();
+    while !wait.over() {
         let interruptions = INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst);
-        if told.is_some_and(|told| interruptions > told) {
-            break;
-        }
         let stop = interruptions > 0 || duration.is_some_and(|duration| started_at.elapsed() >= duration);
         if stop && !stopping {
             stopping = true;
             if let Some(request) = ask {
-                asked = connect(&program.pid.to_string()).ok().and_then(|mut other| other.ask(request).ok());
+                asked = connect(&program.pid.to_string()).ok().and_then(|mut other| other.answer(request, &mut wait));
             }
             let _ = writeln!(program.writer, "stop");
         }
         match program.reader.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {
-                silent = 0;
+                wait.silent = 0;
                 let Ok(chunk) = serde_json::from_str::<Value>(&line) else { break };
                 line.clear();
                 if chunk.get("end").is_some() {
@@ -651,19 +709,15 @@ pub(crate) fn record(
                 }
                 recording.add(chunk);
             }
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                silent += u32::from(stopping);
-                // Two seconds: one that is stopped, or stuck, never answers.
-                if silent == 10 {
-                    told = Some(INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst));
-                    eprintln!(
-                        "tondo: the program does not answer: Ctrl-C ends the wait for it, with what came until now"
-                    );
+            Err(e) if silent(&e) => {
+                if stopping {
+                    wait.silence();
                 }
             }
             Err(_) => break,
         }
     }
+    let left = wait.over();
     let mut end = None;
     if let Some(child) = child.as_mut() {
         // A program may take long to end once its trace did, as in what its
@@ -674,8 +728,9 @@ pub(crate) fn record(
         // A trace stopped early ends the program it started at once, even
         // one that computes without waiting, which `SIGINT` would cancel
         // only at its next wait; otherwise how the program ended is told,
-        // unless it ended well.
+        // unless it ended well. What it started, in its group, ends with it.
         if stopping {
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
             let _ = child.kill();
         }
         let status = child.wait();
@@ -690,7 +745,7 @@ pub(crate) fn record(
     }
     unsafe { libc::signal(libc::SIGINT, interrupted_as_it_writes as *const () as libc::sighandler_t) };
     let pid = program.pid;
-    Ok(Recorded { info, pid, recording, end, asked, started: started_at, sampled, exited })
+    Ok(Recorded { info, pid, recording, end, asked, started: started_at, sampled, exited, left })
 }
 
 /// `tondo trace`: records until the program ends, `duration` passes or

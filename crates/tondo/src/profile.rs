@@ -145,6 +145,10 @@ pub fn profile(
         Traced::Started(..) => "`tondo profile --tasks --duration <seconds> -- <program>`".to_string(),
     };
     let recorded = observe::record(traced, duration, ask, kind == Kind::Memory, kind == Kind::Instructions)?;
+    if recorded.left && recorded.asked.is_none() && ask.is_some() {
+        let what = if kind == Kind::Memory { "memory" } else { "tasks" };
+        return Err(format!("the program did not answer when it was asked for its {what}, so there is no profile"));
+    }
     let mut frames = recorded.recording.frames.clone();
     if let Some(Value::Object(more)) = recorded.asked.as_ref().and_then(|a| a.get("frames")) {
         frames.extend(more.clone());
