@@ -10196,6 +10196,17 @@ impl Begun {
     }
 }
 
+/// A temporary directory of a test's own, whose path is short, as that to a
+/// socket has to be, and where a tool that has it looks for the programs there.
+/// In the user's, any `tondo ps` takes a connection that the test answers.
+fn sockets_of(test: &str) -> (PathBuf, PathBuf) {
+    let temporary = std::env::temp_dir().join(format!("tondo-{test}-{}", std::process::id()));
+    let served = temporary.join(format!("tondo-{}", unsafe { libc::geteuid() }));
+    let mut made = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700).recursive(true).create(&served).unwrap();
+    (temporary, served)
+}
+
 /// Answers what a tool asks on `stream`, if it asks anything.
 fn answers(stream: &std::os::unix::net::UnixStream, answer: &str) {
     if BufReader::new(stream).read_line(&mut String::new()).is_ok_and(|read| read > 0) {
@@ -10211,9 +10222,7 @@ const STANDS: &str = r#"{"pid":7,"program":"/stands","arguments":[]}"#;
 /// connection is the program's.
 #[test]
 fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
-    use std::os::unix::fs::DirBuilderExt;
-    let served = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() }));
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&served).unwrap();
+    let (temporary, served) = sockets_of("no-word");
     let start = |program: &Path| common::command(program).arg("1000").spawn().unwrap();
     // What it says of `process`, which ends with it at the latest.
     let said_of = |mut process: std::process::Child, name: &str, arguments: &[&str], then: &dyn Fn(&mut Begun)| {
@@ -10225,6 +10234,7 @@ fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let mut tool = common::command(env!("CARGO_BIN_EXE_tondo"));
         tool.args(["trace", &process.id().to_string(), "--output", "of"]).args(arguments).current_dir(&dir);
+        tool.env("TMPDIR", &temporary);
         let mut tool = tool.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
         let errors = BufReader::new(tool.stderr.take().unwrap());
         let (stream, _) = listener.accept().unwrap();
@@ -10309,14 +10319,14 @@ fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
     std::fs::write(dir.join("first-thread.c"), code).unwrap();
     let compiled =
         common::command("cc").args(["-pthread", "first-thread.c", "-o", "first-thread"]).current_dir(dir).output();
-    if !cfg!(target_os = "linux") || !compiled.is_ok_and(|compiled| compiled.status.success()) {
-        return;
+    if cfg!(target_os = "linux") && compiled.is_ok_and(|compiled| compiled.status.success()) {
+        let first = said_of(start(&dir.join("first-thread")), "first-thread", &[], &|begun| {
+            soon("the end of its first thread", || ended(begun.process));
+            silent(begun);
+        });
+        assert!(!first.contains("cut"), "{first}");
     }
-    let first = said_of(start(&dir.join("first-thread")), "first-thread", &[], &|begun| {
-        soon("the end of its first thread", || ended(begun.process));
-        silent(begun);
-    });
-    assert!(!first.contains("cut"), "{first}");
+    std::fs::remove_dir_all(&temporary).unwrap();
 }
 
 /// `tondo ps` removes a socket only where nobody listens and no process has its
@@ -10383,16 +10393,14 @@ fn a_program_that_does_not_answer_keeps_its_socket() {
 /// when the trace was to: `--duration` still bounds it.
 #[test]
 fn a_program_that_let_its_trace_go_ends_when_it_was_to() {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trace-let-go-started");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // The test listens where it can, as a path to a socket is short, and the
-    // program puts that where the tool looks for it, by its own process.
-    let temporary = std::env::temp_dir();
-    let served = temporary.join(format!("tondo-{}", unsafe { libc::geteuid() }));
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&served).unwrap();
-    let socket = temporary.join(format!("tondo-let-go-{}", std::process::id()));
+    // The program puts what the test listens on where the tool looks for it, by
+    // its own process.
+    let (temporary, served) = sockets_of("let-go");
+    let socket = temporary.join("listens");
     let _ = std::fs::remove_file(&socket);
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let program = dir.join("stands");
@@ -10412,6 +10420,7 @@ fn a_program_that_let_its_trace_go_ends_when_it_was_to() {
     });
     let mut tool = common::command(env!("CARGO_BIN_EXE_tondo"));
     tool.args(["trace", "--duration", "1", "--output", "of", "--", "./stands"]).current_dir(&dir);
+    tool.env("TMPDIR", &temporary);
     let tool = tool.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     let ran = common::ended(tool, "a trace whose program runs on");
     let said = String::from_utf8_lossy(&ran.stderr);
@@ -10419,8 +10428,8 @@ fn a_program_that_let_its_trace_go_ends_when_it_was_to() {
     assert!(ran.status.success() && said.contains(why), "{}: {said}", ran.status);
     answering.join().unwrap();
     let process = std::fs::read_to_string(dir.join("process")).unwrap().trim().parse().unwrap();
-    std::fs::remove_file(served.join(format!("{process}"))).unwrap();
     soon("the end of the program", || ended(process));
+    std::fs::remove_dir_all(&temporary).unwrap();
 }
 
 /// What a trace says where nobody reads it does not end it: it would leave the
