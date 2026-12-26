@@ -213,7 +213,10 @@ then resumes: that arm does not run for a panic of an outer block's task,
 nor for a cancellation or a deadline. A panic that comes while a cancelled
 task leaves the block, from a task of the block or from one of its `defer`s,
 stops there too: it is reported on standard error as `suppressed while
-unwinding`, and whoever cancelled the task is not told.
+unwinding`, and whoever cancelled the task is not told. The deadline of a
+`within` leaves a `recover` inside it in the same way. A `recover` around the
+`within` gets the panic of a `defer` that the deadline ran, and the `within`
+gives nothing.
 
 Another task that waits for one that panicked gets the panic too, as there
 is no value to give: it stops at that task's own `recover`, and without one,

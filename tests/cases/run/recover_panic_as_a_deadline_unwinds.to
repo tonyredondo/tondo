@@ -1,0 +1,125 @@
+// A panic in a `defer` that runs as the deadline of a `within` unwinds is the
+// first one: it goes on from that `within`, whose value nobody has, to the
+// `recover` around it (language 13.7), after the other `defer`s. One that comes
+// after it is suppressed. A `recover` inside the `within` is left by the
+// deadline: the panic stops there, told as suppressed, and the deadline goes on
+// (15.9). Before, each was told as suppressed and lost, and the program went on.
+import std.console
+import std.time
+
+fn tells(what: String, result: !Panic) {
+    match result {
+        ok(_) => console.println("{what}: no panic")
+        err(p) => console.println("{what}: {p.message}")
+    }
+}
+
+fn soon(): time.Duration {
+    time.milliseconds(30)
+}
+
+fn fails(why: String) {
+    panic(why)
+}
+
+fn cleans(why: String) {
+    defer fails(why)
+    time.sleep(time.hours(1))
+}
+
+fn two() {
+    defer console.println("the last defer")
+    defer fails("the second")
+    defer fails("the first")
+    time.sleep(time.hours(1))
+}
+
+fn inATask() {
+    _ = within soon() { cleans("in a task") }
+    console.println("not here: the task went on")
+}
+
+fn main() {
+    tells(
+        "in a function",
+        recover {
+            _ = within soon() { cleans("in the function") }
+            console.println("not here: after the within")
+        },
+    )
+    tells(
+        "two of them",
+        recover {
+            _ = within soon() { two() }
+        },
+    )
+    tells(
+        "past two withins",
+        recover {
+            _ =
+                within soon() {
+                    _ = within time.minutes(1) { cleans("in the inner one") }
+                    console.println("not here: between the two")
+                }
+            console.println("not here: after both")
+        },
+    )
+    tells(
+        "of a task",
+        recover {
+            let job = spawn inATask()
+            job.wait()
+        },
+    )
+    tells(
+        "in a cleanup of the deadline",
+        recover {
+            _ =
+                within soon() {
+                    defer {
+                        _ = within soon() { cleans("in the cleanup") }
+                    }
+                    time.sleep(time.hours(1))
+                }
+            console.println("not here: after the cleanup")
+        },
+    )
+    tells(
+        "taken in the cleanup",
+        recover {
+            _ =
+                within soon() {
+                    defer {
+                        tells("there", recover { fails("in its own recover") })
+                    }
+                    time.sleep(time.hours(1))
+                }
+            console.println("the deadline went on")
+        },
+    )
+    tells(
+        "inside the within",
+        recover {
+            let done =
+                within soon() {
+                    let inner = recover { cleans("which the deadline leaves") }
+                    console.println("not here: {inner.isErr()}")
+                }
+            console.println("in time: {done.isOk()}")
+        },
+    )
+}
+
+// expect-stdout: in a function: in the function
+// expect-stdout: the last defer
+// expect-stdout: two of them: the first
+// expect-stdout: past two withins: in the inner one
+// expect-stdout: of a task: in a task
+// expect-stdout: in a cleanup of the deadline: in the cleanup
+// expect-stdout: there: in its own recover
+// expect-stdout: the deadline went on
+// expect-stdout: taken in the cleanup: no panic
+// expect-stdout: in time: false
+// expect-stdout: inside the within: no panic
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: the second
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: which the deadline leaves
