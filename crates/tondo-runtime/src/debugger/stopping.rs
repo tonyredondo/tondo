@@ -990,16 +990,18 @@ pub(crate) fn latent_sites() -> Vec<LatentSite> {
 /// abort in the copy would reach this thread. macOS has `fork` alone.
 pub(crate) fn copy() -> libc::pid_t {
     #[cfg(target_os = "linux")]
-    {
+    let pid = {
         unsafe extern "C" {
             fn _Fork() -> libc::pid_t;
         }
         unsafe { _Fork() }
-    }
+    };
     #[cfg(not(target_os = "linux"))]
-    unsafe {
-        libc::fork()
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        crate::tasks::copied();
     }
+    pid
 }
 
 pub(super) fn rendered(

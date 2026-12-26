@@ -36,7 +36,7 @@ pub(crate) use work::{Gate, Inside, Turned, poll_soon, stand_still};
 mod park;
 mod turn;
 use park::*;
-pub(crate) use turn::beside_the_turn;
+pub(crate) use turn::{beside_the_turn, copied};
 
 mod stacks;
 pub(crate) use stacks::*;

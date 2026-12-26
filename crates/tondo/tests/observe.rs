@@ -10297,6 +10297,61 @@ fn a_dump_keeps_the_bindings_of_its_frames() {
     adapter.stop();
 }
 
+/// The values of a dump are read in a copy of the process, on the one thread
+/// that it has, and a view that calls C comes back there to a program that one
+/// thread at a time runs: it asks for no turn, which nobody there would give.
+/// The dump waited for the copy until it gave up, and had no value.
+#[test]
+fn a_dump_of_a_run_in_an_order_shows_a_view_that_calls_c() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dump-view-c");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = r#"import std.console
+import std.debug
+import std.ffi
+import std.time
+
+extern fn labs(n: ffi.CLong): ffi.CLong
+
+type Shown = { n: Int }
+
+impl debug.View[Array[Int]] for Shown {
+    fn view(self): Array[Int] {
+        [self.n, unsafe { labs(-77) }]
+    }
+}
+
+fn main() {
+    let shown = Shown { n: 3 }
+    console.println("started")
+    time.sleep(time.hours(1))
+    console.println("{shown.n}")
+}
+"#;
+    std::fs::write(dir.join("app.to"), program).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "--debug", "app.to", "--output", "app"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for (name, recorded) in [("an order", false), ("a recording", true)] {
+        let mut command = common::command(dir.join("app"));
+        command.env("TONDO_DIAGNOSTICS", "1").env("TONDO_RT_SCHEDULE", "1").stdout(Stdio::piped());
+        if recorded {
+            command.env("TONDO_RT_RECORD", dir.join("calls"));
+        }
+        let mut child = Started::new(command.spawn().unwrap());
+        let mut line = String::new();
+        BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "started\n", "{name}");
+        let file = dir.join(format!("{recorded}.dump.json"));
+        until_waiting(child.id(), 1, &file);
+        let locals = tondo(&["dump", "read", file.to_str().unwrap(), "locals", "--json"]).to_string();
+        assert!(locals.contains("[3, 77]"), "{name}: {locals}");
+    }
+}
+
 #[test]
 fn a_dump_of_a_build_without_probes_has_its_bindings() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {

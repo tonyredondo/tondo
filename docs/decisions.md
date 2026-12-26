@@ -21614,6 +21614,10 @@ seeds, and in no plain run.
   threads of C.** A seed is a promise only for one `tondo`. A recording has its
   own executable, runtime included, so one made before replays as it was made.
 - A plain run never comes here.
+- **What does not run the program asks for no turn.** The copy of the process that
+  shows the values of a dump has one thread, so a `debug.View` that calls C would
+  wait there for good. And a thread that opens a pipe is out of Tondo code as well as
+  away, as who works meanwhile may collect before it opens the other side.
 - **A recording says which moves of its baton came as a thread waited for the
   turn.** Who gives it comes from another wait with nothing recorded between the
   two, and a replay took one for the other and stopped.
@@ -21627,4 +21631,5 @@ seeds, and in no plain run.
 
 `testing/models/tests/turn.to` models it, with the mistakes that its rules
 keep out, the thread that waited for its stand-in among them.
-`ffi_two_tasks_wait_below_c.to` holds the program that hung.
+`ffi_two_tasks_wait_below_c.to` holds the program that hung, and
+`ffi_a_pipe_opens_beside_a_collection.to` the pipe.

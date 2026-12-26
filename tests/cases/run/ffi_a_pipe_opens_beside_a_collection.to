@@ -1,0 +1,83 @@
+// Opening a FIFO waits for its other side, here on the thread of `main`, as
+// one thread at a time runs the program. A task that a thread of C waits for
+// works meanwhile, and collects cycles before it opens the other side: the
+// collection stops the threads that run the program's code, which `main` is
+// not doing. It once waited for `main`, and `main` for the task.
+import std.console
+import std.ffi
+import std.fs
+import std.process
+import std.sync
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_join(thread: UInt64, result: Pointer[Pointer[ffi.Void]?]?): ffi.CInt
+
+const Pipe: String = "beside-a-collection.fifo"
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+}
+
+fn ring(): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none) })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+/// Makes garbage until a collection has found this cycle.
+fn collects() {
+    let kept = ring()
+    for kept.get().isSome() {
+        for _ in 0..500 {
+            _ = ring()
+        }
+    }
+}
+
+fn writes() {
+    collects()
+    match fs.appendText(Pipe, "hello") {
+        ok(_) => console.println("written after a collection")
+        err(error) => console.println("{error}")
+    }
+}
+
+/// The task needs the program's one turn, which `main` lets go of only as it
+/// opens the FIFO: this waits beside it until nothing else of `main` would.
+unsafe fn calls(flag: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let opens = ffi.fromContext[sync.Atomic[Bool]](flag.expect("the flag"))
+    for not opens.load() {}
+    (spawn writes()).wait()
+    none
+}
+
+fn main() {
+    _ = fs.remove(Pipe)
+    _ = process.command("mkfifo", Pipe).status()
+    let opens = sync.Atomic(false)
+    unsafe {
+        let flag = ffi.context(opens)
+        let thread = ffi.allocate[UInt64](1)
+        _ = pthread_create(thread, none, calls, flag)
+        opens.store(true)
+        let read = fs.readText(Pipe)
+        _ = pthread_join(thread.read(), none)
+        ffi.free(thread)
+        ffi.freeContext[sync.Atomic[Bool]](flag)
+        match read {
+            ok(text) => console.println("read {text}")
+            err(error) => console.println("{error}")
+        }
+    }
+}
+
+// expect-env: TONDO_RT_SCHEDULE=3
+// expect-stdout: written after a collection
+// expect-stdout: read hello
+// expect-no-replay: a recorded run opens the FIFO on its one worker, and nobody else would open the other side

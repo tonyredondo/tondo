@@ -85,8 +85,16 @@ fn another() -> u64 {
     NUMBERS.fetch_add(1, Ordering::Relaxed)
 }
 
+/// A copy of the process that shows the values of a dump has one thread, which
+/// is no owner and has nobody to ask for the turn: it runs what it shows, as a
+/// `debug.View` that calls C, without one. Only a store, as the thread copied
+/// may hold any lock.
+pub(crate) fn copied() {
+    ONE.store(false, Ordering::Relaxed);
+}
+
 fn is_mine() -> bool {
-    TURN.load(Ordering::SeqCst) == me() << 1
+    is_one_at_a_time() && TURN.load(Ordering::SeqCst) == me() << 1
 }
 
 /// The main thread takes the turn as the program begins.
@@ -224,13 +232,15 @@ pub(crate) fn comes_back() {
 }
 
 /// Runs `work` of the host's that may take long, as opening a pipe waits for
-/// its other side, on this thread, which is away meanwhile.
+/// its other side, on this thread, which is away meanwhile. It is out of Tondo
+/// code too: who works in its place may stop the world, as a collection does,
+/// before it does what this waits for.
 pub(crate) fn beside_the_turn<R>(work: impl FnOnce() -> R) -> R {
     if !is_mine() {
-        return work();
+        return out_of_tondo(work);
     }
     goes_away();
-    let done = work();
+    let done = out_of_tondo(work);
     let mine = me() << 1;
     if TURN.compare_exchange(mine | AWAY, mine, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         leave_tondo();
