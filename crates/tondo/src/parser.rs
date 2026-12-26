@@ -3309,7 +3309,7 @@ fn foreign_word(word: &str, next: &Tok) -> Option<String> {
 }
 
 /// A word with its first letter capitalized.
-fn capitalized_word(word: &str) -> String {
+pub(crate) fn capitalized_word(word: &str) -> String {
     let mut chars = word.chars();
     chars.next().map_or(String::new(), |first| first.to_uppercase().chain(chars).collect())
 }
@@ -3323,6 +3323,58 @@ fn type_named(word: &str) -> String {
         "float" | "double" | "float64" | "f64" | "float32" | "f32" | "number" => "Float".into(),
         "char" | "rune" => "Char".into(),
         "byte" | "u8" => "Byte".into(),
-        _ => word[..1].to_uppercase() + &word[1..],
+        _ => capitalized_word(word),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each hint that writes a word of the program again, with one whose
+    /// first letter takes two bytes and one whose takes four: `NAME` is the
+    /// word, and `TYPE` the word capitalized.
+    #[test]
+    fn a_hint_writes_a_word_that_begins_outside_ascii() {
+        let hints = [
+            ("struct NAME {\n}", "a record is `type NAME = { field: Type }`"),
+            ("interface NAME {\n}", "`trait NAME { fn method(self): Type }`"),
+            ("def NAME() {\n}", "`fn NAME(value: Type): Result { ... }`"),
+            ("void NAME() {\n}", "`fn NAME(value: Type) { ... }`"),
+            ("extension NAME {\n}", "`fn NAME.method(self): Type { ... }`"),
+            ("type NAME struct {\n}", "a record is `type NAME = { field: Type }`"),
+            ("type NAME interface {\n}", "`trait NAME { fn method(self): Type }`"),
+            ("enum class NAME { Food, Drink }", "an enum is `enum NAME { ... }`"),
+            ("data class NAME(val a: String)", "a record is `type NAME = { field: Type }`"),
+            ("func (a NAME) total() {\n}", "`fn NAME.total(self): Result`"),
+            ("func (a Account) NAME() {\n}", "`fn Account.NAME(self): Result`"),
+            ("NAME total() {\n}", "`fn total(value: Type): TYPE { ... }`"),
+            ("int NAME() {\n}", "`fn NAME(value: Type): Int { ... }`"),
+            ("enum Kind {\n    case NAME\n}", "capitalized: `TYPE`"),
+            ("fn main() {\n    go NAME()\n}", "a task is `spawn NAME()`"),
+            ("fn main() {\n    new NAME()\n}", "`NAME(...)`, or by a literal: `NAME { field: value }`"),
+            ("fn main() {\n    val NAME = 1\n}", "a binding is `let NAME = value`"),
+            ("fn main() {\n    NAME := 5\n}", "a new binding is `let NAME = value`"),
+            ("fn main() {\n    var y NAME = 3\n}", "as `var y: TYPE = value`"),
+            ("fn main() {\n    var NAME int = 3\n}", "as `var NAME: Int = value`"),
+            ("fn main() {\n    NAME s = \"a\"\n}", "a binding is `let s: TYPE = value`"),
+            ("fn main() {\n    let f = func(x NAME) NAME { x }\n}", "`(x: TYPE): TYPE { ... }`"),
+            (
+                "fn main() {\n    match 1 {\n        NAME some(part) => part\n    }\n}",
+                "`fn some(value: Type): TYPE { ... }`",
+            ),
+        ];
+        for (name, capitalized) in [("ñandú", "Ñandú"), ("𐐨x", "𐐀x")] {
+            for (written, hint) in hints {
+                let written = written.replace("NAME", name);
+                let hint = hint.replace("NAME", name).replace("TYPE", capitalized);
+                let mut sources = crate::source::SourceMap::default();
+                let index = sources.add(std::path::Path::new("hint.to"), written.clone());
+                let mut diags = Diagnostics::default();
+                parse_file(sources.file(index), &mut diags);
+                let said = diags.render(&sources);
+                assert!(said.contains(&hint), "{written}\nlacks {hint}\n{said}");
+            }
+        }
     }
 }

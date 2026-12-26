@@ -2496,6 +2496,19 @@ fn completes_after_a_wide_character() {
     assert!(hover.is_null(), "{hover}");
 }
 
+/// An address with a `%` that no two digits follow, but a character of more
+/// than a byte, is the file so named, whose requests are answered.
+#[test]
+fn opens_a_file_with_a_percent_before_a_wide_character() {
+    let dir = project("percent", &[("%🙂.to", "fn main() {\n    let n = 1\n}\n"), ("%aé.to", "fn other() {}\n")]);
+    let mut editor = Editor::start();
+    for (file, name) in [("%🙂.to", "main"), ("%aé.to", "other")] {
+        let uri = editor.open(&dir.join(file));
+        let symbols = editor.request("textDocument/documentSymbol", json!({ "textDocument": { "uri": uri } }));
+        assert_eq!(symbols[0]["name"], name, "{symbols}");
+    }
+}
+
 /// Every program of the cases in an editor: asked what an editor asks in
 /// places of it, and cut where writing it could have left it. The Nightly's:
 /// it takes minutes, and a server that ends loses all that is open.

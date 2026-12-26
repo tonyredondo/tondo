@@ -1507,7 +1507,7 @@ fn reproduction(dump: &Value, frame: Option<u64>, bench: bool) -> Result<Reprodu
         let stem = path.file_stem().map_or(String::new(), |stem| stem.to_string_lossy().into_owned());
         let tests = path.with_file_name(format!("{stem}_test.to"));
         let existing = here(&tests.to_string_lossy()).unwrap_or_default();
-        let base: String = function.split('.').map(|part| part[..1].to_uppercase() + &part[1..]).collect();
+        let base: String = function.split('.').map(crate::parser::capitalized_word).collect();
         let named = if bench { "bench" } else { "failedIn" };
         let mut name = format!("{named}{base}");
         let mut number = 1;

@@ -5036,8 +5036,7 @@ pub(crate) fn uri_path(uri: &str) -> Option<PathBuf> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && i + 3 <= bytes.len()
-            && let Ok(byte) = u8::from_str_radix(&path[i + 1..i + 3], 16)
+            && let Some(Ok(byte)) = path.get(i + 1..i + 3).map(|digits| u8::from_str_radix(digits, 16))
         {
             decoded.push(byte);
             i += 3;

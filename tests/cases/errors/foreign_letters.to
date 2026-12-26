@@ -1,0 +1,22 @@
+// Methods named with the capital of another language, whose first letter takes
+// two bytes and four.
+type Bird = { name: String }
+
+fn Bird.ñandú(self): Int {
+    self.name.length()
+}
+
+fn Bird.𐐨x(self): Int {
+    self.name.length()
+}
+
+fn main() {
+    let bird = Bird { name: "a" }
+    let first = bird.Ñandú
+    let second = bird.𐐀x
+    let third = bird.Único
+}
+
+// expect-error: E1102 call the method `value.ñandú()`
+// expect-error: E1102 call the method `value.𐐨x()`
+// expect-error: E1102 its fields are `name`

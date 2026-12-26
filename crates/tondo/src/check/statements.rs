@@ -1849,7 +1849,8 @@ impl<'a> Checker<'a> {
                 // `values.length`: a method read as a field, or as other
                 // languages name it.
                 let intrinsic = ["length", "isEmpty", "byteLength", "keys", "values", "entries", "chars", "bytes"];
-                let lower = name[..1].to_lowercase() + &name[1..];
+                let mut letters = name.chars();
+                let lower: String = letters.next().into_iter().flat_map(char::to_lowercase).chain(letters).collect();
                 let key = (self.owner_key(ty), name.to_string());
                 let lowered = (self.owner_key(ty), lower.clone());
                 if matches!(name, "Count" | "count" | "Length" | "Size" | "size" | "len") {

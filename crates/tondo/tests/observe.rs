@@ -16425,9 +16425,9 @@ fn a_failure_in_a_dump_becomes_a_test() {
     let program = "import std.console\n\npub type Item = { name: String, price: Float }\n\n\
         pub enum Mode { Fast, Slow(Int) }\n\npub fn Item.total(self, rate: Float): Float {\n    \
         let sum = self.price * rate\n    if sum > 10.0 {\n        panic(\"too much\")\n    }\n    sum\n}\n\n\
-        pub fn charge(item: Item, rate: Float, mode: Mode): Float {\n    let total = item.total(rate)\n    \
+        pub fn órden(item: Item, rate: Float, mode: Mode): Float {\n    let total = item.total(rate)\n    \
         _ = mode\n    total\n}\n\nfn main() {\n    let item = Item { name: \"tea\", price: 9.5 }\n    \
-        console.println(\"{charge(item, 1.5, Mode.Slow(3))}\")\n}\n";
+        console.println(\"{órden(item, 1.5, Mode.Slow(3))}\")\n}\n";
     std::fs::write(dir.join("src/main.to"), program).unwrap();
     let tondo_bin = env!("CARGO_BIN_EXE_tondo");
     let built =
@@ -16450,9 +16450,9 @@ fn a_failure_in_a_dump_becomes_a_test() {
     let written = std::fs::read_to_string(dir.join("src/main_test.to")).unwrap();
     assert!(written.contains("let receiver = Item { name: \"tea\", price: 9.5 }"), "{written}");
     assert!(written.contains("receiver.total(rate)"), "{written}");
-    // One further out, with an enum, beside it.
+    // One further out, with an enum, beside it, whose name begins outside ASCII.
     let answer = test(&["--frame", "1", "--json"]);
-    assert_eq!(answer["test"], "failedInCharge", "{answer}");
+    assert_eq!(answer["test"], "failedInÓrden", "{answer}");
     assert_eq!(answer["reproduces"], true, "{answer}");
     let written = std::fs::read_to_string(dir.join("src/main_test.to")).unwrap();
     assert!(written.contains("let mode = Mode.Slow(3)") && written.contains("failedInItemTotal"), "{written}");
@@ -16462,13 +16462,13 @@ fn a_failure_in_a_dump_becomes_a_test() {
     let answer = test(&["--frame", "1", "--bench", "--json"]);
     assert_eq!(
         (&answer["test"], &answer["bench"], &answer["fails"]),
-        (&json!("benchCharge"), &json!(true), &json!(true))
+        (&json!("benchÓrden"), &json!(true), &json!(true))
     );
     let written = std::fs::read_to_string(dir.join("src/main_test.to")).unwrap();
     assert!(written.starts_with("import std.testing\n\n// From a dump:"), "{written}");
     // Its answer is not checked, and it says so (testing 10.4).
-    let unchecked = "    // What `charge` gives is not checked: hold it with `assert(testing.bench(...) == ...)`\n    \
-        _ = testing.bench(\"charge\", () => charge(item, rate, mode))\n";
+    let unchecked = "    // What `órden` gives is not checked: hold it with `assert(testing.bench(...) == ...)`\n    \
+        _ = testing.bench(\"órden\", () => órden(item, rate, mode))\n";
     assert!(written.contains(unchecked), "{written}");
     // A dump from anywhere, whose file has a name a build would not give, as
     // one of another project beside this one: no test is written.
