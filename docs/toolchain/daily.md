@@ -261,8 +261,10 @@ target the package runs on, and a change that only some have, as one of
 `watch_macos.to`, names them: `changed app.name on macOS`. It compares what
 the compiler resolved, so another target of a private alias, a type of the
 same name from another module and what a private field takes from its record,
-as `==`, are changes too, although the text may read the same. What it cannot
-compare, as a dependency that changed, it says on standard error.
+as `==`, are changes too, although the text may read the same. Of a module
+under `internal` it compares only the types that a public signature gives to
+who uses the package. What it cannot compare, as a dependency that changed,
+it says on standard error.
 `tondo guide` is the language on a few pages, a topic at a time, and
 [the standard library](../std/README.md) has all of `tondo api` as pages.
 

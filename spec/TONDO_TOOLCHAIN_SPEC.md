@@ -654,15 +654,15 @@ nuevo y publica los diagnósticos de cada archivo, los mismos de `check`.
   escribirlo, el parámetro al que va cada argumento que no lo nombra ni es
   ya su nombre, y el tipo de cada línea de una cadena de llamadas escrita en
   varias (la que sigue empieza por `.`), como pistas en línea.
-- `tondo api` deja fuera los módulos `internal` de las dependencias, y `--diff` los de
-  cualquier paquete: no son API. `tondo api --diff <commit>` dice qué perdió, qué cambió y
-  qué ganó la API pública desde ese commit. Rompe a quien la usa, y hace que termine con
-  1, lo que se quita y lo que cambia de forma, también un valor por defecto o el cuerpo de
-  un método de trait que se pierden. No rompe, y se da como cambiado, un valor por defecto
-  o un cuerpo que se añaden, ni otro valor de un valor por defecto o de una constante:
-  quien la usa compila igual, aunque su programa puede hacer otra cosa. Un comentario o el
-  reparto en líneas no es un cambio. El editor lo marca en el código con *Show What Breaks
-  the API*.
+- `tondo api` deja fuera los módulos `internal` de las dependencias: no son API. De un
+  módulo `internal`, `--diff` compara solo los tipos que una firma pública da a quien la
+  usa. `tondo api --diff <commit>` dice qué perdió, qué cambió y qué ganó la API pública
+  desde ese commit. Rompe a quien la usa, y hace que termine con 1, lo que se quita y lo
+  que cambia de forma, también un valor por defecto o el cuerpo de un método de trait que
+  se pierden. No rompe, y se da como cambiado, un valor por defecto o un cuerpo que se
+  añaden, ni otro valor de un valor por defecto o de una constante: quien la usa compila
+  igual, aunque su programa puede hacer otra cosa. Un comentario o el reparto en líneas no
+  es un cambio. El editor lo marca en el código con *Show What Breaks the API*.
 - `tondo check --unreached` da el código propio que ni `main` ni un test alcanzan, por lo
   que nombran: en una librería lo `pub` lo alcanzan otros, los métodos de un `impl` su
   trait, y lo anotado quien lee las anotaciones. Es una pista en el editor (`H1002`).

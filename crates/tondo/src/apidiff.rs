@@ -3,6 +3,7 @@
 //! it.
 
 use crate::apimodel::{Change, Declared};
+use crate::ast::{Item, TypeKind};
 use crate::diag::{Diagnostic, Severity};
 use crate::driver::Analysis;
 use crate::project::{Target, shown_targets};
@@ -13,7 +14,8 @@ use std::path::Path;
 
 /// By module, kind and name; an `impl`, which has none, by its trait and its
 /// target as the compiler resolved them.
-type Api = BTreeMap<(String, String, String), Public>;
+type Api<'a> = BTreeMap<&'a Key, &'a Public>;
+type Key = (String, String, String);
 
 /// A public declaration: what it is called, its text, what it is to who uses
 /// it, and where it is.
@@ -21,19 +23,22 @@ struct Public {
     name: String,
     declaration: String,
     contract: crate::api::Contract,
-    /// None when it names what is not there.
+    /// None when it names what is not there, and of a `derive`.
     declared: Option<Declared>,
+    /// The type that a `derive` is for.
+    derived: Option<String>,
     file: String,
     line: usize,
 }
 
 /// What a version of the project has: its public declarations, by module,
 /// kind and name; those of its `internal` modules, which are its own to
-/// change at will; and its dependencies.
+/// change at will but for the types that the others give out; and its
+/// dependencies.
 #[derive(Default)]
 struct Version {
-    api: Api,
-    internal: Api,
+    api: BTreeMap<Key, Public>,
+    internal: BTreeMap<Key, Public>,
     dependencies: BTreeMap<String, Dependency>,
 }
 
@@ -111,11 +116,20 @@ impl Version {
                 None => (file.module.clone(), text_of("kind"), text_of("name")),
             };
             let name = format!("{}.{}", file.module, text_of("name"));
+            // Always one of its own module (language 27.2).
+            let derived = match &items[shown.item] {
+                Item::Derive(derive) => match &derive.target.kind {
+                    TypeKind::Path { segments, .. } => segments.last().map(|of| format!("{}.{}", file.module, of.name)),
+                    _ => None,
+                },
+                _ => None,
+            };
             let public = Public {
                 name,
                 declaration: text_of("declaration"),
                 contract: shown.contract,
                 declared,
+                derived,
                 file: path,
                 line,
             };
@@ -182,35 +196,43 @@ impl Version {
             .collect();
     }
 
-    /// What `public`, a declaration of the other version, is in this one. An
-    /// `impl` that did not resolve in one of the two is found by its text.
-    fn same(&self, key: &(String, String, String), public: &Public) -> Option<&Public> {
-        self.api.get(key).or_else(|| {
-            let by_text =
-                |other: &&Public| other.name == public.name && (other.declared.is_none() || public.declared.is_none());
-            (key.1 == "impl").then(|| self.api.values().find(by_text)).flatten()
-        })
-    }
-
-    /// The types and the traits that the public declarations name, and those
-    /// that the `internal` ones among them name in turn.
-    fn named(&self) -> BTreeSet<&str> {
-        let mut found: BTreeSet<&str> = self.api.values().flat_map(Public::names).collect();
+    /// What is to compare: the public declarations, and those of `internal`
+    /// modules that are of a type or a trait that one of them gives out, which
+    /// who uses the package has without its name.
+    fn shown(&self) -> Api<'_> {
+        let mut given: BTreeSet<String> =
+            self.api.values().flat_map(|public| public.names().map(str::to_string).chain(public.of())).collect();
+        let mut shown: Api = self.api.iter().collect();
         loop {
-            let before = found.len();
-            let given = |public: &&Public| {
-                public.declared.as_ref().and_then(|d| d.of.as_deref()).is_some_and(|of| found.contains(of))
-            };
-            let more: Vec<&str> = self.internal.values().filter(given).flat_map(Public::names).collect();
-            found.extend(more);
-            if found.len() == before {
-                return found;
+            let before = shown.len();
+            for (key, public) in &self.internal {
+                if public.of().is_some_and(|of| given.contains(&of)) && shown.insert(key, public).is_none() {
+                    given.extend(public.names().map(str::to_string));
+                }
+            }
+            if shown.len() == before {
+                return shown;
             }
         }
     }
 }
 
+/// What `public`, a declaration of the other version, is in this one. An
+/// `impl` that did not resolve in one of the two is found by its text.
+fn same<'a>(api: &Api<'a>, key: &Key, public: &Public) -> Option<&'a Public> {
+    api.get(key).copied().or_else(|| {
+        let by_text =
+            |other: &&Public| other.name == public.name && (other.declared.is_none() || public.declared.is_none());
+        (key.1 == "impl").then(|| api.values().copied().find(by_text)).flatten()
+    })
+}
+
 impl Public {
+    /// The type or the trait that it is of.
+    fn of(&self) -> Option<String> {
+        self.declared.as_ref().and_then(|declared| declared.of.clone()).or_else(|| self.derived.clone())
+    }
+
     fn names(&self) -> impl Iterator<Item = &str> {
         self.declared.iter().flat_map(|declared| &declared.names).map(String::as_str)
     }
@@ -251,7 +273,7 @@ fn both(now: Option<&Path>, before: Option<&Path>) -> Result<(Version, Version, 
 
 /// What changed, or may have, that the comparison does not say, for a person
 /// to look at.
-fn unsaid(new: &Version, old: &Version, whole: bool, rev: &str) -> Vec<String> {
+fn unsaid(new: &Version, old: &Version, rev: &str) -> Vec<String> {
     let mut said = Vec::new();
     for ((_, kind, _), public) in new.api.iter().chain(&old.api) {
         // A `derive` is what it writes.
@@ -262,24 +284,13 @@ fn unsaid(new: &Version, old: &Version, whole: bool, rev: &str) -> Vec<String> {
             ));
         }
     }
-    let (named, once) = (new.named(), old.named());
-    let named: BTreeSet<&str> = named.union(&once).copied().collect();
+    let named: BTreeSet<&str> =
+        [new, old].into_iter().flat_map(|one| one.shown().into_values()).flat_map(Public::names).collect();
     for (package, now) in &new.dependencies {
         let used = named.iter().any(|name| name.split('.').next() == Some(package));
         if used && old.dependencies.get(package).is_some_and(|was| was != now) {
             said.push(format!(
                 "public declarations name types of the dependency `{package}`, which is not as it was at {rev}: what changed in it was not compared"
-            ));
-        }
-    }
-    for (key, was) in &old.internal {
-        let Some(of) = was.declared.as_ref().and_then(|d| d.of.as_deref()).filter(|of| named.contains(of)) else {
-            continue;
-        };
-        if new.internal.get(key).is_none_or(|is| is.since(was, whole) == Change::Breaks) {
-            said.push(format!(
-                "`{of}` is `internal`, so `{}` was not compared, but it changed and public declarations give it to who uses them",
-                was.name
             ));
         }
     }
@@ -354,9 +365,13 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
         let (now, before, errors) =
             crate::driver::for_target(targets[0], || both(new.then_some(root), old.then_some(&project)))?;
         wrong = wrong.or(errors);
-        for (key, old) in &before.api {
-            let Some(new) = now.same(key, old) else {
-                removed.add(json!({ "name": old.name, "was": old.declaration }), targets);
+        let (is, was) = (now.shown(), before.shown());
+        for (key, old) in &was {
+            let Some(new) = same(&is, key, old) else {
+                // A type that nothing gives out any more: what gave it says so.
+                if !now.internal.contains_key(*key) {
+                    removed.add(json!({ "name": old.name, "was": old.declaration }), targets);
+                }
                 continue;
             };
             let change = new.since(old, errors.is_none());
@@ -368,8 +383,8 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
                 changed.add(change, targets);
             }
         }
-        notes.extend(unsaid(&now, &before, errors.is_none(), rev));
-        for (_, new) in now.api.iter().filter(|(key, new)| before.same(key, new).is_none()) {
+        notes.extend(unsaid(&now, &before, rev));
+        for (_, new) in is.iter().filter(|(key, new)| same(&was, key, new).is_none()) {
             let change = json!({ "name": new.name, "is": new.declaration, "file": new.file, "line": new.line });
             added.add(change, targets);
         }

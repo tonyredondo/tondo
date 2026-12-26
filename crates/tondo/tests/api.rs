@@ -413,6 +413,19 @@ pub fn make[T](x: T): Box[T] {
 }
 
 ";
+    const SHOWS: &str = r#"import std.meta
+
+pub fn provide(request: meta.DeriveRequest): meta.DeriveResponse ! meta.Error {
+    let target = request.target()
+    var out = request.sourceBuilder()
+    out.add(meta.code(r"impl $trait for $type { fn show(self): Int { 1 } }", [
+        "trait": request.traitName(),
+        "type": target.typeName(),
+    ]))?
+    out.finishDerive()
+}
+"#;
+    const RULE: &str = "pub trait Rule {\n    fn rule(self): Int\n}\n\n";
     let two_impls = |one: &str, other: &str| {
         let brought =
             if one.contains("a.Circle") { "import lib.one.shapes as a\nimport lib.two.shapes as b\n\n" } else { "" };
@@ -426,7 +439,16 @@ pub fn make[T](x: T): Box[T] {
     let with = |text: &str| -> Vec<(&str, String)> {
         CIRCLES.iter().map(|(path, text)| (*path, text.to_string())).chain(options(text)).collect()
     };
+    let given = |things: &str| {
+        vec![("internal/things/things.to", things.to_string()), ("options/options.to", GIVES.to_string())]
+    };
     let main = |body: &str| format!("fn main() {{\n    {body}\n}}\n");
+    let ruled = |impls: &str| {
+        let gives =
+            format!("import lib.internal.things\n\npub fn go[T: things.Rule](x: T): Int {{\n    x.rule()\n}}\n\n{Y}");
+        vec![("internal/things/things.to", format!("{RULE}{impls}")), ("options/options.to", gives)]
+    };
+    let rule = |what: &str| format!("impl{what} {{\n    fn rule(self): Int {{\n        1\n    }}\n}}\n\n");
     let need = |bound: &str| format!("fn need[T: {bound}](x: T) {{}}\n\nfn main() {{\n    need(options.make())\n}}\n");
     let own = |methods: &str| {
         format!("type Own = {{ n: Int }}\n\nimpl options.Named for Own {{\n{methods}}}\n\n{}", main("_ = Own { n: 1 }"))
@@ -743,6 +765,75 @@ pub fn make[T](x: T): Box[T] {
             false,
             Breaks,
         ),
+        // A type of an `internal` module that a public signature gives out.
+        (
+            "a method of an internal type",
+            given(THING),
+            same("Thing.go(self)", "Thing.go(self, by: Int)"),
+            main("_ = options.thing().go()"),
+            false,
+            Breaks,
+        ),
+        (
+            "a method of an internal type goes",
+            given(THING),
+            same("pub fn Thing.go", "fn Thing.go"),
+            main("_ = options.thing().go()"),
+            false,
+            Breaks,
+        ),
+        (
+            "a field of an internal type",
+            given(THING),
+            vec![("n: Int", "m: Int"), ("n: 1", "m: 1")].into_iter().map(|(a, b)| (a.into(), b.into())).collect(),
+            main("_ = options.thing().n"),
+            false,
+            Breaks,
+        ),
+        (
+            "an implementation of an internal trait for a type of the language",
+            ruled(&rule(" Rule for Int")),
+            vec![(rule(" Rule for Int"), String::new())],
+            main("_ = options.go(1)"),
+            false,
+            Breaks,
+        ),
+        (
+            "an implementation of an internal trait for the arrays of what has it",
+            ruled(&[rule(" Rule for Int"), rule("[T: Rule] Rule for Array[T]")].concat()),
+            vec![(rule("[T: Rule] Rule for Array[T]"), String::new())],
+            main("_ = options.go([1])"),
+            false,
+            Breaks,
+        ),
+        (
+            "an internal type that another one gives",
+            given(&format!(
+                "{THING}\npub type Far = {{ far: Int }}\n\npub fn Thing.far(self): Far {{\n    Far {{ far: 1 }}\n}}\n"
+            )),
+            same("{ far: ", "{ away: "),
+            main("_ = options.thing().far().far"),
+            false,
+            Breaks,
+        ),
+        (
+            "an implementation for an internal type",
+            given(&format!(
+                "{THING}\npub trait Hid {{\n    fn hid(self): Int\n}}\n\nimpl Hid for Thing {{\n    fn hid(self): Int {{\n        1\n    }}\n}}\n"
+            )),
+            same("impl Hid for Thing {\n    fn hid(self): Int {\n        1\n    }\n}\n", ""),
+            main("_ = options.thing().hid()"),
+            false,
+            Breaks,
+        ),
+        (
+            "an internal type that nothing gives",
+            given(&format!("{THING}\npub type Far = {{ far: Int }}\n")),
+            same("far: Int", "away: String"),
+            main("_ = options.thing().go()"),
+            true,
+            Same,
+        ),
         // The same declaration, said in another way.
         (
             "the order of bounds",
@@ -826,28 +917,38 @@ pub fn make[T](x: T): Box[T] {
             });
         }
     });
-    // What it does not compare, it says: a type of an `internal` module that a
-    // public declaration gives, which its own package may change at will.
-    let dir = root.join("internal");
+    // What it does not compare, it says. A name of nothing.
+    let dir = root.join("nothing");
     write(dir.join("tondo.toml"), "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n");
     write(dir.join("src/internal/things/things.to"), THING);
     write(dir.join("src/options/options.to"), GIVES);
     commit(&dir);
-    write(dir.join("src/internal/things/things.to"), &THING.replace("fn Thing.go(self)", "fn Thing.go(self, by: Int)"));
-    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
-    assert_eq!((code, out.as_str()), (0, "the public API is as it was at HEAD\n"), "{err}");
-    assert!(
-        err.contains("`lib.internal.things.Thing` is `internal`, so `lib.internal.things.Thing.go` was not compared"),
-        "{err}"
-    );
-    // A name of nothing.
-    write(dir.join("src/internal/things/things.to"), THING);
     write(
         dir.join("src/options/options.to"),
         &GIVES.replace("pub fn thing(): things.Thing", "pub fn thing(): things.Gone"),
     );
     let (out, err, _) = tondo(&dir, &["api", "--diff", "HEAD"]);
     assert!(err.contains("`lib.options.thing` names what is not there, so it was compared by its text"), "{out}{err}");
+    // A `derive` for an `internal` type that a public function gives.
+    let dir = root.join("derive");
+    write(
+        dir.join("show/tondo.toml"),
+        "[package]\nname = \"show\"\nversion = \"0.1.0\"\n\n[derive]\nShow = \"derive/show.to\"\n",
+    );
+    write(dir.join("show/src/show/show.to"), "pub trait Show {\n    fn show(self): Int\n}\n");
+    write(dir.join("show/derive/show.to"), SHOWS);
+    write(
+        dir.join("tondo.toml"),
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n\n[dependencies]\nshow = { path = \"show\" }\n",
+    );
+    let things = format!("import show.show\n\n{THING}\npub fn keep[T: show.Show](x: T): T {{\n    x\n}}\n");
+    write(dir.join("src/internal/things/things.to"), &format!("{things}\nderive show.Show for Thing\n"));
+    write(dir.join("src/options/options.to"), GIVES);
+    commit(&dir);
+    write(dir.join("src/internal/things/things.to"), &things);
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    assert!(out.contains("removed lib.internal.things.show.Show for Thing"), "{out}");
     // A dependency that is another, where what is public names a type of it.
     let dir = root.join("dependency");
     write(dir.join("units/tondo.toml"), "[package]\nname = \"units\"\nversion = \"0.1.0\"\n");

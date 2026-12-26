@@ -22101,3 +22101,28 @@ models, but for one whose only order says more than a run may. A task that asks
 `tasks.cancelled()` in a loop gives way each time, so its test ends. An order of
 a program that spins as it asks for the time takes several times longer, since
 each question is a step.
+
+## `tondo api --diff` compares the `internal` types that others get
+
+Decision 565. A function of a package's API may give a type of one of its `internal`
+modules. Who uses the package cannot write that type's name, but calls its methods
+and reads its fields, and no longer compiles when they change. `tondo api --diff`
+left those modules out, as nothing there is API, and said such a change in a line on
+standard error, with the exit of a comparison where nothing broke.
+
+It now compares the types and traits of an `internal` module that a public signature
+gives out, with their methods and their implementations, and those that these give in
+turn (`Version::shown` in `apidiff.rs`). What no signature reaches stays the
+package's own to change at will.
+
+- **A type that nothing gives out any more is not said.** What gave it went or
+  changed, and that is said.
+- **An `impl` for a type of others, as `Int`,** is of its trait: where a public bound
+  gives out an internal trait, the types that have it are part of what is given. A
+  `derive` counts with the type that it is for.
+- **A function of an `internal` module that takes no `self`** counts when it is of
+  such a type, though only an alias in a public module lets others call it. To tell
+  whether there is one would hide a break the day that the alias is missed.
+
+Refused: to go on with the line on standard error alone. The exit is what a script
+reads.

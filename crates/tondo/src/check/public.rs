@@ -143,7 +143,11 @@ impl Checker<'_> {
                 self.public_bounds("", &generics, to);
                 let (of, target_path) = (self.trait_path(&of, to), self.written_whole(target, to));
                 to.declared.is = Some(format!("{of} for {target_path}"));
-                to.declared.of = self.nominal_path(target);
+                // For a type of others, as `Int`, it is one more of its trait.
+                let package = self.module_paths[0].first();
+                let own =
+                    self.nominal_path(target).filter(|path| path.split('.').next() == package.map(|p| p.as_str()));
+                to.declared.of = own.or_else(|| of.split('[').next().map(str::to_string));
             }
             ast::Item::Test(_) | ast::Item::Derive(_) => {}
         }

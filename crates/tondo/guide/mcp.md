@@ -204,8 +204,9 @@ porting code from Go, C#, Rust, Python, TypeScript, Java, C++, Swift or
 Kotlin (`runbook-port`).
 
 `api_diff` says what a project's public API lost, changed or gained since a commit,
-on every target it runs on, and which of it breaks who uses it, modules under `internal` aside, as `api` leaves out those of a dependency, and
-`unreached` what code neither `main` nor a test reaches.
+on every target it runs on, and which of it breaks who uses it; of a module under
+`internal`, only the types that a public signature gives out. `api` leaves out those
+modules of a dependency. `unreached` says what code neither `main` nor a test reaches.
 
 `refactor` changes a signature, moves a declaration, groups parameters, extracts a
 trait, makes a function a method or the reverse, inlines an alias or a call, or deletes
