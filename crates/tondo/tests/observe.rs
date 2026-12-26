@@ -1018,6 +1018,60 @@ fn main() {
     assert!(took > 3000, "only {took} ms sampled");
 }
 
+/// What a profile takes to be made is not the program's: no profile of memory
+/// has it, neither the first, which looks up the names of the runtime's
+/// functions for all, nor one after it, nor the difference of two, whichever
+/// other profiles are taken between them.
+#[test]
+fn no_profile_of_memory_has_the_work_of_a_profile() {
+    let program = r#"import std.console
+import std.profile
+import std.time
+
+fn fill(send: Sender[String]) {
+    for n in 0..64 {
+        send.send("entry {n} ".repeat(600))
+    }
+}
+
+fn own(made: profile.Profile): Array[String] {
+    made
+        .folded()
+        .lines()
+        .filter(s => s.contains("tondo_rt_profile") or s.contains("::profiling::") or s.contains("::symbols::"))
+        // What it gives the program is the program's.
+        .filter(s => not s.contains("profile_folded"))
+}
+
+fn main() {
+    profile.startMemory(every: 1)
+    profile.startBlocking(every: time.nanoseconds(1))
+    profile.startContention(every: time.nanoseconds(1))
+    let cpu = profile.startCpu()
+    let (send, receive) = channel[String](64)
+    (spawn fill(send)).wait()
+    let first = profile.memory()
+    let others = [cpu.period(), profile.tasks(), profile.blocking(), profile.contention(), cpu.stop()]
+    let second = profile.memory()
+    let since = profile.memory().since(second)
+    let last = profile.memory()
+    for made in [first, second, since, last] {
+        for stack in own(made) {
+            console.println(stack)
+        }
+    }
+    let filled = first.folded().lines().filter(s => s.contains("fill")).length() > 0
+    console.println("{filled} {others.length()} {(receive.receive() ?? "").length()}")
+}
+"#;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("profile-own-work");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("own.to"), program).unwrap();
+    let run = common::command(env!("CARGO_BIN_EXE_tondo")).args(["run", "own.to"]).current_dir(&dir).output().unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    assert_eq!(stdout, "true 5 4800\n", "{stderr}");
+}
+
 /// What the host's futures allocate, outside any task, is sampled with its
 /// stack. A worker polls them in its turns: one that ran before the
 /// sampling began, with no tools to watch it, looks its stack up at its
@@ -6249,7 +6303,9 @@ fn a_replay_is_whole_whether_the_tools_watch_or_not() {
                   server.stop()\n}\n";
     replays_watched_or_not(&dir, "served", served, "served");
     let sampled = "import std.console\nimport std.profile\n\nfn main() {\n    profile.startMemory(every: 1)\n    \
-                   console.println(\"none sampled: {profile.memory().folded().isEmpty()}\")\n}\n";
+                   let (send, kept) = channel[String](1)\n    send.send(\"kept \".repeat(100))\n    \
+                   console.println(\"none sampled: {profile.memory().folded().isEmpty()}\")\n    \
+                   _ = kept.receive()\n}\n";
     replays_watched_or_not(&dir, "sampled", sampled, "none sampled: false");
 }
 

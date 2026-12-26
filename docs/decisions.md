@@ -20844,10 +20844,10 @@ the check was lost to the tool that ran beside it.
 
 The stacks and the values now lie one after another in one list each, a sample
 names its set of labels by a number, and its thread is a number until it is
-written. Profiles of memory, tasks and waits hold theirs the same way. What
-`pprof` and `folded` write is the same; only `since` gives the labels of a sample
-in another order, the thread's first as every other profile does. What still
-grows is one text for each different stack.
+written. Profiles of memory, tasks and waits hold theirs the same way. For the
+same samples `pprof` and `folded` write the same; only `since` gives the labels of
+a sample in another order, the thread's first as every other profile does. What
+still grows is one text for each different stack.
 
 Refused:
 
@@ -20857,3 +20857,23 @@ Refused:
   faults too.
 - **To add equal samples up as they come.** It changes what is written, and
   a program of many threads has few that are equal.
+
+## No profile of memory has the work of a profile
+
+The first profile that a program takes looks up the names of the runtime's
+functions, for which it reads the whole executable. A program that samples its
+memory had those megabytes in its second profile, and in the difference of the
+two, as if it had allocated them. Nothing is sampled now of what a thread
+allocates on the heap while it starts or makes a profile, of any kind, or takes a
+wait as a sample. The thread's count of bytes until its next sample is put aside
+meanwhile, and goes on after, so an allocation of the program costs what it did.
+The array of `pprof` and the text of `folded` are the program's, and are sampled.
+
+Refused:
+
+- **To drop those stacks by the names in them.** A sample keeps 32 frames, which
+  may not reach the profile's own, and they would take the room of the
+  program's stacks meanwhile.
+- **To leave the thread out of the counters too**, as those that serve the tools
+  are. What a profile holds is let go of later, and would count as freed and never
+  allocated.

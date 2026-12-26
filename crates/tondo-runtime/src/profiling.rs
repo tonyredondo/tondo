@@ -446,6 +446,7 @@ pub extern "C" fn tondo_rt_profile_since(
     later: *mut super::native::NativeObject,
     earlier: *mut super::native::NativeObject,
 ) -> *mut super::native::NativeObject {
+    let _own = super::heap::Unsampled::here();
     let later = super::native::get::<Made>(later).map(|made| made.kept.clone()).unwrap_or_default();
     let earlier = super::native::get::<Made>(earlier).map(|made| made.kept.clone()).unwrap_or_default();
     let (added, before) = (later.samples.totals(), earlier.samples.totals());
@@ -485,6 +486,7 @@ pub extern "C" fn tondo_rt_profile_kind(
 /// already keep their interval.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_profile_cpu_start(every: i64) -> u8 {
+    let _own = super::heap::Unsampled::here();
     let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     if session.is_some() {
         return 0;
@@ -510,6 +512,7 @@ pub extern "C" fn tondo_rt_profile_cpu_start(every: i64) -> u8 {
 /// last period.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_profile_cpu_stop() -> *mut super::native::NativeObject {
+    let _own = super::heap::Unsampled::here();
     drain();
     let Some((samples, started, period)) = SESSION.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         return super::native::new(made("cpu", &[], ("cpu", "nanoseconds", 0), None, Samples::default(), &[], 0));
@@ -525,6 +528,7 @@ pub extern "C" fn tondo_rt_profile_cpu_stop() -> *mut super::native::NativeObjec
 /// period, as sampling goes on.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_profile_cpu_period() -> *mut super::native::NativeObject {
+    let _own = super::heap::Unsampled::here();
     drain();
     let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     let Some((samples, started, period)) = session.as_mut() else {
@@ -559,6 +563,7 @@ fn cpu_profile(samples: &[Sample], started: std::time::Instant, period: i64) -> 
 pub extern "C" fn tondo_rt_profile_memory_start(every: i64) {
     super::heap::set_rate(every.max(1) as u64);
     super::heap::prepare();
+    let _own = super::heap::Unsampled::here();
     // Where the program asked, past the frames of the standard library.
     let frames = super::trace::here_compiled();
     let at = frames.iter().find(|(_, file, ..)| !file.starts_with("<std>/"));
@@ -580,7 +585,11 @@ pub extern "C" fn tondo_rt_profile_memory_sampled() -> u8 {
 /// the samples.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_profile_memory() -> *mut super::native::NativeObject {
+    let _own = super::heap::Unsampled::here();
     let rate = super::heap::rate() as f64;
+    // Of one moment, before a name is looked up, which may read them all.
+    let (alive, allocated) = (super::heap::alive(false).0, [false, true].map(|r| super::heap::allocations(r).0));
+    let [allocated, in_regions] = allocated;
     let mut weighed = Samples::default();
     let none = weighed.labelled(Vec::new());
     // The allocator is not where the memory was asked for.
@@ -588,14 +597,14 @@ pub extern "C" fn tondo_rt_profile_memory() -> *mut super::native::NativeObject 
         let asked = stack.iter().position(|&a| !allocator(&named(a)[0].0)).unwrap_or(0);
         weighed.push(&stack[asked..], &values.map(|value| value.round() as i64), None, none);
     };
-    for (size, stack) in super::heap::alive(false).0 {
+    for (size, stack) in alive {
         let weight = 1.0 / (1.0 - (-(size as f64) / rate).exp());
         push(&stack, [0.0, 0.0, weight, weight * size as f64, 0.0, 0.0]);
     }
-    for (objects, bytes, stack) in super::heap::allocations(false).0 {
+    for (objects, bytes, stack) in allocated {
         push(&stack, [objects, bytes, 0.0, 0.0, 0.0, 0.0]);
     }
-    for (objects, bytes, stack) in super::heap::allocations(true).0 {
+    for (objects, bytes, stack) in in_regions {
         push(&stack, [0.0, 0.0, 0.0, 0.0, objects, bytes]);
     }
     let kinds = [
@@ -653,6 +662,7 @@ fn shown_at(shot: &super::tasks::Shot) -> Vec<usize> {
 /// `profile.tasks()`: where each task is now.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_profile_tasks() -> *mut super::native::NativeObject {
+    let _own = super::heap::Unsampled::here();
     let here: Vec<usize> = {
         let bounds = super::tasks::stack_bounds().unwrap_or((0, 0));
         super::trace::own(super::trace::frame_pointer(), bounds).collect()
@@ -720,6 +730,7 @@ fn waited(kind: usize, delay: std::time::Duration) {
     if chance < 1.0 && chance_roll() >= chance {
         return;
     }
+    let _own = super::heap::Unsampled::here();
     let mut stack = super::trace::here_frames();
     let compiled = stack.iter().position(|&a| super::trace::compiled(a)).unwrap_or(0);
     stack.drain(..compiled);
@@ -746,6 +757,7 @@ fn chance_roll() -> f64 {
 /// (1): one sample for each `every` nanoseconds waited, on average.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_profile_waits_start(kind: i64, every: i64) {
+    let _own = super::heap::Unsampled::here();
     WAIT_RATES[kind.clamp(0, 1) as usize].store((every.max(1) as f64).to_bits(), Ordering::Relaxed);
     WAITED[kind.clamp(0, 1) as usize].lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new);
     match kind {
@@ -764,6 +776,7 @@ pub extern "C" fn tondo_rt_profile_waits_sampled(kind: i64) -> u8 {
 /// and how long, from each stack.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_profile_waits(kind: i64) -> *mut super::native::NativeObject {
+    let _own = super::heap::Unsampled::here();
     let table = WAITED[kind.clamp(0, 1) as usize].lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     let mut weighed = Samples::default();
     let none = weighed.labelled(Vec::new());

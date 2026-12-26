@@ -216,6 +216,30 @@ fn due(until: &'static std::thread::LocalKey<Cell<(i64, u64)>>, size: usize) -> 
     })
 }
 
+/// While it lives, nothing this thread allocates on the heap is sampled: what
+/// a profile takes to be made is not the program's. The work it covers stays
+/// on the thread.
+pub(crate) struct Unsampled((i64, u64));
+
+impl Unsampled {
+    pub(crate) fn here() -> Unsampled {
+        // No sample is due before so many bytes.
+        Unsampled(until_is((i64::MAX, RATES.load(Ordering::Relaxed))))
+    }
+}
+
+impl Drop for Unsampled {
+    fn drop(&mut self) {
+        until_is(self.0);
+    }
+}
+
+/// Sets when this thread's next sample is due, and gives when it was.
+#[inline(never)]
+fn until_is(until: (i64, u64)) -> (i64, u64) {
+    UNTIL.replace(until)
+}
+
 /// Before memory goes back: a sample of it is no longer alive.
 #[inline]
 pub(crate) fn freed(address: usize) {
