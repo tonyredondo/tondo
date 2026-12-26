@@ -1,0 +1,112 @@
+// The `Decode` the compiler writes asks the rules of `std.validate` of a
+// variant's named fields as of a record's, and of a field whose type is an
+// alias as of what it stands for: a text, a number, a collection or an option.
+import std.console
+import std.json
+import std.validate
+import std.yaml
+
+pub alias Words = String
+
+pub alias Label = Words
+
+pub alias Numbers = Array[Int]
+
+pub alias Ratio = Float
+
+pub alias Maybe = Int?
+
+pub type Point = {
+    @validate.Min(1)
+    x: Int
+}
+
+pub enum Part {
+    One(Point)
+    Named {
+        @name("size")
+        @validate.Min(1)
+        x: Int
+        @validate.Length(min: 2)
+        name: String
+        @validate.Email
+        mail: String?
+        @validate.Length(max: 2)
+        items: Array[Int]
+    }
+    Loose { x: Int }
+}
+
+pub type Record = {
+    @validate.Length(min: 2)
+    word: Words
+    @validate.Matches("[a-z]+")
+    label: Label?
+    @validate.Length(min: 1)
+    list: Numbers
+    @validate.Min(1)
+    @validate.Max(2)
+    ratio: Ratio
+    @validate.Min(1)
+    maybe: Maybe
+}
+
+pub enum Aliased {
+    Of {
+        @validate.Length(min: 2)
+        word: Words
+        @validate.Min(1)
+        ratio: Ratio
+        @validate.Max(3)
+        maybe: Maybe
+    }
+}
+
+fn said[T: Display](read: T ! json.JsonError) {
+    match read {
+        ok(value) => console.println("{value}")
+        err(error) => console.println("{error}")
+    }
+}
+
+fn main() {
+    said(json.decode[Part](r"""{"One":{"x":0}}"""))
+    said(json.decode[Part](r"""{"Named":{"size":1,"name":"ab","mail":"a@b.c","items":[1]}}"""))
+    said(json.decode[Part](r"""{"Named":{"size":0,"name":"a","mail":"a","items":[1,2,3]}}"""))
+    said(json.decode[Part](r"""{"Named":{"size":0,"name":"ab","items":[]}}"""))
+    said(json.decode[Part](r"""{"Named":{"size":1,"items":[]}}"""))
+    said(json.decode[Part](r"""{"Loose":{"x":0}}"""))
+    said(
+        json.decode[Array[Part]](
+            r"""[{"Loose":{"x":0}},{"Named":{"size":1,"name":"a","items":[]}}]""",
+        ),
+    )
+    said(json.decode[Record](r"""{"word":"ab","label":"a","list":[1],"ratio":1.5,"maybe":1}"""))
+    said(json.decode[Record](r"""{"word":"ab","label":null,"list":[1],"ratio":1,"maybe":null}"""))
+    said(json.decode[Record](r"""{"word":"a","label":"A","list":[],"ratio":0.5,"maybe":0}"""))
+    said(json.decode[Record](r"""{"word":"ab","list":[1],"ratio":2.5,"maybe":1}"""))
+    said(json.decode[Aliased](r"""{"Of":{"word":"ab","ratio":1,"maybe":3}}"""))
+    said(json.decode[Aliased](r"""{"Of":{"word":"a","ratio":0.5,"maybe":4}}"""))
+    // The option left out is none, whatever its name.
+    said(json.decode[Record](r"""{"word":"ab","list":[1],"ratio":1}"""))
+    match yaml.decode[Part]("Named:\n  size: 0\n  name: a\n  items: []\n") {
+        ok(value) => console.println("{value}")
+        err(error) => console.println("{error}")
+    }
+}
+
+// expect-stdout: x: must be at least 1 at $.One (line 1, column 15)
+// expect-stdout: Named { x: 1, name: ab, mail: some(a@b.c), items: [1] }
+// expect-stdout: size: must be at least 1; name: must have at least 2 characters; mail: must be an email address; items: must have at most 2 elements at $.Named (line 1, column 58)
+// expect-stdout: size: must be at least 1 at $.Named (line 1, column 43)
+// expect-stdout: missing field `name` at $.Named (line 1, column 31)
+// expect-stdout: Loose { x: 0 }
+// expect-stdout: name: must have at least 2 characters at $[1].Named (line 1, column 61)
+// expect-stdout: Record { word: ab, label: some(a), list: [1], ratio: 1.5, maybe: some(1) }
+// expect-stdout: Record { word: ab, label: none, list: [1], ratio: 1.0, maybe: none }
+// expect-stdout: word: must have at least 2 characters; label: must match `[a-z]+`; list: must have at least 1 element; ratio: must be at least 1.0; maybe: must be at least 1 at $ (line 1, column 57)
+// expect-stdout: ratio: must be at most 2.0 at $ (line 1, column 47)
+// expect-stdout: Of { word: ab, ratio: 1.0, maybe: some(3) }
+// expect-stdout: word: must have at least 2 characters; ratio: must be at least 1.0; maybe: must be at most 3 at $.Of (line 1, column 41)
+// expect-stdout: Record { word: ab, label: none, list: [1], ratio: 1.0, maybe: none }
+// expect-stdout: size: must be at least 1; name: must have at least 2 characters at $.Named (line 5, column 1)

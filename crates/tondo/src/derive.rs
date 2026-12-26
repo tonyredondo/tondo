@@ -47,12 +47,12 @@ impl Kind {
     /// Whether an intrinsic type with these arguments has the
     /// implementations when its arguments do; `None` for another name.
     fn builtin(self, name: &str, args: &[ast::TypeExpr]) -> Option<bool> {
-        let string = |ty: &ast::TypeExpr| matches!(&ty.kind, ast::TypeKind::Path { segments, args } if args.is_empty() && segments.len() == 1 && segments[0].name == "String");
         Some(match (self, name, args) {
             (Kind::Serialization, name, []) if crate::types::IntTy::from_name(name).is_some() => true,
             (Kind::Serialization, "Byte" | "Float" | "Float64" | "Float32" | "Bool" | "String", []) => true,
             (Kind::Serialization, "Array" | "Option", [_]) => true,
-            (Kind::Serialization, "Map", [key, _]) => string(key),
+            // Its key is asked by what holds it (`Context::allowed`).
+            (Kind::Serialization, "Map", [_, _]) => true,
             (
                 Kind::Reflect,
                 "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "Int128" | "UInt" | "UInt8" | "UInt16" | "UInt32"
@@ -204,20 +204,70 @@ fn blocked(code: String) -> String {
 /// name a function that asks more, or a method.
 pub(crate) const COPIED: &str = "(copy)";
 
-/// The traits that a module implements for its types, in whichever of its
-/// files: each by the module that declares it, as `std.serialization.Encode`,
-/// or by its name alone when it is the prelude's, and the type's name.
+/// What a written type is, through the aliases that `alias` knows: the one that
+/// what looks at how a type is written has to look at. Any other alias is left
+/// where it is, as is one that comes back to itself, which the checker refuses.
+fn meant<'t>(
+    alias: impl Fn(&str) -> Option<&'t ast::TypeExpr>,
+    generics: &[String],
+    ty: &'t ast::TypeExpr,
+) -> &'t ast::TypeExpr {
+    let (mut meant, mut through) = (ty, Vec::new());
+    while let ast::TypeKind::Path { segments, args } = &meant.kind
+        && let ([name], []) = (&segments[..], &args[..])
+        && !generics.contains(&name.name)
+        && !through.contains(&&name.name)
+        && let Some(target) = alias(&name.name)
+    {
+        through.push(&name.name);
+        meant = target;
+    }
+    meant
+}
+
+/// The aliases of a file, by name.
+fn aliases<'t>(file: &'t ast::Module) -> impl Fn(&str) -> Option<&'t ast::TypeExpr> {
+    move |name| {
+        file.items.iter().find_map(|item| match item {
+            ast::Item::Alias(a) if a.name.name == name => Some(&a.target),
+            _ => None,
+        })
+    }
+}
+
+/// The traits that a module implements for its types: each by the module that
+/// declares it, as `std.serialization.Encode`, or by its name alone when it is
+/// the prelude's, and the type's name. An `impl`, the type and an alias of it
+/// may each be in a file of the module's own.
 pub(crate) fn implemented(module: &ModuleSource) -> HashSet<(String, String)> {
     let seen = Seen::new(module);
-    let items = module.files.iter().flat_map(|(file, _)| file.items.iter().map(move |item| (file, item)));
-    let impls = items.filter_map(|(file, item)| match item {
+    let items = || module.files.iter().flat_map(|(file, _)| file.items.iter().map(move |item| (file, item)));
+    let aliases: std::collections::HashMap<&str, &ast::TypeExpr> = items()
+        .filter_map(|(_, item)| match item {
+            ast::Item::Alias(a) => Some((a.name.name.as_str(), &a.target)),
+            _ => None,
+        })
+        .collect();
+    let alias = |name: &str| aliases.get(name).copied();
+    let impls = items().filter_map(|(file, item)| match item {
         ast::Item::Impl(ast::ImplDecl { trait_ref, target, .. }) => match &trait_ref.kind {
-            ast::TypeKind::Path { segments, .. } => Some((seen.whole(file, segments)?, single(target)?.to_string())),
+            ast::TypeKind::Path { segments, .. } => {
+                Some((seen.whole(file, segments)?, single(meant(alias, &[], target))?.to_string()))
+            }
             _ => None,
         },
         _ => None,
     });
     impls.collect()
+}
+
+/// What an option holds, `T?` or `Option[T]`; not a union with one.
+fn optional(ty: &ast::TypeExpr) -> Option<&ast::TypeExpr> {
+    match &ty.kind {
+        ast::TypeKind::Optional(inner) => Some(inner),
+        ast::TypeKind::Path { args, .. } if single(ty) == Some("Option") => args.first(),
+        _ => None,
+    }
 }
 
 /// The name of a type that is one alone, as `Array` of `Array[Int]`.
@@ -326,7 +376,9 @@ fn derive_kind(
                 .all(|ty| context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| qualifies[i])))
                 && (kind != Kind::Serialization
                     || fields(file, &d.name).iter().all(|f| {
-                        !ignored(f) || f.default.is_some() || matches!(f.ty.kind, ast::TypeKind::Optional(_))
+                        !ignored(f)
+                            || f.default.is_some()
+                            || optional(meant(aliases(file), &d.generics, &f.ty)).is_some()
                     }));
             if !ok {
                 qualifies[index] = false;
@@ -417,6 +469,7 @@ fn derive_kind(
                     noted,
                     sources,
                     declared: d,
+                    file: shared,
                     displayed,
                     validate,
                     ruled,
@@ -539,7 +592,7 @@ fn callable(
                 let variadic = params.last().is_some_and(|p| p.variadic);
                 let fixed = &params[..params.len() - usize::from(variadic)];
                 let reflected = alias_of(file, "reflect");
-                let value = |ty: &ast::TypeExpr| match &ty.kind {
+                let value = |ty: &ast::TypeExpr| match &meant(aliases(file), &[], ty).kind {
                     ast::TypeKind::Path { segments, args } => {
                         args.is_empty()
                             && matches!(segments.as_slice(), [m, v] if Some(&m.name) == reflected.as_ref() && v.name == "Value")
@@ -685,6 +738,12 @@ impl Context<'_> {
                 let names: Vec<&str> = segments.iter().map(|s| s.name.as_str()).collect();
                 match (names.as_slice(), args.as_slice()) {
                     ([name], []) if self.generics.iter().any(|g| g == name) => true,
+                    (["Map"], [key, _])
+                        if self.kind == Kind::Serialization
+                            && single(meant(aliases(self.file), self.generics, key)) != Some("String") =>
+                    {
+                        false
+                    }
                     ([name], args) if let Some(builtin) = self.kind.builtin(name, args) => builtin && each(args),
                     ([name], args) => {
                         if let Some(alias) = self.file.items.iter().find_map(|i| match i {
@@ -731,11 +790,6 @@ fn wire(field: &ast::FieldDecl) -> String {
     named(&field.annotations).unwrap_or_else(|| field.name.name.clone())
 }
 
-/// Whether a field's type is an option, as `T?`; not a union with one.
-fn optional(ty: &ast::TypeExpr) -> bool {
-    matches!(ty.kind, ast::TypeKind::Optional(_))
-}
-
 /// The types of the parts of a variant's payload, in order.
 fn payload_types(payload: &ast::VariantPayload) -> Vec<&ast::TypeExpr> {
     match payload {
@@ -743,12 +797,6 @@ fn payload_types(payload: &ast::VariantPayload) -> Vec<&ast::TypeExpr> {
         ast::VariantPayload::Tuple(types) => types.iter().collect(),
         ast::VariantPayload::Record(fields) => fields.iter().map(|f| &f.ty).collect(),
     }
-}
-
-/// Whether a field is an `Array`, which a format may write as nothing when
-/// it is empty.
-fn list(ty: &ast::TypeExpr) -> bool {
-    matches!(&ty.kind, ast::TypeKind::Path { segments, .. } if segments.len() == 1 && segments[0].name == "Array")
 }
 
 /// The name of a variant outside the program: its `@name`, or its own.
@@ -805,6 +853,8 @@ struct Generator<'a> {
     ruled: bool,
     sources: &'a SourceMap,
     declared: &'a Declared,
+    /// The type's file.
+    file: &'a ast::Module,
     /// Whether reflection carries a part of this type as it is, as it has
     /// no `Reflect`.
     opaque: &'a dyn Fn(&ast::TypeExpr) -> bool,
@@ -1068,7 +1118,7 @@ impl Generator<'_> {
     ) -> String {
         let s = self.alias;
         let written: Vec<&ast::FieldDecl> = fields.iter().filter(|f| !ignored(f)).collect();
-        let optional = |f: &ast::FieldDecl| optional(&f.ty);
+        let optional = |f: &ast::FieldDecl| self.optional(f);
         let mut out = String::new();
         // A `none` asks the format whether it leaves the member out; a
         // value asks nothing.
@@ -1150,47 +1200,58 @@ impl Generator<'_> {
     /// The fields of a record literal from the `__field_name` locals; one
     /// the input leaves out has its default.
     fn fields(&self, fields: &[ast::FieldDecl], indent: &str) -> String {
-        let mut out = String::new();
-        for field in fields {
-            let name = &field.name.name;
-            let default = field.default.as_ref().map(|default| self.sources.slice(default.span).to_string());
-            let value = if ignored(field) {
-                default.unwrap_or_else(|| "none".to_string())
-            } else if default.is_some() || optional(&field.ty) {
-                let default = default.unwrap_or_else(|| "none".to_string());
-                format!(
-                    "match __field_{name} {{\n{indent}    some(__value) => __value\n{indent}    none => {default}\n{indent}}}"
-                )
-            } else if list(&field.ty) {
-                format!(
-                    "match __field_{name} {{\n{indent}    some(__value) => __value\n{indent}    none => __input.missingList({})?\n{indent}}}",
-                    literal(&wire(field))
-                )
-            } else {
-                format!("__input.required(__field_{name}, {})?", literal(&wire(field)))
-            };
-            out.push_str(&format!("{indent}{name}: {value}\n"));
-        }
-        out
+        fields.iter().map(|f| format!("{indent}{}: {}\n", f.name.name, self.field(f, indent))).collect()
     }
 
-    /// The checks of the rules of `std.validate` on the fields of a record,
-    /// one element of an array each, for `__rules.found`; the checker says
-    /// which rules do not go with their field (`E1908`), and those are left
-    /// out here.
-    fn rules(&self, fields: &[ast::FieldDecl], indent: &str) -> String {
+    /// The value of one of them.
+    fn field(&self, field: &ast::FieldDecl, indent: &str) -> String {
+        let name = &field.name.name;
+        let default = field.default.as_ref().map(|default| self.sources.slice(default.span).to_string());
+        if ignored(field) {
+            default.unwrap_or_else(|| "none".to_string())
+        } else if default.is_some() || self.optional(field) {
+            let default = default.unwrap_or_else(|| "none".to_string());
+            format!(
+                "match __field_{name} {{\n{indent}    some(__value) => __value\n{indent}    none => {default}\n{indent}}}"
+            )
+        } else if single(self.meant(&field.ty)) == Some("Array") {
+            // A format may write an empty one as nothing.
+            format!(
+                "match __field_{name} {{\n{indent}    some(__value) => __value\n{indent}    none => __input.missingList({})?\n{indent}}}",
+                literal(&wire(field))
+            )
+        } else {
+            format!("__input.required(__field_{name}, {})?", literal(&wire(field)))
+        }
+    }
+
+    /// What a type written in the type's file is.
+    fn meant<'t>(&'t self, ty: &'t ast::TypeExpr) -> &'t ast::TypeExpr {
+        meant(aliases(self.file), &self.declared.generics, ty)
+    }
+
+    fn optional(&self, field: &ast::FieldDecl) -> bool {
+        optional(self.meant(&field.ty)).is_some()
+    }
+
+    /// The checks of the rules of `std.validate` on the fields of a record or
+    /// of a variant, each read as `place` and its name, one element of an array
+    /// each, for `__rules.found`; the checker says which rules do not go with
+    /// their field (`E1908`), and those are left out here.
+    fn rules(&self, fields: &[ast::FieldDecl], place: &str, indent: &str) -> String {
         let Some(validate) = &self.validate else { return String::new() };
         let mut out = String::new();
         for field in fields {
-            let written = self.text(&field.ty);
-            let optional = optional(&field.ty);
-            let inner = written.trim_end_matches('?').trim_start_matches('(').trim_end_matches(')').trim().to_string();
+            let ty = self.meant(&field.ty);
+            let held = optional(ty);
+            let optional = held.is_some();
+            let inner = single(self.meant(held.unwrap_or(ty))).unwrap_or_default();
             let path = literal(&wire(field));
-            let value = if optional { "__v".to_string() } else { format!("__value.{}", field.name.name) };
-            let text = matches!(inner.as_str(), "String");
-            let counted = text || ["Array[", "Map[", "Set["].iter().any(|p| inner.starts_with(p));
-            let integer = crate::types::IntTy::from_name(&inner).is_some() || inner == "Byte";
-            let float = matches!(inner.as_str(), "Float" | "Float32" | "Float64");
+            let value = if optional { "__v".to_string() } else { format!("{place}{}", field.name.name) };
+            let text = inner == "String";
+            let counted = text || matches!(inner, "Array" | "Map" | "Set");
+            let integer = crate::types::IntTy::from_name(inner).is_some() || inner == "Byte";
+            let float = matches!(inner, "Float" | "Float32" | "Float64");
             for rule in &field.uses {
                 let [module, name] = &rule.path[..] else { continue };
                 if module.name != *validate {
@@ -1227,7 +1288,7 @@ impl Generator<'_> {
                 };
                 let check = match optional {
                     true => format!(
-                        "match __value.{} {{\n{indent}    some(__v) => {check}\n{indent}    none => none\n{indent}}}",
+                        "match {place}{} {{\n{indent}    some(__v) => {check}\n{indent}    none => none\n{indent}}}",
                         field.name.name
                     ),
                     false => check,
@@ -1251,7 +1312,7 @@ impl Generator<'_> {
                 ast::TypeBody::Record(fields) => {
                     out.push_str(&format!("        __input.beginMap(__first, {name:?})?\n"));
                     out.push_str(&self.read_fields(fields, "        "));
-                    let checks = self.rules(fields, "            ");
+                    let checks = self.rules(fields, "__value.", "            ");
                     if checks.is_empty() && !self.ruled {
                         out.push_str(&format!(
                             "        {name} {{\n{}        }}\n",
@@ -1357,11 +1418,23 @@ impl Generator<'_> {
                             out.push_str(&format!(
                                 "                    {key} => {{\n                        __input.beginMap(__event, {key})?\n"
                             ));
-                            out.push_str(&self.read_fields(fields, "                        "));
-                            out.push_str(&format!(
-                                "                        {path} {{\n{}                        }}\n                    }}\n",
+                            let indent = "                        ";
+                            out.push_str(&self.read_fields(fields, indent));
+                            let checks = self.rules(fields, "__part_", "                            ");
+                            let parts = if checks.is_empty() {
                                 self.fields(fields, "                            ")
-                            ));
+                            } else {
+                                for field in fields {
+                                    let (name, ty) = (&field.name.name, self.text(&field.ty));
+                                    let value = self.field(field, indent);
+                                    out.push_str(&format!("{indent}let __part_{name}: {ty} = {value}\n"));
+                                }
+                                out.push_str(&format!(
+                                    "{indent}let __violations = __rules.found([\n{checks}{indent}])\n{indent}if not __violations.isEmpty() {{\n{indent}    fail __input.invalid(__violations)\n{indent}}}\n"
+                                ));
+                                fields.iter().map(|f| format!("{indent}    {0}: __part_{0}\n", f.name.name)).collect()
+                            };
+                            out.push_str(&format!("{indent}{path} {{\n{parts}{indent}}}\n                    }}\n"));
                         }
                     }
                 }
@@ -1720,7 +1793,7 @@ impl Generator<'_> {
                 out.push_str(&format!(
                     "{indent}{name}: match __value.optional({name:?})? {{\n{indent}    some(__found) => __found.to()?\n{indent}    none => {default}\n{indent}}}\n"
                 ));
-            } else if matches!(field.ty.kind, ast::TypeKind::Optional(_)) {
+            } else if self.optional(field) {
                 out.push_str(&format!(
                     "{indent}{name}: match __value.optional({name:?})? {{\n{indent}    some(__found) => __found.to()?\n{indent}    none => none\n{indent}}}\n"
                 ));

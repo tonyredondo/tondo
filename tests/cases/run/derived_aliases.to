@@ -1,0 +1,165 @@
+// The code the compiler writes for a type sees through an alias: a type
+// written by another name reads, writes, reflects and is refused as the one it
+// stands for. Each line has its twin, the same type with no alias. So does an
+// option written `Option[T]`, which the formatter would write `T?`.
+import std.console
+import std.json
+import std.reflect
+import std.toml
+import std.validate
+import std.xml
+
+pub alias Words = String
+
+pub alias Maybe = Int?
+
+pub alias Numbers = Array[Int]
+
+pub alias Any = reflect.Value
+
+pub type Plain = {
+    a: Int
+    m: Int?
+    o: Int?
+    l: Array[Int]
+}
+
+pub type Named = {
+    a: Int
+    m: Maybe
+    o: Option[Int]
+    l: Numbers
+}
+
+@omitNone
+pub type PlainOmits = {
+    a: Int
+    m: Int?
+}
+
+@omitNone
+pub type NamedOmits = {
+    a: Int
+    m: Maybe
+}
+
+pub type PlainIgnores = {
+    a: Int
+    @ignore
+    m: Int?
+}
+
+pub type NamedIgnores = {
+    a: Int
+    @ignore
+    m: Maybe
+}
+
+pub type PlainKeys = {
+    k: Map[String, Int]
+}
+
+pub type NamedKeys = {
+    k: Map[Words, Int]
+}
+
+pub type Booking = {
+    start: Int
+    end: Int
+}
+
+pub alias Stay = Booking
+
+impl validate.Rules for Stay {
+    fn violations(self): Array[validate.Violation] {
+        if self.end < self.start {
+            [validate.Violation { path: "end", message: "must not be before start" }]
+        } else {
+            []
+        }
+    }
+}
+
+pub enum Color {
+    Red
+    Blue
+}
+
+pub alias Paint = Color
+
+impl Display for Paint {
+    fn display(self): String {
+        "a color"
+    }
+}
+
+pub type Desk = {}
+
+pub fn Desk.plain(self, value: reflect.Value): String {
+    value.typeName()
+}
+
+pub fn Desk.named(self, value: Any): String {
+    value.typeName()
+}
+
+type Source = {
+    a: Int
+    l: Array[Int]
+}
+
+fn main() {
+    console.println("{json.decode[Plain]("{{\"a\":1,\"l\":[]}}")}")
+    console.println("{json.decode[Named]("{{\"a\":1,\"l\":[]}}")}")
+    console.println("{xml.decode[Plain]("<Plain><a>1</a></Plain>")}")
+    console.println("{xml.decode[Named]("<Named><a>1</a></Named>")}")
+    console.println("{json.encode(PlainOmits { a: 1, m: none })}")
+    console.println("{json.encode(NamedOmits { a: 1, m: none })}")
+    console.println("{toml.encode(PlainOmits { a: 1, m: none }).map(text => text.trim())}")
+    console.println("{toml.encode(NamedOmits { a: 1, m: none }).map(text => text.trim())}")
+    console.println("{json.decode[PlainIgnores]("{{\"a\":1}}")}")
+    console.println("{json.decode[NamedIgnores]("{{\"a\":1}}")}")
+    console.println("{json.decode[PlainKeys]("{{\"k\":{{\"b\":2}}}}")}")
+    console.println("{json.decode[NamedKeys]("{{\"k\":{{\"b\":2}}}}")}")
+    let source = reflect.valueOf(Source { a: 1, l: [2] })
+    let plain: Plain ! reflect.ReflectError = source.to()
+    console.println("{plain}")
+    let named: Named ! reflect.ReflectError = source.to()
+    console.println("{named}")
+
+    let late = json.decode[Booking]("{{\"start\":2,\"end\":1}}")
+    match late {
+        ok(_) => console.println("read")
+        err(error) => console.println("{error.violations}")
+    }
+    match validate.check(Booking { start: 2, end: 1 }) {
+        ok(_) => console.println("valid")
+        err(invalid) => console.println("{invalid}")
+    }
+    console.println("{Color.Red}")
+
+    let desk = reflect.valueOf(Desk {})
+    for method in ["plain", "named"] {
+        console.println("{desk.call(method, reflect.valueOf(3)).map(value => "{value}")}")
+    }
+}
+
+// expect-stdout: ok(Plain { a: 1, m: none, o: none, l: [] })
+// expect-stdout: ok(Named { a: 1, m: none, o: none, l: [] })
+// expect-stdout: ok(Plain { a: 1, m: none, o: none, l: [] })
+// expect-stdout: ok(Named { a: 1, m: none, o: none, l: [] })
+// expect-stdout: ok({"a":1})
+// expect-stdout: ok({"a":1})
+// expect-stdout: ok(a = 1)
+// expect-stdout: ok(a = 1)
+// expect-stdout: ok(PlainIgnores { a: 1, m: none })
+// expect-stdout: ok(NamedIgnores { a: 1, m: none })
+// expect-stdout: ok(PlainKeys { k: [b: 2] })
+// expect-stdout: ok(NamedKeys { k: [b: 2] })
+// expect-stdout: ok(Plain { a: 1, m: none, o: none, l: [2] })
+// expect-stdout: ok(Named { a: 1, m: none, o: none, l: [2] })
+// expect-stdout: [end: must not be before start]
+// expect-stdout: end: must not be before start
+// expect-stdout: a color
+// expect-stdout: ok(Int)
+// expect-stdout: ok(Int)

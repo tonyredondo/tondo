@@ -1,0 +1,20 @@
+// The types; what they implement is in the other file.
+import std.reflect
+import std.serialization
+
+pub type Booking = { start: Int, end: Int }
+
+pub alias Stay = Booking
+
+pub type Twin = { start: Int, end: Int }
+
+pub type Shown = { inside: Int }
+
+pub type Written = { inside: Int }
+
+pub enum Paint {
+    Red
+    Blue
+}
+
+pub alias Tint = Paint

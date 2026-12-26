@@ -1,0 +1,41 @@
+import std.serialization
+import std.validate
+
+impl validate.Rules for Stay {
+    fn violations(self): Array[validate.Violation] {
+        ordered(self.start, self.end)
+    }
+}
+
+impl validate.Rules for Twin {
+    fn violations(self): Array[validate.Violation] {
+        ordered(self.start, self.end)
+    }
+}
+
+fn ordered(start: Int, end: Int): Array[validate.Violation] {
+    if end < start {
+        [validate.Violation { path: "end", message: "is before start" }]
+    } else {
+        []
+    }
+}
+
+impl Display for Shown {
+    fn display(self): String {
+        "shown by its own"
+    }
+}
+
+impl Display for Tint {
+    fn display(self): String {
+        "a color"
+    }
+}
+
+impl serialization.Encode for Written {
+    fn encode[S: serialization.Sink](self, out: S) {
+        out.beginList(0)
+        out.endList()
+    }
+}

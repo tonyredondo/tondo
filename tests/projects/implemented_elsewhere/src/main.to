@@ -1,0 +1,34 @@
+// What a module implements for its types counts wherever it is written: in
+// another of the module's files, and for an alias of the type.
+import implemented_elsewhere.models
+import std.console
+import std.json
+import std.reflect
+import std.validate
+
+fn told(outcome: !validate.Invalid) {
+    match outcome {
+        ok(_) => console.println("valid")
+        err(invalid) => console.println("{invalid}")
+    }
+}
+
+fn main() {
+    let text = r"""{"start":2,"end":1}"""
+    console.println("{json.decode[models.Twin](text)}")
+    console.println("{json.decode[models.Booking](text)}")
+    told(validate.check(models.Twin { start: 2, end: 1 }))
+    told(validate.check(models.Booking { start: 2, end: 1 }))
+    let shown = models.Shown { inside: 1 }
+    console.println("{shown}, {reflect.valueOf(shown)}")
+    console.println("{models.Paint.Red}, {reflect.valueOf(models.Paint.Red)}")
+    console.println("{json.encode(models.Written { inside: 1 })}")
+}
+
+// expect-stdout: err(end: is before start at $ (line 1, column 20))
+// expect-stdout: err(end: is before start at $ (line 1, column 20))
+// expect-stdout: end: is before start
+// expect-stdout: end: is before start
+// expect-stdout: shown by its own, shown by its own
+// expect-stdout: a color, a color
+// expect-stdout: ok([])
