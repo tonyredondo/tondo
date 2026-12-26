@@ -827,6 +827,41 @@ fn console_input() -> MutexGuard<'static, Input> {
     INPUT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// One read of the console input, made again when a signal interrupted it: the
+/// failure would be taken for the end of the input. On macOS a Ctrl-Z does it
+/// whatever the signals' handlers ask for: it wakes the read of the terminal,
+/// which fails so once the shell has the terminal, and the program finds it when
+/// `fg` brings it back. Nothing of the runtime ends a read this way: a cancel, a
+/// deadline and the program's end leave its thread there, and what comes stays
+/// for the next read.
+fn read_input(chunk: &mut [u8]) -> std::io::Result<usize> {
+    loop {
+        match std::io::stdin().read(chunk) {
+            Err(error) if error.kind() == ErrorKind::Interrupted && !refused() => {}
+            read => return read,
+        }
+    }
+}
+
+/// `terminal_refuses`, of which a recording keeps the answer: its replay may
+/// have the terminal where the run had not.
+fn refused() -> bool {
+    super::replay::kept(|| vec![u8::from(terminal_refuses())]) == [1]
+}
+
+/// Whether the terminal would interrupt each read at once, for good: another
+/// group has it, and C code of the program handles `SIGTTIN`, which otherwise
+/// stops the program until it has the terminal back. The read fails then, as the
+/// system has it do where that signal is ignored.
+fn terminal_refuses() -> bool {
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGTTIN, std::ptr::null(), &mut action);
+        let has = libc::tcgetpgrp(0);
+        action.sa_sigaction != libc::SIG_DFL && has != -1 && has != libc::getpgrp()
+    }
+}
+
 impl Host for Stdin {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let mut input = console_input();
@@ -849,7 +884,7 @@ impl Host for Stdin {
             let mut chunk = vec![0; READ_CHUNK];
             let read = super::tasks::out_of_tondo(|| {
                 super::flush_stdout();
-                std::io::stdin().read(&mut chunk)
+                read_input(&mut chunk)
             });
             let mut input = console_input();
             match read {
@@ -871,7 +906,7 @@ impl Host for Stdin {
                 // reader.
                 super::flush_stdout();
                 let mut chunk = vec![0; READ_CHUNK];
-                let read = std::io::stdin().read(&mut chunk);
+                let read = read_input(&mut chunk);
                 let mut input = console_input();
                 match read {
                     Ok(0) => input.end = true,

@@ -16,6 +16,7 @@ use std::time::Duration;
 const PROGRAM: &str = r#"import std.cli
 import std.console
 import std.env
+import std.ffi
 import std.fs
 import std.gzip
 import std.io
@@ -33,6 +34,8 @@ fn main(): Unit ! (cli.TerminalError | fs.FsError | io.IoError) {
         "raw" => raw()?
         "again" => again()?
         "cancelled" => cancelled()?
+        "interrupted" => interrupted()
+        "behind" => behind()
         "back" => back()?
         "live" => living()
         "search" => {
@@ -261,6 +264,35 @@ fn cancelled(): !io.IoError {
     console.println("left")
 }
 
+extern fn siginterrupt(signal: ffi.CInt, interrupts: ffi.CInt): ffi.CInt
+
+/// A change of size, `SIGWINCH`, ends the calls it interrupts.
+fn interrupted() {
+    spawn detached draws(cli.redraws())
+    _ = unsafe { siginterrupt(28, 1) }
+    console.println("reading")
+    console.println("read {console.readLine()}")
+}
+
+extern fn signal(signal: ffi.CInt, handler: extern fn(ffi.CInt): ffi.CInt): Pointer[ffi.Void]?
+
+extern fn abs(value: ffi.CInt): ffi.CInt
+
+/// `SIGTTIN`, handled by a function of C that does nothing.
+fn behind() {
+    unsafe {
+        _ = signal(21, abs)
+        _ = siginterrupt(21, 1)
+    }
+    console.println("read {console.readLine()}")
+}
+
+fn draws(sizes: Receiver[cli.Size]) {
+    for _ in sizes {
+        console.println("drawn")
+    }
+}
+
 /// The output that was replaced is the program's own again.
 fn back(): Unit ! (cli.TerminalError | io.IoError) {
     let own = console.stdout()
@@ -417,7 +449,9 @@ impl Terminal {
     }
 
     fn send(&self, keys: &str) {
-        std::fs::File::from(self.master.try_clone().unwrap()).write_all(keys.as_bytes()).unwrap();
+        std::fs::File::from(self.master.try_clone().unwrap())
+            .write_all(keys.as_bytes())
+            .unwrap_or_else(|error| panic!("{keys:?} was not taken, {error}, after {:?}", self.text()));
     }
 
     /// What it wrote, with the terminal's line ends as the program wrote them.
@@ -651,6 +685,70 @@ fn ctrl_z_leaves_a_screen_that_waits_for_its_output() {
     terminal.send("\r");
     terminal.expect("\x1b[?1049lleft, panicked false\n");
     assert_eq!(terminal.status(), 0);
+}
+
+/// A read that a signal interrupts is made again: it is no end of the input.
+/// macOS interrupts one so at each Ctrl-Z; here a handler that asks for it does,
+/// once the read waits.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_read_that_a_signal_interrupts_goes_on() {
+    let mut terminal = Terminal::start("interrupted", false);
+    terminal.expect("reading\n");
+    let program = terminal.child.id();
+    // `read` of descriptor 0, by its number on x86-64 or on arm64: under an
+    // emulator it is the host's.
+    let waits = |thread: &std::fs::DirEntry| {
+        let call = std::fs::read_to_string(thread.path().join("syscall")).unwrap_or_default();
+        call.starts_with("0 0x0 ") || call.starts_with("63 0x0 ")
+    };
+    let reader = common::until("the read of the terminal", || {
+        let mut threads = std::fs::read_dir(format!("/proc/{program}/task")).unwrap().flatten();
+        threads.find(waits)?.file_name().to_str()?.parse::<i32>().ok()
+    });
+    assert_eq!(unsafe { libc::syscall(libc::SYS_tgkill, program, reader, libc::SIGWINCH) }, 0);
+    let line = |start: &str| {
+        let text = terminal.text();
+        let whole = text.split_inclusive('\n').filter(|line| line.ends_with('\n'));
+        whole.map(str::trim_end).find(|line| line.starts_with(start)).map(str::to_string)
+    };
+    // The handler ran, so the read was interrupted.
+    let first = common::until("what the signal does", || line("read ").or_else(|| line("drawn")));
+    assert_eq!(first, "drawn", "the read ended with no line typed");
+    terminal.send("a line\r");
+    assert_eq!(common::until("what it read", || line("read ")), "read some(a line)");
+    assert_eq!(terminal.status(), 0);
+}
+
+/// In the background of a shell, a program whose C code handles the signal that
+/// would stop it has no input to wait for: each read would be interrupted again.
+/// Recorded there, it is replayed so where it has the terminal.
+#[test]
+fn a_read_in_the_background_with_its_signal_handled_ends() {
+    // Only a debug build records its runs.
+    let debug = program().with_file_name("terminal-debug");
+    let output = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "--debug", "terminal.to", "--output", "terminal-debug"])
+        .current_dir(debug.parent().unwrap())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let debug = debug.display();
+    let calls = Path::new(env!("CARGO_TARGET_TMPDIR")).join("terminal-behind.calls");
+    let calls = calls.display();
+    let mut terminal = Terminal::start(
+        &format!(
+            "behind & wait; echo ran; TONDO_RT_SCHEDULE=1 TONDO_RT_RECORD='{calls}' '{debug}' behind & wait; \
+             echo ran; TONDO_RT_SCHEDULE=1 TONDO_RT_REPLAY='{calls}' '{debug}' behind; echo ran"
+        ),
+        true,
+    );
+    for how in ["run", "recorded", "replayed"] {
+        let from = terminal.seen;
+        terminal.expect("ran\n");
+        let text = terminal.text();
+        assert!(text[from..terminal.seen].contains("read none\n"), "{how}: {text}");
+    }
 }
 
 /// The flush before the screen changes leaves the failure of the output for the
