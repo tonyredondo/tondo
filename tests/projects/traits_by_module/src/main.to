@@ -1,0 +1,54 @@
+// The code derived for a type knows a trait by the module that declares it, as
+// the linker does: one of the library's under any name of its import and in any
+// file of the module, and never one of the program's with the same name.
+import std.console
+import std.json
+import std.protobuf
+import std.reflect
+import std.validate
+import traits_by_module.models
+import traits_by_module.own
+
+fn told(outcome: !validate.Invalid) {
+    match outcome {
+        ok(_) => console.println("valid")
+        err(invalid) => console.println("{invalid}")
+    }
+}
+
+fn main() {
+    let (here, there) = (models.Here { start: 2, end: 1 }, models.There { start: 2, end: 1 })
+    console.println("{json.encode(here)} {json.encode(there)}")
+    let text = r"""{"start":2,"end":1}"""
+    console.println("{json.decode[models.Here](text)}")
+    console.println("{json.decode[models.There](text)}")
+    told(validate.check(here))
+    told(validate.check(there))
+    console.println("{here}, {reflect.valueOf(here)}")
+    console.println("{there}, {reflect.valueOf(there)}")
+
+    let (near, far) = (own.Near { x: 1 }, own.Far { x: 2 })
+    console.println("{near.mine()}, {far.mine()}")
+    let holder = own.Holder { near, far }
+    console.println("{json.encode(holder)}")
+    console.println("{json.decode[own.Holder](r"""{"near":{"x":3},"far":{"x":4}}""")}")
+    console.println("{reflect.valueOf(holder)}")
+    told(validate.check(holder))
+    console.println("{protobuf.encode(near)} {protobuf.encode(far)}")
+    console.println("{own.Color.Red.show()}: {own.Color.Red}, {own.Size.Large}")
+}
+
+// expect-stdout: ok("2-1") ok("2-1")
+// expect-stdout: err(end: is before start at $ (line 1, column 20))
+// expect-stdout: err(end: is before start at $ (line 1, column 20))
+// expect-stdout: end: is before start
+// expect-stdout: end: is before start
+// expect-stdout: from 2 to 1, from 2 to 1
+// expect-stdout: from 2 to 1, from 2 to 1
+// expect-stdout: encode, encode far
+// expect-stdout: ok({"near":{"x":1},"far":{"x":2}})
+// expect-stdout: ok(Holder { near: Near { x: 3 }, far: Far { x: 4 } })
+// expect-stdout: Holder { near: Near { x: 1 }, far: Far { x: 2 } }
+// expect-stdout: valid
+// expect-stdout: [8, 1] [8, 2]
+// expect-stdout: a color: Red, Large

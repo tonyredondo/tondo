@@ -1,0 +1,20 @@
+import std.serialization as written
+import std.validate as held
+
+impl written.Encode for There {
+    fn encode[S: written.Sink](self, out: S) {
+        out.text("{self.start}-{self.end}")
+    }
+}
+
+impl held.Rules for There {
+    fn violations(self): Array[held.Violation] {
+        ordered(self.start, self.end)
+    }
+}
+
+impl Display for There {
+    fn display(self): String {
+        "from {self.start} to {self.end}"
+    }
+}

@@ -83,6 +83,8 @@ pub fn derive(
     let places = Places::new(modules, packages);
     let mut texts: Vec<Vec<String>> = modules.iter().map(|m| vec![String::new(); m.files.len()]).collect();
     for (module_index, module) in modules.iter().enumerate() {
+        let implemented = crate::derive::implemented(module);
+        let implemented = |of: &str, ty: &ast::Ident| implemented.contains(&(of.into(), ty.name.clone()));
         for (file_index, (file, _)) in module.files.iter().enumerate() {
             let Some(alias) = alias_of(file, "protobuf") else { continue };
             let generator =
@@ -98,7 +100,7 @@ pub fn derive(
                                 annotation(&f.uses, &alias, "Field").is_some()
                                     || annotation(&f.uses, &alias, "Unknown").is_some()
                             }) || annotation(&t.uses, &alias, "Name").is_some())
-                            && !generator.implemented(&t.name.name, "Message")
+                            && !implemented("std.protobuf.Message", &t.name)
                             && let Some(code) = generator.message(t, fields, diags)
                         {
                             text.push_str(&code);
@@ -106,7 +108,7 @@ pub fn derive(
                     }
                     ast::Item::Enum(e)
                         if e.variants.iter().any(|v| annotation(&v.uses, &alias, "Value").is_some())
-                            && !generator.implemented(&e.name.name, "Enum") =>
+                            && !implemented("std.protobuf.Enum", &e.name) =>
                     {
                         if let Some(code) = generator.enumeration(e, diags) {
                             text.push_str(&code);
@@ -149,17 +151,6 @@ struct Generator<'a> {
 impl Generator<'_> {
     fn text(&self, span: Span) -> String {
         self.sources.slice(span).to_string()
-    }
-
-    /// Whether the file implements a trait for a type itself.
-    fn implemented(&self, name: &str, trait_name: &str) -> bool {
-        self.file.items.iter().any(|item| match item {
-            ast::Item::Impl(i) => {
-                matches!(&i.trait_ref.kind, ast::TypeKind::Path { segments, .. } if segments.last().is_some_and(|s| s.name == trait_name))
-                    && matches!(&i.target.kind, ast::TypeKind::Path { segments, .. } if segments.len() == 1 && segments[0].name == name)
-            }
-            _ => false,
-        })
     }
 
     /// The number, encoding and packing an annotation gives.

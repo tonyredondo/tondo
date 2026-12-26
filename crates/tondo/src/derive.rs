@@ -7,7 +7,7 @@
 
 use crate::diag::Diagnostics;
 use crate::lexer::literal;
-use crate::modules::{ModuleSource, PackageInfo, Places};
+use crate::modules::{ModuleSource, PRELUDE, PackageInfo, Places, Seen};
 use crate::source::SourceMap;
 use crate::stdlib::source;
 use crate::{ast, parser};
@@ -204,33 +204,38 @@ fn blocked(code: String) -> String {
 /// name a function that asks more, or a method.
 pub(crate) const COPIED: &str = "(copy)";
 
-/// The last name of a type written as a path: `Display` for `Display`,
-/// `Shape` for `shapes.Shape`.
-fn last_name(ty: &ast::TypeExpr) -> Option<&str> {
+/// The traits that a module implements for its types, in whichever of its
+/// files: each by the module that declares it, as `std.serialization.Encode`,
+/// or by its name alone when it is the prelude's, and the type's name.
+pub(crate) fn implemented(module: &ModuleSource) -> HashSet<(String, String)> {
+    let seen = Seen::new(module);
+    let items = module.files.iter().flat_map(|(file, _)| file.items.iter().map(move |item| (file, item)));
+    let impls = items.filter_map(|(file, item)| match item {
+        ast::Item::Impl(ast::ImplDecl { trait_ref, target, .. }) => match &trait_ref.kind {
+            ast::TypeKind::Path { segments, .. } => Some((seen.whole(file, segments)?, single(target)?.to_string())),
+            _ => None,
+        },
+        _ => None,
+    });
+    impls.collect()
+}
+
+/// The name of a type that is one alone, as `Array` of `Array[Int]`.
+fn single(ty: &ast::TypeExpr) -> Option<&str> {
     match &ty.kind {
-        ast::TypeKind::Path { segments, .. } => segments.last().map(|s| s.name.as_str()),
+        ast::TypeKind::Path { segments, .. } if segments.len() == 1 => Some(&segments[0].name),
         _ => None,
     }
 }
 
 /// `Display` for each enum whose variants hold nothing, as the name of the
 /// variant a value is, unless its module implements `Display` for it
-/// (language 19.6).
+/// (language 19.6): the prelude's, whatever the module calls its own.
 pub(crate) fn derive_display(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut Diagnostics) {
     let mut texts: Vec<Vec<String>> = modules.iter().map(|m| vec![String::new(); m.files.len()]).collect();
     for (module_index, module) in modules.iter().enumerate() {
-        // The types its module already shows.
-        let shown: HashSet<&str> = module
-            .files
-            .iter()
-            .flat_map(|(file, _)| &file.items)
-            .filter_map(|item| match item {
-                ast::Item::Impl(i) => {
-                    (last_name(&i.trait_ref) == Some("Display")).then(|| last_name(&i.target)).flatten()
-                }
-                _ => None,
-            })
-            .collect();
+        // Those of the types it shows itself are left out.
+        let implemented = implemented(module);
         for (file_index, (file, _)) in module.files.iter().enumerate() {
             for item in &file.items {
                 let ast::Item::Enum(e) = item else { continue };
@@ -244,7 +249,7 @@ pub(crate) fn derive_display(modules: &mut [ModuleSource], sources: &mut SourceM
                     || crate::check::reserved_type(&e.name.name)
                     || e.variants.is_empty()
                     || !e.generics.is_empty()
-                    || shown.contains(e.name.name.as_str())
+                    || implemented.contains(&("Display".into(), e.name.name.clone()))
                 {
                     continue;
                 }
@@ -252,7 +257,7 @@ pub(crate) fn derive_display(modules: &mut [ModuleSource], sources: &mut SourceM
                 let arms: String =
                     e.variants.iter().map(|v| format!("            {name}.{0} => \"{0}\"\n", v.name.name)).collect();
                 texts[module_index][file_index].push_str(&format!(
-                    "impl Display for {name} {{\n    fn display(self): String {{\n        match self {{\n{arms}        }}\n    }}\n}}\n"
+                    "impl {PRELUDE}.Display for {name} {{\n    fn display(self): String {{\n        match self {{\n{arms}        }}\n    }}\n}}\n"
                 ));
             }
         }
@@ -358,28 +363,7 @@ fn derive_kind(
         .collect();
     let module_name = kind.module();
     let fallback = format!("__{module_name}");
-    // The types that implement `validate.Rules`, in any file of their
-    // module, by module and name.
-    let ruled: std::collections::HashSet<(usize, String)> = modules
-        .iter()
-        .enumerate()
-        .flat_map(|(index, module)| module.files.iter().map(move |(file, _)| (index, file)))
-        .flat_map(|(index, file)| {
-            file.items.iter().filter_map(move |item| match item {
-                ast::Item::Impl(i)
-                    if matches!(&i.trait_ref.kind, ast::TypeKind::Path { segments, .. } if segments.last().is_some_and(|s| s.name == "Rules")) =>
-                {
-                    match &i.target.kind {
-                        ast::TypeKind::Path { segments, .. } if segments.len() == 1 => {
-                            Some((index, segments[0].name.clone()))
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-        })
-        .collect();
+    let implemented: Vec<HashSet<(String, String)>> = modules.iter().map(implemented).collect();
     for (module_index, module) in modules.iter_mut().enumerate() {
         for (file_index, (file, _)) in module.files.iter_mut().enumerate() {
             let mut text = String::new();
@@ -388,15 +372,7 @@ fn derive_kind(
                 if d.module != module_index || d.file != file_index || !qualifies[index] {
                     continue;
                 }
-                let implemented = |name: &str| {
-                    file.items.iter().any(|item| match item {
-                        ast::Item::Impl(i) => {
-                            matches!(&i.trait_ref.kind, ast::TypeKind::Path { segments, .. } if segments.last().is_some_and(|s| s.name == name))
-                                && matches!(&i.target.kind, ast::TypeKind::Path { segments, .. } if segments.len() == 1 && segments[0].name == d.name)
-                        }
-                        _ => false,
-                    })
-                };
+                let implemented = |name: &str| implemented[module_index].contains(&(name.into(), d.name.clone()));
                 let item = file.items.iter().find(|item| match item {
                     ast::Item::Type(t) => t.name.name == d.name,
                     ast::Item::Enum(e) => e.name.name == d.name,
@@ -406,7 +382,7 @@ fn derive_kind(
                 let noted = NOTED.iter().filter_map(|&format| Some((format, alias_of(file, format)?))).collect();
                 let displayed = implemented("Display");
                 let validate = alias_of(file, "validate");
-                let ruled = ruled.contains(&(d.module, d.name.clone()));
+                let ruled = implemented("std.validate.Rules");
                 let shared: &ast::Module = file;
                 let opaque = |ty: &ast::TypeExpr| {
                     let context =
@@ -449,7 +425,7 @@ fn derive_kind(
                     reflects: &reflects,
                 };
                 for &name in kind.traits() {
-                    if implemented(name) {
+                    if implemented(&format!("std.{module_name}.{name}")) {
                         continue;
                     }
                     text.push_str(&match name {

@@ -1,0 +1,36 @@
+// The program's own traits, with the names of the library's.
+pub trait Encode {
+    fn mine(self): String
+}
+
+pub trait Decode {}
+
+pub trait Reflect {}
+
+pub trait Rules {}
+
+pub trait Message {}
+
+pub trait Display {
+    fn show(self): String
+}
+
+impl Encode for Far {
+    fn mine(self): String {
+        "encode far"
+    }
+}
+
+impl Display for Color {
+    fn show(self): String {
+        "a color"
+    }
+}
+
+impl Decode for Far {}
+
+impl Reflect for Far {}
+
+impl Rules for Far {}
+
+impl Message for Far {}

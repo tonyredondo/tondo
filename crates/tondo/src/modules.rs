@@ -105,6 +105,49 @@ pub(crate) fn spelled(packages: &[PackageInfo], package: usize, path: &str) -> S
     inner.map_or(name.to_string(), |inner| format!("{name}.{inner}"))
 }
 
+/// What the first name of a path is in a file: a module that the file imports,
+/// for a path with a name in it, a declaration of the file's own module, or
+/// else what every file sees, as the prelude's. The linker asks it, and so does
+/// the code derived before it links (`Seen`), so that both name the same.
+enum First<M> {
+    Imported(M),
+    Own,
+    Elsewhere,
+}
+
+fn first<M>(segments: &[Ident], imported: impl FnOnce(&str) -> Option<M>, own: impl FnOnce(&str) -> bool) -> First<M> {
+    match segments {
+        [alias, _, ..] if let Some(module) = imported(&alias.name) => First::Imported(module),
+        [name, ..] if own(&name.name) => First::Own,
+        _ => First::Elsewhere,
+    }
+}
+
+/// What the files of a module name, before it is linked.
+pub(crate) struct Seen<'a> {
+    module: &'a ModuleSource,
+    decls: Declarations,
+}
+
+impl<'a> Seen<'a> {
+    pub(crate) fn new(module: &'a ModuleSource) -> Self {
+        Self { module, decls: declarations(module) }
+    }
+
+    /// A type or a trait that `file` names, by the module that declares it as
+    /// the file imports it: `std.serialization.Encode`, whatever name the file
+    /// gives the import. One of the prelude is its name alone.
+    pub(crate) fn whole(&self, file: &Module, segments: &[Ident]) -> Option<String> {
+        let imported = |alias: &str| file.imports.iter().find(|i| i.alias_name() == alias).map(Import::path_text);
+        let name = &segments.last()?.name;
+        Some(match first(segments, imported, |name| self.decls.get(name).is_some()) {
+            First::Imported(module) => format!("{module}.{name}"),
+            First::Own => format!("{}.{name}", self.module.path.join(".")),
+            First::Elsewhere => name.clone(),
+        })
+    }
+}
+
 /// Where each module is, for the code written from the declarations before
 /// they are linked.
 pub(crate) struct Places<'a> {
@@ -933,8 +976,8 @@ struct Linker<'a> {
 /// What sets apart a type of the root module that takes a prelude's name.
 pub(crate) const OWN_PREFIX: &str = "root.";
 
-/// How a function the compiler writes names a type of the prelude that the
-/// module's own may hide, `__prelude.Command`: a path no program's code
+/// How code the compiler writes names a type or a trait of the prelude that
+/// the module's own may hide, `__prelude.Command`: a path no program's code
 /// resolves.
 pub(crate) const PRELUDE: &str = "__prelude";
 
@@ -1021,9 +1064,13 @@ impl Linker<'_> {
         if let Some(first) = segments.first() {
             self.used.insert(first.name.clone());
         }
-        if segments.len() >= 2
-            && let Some(&target) = self.imports.get(&segments[0].name)
-        {
+        let decls = &self.decls[self.module];
+        let own = |name: &str| match position {
+            Position::Value => decls.values.contains_key(name),
+            Position::Any => decls.get(name).is_some(),
+        };
+        let seen = first(segments, |alias| self.imports.get(alias).copied(), own);
+        if let First::Imported(target) = seen {
             let (alias, name) = (&segments[0], &segments[1]);
             let module = &self.paths[target];
             match self.decls[target].get(&name.name) {
@@ -1068,12 +1115,7 @@ impl Linker<'_> {
             return;
         }
         let Some(first) = segments.first_mut() else { return };
-        let decls = &self.decls[self.module];
-        let declared = match position {
-            Position::Value => decls.values.contains_key(&first.name),
-            Position::Any => decls.get(&first.name).is_some(),
-        };
-        if declared {
+        if let First::Own = seen {
             first.name = self.renamed(self.module, &first.name);
         } else if let Some(hosted) = self.hosted.get(&first.name) {
             first.name.clone_from(hosted);
@@ -1168,9 +1210,13 @@ impl Linker<'_> {
             }
             Item::Impl(i) => {
                 i.module = module;
+                // One the compiler writes may name what the prelude has.
+                let header = i.methods.iter().any(|f| f.written).then(Vec::new);
+                let written = std::mem::replace(&mut self.written, header);
                 self.generics(&mut i.generics);
                 self.ty(&mut i.trait_ref);
                 self.ty(&mut i.target);
+                self.written = written;
                 for method in &mut i.methods {
                     self.implementing = true;
                     self.function(method, false);
@@ -1298,7 +1344,7 @@ impl Linker<'_> {
                     [prelude, name]
                         if self.written.is_some()
                             && prelude.name == PRELUDE
-                            && crate::check::OWN_NAMES.contains(&name.name.as_str()) =>
+                            && crate::check::PRELUDE_TYPES.contains(&name.name.as_str()) =>
                     {
                         segments.remove(0);
                     }

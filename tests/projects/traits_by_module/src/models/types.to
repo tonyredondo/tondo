@@ -1,0 +1,35 @@
+// What the library's traits are called in a file is its import's to say. `Here`
+// has its own in this file, and `There` in the other.
+import std.reflect as mirror
+import std.serialization as ser
+import std.validate as rules
+
+pub type Here = { start: Int, end: Int }
+
+pub type There = { start: Int, end: Int }
+
+impl ser.Encode for Here {
+    fn encode[S: ser.Sink](self, out: S) {
+        out.text("{self.start}-{self.end}")
+    }
+}
+
+impl rules.Rules for Here {
+    fn violations(self): Array[rules.Violation] {
+        ordered(self.start, self.end)
+    }
+}
+
+impl Display for Here {
+    fn display(self): String {
+        "from {self.start} to {self.end}"
+    }
+}
+
+fn ordered(start: Int, end: Int): Array[rules.Violation] {
+    if end < start {
+        [rules.Violation { path: "end", message: "is before start" }]
+    } else {
+        []
+    }
+}

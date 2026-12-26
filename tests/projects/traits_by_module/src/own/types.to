@@ -1,0 +1,40 @@
+import std.protobuf
+import std.reflect
+
+pub type Near = {
+    @protobuf.Field(1)
+    x: Int = 0
+}
+
+pub type Far = {
+    @protobuf.Field(1)
+    x: Int = 0
+}
+
+pub type Holder = { near: Near, far: Far }
+
+// An enum whose variants hold nothing shows as its variant with the prelude's
+// `Display`, which the module's own neither takes the place of nor hides.
+pub enum Color {
+    Red
+    Blue
+}
+
+pub enum Size {
+    Small
+    Large
+}
+
+impl Encode for Near {
+    fn mine(self): String {
+        "encode"
+    }
+}
+
+impl Decode for Near {}
+
+impl Reflect for Near {}
+
+impl Rules for Near {}
+
+impl Message for Near {}
