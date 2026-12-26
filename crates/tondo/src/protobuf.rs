@@ -85,7 +85,8 @@ pub fn derive(
     for (module_index, module) in modules.iter().enumerate() {
         for (file_index, (file, _)) in module.files.iter().enumerate() {
             let Some(alias) = alias_of(file, "protobuf") else { continue };
-            let generator = Generator { modules, places: &places, module: module_index, file, alias: &alias, sources };
+            let generator =
+                Generator { modules, places: &places, module: module_index, file, alias: &alias, sources, within: &[] };
             let mut text = String::new();
             for item in &file.items {
                 match item {
@@ -140,6 +141,9 @@ struct Generator<'a> {
     /// The alias of `std.protobuf` in the file.
     alias: &'a str,
     sources: &'a SourceMap,
+    /// The aliases and the `oneof` enums whose types it is reading, by the
+    /// place of each: one met again has no end.
+    within: &'a [Span],
 }
 
 impl Generator<'_> {
@@ -226,6 +230,15 @@ impl Generator<'_> {
         }
     }
 
+    /// `within`, with the declaration at `place`; where it is there already,
+    /// what is `wrong` with it.
+    fn inside(&self, place: Span, wrong: &str) -> Result<Vec<Span>, String> {
+        if self.within.contains(&place) {
+            return Err(format!("`{}` {wrong}", self.text(place)));
+        }
+        Ok([self.within, &[place]].concat())
+    }
+
     /// The kind of a value of a type, written with an encoding; or why
     /// protobuf has none for it.
     fn kind(&self, ty: &ast::TypeExpr, encoding: &str) -> Result<Kind, String> {
@@ -266,7 +279,9 @@ impl Generator<'_> {
         // enum keeps the name written here.
         if let Some(Found { module, file, item: ast::Item::Alias(alias) }) = self.find(ty) {
             let protobuf = alias_of(file, "protobuf").unwrap_or_default();
-            let declared = Generator { module, file, alias: &protobuf, ..*self };
+            let within =
+                self.inside(alias.name.span, "is an alias that comes back to itself: write the type it stands for")?;
+            let declared = Generator { module, file, alias: &protobuf, within: &within, ..*self };
             let written = self.text(ty.span);
             return match declared.kind(&alias.target, encoding)? {
                 Kind::Message(_, group) => Ok(Kind::Message(written, group)),
@@ -301,6 +316,7 @@ impl Generator<'_> {
                 if e.variants.iter().any(|v| annotation(&v.uses, self.alias, "Field").is_some()) =>
             {
                 let (module, file) = self.find(ty).map_or((self.module, self.file), |found| (found.module, found.file));
+                let within = self.inside(e.name.span, "holds itself with no message between: put it in one")?;
                 let mut variants = Vec::new();
                 for variant in &e.variants {
                     let Some(annotated) = self.annotated(&variant.uses, "Field") else {
@@ -322,7 +338,7 @@ impl Generator<'_> {
                         ));
                     };
                     // The variant's type is written in the enum's file.
-                    let generator = Generator { module, file, ..*self };
+                    let generator = Generator { module, file, within: &within, ..*self };
                     let kind = generator.kind(inner, &annotated.encoding)?;
                     let qualified = match kind {
                         Kind::Message(name, group) if !name.contains('.') && written.contains('.') => {
@@ -436,7 +452,12 @@ impl Generator<'_> {
             // The field that keeps unknown fields needs no number, nor does
             // a `oneof`, whose variants have theirs.
             let plain = || Annotated { number: 0, encoding: "Default".into(), packed: true, name: None };
-            let oneof = matches!(&field.ty.kind, ast::TypeKind::Optional(inner) if matches!(self.kind(inner, "Default"), Ok(Kind::OneOf(_))));
+            // One with a variant that protobuf cannot write is one too, and its
+            // shape says why.
+            let numbered = |item: &ast::Item| matches!(item, ast::Item::Enum(e) if e.variants.iter().any(|v| annotation(&v.uses, p, "Field").is_some()));
+            let oneof = matches!(&field.ty.kind, ast::TypeKind::Optional(inner)
+                if self.find(inner).is_some_and(|found| numbered(found.item))
+                    || matches!(self.kind(inner, "Default"), Ok(Kind::OneOf(_))));
             let Some(annotated) = self
                 .annotated(&field.uses, "Field")
                 .or_else(|| annotation(&field.uses, p, "Unknown").map(|_| plain()))

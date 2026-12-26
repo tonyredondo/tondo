@@ -687,15 +687,23 @@ impl Context<'_> {
     /// Whether values of the type have the implementations, given which
     /// declarations of the program do.
     fn allowed(&self, ty: &ast::TypeExpr, declared: &dyn Fn(usize, &str) -> bool) -> bool {
-        let each = |types: &[ast::TypeExpr]| types.iter().all(|t| self.allowed(t, declared));
+        self.allowed_in(ty, declared, &[])
+    }
+
+    /// The same of a type found within the aliases `through`. One that comes
+    /// back to these has no end, and no implementation: the checker refuses
+    /// it (`E1106`).
+    fn allowed_in(&self, ty: &ast::TypeExpr, declared: &dyn Fn(usize, &str) -> bool, through: &[&str]) -> bool {
+        let one = |ty: &ast::TypeExpr| self.allowed_in(ty, declared, through);
+        let each = |types: &[ast::TypeExpr]| types.iter().all(one);
         match &ty.kind {
-            ast::TypeKind::Optional(inner) => self.allowed(inner, declared),
+            ast::TypeKind::Optional(inner) => one(inner),
             // A tuple is a list, and a union the member it holds (14.6).
             ast::TypeKind::Tuple(items) | ast::TypeKind::Union(items) if self.kind == Kind::Serialization => {
                 each(items)
             }
             ast::TypeKind::Result { ok, err } if self.kind == Kind::Reflect => {
-                ok.as_ref().is_none_or(|ok| self.allowed(ok, declared)) && self.allowed(err, declared)
+                ok.as_ref().is_none_or(|ok| one(ok)) && one(err)
             }
             ast::TypeKind::Path { segments, args } => {
                 let names: Vec<&str> = segments.iter().map(|s| s.name.as_str()).collect();
@@ -707,7 +715,10 @@ impl Context<'_> {
                             ast::Item::Alias(a) if a.name.name == *name => Some(a),
                             _ => None,
                         }) {
-                            return args.is_empty() && self.allowed(&alias.target, declared);
+                            let through = [through, &[*name]].concat();
+                            return args.is_empty()
+                                && !through[..through.len() - 1].contains(name)
+                                && self.allowed_in(&alias.target, declared, &through);
                         }
                         declared(self.module, name) && each(args)
                     }

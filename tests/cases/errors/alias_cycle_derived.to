@@ -1,0 +1,27 @@
+// Aliases that come back to themselves, in types that the compiler writes
+// `Encode`, `Decode` and `Reflect` for, which look through them.
+import std.json
+import std.reflect
+
+alias First = Second
+
+alias Second = First
+
+alias Nested = Array[Nested?]
+
+type Record = {
+    first: First
+    nested: Nested
+}
+
+enum Choice {
+    One(Second)
+    Named { nested: Nested }
+}
+
+fn main() {
+    let _ = json.encode(1)
+    let _ = reflect.typeOf(1)
+}
+
+// expect-error: E1106

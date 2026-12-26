@@ -1,0 +1,39 @@
+// A type that holds itself with no message between has no bytes: an alias that
+// comes back to itself, and a `oneof` in itself.
+import std.protobuf
+
+alias First = Second
+
+alias Second = First
+
+pub enum Body {
+    @protobuf.Field(1)
+    Text(String)
+    @protobuf.Field(2)
+    Again(Body)
+}
+
+@protobuf.Name("Endless")
+pub type Endless = {
+    @protobuf.Field(1)
+    first: First
+    body: Body?
+}
+
+/// This one ends: a message is between.
+pub enum Tree {
+    @protobuf.Field(1)
+    Leaf(Int)
+    @protobuf.Field(2)
+    Branch(Node)
+}
+
+@protobuf.Name("Node")
+pub type Node = {
+    tree: Tree?
+}
+
+fn main() {}
+
+// expect-error: E1910 the field `first`: `First` is an alias that comes back to itself: write the type it stands for
+// expect-error: E1910 the field `body`: `Body` holds itself with no message between: put it in one
