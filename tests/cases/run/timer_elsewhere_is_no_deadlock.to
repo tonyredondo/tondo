@@ -1,0 +1,85 @@
+// Every task waits, some timers are of waits that are over, and one is of a
+// wait that goes on: the program goes on once its time comes. That timer is
+// of a `within` that another task runs, or of a cleanup: one that a cancel
+// runs, one that a passed limit does, and one that a panic does.
+import std.console
+import std.time
+
+fn sends(to: Sender[Int]) {
+    to.send(1)
+}
+
+/// Leaves timers of an hour whose waits are over.
+fn leaves() {
+    let (to, from) = channel[Int](1)
+    for _ in 0..20 {
+        let sender = spawn sends(to.copy())
+        // Both waits have that hour, also in the cleanup of a cancelled task.
+        _ =
+            within time.seconds(3600) {
+                _ = from.receive()
+                sender.wait()
+            }
+    }
+}
+
+fn waits(never: Receiver[Int], name: String) {
+    let ended = within time.milliseconds(50) { never.receive() }
+    console.println("{name}: {ended.isErr()}")
+}
+
+fn cleansUp(never: Receiver[Int], begun: Sender[Unit]) {
+    defer {
+        leaves()
+        waits(never, "a cancelled task's cleanup")
+    }
+    begun.send(())
+    _ = never.receive()
+}
+
+fn sleepsAsItEnds(never: Receiver[Int]) {
+    defer {
+        console.println("a cleanup past a limit")
+    }
+    defer {
+        time.sleep(time.milliseconds(50))
+    }
+    _ = never.receive()
+}
+
+fn sleepsAsItPanics() {
+    defer {
+        leaves()
+        time.sleep(time.milliseconds(50))
+        console.println("a panic's cleanup")
+    }
+    panic("on purpose")
+}
+
+fn main() {
+    let (_to, never) = channel[Int](1)
+    leaves()
+    let elsewhere = spawn waits(never, "a within of another task")
+    elsewhere.wait()
+    let (begins, begun) = channel[Unit](1)
+    let cleaning = spawn cleansUp(never, begins)
+    _ = begun.receive()
+    cleaning.cancel()
+    leaves()
+    _ = within time.milliseconds(20) { sleepsAsItEnds(never) }
+    console.println("recovered: {(recover { sleepsAsItPanics() }).isErr()}")
+    leaves()
+    let nothing = never.receive(timeout: time.milliseconds(50))
+    console.println("a wait with a timeout: {nothing.isNone()}")
+    leaves()
+    time.sleep(time.milliseconds(50))
+    console.println("a sleep")
+}
+
+// expect-stdout: a within of another task: true
+// expect-stdout: a cancelled task's cleanup: true
+// expect-stdout: a cleanup past a limit
+// expect-stdout: a panic's cleanup
+// expect-stdout: recovered: true
+// expect-stdout: a wait with a timeout: true
+// expect-stdout: a sleep

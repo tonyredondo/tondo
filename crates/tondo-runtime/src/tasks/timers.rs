@@ -58,7 +58,7 @@ fn drop_stale() {
     let mut queue = queue();
     let timers = queue.timers.len();
     if stale_timers() * 2 > timers {
-        queue.timers.retain(|t| t.wait.index() == NONE);
+        queue.timers.retain(|t| !t.wait.over());
         STALE.fetch_sub((timers - queue.timers.len()) as isize, Ordering::Relaxed);
     }
 }
@@ -66,6 +66,20 @@ fn drop_stale() {
 /// How many timers are of waits that ended another way.
 pub(super) fn stale_timers() -> usize {
     STALE.load(Ordering::Relaxed).max(0) as usize
+}
+
+/// Whether a timer, of before `until` where it is given, may yet wake a task:
+/// one of a wait that goes on, or that was claimed and not delivered, whose
+/// task is about to run. One whose wait is over wakes nobody as its time
+/// comes, so a program that has only those stands still already. The first to
+/// come is asked, and then the list from its end, where the latest often are:
+/// one of the two answers unless timers whose waits are over stand at both.
+pub(super) fn timer_awaited(queue: &Queue, until: Option<Instant>) -> bool {
+    let comes = |timer: &Timer| until.is_none_or(|until| timer.at < until);
+    queue.timers.peek().is_some_and(|first| {
+        comes(first)
+            && (!first.wait.over() || queue.timers.iter().rev().any(|timer| comes(timer) && !timer.wait.over()))
+    })
 }
 
 /// No timer is left, at the end of a library's runtime.

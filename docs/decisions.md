@@ -20536,3 +20536,35 @@ with `ImplLimitExceeded`. An offset reaches 2 GiB, so a size past that is now an
 error with the type's name, and what to write: one of its fields in an `Array`.
 The build finds it as it lays the types out and ends there, whatever was made of
 the rest.
+
+## A timer that nobody waits for hides no deadlock
+
+A wait in a `within` that ends in time leaves its timer in the queue, as to take
+it out would cost each wait a search. The look for a deadlock took any timer for
+one that may yet wake a task, so a program that stood still after such a wait
+was told so (`P0013`) only once the limit of that `within` had passed: an hour
+later for one of an hour, with every task waiting for good meanwhile.
+
+The look now asks each timer whether its wait goes on, and one whose wait is
+over counts for nothing: its time comes and wakes nobody. A wait that was
+claimed counts until its claim is delivered, which is after its task is in a
+queue, where the look finds it. So the look says of a program with old timers
+what it says of the same program without them, and so does the one that a test's
+end makes for the tasks it left, which waits for those that can still go on.
+
+To say a deadlock of a program that would go on is the worse error, as it ends
+that program. `timer_elsewhere_is_no_deadlock.to` holds that side, with an hour's
+old timers behind each: a `within` of another task, the cleanup of a cancelled
+task, one past a limit, one of a panic, a wait with a timeout and a sleep.
+`deadlock_after_a_within.to` holds the other.
+
+- Refused: to compare the count of old timers with how many there are. The count
+  is of when to look for them, and may be off by what a thread has not noted
+  yet, on the side that says a deadlock too.
+- The look asks the first timer to come, and then reads the list from its end
+  until one that a task waits for. The first or the last is one in most orders:
+  a server with many quiet connections and a busy one has its old timers after
+  the others, and one whose busy one has the nearer limit, before. With old ones
+  at both ends it reads those at the end, which are never more than the others
+  for long, as the queue drops them once they are most. It reads the whole list
+  where nobody waits for any, which is the deadlock.

@@ -15,11 +15,11 @@ pub(super) enum Stalled {
 /// How often idle workers look again while only C could wake the program.
 pub(super) const RECHECK: Duration = Duration::from_millis(100);
 
-/// Every worker waits, for a task or inside a function C called, no timer
-/// is due and no host work runs. That is a deadlock unless a thread the
-/// runtime did not start exists, which C could use to call back.
+/// Every worker waits, for a task or inside a function C called, nobody
+/// waits for a timer and no host work runs. That is a deadlock unless a
+/// thread the runtime did not start exists, which C could use to call back.
 pub(super) fn stalled(queue: &Queue) -> Stalled {
-    stands(queue, 0, queue.timers.peek().is_some())
+    stands(queue, 0, None)
 }
 
 /// Whether nothing can change what the other tasks do before `until`, asked
@@ -28,8 +28,7 @@ pub(super) fn stalled(queue: &Queue) -> Stalled {
 /// left out. Work on the host may end at any time, so with any it is false.
 pub(crate) fn stand_still(until: Instant) -> bool {
     let queue = queue();
-    let due = queue.timers.peek().is_some_and(|timer| timer.at < until);
-    matches!(stands(&queue, 1, due), Stalled::Deadlock)
+    matches!(stands(&queue, 1, Some(until)), Stalled::Deadlock)
 }
 
 /// The workers at rest: asleep, in the network's wait, or waiting with
@@ -44,12 +43,12 @@ pub(super) fn at_rest(queue: &Queue) -> usize {
     queue.idle + usize::from(queue.polling) + pinned.count()
 }
 
-/// `stalled`, with `running` workers known to run and left out, and whether
-/// a timer counts as `due`.
-fn stands(queue: &Queue, running: usize, due: bool) -> Stalled {
+/// `stalled`, with `running` workers known to run and left out, and so the
+/// timers of `until` or later, where it is given.
+fn stands(queue: &Queue, running: usize, until: Option<Instant>) -> Stalled {
     if !queue.runnable.is_empty()
-        || due
         || at_rest(queue) + running < queue.workers
+        || super::timers::timer_awaited(queue, until)
         // A future of the host listed for a worker's turn, whose wake may
         // still wait for this lock: its turn may wake a task.
         || host_waits()
@@ -1336,6 +1335,32 @@ mod tests {
         assert!(matches!(stalled(&queue()), Stalled::No), "a look took a future listed for nothing to wait for");
         drop_host_ready();
         assert!(!matches!(stalled(&queue()), Stalled::No), "with none listed the look found something to wait for");
+    }
+
+    /// The tasks that a test left stand still though a timer comes soon, when
+    /// the wait that set it is over, and not while a task waits for it. It sets
+    /// timers in the queue every test shares, so it runs alone in a process of
+    /// its own.
+    #[test]
+    fn tasks_with_only_old_timers_stand_still() {
+        if !crate::passes_alone("tasks::work::tests::tasks_with_only_old_timers_stand_still", None) {
+            return;
+        }
+        let soon = Instant::now() + Duration::from_millis(50);
+        let until = soon + Duration::from_millis(50);
+        // The one worker the queue counts runs the task that asks.
+        let still = || !matches!(stands(&queue(), 1, Some(until)), Stalled::No);
+        let waits = [Wait::new(), Wait::new(), Wait::new()];
+        for (wait, sequence) in waits.iter().zip(1..) {
+            let at = soon + Duration::from_millis(sequence);
+            queue().timers.push(Timer { at, sequence, wait: wait.clone(), index: DEADLINE });
+        }
+        // The first and the last are over, and one between them goes on.
+        assert!(waits[0].claim_own(0) && waits[2].claim_own(0));
+        assert!(!still(), "a task waits for a timer that comes soon");
+        assert!(waits[1].claim_own(0));
+        assert!(still(), "nobody waits for a timer that comes soon");
+        queue().timers.clear();
     }
 
     /// A library's end lets go of the host's futures still listed for the

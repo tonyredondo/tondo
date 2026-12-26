@@ -1,0 +1,28 @@
+// A wait in a `within` that ends in time leaves its timer behind, of an hour
+// here, which wakes nobody: the deadlock after it is said at once, not once
+// that hour is over.
+import std.console
+import std.time
+
+fn sends(to: Sender[Int], value: Int) {
+    to.send(value)
+}
+
+fn main() {
+    let (to, from) = channel[Int](1)
+    var sum = 0
+    for round in 0..20 {
+        let sender = spawn sends(to.copy(), round)
+        sum += (within time.seconds(3600) { from.receive() ?? 0 }) ?? 0
+        sender.wait()
+    }
+    console.println("received {sum}")
+    _ = from.receive()
+    to.send(0)
+}
+
+// expect-stdout: received 190
+// expect-panic: P0013
+// expect-stderr: panic[P0013]: deadlock: every task waits and none of them can wake the others
+// expect-stderr: the main task waits at:
+// expect-stderr:   main  deadlock_after_a_within.to:20:9

@@ -157,6 +157,13 @@ impl Wait {
         }
     }
 
+    /// Whether an operation claimed the wait and delivered the claim, so that
+    /// nothing notifies its task of it any more.
+    pub(super) fn over(&self) -> bool {
+        let fired = self.fired.load(Ordering::Acquire);
+        fired != NONE && fired & DELIVERED != 0
+    }
+
     /// `block`, for a wait on another task, as for a channel, a join or a
     /// lock, which `profile.startBlocking` samples.
     pub(crate) fn block_on_task(&self) -> usize {
@@ -532,6 +539,36 @@ mod tests {
         resume_world();
         wait.fired.store(3 << 1 | DELIVERED, Ordering::Release);
         assert_eq!(task.join().unwrap(), (3, true));
+    }
+
+    /// The look for a deadlock counts the timer of a wait that goes on, and of
+    /// one that another thread claimed and is about to deliver, whose task is
+    /// in no queue yet: without it a program about to go on would be told as
+    /// a deadlock. It counts none of a wait that is over. It sets timers in
+    /// the queue every test shares, so it runs alone in a process of its own.
+    #[test]
+    fn a_timer_counts_until_its_wait_is_delivered() {
+        if !crate::passes_alone("tasks::waits::tests::a_timer_counts_until_its_wait_is_delivered", None) {
+            return;
+        }
+        let wait = Arc::new(Wait { task: std::ptr::null_mut(), fired: AtomicUsize::new(NONE) });
+        let at = Instant::now() + Duration::from_secs(3600);
+        let mut queue = queue();
+        queue.timers.push(Timer { at, sequence: 1, wait: wait.clone(), index: DEADLINE });
+        let counts = |queue: &Queue| timer_awaited(queue, None);
+        assert!(counts(&queue), "a wait that goes on");
+        assert!(!timer_awaited(&queue, Some(at)), "a timer of no earlier than what was asked");
+        std::mem::forget(wait.claim(3).expect("a wait no one claimed"));
+        #[cfg(any(debug_assertions, feature = "heap-checks"))]
+        undelivered(-1);
+        assert!(counts(&queue), "a wait claimed and not delivered");
+        wait.fired.store(3 << 1 | DELIVERED, Ordering::Release);
+        assert!(!counts(&queue), "a wait that is over");
+        let live = Arc::new(Wait { task: std::ptr::null_mut(), fired: AtomicUsize::new(NONE) });
+        let later = at + Duration::from_secs(1);
+        queue.timers.push(Timer { at: later, sequence: 2, wait: live, index: DEADLINE });
+        assert!(counts(&queue), "one that goes on behind one that is over");
+        queue.timers.clear();
     }
 
     /// A batch's wakes are paid once every claim of it is delivered: two
