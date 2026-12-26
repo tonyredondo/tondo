@@ -22365,6 +22365,7 @@ models, but for one whose only order says more than a run may. A task that asks
 a program that spins as it asks for the time takes several times longer, since
 each question is a step.
 
+
 ## `tondo api --diff` compares the `internal` types that others get
 
 Decision 565. A function of a package's API may give a type of one of its `internal`
@@ -22991,3 +22992,4 @@ protocol has it, and the server ends that statement as before.
 MySQL has `KILL QUERY` for it, from a connection that has to authenticate and that a proxy
 may take to another server, where the number is of somebody else's: it stays in
 [pending](pending.md).
+
