@@ -13492,6 +13492,49 @@ fn record_its_end(dir: &Path, name: &str, file: &str) -> std::process::Output {
     common::ended(child.take(), "the recorded run")
 }
 
+/// A copy that a recording keeps goes on as the program, under a number of its own: past
+/// an `exec` that failed in the run it gives that error, and starts nothing, though the
+/// program that was not there is there by then.
+#[test]
+fn going_back_in_the_end_of_a_run_starts_no_program() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-last-exec");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = format!(
+        "import std.process\n{UNTIL_TOLD}    match process.command(\"./later\").exec() {{\n        \
+         err(error) => console.println(\"failed: {{error}}\")\n    }}\n    round = round + 1\n    \
+         panic(\"the end\")\n}}\n"
+    );
+    std::fs::write(dir.join("fails.to"), &source).unwrap();
+    let ran = record_its_end(&dir, "fail", "fails.to");
+    assert!(!ran.status.success());
+    // Some of it is only in the copies.
+    assert!(!dir.join("fail/calls").exists());
+    std::fs::write(dir.join("later"), "#!/bin/sh\necho later >> ran\n").unwrap();
+    std::fs::set_permissions(dir.join("later"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--replay", "fail"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let line = source.lines().position(|line| line == "    round = round + 1").unwrap() + 1;
+    let commands = format!("break fails.to:{line}\ncontinue\nback 2\ncontinue\nquit\n");
+    std::io::Write::write_all(&mut debugger.stdin.take().unwrap(), commands.as_bytes()).unwrap();
+    let told = String::from_utf8(debugger.wait_with_output().unwrap().stdout).unwrap();
+    for pid in std::fs::read_to_string(dir.join("fail/held")).unwrap().lines() {
+        let pid = pid.split_once(' ').unwrap().1.parse().unwrap();
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    let stops = format!("stopped at fails.to:{line} in main (breakpoint 1)");
+    assert_eq!(told.matches(&stops).count(), 2, "{told}");
+    assert!(!dir.join("ran").exists(), "a copy started the program: {told}");
+}
+
 /// The editor that asks for a stop at the entry of a recording that let its
 /// start go has it where the recording starts, in the task that stands there,
 /// and `configurationDone` leaves it so.
