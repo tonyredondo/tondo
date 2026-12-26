@@ -16831,7 +16831,7 @@ impl debug.View[(Int, Array[Leaf], Array[Tree])] for Tree {
 }
 
 fn down(n: Int, held: Array[Tree]): Int {
-    if n == 0 { held.length() } else { 1 + down(n + 1, held) }
+    if n == 0 { held.length() } else { down(n + 1, held) + held.length() }
 }
 
 fn main() {
@@ -16846,6 +16846,8 @@ fn main() {
 
 /// The dump of a stack overflow shows its values on the stack of the signal, which has
 /// room for the views within others.
+/// `down` reads `held` after its call, so that a release build keeps it in each frame: where
+/// the stack ends inside `down`, and what is alive there, is each target's own.
 #[test]
 fn a_stack_overflows_dump_shows_views_within_views() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("overflown-views");
