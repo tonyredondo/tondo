@@ -1805,6 +1805,9 @@ fn stale_uses(
 }
 
 #[cfg(test)]
+mod shared_state;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1833,7 +1836,7 @@ mod tests {
     /// between them, as the last clippy or build for each left them beside
     /// this one: a Mac's is read so with no Mac (AGENTS.md). Those that ship,
     /// not those of `TONDO_RUNTIME_FAST`, which are other code.
-    fn others() -> Vec<(String, Vec<u8>)> {
+    pub(super) fn others() -> Vec<(String, Vec<u8>)> {
         let targets = std::env::var("TONDO_RUNTIMES_OF").unwrap_or_default();
         let runtime = |target: &str| {
             let own = std::env::current_exe().unwrap();

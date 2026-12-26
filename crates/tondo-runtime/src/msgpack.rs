@@ -629,8 +629,6 @@ impl Writer {
 }
 
 fn write(object: *mut NativeObject, value: impl FnOnce(&mut Vec<u8>)) {
-    // Tasks that share it write in some order, which `--schedules all` tries.
-    native::touch(object);
     let Some(output) = native::get::<Output>(object) else { return };
     let mut writer = output.writer();
     value(&mut writer.out);
@@ -653,7 +651,6 @@ pub unsafe extern "C" fn tondo_rt_msgpack_stream_writer(stream: *mut crate::io::
 /// not count: its items may come from elsewhere.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_msgpack_write_header(object: *mut NativeObject, map: u8, count: i64) {
-    native::touch(object);
     let Some(output) = native::get::<Output>(object) else { return };
     let mut writer = output.writer();
     let count = count.max(0) as u32;

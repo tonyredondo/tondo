@@ -1581,6 +1581,53 @@ pub enum NativeTy {
     Pipeline,
 }
 
+/// What a call does with what other tasks may share, for the orders of a test
+/// (testing 8.10): the numbers of `tondo_rt_shares`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touches {
+    Changes = 0,
+    Reads = 1,
+    Stream = 2,
+    /// The console, by the number of its stream.
+    Console = 3,
+    ConsoleSet = 4,
+}
+
+/// What the function `symbol` of the runtime does with what other tasks may
+/// share, that its own code does not tell the orders of a test (testing 8.10)
+/// as it does of a lock, a channel or a collection of `std.sync`: a build of
+/// tests tells it before the call. With it, the number of the argument, or of
+/// the console's stream. The test `each_function_says_what_tasks_share_in_it`
+/// holds every function of the runtime to an answer.
+pub fn touches(symbol: &str) -> Option<(Touches, usize)> {
+    /// Formats written or read a piece at a time, and what makes one of them.
+    const PIECES: [&str; 5] = ["cbor_", "msgpack_", "pb_", "toml_", "yaml_"];
+    const MAKING: [&str; 4] = ["_parse", "_reader", "_stream_writer", "_writer"];
+    let name = symbol.strip_prefix("tondo_rt_")?;
+    let first = match name {
+        // Two that add come to the same.
+        "metric_add" | "weak_get" => Touches::Reads,
+        "io_buffer_bytes" | "io_buffer_length" | "io_buffer_reader" | "io_buffer_text" => Touches::Reads,
+        "counter_next" | "hasher_finish" | "hasher_update" | "io_buffer_clear" | "metric_set" | "metric_value" => {
+            Touches::Changes
+        }
+        "io_close" | "io_flush" | "io_read" | "io_read_bytes" | "io_read_line" | "io_read_text" | "io_write"
+        | "io_write_bytes" | "io_write_line" => Touches::Stream,
+        "console_flush" | "console_print" | "console_println" | "console_stream" | "console_terminal" => {
+            return Some((Touches::Console, 0));
+        }
+        "console_eprint" | "console_eprintln" => return Some((Touches::Console, 1)),
+        "console_set" => return Some((Touches::ConsoleSet, 0)),
+        "json_finish" | "json_writer_error" | "json_writer_error_kind" => Touches::Changes,
+        _ if name.starts_with("json_write_") => Touches::Changes,
+        // An outline is read, once made.
+        _ if name.starts_with("yaml_outline") || MAKING.iter().any(|end| name.ends_with(end)) => return None,
+        _ if PIECES.iter().any(|format| name.starts_with(format)) => Touches::Changes,
+        _ => return None,
+    };
+    Some((first, 0))
+}
+
 /// A function of an internal module: `std.internal.json`, the runtime's
 /// JSON tokenizer and emitter that `std.json` is written on, or
 /// `std.internal.memory`, raw memory for tests of `unsafe` code.
@@ -1619,6 +1666,14 @@ impl Native {
     /// it gives is let go of.
     pub fn may_wait(&self) -> bool {
         self.stops() != Stops::Never || STOP_IN_STD.contains(&self.symbol)
+    }
+
+    /// Whether it reaches outside the program, where the orders of a test
+    /// cannot tell what tasks share (testing 8.10): what it finds there is not
+    /// the program's to know. Its profiles and counters are of the process.
+    pub fn outside(&self) -> bool {
+        matches!(self.module, "env" | "fs" | "grpc" | "http" | "library" | "net" | "process" | "sql")
+            || ["tondo_rt_profile_", "tondo_rt_metrics"].iter().any(|name| self.symbol.starts_with(name))
     }
 
     /// Whether what it gives is kept for good, as the texts of the HTTP

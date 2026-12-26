@@ -52,6 +52,14 @@ impl Pipe {
     }
 }
 
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        if crate::race::on() {
+            super::tasks::address_gone(self as *const Pipe as usize, size_of::<Pipe>());
+        }
+    }
+}
+
 /// An end of a pipe, and whether its last operation would have waited.
 struct End {
     pipe: Arc<Pipe>,
@@ -63,6 +71,10 @@ struct End {
 struct Sink(End);
 
 impl Host for Sink {
+    fn over(&self, things: &mut Vec<usize>) {
+        things.push(Arc::as_ptr(&self.0.pipe) as usize);
+    }
+
     fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
         let mut flow = self.0.pipe.flow();
         if flow.reader_gone {
@@ -113,6 +125,10 @@ impl Drop for Sink {
 struct Source(End);
 
 impl Host for Source {
+    fn over(&self, things: &mut Vec<usize>) {
+        things.push(Arc::as_ptr(&self.0.pipe) as usize);
+    }
+
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let mut flow = self.0.pipe.flow();
         if flow.bytes.is_empty() {
@@ -187,6 +203,10 @@ impl Drop for Inner {
 struct Tee(Inner, Inner);
 
 impl Host for Tee {
+    fn over(&self, things: &mut Vec<usize>) {
+        [&self.0, &self.1].iter().for_each(|inner| things.extend(super::io::things(inner.0)));
+    }
+
     /// The flush of both, as it closes.
     fn closing_may_wait(&self) -> bool {
         true

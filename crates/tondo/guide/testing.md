@@ -143,11 +143,16 @@ suite api {
   fewest changes first, and says how many and whether that was all of them, up
   to 20 000 runs for each test, or `all:<n>`. Two orders differ only if two tasks
   touch the same thing the other way around: a lock, an `Atomic`, a channel, a
-  collection of `std.sync`, or anything outside the program, so tasks that share
-  nothing have one order however long they run. Another task can come between any
-  two such things that a task does, as with several threads. What a call does
-  outside the program comes in one piece, so a test that makes one is told
-  "not all of them", and never that those were all. A failure gives
+  collection of `std.sync`, a buffer or a pipe of `std.io`, a counter of
+  `std.diagnostics`, the output that `console.setOutput` put, the initial value of
+  a context, the last reference to what closes or empties something as it goes, or
+  anything outside the program. So tasks that share nothing have one order however
+  long they run, and what a test prints is not shared, as no task reads it.
+  Another task can come between any two such things that a task does, as with
+  several threads. What one call does to more than one of them comes in one
+  piece, as outside the program or to a writer over another, so a test that makes
+  such a call is told "not all of them", and never that those were all. A failure
+  gives
   `--schedules at:0.2.1`, which repeats it, and
   `tondo debug --test <id> --schedule at:0.2.1`. It suits a small test of what
   tasks share. Memory shared through `unsafe` is not seen: use `--schedules 50`

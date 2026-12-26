@@ -7,6 +7,10 @@ use super::*;
 pub(super) enum Rt {
     /// A test reaches outside the program.
     Outside,
+    /// A test calls something with what other tasks may share, or lets go of
+    /// a reference to it, whose end they may see.
+    Shares,
+    Goes,
     /// A live build's tables, before anything runs (toolchain 7.10).
     Live,
     /// A frame's state for the new code, and its release once taken.
@@ -356,6 +360,17 @@ pub(super) enum Rt {
     Main,
 }
 
+/// What a value that lets go of a reference is to the orders of a test: the
+/// numbers of `tondo_rt_goes`.
+#[derive(Clone, Copy)]
+pub(super) enum Going {
+    Value = 0,
+    Ref = 1,
+    Receiver = 2,
+    Stream = 3,
+    Function = 4,
+}
+
 impl Rt {
     /// Whether it makes what it gives in the region of the statement it
     /// builds, the last parameter its signature lists, as
@@ -403,14 +418,17 @@ impl Rt {
     /// cannot tell what tasks share (testing 8.10).
     pub(super) fn outside(self) -> bool {
         match self {
-            Rt::Fs(_) | Rt::Env(_) | Rt::Process(_) => true,
-            Rt::Native(index) => {
-                matches!(
-                    crate::hir::NATIVES[index as usize].module,
-                    "env" | "fs" | "grpc" | "http" | "net" | "process" | "sql"
-                )
-            }
+            Rt::Fs(_) | Rt::Env(_) | Rt::Process(_) | Rt::ConsoleReadLine => true,
+            Rt::Native(index) => crate::hir::NATIVES[index as usize].outside(),
             _ => false,
+        }
+    }
+
+    /// The name of the function it is.
+    pub(super) fn symbol(self) -> &'static str {
+        match self {
+            Rt::Native(index) => crate::hir::NATIVES[index as usize].symbol,
+            _ => self.signature().0,
         }
     }
 }
@@ -639,6 +657,8 @@ impl Rt {
             Rt::Cancelled => ("tondo_rt_cancelled", &[], &[I8]),
             Rt::CancelledInWait => ("tondo_rt_cancelled_in_wait", &[], &[I8]),
             Rt::Outside => ("tondo_rt_outside", &[], &[]),
+            Rt::Shares => ("tondo_rt_shares", &[I64, I8], &[]),
+            Rt::Goes => ("tondo_rt_goes", &[I64, I8], &[]),
             Rt::PanicUnwind => ("tondo_rt_panic_unwind", &[I32, I64, I64], &[]),
             Rt::PanicValuesUnwind => ("tondo_rt_panic_values_unwind", &[I32, I32, I64, I64, I64], &[]),
             Rt::Unwinding => ("tondo_rt_unwinding", &[], &[I8]),

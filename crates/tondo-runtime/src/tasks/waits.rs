@@ -202,7 +202,7 @@ impl Wait {
             return CANCELLED;
         }
         // A cancel ends it.
-        touch(task.name as usize);
+        touch_task(task);
         // The deadline of a `within` ends the wait when it passes, as a
         // cancellation would, and the task unwinds to it (11.17).
         // One that passed already does too, unless whoever ends the wait came

@@ -4,7 +4,7 @@
 use super::cycles::{self, Kind, Taken, Visit, Visitor};
 use super::tasks::{
     BARRIER, CANCELLED, CHANGE, Claim, LOCK, PERMIT, TURN, Task, Wait, blocked_in, current, deliver_all, lock,
-    lock_alone, lock_unseen, stops, touch, unlock,
+    lock_alone, lock_unseen, stops, unlock,
 };
 use super::{LIVE_OBJECTS, Release, Str};
 use std::cell::UnsafeCell;
@@ -1137,13 +1137,19 @@ macro_rules! word {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_atomic_load(object: *mut SyncObject, width: u8) -> u64 {
     if super::race::on() {
-        super::tasks::reads(object as usize);
-        super::race::read(object as usize);
+        return unsafe { loaded_apart(object, width) };
     }
+    word!(object, width, |a| a.load(Ordering::SeqCst))
+}
+
+/// `tondo_rt_atomic_load`, while exploring orders.
+#[cold]
+#[inline(never)]
+unsafe fn loaded_apart(object: *mut SyncObject, width: u8) -> u64 {
+    super::tasks::reads(object as usize);
+    super::race::read(object as usize);
     let value = word!(object, width, |a| a.load(Ordering::SeqCst));
-    if super::race::on() {
-        super::tasks::may_lose_update();
-    }
+    super::tasks::may_lose_update();
     value
 }
 

@@ -18,7 +18,7 @@ use crate::ast::{BinOp, UnaryOp};
 use crate::driver::Cut;
 use crate::hir::{
     ArrayOp, AtomicOp, Callee, EnvFn, FnId, FsFn, IoFn, LockMode, MapOp, Mutation, PathFn, PointerOp, ProcessFn,
-    Program, ReflectOp, SharedOp, StdFn, StrOp, TaskOp,
+    Program, ReflectOp, SharedOp, StdFn, StrOp, TaskOp, Touches, touches,
 };
 use crate::mir::{
     Body, Const, Local, Operand, Origin, Overlap, Piece, Place, Proj, Rvalue, SelectCase, Statement, Terminator,
@@ -2593,6 +2593,14 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
             let id = self.cg.runtime(Rt::Outside);
             let callee = self.cg.declare_func_in_func(id, self.fb.func);
             self.fb.ins().call(callee, &[]);
+        } else if self.cg.testing()
+            && let Some((shared, which)) = touches(rt.symbol())
+        {
+            let object = match shared {
+                Touches::Console | Touches::ConsoleSet => self.fb.ins().iconst(POINTER, which as i64),
+                _ => args[which],
+            };
+            self.tell_orders(Rt::Shares, object, shared as i64);
         }
         let id = self.cg.runtime(rt);
         let callee = self.cg.declare_func_in_func(id, self.fb.func);
@@ -2609,6 +2617,51 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         };
         let call = self.fb.ins().call(callee, args);
         self.fb.inst_results(call).first().copied()
+    }
+
+    /// Before a build of tests uses or lets go of `object`, tells the runtime
+    /// if it tries orders, which asks for its attention then: `what` is one of
+    /// the numbers of `rt`. A live build's patches link only the runtime's
+    /// functions, and it asks nothing first.
+    fn tell_orders(&mut self, rt: Rt, object: ir::Value, what: i64) {
+        if self.cg.live() {
+            let what = self.fb.ins().iconst(types::I8, what);
+            self.call_rt(rt, &[object, what]);
+            return;
+        }
+        let id = self.cg.attention();
+        let attention = self.global(id);
+        let address = self.fb.ins().symbol_value(POINTER, attention);
+        let reasons = self.fb.ins().load(types::I32, flags(), address, 0);
+        let (tell, done) = (self.fb.create_block(), self.fb.create_block());
+        self.fb.ins().brif(reasons, tell, &[], done, &[]);
+        self.fb.set_cold_block(tell);
+        self.fb.switch_to_block(tell);
+        let what = self.fb.ins().iconst(types::I8, what);
+        self.call_rt(rt, &[object, what]);
+        self.fb.ins().jump(done, &[]);
+        self.fb.switch_to_block(done);
+    }
+
+    /// Before a reference to the value at `pointer`, of the type `ty`, goes in a
+    /// build of tests, whose end another task may see (testing 8.10): what it
+    /// closes, gives back or waits for, or a `WeakRef` it empties.
+    fn goes(&mut self, ty: Ty, pointer: ir::Value) {
+        if !self.cg.testing() {
+            return;
+        }
+        let types = self.cg.types();
+        let going = match *types.kind(types.repr(ty)) {
+            TyKind::Handle(Handle::Receiver, _) => runtime::Going::Receiver,
+            TyKind::Handle(Handle::Reader | Handle::Writer | Handle::File, _) => runtime::Going::Stream,
+            // It is held once, and taken and let go of as a lock.
+            TyKind::Handle(Handle::Guard, _) => return,
+            _ if !types.end_is_seen(ty) => return,
+            TyKind::Handle(Handle::Ref, _) => runtime::Going::Ref,
+            TyKind::Fn(..) => runtime::Going::Function,
+            _ => runtime::Going::Value,
+        };
+        self.tell_orders(Rt::Goes, pointer, going as i64);
     }
 
     fn call_glue(&mut self, kind: Glue, ty: Ty, args: &[ir::Value]) -> Option<ir::Value> {
@@ -3789,6 +3842,11 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         if !self.cg.types().needs_drop(ty) {
             return;
         }
+        if let Val::Scalar(pointer) = value
+            && release
+        {
+            self.goes(ty, pointer);
+        }
         match (value, self.cg.layout(ty).shape) {
             (Val::Scalar(pointer), _) => match *self.cg.types().kind(self.cg.types().repr(ty)) {
                 TyKind::Array(element) | TyKind::Deque(element) if release => {
@@ -3911,6 +3969,7 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         if slot.boxed {
             let cell = self.fb.ins().load(POINTER, flags(), base, slot.offset as i32);
             if release {
+                self.goes(slot.ty, cell);
                 let glue = self.glue_address(Glue::Release, slot.ty);
                 self.call_rt(Rt::BoxRelease, &[cell, glue]);
             } else {
@@ -3983,6 +4042,7 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         self.fb.switch_to_block(turn);
         self.release_but_tail(ty, ty, at, more, last);
         self.fb.switch_to_block(more);
+        self.goes(ty, rest);
         let next = self.call_rt(Rt::BoxNext, &[held, rest]).unwrap();
         self.fb.ins().brif(next, again, &[], done, &[]);
         self.fb.switch_to_block(again);

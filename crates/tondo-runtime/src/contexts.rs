@@ -69,6 +69,23 @@ impl Computed {
         }
     }
 
+    /// What the orders of a test know it by, the same after a patch.
+    fn shared(&self) -> usize {
+        Arc::as_ptr(&self.state) as usize
+    }
+
+    /// For the orders of a test, before it is read: once it is computed, two
+    /// reads of it come to the same.
+    #[cold]
+    #[inline(never)]
+    fn told(&self) {
+        crate::tasks::apart();
+        match self.done() {
+            Some(_) => crate::tasks::reads_here(self.shared()),
+            None => crate::tasks::touch(self.shared()),
+        }
+    }
+
     /// The `Ref` that holds the value, which the first read computes while
     /// the others wait; none if computing it failed, panicked or was
     /// cancelled, which the next read tries again. `Err` once the wait for
@@ -76,6 +93,9 @@ impl Computed {
     /// meanwhile, with another maker.
     fn value(&self, location: *const Str) -> Result<Option<*mut RefHeader>, Waited> {
         use crate::tasks::{CANCELLED, INITIAL, Wait, blocked_in, current_id, deliver_all};
+        if crate::race::on() {
+            self.told();
+        }
         let me = current_id();
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match &mut *state {
@@ -106,6 +126,7 @@ impl Computed {
                 *state = State::Computing { task: me, waiting: Vec::new() };
                 drop(state);
                 let made = unsafe { self.maker.call(std::ptr::null()) };
+                crate::tasks::uses(self.shared());
                 let after = if made.is_null() { State::Pending } else { State::Done(made) };
                 let before = std::mem::replace(&mut *self.state.lock().unwrap_or_else(|e| e.into_inner()), after);
                 if let State::Computing { waiting, .. } = before {

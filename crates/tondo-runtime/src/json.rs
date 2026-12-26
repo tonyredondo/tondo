@@ -65,6 +65,9 @@ unsafe impl Send for Source {}
 
 impl Drop for Source {
     fn drop(&mut self) {
+        if crate::race::on() {
+            crate::tasks::stream_goes(self.0);
+        }
         unsafe { tondo_rt_stream_release(self.0) }
     }
 }
@@ -369,6 +372,7 @@ impl Reader {
                 break;
             };
             let owned = &mut self.input.owned;
+            crate::io::shares(source.0);
             // A body of a known length says where it ends without another
             // read, and the texts of a short document take a short block.
             let read = if crate::tasks::refused() {
@@ -1501,8 +1505,6 @@ impl Drop for Guard<'_> {
 }
 
 fn writer<'a>(object: *mut WriterObject) -> Guard<'a> {
-    // Tasks that share it write in some order, which `--schedules all` tries.
-    crate::tasks::uses(object as usize);
     let object = unsafe { &*object };
     Guard(ManuallyDrop::new(object.locked()), object)
 }
@@ -1695,7 +1697,6 @@ pub unsafe extern "C" fn tondo_rt_json_finish(
     whole: u8,
     region: *mut crate::regions::Region,
 ) -> *mut Str {
-    crate::tasks::uses(object as usize);
     let object = unsafe { &*object };
     let mut writer = object.locked();
     writer.finish(whole != 0, object.sink.is_some());

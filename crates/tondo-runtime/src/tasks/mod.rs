@@ -76,6 +76,9 @@ pub(crate) use inspect::*;
 mod orders;
 pub(crate) use orders::*;
 
+mod shares;
+pub(crate) use shares::*;
+
 mod cancel;
 pub(crate) use cancel::*;
 

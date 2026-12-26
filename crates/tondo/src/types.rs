@@ -2042,6 +2042,17 @@ impl Types {
         result
     }
 
+    /// Whether another task may see when the last reference to a value of this
+    /// type goes: for what it holds outside of itself, or for a `Ref` that a
+    /// `WeakRef` of the program may ask for.
+    pub fn end_is_seen(&self, ty: Ty) -> bool {
+        self.holds_outside(ty)
+            || self.reach(ty).iter().any(|&t| match *self.kind(self.repr(t)) {
+                TyKind::Handle(Handle::Ref, value) => self.lookup(&TyKind::Handle(Handle::Weak, value)).is_some(),
+                _ => false,
+            })
+    }
+
     /// Whether a value of this type keeps a `Vector[T]` or a `Mask[T]`
     /// where it could pass between code built for two widths of it: in a
     /// field, an element, an option, a tuple, a channel, a capture or a

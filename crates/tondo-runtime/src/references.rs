@@ -91,7 +91,12 @@ pub unsafe extern "C" fn tondo_rt_ref_release(r: *mut RefHeader, release: Option
 /// Marks a reference the cycle collector found to be garbage: its weak
 /// references no longer give it.
 pub(crate) fn ref_mark_dead(r: *mut u8) {
-    unsafe { (*(r as *const RefHeader)).dead.store(true, Ordering::Release) };
+    let header = unsafe { &*(r as *const RefHeader) };
+    // When a collection comes is no choice of an order.
+    if race::on() && header.weak.load(Ordering::Relaxed) > 1 {
+        tasks::in_one_step();
+    }
+    header.dead.store(true, Ordering::Release);
 }
 
 /// `WeakRef(reference)`: a weak reference to the same object.
@@ -139,7 +144,7 @@ pub(crate) unsafe fn ref_forget(r: *mut RefHeader) {
     unsafe {
         if (*r).weak.fetch_sub(1, Ordering::Release) == 1 {
             fence(Ordering::Acquire);
-            LIVE_OBJECTS.gone();
+            LIVE_OBJECTS.gone_at(r as usize, REF_HEADER);
             dealloc(r as *mut u8, ref_layout((*r).size));
         }
     }

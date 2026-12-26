@@ -9,7 +9,7 @@ use super::*;
 #[repr(C)]
 pub struct FnObject {
     rc: AtomicUsize,
-    release: Option<Release>,
+    pub(crate) release: Option<Release>,
     code: *const u8,
     size: usize,
     /// Visits the captures for the cycle collector, when they may refer

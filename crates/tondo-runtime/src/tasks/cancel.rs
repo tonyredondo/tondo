@@ -115,7 +115,7 @@ pub(super) fn withins_left() {
 /// a cancelled task, but not in its `defer`s, nor while C holds the panic that
 /// stops it. Those do what needs no wait, and `Wait::block` ends their waits at
 /// once (11.15).
-#[inline]
+#[inline(always)]
 pub(crate) fn stops() -> bool {
     // Nearly always nothing asks for attention, as exploring orders does, and
     // the running task, which costs a call to find, is not read.
@@ -296,10 +296,8 @@ pub extern "C" fn tondo_rt_tasks_needs_detached() {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_cancelled() -> u8 {
     safe_point();
-    if crate::race::on() {
-        asks();
-    } else if exploring().is_some() {
-        give_way();
+    if exploring().is_some() {
+        gives_way_there(crate::race::on());
     }
     let Some(task) = (unsafe { current().as_ref() }) else { return 0 };
     // In a `defer`, only after a wait that ended at once.
@@ -312,6 +310,17 @@ pub extern "C" fn tondo_rt_cancelled() -> u8 {
     }
     // The statement starts again.
     if starts_again(task) { 2 } else { 0 }
+}
+
+/// A run that explores orders, `every`, asks in a step of its own; a recorded
+/// one, or its replay, whose order is one, gives way alone.
+#[cold]
+#[inline(never)]
+fn gives_way_there(every: bool) {
+    match every {
+        true => asks(),
+        false => give_way(),
+    }
 }
 
 /// Whether a live build's reload ended a wait of the running task, `task`,
@@ -453,6 +462,11 @@ fn give_way_to_waiting(task: *mut Task) {
 /// on, which is no cancel (11.15).
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_tasks_cancelled() -> u8 {
+    // A cancel asks for attention before it marks its task, and so does a run
+    // that explores orders: with none, only a deadline can have passed.
+    if !attended() && CHECKPOINT_ASKS.load(Ordering::Relaxed) & DEADLINES == 0 {
+        return 0;
+    }
     asks();
     let Some(task) = (unsafe { current().as_mut() }) else { return 0 };
     u8::from(task.cancelled.load(Ordering::Acquire) || past_deadline(task))
@@ -496,7 +510,7 @@ pub(super) unsafe fn cancel_always(task: *mut Task) {
             attend(false);
         }
         // Every step of a task is one that this could come before.
-        touch(t.name as usize);
+        touch_task(t);
         lock_unseen(&t.waiting_lock);
         // Its grace is read only while it waits, which it leaves only under
         // this lock.
@@ -521,7 +535,7 @@ pub(crate) unsafe fn alarm(task: *mut Task, within: usize) {
         if !t.alarm.swap(true, Ordering::SeqCst) {
             attend(true);
         }
-        touch(t.name as usize);
+        touch_task(t);
         lock_unseen(&t.waiting_lock);
         // A task sets its grace before it waits, so a wait read here was
         // made under the grace read with it. Without a wait the task runs,

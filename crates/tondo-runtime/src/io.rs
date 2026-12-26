@@ -556,6 +556,10 @@ pub(crate) trait Host: Send {
     fn left(&self) -> Option<usize> {
         None
     }
+    /// What it is over that the program reaches by other ways too, as the
+    /// buffer it writes to, the pipe it is an end of or another stream, for
+    /// the orders of a test (`things`).
+    fn over(&self, _things: &mut Vec<usize>) {}
     /// Whether a `Mode::Ready` host polls futures of the runtime as it
     /// reads, as a body of HTTP does: what keeps thread-locals that drop,
     /// which a task of a call from C does off the thread of its host
@@ -1018,6 +1022,13 @@ struct BufferSink(*mut BufferObject);
 unsafe impl Send for BufferSink {}
 
 impl Host for BufferSink {
+    fn over(&self, things: &mut Vec<usize>) {
+        // One in a region is its task's alone, with its writers.
+        if unsafe { (*self.0).rc.load(Ordering::Relaxed) } & crate::text_layout::REGION == 0 {
+            things.push(self.0 as usize);
+        }
+    }
+
     fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
         unsafe { (*self.0).data() }.extend_from_slice(data);
         Ok(())
@@ -1356,6 +1367,29 @@ impl Shared {
     }
 }
 
+/// What the orders of a test know a stream by (testing 8.10): what it is over,
+/// when another stream or the program reaches that too, or itself; by nothing
+/// when no other task can have it.
+pub(crate) fn things(stream: *mut StreamObject) -> Vec<usize> {
+    let mut things = Vec::new();
+    if let Some(host) = &Shared(stream).state().host {
+        host.over(&mut things);
+    }
+    if things.is_empty() && !unsafe { crate::objects::in_region(&(*stream).rc) } {
+        things.push(stream as usize);
+    }
+    things
+}
+
+/// For the orders of a test, before the runtime itself uses the stream of an
+/// object of the program's: a call of the program's says so on its own.
+#[inline]
+pub(crate) fn shares(stream: *mut StreamObject) {
+    if crate::race::on() {
+        super::tasks::shares_stream(stream);
+    }
+}
+
 /// Whether a read of the stream went past the bound of its host.
 pub(crate) fn passed(stream: *mut StreamObject) -> bool {
     run(stream, |s| s.host.as_ref().is_some_and(|host| host.passed()))
@@ -1487,12 +1521,14 @@ impl Sink {
     pub(crate) fn pass(&self, take: impl FnOnce() -> Option<Vec<u8>>, failed: impl FnOnce(String)) {
         let Some(_turn) = self.turn.lock() else { return };
         let Some(piece) = take() else { return };
+        shares(self.stream);
         if let Err(error) = run(self.stream, move |s| s.write(&piece)) {
             failed(unwritten(error));
         }
     }
 
     pub(crate) fn flush(&self) -> Result<(), String> {
+        shares(self.stream);
         run(self.stream, |s| s.flush()).map_err(unwritten)
     }
 }
@@ -1503,6 +1539,9 @@ fn unwritten(error: std::io::Error) -> String {
 
 impl Drop for Sink {
     fn drop(&mut self) {
+        if crate::race::on() {
+            super::tasks::stream_goes(self.stream);
+        }
         unsafe { tondo_rt_stream_release(self.stream) }
     }
 }
@@ -1688,8 +1727,8 @@ unsafe fn free(stream: *mut StreamObject) {
         match (*stream).rc.load(Ordering::Relaxed) == crate::regions::LAST_IN_REGION {
             true => std::ptr::drop_in_place(stream),
             false => {
+                LIVE_OBJECTS.gone_at(stream as usize, std::mem::size_of::<StreamObject>());
                 drop(Box::from_raw(stream));
-                LIVE_OBJECTS.gone();
             }
         }
     }
@@ -2247,8 +2286,8 @@ pub unsafe extern "C" fn tondo_rt_io_buffer_release(buffer: *mut BufferObject) {
     unsafe {
         match crate::objects::dropped(&(*buffer).rc) {
             Some(true) => {
+                LIVE_OBJECTS.gone_at(buffer as usize, std::mem::size_of::<BufferObject>());
                 drop(Box::from_raw(buffer));
-                LIVE_OBJECTS.gone();
             }
             Some(false) => std::ptr::drop_in_place(buffer),
             None => {}
@@ -2281,6 +2320,20 @@ fn console() -> MutexGuard<'static, Option<Console>> {
         )
     });
     console
+}
+
+/// What the orders of a test know the console by, and what its stream at
+/// `index` is over, when the program put it there: what goes to the process's
+/// own output, no task reads.
+pub(crate) fn console_things(index: usize) -> (usize, Option<Vec<usize>>) {
+    (
+        &raw const CONSOLE as usize,
+        replaced_console(index).map(|stream| {
+            let things = things(stream);
+            unsafe { tondo_rt_stream_release(stream) };
+            things
+        }),
+    )
 }
 
 /// One more reference to the console stream at `index`.

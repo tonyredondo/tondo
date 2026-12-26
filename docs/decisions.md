@@ -22033,28 +22033,60 @@ time limits and deadlines go from 13,816 orders to 1,168. Only that moves the
 clock of an order: the time that the machine takes fires no timer, which made
 the same choices give another order now and then.
 
+What tasks share is a list, made from the runtime's functions and not from what
+came to mind, since a thing that is not on it is an order missed with "all that
+differ" said over it. A first list, of locks, atomics, channels, `join`s and the
+collections, left out what is seen without any of them: the initial value of a
+context, the counters of `std.diagnostics`, a buffer or a pipe, the console a
+program put, and above all what ends when nobody holds it any more, which closes
+a channel, gives a permit back or empties a `WeakRef`. The last to let go does it,
+from an array, a closure or a `Ref` as well. Now each function that compiled
+code calls has one answer: it touches the thing itself, the compiler tells it
+before the call (`hir::touches`, and `goes` for a reference), it reaches outside
+the program, or it shares nothing, with why. A test reads the machine code of
+the runtime to hold each to its answer, and a function with none turns it red.
+
+Letting go would make an order of each way in which n tasks may do it. Those
+that are not the last come to the same among themselves, so they are reads, and
+the last is a change: it is turned around with each, which finds who could have
+been the last. Two that add to a counter are reads for the same reason.
+
+A normal run pays for none of it. The compiler writes those calls in builds of
+tests alone, behind a load of the word that asks for attention, and in the
+runtime what an order does is apart, in functions that are never inlined: a
+release build leaves one load and one branch where there was one.
+
 What cannot be divided is said. A call that goes outside the program does all
-it does in one step, and so does a task that touches a second thing with frames
-of C on its stack or while it collects cycles. A test with any of them is no
+it does in one step; so do a write to a stream over another, or to the console
+the program put, which asks what console there is too; and so does a task that
+touches a second thing with frames of C on its stack or while it collects
+cycles, or whose collection empties a `WeakRef`, as when one comes is no choice
+of an order. A test with any of them is no
 longer said to be tried in all the orders that differ, nor `complete` in the
 report.
 
 Judged against every outcome there is, worked out by a program apart that knows
 nothing of the runner: 540 random tests of two and three tasks over atomics,
 locks, semaphores, collections, channels and files, of which 538 ended within
-3,000 orders and met all their 2,154 outcomes and no other. That program knows
-nothing of cancellations nor of time. So 160 random tests of cancellations ran
+3,000 orders and met all their 2,154 outcomes and no other. Those tests waited
+for each task by name and shared no more than that, so they saw neither of the
+two faults above. Of 480 more, which leave tasks to the end of a block or share
+buffers, counters and what goes with its last reference, 415 ended within 1,500
+orders and met all their 1,865 outcomes and no other; before the two were mended,
+44 of the 480 missed some. That program knows nothing of cancellations
+nor of time. So 160 random tests of cancellations ran
 in 400 orders by seed too, and 400 with sleeps, time limits, deadlines and the
 virtual clock of a test ran 250 times with their choices at random: none of
 those gave an outcome that `all` had not.
 
-It costs orders. The 25 tests of `tests/orders` went from 179 to 231, and the 80
-programs of tests/cases that were tried whole within 300 orders before and
-after, from 846 to 986, with as many as before in 53 of them and fewer in five;
-nine others no longer end within 300, most of them tests of `recover`, whose
-alarm was never noted before. The tests of the examples take 6,433 orders
-instead of 7,091, and each that was tried whole still is; so are the models, but
-for one whose only order says more than a run may. Eight programs that ran out
-of time end now, five of them because a task that asks `tasks.cancelled()` in a
-loop gives way each time. An order of a program that spins as it asks for the
-time takes several times longer, since each question is a step.
+It costs orders. The 25 tests of `tests/orders` went from 179 to 419, of which an
+actor's take 240: its mailbox is behind a `WeakRef`, and each order says who was
+the last to hold it. The 79 programs of tests/cases that were tried whole within
+300 orders before and after went from 806 to 979, with as many as before in 50 of
+them and fewer in five; eleven others no longer end within 300, most of them tests
+of `recover`, whose alarm was never noted before. The tests of the examples take
+6,382 orders instead of 7,091, and each that was tried whole still is; so are the
+models, but for one whose only order says more than a run may. A task that asks
+`tasks.cancelled()` in a loop gives way each time, so its test ends. An order of
+a program that spins as it asks for the time takes several times longer, since
+each question is a step.

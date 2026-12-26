@@ -258,6 +258,10 @@ impl Packing {
 }
 
 impl Host for Packing {
+    fn over(&self, things: &mut Vec<usize>) {
+        things.extend(super::io::things(self.inner.0));
+    }
+
     /// Its last bytes, written as it closes.
     fn closing_may_wait(&self) -> bool {
         self.packer.is_some()
@@ -337,6 +341,17 @@ impl Read for Ahead {
 }
 
 impl Host for Unpacking {
+    fn over(&self, things: &mut Vec<usize>) {
+        let source = match self {
+            Unpacking::Unread(source) => source.as_ref(),
+            Unpacking::Gzip(decoder) => Some(decoder.get_ref()),
+            Unpacking::Zstd(Some(ZstdFrames::Reading(decoder)), _) => Some(&decoder.get_ref().source),
+            Unpacking::Zstd(Some(ZstdFrames::Between(ahead)), _) => Some(&ahead.source),
+            Unpacking::Zstd(None, _) => None,
+        };
+        things.extend(source.map(|source| super::io::things(source.inner.0)).unwrap_or_default());
+    }
+
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         if let Unpacking::Unread(source) = self
             && let Some(source) = source.take()

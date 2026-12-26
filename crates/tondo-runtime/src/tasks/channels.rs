@@ -384,7 +384,8 @@ pub unsafe extern "C" fn tondo_rt_sender_new(channel: *mut ChannelObject) -> *mu
     }
     unsafe {
         let c = &mut *channel;
-        lock(&c.lock);
+        // No other task has the channel yet.
+        lock_unseen(&c.lock);
         c.senders = 1;
         unlock(&c.lock);
         c.rc.fetch_add(1, Ordering::Relaxed);
@@ -736,7 +737,12 @@ pub unsafe extern "C" fn tondo_rt_channel_close(sender: *mut SenderObject) {
 pub unsafe extern "C" fn tondo_rt_channel_closed(handle: *mut u8, sender: u8) -> u8 {
     unsafe {
         let c = if sender != 0 { &*(*(handle as *mut SenderObject)).channel } else { &*(handle as *mut ChannelObject) };
-        lock_alone(&c.lock);
+        if sender == 2 {
+            reads(c.receivers());
+            lock_unseen(&c.lock);
+        } else {
+            lock_alone(&c.lock);
+        }
         let closed = if sender == 2 { c.rc.load(Ordering::Acquire) <= c.senders } else { c.closed };
         unlock(&c.lock);
         closed as u8
@@ -759,10 +765,38 @@ pub unsafe extern "C" fn tondo_rt_sender_release(sender: *mut SenderObject) {
         lock_alone(&c.lock);
         c.senders = 0;
         let woken = if !c.closed { close_waits(c) } else { Vec::new() };
+        let left = c.count != 0;
         unlock(&c.lock);
         deliver_all(woken);
+        // The last to go lets go of the values left, to which no sender adds.
+        if left && c.release.is_some() && crate::race::on() {
+            receiver_goes(channel);
+        }
         tondo_rt_receiver_release(channel);
     }
+}
+
+impl ChannelObject {
+    /// What the orders of a test know its receivers by, apart from what it
+    /// holds, but where a send asks for them too.
+    fn receivers(&self) -> usize {
+        match self.discard {
+            true => &raw const self.lock as usize,
+            false => self as *const ChannelObject as usize,
+        }
+    }
+}
+
+/// For the orders of a test, before a reference to `channel` goes: one of its
+/// receivers, or its senders'. Only the last receiver's is seen, by
+/// `isAbandoned()`, and the last of all, which lets go of the values left.
+#[cold]
+#[inline(never)]
+pub(super) fn receiver_goes(channel: *mut ChannelObject) {
+    apart();
+    let c = unsafe { &*channel };
+    let left = c.rc.load(Ordering::Relaxed);
+    if left == 1 || c.senders != 0 && left <= c.senders + 1 { touch(c.receivers()) } else { reads_here(c.receivers()) }
 }
 
 /// Releases a `Receiver`, or a sender's hold on its channel; the last one

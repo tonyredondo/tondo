@@ -291,6 +291,10 @@ pub(super) fn touched(object: usize) {
     tells('t', object);
 }
 
+/// Apart from its callers, as is all that only a run that explores orders
+/// does: one that does not pays for the question alone.
+#[cold]
+#[inline(never)]
 fn tells(how: char, object: usize) {
     TOUCHED.store(true, Ordering::Relaxed);
     if noting() {
@@ -339,26 +343,44 @@ fn comes_apart() {
     // With frames of C on its stack, or as it collects cycles, it goes on,
     // which the runner is told: not every order is tried.
     if stays(current()) || crate::cycles::collecting_here() {
-        return tools::note(|| "m\n".to_string());
+        return in_one_step();
     }
     give_way();
+}
+
+/// `reads`, in the step it is in.
+pub(crate) fn reads_here(object: usize) {
+    if crate::race::on() {
+        tells('r', object);
+    }
+}
+
+/// The running task touches more than one thing in the step it is in, which
+/// the runner is told: not every order is tried.
+pub(crate) fn in_one_step() {
+    tools::note(|| "m\n".to_string());
+}
+
+#[cold]
+#[inline(never)]
+fn tells_apart(how: char, object: usize) {
+    comes_apart();
+    tells(how, object);
 }
 
 /// The running task uses something that others share, in a step of its own.
 #[inline(always)]
 pub(crate) fn uses(object: usize) {
     if crate::race::on() {
-        comes_apart();
-        touched(object);
+        tells_apart('t', object);
     }
 }
 
 /// `uses`, to read it alone: two that read it come to the same either way.
-#[inline]
+#[inline(always)]
 pub(crate) fn reads(object: usize) {
     if crate::race::on() {
-        comes_apart();
-        tells('r', object);
+        tells_apart('r', object);
     }
 }
 
@@ -368,8 +390,7 @@ pub(crate) fn reads(object: usize) {
 #[inline]
 pub(crate) fn takes(object: usize) {
     if crate::race::on() {
-        comes_apart();
-        tells(if in_time() { 't' } else { 'l' }, object);
+        tells_apart(if in_time() { 't' } else { 'l' }, object);
     }
 }
 
@@ -394,22 +415,43 @@ fn in_time() -> bool {
 #[inline]
 pub(crate) fn frees(object: usize) {
     if crate::race::on() {
-        comes_apart();
-        tells('u', object);
+        tells_apart('u', object);
     }
 }
 
 /// The running task asks whether it must stop, in a step of its own: whether
 /// it was cancelled, and whether its deadline passed.
-#[inline]
+#[inline(always)]
 pub(crate) fn asks() {
-    if crate::race::on()
-        && let Some(task) = unsafe { current().as_ref() }
-    {
-        uses(task.name as usize);
-        if !task.withins.is_empty() {
-            tells('r', CLOCK);
-        }
+    if crate::race::on() {
+        asks_apart();
+    }
+}
+
+/// `touch` of a task, by its name: whether it was cancelled, which its own
+/// steps ask and the one that cancels it says. A function of its own, by whose
+/// name the compiler's tests know it from what else is touched.
+#[cold]
+#[inline(never)]
+fn task_touched(task: &Task) {
+    tells('t', task.name as usize);
+}
+
+#[inline(always)]
+pub(super) fn touch_task(task: &Task) {
+    if crate::race::on() {
+        task_touched(task);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn asks_apart() {
+    let Some(task) = (unsafe { current().as_ref() }) else { return };
+    comes_apart();
+    task_touched(task);
+    if !task.withins.is_empty() {
+        tells('r', CLOCK);
     }
 }
 

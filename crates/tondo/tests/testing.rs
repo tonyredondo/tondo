@@ -6397,8 +6397,11 @@ test waits {
             let report = said.contains("\"complete\":false,\"failed_at\":null") && said.contains("\"warnings\":[]");
             report || said.contains("had more orders than a run tries")
         };
-        let mut runs = (0..30).map(|_| limited(args));
-        runs.find(|(stdout, ..)| !short(stdout)).unwrap_or_else(|| panic!("{args:?}: 30 runs had no time for it"))
+        let mut last = String::new();
+        let mut runs = (0..30).map(|_| limited(args)).inspect(|(stdout, stderr, _)| last = format!("{stdout}{stderr}"));
+        let found = runs.find(|(stdout, ..)| !short(stdout));
+        drop(runs);
+        found.unwrap_or_else(|| panic!("{args:?}: 30 runs had no time for it, the last one: {last}"))
     };
     let (stdout, stderr, status) = tried(&["--filter", "spins"]);
     assert_eq!(status, 0, "{stdout}{stderr}");
@@ -7049,6 +7052,184 @@ test aLockIsTried {
     assert_eq!(stdout.matches(": failed in order ").count(), all, "{stdout}{stderr}");
 }
 
+/// What a task does is seen by the others through what is no lock, channel nor
+/// collection too: a buffer, a counter, the console the program set, a value
+/// computed once, or that nobody holds any more, which closes a channel or
+/// empties a `WeakRef`. Each of these fails in an order, and said that it was
+/// tried in all of them when the runtime did not say what the call touched.
+#[test]
+fn another_task_sees_all_that_a_call_changes() {
+    let tests = "import std.console
+import std.diagnostics
+import std.io
+import std.sync
+
+fn answers(asked: sync.Atomic[Int], act: fn(Unit)) {
+    if asked.load() == 1 { act(()) }
+}
+
+// Whether what `act` does, once asked, is there when `look` comes right after.
+fn seen(act: fn(Unit), look: fn(Unit): Bool): Bool {
+    let asked = sync.Atomic(0)
+    let other = spawn answers(asked, act)
+    asked.store(1)
+    let saw = look(())
+    other.wait()
+    saw
+}
+
+test aBufferIsRead {
+    let buffer = io.Buffer()
+    let out = buffer.writer()
+    assert(not seen((_) { _ = out.write(\"x\") }, (_) { buffer.length() == 1 }))
+}
+
+test aPipeIsClosed {
+    let (out, input) = io.pipe()
+    assert(not seen((_) { _ = input.close() }, (_) { out.write(\"x\").isErr() }))
+}
+
+test theConsoleIsABuffer {
+    let buffer = io.Buffer()
+    let before = console.stdout()
+    console.setOutput(buffer.writer())
+    let saw = seen((_) { console.println(\"x\") }, (_) { buffer.length() == 2 })
+    console.setOutput(before)
+    assert(not saw)
+}
+
+test theConsoleIsSet {
+    let buffer = io.Buffer()
+    let before = console.stdout()
+    let look = (_: Unit) {
+        console.println(\"x\")
+        buffer.length() == 2
+    }
+    let saw = seen((_) { console.setOutput(buffer.writer()) }, look)
+    console.setOutput(before)
+    assert(not saw)
+}
+
+fn count(mine: diagnostics.Counter, theirs: diagnostics.Counter): Int {
+    mine.add(1)
+    theirs.value()
+}
+
+test eachReadsTheOthersCounter {
+    let (a, b) = (diagnostics.counter(\"a\"), diagnostics.counter(\"b\"))
+    let (one, two) = (spawn count(a, b), spawn count(b, a))
+    let (x, y) = (one.wait(), two.wait())
+    assert(not (x == 1 and y == 1))
+}
+
+fn dropsReceiver(_: Receiver[Int]) {}
+
+fn leaves(inbox: Receiver[Int], gone: sync.Atomic[Int]) {
+    gone.store(1)
+    dropsReceiver(inbox)
+}
+
+fn asks(out: Sender[Int], gone: sync.Atomic[Int]): Int {
+    let first = out.isAbandoned()
+    let after = gone.load()
+    if first { 10 + after } else { after }
+}
+
+fn abandons(gone: sync.Atomic[Int]): Join[Int] {
+    let (out, inbox) = channel[Int](1)
+    spawn detached leaves(inbox, gone)
+    spawn asks(out, gone)
+}
+
+test theLastReceiverGoes { assert(abandons(sync.Atomic(0)).wait() != 11) }
+
+fn dropsSender(_: Sender[Int]) {}
+
+fn dropsThenStores(out: Sender[Int], y: sync.Atomic[Int]) {
+    dropsSender(out)
+    y.store(1)
+}
+
+fn looks(inbox: Receiver[Int], y: sync.Atomic[Int]): Int {
+    let there = y.load()
+    there * 10 + (if inbox.isClosed() { 1 } else { 0 })
+}
+
+test theLastSenderIsTheOther {
+    let (out, inbox) = channel[Int](1)
+    let y = sync.Atomic(0)
+    let a = spawn dropsSender(out.copy())
+    let b = spawn dropsThenStores(out, y)
+    let c = spawn looks(inbox, y)
+    a.wait()
+    b.wait()
+    assert(c.wait() != 10)
+}
+
+fn dropsHeld(_: Ref[Sender[Int]]) {}
+
+fn dropsHeldThenStores(held: Ref[Sender[Int]], y: sync.Atomic[Int]) {
+    dropsHeld(held)
+    y.store(1)
+}
+
+fn sharesASender(y: sync.Atomic[Int]): Join[Int] {
+    let (out, inbox) = channel[Int](1)
+    let held = Ref(out)
+    spawn detached dropsHeld(held)
+    spawn detached dropsHeldThenStores(held, y)
+    spawn looks(inbox, y)
+}
+
+test theLastThatHoldsASenderIsTheOther { assert(sharesASender(sync.Atomic(0)).wait() != 10) }
+
+type Node = { n: Int }
+
+fn dropsNode(_: Ref[Node]) {}
+
+fn storesThenDrops(node: Ref[Node], a: sync.Atomic[Int]) {
+    a.store(1)
+    dropsNode(node)
+}
+
+fn watches(weak: WeakRef[Node], a: sync.Atomic[Int]): Int {
+    let gone = if weak.get() == none { 10 } else { 0 }
+    gone + a.load()
+}
+
+fn weakly(a: sync.Atomic[Int]): Join[Int] {
+    let node = Ref(Node { n: 1 })
+    let weak = WeakRef(node)
+    spawn detached storesThenDrops(node, a)
+    spawn watches(weak, a)
+}
+
+test theLastReferenceGoes { assert(weakly(sync.Atomic(0)).wait() != 1) }
+
+context Lazy = {
+    shared: sync.Atomic[Int] = sync.Atomic(0)
+    first: Int = Lazy.shared.load()
+}
+
+fn sets(): Int {
+    Lazy.shared.store(1)
+    Lazy.first
+}
+
+fn sees(): Int { Lazy.first }
+
+test theOtherComputesTheValue {
+    let (a, b) = (spawn sets(), spawn sees())
+    let (x, _) = (a.wait(), b.wait())
+    assert(x == 1)
+}
+";
+    let dir = project("order-seen", tests);
+    let (stdout, stderr, _) = tondo(&dir, &["test", "--schedules", "all"]);
+    let all = tests.matches("\ntest ").count();
+    assert_eq!(stdout.matches(": failed in order ").count(), all, "{stdout}{stderr}");
+}
+
 /// A block that ends waits for its tasks right after the last thing it did,
 /// which comes before none of what they did for that: here another takes the
 /// lock and reads before the task of the first adds. It was taken for granted
@@ -7080,6 +7261,47 @@ test aBlockWaits {
     let dir = project("order-block-waits", tests);
     let (stdout, stderr, _) = tondo(&dir, &["test", "--schedules", "all"]);
     assert!(stdout.contains(": failed in order "), "{stdout}{stderr}");
+}
+
+/// What two tasks do in either order with the same end is one order: adding to
+/// a counter, letting go of what another holds yet, and printing, which none of
+/// them reads.
+#[test]
+fn what_comes_to_the_same_either_way_is_one_order() {
+    let tests = "import std.console
+import std.diagnostics
+
+fn adds(counter: diagnostics.Counter) { counter.add(1) }
+
+test bothAdd {
+    let counter = diagnostics.counter(\"n\")
+    let (one, two) = (spawn adds(counter), spawn adds(counter))
+    one.wait()
+    two.wait()
+}
+
+fn drops(_: Sender[Int]) {}
+
+test noneIsTheLast {
+    let (out, inbox) = channel[Int](1)
+    let (one, two) = (spawn drops(out.copy()), spawn drops(out.copy()))
+    one.wait()
+    two.wait()
+    assert(not inbox.isClosed())
+    drops(out)
+}
+
+fn says(n: Int) { console.println(\"{n}\") }
+
+test bothPrint {
+    let one = spawn says(1)
+    says(2)
+    one.wait()
+}
+";
+    let dir = project("order-same", tests);
+    let (stdout, stderr, _) = tondo(&dir, &["test", "--schedules", "all"]);
+    assert_eq!(stdout.matches(": 1 order, all that differ").count(), 3, "{stdout}{stderr}");
 }
 
 /// The time that the machine takes is no part of an order: the same choices
