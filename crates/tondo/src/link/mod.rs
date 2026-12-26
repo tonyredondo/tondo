@@ -214,17 +214,45 @@ pub fn link(
         layout: crate::driver::layout_seed(),
     };
     let bytes = elf::link(inputs).map_err(|message| match message.strip_prefix("undefined: ") {
-        Some(names) => {
-            let names: Vec<String> = names.split(' ').map(|n| format!("`{n}`")).collect();
-            format!(
-                "no linked library defines the C function {}: add its library to `[native] libraries` in tondo.toml, or pass `--link <library>` to `tondo run` or `tondo build`",
-                names.join(", ")
-            )
-        }
+        Some(names) => undefined_functions(&names.split(' ').collect::<Vec<_>>()),
         None => message,
     })?;
     write_output(output, &bytes)?;
     Ok(())
+}
+
+/// What to do about the functions that no library defines: which file has
+/// those of libgcc, the library of a C compiler, as no library's name says it.
+pub(crate) fn undefined_functions(names: &[&str]) -> String {
+    let (own, others): (Vec<&str>, Vec<&str>) = names.iter().partition(|name| of_libgcc(name));
+    let listed = |names: &[&str]| names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+    let mut said = Vec::new();
+    if !others.is_empty() {
+        said.push(format!(
+            "no linked library defines the C function {}: add its library to `[native] libraries` in tondo.toml, or pass `--link <library>` to `tondo run` or `tondo build`",
+            listed(&others)
+        ));
+    }
+    if !own.is_empty() {
+        said.push(format!(
+            "no linked library defines the C function {}, of the C compiler's own library: pass `--link \"$(cc -print-libgcc-file-name)\"` to `tondo run` or `tondo build`, or add the file that command prints to `[native] libraries` in tondo.toml",
+            listed(&own)
+        ));
+    }
+    said.join("\n")
+}
+
+/// Whether a function is one of libgcc's that Tondo's runtime does not bring:
+/// its arithmetic ends in the type it is of, as `__mulxc3`, on `long double _Complex`.
+fn of_libgcc(name: &str) -> bool {
+    const TYPES: [&str; 15] =
+        ["hf", "bf", "sf", "df", "xf", "tf", "hc", "sc", "dc", "xc", "tc", "si", "di", "ti", "bitint"];
+    let arithmetic = |name: &str| TYPES.iter().any(|ty| name.trim_end_matches(['2', '3', '4']).ends_with(ty));
+    name.strip_prefix("__").is_some_and(|name| {
+        ["clear_cache", "enable_execute_stack"].contains(&name)
+            || ["aarch64_", "cpu_", "bid_"].iter().any(|start| name.starts_with(start))
+            || arithmetic(name)
+    })
 }
 
 /// Writes what a linker made, executable: aside and renamed into place, a

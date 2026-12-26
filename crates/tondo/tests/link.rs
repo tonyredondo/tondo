@@ -153,6 +153,39 @@ fn gdb_stops_at_a_line_and_shows_the_tasks() {
     assert!(shown.contains("task 1 (main) runs at app.to:7 in main"), "{shown}");
 }
 
+/// C that needs a function of its compiler's own library, as asking what the
+/// processor has does on x86-64, is told the file that has it, and links with
+/// it; a function of another library is told apart.
+#[test]
+fn a_function_of_libgcc_is_told_its_file() {
+    let Ok(libgcc) = common::command("cc").arg("-print-libgcc-file-name").output() else { return };
+    let libgcc = String::from_utf8_lossy(&libgcc.stdout).trim().to_string();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("link-libgcc");
+    std::fs::create_dir_all(&dir).unwrap();
+    let code = "#if defined(__x86_64__)\nint needs(void) { __builtin_cpu_init(); return __builtin_cpu_supports(\"sse2\") != 0; }\n\
+        #else\nint __aarch64_ldadd4_sync(int, int *);\nint needs(void) { int n = 1; return __aarch64_ldadd4_sync(2, &n); }\n#endif\n";
+    std::fs::write(dir.join("needs.c"), code).unwrap();
+    let program = "import std.console\nimport std.ffi\n\nextern fn needs(): ffi.CInt\nextern fn elsewhere()\n\n\
+        fn main() {\n    console.println(\"{unsafe { needs() }}\")\n    // elsewhere\n}\n";
+    std::fs::write(dir.join("app.to"), program).unwrap();
+    std::fs::write(dir.join("both.to"), program.replace("// elsewhere", "unsafe { elsewhere() }")).unwrap();
+    let make = |command: &str| {
+        assert!(common::command("sh").args(["-c", command]).current_dir(&dir).status().unwrap().success())
+    };
+    make("cc -c -O1 needs.c -o needs.o && rm -f libneeds.a && ar rcs libneeds.a needs.o");
+    let run = |args: &[&str]| {
+        let ran =
+            common::command(env!("CARGO_BIN_EXE_tondo")).arg("run").args(args).current_dir(&dir).output().unwrap();
+        (String::from_utf8_lossy(&ran.stdout).into_owned(), String::from_utf8_lossy(&ran.stderr).into_owned())
+    };
+    let name = if cfg!(target_arch = "x86_64") { "`__cpu_model`" } else { "`__aarch64_ldadd4_sync`" };
+    let advice = ", of the C compiler's own library: pass `--link \"$(cc -print-libgcc-file-name)\"`";
+    let (_, said) = run(&["--link", "libneeds.a", "both.to"]);
+    assert!(said.contains(&format!("{name}{advice}")), "{said}");
+    assert!(said.contains("the C function `elsewhere`: add its library to"), "{said}");
+    assert_eq!(run(&["--link", "libneeds.a", "--link", &libgcc, "app.to"]), ("1\n".into(), String::new()));
+}
+
 /// A C library whose objects each add an entry to a section, as C code
 /// registers what it has, and walks them from `__start_` to `__stop_` of
 /// the section: the linker keeps the entries, though nothing names them,

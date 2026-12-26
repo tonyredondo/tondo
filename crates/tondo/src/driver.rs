@@ -4121,11 +4121,7 @@ pub fn link(object: &[u8], output: &Path, libraries: &[String], linking: Linking
             if missing.is_empty() {
                 return Err(format!("linking failed:\n{stderr}"));
             }
-            let names: Vec<String> = missing.iter().map(|m| format!("`{m}`")).collect();
-            Err(format!(
-                "no linked library defines the C function {}: add its library to `[native] libraries` in tondo.toml, or pass `--link <library>` to `tondo run` or `tondo build`",
-                names.join(", ")
-            ))
+            Err(crate::link::undefined_functions(&missing))
         }
         Err(e) => {
             Err(format!("cannot run the linker `{linker}`: {e}; install it, or unset TONDO_CC to link without one"))
