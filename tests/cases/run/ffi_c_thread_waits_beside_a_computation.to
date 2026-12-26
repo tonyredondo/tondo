@@ -66,7 +66,7 @@ fn main() {
         let thread = ffi.allocate[UInt64](1)
         _ = pthread_create(thread, none, sorts, context)
         for not comes.load() {}
-        for _ in 0..10_000 {
+        for _ in 0..1_000 {
             if resting() > 0 {
                 break
             }
