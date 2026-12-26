@@ -183,17 +183,7 @@ fn violationsOf(value: __reflect.Value, info: __reflect.TypeInfo, at: String): A
     var found: Array[Violation] = []
     let inner = (index: Int): __reflect.TypeInfo { info.genericArguments().get(index) ?? info }
     match info.kind() {
-        __reflect.TypeKind.Record => {
-            for described in info.fields() {
-                let field = match value.get(described.name()) {
-                    ok(field) => field
-                    err(_) => continue
-                }
-                let path = if at.isEmpty() { described.name() } else { "{at}.{described.name()}" }
-                found.extend(rulesOf(described, field, path))
-                found.extend(violationsOf(field, described.typeInfo(), path))
-            }
-        }
+        __reflect.TypeKind.Record => found.extend(violationsIn(value, info.fields(), at))
         // What it wraps keeps the rules of its own type. A value not made yet
         // has it as its element (`shapes.wrapped`).
         __reflect.TypeKind.Newtype => {
@@ -206,21 +196,29 @@ fn violationsOf(value: __reflect.Value, info: __reflect.TypeInfo, at: String): A
                 _ => {}
             }
         }
+        // Each part as its variant declares it: one of a value not made yet
+        // (`shapes.variant`) does not know its type.
         __reflect.TypeKind.Enum => {
-            for payload in value.elements() {
-                found.extend(violationsOf(payload, payload.typeInfo(), at))
+            let name = value.variant()
+            match info.variants().find(variant => name == variant.name()) {
+                some(variant) => {
+                    for (part, inside) in value.elements().zip(variant.tupleElements()) {
+                        found.extend(violationsOf(part, inside, at))
+                    }
+                    found.extend(violationsIn(value, variant.fields(), at))
+                }
+                none => {}
             }
         }
         __reflect.TypeKind.Applied(__reflect.AppliedKind.Option) => {
-            if isOption(value) {
-                for held in value.elements() {
-                    found.extend(violationsOf(held, inner(0), at))
-                }
-            } else {
-                found.extend(violationsOf(value, inner(0), at))
+            match heldBy(value) {
+                some(held) => found.extend(violationsOf(held, inner(0), at))
+                none => {}
             }
         }
-        __reflect.TypeKind.Applied(__reflect.AppliedKind.Array) => {
+        // `Other` is a `Deque`.
+        __reflect.TypeKind.Applied(kind) if kind in
+            [__reflect.AppliedKind.Array, __reflect.AppliedKind.Set, __reflect.AppliedKind.Other] => {
             for (index, element) in value.elements().iter().enumerate() {
                 found.extend(violationsOf(element, inner(0), "{at}[{index}]"))
             }
@@ -246,24 +244,67 @@ fn violationsOf(value: __reflect.Value, info: __reflect.TypeInfo, at: String): A
     found
 }
 
-/// Whether a value is an option, rather than what one holds.
-fn isOption(value: __reflect.Value): Bool {
-    value.typeInfo().kind() == __reflect.TypeKind.Applied(__reflect.AppliedKind.Option)
+/// The violations of the fields of a record, or of a variant's.
+fn violationsIn(
+    value: __reflect.Value,
+    fields: Array[__reflect.FieldInfo],
+    at: String,
+): Array[Violation] {
+    var found: Array[Violation] = []
+    for described in fields {
+        let path = if at.isEmpty() { described.name() } else { "{at}.{described.name()}" }
+        match value.get(described.name()) {
+            ok(field) => {
+                found.extend(rulesOf(described, field, path))
+                found.extend(violationsOf(field, described.typeInfo(), path))
+            }
+            // One left out of a value not made yet takes its default, which
+            // keeps the field's rules too, as in what `Decode` reads.
+            err(error) if error.kind == __reflect.ReflectErrorKind.NoField => {
+                match described.default() {
+                    some(default) => found.extend(rulesOf(described, default, path))
+                    none => {}
+                }
+            }
+            err(_) => {}
+        }
+    }
+    found
+}
+
+/// What an option holds. One not made yet (`std.shapes`) is what it holds, or
+/// the variant `none`, as the option is made of it.
+fn heldBy(option: __reflect.Value): __reflect.Value? {
+    match option.variant() {
+        some("some") => option.elements().first()
+        some("none") => none
+        _ => option
+    }
 }
 
 /// What the rules of a field say of its value: of what it holds, when it is
-/// an option.
+/// an option. The field says its type, as a collection not made yet
+/// (`std.shapes`) has none, and a text that says nothing of its elements.
 fn rulesOf(field: __reflect.FieldInfo, written: __reflect.Value, path: String): Array[Violation] {
     var value = written
-    if isOption(written) {
-        match written.elements().get(0) {
-            some(inner) => value = inner
+    var info = field.typeInfo()
+    if info.kind() == __reflect.TypeKind.Applied(__reflect.AppliedKind.Option) {
+        info = info.genericArguments().first() ?? info
+        match heldBy(written) {
+            some(held) => value = held
             none => return []
         }
     }
     let text = value.to[String]() ?? "{value}"
-    let count = match value.typeInfo().kind() {
+    let count = match info.kind() {
         __reflect.TypeKind.Applied(__reflect.AppliedKind.Map) => value.entries().length()
+        // One not made yet has its elements as they were written, some of
+        // them perhaps twice.
+        __reflect.TypeKind.Applied(__reflect.AppliedKind.Set) if value.typeInfo().kind() !=
+            info.kind() => {
+            let inside = info.genericArguments().first() ?? info
+            value.elements().map(element => keyOf(element, inside)).toSet().length()
+        }
         __reflect.TypeKind.Applied(_) => value.elements().length()
         _ => text.length()
     }
@@ -301,6 +342,57 @@ fn rulesOf(field: __reflect.FieldInfo, written: __reflect.Value, path: String): 
         none => {}
     }
     __rules.found(outcomes)
+}
+
+/// What tells the element of a set that will be made of `value`, of the type
+/// `info`, from any other: two are equal when these are, whatever each left
+/// out. The elements of a set hold no collection.
+fn keyOf(value: __reflect.Value, info: __reflect.TypeInfo): String {
+    // Each part with its length, so that none runs into the next.
+    let part = (held: __reflect.Value, inside: __reflect.TypeInfo): String {
+        let key = keyOf(held, inside)
+        "{key.length()}:{key}"
+    }
+    let named = (fields: Array[__reflect.FieldInfo]): String {
+        fields
+            .map(
+                field => match value.get(field.name()).ok() ?? field.default() {
+                    some(held) => part(held, field.typeInfo())
+                    // An optional one, as if `null` were written.
+                    none => "0:"
+                },
+            )
+            .join("")
+    }
+    match info.kind() {
+        __reflect.TypeKind.Record => named(info.fields())
+        __reflect.TypeKind.Newtype => match (
+            value.underlying() ?? value.elements().first(),
+            info.underlying(),
+        ) {
+            (some(held), some(inside)) => keyOf(held, inside)
+            _ => ""
+        }
+        __reflect.TypeKind.Enum => {
+            let name = value.variant()
+            match info.variants().find(variant => name == variant.name()) {
+                some(variant) => {
+                    let items = value.elements().zip(variant.tupleElements())
+                    let parts = items.map(item => part(item.0, item.1)).join("")
+                    "{variant.name()} {parts}{named(variant.fields())}"
+                }
+                none => ""
+            }
+        }
+        __reflect.TypeKind.Applied(__reflect.AppliedKind.Option) => {
+            let inside = info.genericArguments().first() ?? info
+            match heldBy(value) {
+                some(held) => part(held, inside)
+                none => ""
+            }
+        }
+        _ => "{value}"
+    }
 }
 
 fn least(path: String, bound: String): Violation {

@@ -1,0 +1,381 @@
+// Each rule of `std.validate` asked of each form that JSON gives an argument
+// before the program's value is made of it: a scalar, `null`, a field left out
+// for its default, an array, a map and a set, whose elements may be written
+// twice. In a record, in a variant's named fields and in its positional ones, by
+// a tool of MCP and by a field of GraphQL: valid ones run, and only those.
+import std.console
+import std.graphql
+import std.io
+import std.json
+import std.mcp
+import std.validate
+
+pub type Point = {
+    x: Int
+    y: Int = 0
+    note: String?
+}
+
+pub type Tag = String
+
+pub enum Mark {
+    Plain
+    At(Point)
+    Of { tag: Tag, size: Int? }
+}
+
+pub type Even = Int
+
+impl validate.Rules for Even {
+    fn violations(self): Array[validate.Violation] {
+        if self.value % 2 == 0 {
+            []
+        } else {
+            [validate.Violation { path: "", message: "must be even" }]
+        }
+    }
+}
+
+pub type Sheet = {
+    @validate.Length(min: 2, max: 3)
+    text: String = "ab"
+    @validate.Length(min: 2, max: 3)
+    textMaybe: String?
+    @validate.Length(min: 2, max: 3)
+    list: Array[Int] = [1, 2]
+    @validate.Length(min: 2, max: 3)
+    listMaybe: Array[Int]?
+    @validate.Length(min: 2, max: 3)
+    map: Map[String, Int] = ["a": 1, "b": 2]
+    @validate.Length(min: 2, max: 3)
+    mapMaybe: Map[String, Int]?
+    @validate.Length(min: 2, max: 3)
+    set: Set[Int] = Set[1, 2]
+    @validate.Length(min: 2, max: 3)
+    setMaybe: Set[Int]?
+    @validate.Length(min: 2)
+    points: Set[Point]?
+    @validate.Length(min: 2)
+    tags: Set[Tag]?
+    @validate.Length(min: 2)
+    marks: Set[Mark]?
+    @validate.Length(min: 2)
+    holes: Set[Int?]?
+    @validate.Min(1)
+    @validate.Max(3)
+    int: Int = 1
+    @validate.Min(1)
+    @validate.Max(3)
+    intMaybe: Int?
+    @validate.Max(200)
+    small: UInt8 = 1
+    @validate.Min(0.5)
+    @validate.Max(1.5)
+    float: Float = 1.0
+    @validate.Min(0.5)
+    @validate.Max(1.5)
+    floatMaybe: Float?
+    @validate.Matches("[abc]+")
+    word: String = "a"
+    @validate.Matches("[abc]+")
+    wordMaybe: String?
+    @validate.Email
+    mail: String = "a@b.c"
+    @validate.Email
+    mailMaybe: String?
+    even: Even = Even(2)
+    evenMaybe: Even?
+}
+
+pub enum Place {
+    Named {
+        @validate.Length(min: 2, max: 3)
+        textMaybe: String?
+        @validate.Length(min: 2, max: 3)
+        listMaybe: Array[Int]?
+        @validate.Length(min: 2, max: 3)
+        mapMaybe: Map[String, Int]?
+        @validate.Length(min: 2, max: 3)
+        setMaybe: Set[Int]?
+        @validate.Length(min: 2)
+        points: Set[Point]?
+        @validate.Length(min: 2)
+        tags: Set[Tag]?
+        @validate.Length(min: 2)
+        marks: Set[Mark]?
+        @validate.Length(min: 2)
+        holes: Set[Int?]?
+        @validate.Min(1)
+        @validate.Max(3)
+        intMaybe: Int?
+        @validate.Min(0.5)
+        @validate.Max(1.5)
+        floatMaybe: Float?
+        @validate.Matches("[abc]+")
+        wordMaybe: String?
+        @validate.Email
+        mailMaybe: String?
+        evenMaybe: Even?
+    }
+    Text {
+        @validate.Length(min: 2, max: 3)
+        text: String
+    }
+    List {
+        @validate.Length(min: 2, max: 3)
+        list: Array[Int]
+    }
+    Map {
+        @validate.Length(min: 2, max: 3)
+        map: Map[String, Int]
+    }
+    Set {
+        @validate.Length(min: 2, max: 3)
+        set: Set[Int]
+    }
+    Int {
+        @validate.Min(1)
+        @validate.Max(3)
+        int: Int
+    }
+    Small {
+        @validate.Max(200)
+        small: UInt8
+    }
+    Float {
+        @validate.Min(0.5)
+        @validate.Max(1.5)
+        float: Float
+    }
+    Word {
+        @validate.Matches("[abc]+")
+        word: String
+    }
+    Mail {
+        @validate.Email
+        mail: String
+    }
+    Even { even: Even }
+    One(Sheet)
+    Two(Int, Sheet)
+}
+
+/// What the program wrote breaks its rule: left out, the value has it.
+pub type Early = {
+    @validate.Length(min: 1)
+    items: Array[Int] = []
+}
+
+pub enum Late {
+    One(Early)
+}
+
+pub type Desk = {}
+
+pub fn Desk.take(self, _sheet: Sheet?, _place: Place?): String {
+    "ran"
+}
+
+pub fn Desk.late(self, _early: Early?, _late: Late?): String {
+    "ran"
+}
+
+/// A field, the JSON it is given, and what is said of it: nothing, when it
+/// keeps its rules.
+fn rows(): Array[(String, String, String)] {
+    let few = "must have at least 2 elements"
+    let many = "must have at most 3 elements"
+    let short = "must have at least 2 characters"
+    let long = "must have at most 3 characters"
+    let word = "must match `[abc]+`"
+    let mail = "must be an email address"
+    var table = [
+        ("text", "\"a\"", short),
+        ("text", "\"ñu\"", ""),
+        ("text", "\"abcd\"", long),
+        ("textMaybe", "null", ""),
+        ("textMaybe", "\"a\"", short),
+        ("textMaybe", "\"ab\"", ""),
+        ("points", r"""[{"x":1},{"x":2}]""", ""),
+        ("points", r"""[{"x":1},{"x":1}]""", few),
+        ("points", r"""[{"x":1},{"x":1,"y":0,"note":null}]""", few),
+        ("points", r"""[{"x":1},{"x":1,"y":1}]""", ""),
+        ("points", r"""[{"x":1},{"x":1,"note":""}]""", ""),
+        ("points", r"""[{"x":1,"y":11},{"x":11,"y":1}]""", ""),
+        ("tags", r"""["a","b"]""", ""),
+        ("tags", r"""["a","a"]""", few),
+        ("marks", r"""["Plain","Plain"]""", few),
+        ("marks", r"""["Plain",{"At":{"x":1}}]""", ""),
+        ("marks", r"""[{"At":{"x":1}},{"At":{"x":1,"y":0}}]""", few),
+        ("marks", r"""[{"At":{"x":1}},{"At":{"x":2}}]""", ""),
+        ("marks", r"""[{"Of":{"tag":"a"}},{"Of":{"tag":"a","size":null}}]""", few),
+        ("marks", r"""[{"Of":{"tag":"a"}},{"Of":{"tag":"b"}}]""", ""),
+        ("holes", "[null,null]", few),
+        ("holes", "[null,1]", ""),
+        ("int", "0", "must be at least 1"),
+        ("int", "1", ""),
+        ("int", "4", "must be at most 3"),
+        ("intMaybe", "null", ""),
+        ("intMaybe", "0", "must be at least 1"),
+        ("intMaybe", "3", ""),
+        ("small", "200", ""),
+        ("small", "201", "must be at most 200"),
+        ("float", "0.4", "must be at least 0.5"),
+        ("float", "1", ""),
+        ("float", "2", "must be at most 1.5"),
+        ("floatMaybe", "null", ""),
+        ("floatMaybe", "0.4", "must be at least 0.5"),
+        ("floatMaybe", "0.5", ""),
+        ("word", "\"A\"", word),
+        ("word", "\"b\"", ""),
+        ("wordMaybe", "null", ""),
+        ("wordMaybe", "\"A\"", word),
+        ("wordMaybe", "\"b\"", ""),
+        ("mail", "\"a\"", mail),
+        ("mail", "\"x@y.z\"", ""),
+        ("mailMaybe", "null", ""),
+        ("mailMaybe", "\"a\"", mail),
+        ("mailMaybe", "\"x@y.z\"", ""),
+        ("even", "3", "must be even"),
+        ("even", "4", ""),
+        ("evenMaybe", "null", ""),
+        ("evenMaybe", "3", "must be even"),
+        ("evenMaybe", "4", ""),
+    ]
+    for suffix in ["", "Maybe"] {
+        for (written, said) in [
+            ("[]", few),
+            ("[1]", few),
+            ("[1,2]", ""),
+            ("[1,2,3]", ""),
+            ("[1,2,3,4]", many),
+        ] {
+            table.push(("list{suffix}", written, said))
+            table.push(("set{suffix}", written, said))
+        }
+        for (written, said) in [
+            ("{{}}", few),
+            (r"""{"a":1}""", few),
+            (r"""{"a":1,"b":1}""", ""),
+            (r"""{"a":1,"b":1,"c":1,"d":1}""", many),
+        ] {
+            table.push(("map{suffix}", written, said))
+        }
+        table.push(("list{suffix}", "[1,1]", ""))
+        // The set that is made has each once.
+        table.push(("set{suffix}", "[1,1]", few))
+        table.push(("set{suffix}", "[1,1,2,3]", ""))
+    }
+    for optional in ["listMaybe", "mapMaybe", "setMaybe", "points"] {
+        table.push((optional, "null", ""))
+    }
+    table
+}
+
+/// What a tool of MCP answers to each of the arguments.
+fn answers(tool: String, given: Array[String]): Map[Int, String] ! mcp.McpError {
+    let messages = given
+        .enumerate()
+        .map(
+            call =>
+                "{{\"jsonrpc\":\"2.0\",\"id\":{call.0},\"method\":\"tools/call\",\"params\":{{\"name\":\"{tool}\",\"arguments\":{call.1}}}}}",
+        )
+    let output = console.stdout()
+    let protocol = io.Buffer()
+    console.setOutput(protocol.writer())
+    console.setInput(io.reader(messages.join("\n")))
+    mcp.serve(Desk {}, name: "desk")?
+    console.setOutput(output)
+    var told: Map[Int, String] = [:]
+    for line in (protocol.text() ?? "").lines() {
+        let reply = json.parse(line) ?? json.Value.Null
+        let text = reply.find("result.content[0].text") ?? reply.field("error").field("message")
+        told[reply.field("id").asInt() ?? -1] = text.asText() ?? line
+    }
+    told
+}
+
+/// What a field of GraphQL answers to the arguments, given as variables.
+fn answer(document: String, given: String): String {
+    let schema = graphql.schema(Desk {})
+    let variables = (json.parse(given) ?? json.Value.Null).asObject() ?? [:]
+    let reply = schema.execute(document, variables: variables)
+    let text = reply.find("errors[0].message") ?? reply.field("data").field("it")
+    text.asText() ?? "{reply}"
+}
+
+fn main(): !mcp.McpError {
+    // Each row in each place, with where a rule of a type's own says it is.
+    let names = [
+        "text": "Text",
+        "list": "List",
+        "map": "Map",
+        "set": "Set",
+        "int": "Int",
+        "small": "Small",
+        "float": "Float",
+        "word": "Word",
+        "mail": "Mail",
+        "even": "Even",
+    ]
+    var given: Array[(String, String)] = []
+    for (field, written, said) in rows() {
+        let object = "{{\"{field}\":{written}}}"
+        // A variant's field has no default, so each that is not optional is in
+        // a variant of its name.
+        let variant = names[field] ?? "Named"
+        for (at, text) in [
+            ("_sheet", "{{\"_sheet\":{object}}}"),
+            ("_place.{variant}", "{{\"_place\":{{\"{variant}\":{object}}}}}"),
+            ("_place.One", "{{\"_place\":{{\"One\":{object}}}}}"),
+            ("_place.Two", "{{\"_place\":{{\"Two\":[1,{object}]}}}}"),
+        ] {
+            let expected = if said == "" {
+                "ran"
+            } else if field.startsWith("even") {
+                "`{at}.{field}`: {said}"
+            } else {
+                "rules: {field}: {said}"
+            }
+            given.push((text, expected))
+        }
+    }
+    let document =
+        "query Q($_sheet: SheetInput, $_place: PlaceInput) {{ it: take(_sheet: $_sheet, _place: $_place) }}"
+    let told = answers("take", given.map(row => row.0))?
+    var wrong = 0
+    for (index, (text, expected)) in given.iter().enumerate() {
+        for (by, said) in [("mcp", told[index] ?? "nothing"), ("graphql", answer(document, text))] {
+            if not said.endsWith(expected) {
+                wrong += 1
+                console.println("{by} {text}: {said}, and not {expected}")
+            }
+        }
+    }
+    console.println("{given.length()} given, {wrong} answered wrong")
+
+    // What is left out is judged as what `json.decode` makes.
+    let late = [
+        r"""{"_early":{}}""",
+        r"""{"_early":{"items":[1]}}""",
+        r"""{"_early":null}""",
+        r"""{"_late":{"One":{}}}""",
+        r"""{"_late":{"One":{"items":[1]}}}""",
+    ]
+    let lateTold = answers("late", late)?
+    for (index, text) in late.iter().enumerate() {
+        console.println("{text}: {lateTold[index] ?? "nothing"}")
+    }
+    match json.decode[Early]("{{}}") {
+        ok(_) => console.println("decoded")
+        err(error) => console.println("{error}")
+    }
+}
+
+// expect-stdout: 356 given, 0 answered wrong
+// expect-stdout: {"_early":{}}: the arguments of `late` break their rules: items: must have at least 1 element
+// expect-stdout: {"_early":{"items":[1]}}: ran
+// expect-stdout: {"_early":null}: ran
+// expect-stdout: {"_late":{"One":{}}}: the arguments of `late` break their rules: items: must have at least 1 element
+// expect-stdout: {"_late":{"One":{"items":[1]}}}: ran
+// expect-stdout: items: must have at least 1 element at $ (line 1, column 3)

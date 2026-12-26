@@ -1,7 +1,8 @@
-// A tool or a prompt of MCP and a field of GraphQL hold their arguments to
-// the rules of their types, those of annotations and those a type has of its
-// own, wherever the value is. A value the program converts by reflection asks
-// nothing.
+// A tool or a prompt of MCP, a field of GraphQL and the command line hold
+// their arguments to the rules of their types, those of annotations and those a
+// type has of its own, wherever the value is: also in a variant and in a set. A
+// value the program converts by reflection asks nothing.
+import std.cli
 import std.console
 import std.graphql
 import std.io
@@ -41,6 +42,24 @@ impl validate.Rules for Even {
 /// Its rules are those of what it wraps.
 pub type Period = Span
 
+pub enum Part {
+    One(Span)
+    Two(Int, Span)
+    Named {
+        span: Span
+        @validate.Length(min: 2)
+        name: String
+    }
+}
+
+pub enum Command {
+    /// Serves.
+    Serve {
+        @validate.Min(1)
+        port: Int
+    }
+}
+
 /// What a program has with the fields of a `Span`, and no rules.
 type Loose = {
     start: Int
@@ -65,6 +84,18 @@ pub fn Desk.half(self, number: Even): Int {
     number.value / 2
 }
 
+pub fn Desk.part(self, _part: Part): String {
+    "a part"
+}
+
+pub fn Desk.parts(self, _parts: Array[Part], _last: Part?): String {
+    "parts"
+}
+
+pub fn Desk.set(self, _spans: Set[Span]): String {
+    "a set"
+}
+
 @mcp.Prompt
 pub fn Desk.ask(self, number: Even): String {
     "half of {number.value}"
@@ -80,6 +111,12 @@ fn main(): !mcp.McpError {
         r"""{"name":"half","arguments":{"number":4}}""",
         r"""{"name":"half","arguments":{"number":3}}""",
         r"""{"name":"wraps","arguments":{"spans":[{"start":1,"end":2},{"start":0,"end":2}]}}""",
+        r"""{"name":"part","arguments":{"_part":{"One":{"start":1,"end":2}}}}""",
+        r"""{"name":"part","arguments":{"_part":{"One":{"start":0,"end":2}}}}""",
+        r"""{"name":"part","arguments":{"_part":{"Two":[1,{"start":0,"end":2}]}}}""",
+        r"""{"name":"part","arguments":{"_part":{"Named":{"span":{"start":0,"end":2},"name":"a"}}}}""",
+        r"""{"name":"parts","arguments":{"_parts":[],"_last":{"One":{"start":0,"end":2}}}}""",
+        r"""{"name":"set","arguments":{"_spans":[{"start":1,"end":2},{"start":0,"end":2}]}}""",
     ]
     var messages = calls
         .enumerate()
@@ -89,7 +126,7 @@ fn main(): !mcp.McpError {
         )
     for number in [4, 3] {
         messages.push(
-            "{{\"jsonrpc\":\"2.0\",\"id\":{number + 10},\"method\":\"prompts/get\",\"params\":{{\"name\":\"ask\",\"arguments\":{{\"number\":{number}}}}}}}",
+            "{{\"jsonrpc\":\"2.0\",\"id\":{number + 20},\"method\":\"prompts/get\",\"params\":{{\"name\":\"ask\",\"arguments\":{{\"number\":{number}}}}}}}",
         )
     }
     let output = console.stdout()
@@ -119,8 +156,16 @@ fn main(): !mcp.McpError {
         "{{ span(span: {{start: 0, end: 2}}) }}",
         "{{ half(number: 3) }}",
         "{{ wraps(spans: [{{start: 0, end: 2}}]) }}",
+        "{{ part(_part: {{One: {{start: 0, end: 2}}}}) }}",
+        "{{ part(_part: {{Named: {{span: {{start: 1, end: 2}}, name: \"a\"}}}}) }}",
+        "{{ set(_spans: [{{start: 0, end: 2}}]) }}",
     ] {
         console.println(json.encode[json.Value](schema.execute(document)).expect("a response"))
+    }
+
+    match cli.parseArgs[Command](["serve", "--port", "0"]) {
+        ok(command) => console.println("{command}")
+        err(error) => console.println(error.message.lines()[0])
     }
 
     let made: Span ! reflect.ReflectError = reflect.valueOf(Loose { start: 9, end: 2 }).to()
@@ -139,12 +184,22 @@ fn main(): !mcp.McpError {
 // expect-stdout: 5: 2
 // expect-stdout: 6: `number`: must be even
 // expect-stdout: 7: the arguments of `wraps` break their rules: [1].start: must be at least 1
-// expect-stdout: 13: `number`: must be even
-// expect-stdout: 14: half of 4
+// expect-stdout: 8: a part
+// expect-stdout: 9: the arguments of `part` break their rules: start: must be at least 1
+// expect-stdout: 10: the arguments of `part` break their rules: start: must be at least 1
+// expect-stdout: 11: the arguments of `part` break their rules: span.start: must be at least 1; name: must have at least 2 characters
+// expect-stdout: 12: the arguments of `parts` break their rules: start: must be at least 1
+// expect-stdout: 13: the arguments of `set` break their rules: [1].start: must be at least 1
+// expect-stdout: 23: `number`: must be even
+// expect-stdout: 24: half of 4
 // expect-stdout: {"data":{"span":3}}
 // expect-stdout: {"data":null,"errors":[{"message":"`span.end`: must not be before `start`","locations":[{"line":1,"column":3}],"path":["span"]}]}
 // expect-stdout: {"data":null,"errors":[{"message":"the argument `span` breaks its rules: start: must be at least 1","locations":[{"line":1,"column":3}],"path":["span"]}]}
 // expect-stdout: {"data":null,"errors":[{"message":"`number`: must be even","locations":[{"line":1,"column":3}],"path":["half"]}]}
 // expect-stdout: {"data":null,"errors":[{"message":"the argument `spans` breaks its rules: [0].start: must be at least 1","locations":[{"line":1,"column":3}],"path":["wraps"]}]}
+// expect-stdout: {"data":null,"errors":[{"message":"the argument `_part` breaks its rules: start: must be at least 1","locations":[{"line":1,"column":3}],"path":["part"]}]}
+// expect-stdout: {"data":null,"errors":[{"message":"the argument `_part` breaks its rules: name: must have at least 2 characters","locations":[{"line":1,"column":3}],"path":["part"]}]}
+// expect-stdout: {"data":null,"errors":[{"message":"the argument `_spans` breaks its rules: [0].start: must be at least 1","locations":[{"line":1,"column":3}],"path":["set"]}]}
+// expect-stdout: error: `--port` must be at least 1
 // expect-stdout: ok(Span { start: 9, end: 2 })
 // expect-stdout: start: must be at least 1
