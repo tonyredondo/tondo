@@ -20438,7 +20438,8 @@ own keys and stops no other. The end wakes them all.
 
 A key can still be lost: one that its channel already has, or that comes as the
 channel is let go of. Over channels asked for and let go of every few
-milliseconds, 92 of 960 keys were, where 746 had been.
+milliseconds, from 6 to 233 of 960 keys were, by the load of the machine, where
+740 to 793 had been.
 
 ## The alternate screen waits for its output, and the terminal does not
 
