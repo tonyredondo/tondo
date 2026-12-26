@@ -356,7 +356,7 @@ async function effects(
 interface Why {
   why: string;
   at: string;
-  causes: { name: string; value: string; at: string }[];
+  causes: Origin[];
 }
 
 /** The line that gave an expression its value: the program goes back to
@@ -378,9 +378,12 @@ async function why(expression?: string): Promise<void> {
     return;
   }
   const causes = found.causes.slice(0, 3);
-  const from = causes.map((cause) => `\`${cause.name}\` was ${cause.value} at ${shortPlace(cause.at)}`).join('; ');
+  const from = causes
+    .map((cause) => cause.unknown ?? `\`${cause.name}\` was ${cause.value} at ${shortPlace(cause.at ?? '')}`)
+    .join('; ');
   const message = `${found.why}, at ${shortPlace(found.at)}${from ? `. ${from}` : ''}.`;
-  const asked = await vscode.window.showInformationMessage(message, ...causes.map((cause) => `Why ${cause.name}?`));
+  const asks = causes.filter((cause) => !cause.unknown).map((cause) => `Why ${cause.name}?`);
+  const asked = await vscode.window.showInformationMessage(message, ...asks);
   const cause = causes.find((cause) => `Why ${cause.name}?` === asked);
   if (cause) {
     await why(cause.name);

@@ -15717,7 +15717,12 @@ fn main() {
     back.set(ring)
     let held = rest(rest(ring))
     let more = [held, held]
-    panic(\"{twice(4)}\")
+    let counted = twice(hubs.length())
+    let again = counted + hubs.length()
+    match some(again) {
+        some(got) => panic(\"{got} {again} {hubs.length()}\")
+        none => {}
+    }
 }
 ";
     std::fs::write(dir.join("cycle.to"), source).unwrap();
@@ -15734,6 +15739,19 @@ fn main() {
     assert!(report.contains("  hubs = [Ref { value: Hub { near: "), "{:.4000}", report);
     assert!(report.contains("  tree = Tree.Node(Tree.Node("), "{:.4000}", report);
     assert!(report.contains("  list = List.Link(19999, List.Link(19998, "), "{:.4000}", report);
+    // Where a value that is cut came from is not left out without a word: neither of what
+    // the last line reads, nor of what gave it.
+    let cut = "`hubs` goes on past what is shown of it (`<more>`), and what changed there is not known";
+    assert!(report.contains(&format!("\nwhere `hubs` came from is not known: {cut}")), "{:.4000}", report);
+    // Of a line that gave another too, and once for all that read it.
+    let again = report.split("\nwhere ").find(|origin| origin.starts_with("`again` came from: ")).unwrap_or(&report);
+    assert_eq!(again.matches(cut).count(), 1, "{:.4000}", report);
+    assert!(again.ends_with("\n  └ `hubs` is not known, as above"), "{:.4000}", report);
+    // A cause with none of its own has no list of them, rather than null.
+    let told = std::fs::read_to_string(dir.join("held/report.json")).unwrap();
+    assert!(told.contains(r#""above": true"#) && !told.contains(r#""causes": null"#), "{told:.4000}");
+    // What a pattern binds on the last line has its value there, and no line before gave it.
+    assert!(whole("  got = 60".into()) && !report.contains("where `got`"), "{:.4000}", report);
     let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["debug", "--json", "--replay", "held"])
         .current_dir(&dir)
@@ -15772,6 +15790,52 @@ fn main() {
         let line = source.lines().position(|l| l.contains(wired)).unwrap() + 1;
         assert!(origins.iter().any(|o| o["at"] == format!("cycle.to:{line} in main")), "{wired}: {origins:?}");
     }
+    // The history of a program that runs says it too. Each of these views gives the other.
+    let source = "import std.debug
+
+type A = { a: Int }
+
+type B = { b: Int }
+
+impl debug.View[B] for A {
+    fn view(self): B {
+        B { b: self.a }
+    }
+}
+
+impl debug.View[A] for B {
+    fn view(self): A {
+        A { a: self.b }
+    }
+}
+
+fn main() {
+    let told = A { a: 1 }
+    let next = told.a + 1
+    let sum = next + told.a
+    _ = sum
+}
+";
+    std::fs::write(dir.join("told.to"), source).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "told.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let line = |text: &str| source.lines().position(|l| l.contains(text)).unwrap() + 1;
+    let script = format!("record 100\nbreak told.to:{}\ncontinue\nwhy sum\nquit\n", line("_ = sum"));
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let stops = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    let causes = stops.filter_map(|l| l["stopped"]["causes"].as_array().cloned()).next_back().unwrap_or_default();
+    let cause = |name: &str| causes.iter().find(|c| c["name"] == name).unwrap_or_else(|| panic!("{name}: {text}"));
+    assert_eq!(cause("next")["value"], "2", "{text}");
+    assert!(cause("told")["unknown"].as_str().is_some_and(|why| why.contains("`told` goes on past")), "{text}");
 }
 
 /// What the tools read of a value they read in the text that shows it, so a value of

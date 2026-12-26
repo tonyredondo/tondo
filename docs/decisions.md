@@ -21749,7 +21749,8 @@ an end put to them, and there the text has `<more>`:
   where lists of thousands were shown and still are.
 
 `why`, `origins` and `timeline` refuse a value that has `<more>` in it, and the causes
-of a line leave it out, rather than name a line that may be another.
+of a line, with the report of a failed run, say that where it came from is not known,
+rather than name a line that may be another.
 
 The runtime calls that code with the text it writes, and keeps beside it which cells it
 has shown. The code hands on what it was given, so it needs no thread's own state, which

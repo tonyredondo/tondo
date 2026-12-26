@@ -553,6 +553,8 @@ test("a value's origins show as a list under the line that gave it, each cause u
     causes: [
       { name: 'total', value: '12', at: 'rolled.to:9 in main', causes: [{ name: 'roll', value: '3', at: 'rolled.to:8 in main', above: true }] },
       { name: 'roll', value: '3', at: 'rolled.to:8 in main' },
+      { name: 'dice', unknown: '`dice` goes on past what is shown of it' },
+      { name: 'dice', unknown: '`dice` goes on past what is shown of it', above: true },
     ],
   });
   assert.equal(
@@ -565,6 +567,8 @@ test("a value's origins show as a list under the line that gave it, each cause u
       '- `total` was `12`, from `rolled.to:9 in main`',
       '  - `roll` was `3`, from `rolled.to:8 in main`, as above',
       '- `roll` was `3`, from `rolled.to:8 in main`',
+      '- `dice` goes on past what is shown of it',
+      '- `dice` is not known, as above',
       '',
     ].join('\n'),
   );

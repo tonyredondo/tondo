@@ -742,14 +742,22 @@ fn ran(table: &Table, rest: &str) -> Result<String, String> {
 
 /// `causes <expression>...`: where each got the value it has as the line
 /// the debugger shows starts, without moving there: the line, how many
-/// lines back, and its probe in a replay.
+/// lines back, and its probe in a replay; or why that is not known, of a value that is
+/// not shown whole.
 fn causes(table: &Table, rest: &str) -> Result<String, String> {
     let state = state();
     let (_, mine, at) = shown_lines(&state)?;
     let history = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
     let mut found = Vec::new();
     for text in rest.split_whitespace() {
-        let Ok((changed, now)) = origin(table, &history, &mine, at, text) else { continue };
+        let (changed, now) = match origin(table, &history, &mine, at, text) {
+            Ok(found) => found,
+            Err(why) if why == not_whole(text) => {
+                found.push(format!("{{\"name\":{},\"unknown\":{}}}", quoted(text), quoted(&why)));
+                continue;
+            }
+            Err(_) => continue,
+        };
         let moment = &history[mine[changed]];
         found.push(format!(
             "{{\"name\":{},\"value\":{},\"at\":{},\"back\":{},\"tick\":{}}}",

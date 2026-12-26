@@ -1074,6 +1074,7 @@ In a value, `...` is a cell that refers to itself, where it comes again: the nea
 `<more>` is where it goes on past what is shown, as where one `debug.View` gives a
 value with another without end: `why` and `origins` name no line for
 one with that, as what changed there is not known, but do for a part of it that has none.
+A line's causes and the report of a failed run say so where they come to one.
 
 `tondo requests <pid|name>` follows the HTTP and gRPC requests of a running
 program, those in flight and the last 32 answered: which tasks each one went

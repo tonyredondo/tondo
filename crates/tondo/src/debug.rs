@@ -1617,7 +1617,12 @@ impl Replaying {
             let tracked = tracked.unwrap_or_default();
             // The last change of each before the line, by the line before it.
             for (&index, followed) in missing.iter().zip(tracked["tracked"].as_array().into_iter().flatten()) {
-                let (Ok(_), Some(changes)) = (known(followed), followed["changes"].as_array()) else { continue };
+                // No scan from further back would know it either.
+                if let Err(why) = known(followed) {
+                    found[index] = Some(Some(serde_json::json!({ "name": bindings[index].1, "unknown": why })));
+                    continue;
+                }
+                let Some(changes) = followed["changes"].as_array() else { continue };
                 let change = changes.iter().rev().find(|c| c["tick"].as_u64().is_some_and(|t| t < to));
                 found[index] = match (change, base) {
                     (Some(change), _) => Some(Some(serde_json::json!({
@@ -1718,7 +1723,8 @@ impl Replaying {
             }
         };
         let (mut seen, mut left) = (std::collections::HashSet::from([to]), ORIGINS);
-        let causes = self.origins_of(&causes, &mut seen, &mut left, 1);
+        let mut causes = self.origins_of(&causes, &mut seen, &mut left, 1);
+        said_once(&mut causes, &mut std::collections::HashSet::new());
         Ok(serde_json::json!({ "origins": { "why": why, "at": at, "tick": to, "causes": causes } }))
     }
 
@@ -1838,9 +1844,26 @@ impl Replaying {
     }
 }
 
+/// What a value has where it goes on past what is shown (`debugger::MORE`), and with it
+/// why no line is said to have given it.
+const CUT: &str = "<more>";
+
 /// Why the changes of a value that a scan followed are not all known, if they are not.
 fn known(followed: &Value) -> Result<(), String> {
     followed["wrong"].as_str().map_or(Ok(()), |why| Err(why.into()))
+}
+
+/// Marks where a name whose value is of no known line comes again in what `origins`
+/// found: a line of a loop reads it at each turn, and why was said.
+fn said_once(causes: &mut [Value], said: &mut std::collections::HashSet<String>) {
+    for cause in causes {
+        if cause["unknown"].is_string() && !said.insert(cause["name"].as_str().unwrap_or_default().into()) {
+            cause["above"] = true.into();
+        }
+        if let Some(further) = cause.get_mut("causes").and_then(Value::as_array_mut) {
+            said_once(further, said);
+        }
+    }
 }
 
 /// Where each binding a line reads got its value, as the history says,
@@ -1860,8 +1883,15 @@ pub(crate) fn causes_here(ask: &mut dyn FnMut(&str) -> Result<Value, String>, ro
 }
 
 /// A cause of a line, in words: a binding's value and the line it came
-/// from, or what the line received and the line of the task that sent it.
+/// from, or why that is not known, or what the line received and the line of the task
+/// that sent it.
 fn cause_text(cause: &Value) -> String {
+    if let Some(why) = cause["unknown"].as_str() {
+        return match cause["above"] == true {
+            true => format!("`{}` is not known", cause["name"].as_str().unwrap_or_default()),
+            false => why.to_string(),
+        };
+    }
     let at = cause["at"].as_str().unwrap_or_default();
     match cause["received"] == true {
         true => format!("what it received came from {at}, in task {}", cause["task"]),
@@ -2227,7 +2257,12 @@ fn end_at(replaying: &mut Replaying, tick: u64, task: u64) -> Result<(String, Va
         let bound = |name: &String| locals["locals"].as_array().is_some_and(|l| l.iter().any(|l| l["name"] == **name));
         let read = line_text(Path::new(""), &at).map_or(Vec::new(), |text| read_by(&text));
         let origins = read.iter().filter(|name| bound(name)).take(FOLLOWED).filter_map(|name| {
-            let found = &replaying.origins(here, task, name).ok()?["origins"];
+            let found = match replaying.origins(here, task, name) {
+                Ok(found) => found["origins"].clone(),
+                Err(why) if why.contains(CUT) => return Some(serde_json::json!({ "name": name, "unknown": why })),
+                // As one that a pattern binds on the last line itself: no line before gave it.
+                Err(_) => return None,
+            };
             Some(serde_json::json!({ "name": name, "why": found["why"], "at": found["at"], "causes": found["causes"] }))
         });
         let origins = origins.collect();
@@ -2259,6 +2294,10 @@ pub fn write_report(dir: &Path) -> Result<PathBuf, String> {
     }
     for origin in &origins {
         let (name, why) = (origin["name"].as_str().unwrap_or_default(), origin["why"].as_str().unwrap_or_default());
+        if let Some(why) = origin["unknown"].as_str() {
+            text.push_str(&format!("where `{name}` came from is not known: {why}\n"));
+            continue;
+        }
         text.push_str(&format!("where `{name}` came from: {why}, at {}\n", origin["at"].as_str().unwrap_or_default()));
         text.push_str(&origins_text(origin["causes"].as_array().map_or(&[][..], Vec::as_slice), "  "));
     }

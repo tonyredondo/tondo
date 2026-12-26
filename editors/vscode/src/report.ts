@@ -1115,8 +1115,10 @@ render();
  *  and that line's own causes. */
 export interface Origin {
   name: string;
-  value: string;
-  at: string;
+  value?: string;
+  at?: string;
+  /** Why the line is not known, where it is not: with no value nor place. */
+  unknown?: string;
   tick?: number;
   above?: boolean;
   causes?: Origin[];
@@ -1132,9 +1134,18 @@ export function originsMarkdown(title: string, origins: { why: string; at: strin
 /** Each cause under the one it explains. */
 function causeLines(causes: Origin[], depth = 0): string[] {
   return causes.flatMap((cause) => [
-    `${'  '.repeat(depth)}- \`${cause.name}\` was \`${cause.value}\`, from \`${cause.at}\`${cause.above ? ', as above' : ''}`,
+    `${'  '.repeat(depth)}- ${causeText(cause)}`,
     ...(cause.above ? [] : causeLines(cause.causes ?? [], depth + 1)),
   ]);
+}
+
+/** A cause in words: the value and its line, or why they are not known. */
+function causeText(cause: Origin): string {
+  const above = cause.above ? ', as above' : '';
+  if (cause.unknown) {
+    return cause.above ? `\`${cause.name}\` is not known${above}` : cause.unknown;
+  }
+  return `\`${cause.name}\` was \`${cause.value}\`, from \`${cause.at}\`${above}`;
 }
 
 /** What changed between two moments of a replay, as `diff` gives it. */
