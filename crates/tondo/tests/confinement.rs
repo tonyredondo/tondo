@@ -889,7 +889,7 @@ fn package_files_reach_the_disk_by_a_path_only_where_they_say_why() {
             1,
             "a source of the build, its manifest or a file of the repository `env.build()` reports, by the path the build found it",
         ),
-        ("main.rs", "cached_executable", 3, "the executable in the cache, under the key the build's files make"),
+        ("main.rs", "cached_executable", 2, "the executable in the cache, under the key the build's files make"),
     ];
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let sources: [Source; 8] = [
