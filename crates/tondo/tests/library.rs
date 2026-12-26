@@ -370,7 +370,10 @@ fn a_signal_sent_to_the_host_of_a_library_is_the_hosts() {
     // that does not fit in one touches the guard and does not pass it.
     let run = common::command(dir.join("host")).args(["none", "wide"]).env("TONDO_DUMP", "off").output().unwrap();
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert_eq!(run.status.signal(), ended, "{stderr}");
+    // macOS gives SIGSEGV for memory that is not there, as in "fault" above,
+    // and SIGBUS for what is there and may not be touched, as a guard is.
+    let touched = if cfg!(target_os = "macos") { libc::SIGBUS } else { libc::SIGSEGV };
+    assert_eq!(run.status.signal(), Some(touched), "{stderr}");
     assert!(stderr.starts_with("fatal: stack overflow: a task used all of its 8 MiB stack\n"), "{stderr}");
 }
 
