@@ -1133,9 +1133,10 @@ prints or is of the process's own memory, pipes and threads ends the replay befo
 made, and the replay names it; what C stores there in a file it mapped stays in that map.
 What the program's own thread does in C to files, to other processes or to the system
 is given back like the rest, and nothing is done; a call of these that a recording does
-not have, as `popen`, `shm_open` or `mount`, ends the replay before it is made, and the
-replay names it. A signal that C sends its own program runs C's handler in the replay
-too. A file the program maps, as SQLite does with a WAL, is kept as it was when it was
+not have, as `shm_open` or `mount`, ends the replay before it is made, and the replay
+names it. What C reads of its standard input by `scanf` or `getchar` is read again: give
+the replay the same input. A signal that C sends its own program runs C's handler in the
+replay too. A file the program maps, as SQLite does with a WAL, is kept as it was when it was
 mapped: the replay does not see what another process, a `write`, an `mremap` or another
 map of the same file changes in the map later, and at a map of a device, of shared
 memory or of over 256 MB, or at a `madvise` that lets go of a private one's pages, it

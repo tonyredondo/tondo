@@ -354,6 +354,8 @@ pub(super) const RECORDED: &[&str] = &[
     "fileno",
     "fopen",
     "freopen",
+    "pclose",
+    "popen",
     "tmpfile",
     // What no recording has (`left_out` of the runtime): a replay ends at it.
     "acct",
@@ -393,7 +395,6 @@ pub(super) const RECORDED: &[&str] = &[
     "msgsnd",
     "openpty",
     "openx_np",
-    "popen",
     "posix_openpt",
     "ptrace",
     "pututxline",

@@ -405,6 +405,8 @@ pub(super) const RECORDED: &[&str] = &[
     "fopen64",
     "freopen",
     "freopen64",
+    "pclose",
+    "popen",
     "tmpfile",
     "tmpfile64",
     // What no recording has (`left_out` of the runtime): a replay ends at it.
@@ -479,7 +481,6 @@ pub(super) const RECORDED: &[&str] = &[
     "openat2",
     "openpty",
     "pivot_root",
-    "popen",
     "posix_openpt",
     "process_madvise",
     "process_mrelease",

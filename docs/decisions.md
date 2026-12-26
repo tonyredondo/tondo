@@ -12585,13 +12585,13 @@ replay touches nothing. The recorder now takes what acts on files by path, on ch
 and on other processes, each as the calls it had: `truncate`, `link`, `mkstemp`,
 `fchmodat`, `posix_spawn`, `system`, `wait4`, `sigqueue` and the like.
 
-What is not of that shape, as `popen`, `aio_write`, `shm_open`, `mount`, `execl` or
-`ptrace`, is named in a list of its own. The run makes the call and notes it. The
-replay stops before it and says "the program calls `popen`, which a recording does not
-have", as one that goes on without it would be of another run, and one that makes it
-would act. The stub that notes it keeps every register, so it needs no signature and
-takes a call of any number of arguments. `dprintf` is in the list by its descriptor, as
-what goes to the standard output shows in a replay.
+What is not of that shape, as `aio_write`, `shm_open`, `mount`, `execl` or `ptrace`, is
+named in a list of its own. The run makes the call and notes it. The replay stops
+before it and says "the program calls `mount`, which a recording does not have", as one
+that goes on without it would be of another run, and one that makes it would act. The
+stub that notes it keeps every register, so it needs no signature and takes a call of
+any number of arguments. `dprintf` is in the list by its descriptor, as what goes to
+the standard output shows in a replay.
 
 A test asks the glibc it runs on for each call of the kernel that it gives by name, and
 holds it to be recorded, in the list, or named with why neither is needed. On macOS a
@@ -12697,9 +12697,10 @@ wrap each function of a stream was the other way: there are over fifty, and `fsc
 What the program sees of its stream is what the library gives: the way it is opened,
 its place where it appends, its descriptor, by lines on a terminal. In a replay the
 descriptor is only a number, so what a stream flushes as the program ends, past the
-recording, goes nowhere, but to the standard output it shows. A write of a stream lets
-go of the program's turn, as another thread that writes in the same stream would wait
-for its lock with it.
+recording, goes nowhere, but to the standard output it shows. `popen` is a pipe,
+`posix_spawn` and a stream of the pipe's end, and `pclose` its `waitpid`: a replay runs
+no command. A write of a stream lets go of the program's turn, as another thread that
+writes in the same stream would wait for its lock with it.
 
 A thread of C's that reads a stream of the program's makes calls that no recording has.
 If the stream only reads a file, the replay reads that file again there, from where the

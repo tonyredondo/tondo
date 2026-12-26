@@ -8705,7 +8705,6 @@ void leaves(void) {
     const char *asked = getenv("LEAVES");
     int file = open("kept", O_RDWR | O_APPEND);
     if (!strcmp(asked, "freopen")) freopen("made", "a", stderr);
-    if (!strcmp(asked, "popen")) pclose(popen("echo popen >> ran", "r"));
     if (!strcmp(asked, "vdprintf")) prints(file, "", "six", 6);
     if (!strcmp(asked, "dprintf"))
         dprintf(file, "%d %d %d %d %d %d %d %d %.1f %.1f\n", 1, 2, 3, 4, 5, 6, 7, 8, 9.5, 10.5);
@@ -8795,7 +8794,6 @@ fn main() {
     assert_eq!(there(&beside), before, "the replay changed a file");
     let left = [
         ("freopen", "made", ""),
-        ("popen", "ran", "popen\n"),
         ("vdprintf", "kept", "of the user\nsix 6\n"),
         ("dprintf", "kept", "of the user\n1 2 3 4 5 6 7 8 9.5 10.5\n"),
         ("execl", "ran", "0 1 2 3 4 5\n"),
@@ -9127,10 +9125,10 @@ void calls(void) {
         for name in ["tgkill", "prlimit", "sched_setaffinity", "wordexp", "setmntent"] {
             ends("program", name, name, "");
         }
-        ends("program", "_IO_popen", "popen", "");
-        // Recorded, by its plain name.
+        // Recorded, by their plain names.
         goes_on("program", "__open");
         assert_eq!(goes_on("program", "_Fork"), "_Fork 3\ncalled 1\n");
+        goes_on("program", "_IO_popen");
     }
 }
 
@@ -9706,10 +9704,31 @@ static void opens_again(void) {
     says("printed %d", fclose(file));
 }
 
+static void commands(void) {
+    char line[32] = {0};
+    FILE *file = popen("echo from a command; exit 3", "r");
+    fgets(line, sizeof line, file);
+    says("popen %d %s", fcntl(fileno(file), F_GETFD), line);
+    says("pclose %d", WEXITSTATUS(pclose(file)));
+    // Each command sees the end of its own, whatever else is open.
+    file = popen("cat > taken; exit 4", "w");
+    FILE *other = popen("cat > other", "we");
+    says("to commands %d", fcntl(fileno(other), F_GETFD));
+    fputs("taken\n", file);
+    fputs("other\n", other);
+    says("each %d", WEXITSTATUS(pclose(file)));
+    says("ends %d", pclose(other));
+    errno = 0;
+    file = popen("true", "x");
+    says("no such way %d %d", file == 0, errno == EINVAL);
+    says("fclose %d", fclose(popen("exit 5", "r")));
+}
+
 void streams(void) {
     reads();
     writes();
     opens_again();
+    commands();
     // Written as the program ends.
     fputs("late", fopen("late", "w"));
     write(1, text, length);
@@ -9734,10 +9753,17 @@ void streams(void) {
     let run = ran_in(&dir, "TONDO_RT_RECORD", &real, &[]);
     assert_eq!(run, alone);
     assert_eq!(run.0, Some(0), "{run:?}");
-    for line in ["fscanf 2 word 12", "to write 1 1", "closed 1 0", "the last"] {
+    for line in ["fscanf 2 word 12", "to write 1 1", "closed 1 0", "pclose 3", "each 4", "the last"] {
         assert!(run.1.lines().any(|said| said == line), "{line}: {run:?}");
     }
-    let made = [("made", "one 9\ntwo\nthree\n"), ("line", "at once\nlater"), ("again", "again\n"), ("late", "late")];
+    let made = [
+        ("made", "one 9\ntwo\nthree\n"),
+        ("line", "at once\nlater"),
+        ("again", "again\n"),
+        ("taken", "taken\n"),
+        ("other", "other\n"),
+        ("late", "late"),
+    ];
     for (name, text) in made {
         assert_eq!(std::fs::read_to_string(real.join(name)).unwrap(), text, "{name}");
         assert_eq!(std::fs::read_to_string(dir.join("alone").join(name)).unwrap(), text, "{name}");

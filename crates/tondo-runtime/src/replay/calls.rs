@@ -3605,7 +3605,7 @@ fn leaves(id: u32, name: &str) {
 left_out! {
     acct adjtime aio_fsync aio_read aio_write backtrace_symbols_fd clock_settime daemon dprintf
     execl execle execlp forkpty initgroups lio_listio login login_tty logout mount msgctl msgget
-    msgrcv msgsnd openpty popen posix_openpt ptrace pututxline quotactl reboot sem_open sem_unlink
+    msgrcv msgsnd openpty posix_openpt ptrace pututxline quotactl reboot sem_open sem_unlink
     semctl semget semop sethostname setpriority settimeofday shm_open shm_unlink shmat shmctl shmget
     syslog vdprintf vsyslog wordexp
 }

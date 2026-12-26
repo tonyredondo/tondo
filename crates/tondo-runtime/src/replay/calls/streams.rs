@@ -3,8 +3,9 @@
 //! the system by itself, where the linker sees none of them. So a stream that the
 //! program opens there is one of its own making, as `fopencookie` and `funopen` give
 //! them, whose bytes go through the wrappers of `open`, `read`, `write`, `lseek` and
-//! `close`: a recording has them by those names, one for each buffer. A program that is
-//! neither recorded nor replayed has the C library's streams.
+//! `close`: a recording has them by those names, one for each buffer. The child of
+//! `popen` starts by the wrapper of `posix_spawn`, and ends by `waitpid`'s. A program that
+//! is neither recorded nor replayed has the C library's streams.
 
 use super::*;
 use libc::FILE;
@@ -30,6 +31,8 @@ struct Stream {
     /// What it reads and writes in once it is of another file, as the library then makes it
     /// another than the one that the program gave.
     buffer: Vec<u8>,
+    /// The child at its other end, of `popen`, or 0.
+    child: libc::pid_t,
 }
 
 /// These streams that are open, each with its `Stream`.
@@ -368,7 +371,27 @@ unsafe extern "C" fn ends(cookie: *mut c_void) -> c_int {
         let _outside = Outside::enter();
         open_ones().remove(&(stream.file as usize));
     }
-    if idle(&stream) { 0 } else { unsafe { close::wrapper(stream.fd) } }
+    if idle(&stream) {
+        return 0;
+    }
+    match unsafe { close::wrapper(stream.fd) } {
+        // glibc's `fclose` waits for the child too, and the others' do not.
+        0 if stream.child != 0 && cfg!(target_env = "gnu") => waited(stream.child),
+        closed => closed,
+    }
+}
+
+/// How the child of a stream ended.
+fn waited(child: libc::pid_t) -> c_int {
+    let mut status = 0;
+    loop {
+        if unsafe { waitpid::wrapper(child, &mut status, 0) } >= 0 {
+            return status;
+        }
+        if unsafe { *errno() } != libc::EINTR {
+            return -1;
+        }
+    }
 }
 
 /// A stream of `fd`, or none, as where no memory is left. It is of a `path`, or null.
@@ -376,7 +399,7 @@ fn stream(fd: c_int, way: Way, path: *const c_char) -> *mut FILE {
     let replayed = here() == Here::Replay;
     let outside = Outside::enter();
     let path = read_again(replayed, way, path);
-    let new = Stream { fd, replayed, way, file: null_mut(), path, at: 0, buffer: Vec::new() };
+    let new = Stream { fd, replayed, way, file: null_mut(), path, at: 0, buffer: Vec::new(), child: 0 };
     let cookie = Box::into_raw(Box::new(new));
     let file = own::make(cookie.cast(), way);
     if file.is_null() {
@@ -433,7 +456,7 @@ fn invalid() -> *mut FILE {
     null_mut()
 }
 
-weak!("fopen", "fdopen", "freopen", "tmpfile");
+weak!("fopen", "fdopen", "freopen", "tmpfile", "popen", "pclose");
 
 /// Opens a stream, as the C library does.
 #[unsafe(export_name = "tondo_rr_fopen")]
@@ -613,6 +636,134 @@ pub unsafe extern "C" fn tmpfile() -> *mut FILE {
         Here::Replay => replay(ID, "tmpfile", none_vec) as c_int,
     };
     if fd < 0 { null_mut() } else { made(fd, way, null_mut()) }
+}
+
+/// A stream of what a command prints, or of what it reads. What the child has of the
+/// program's is what the C library leaves it: no other stream of `popen`, so that each
+/// command sees the end of its own.
+#[unsafe(export_name = "tondo_rr_popen")]
+pub unsafe extern "C" fn popen(command: *const c_char, mode: *const c_char) -> *mut FILE {
+    unsafe extern "C" {
+        #[link_name = "tondo_real_popen"]
+        fn real(command: *const c_char, mode: *const c_char) -> *mut FILE;
+        #[cfg_attr(target_os = "macos", link_name = "environ")]
+        static environ: *const *mut c_char;
+    }
+    let asked = unsafe { CStr::from_ptr(mode) }.to_bytes();
+    let has = |one: u8| asked.contains(&one);
+    // macOS's reads and writes the one stream, by a socket.
+    let both = cfg!(target_os = "macos") && has(b'+');
+    if here() == Here::Pass {
+        makes("popen", &mut []);
+        return unsafe { real(command, mode) };
+    }
+    if both {
+        left_open("popen", 0, mode);
+    }
+    if both || left("popen", 0, mode) {
+        return unsafe { real(command, mode) };
+    }
+    let takes = match asked.first() {
+        // musl reads no further.
+        Some(first) if cfg!(target_env = "musl") => b"rw".contains(first),
+        _ => has(b'r') != has(b'w') && !(cfg!(target_env = "gnu") && asked.iter().any(|one| !b"rwe".contains(one))),
+    };
+    if !takes {
+        return invalid();
+    }
+    let reads = asked[0] == b'r' || !cfg!(target_env = "musl") && has(b'r');
+    let Some([ours, theirs]) = ends_of_a_pipe(reads) else { return null_mut() };
+    let others: Vec<c_int> = {
+        let open = open_ones();
+        let streams = open.values().map(|cookie| unsafe { &*(*cookie as *const Stream) });
+        streams.filter(|stream| stream.child != 0).map(|stream| stream.fd).collect()
+    };
+    let mut child = 0;
+    let error = unsafe {
+        let mut actions = std::mem::zeroed();
+        libc::posix_spawn_file_actions_init(&mut actions);
+        let to = c_int::from(reads);
+        libc::posix_spawn_file_actions_adddup2(&mut actions, theirs, to);
+        for other in others.into_iter().filter(|other| *other != to) {
+            libc::posix_spawn_file_actions_addclose(&mut actions, other);
+        }
+        // glibc's takes a command that starts as an option for one.
+        let start: &[_] = if cfg!(target_env = "gnu") { &[c"sh", c"-c", c"--"] } else { &[c"sh", c"-c"] };
+        let start = start.iter().map(|word| word.as_ptr().cast_mut());
+        let arguments: Vec<*mut c_char> = start.chain([command.cast_mut(), null_mut()]).collect();
+        let shell = c"/bin/sh".as_ptr();
+        let error = posix_spawn::wrapper(&mut child, shell, &actions, std::ptr::null(), arguments.as_ptr(), environ);
+        libc::posix_spawn_file_actions_destroy(&mut actions);
+        close::wrapper(theirs);
+        error
+    };
+    if error != 0 {
+        unsafe { close::wrapper(ours) };
+        unsafe { *errno() = error };
+        return null_mut();
+    }
+    if !has(b'e') {
+        unsafe { fcntl::wrapper(ours, libc::F_SETFD, 0) };
+    }
+    let flags = if reads { libc::O_RDONLY } else { libc::O_WRONLY };
+    let file = made(ours, Way { reads, writes: !reads, appends: false, flags }, null_mut());
+    if let Some(cookie) = open_ones().get(&(file as usize)) {
+        unsafe { (*(*cookie as *mut Stream)).child = child };
+    }
+    file
+}
+
+/// The two ends of a pipe, the program's and its child's, which no other program that
+/// starts meanwhile has. The child's is not the descriptor it is to be in the child: as
+/// that one, it would close there.
+fn ends_of_a_pipe(reads: bool) -> Option<[c_int; 2]> {
+    let mut ends = [0; 2];
+    #[cfg(target_os = "linux")]
+    let made = unsafe { pipe2::wrapper(&mut ends, libc::O_CLOEXEC) };
+    #[cfg(target_os = "macos")]
+    let made = unsafe {
+        let made = pipe::wrapper(&mut ends);
+        if made == 0 {
+            for end in ends {
+                fcntl::wrapper(end, libc::F_SETFD, libc::FD_CLOEXEC as usize);
+            }
+        }
+        made
+    };
+    if made != 0 {
+        return None;
+    }
+    let [ours, mut theirs] = if reads { ends } else { [ends[1], ends[0]] };
+    if theirs == c_int::from(reads) {
+        let higher = unsafe { fcntl::wrapper(theirs, libc::F_DUPFD_CLOEXEC, 3) };
+        let error = unsafe { *errno() };
+        unsafe { close::wrapper(theirs) };
+        if higher < 0 {
+            unsafe { close::wrapper(ours) };
+            unsafe { *errno() = error };
+            return None;
+        }
+        theirs = higher;
+    }
+    Some([ours, theirs])
+}
+
+/// Closes a stream of `popen` and says how its command ended.
+#[unsafe(export_name = "tondo_rr_pclose")]
+pub unsafe extern "C" fn pclose(file: *mut FILE) -> c_int {
+    unsafe extern "C" {
+        #[link_name = "tondo_real_pclose"]
+        fn real(file: *mut FILE) -> c_int;
+    }
+    let child = open_ones().get(&(file as usize)).map_or(0, |cookie| {
+        let stream = unsafe { &mut *(*cookie as *mut Stream) };
+        std::mem::take(&mut stream.child)
+    });
+    if child == 0 {
+        return unsafe { real(file) };
+    }
+    unsafe { libc::fclose(file) };
+    waited(child)
 }
 
 /// The names glibc gives them for a file's offset of 64 bits, which here it always has.
