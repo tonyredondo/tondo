@@ -555,8 +555,8 @@ impl Rest {
 /// values with identity, which a reload converts in place, the functions of
 /// the program that it calls, by `called` of each statement's block and place
 /// there, and the points where the next may start. One
-/// that starts in the middle of a line has no probe, `sited`, for its frame
-/// to move at: it goes on with this one.
+/// that starts in the middle of a line has no probe for its frame to move at:
+/// it goes on with this one, at the block that `past` gives.
 ///
 /// Each block is read from its end, once and again only where a loop comes
 /// back to it: a statement of the program may be thousands of calls, and a
@@ -565,8 +565,7 @@ pub(crate) fn touches(
     types: &crate::types::Types,
     locals: &[crate::types::Ty],
     blocks: &[crate::mir::BlockData],
-    points: &[crate::mir::Point],
-    sited: &dyn Fn(u32) -> bool,
+    past: &dyn Fn(u32) -> Option<crate::mir::BlockId>,
     called: &dyn Fn(u32, u32) -> BTreeSet<u32>,
 ) -> Vec<Touched> {
     use crate::mir::{Rvalue, Statement, Terminator};
@@ -584,8 +583,6 @@ pub(crate) fn touches(
         },
         _ => None,
     };
-    // Past one without a probe: its frame does not move there.
-    let past = |point: u32| (!sited(point)).then(|| points[point as usize].continues.0 as usize);
     // What is left from the start of a block, given that of each other;
     // `each` is told what is left after each of its statements.
     let from = |index: usize, starts: &[Rest], each: &mut dyn FnMut(usize, &Rest)| {
@@ -602,7 +599,7 @@ pub(crate) fn touches(
             each(at, &rest);
             if let Some(point) = restart(statement) {
                 rest = match past(point) {
-                    Some(block) => starts[block].clone(),
+                    Some(block) => starts[block.0 as usize].clone(),
                     None => Rest { points: [point].into(), ..Rest::default() },
                 };
                 continue;
@@ -617,7 +614,7 @@ pub(crate) fn touches(
     let next: Vec<Vec<usize>> = blocks
         .iter()
         .map(|block| {
-            let past = block.stmts.iter().filter_map(restart).filter_map(past);
+            let past = block.stmts.iter().filter_map(restart).filter_map(past).map(|block| block.0 as usize);
             crate::mir::successors(&block.terminator).into_iter().chain(past).collect()
         })
         .collect();

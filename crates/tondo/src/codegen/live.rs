@@ -426,8 +426,9 @@ impl Codegen<'_> {
             // reaches through values with identity, and for a wait, whether
             // its statement can start again.
             let sited = |point| live.point_sites.contains_key(&(index, point));
+            let past = |point| (!sited(point)).then(|| body.points[point as usize].continues);
             let called = |block, at| live.called.functions(index, Some((block, at)));
-            let mut sites: Vec<serde_json::Value> = crate::live::touches(self.types, &body.locals, &body.blocks, &body.points, &sited, &called)
+            let mut sites: Vec<serde_json::Value> = crate::live::touches(self.types, &body.locals, &body.blocks, &past, &called)
                 .into_iter()
                 .map(|(span, touches, after, next)| {
                     let (_, line, column) = self.sources.position(span.start);
@@ -719,6 +720,14 @@ mod tests {
     use super::*;
     use crate::mir::{BlockData, BlockId, Const, Local, Operand, Place, Rvalue, Statement, Terminator};
 
+    fn made(rvalue: Rvalue, start: u32) -> Statement {
+        Statement::Assign(Place::local(Local(0)), Box::new(rvalue), Span { start, end: start + 1 })
+    }
+
+    fn call(start: u32) -> Statement {
+        made(Rvalue::Call(crate::hir::Callee::Fn(FnId(1)), Vec::new()), start)
+    }
+
     /// What a function of one statement asks of its calls: `calls` of them, in
     /// blocks of ten that branch over one another, as an expression
     /// of many parts that may fail does.
@@ -730,9 +739,7 @@ mod tests {
                     called.at = Some((block, at));
                     called.add(Callable::Function(FnId(1 + (block + at) % 5)));
                     called.add(Callable::Glue(FuncId::from_u32(at % 3)));
-                    let callee = crate::hir::Callee::Fn(FnId(1));
-                    let span = Span { start: 1 + block * 10 + at, end: 2 + block * 10 + at };
-                    Statement::Assign(Place::local(Local(0)), Box::new(Rvalue::Call(callee, Vec::new())), span)
+                    call(block * 10 + at)
                 });
                 let stmts = stmts.collect();
                 let to = |next: u32| BlockId((block + next).min(calls / 10 - 1));
@@ -749,7 +756,7 @@ mod tests {
             called.add(Callable::Function(FnId(6 + glue)));
         }
         let of = |block, at| called.functions(0, Some((block, at)));
-        let sites = crate::live::touches(&Types::default(), &[Ty::INT], &blocks, &[], &|_| true, &of);
+        let sites = crate::live::touches(&Types::default(), &[Ty::INT], &blocks, &|_| None, &of);
         // The first may go on to every function, and the last to none.
         assert_eq!(sites[0].2, (1..9).collect());
         assert!(sites[sites.len() - 1].2.is_empty());
@@ -764,5 +771,47 @@ mod tests {
         let ((few, small), (many, large)) = (asked(200), asked(1600));
         assert_eq!((few, many), (200, 1600));
         assert!(large <= small * 9, "{small} steps for {few} calls, and {large} for {many}");
+    }
+
+    /// What is left after each call where a loop comes back, block 1 to 2 and
+    /// back, past a restart without a probe, in 3, and up to one with it, in 4.
+    /// What a call calls is ten times its block and its place there.
+    #[test]
+    fn a_call_is_told_what_is_left_of_its_statement() {
+        let block = |index: u32, restart: Option<u32>, terminator| {
+            let mut stmts = vec![call(index * 10)];
+            if let Some(point) = restart {
+                stmts.extend([made(Rvalue::Restart(point), index * 10 + 1), call(index * 10 + 2)]);
+            }
+            BlockData { stmts, terminator }
+        };
+        let end = || Terminator::Return(Operand::Const(Const::Unit));
+        let blocks = [
+            block(0, None, Terminator::Goto(BlockId(1))),
+            block(1, None, Terminator::Branch(Operand::Const(Const::Bool(true)), BlockId(2), BlockId(3))),
+            block(2, None, Terminator::Goto(BlockId(1))),
+            block(3, Some(0), end()),
+            block(4, Some(1), Terminator::Goto(BlockId(5))),
+            block(5, None, end()),
+        ];
+        let of = |block: u32, at: u32| std::collections::BTreeSet::from([block * 10 + at]);
+        let past = |point| (point == 0).then_some(BlockId(4));
+        let sites = crate::live::touches(&Types::default(), &[Ty::INT], &blocks, &past, &of);
+        let told: Vec<(u32, Vec<u32>, Vec<u32>)> = sites
+            .into_iter()
+            .map(|(span, _, calls, points)| (span.start, calls.into_iter().collect(), points.into_iter().collect()))
+            .collect();
+        let round = vec![10, 20, 30, 40];
+        let expected = [
+            (0, round.clone(), vec![1]),
+            (10, round.clone(), vec![1]),
+            (20, round, vec![1]),
+            (30, vec![40], vec![1]),
+            (32, vec![], vec![]),
+            (40, vec![], vec![1]),
+            (42, vec![50], vec![]),
+            (50, vec![], vec![]),
+        ];
+        assert_eq!(told, expected);
     }
 }
