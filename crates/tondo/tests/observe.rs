@@ -11539,6 +11539,81 @@ fn a_dump_keeps_each_task_s_waits_and_wakes() {
     assert!(!text.contains("its last waits and wakes"), "{text}");
 }
 
+/// A call from a thread of C is a task that ends as the call returns, for the
+/// tools too: the log of waits and wakes lets go of it, where a program that
+/// starts such threads again and again kept a list for each, and a trace says
+/// that it finished.
+#[test]
+fn a_call_from_a_thread_of_c_ends_for_the_tools_too() {
+    let program = r#"import std.console
+import std.env
+import std.ffi
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_join(thread: UInt64, result: Pointer[Pointer[ffi.Void]?]?): ffi.CInt
+
+fn one(): Int {
+    1
+}
+
+unsafe fn calls(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let counter = ffi.fromContext[Pointer[Int]](argument?)
+    counter.write(counter.read() + (spawn one()).wait())
+    none
+}
+
+fn main() {
+    unsafe {
+        let counter = ffi.allocate[Int]()
+        let context = ffi.context(counter)
+        let thread = ffi.allocate[UInt64]()
+        for _ in 0..(Int.parse(env.args()[0]) ?? 1) {
+            _ = pthread_create(thread, none, calls, context)
+            _ = pthread_join(thread.read(), none)
+        }
+        console.println("{counter.read()}")
+        ffi.freeContext[Pointer[Int]](context)
+        ffi.free(counter)
+        ffi.free(thread)
+    }
+}
+"#;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("calls-from-c-end");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("calls.to"), program).unwrap();
+    // The program itself takes some 350 blocks, with 500 threads or 2,000.
+    let run = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "calls.to", "--", "3000"])
+        .envs([("TONDO_WAKES", "1"), ("TONDO_HEAP_CHECK", "1"), ("TONDO_HEAP_CHECK_BLOCKS", "1500")])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    assert_eq!((&*stdout, &*stderr), ("3000\n", ""));
+    let traced = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["trace", "--output", "out", "--", "calls.to", "3"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(traced.status.success(), "{}", String::from_utf8_lossy(&traced.stderr));
+    let timeline: Value = serde_json::from_slice(&std::fs::read(dir.join("out.json")).unwrap()).unwrap();
+    // Nothing of Tondo's started the calls: they have a number for a name.
+    let mut last = std::collections::BTreeMap::new();
+    for event in timeline["traceEvents"].as_array().unwrap() {
+        let called = event["name"].as_str().is_some_and(|name| name.starts_with("task "));
+        if called && event["args"]["then"].is_string() {
+            last.insert(event["args"]["task"].as_u64(), &event["args"]["then"]);
+        }
+    }
+    assert!(last.len() == 3 && last.values().all(|then| *then == "finished"), "{last:?}");
+}
+
 /// `blocked` lists a task in any wait for something of the program's, not
 /// only for a lock, a channel, a task or a place of a limit, and says what
 /// each waits for, and which task computes a context's initial value.

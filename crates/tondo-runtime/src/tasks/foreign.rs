@@ -777,6 +777,9 @@ unsafe fn run_here(inner: crate::compiled::Run, frame: *mut u8, kept: &Kept) {
     }
     unsafe { inner.call(frame) };
     leave_contexts(unsafe { &mut *task });
+    // Before it leaves Tondo code, as any task that ends: what the tools keep
+    // of it goes, and a look at the tasks tells it apart.
+    unsafe { (*task).finished = true };
     leave_tondo();
     worker(|w| w.current.set(std::ptr::null_mut()));
     tools::stopped(task, traced);
