@@ -296,8 +296,7 @@ fn answers(tool: String, given: Array[String]): Map[Int, String] ! mcp.McpError 
 }
 
 /// What a field of GraphQL answers to the arguments, given as variables.
-fn answer(document: String, given: String): String {
-    let schema = graphql.schema(Desk {})
+fn answer(schema: graphql.Schema, document: String, given: String): String {
     let variables = (json.parse(given) ?? json.Value.Null).asObject() ?? [:]
     let reply = schema.execute(document, variables: variables)
     let text = reply.find("errors[0].message") ?? reply.field("data").field("it")
@@ -342,10 +341,14 @@ fn main(): !mcp.McpError {
     }
     let document =
         "query Q($_sheet: SheetInput, $_place: PlaceInput) {{ it: take(_sheet: $_sheet, _place: $_place) }}"
+    let schema = graphql.schema(Desk {})
     let told = answers("take", given.map(row => row.0))?
     var wrong = 0
     for (index, (text, expected)) in given.iter().enumerate() {
-        for (by, said) in [("mcp", told[index] ?? "nothing"), ("graphql", answer(document, text))] {
+        for (by, said) in [
+            ("mcp", told[index] ?? "nothing"),
+            ("graphql", answer(schema, document, text)),
+        ] {
             if not said.endsWith(expected) {
                 wrong += 1
                 console.println("{by} {text}: {said}, and not {expected}")
