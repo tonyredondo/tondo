@@ -694,7 +694,11 @@ rebuilding: broken
 
 What must always run goes in a `defer`, not in the `err` arm of a `recover`
 that then resumes. That arm does not run when the block is left by the panic
-of an outer block's task, by a cancellation or by a deadline:
+of an outer block's task, by a cancellation or by a deadline. When a `defer`
+panics as the deadline of a `within` leaves the block, a `recover` around the
+`within` gets that panic, and the `within` gives nothing.
+
+Here the arm loses what the `defer` keeps:
 
 ```tondo
 import std.console
