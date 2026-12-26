@@ -4181,6 +4181,20 @@ mod tests {
         assert!(!library_fixed && program_fixed, "only the program's takes room the loader has little of");
     }
 
+    /// A program that calls a recorded function without its wrapper would not link.
+    #[test]
+    fn the_runtime_has_the_wrapper_of_each_recorded_function() {
+        let mut bytes = Vec::new();
+        flate2::read::GzDecoder::new(super::RUNTIME).read_to_end(&mut bytes).unwrap();
+        let archive = object::read::archive::ArchiveFile::parse(&*bytes).unwrap();
+        let symbols = archive.symbols().unwrap().expect("the runtime's archive has an index");
+        let defined: BTreeSet<Vec<u8>> = symbols.map(|symbol| symbol.unwrap().name().to_vec()).collect();
+        let prefix = if cfg!(target_os = "macos") { "_" } else { "" };
+        let wrapper = |name: &&&str| defined.contains(format!("{prefix}tondo_rr_{name}").as_bytes());
+        let missing: Vec<_> = crate::link::recorded().iter().filter(|name| !wrapper(name)).collect();
+        assert!(missing.is_empty(), "no wrapper in replay/calls.rs of {missing:?}");
+    }
+
     /// A revision's tree, as an archive gives it, has every file at its
     /// commit's time; touched, every one of them is newer than a build made
     /// before, so cargo builds its crates again.

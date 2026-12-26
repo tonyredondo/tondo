@@ -127,11 +127,19 @@ pub(super) struct Redirects {
 
 impl Redirects {
     /// For the functions `recorded` names, each imported by the name
-    /// `imported` gives it.
-    pub(super) fn new(prefix: &'static str, recorded: &[&str], imported: impl Fn(&str) -> String) -> Redirects {
+    /// `imported` gives it; `variants` has the other names a program imports
+    /// one by.
+    pub(super) fn new(
+        prefix: &'static str,
+        recorded: &[&str],
+        imported: impl Fn(&str) -> String,
+        variants: &[(&str, &str)],
+    ) -> Redirects {
         let wrapped = recorded.iter().map(|n| (format!("{prefix}{}", imported(n)).into_bytes(), n));
+        let varied = variants.iter().map(|(import, n)| (format!("{prefix}{import}").into_bytes(), n));
         let wrappers =
-            wrapped.clone().map(|(import, n)| (import, format!("{prefix}tondo_rr_{n}").into_bytes())).collect();
+            varied.chain(wrapped.clone()).map(|(import, n)| (import, format!("{prefix}tondo_rr_{n}").into_bytes()));
+        let wrappers = wrappers.collect();
         let reals = wrapped.map(|(import, n)| (format!("{prefix}tondo_real_{n}").into_bytes(), import)).collect();
         Redirects { prefix, wrappers, reals }
     }

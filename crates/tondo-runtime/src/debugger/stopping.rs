@@ -989,6 +989,8 @@ pub(crate) fn latent_sites() -> Vec<LatentSite> {
 /// which a bare `clone` would not: musl's `raise` signals by it, and an
 /// abort in the copy would reach this thread. macOS has `fork` alone.
 pub(crate) fn copy() -> libc::pid_t {
+    // It is the runtime's, in a recorded run too, and not a child of the program's.
+    let outside = crate::replay::Outside::enter();
     #[cfg(target_os = "linux")]
     let pid = {
         unsafe extern "C" {
@@ -999,6 +1001,8 @@ pub(crate) fn copy() -> libc::pid_t {
     #[cfg(not(target_os = "linux"))]
     let pid = unsafe { libc::fork() };
     if pid == 0 {
+        // All that it does until it ends is the runtime's too.
+        std::mem::forget(outside);
         crate::tasks::copied();
     }
     pid
@@ -2871,7 +2875,7 @@ pub(crate) fn stop_for_good(why: String) -> ! {
     unsafe { libc::write(2, message.as_ptr().cast(), message.len()) };
     // Out of Tondo code for good, as `tasks::exit`, whose exit is Rust's.
     crate::tasks::pause_here(crate::trace::frame_pointer());
-    crate::replay::ends_with_its_status();
+    crate::replay::ends_with_its_status(70);
     // The C library's exit runs what the runtime registered for the end,
     // and not Rust's, which takes standard output's buffer again: a replay
     // that ends inside a write to it would panic there.

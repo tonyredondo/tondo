@@ -8492,6 +8492,564 @@ void calls(void) {
     }
 }
 
+/// The program `built_with_c` made in `dir`, recorded or replayed by `mode` in the
+/// directory `at`: its status, output and error output.
+fn ran_in(dir: &Path, mode: &str, at: &Path, variables: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    let mut app = common::command(dir.join("app"));
+    app.env(mode, dir.join("calls")).env("TONDO_DUMP", "off").envs(variables.iter().copied()).current_dir(at);
+    let app = app.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let ended = common::ended(app, mode);
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (ended.status.code(), text(&ended.stdout), text(&ended.stderr))
+}
+
+/// A replay acts on nothing: neither on the files the program's C makes, cuts, moves or
+/// removes, whatever it calls to do so, nor with the programs it starts. It runs beside
+/// files of the same names here, which stay as they are, and gives what the run gave.
+/// A call that no recording has ends the replay before it is made, and says which it is,
+/// however many arguments it takes; and the run makes it with all of them.
+#[test]
+fn a_replay_acts_on_nothing_outside() {
+    const CODE: &str = r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <ftw.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
+#include <signal.h>
+#include <spawn.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <utime.h>
+
+extern char **environ;
+static char text[4096];
+static size_t length;
+
+static void says(const char *name, long gave) {
+    length += snprintf(text + length, sizeof text - length, "%s %ld\n", name, gave);
+}
+
+static void named(const char *name, int made, const char *path) {
+    struct stat found;
+    int there = strstr(path, "XXXXXX") == 0 && stat(path, &found) == 0;
+    says(name, made && there);
+}
+
+static long started(char *command) {
+    char *arguments[] = {"sh", "-c", command, 0};
+    pid_t child = -1;
+    return posix_spawn(&child, "/bin/sh", 0, 0, arguments, environ) == 0 && child > 0;
+}
+
+void acts(void) {
+    struct timeval times[2] = {{1, 0}, {1, 0}};
+    struct utimbuf time = {1, 1};
+    struct stat found;
+    says("truncate", truncate("kept", 3));
+    says("link", link("kept", "linked"));
+    says("remove", remove("removed"));
+    says("creat", creat("made", 0600) >= 0);
+    says("mknod", mknod("fifo", S_IFIFO | 0600, 0));
+    says("fchmodat", fchmodat(AT_FDCWD, "kept", 0600, 0));
+    says("fchownat", fchownat(AT_FDCWD, "kept", getuid(), getgid(), 0));
+    says("utime", utime("kept", &time));
+    says("lutimes", lutimes("linked", times));
+    int file = open("kept", O_RDWR);
+    says("futimes", futimes(file, times));
+    says("lockf", lockf(file, F_LOCK, 0));
+    char one[] = "one-XXXXXX", two[] = "two-XXXXXX.c", three[] = "three-XXXXXX", four[] = "four-XXXXXX.c";
+    char five[] = "five-XXXXXX";
+    named("mkstemp", mkstemp(one) >= 0, one);
+    named("mkstemps", mkstemps(two, 2) >= 0, two);
+    named("mkostemp", mkostemp(three, O_CLOEXEC) >= 0, three);
+    named("mkostemps", mkostemps(four, 2, O_CLOEXEC) >= 0, four);
+    named("mkdtemp", mkdtemp(five) == five, five);
+#ifdef __linux__
+    says("mknodat", mknodat(AT_FDCWD, "fifo-at", S_IFIFO | 0600, 0));
+    says("mkfifoat", mkfifoat(AT_FDCWD, "fifo-too", 0600));
+    says("futimesat", futimesat(AT_FDCWD, "kept", times));
+    says("posix_fallocate", posix_fallocate(file, 0, 9));
+    says("renameat2", renameat2(AT_FDCWD, "moved", AT_FDCWD, "there", RENAME_NOREPLACE));
+    says("dup3", dup3(file, 77, O_CLOEXEC));
+#endif
+#ifdef __GLIBC__
+    says("truncate64", truncate64("kept", 5));
+    says("creat64", creat64("made64", 0600) >= 0);
+    char six[] = "six-XXXXXX";
+    named("mkstemp64", mkstemp64(six) >= 0, six);
+#endif
+    says("stat", stat("kept", &found) == 0 ? found.st_size : -1);
+    int status = 0;
+    struct rusage used;
+    says("system", WEXITSTATUS(system("echo system >> ran; exit 3")));
+    says("posix_spawn", started("echo spawned >> ran; exit 4"));
+    says("wait", wait(&status) > 0 ? WEXITSTATUS(status) : -1);
+    says("posix_spawn", started("exit 5"));
+    says("wait3", wait3(&status, 0, &used) > 0 ? WEXITSTATUS(status) : -1);
+    says("posix_spawn", started("exit 6"));
+    says("wait4", wait4(-1, &status, 0, &used) > 0 ? WEXITSTATUS(status) : -1);
+    says("no child", wait(&status) == -1 && errno == ECHILD);
+    write(1, text, length);
+}
+
+// With more arguments than registers, of both kinds.
+static void prints(int fd, const char *name, ...) {
+    va_list rest;
+    va_start(rest, name);
+    vdprintf(fd, "%s %d\n", rest);
+    va_end(rest);
+}
+
+static int visits(const char *path, const struct stat *found, int kind, struct FTW *at) { return 0; }
+
+void leaves(void) {
+    const char *asked = getenv("LEAVES");
+    int file = open("kept", O_RDWR | O_APPEND);
+    if (!strcmp(asked, "fopen")) fclose(fopen("made", "w"));
+    if (!strcmp(asked, "freopen")) freopen("made", "a", fopen("kept", "r"));
+    if (!strcmp(asked, "fdopen")) fclose(fdopen(file, "r+"));
+    if (!strcmp(asked, "tmpfile")) fclose(tmpfile());
+    if (!strcmp(asked, "popen")) pclose(popen("echo popen >> ran", "r"));
+    if (!strcmp(asked, "vdprintf")) prints(file, "", "six", 6);
+    if (!strcmp(asked, "dprintf"))
+        dprintf(file, "%d %d %d %d %d %d %d %d %.1f %.1f\n", 1, 2, 3, 4, 5, 6, 7, 8, 9.5, 10.5);
+    if (!strcmp(asked, "execl"))
+        execl("/bin/sh", "sh", "-c", "echo $0 $1 $2 $3 $4 $5 >> ran", "0", "1", "2", "3", "4", "5", (char *)0);
+    dprintf(1, "%s went on\n", asked);
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "import std.env
+
+extern fn acts()
+extern fn leaves()
+
+fn main() {
+    match env.get(\"LEAVES\") {
+        some(_) => unsafe { leaves() }
+        none => unsafe { acts() }
+    }
+}
+";
+    let Some(dir) = built_with_c("replay-acts", CODE, program, &["--debug"]) else { return };
+    let placed = |name: &str| {
+        let at = dir.join(name);
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir(&at).unwrap();
+        for file in ["kept", "removed", "moved"] {
+            std::fs::write(at.join(file), "of the user\n").unwrap();
+        }
+        at
+    };
+    // Each file of a directory: its name, when it was changed and what it has.
+    let there = |at: &Path| {
+        let mut files: Vec<_> = std::fs::read_dir(at)
+            .unwrap()
+            .map(|file| {
+                let file = file.unwrap();
+                let found = std::fs::symlink_metadata(file.path()).unwrap();
+                let text = if found.is_file() { std::fs::read(file.path()).unwrap() } else { Vec::new() };
+                (file.file_name(), found.modified().unwrap(), found.permissions(), text)
+            })
+            .collect();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        files
+    };
+    let ran = |mode: &str, at: &Path, leaves: Option<&str>| {
+        ran_in(&dir, mode, at, &leaves.map_or(Vec::new(), |leaves| vec![("LEAVES", leaves)]))
+    };
+    let real = placed("real");
+    let run = ran("TONDO_RT_RECORD", &real, None);
+    assert_eq!(run.0, Some(0), "{run:?}");
+    let lines = [
+        "truncate 0",
+        "link 0",
+        "remove 0",
+        "creat 1",
+        "mknod 0",
+        "fchmodat 0",
+        "fchownat 0",
+        "utime 0",
+        "lutimes 0",
+        "futimes 0",
+        "lockf 0",
+        "mkstemp 1",
+        "mkstemps 1",
+        "mkostemp 1",
+        "mkostemps 1",
+        "mkdtemp 1",
+        "system 3",
+        "posix_spawn 1",
+        "wait 4",
+        "wait3 5",
+        "wait4 6",
+        "no child 1",
+    ];
+    let only_linux = ["mknodat 0", "mkfifoat 0", "futimesat 0", "posix_fallocate 0", "renameat2 0", "dup3 77"]
+        .map(|line| (line, cfg!(target_os = "linux")));
+    for (line, _) in lines.map(|line| (line, true)).into_iter().chain(only_linux).filter(|(_, here)| *here) {
+        assert!(run.1.lines().any(|said| said == line), "{line}: {run:?}");
+    }
+    assert_eq!(std::fs::read_to_string(real.join("ran")).unwrap(), "system\nspawned\n");
+    let beside = placed("beside");
+    let before = there(&beside);
+    assert_eq!(ran("TONDO_RT_REPLAY", &beside, None), run);
+    assert_eq!(there(&beside), before, "the replay changed a file");
+    let left = [
+        ("fopen", "made", ""),
+        ("freopen", "made", ""),
+        ("fdopen", "kept", "of the user\n"),
+        ("tmpfile", "kept", "of the user\n"),
+        ("popen", "ran", "popen\n"),
+        ("vdprintf", "kept", "of the user\nsix 6\n"),
+        ("dprintf", "kept", "of the user\n1 2 3 4 5 6 7 8 9.5 10.5\n"),
+        ("execl", "ran", "0 1 2 3 4 5\n"),
+    ];
+    for (name, file, text) in left {
+        let real = placed("real");
+        let run = ran("TONDO_RT_RECORD", &real, Some(name));
+        let said = if name == "execl" { String::new() } else { format!("{name} went on\n") };
+        assert_eq!(run, (Some(0), said, String::new()), "{name}");
+        assert_eq!(std::fs::read_to_string(real.join(file)).unwrap(), text, "{name}");
+        let (status, stdout, stderr) = ran("TONDO_RT_REPLAY", &beside, Some(name));
+        let why = format!("the replay ends here: the program calls `{name}`, which a recording does not have");
+        assert!(stderr.contains(&why), "{name}: {stdout}{stderr}");
+        assert_eq!((status, stdout.as_str()), (Some(70), ""), "{name}: {stderr}");
+        assert_eq!(there(&beside), before, "{name}");
+    }
+}
+
+/// C runs again in a replay where no recording has its calls: before the program starts, on
+/// threads of its own and after the program ends. There it goes on while it computes,
+/// prints, reads, or writes to what nobody else sees, as the memory of a file is in a
+/// replay, and the replay is as the run; and any call that is not known to touch nothing
+/// ends the replay before it is made, which names it, or gives its number. So does
+/// each other name that glibc has for a call, and one on another process; one on the
+/// program itself is on it in the replay too, whose number is another.
+#[test]
+fn a_replay_ends_where_c_acts_apart_from_the_program() {
+    use std::os::unix::process::ExitStatusExt;
+    const CODE: &str = r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
+#include <sys/wait.h>
+#include <sys/xattr.h>
+#include <unistd.h>
+#ifdef __GLIBC__
+#include <mntent.h>
+#include <sched.h>
+#include <wordexp.h>
+extern int __open(const char *, int, ...);
+extern FILE *_IO_popen(const char *, const char *);
+#endif
+
+static void says(const char *name, long gave) {
+    char line[99];
+    write(1, line, snprintf(line, sizeof line, "%s %ld\n", name, gave));
+}
+
+static void does(void) {
+    const char *what = getenv("DOES");
+    if (!strcmp(what, "open")) close(open("made", O_CREAT | O_WRONLY, 0600));
+    if (!strcmp(what, "empty")) close(open("kept", O_TRUNC | O_WRONLY));
+    if (!strcmp(what, "write")) write(open("kept", O_WRONLY), "x", 1);
+    if (!strcmp(what, "fopen")) fclose(fopen("made", "w"));
+    if (!strcmp(what, "unlink")) unlink("removed");
+    if (!strcmp(what, "system")) system("echo system >> ran");
+    if (!strcmp(what, "pipe")) write(open("pipe", O_RDWR), "x", 1);
+    if (!strcmp(what, "lock")) flock(open("kept", O_RDONLY), LOCK_EX);
+    if (!strcmp(what, "over")) {
+        dup2(open("kept", O_WRONLY | O_APPEND), 1);
+        printf("over");
+        fflush(stdout);
+    }
+    if (!strcmp(what, "low")) {
+        close(0);
+        write(open("kept", O_RDWR), "low", 3);
+    }
+    if (!strcmp(what, "least")) {
+        int file = open("kept", O_RDWR);
+        close(0);
+        write(fcntl(file, F_DUPFD, 0), "low", 3);
+    }
+    if (!strcmp(what, "stream") || !strcmp(what, "under")) {
+        FILE *nowhere = fopen("/dev/null", "w");
+        int its = fileno(nowhere), file = -1;
+        if (what[0] == 'u') close(its);
+        file = open("kept", O_WRONLY | O_APPEND);
+        if (what[0] == 's') dup2(file, its);
+        fputs("stream", nowhere);
+        fclose(nowhere);
+    }
+    if (!strcmp(what, "ioctl")) ioctl(1, 0x7f7f, 0);
+#ifdef __linux__
+    long how[3] = {O_CREAT | O_WRONLY, 0600, 0};
+    pid_t other = atoi(getenv("OTHER"));
+    if (!strcmp(what, "openat2")) syscall(SYS_openat2, AT_FDCWD, "made", how, sizeof how);
+    if (!strcmp(what, "unknown")) syscall(9999);
+    if (!strcmp(what, "tkill")) syscall(SYS_tkill, other, SIGTERM);
+    if (!strcmp(what, "numbers")) {
+        unsigned long cpus[128] = {0};
+        long size = syscall(SYS_sched_getaffinity, 0, sizeof cpus, cpus);
+        says("affinity", syscall(SYS_sched_setaffinity, getpid(), size, cpus));
+        says("signal", syscall(SYS_tkill, syscall(SYS_gettid), 0));
+        says("socket", syscall(SYS_socket, 1, 1, 0) > 0);
+        says("mask", syscall(SYS_umask, 022) >= 0);
+    }
+#endif
+    if (!strcmp(what, "goes")) {
+        char text[4] = {0};
+        int ends[2], file = open("kept", O_RDWR);
+        says("read", read(file, text, 3));
+        char *seen = mmap(0, 4, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+        seen[0] = 'O';
+        says("stored", seen[0] == 'O' && seen[1] == 'f');
+        close(file);
+        pipe(ends);
+        says("write", write(ends[1], "abc", 3));
+        says("read", read(ends[0], text, 3));
+        FILE *nowhere = fopen("/dev/null", "w");
+        fputs("nothing", nowhere);
+        fclose(nowhere);
+        FILE *caught = tmpfile();
+        int shown = dup(1);
+        fflush(stdout);
+        dup2(fileno(caught), 1);
+        printf("caught");
+        fflush(stdout);
+        dup2(shown, 1);
+        close(shown);
+        says("caught", fseek(caught, 0, SEEK_END) == 0 && ftell(caught) == 6);
+        fclose(caught);
+        says("signal", kill(getpid(), 0));
+        printf("printed %s\n", text);
+        fflush(stdout);
+    }
+}
+
+static int at(const char *place) {
+    const char *asked = getenv("AT");
+    return asked && !strcmp(asked, place);
+}
+
+static void handles(void) {
+    if (at("handler")) does();
+}
+
+static pthread_t early;
+
+// The runtime takes this out of the environment as it reads the recording.
+static void *waits(void *nothing) {
+    while (getenv("TONDO_RT_REPLAY"));
+    does();
+    return 0;
+}
+
+__attribute__((constructor)) static void starts(void) {
+    atexit(handles);
+    if (at("early")) pthread_create(&early, 0, waits, 0);
+    if (at("constructor")) does();
+}
+
+__attribute__((destructor)) static void ends(void) {
+    if (at("destructor")) does();
+}
+
+static void *runs(void *nothing) {
+    does();
+    return 0;
+}
+
+void calls(void) {
+    if (at("early")) pthread_join(early, 0);
+    if (at("thread")) {
+        pthread_t thread;
+        pthread_create(&thread, 0, runs, 0);
+        pthread_join(thread, 0);
+    }
+    if (at("program")) {
+        const char *what = getenv("DOES");
+        pid_t other = atoi(getenv("OTHER"));
+        if (!strcmp(what, "/dev/null")) says("fclose", fclose(fopen("/dev/null", "w")));
+        if (!strcmp(what, "_Fork")) {
+            extern pid_t _Fork(void);
+            char *command[] = {"sh", "-c", "echo child >> ran; exit 3", 0};
+            pid_t child = _Fork();
+            if (child == 0) {
+                execv("/bin/sh", command);
+                _exit(9);
+            }
+            int status = 0;
+            waitpid(child, &status, 0);
+            says(what, WEXITSTATUS(status));
+        }
+        if (!strcmp(what, "setpriority"))
+            says(what, setpriority(PRIO_PROCESS, getpid(), getpriority(PRIO_PROCESS, 0)));
+#ifdef __linux__
+        if (!strcmp(what, "attributes")) {
+            char value[9] = {0};
+            says("setxattr", setxattr("kept", "user.of", "abc", 3, 0));
+            says("getxattr", getxattr("kept", "user.of", value, 9));
+            says("getxattr", getxattr("kept", "user.of", 0, 0));
+            says(value, listxattr("kept", value, 9));
+            says(value, removexattr("kept", "user.of"));
+        }
+#endif
+#ifdef __GLIBC__
+        struct rlimit limit;
+        cpu_set_t cpus;
+        struct sched_param none = {0};
+        sched_getaffinity(0, sizeof cpus, &cpus);
+        getrlimit(RLIMIT_NOFILE, &limit);
+        if (!strcmp(what, "itself")) {
+            says("tgkill", tgkill(getpid(), gettid(), 0));
+            says("prlimit", prlimit(getpid(), RLIMIT_NOFILE, &limit, 0));
+            says("sched_setaffinity", sched_setaffinity(getpid(), sizeof cpus, &cpus));
+            says("sched_setscheduler", sched_setscheduler(0, SCHED_OTHER, &none));
+        }
+        if (!strcmp(what, "tgkill")) tgkill(other, other, SIGTERM);
+        if (!strcmp(what, "prlimit")) prlimit(other, RLIMIT_NOFILE, &limit, 0);
+        if (!strcmp(what, "sched_setaffinity")) sched_setaffinity(other, sizeof cpus, &cpus);
+        if (!strcmp(what, "wordexp")) {
+            wordexp_t words;
+            wordexp("$(echo wordexp >> ran)", &words, 0);
+        }
+        if (!strcmp(what, "setmntent")) endmntent(setmntent("made", "w"));
+        if (!strcmp(what, "__open")) close(__open("made", O_CREAT | O_WRONLY, 0600));
+        if (!strcmp(what, "_IO_popen")) pclose(_IO_popen("echo popen >> ran", "r"));
+#endif
+    }
+    says("called", 1);
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "extern fn calls()\n\nfn main() {\n    unsafe { calls() }\n}\n";
+    let Some(dir) = built_with_c("replay-apart", CODE, program, &["--debug"]) else { return };
+    let placed = |name: &str| {
+        let at = dir.join(name);
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir(&at).unwrap();
+        for file in ["kept", "removed"] {
+            std::fs::write(at.join(file), "of the user\n").unwrap();
+        }
+        let pipe = std::ffi::CString::new(at.join("pipe").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        at
+    };
+    let there = |at: &Path| {
+        let files = std::fs::read_dir(at).unwrap().map(|file| file.unwrap().path()).filter(|file| file.is_file());
+        files.map(|file| (std::fs::read(&file).unwrap(), file)).collect::<std::collections::BTreeSet<_>>()
+    };
+    // The run and its replay, beside other files and on another process, which stay.
+    let both = |at: &str, does: &str| {
+        let ran = |mode: &str, beside: &str| {
+            let beside = placed(beside);
+            let before = there(&beside);
+            let mut other = common::command("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+            let pid = other.id().to_string();
+            let ran = ran_in(&dir, mode, &beside, &[("AT", at), ("DOES", does), ("OTHER", &pid)]);
+            let _ = other.kill();
+            // Of the first that came.
+            let ended = other.wait().unwrap().signal() == Some(libc::SIGTERM);
+            (ran, there(&beside) != before || ended)
+        };
+        (ran("TONDO_RT_RECORD", "real"), ran("TONDO_RT_REPLAY", "beside"))
+    };
+    let goes_on = |at: &str, does: &str| {
+        let (run, replay) = both(at, does);
+        assert_eq!(run.0.0, Some(0), "{at} {does}: {run:?}");
+        assert_eq!(replay.0, run.0, "{at} {does}");
+        assert!(!replay.1, "{at} {does}: the replay acted");
+        run.0.1
+    };
+    let ends = |at: &str, does: &str, calls: &str, from: &str| {
+        let (run, replay) = both(at, does);
+        assert_eq!(run.0.0, Some(0), "{at} {does}: {run:?}");
+        let is_not_seen = ["prlimit", "sched_setaffinity", "pipe", "lock", "ioctl", "unknown"].contains(&does);
+        assert!(run.1 || is_not_seen, "{at} {does}: the run did not act: {run:?}");
+        let ((status, _, stderr), acted) = replay;
+        let why = format!("the replay ends here: the program calls `{calls}`, which a recording does not have{from}\n");
+        assert!(stderr.contains(&why), "{at} {does}: {stderr}");
+        assert_eq!((status, acted), (Some(70), false), "{at} {does}: {stderr}");
+    };
+    let places = [
+        ("constructor", " from before the program starts"),
+        ("thread", " from a thread of C's"),
+        ("handler", " from after the program ended"),
+        ("destructor", " from after the program ended"),
+    ];
+    for (at, from) in places {
+        let said = goes_on(at, "goes");
+        assert!(said.contains("read 3\nstored 1\nwrite 3\nread 3\ncaught 1\nsignal 0\nprinted abc\n"), "{at}: {said}");
+        ends(at, "open", "open", from);
+        ends(at, "empty", "open", from);
+        ends(at, "write", "write", from);
+        ends(at, "fopen", "fopen", from);
+        ends(at, "unlink", "unlink", from);
+        ends(at, "system", "system", from);
+        ends(at, "pipe", "open", from);
+        ends(at, "lock", "flock", from);
+        ends(at, "over", "dup2", from);
+        ends(at, "low", "open", from);
+        ends(at, "least", "fcntl", from);
+        ends(at, "stream", "dup2", from);
+        ends(at, "ioctl", "ioctl", from);
+        // Nothing sees that the stream has another file: it cannot write to it.
+        let (run, replay) = both(at, "under");
+        assert_eq!((run.1, replay.1), (true, false), "{at}: {run:?} {replay:?}");
+    }
+    // A constructor's thread, once the runtime reads the recording and before it is read.
+    let (run, ((status, _, stderr), acted)) = both("early", "open");
+    assert_eq!((run.0.0, run.1), (Some(0), true), "{run:?}");
+    assert!(stderr.contains("the program calls `open`, which a recording does not have from "), "{stderr}");
+    assert_eq!((status, acted), (Some(70), false), "{stderr}");
+    assert_eq!(goes_on("program", "/dev/null"), "fclose 0\ncalled 1\n");
+    assert_eq!(goes_on("program", "setpriority"), "setpriority 0\ncalled 1\n");
+    if cfg!(target_os = "linux") {
+        goes_on("program", "attributes");
+        assert_eq!(goes_on("thread", "numbers"), "affinity 0\nsignal 0\nsocket 1\nmask 1\ncalled 1\n");
+        for (does, calls) in [("openat2", "openat2"), ("tkill", "tkill"), ("unknown", "syscall(9999)")] {
+            ends("thread", does, calls, " from a thread of C's");
+        }
+    }
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        let itself = "tgkill 0\nprlimit 0\nsched_setaffinity 0\nsched_setscheduler 0\ncalled 1\n";
+        assert_eq!(goes_on("program", "itself"), itself);
+        for name in ["tgkill", "prlimit", "sched_setaffinity", "wordexp", "setmntent"] {
+            ends("program", name, name, "");
+        }
+        ends("program", "_IO_popen", "popen", "");
+        // Recorded, by its plain name.
+        goes_on("program", "__open");
+        assert_eq!(goes_on("program", "_Fork"), "_Fork 3\ncalled 1\n");
+    }
+}
+
 /// What `diagnostics.metrics()` gives is of the process, with the memory and
 /// the descriptors of the runtime, which records in the run and reads in the
 /// replay: the replay gives the program what the run had.
@@ -9839,17 +10397,21 @@ fn a_debugger_stops_where_a_run_ended_in_c() {
 
 /// The C where such a run ended may come back while the debugger shows the
 /// program there: the program then stands at its next line, and the debugger
-/// shows it there too, rather than lose it. The C waits for a byte of a file,
-/// mapped before the program starts so that it is in no recording.
+/// shows it there too, rather than lose it. The C waits for a byte of a file, which
+/// a thread of its own reads, started before the program so that it is in no recording,
+/// and which prints that the C came back.
 #[test]
 fn a_debugger_keeps_a_replay_whose_c_comes_back() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return;
     }
-    let code = "#include <fcntl.h>\n#include <sys/mman.h>\n\nstatic volatile char *told;\n\n\
-        __attribute__((constructor)) static void maps(void) {\n    int file = open(\"told\", O_RDWR);\n    \
-        told = mmap(0, 1, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);\n}\n\nlong waits(void) {\n    \
-        while (*told == 0) {\n    }\n    *told = 2;\n    return 1;\n}\n";
+    let code = "#include <fcntl.h>\n#include <pthread.h>\n#include <unistd.h>\n\nstatic volatile int told, back;\n\n\
+        static void *tells(void *nothing) {\n    char byte = 0;\n    int file = open(\"told\", O_RDONLY);\n    \
+        while (pread(file, &byte, 1, 0) == 1 && byte == 0) usleep(1000);\n    told = 1;\n    \
+        while (!back) usleep(1000);\n    write(1, \"it came back\\n\", 13);\n    return 0;\n}\n\n\
+        __attribute__((constructor)) static void starts(void) {\n    pthread_t thread;\n    \
+        pthread_create(&thread, 0, tells, 0);\n}\n\nlong waits(void) {\n    while (!told) {\n    }\n    \
+        back = 1;\n    return 1;\n}\n";
     let program = "import std.console\n\nextern fn waits(): Int\n\nfn main() {\n    console.eprintln(\"ready\")\n    \
         let n = unsafe { waits() }\n    console.println(\"{n}\")\n}\n";
     let Some(dir) = built_with_c("replay-comes-back", code, program, &["--debug"]) else { return };
@@ -9871,10 +10433,10 @@ fn a_debugger_keeps_a_replay_whose_c_comes_back() {
     };
     asks.write_all(b"continue\n").unwrap();
     until("stopped at src/main.to:7");
-    // In place: the program has the file mapped.
+    // In place: the thread has the file open, and would end at one that is empty.
     let file = std::fs::OpenOptions::new().write(true).open(dir.join("told")).unwrap();
     std::os::unix::fs::FileExt::write_all_at(&file, &[1], 0).unwrap();
-    soon("the C to come back", || std::fs::read(dir.join("told")).unwrap() == [2]);
+    until("it came back");
     asks.write_all(b"continue\n").unwrap();
     until("stopped at src/main.to:8");
     asks.write_all(b"print n\ncontinue\n").unwrap();

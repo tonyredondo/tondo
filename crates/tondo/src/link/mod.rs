@@ -11,6 +11,12 @@ pub mod patch;
 
 pub use archive::archive;
 
+/// The C library's functions that an executable that can record has wrappers of.
+#[cfg(test)]
+pub(crate) fn recorded() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") { macho::RECORDED } else { elf::RECORDED }
+}
+
 use std::path::{Path, PathBuf};
 
 /// A file the linker reads, mapped rather than copied: the runtime's

@@ -1120,13 +1120,19 @@ a query says so and ends. One that `exec` made another program replays to that `
 with status 0, and starts nothing. C
 runs again in a replay, its threads too, and each of their calls to the
 program waits for its place in the recording: C that depends only on what it
-is given replays the same, but what it reads or writes by itself from its
-threads is done again and not recorded. A file the program maps, as SQLite does
-with a WAL, is kept as it was when it was mapped: the replay does not see what
-another process, a `write`, an `mremap` or another map of the same file changes
-in the map later, and at a map of a device, of shared memory or of over 256 MB, or
-at a `madvise` that lets go of a private one's pages, it ends, saying so. `origins total` gives the whole chain at once: the line
-that gave `total`, what that line read and where each came from, back to
+is given replays the same, but what it reads by itself from its threads, before `main`
+or after it is read again and not recorded. There, any call but one that only reads,
+prints or is of the process's own memory, pipes and threads ends the replay before it is
+made, and the replay names it; what C stores there in a file it mapped stays in that map.
+What the program's own thread does in C to files, to other processes or to the system
+is given back like the rest, and nothing is done; a call of these that a recording does
+not have, as `popen`, `shm_open` or `mount`, ends the replay before it is made, and the
+replay names it. A file the program maps, as SQLite does with a WAL, is kept as it was
+when it was mapped: the replay does not see what another process, a `write`, an
+`mremap` or another map of the same file changes in the map later, and at a map of a
+device, of shared memory or of over 256 MB, or at a `madvise` that lets go of a private
+one's pages, it ends, saying so. `origins total` gives the whole chain at once: the
+line that gave `total`, what that line read and where each came from, back to
 what the program read. `tondo debug --compare good bad` takes two recordings
 of the same build, as a run that passed and one that failed: it gives the
 first line where a task of one goes where the same task of the other does

@@ -475,6 +475,13 @@ thread_local! {
     static RUNTIME_THREAD: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Whether the runtime started this thread. Never inlined, as `this_thread`.
+#[cfg_attr(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))), allow(dead_code))]
+#[inline(never)]
+pub(crate) fn of_the_runtime() -> bool {
+    RUNTIME_THREAD.with(Cell::get)
+}
+
 /// Moves the running task of a call from C, in a library, from the thread
 /// of its host onto a worker, before it uses what keeps thread-locals that
 /// drop, as tokio does: in glibc each would keep the library loaded while

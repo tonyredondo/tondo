@@ -641,6 +641,7 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
         return Err(std::io::Error::last_os_error());
     }
     if pid == 0 {
+        crate::replay::is_the_program();
         // With the locks let go, as the memory it takes may need that of
         // the objects.
         started_as_a_copy();

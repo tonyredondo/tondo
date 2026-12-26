@@ -5,6 +5,11 @@
 use super::*;
 use libc::{c_char, c_int, c_long, c_uint, c_ulong, c_void, size_t, ssize_t};
 
+mod apart;
+#[cfg(target_os = "linux")]
+use apart::makes_numbered;
+use apart::{left_acts, left_makes, makes, unshared};
+
 #[derive(PartialEq)]
 enum Here {
     Pass,
@@ -192,6 +197,245 @@ const NAMES: &[&str] = &[
     "copyfile_state_get",
     "proc_pidinfo",
     "gethostuuid",
+    "__dprintf_chk",
+    "__mq_open_2",
+    "__syslog_chk",
+    "__vdprintf_chk",
+    "__vsyslog_chk",
+    "acct",
+    "acl_set_fd",
+    "acl_set_file",
+    "adjtime",
+    "adjtimex",
+    "aio_fsync",
+    "aio_fsync64",
+    "aio_read",
+    "aio_read64",
+    "aio_write",
+    "aio_write64",
+    "chflags",
+    "clock_adjtime",
+    "clock_settime",
+    "clone",
+    "clonefile",
+    "clonefileat",
+    "close_range",
+    "closefrom",
+    "copyfile",
+    "creat",
+    "daemon",
+    "delete_module",
+    "dprintf",
+    "dup3",
+    "exchangedata",
+    "execl",
+    "execle",
+    "execlp",
+    "execveat",
+    "execvpe",
+    "fallocate",
+    "fanotify_init",
+    "fanotify_mark",
+    "fchflags",
+    "fchmodat",
+    "fchownat",
+    "fdopen",
+    "fgetxattr",
+    "flistxattr",
+    "fopen",
+    "fopen64",
+    "forkpty",
+    "fremovefile",
+    "fremovexattr",
+    "freopen",
+    "freopen64",
+    "fsconfig",
+    "fsetxattr",
+    "fsmount",
+    "fsopen",
+    "fspick",
+    "futimes",
+    "futimesat",
+    "getpt",
+    "getxattr",
+    "init_module",
+    "initgroups",
+    "klogctl",
+    "lchflags",
+    "lchmod",
+    "lgetxattr",
+    "link",
+    "lio_listio",
+    "lio_listio64",
+    "listxattr",
+    "llistxattr",
+    "lockf",
+    "login_tty",
+    "logwtmp",
+    "lremovexattr",
+    "lsetxattr",
+    "lutimes",
+    "mkdtemp",
+    "mkdtempat_np",
+    "mkfifoat",
+    "mknod",
+    "mknodat",
+    "mkostemp",
+    "mkostemps",
+    "mkostempsat_np",
+    "mkpath_np",
+    "mkpathat_np",
+    "mkstemp",
+    "mkstemps",
+    "mkstempsat_np",
+    "mount",
+    "mount_setattr",
+    "move_mount",
+    "mq_getattr",
+    "mq_notify",
+    "mq_open",
+    "mq_receive",
+    "mq_send",
+    "mq_setattr",
+    "mq_timedreceive",
+    "mq_timedsend",
+    "mq_unlink",
+    "msgctl",
+    "msgget",
+    "msgrcv",
+    "msgsnd",
+    "name_to_handle_at",
+    "ntp_adjtime",
+    "open_by_handle_at",
+    "open_tree",
+    "openat2",
+    "openpty",
+    "openx_np",
+    "pidfd_getfd",
+    "pidfd_open",
+    "pidfd_send_signal",
+    "pidfd_spawn",
+    "pidfd_spawnp",
+    "pivot_root",
+    "popen",
+    "posix_fallocate",
+    "posix_openpt",
+    "posix_spawn",
+    "process_madvise",
+    "process_mrelease",
+    "process_vm_readv",
+    "process_vm_writev",
+    "ptrace",
+    "pututline",
+    "pututxline",
+    "pwritev2",
+    "pwritev64v2",
+    "quotactl",
+    "reboot",
+    "recvmmsg",
+    "remove",
+    "removefile",
+    "removexattr",
+    "renameat2",
+    "renameatx_np",
+    "renamex_np",
+    "sem_open",
+    "sem_unlink",
+    "semctl",
+    "semget",
+    "semop",
+    "semtimedop",
+    "sendfile",
+    "sendmmsg",
+    "setattrlist",
+    "setattrlistat",
+    "setdomainname",
+    "setegid",
+    "seteuid",
+    "sethostid",
+    "sethostname",
+    "setns",
+    "setpriority",
+    "setregid",
+    "setresgid",
+    "setresuid",
+    "setreuid",
+    "settimeofday",
+    "setxattr",
+    "shm_open",
+    "shm_unlink",
+    "shmat",
+    "shmctl",
+    "shmget",
+    "sigqueue",
+    "swapoff",
+    "swapon",
+    "sync_file_range",
+    "syncfs",
+    "syslog",
+    "system",
+    "tcdrain",
+    "tcflow",
+    "tcflush",
+    "tcgetpgrp",
+    "tcsendbreak",
+    "tcsetpgrp",
+    "tee",
+    "tmpfile",
+    "tmpfile64",
+    "truncate",
+    "umount",
+    "umount2",
+    "unmount",
+    "updwtmp",
+    "updwtmpx",
+    "utime",
+    "vdprintf",
+    "vhangup",
+    "vmsplice",
+    "vsyslog",
+    "wait",
+    "wait3",
+    "wait4",
+    "acl_delete_def_file",
+    "acl_set_link_np",
+    "addmntent",
+    "aio_readv",
+    "aio_writev",
+    "backtrace_symbols_fd",
+    "chmodx_np",
+    "connectx",
+    "dbm_open",
+    "dbopen",
+    "execvP",
+    "fchmodx_np",
+    "ffsctl",
+    "fmount",
+    "fsctl",
+    "lckpwdf",
+    "login",
+    "logout",
+    "mkdirx_np",
+    "mkfifox_np",
+    "mkstemp_dprotected_np",
+    "msgsys",
+    "open_dprotected_np",
+    "openat_dprotected_np",
+    "prlimit",
+    "prlimit64",
+    "proc_terminate",
+    "removefileat",
+    "revoke",
+    "sched_setaffinity",
+    "sched_setattr",
+    "sched_setparam",
+    "sched_setscheduler",
+    "semsys",
+    "setmntent",
+    "shmsys",
+    "tgkill",
+    "undelete",
+    "wordexp",
 ];
 
 /// The number a function's calls have in a recording.
@@ -272,6 +516,10 @@ fn waiting_inside<T>(name: &str, real: impl FnOnce() -> T) -> T {
         "recvfrom",
         "recvmsg",
         "sleep",
+        "system",
+        "wait",
+        "wait3",
+        "wait4",
         "waitid",
         "waitpid",
         "write",
@@ -619,7 +867,10 @@ macro_rules! wrap {
                     $outs.into_iter().collect()
                 };
                 match here() {
-                    Here::Pass => unsafe { real($($arg),*) },
+                    Here::Pass => {
+                        makes(stringify!($name), &mut [$($arg as i64),*]);
+                        unsafe { real($($arg),*) }
+                    }
                     Here::Record => {
                         let printing = printing(stringify!($name), first!($($arg),*));
                         let result = match printing {
@@ -681,7 +932,12 @@ macro_rules! wrap_variadic {
                     $outs.into_iter().collect()
                 };
                 match here() {
-                    Here::Pass => unsafe { real($($arg),*, $last) },
+                    Here::Pass => {
+                        let mut arguments = [$($arg as i64),*, $last as i64];
+                        makes(stringify!($name), &mut arguments);
+                        let [$($arg),*, _] = arguments;
+                        unsafe { real($($arg as $ty),*, $last) }
+                    }
                     Here::Record => {
                         let result = inside(|| unsafe { real($($arg),*, $last) });
                         let _outside = Outside::enter();
@@ -944,6 +1200,153 @@ wrap!(
 wrap!(ftruncate(fd: c_int, length: libc::off_t) -> c_int, |r| none(r));
 #[cfg(target_os = "linux")]
 wrap!(ftruncate64(fd: c_int, length: libc::off_t) -> c_int, |r| none(r));
+wrap!(truncate(path: *const c_char, length: libc::off_t) -> c_int, |r| none(r));
+wrap!(creat(path: *const c_char, mode: libc::mode_t) -> c_int, |r| none(r));
+wrap!(link(from: *const c_char, to: *const c_char) -> c_int, |r| none(r));
+wrap!(remove(path: *const c_char) -> c_int, |r| none(r));
+wrap!(mknod(path: *const c_char, mode: libc::mode_t, device: libc::dev_t) -> c_int, |r| none(r));
+wrap!(mknodat(dir: c_int, path: *const c_char, mode: libc::mode_t, device: libc::dev_t) -> c_int, |r| none(r));
+wrap!(mkfifoat(dir: c_int, path: *const c_char, mode: libc::mode_t) -> c_int, |r| none(r));
+wrap!(fchmodat(dir: c_int, path: *const c_char, mode: libc::mode_t, flags: c_int) -> c_int, |r| none(r));
+wrap!(
+    fchownat(dir: c_int, path: *const c_char, user: libc::uid_t, group: libc::gid_t, flags: c_int) -> c_int,
+    |r| none(r)
+);
+wrap!(lockf(fd: c_int, command: c_int, length: libc::off_t) -> c_int, |r| none(r));
+// Each writes the name it made over the pattern it was given.
+wrap!(mkstemp(pattern: *mut c_char) -> c_int, |r| [text(pattern)]);
+wrap!(mkostemp(pattern: *mut c_char, flags: c_int) -> c_int, |r| [text(pattern)]);
+wrap!(mkstemps(pattern: *mut c_char, suffix: c_int) -> c_int, |r| [text(pattern)]);
+wrap!(mkostemps(pattern: *mut c_char, suffix: c_int, flags: c_int) -> c_int, |r| [text(pattern)]);
+
+/// The names that a file system keeps with a file: what is read of them, and what is
+/// changed.
+#[cfg(target_os = "linux")]
+mod attributes {
+    use super::*;
+    wrap!(getxattr(path: *const c_char, name: *const c_char, value: *mut c_void, room: size_t) -> ssize_t,
+        |r| [filled(value, r, room)]);
+    wrap!(lgetxattr(path: *const c_char, name: *const c_char, value: *mut c_void, room: size_t) -> ssize_t,
+        |r| [filled(value, r, room)]);
+    wrap!(fgetxattr(fd: c_int, name: *const c_char, value: *mut c_void, room: size_t) -> ssize_t,
+        |r| [filled(value, r, room)]);
+    wrap!(listxattr(path: *const c_char, names: *mut c_char, room: size_t) -> ssize_t,
+        |r| [filled(names.cast(), r, room)]);
+    wrap!(llistxattr(path: *const c_char, names: *mut c_char, room: size_t) -> ssize_t,
+        |r| [filled(names.cast(), r, room)]);
+    wrap!(flistxattr(fd: c_int, names: *mut c_char, room: size_t) -> ssize_t, |r| [filled(names.cast(), r, room)]);
+    wrap!(setxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: size_t, flags: c_int)
+        -> c_int, |r| none(r));
+    wrap!(lsetxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: size_t, flags: c_int)
+        -> c_int, |r| none(r));
+    wrap!(fsetxattr(fd: c_int, name: *const c_char, value: *const c_void, size: size_t, flags: c_int) -> c_int,
+        |r| none(r));
+    wrap!(removexattr(path: *const c_char, name: *const c_char) -> c_int, |r| none(r));
+    wrap!(lremovexattr(path: *const c_char, name: *const c_char) -> c_int, |r| none(r));
+    wrap!(fremovexattr(fd: c_int, name: *const c_char) -> c_int, |r| none(r));
+}
+
+/// The same of macOS, which says where in the value too, and how to follow a link.
+#[cfg(target_os = "macos")]
+mod attributes {
+    use super::*;
+    wrap!(
+        getxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *mut c_void,
+            room: size_t,
+            from: u32,
+            options: c_int
+        ) -> ssize_t,
+        |r| [filled(value, r, room)]
+    );
+    wrap!(
+        fgetxattr(
+            fd: c_int,
+            name: *const c_char,
+            value: *mut c_void,
+            room: size_t,
+            from: u32,
+            options: c_int
+        ) -> ssize_t,
+        |r| [filled(value, r, room)]
+    );
+    wrap!(listxattr(path: *const c_char, names: *mut c_char, room: size_t, options: c_int) -> ssize_t,
+        |r| [filled(names.cast(), r, room)]);
+    wrap!(flistxattr(fd: c_int, names: *mut c_char, room: size_t, options: c_int) -> ssize_t,
+        |r| [filled(names.cast(), r, room)]);
+    wrap!(
+        setxattr(
+            path: *const c_char,
+            name: *const c_char,
+            value: *const c_void,
+            size: size_t,
+            from: u32,
+            options: c_int
+        ) -> c_int,
+        |r| none(r)
+    );
+    wrap!(
+        fsetxattr(
+            fd: c_int,
+            name: *const c_char,
+            value: *const c_void,
+            size: size_t,
+            from: u32,
+            options: c_int
+        ) -> c_int,
+        |r| none(r)
+    );
+    wrap!(removexattr(path: *const c_char, name: *const c_char, options: c_int) -> c_int, |r| none(r));
+    wrap!(fremovexattr(fd: c_int, name: *const c_char, options: c_int) -> c_int, |r| none(r));
+}
+
+/// A text of C's, with its end.
+fn text(at: *mut c_char) -> (*mut u8, usize) {
+    (at.cast(), if at.is_null() { 0 } else { (unsafe { libc::strlen(at) }) + 1 })
+}
+
+weak!("mkdtemp");
+
+/// As `mkstemp`, but it gives the pattern back.
+#[unsafe(export_name = "tondo_rr_mkdtemp")]
+pub unsafe extern "C" fn mkdtemp_wrapper(pattern: *mut c_char) -> *mut c_char {
+    unsafe extern "C" {
+        #[link_name = "tondo_real_mkdtemp"]
+        fn real(pattern: *mut c_char) -> *mut c_char;
+    }
+    const ID: u32 = id("mkdtemp");
+    match here() {
+        Here::Pass => {
+            makes("mkdtemp", &mut []);
+            unsafe { real(pattern) }
+        }
+        Here::Record => {
+            let made = inside(|| unsafe { real(pattern) });
+            record(ID, !made.is_null() as i64, &[text(pattern)]);
+            made
+        }
+        Here::Replay => match replay(ID, "mkdtemp", |_| vec![text(pattern)]) {
+            0 => std::ptr::null_mut(),
+            _ => pattern,
+        },
+    }
+}
+
+#[cfg(target_os = "linux")]
+wrap!(
+    renameat2(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_uint) -> c_int,
+    |r| none(r)
+);
+#[cfg(target_os = "linux")]
+wrap!(fallocate(fd: c_int, mode: c_int, offset: libc::off_t, length: libc::off_t) -> c_int, |r| none(r));
+#[cfg(target_os = "linux")]
+wrap!(posix_fallocate(fd: c_int, offset: libc::off_t, length: libc::off_t) -> c_int, |r| none(r));
+#[cfg(target_os = "linux")]
+wrap!(syncfs(fd: c_int) -> c_int, |r| none(r));
+#[cfg(target_os = "linux")]
+wrap!(sync_file_range(fd: c_int, offset: libc::off_t, length: libc::off_t, flags: c_uint) -> c_int, |r| none(r));
 wrap!(fsync(fd: c_int) -> c_int, |r| none(r));
 #[cfg(target_os = "linux")]
 wrap!(fdatasync(fd: c_int) -> c_int, |r| none(r));
@@ -956,6 +1359,11 @@ wrap!(
 );
 wrap!(futimens(fd: c_int, times: *const libc::timespec) -> c_int, |r| none(r));
 wrap!(utimes(path: *const c_char, times: *const libc::timeval) -> c_int, |r| none(r));
+wrap!(lutimes(path: *const c_char, times: *const libc::timeval) -> c_int, |r| none(r));
+wrap!(futimes(fd: c_int, times: *const libc::timeval) -> c_int, |r| none(r));
+wrap!(utime(path: *const c_char, times: *const libc::utimbuf) -> c_int, |r| none(r));
+#[cfg(target_os = "linux")]
+wrap!(futimesat(dir: c_int, path: *const c_char, times: *const libc::timeval) -> c_int, |r| none(r));
 wrap!(dup(fd: c_int) -> c_int, |r| {
     duplicated(fd, r);
     none(r)
@@ -964,6 +1372,13 @@ wrap!(dup2(from: c_int, to: c_int) -> c_int, |r| {
     duplicated(from, r);
     none(r)
 });
+#[cfg(target_os = "linux")]
+wrap!(dup3(from: c_int, to: c_int, flags: c_int) -> c_int, |r| {
+    duplicated(from, r);
+    none(r)
+});
+#[cfg(target_os = "linux")]
+wrap!(close_range(first: c_uint, last: c_uint, flags: c_int) -> c_int, |r| none(r));
 /// What a question about a lock of a file writes: the lock that is in its way, or
 /// that none is, which SQLite asks before it opens the index of a WAL.
 fn held_lock(command: c_int, argument: usize, result: i64) -> Option<(*mut u8, usize)> {
@@ -1265,6 +1680,7 @@ macro_rules! wrap_map {
                 fd: c_int,
                 offset: libc::off_t,
             ) -> *mut c_void {
+                let flags = if here() == Here::Pass { unshared(flags, fd) } else { flags };
                 map(stringify!($name), place, length, protection, flags, fd, offset, || unsafe {
                     real(place, length, protection, flags, fd, offset)
                 })
@@ -1291,6 +1707,12 @@ wrap_variadic!("x2", ioctl(fd: c_int, request: c_ulong; argument: *mut c_void) -
 )]);
 wrap!(tcgetattr(fd: c_int, out: *mut libc::termios) -> c_int, |r| [of(out)]);
 wrap!(tcsetattr(fd: c_int, when: c_int, settings: *const libc::termios) -> c_int, |r| none(r));
+wrap!(tcdrain(fd: c_int) -> c_int, |r| none(r));
+wrap!(tcflow(fd: c_int, action: c_int) -> c_int, |r| none(r));
+wrap!(tcflush(fd: c_int, queue: c_int) -> c_int, |r| none(r));
+wrap!(tcsendbreak(fd: c_int, length: c_int) -> c_int, |r| none(r));
+wrap!(tcgetpgrp(fd: c_int) -> libc::pid_t, |r| none(r));
+wrap!(tcsetpgrp(fd: c_int, group: libc::pid_t) -> c_int, |r| none(r));
 wrap!(pipe(fds: *mut [c_int; 2]) -> c_int, |r| [of(fds)]);
 #[cfg(target_os = "linux")]
 wrap!(pipe2(fds: *mut [c_int; 2], flags: c_int) -> c_int, |r| [of(fds)]);
@@ -1351,6 +1773,9 @@ weak!(
     "execve",
     "execvp",
     "fexecve",
+    "execvpe",
+    "execveat",
+    "clone",
     "syscall",
     "getcwd",
     "realpath",
@@ -1363,6 +1788,9 @@ weak!(
     "pthread_create",
     "epoll_wait"
 );
+
+/// The process's ID in the run, once a replay gave it to the program.
+static ITS_PID: AtomicI32 = AtomicI32::new(0);
 
 /// The process's ID; the first call says the linker gave the program
 /// these wrappers.
@@ -1380,7 +1808,11 @@ pub unsafe extern "C" fn getpid_wrapper() -> libc::pid_t {
             record(id("getpid"), pid as i64, &[]);
             pid
         }
-        Here::Replay => replay(id("getpid"), "getpid", none_vec) as libc::pid_t,
+        Here::Replay => {
+            let pid = replay(id("getpid"), "getpid", none_vec) as libc::pid_t;
+            ITS_PID.store(pid, Ordering::Relaxed);
+            pid
+        }
     }
 }
 wrap!(getppid() -> libc::pid_t, |r| none(r));
@@ -1388,12 +1820,38 @@ wrap!(getuid() -> libc::uid_t, |r| none(r));
 wrap!(geteuid() -> libc::uid_t, |r| none(r));
 wrap!(kill(pid: libc::pid_t, signal: c_int) -> c_int, |r| none(r));
 wrap!(killpg(group: libc::pid_t, signal: c_int) -> c_int, |r| none(r));
+#[cfg(target_os = "linux")]
+wrap!(sigqueue(pid: libc::pid_t, signal: c_int, value: *mut c_void) -> c_int, |r| none(r));
+#[cfg(target_os = "linux")]
+wrap!(pidfd_open(pid: libc::pid_t, flags: c_uint) -> c_int, |r| none(r));
+#[cfg(target_os = "linux")]
+wrap!(pidfd_getfd(pidfd: c_int, fd: c_int, flags: c_uint) -> c_int, |r| none(r));
+#[cfg(target_os = "linux")]
+wrap!(pidfd_send_signal(pidfd: c_int, signal: c_int, info: *mut libc::siginfo_t, flags: c_uint) -> c_int, |r| none(r));
 wrap!(setsid() -> libc::pid_t, |r| none(r));
 wrap!(setpgid(pid: libc::pid_t, group: libc::pid_t) -> c_int, |r| none(r));
 wrap!(waitpid(pid: libc::pid_t, status: *mut c_int, options: c_int) -> libc::pid_t, |r| [of(status)]);
+wrap!(wait(status: *mut c_int) -> libc::pid_t, |r| [of(status)]);
+wrap!(wait3(status: *mut c_int, options: c_int, used: *mut libc::rusage) -> libc::pid_t, |r| [of(status), of(used)]);
+wrap!(
+    wait4(pid: libc::pid_t, status: *mut c_int, options: c_int, used: *mut libc::rusage) -> libc::pid_t,
+    |r| [of(status), of(used)]
+);
+wrap!(system(command: *const c_char) -> c_int, |r| none(r));
 wrap!(
     waitid(kind: libc::idtype_t, id: libc::id_t, info: *mut libc::siginfo_t, options: c_int) -> c_int,
     |r| [of(info)]
+);
+wrap!(
+    posix_spawn(
+        pid: *mut libc::pid_t,
+        path: *const c_char,
+        actions: *const libc::posix_spawn_file_actions_t,
+        attributes: *const libc::posix_spawnattr_t,
+        argv: *const *mut c_char,
+        envp: *const *mut c_char
+    ) -> c_int,
+    |r| [of(pid)]
 );
 wrap!(
     posix_spawnp(
@@ -1406,6 +1864,30 @@ wrap!(
     ) -> c_int,
     |r| [of(pid)]
 );
+#[cfg(target_os = "linux")]
+wrap!(
+    pidfd_spawn(
+        pidfd: *mut c_int,
+        path: *const c_char,
+        actions: *const libc::posix_spawn_file_actions_t,
+        attributes: *const libc::posix_spawnattr_t,
+        argv: *const *mut c_char,
+        envp: *const *mut c_char
+    ) -> c_int,
+    |r| [of(pidfd)]
+);
+#[cfg(target_os = "linux")]
+wrap!(
+    pidfd_spawnp(
+        pidfd: *mut c_int,
+        file: *const c_char,
+        actions: *const libc::posix_spawn_file_actions_t,
+        attributes: *const libc::posix_spawnattr_t,
+        argv: *const *mut c_char,
+        envp: *const *mut c_char
+    ) -> c_int,
+    |r| [of(pidfd)]
+);
 
 /// A child the program forks is not the program: it records nothing.
 #[unsafe(export_name = "tondo_rr_fork")]
@@ -1414,11 +1896,32 @@ pub unsafe extern "C" fn fork_wrapper() -> libc::pid_t {
         #[link_name = "tondo_real_fork"]
         fn real() -> libc::pid_t;
     }
+    forked(|| unsafe { real() })
+}
+
+#[cfg(target_os = "linux")]
+weak!("_Fork");
+
+/// `fork` with none of what C asked to run at one.
+#[cfg(target_os = "linux")]
+#[unsafe(export_name = "tondo_rr__Fork")]
+pub unsafe extern "C" fn bare_fork_wrapper() -> libc::pid_t {
+    unsafe extern "C" {
+        #[link_name = "tondo_real__Fork"]
+        fn real() -> libc::pid_t;
+    }
+    forked(|| unsafe { real() })
+}
+
+fn forked(real: impl FnOnce() -> libc::pid_t) -> libc::pid_t {
     const ID: u32 = id("fork");
     match here() {
-        Here::Pass => unsafe { real() },
+        Here::Pass => {
+            makes("fork", &mut []);
+            real()
+        }
         Here::Record => {
-            let pid = inside(|| unsafe { real() });
+            let pid = inside(real);
             if pid == 0 {
                 set_program(false);
                 MODE.store(OFF, Ordering::Relaxed);
@@ -1437,6 +1940,48 @@ pub unsafe extern "C" fn fork_wrapper() -> libc::pid_t {
 #[unsafe(export_name = "tondo_rr_vfork")]
 pub unsafe extern "C" fn vfork_wrapper() -> libc::pid_t {
     unsafe { fork_wrapper() }
+}
+
+/// A child, or a thread of the program's own making, which no recording has. The
+/// child's calls are not recorded: it has this thread's word that they are within a
+/// call, in its own memory or, where it shares it, as its parent waits.
+#[cfg(target_os = "linux")]
+#[unsafe(export_name = "tondo_rr_clone")]
+pub unsafe extern "C" fn clone_wrapper(
+    start: extern "C" fn(*mut c_void) -> c_int,
+    stack: *mut c_void,
+    flags: c_int,
+    argument: *mut c_void,
+    parent: *mut libc::pid_t,
+    locals: *mut c_void,
+    child: *mut libc::pid_t,
+) -> c_int {
+    unsafe extern "C" {
+        #[link_name = "tondo_real_clone"]
+        fn real(
+            start: extern "C" fn(*mut c_void) -> c_int,
+            stack: *mut c_void,
+            flags: c_int,
+            argument: *mut c_void,
+            ...
+        ) -> c_int;
+    }
+    const ID: u32 = id("clone");
+    let real = || unsafe { real(start, stack, flags, argument, parent, locals, child) };
+    let tells = if flags & libc::CLONE_PARENT_SETTID != 0 { parent } else { std::ptr::null_mut() };
+    match here() {
+        _ if flags & libc::CLONE_THREAD != 0 => real(),
+        Here::Pass => {
+            makes("clone", &mut []);
+            real()
+        }
+        Here::Record => {
+            let pid = inside(real);
+            record(ID, pid as i64, &[of(tells)]);
+            pid
+        }
+        Here::Replay => replay(ID, "clone", |_| vec![of(tells)]) as c_int,
+    }
 }
 
 /// The calls that make the program another, each its function's and what it makes of
@@ -1462,6 +2007,14 @@ becomes! {
 #[cfg(target_os = "linux")]
 becomes! {
     fexecve(fd: c_int, arguments: *const *const c_char, environment: *const *const c_char);
+    execvpe(program: *const c_char, arguments: *const *const c_char, environment: *const *const c_char);
+    execveat(
+        dir: c_int,
+        path: *const c_char,
+        arguments: *const *const c_char,
+        environment: *const *const c_char,
+        flags: c_int
+    );
 }
 
 /// A program that becomes another takes with it the memory its last calls wait in,
@@ -1472,10 +2025,14 @@ fn becomes(id: u32, name: &str, real: impl FnOnce() -> c_int) -> c_int {
     // The child of a static C library's `posix_spawn` calls this with the program's
     // memory: the lock it took would stay taken.
     if inside(|| unsafe { libc::getpid() }) != PROCESS.load(Ordering::Relaxed) {
+        makes(name, &mut []);
         return real();
     }
     match here() {
-        Here::Pass => real(),
+        Here::Pass => {
+            makes(name, &mut []);
+            real()
+        }
         Here::Record => {
             // Held until then, so that no other thread is writing the file.
             let mut log = log();
@@ -1533,7 +2090,7 @@ pub unsafe extern "C" fn syscall_wrapper(
 ) -> c_long {
     unsafe extern "C" {
         #[link_name = "tondo_real_syscall"]
-        fn real(number: c_long, ...) -> c_long;
+        fn made(number: c_long, ...) -> c_long;
     }
     let passed = matches!(
         number,
@@ -1551,7 +2108,8 @@ pub unsafe extern "C" fn syscall_wrapper(
             | libc::SYS_rt_sigaction
             | libc::SYS_sigaltstack
     );
-    let real = || unsafe { real(number, a, b, c, d, e, f) };
+    let d = if number == libc::SYS_mmap { unshared(d as c_int, e as c_int) as usize } else { d };
+    let real = || unsafe { made(number, a, b, c, d, e, f) };
     let here = if passed { Here::Pass } else { here() };
     let id = id("syscall") ^ number as u32;
     let outs = |result: i64| -> Vec<(*mut u8, usize)> {
@@ -1565,7 +2123,15 @@ pub unsafe extern "C" fn syscall_wrapper(
         }
     };
     match here {
-        Here::Pass => real(),
+        Here::Pass => {
+            // This process's own number is in the place of the run's.
+            let mut arguments = [a, b, c, d, e, f];
+            if !passed {
+                makes_numbered(number, &mut arguments);
+            }
+            let [a, b, c, d, e, f] = arguments;
+            unsafe { made(number, a, b, c, d, e, f) }
+        }
         Here::Record => {
             let result = inside(real);
             let _outside = Outside::enter();
@@ -1746,6 +2312,14 @@ wrap!(mkfifo(path: *const c_char, mode: libc::mode_t) -> c_int, |r| none(r));
 wrap!(pathconf(path: *const c_char, name: c_int) -> c_long, |r| none(r));
 wrap!(setuid(user: libc::uid_t) -> c_int, |r| none(r));
 wrap!(setgid(group: libc::gid_t) -> c_int, |r| none(r));
+wrap!(seteuid(user: libc::uid_t) -> c_int, |r| none(r));
+wrap!(setegid(group: libc::gid_t) -> c_int, |r| none(r));
+wrap!(setreuid(real_one: libc::uid_t, user: libc::uid_t) -> c_int, |r| none(r));
+wrap!(setregid(real_one: libc::gid_t, group: libc::gid_t) -> c_int, |r| none(r));
+#[cfg(target_os = "linux")]
+wrap!(setresuid(real_one: libc::uid_t, user: libc::uid_t, saved: libc::uid_t) -> c_int, |r| none(r));
+#[cfg(target_os = "linux")]
+wrap!(setresgid(real_one: libc::gid_t, group: libc::gid_t, saved: libc::gid_t) -> c_int, |r| none(r));
 wrap!(setgroups(count: size_t, groups: *const libc::gid_t) -> c_int, |r| none(r));
 
 weak!("getpwuid_r");
@@ -2224,6 +2798,196 @@ same! {
     preadv64(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t) -> ssize_t = preadv;
     pwritev64(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t) -> ssize_t = pwritev;
     statvfs64(path: *const c_char, out: *mut libc::statvfs) -> c_int = statvfs;
+    creat64(path: *const c_char, mode: libc::mode_t) -> c_int = creat;
+    truncate64(path: *const c_char, length: libc::off_t) -> c_int = truncate;
+    fallocate64(fd: c_int, mode: c_int, offset: libc::off_t, length: libc::off_t) -> c_int = fallocate;
+    posix_fallocate64(fd: c_int, offset: libc::off_t, length: libc::off_t) -> c_int = posix_fallocate;
+    lockf64(fd: c_int, command: c_int, length: libc::off_t) -> c_int = lockf;
+    mkstemp64(pattern: *mut c_char) -> c_int = mkstemp;
+    mkostemp64(pattern: *mut c_char, flags: c_int) -> c_int = mkostemp;
+    mkstemps64(pattern: *mut c_char, suffix: c_int) -> c_int = mkstemps;
+    mkostemps64(pattern: *mut c_char, suffix: c_int, flags: c_int) -> c_int = mkostemps;
+}
+
+/// The calls that act on the world and that no recording has: files changed past the
+/// calls it has, other programs, other processes, the system. The run makes each, and
+/// notes it; a replay ends there and says which it is, as it must make none.
+macro_rules! left_out {
+    ($($name:ident)*) => {$(
+        weak!(stringify!($name));
+        #[allow(non_snake_case)]
+        #[unsafe(naked)]
+        #[unsafe(export_name = concat!("tondo_rr_", stringify!($name)))]
+        pub unsafe extern "C" fn $name() {
+            // Its arguments stay as they came, as many as they are and of any type,
+            // for the function itself.
+            #[cfg(target_arch = "x86_64")]
+            std::arch::naked_asm!(
+                "push rbp",
+                "mov rbp, rsp",
+                "mov r11d, {id}",
+                "call {notes}",
+                "pop rbp",
+                #[cfg(target_os = "linux")]
+                concat!("jmp tondo_real_", stringify!($name), "@PLT"),
+                #[cfg(target_os = "macos")]
+                concat!("jmp _tondo_real_", stringify!($name)),
+                id = const id(stringify!($name)),
+                notes = sym notes,
+            );
+            #[cfg(target_arch = "aarch64")]
+            std::arch::naked_asm!(
+                "stp x29, x30, [sp, #-16]!",
+                "mov x29, sp",
+                "movz w16, #{low}",
+                "movk w16, #{high}, lsl #16",
+                "bl {notes}",
+                "ldp x29, x30, [sp], #16",
+                #[cfg(target_os = "linux")]
+                concat!("b tondo_real_", stringify!($name)),
+                #[cfg(target_os = "macos")]
+                concat!("b _tondo_real_", stringify!($name)),
+                low = const id(stringify!($name)) & 0xffff,
+                high = const id(stringify!($name)) >> 16,
+                notes = sym notes,
+            );
+        }
+    )*};
+}
+
+/// `left_noted` for the call whose number is in `r11` or `x16`, with its arguments kept.
+#[unsafe(naked)]
+unsafe extern "C" fn notes() {
+    #[cfg(target_arch = "x86_64")]
+    std::arch::naked_asm!(
+        "push rbp",
+        "mov rbp, rsp",
+        "push rax",
+        "push r9",
+        "push r8",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "sub rsp, 136",
+        "movups [rsp], xmm0",
+        "movups [rsp + 16], xmm1",
+        "movups [rsp + 32], xmm2",
+        "movups [rsp + 48], xmm3",
+        "movups [rsp + 64], xmm4",
+        "movups [rsp + 80], xmm5",
+        "movups [rsp + 96], xmm6",
+        "movups [rsp + 112], xmm7",
+        "mov edi, r11d",
+        "lea rsi, [rsp + 136]",
+        "call {noted}",
+        "movups xmm0, [rsp]",
+        "movups xmm1, [rsp + 16]",
+        "movups xmm2, [rsp + 32]",
+        "movups xmm3, [rsp + 48]",
+        "movups xmm4, [rsp + 64]",
+        "movups xmm5, [rsp + 80]",
+        "movups xmm6, [rsp + 96]",
+        "movups xmm7, [rsp + 112]",
+        "add rsp, 136",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop r8",
+        "pop r9",
+        "pop rax",
+        "pop rbp",
+        "ret",
+        noted = sym left_noted,
+    );
+    #[cfg(target_arch = "aarch64")]
+    std::arch::naked_asm!(
+        "stp x29, x30, [sp, #-16]!",
+        "mov x29, sp",
+        "sub sp, sp, #208",
+        "stp x0, x1, [sp]",
+        "stp x2, x3, [sp, #16]",
+        "stp x4, x5, [sp, #32]",
+        "stp x6, x7, [sp, #48]",
+        "str x8, [sp, #64]",
+        "stp q0, q1, [sp, #80]",
+        "stp q2, q3, [sp, #112]",
+        "stp q4, q5, [sp, #144]",
+        "stp q6, q7, [sp, #176]",
+        "mov w0, w16",
+        "mov x1, sp",
+        "bl {noted}",
+        "ldp q0, q1, [sp, #80]",
+        "ldp q2, q3, [sp, #112]",
+        "ldp q4, q5, [sp, #144]",
+        "ldp q6, q7, [sp, #176]",
+        "ldp x0, x1, [sp]",
+        "ldp x2, x3, [sp, #16]",
+        "ldp x4, x5, [sp, #32]",
+        "ldp x6, x7, [sp, #48]",
+        "ldr x8, [sp, #64]",
+        "add sp, sp, #208",
+        "ldp x29, x30, [sp], #16",
+        "ret",
+        noted = sym left_noted,
+    );
+}
+
+/// A call of a function that no recording has, by its number and its first arguments.
+unsafe extern "C" fn left_noted(id: u32, arguments: *mut usize) {
+    let Some(&name) = NAMES.iter().find(|name| self::id(name) == id) else { return };
+    // Those that go in registers, as every one that is read here does.
+    let arguments = unsafe { std::slice::from_raw_parts_mut(arguments, 6) };
+    let here = here();
+    if here == Here::Pass {
+        return left_makes(name, arguments);
+    }
+    let error = unsafe { *errno() };
+    let acts = inside(|| left_acts(name, arguments));
+    unsafe { *errno() = error };
+    if !acts {
+        return;
+    }
+    if here == Here::Replay {
+        replay(id, name, none_vec);
+        ended(&format!("the program calls `{name}`, which a recording does not have"));
+    }
+    record(id, 0, &[]);
+    // The program may be another after it, with the memory its last calls wait in.
+    if name.starts_with("exec") {
+        store(true);
+        unsafe { *errno() = error };
+    }
+}
+
+left_out! {
+    acct adjtime aio_fsync aio_read aio_write backtrace_symbols_fd clock_settime daemon dprintf execl execle execlp fdopen
+    fopen forkpty freopen initgroups lio_listio
+    login login_tty logout logwtmp mount msgctl msgget msgrcv msgsnd openpty popen posix_openpt ptrace pututxline
+    quotactl reboot sem_open sem_unlink semctl semget semop sethostname setpriority
+    settimeofday shm_open shm_unlink shmat shmctl shmget syslog tmpfile vdprintf vsyslog wordexp
+}
+#[cfg(target_os = "linux")]
+left_out! {
+    __dprintf_chk __mq_open_2 __syslog_chk __vdprintf_chk __vsyslog_chk addmntent adjtimex aio_fsync64 aio_read64
+    aio_write64 clock_adjtime closefrom delete_module fanotify_init fanotify_mark fopen64 freopen64
+    fsconfig fsmount fsopen fspick getpt init_module klogctl lckpwdf lio_listio64
+     mount_setattr move_mount mq_getattr mq_notify mq_open mq_receive mq_send
+    mq_setattr mq_timedreceive mq_timedsend mq_unlink name_to_handle_at ntp_adjtime open_by_handle_at
+    open_tree openat2 pivot_root process_madvise process_mrelease process_vm_readv process_vm_writev
+    prlimit prlimit64
+    pututline pwritev2 pwritev64v2 recvmmsg sched_setaffinity
+    sched_setattr sched_setparam sched_setscheduler semtimedop sendmmsg setdomainname sethostid setmntent setns swapoff
+    swapon tee tgkill tmpfile64 umount umount2 updwtmp updwtmpx vhangup vmsplice
+}
+#[cfg(target_os = "macos")]
+left_out! {
+    acl_delete_def_file acl_set_fd acl_set_file acl_set_link_np aio_readv aio_writev chmodx_np connectx
+    dbm_open dbopen exchangedata execvP fchmodx_np ffsctl fmount fremovefile fsctl mkdirx_np mkdtempat_np
+    mkfifox_np mkostempsat_np mkpath_np mkpathat_np mkstemp_dprotected_np mkstempsat_np msgsys
+    open_dprotected_np openat_dprotected_np openx_np proc_terminate removefile removefileat revoke semsys
+    sendfile setattrlist setattrlistat shmsys undelete unmount
 }
 
 // macOS's own calls.
@@ -2292,7 +3056,28 @@ wrap!(confstr(name: c_int, buf: *mut c_char, length: size_t) -> size_t, |r| [(
 #[cfg(target_os = "macos")]
 wrap!(statfs(path: *const c_char, out: *mut libc::statfs) -> c_int, |r| [of(out)]);
 #[cfg(target_os = "macos")]
-wrap!(futimes(fd: c_int, times: *const libc::timeval) -> c_int, |r| none(r));
+wrap!(chflags(path: *const c_char, flags: c_uint) -> c_int, |r| none(r));
+#[cfg(target_os = "macos")]
+wrap!(lchflags(path: *const c_char, flags: c_uint) -> c_int, |r| none(r));
+#[cfg(target_os = "macos")]
+wrap!(fchflags(fd: c_int, flags: c_uint) -> c_int, |r| none(r));
+wrap!(lchmod(path: *const c_char, mode: libc::mode_t) -> c_int, |r| none(r));
+#[cfg(target_os = "macos")]
+wrap!(renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int, |r| none(r));
+#[cfg(target_os = "macos")]
+wrap!(
+    renameatx_np(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_uint) -> c_int,
+    |r| none(r)
+);
+#[cfg(target_os = "macos")]
+wrap!(clonefile(from: *const c_char, to: *const c_char, flags: u32) -> c_int, |r| none(r));
+#[cfg(target_os = "macos")]
+wrap!(
+    clonefileat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: u32) -> c_int,
+    |r| none(r)
+);
+#[cfg(target_os = "macos")]
+wrap!(copyfile(from: *const c_char, to: *const c_char, state: *mut c_void, flags: u32) -> c_int, |r| none(r));
 #[cfg(target_os = "macos")]
 wrap!(
     fsetattrlist(fd: c_int, list: *mut c_void, buffer: *mut c_void, size: size_t, options: c_ulong) -> c_int,

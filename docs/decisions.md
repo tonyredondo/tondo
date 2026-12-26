@@ -12566,6 +12566,78 @@ not change. `preadv64`, `pwritev64` and `statvfs64`, which a file's offset of
 the glibc it runs on for the checked name of every recorded call, so a new one
 fails there. musl has none, and macOS only those of strings.
 
+## A replay acts on nothing, and ends at what it does not have
+
+A replay made again every call of C that the recorder did not know. `creat` and
+`truncate` cut the files they named, `posix_spawn` and `system` ran their
+commands a second time, and `wait` found no child; the specification says that a
+replay touches nothing. The recorder now takes what acts on files by path, on children
+and on other processes, each as the calls it had: `truncate`, `link`, `mkstemp`,
+`fchmodat`, `posix_spawn`, `system`, `wait4`, `sigqueue` and the like.
+
+What is not of that shape, as `popen`, `aio_write`, `shm_open`, `mount`, `execl` or
+`ptrace`, is named in a list of its own. The run makes the call and notes it. The
+replay stops before it and says "the program calls `popen`, which a recording does not
+have", as one that goes on without it would be of another run, and one that makes it
+would act. The stub that notes it keeps every register, so it needs no signature and
+takes a call of any number of arguments. C's streams that write are in the list by
+their mode, and `dprintf` by its descriptor, as what goes to the standard output shows
+in a replay.
+
+A test asks the glibc it runs on for each call of the kernel that it gives by name, and
+holds it to be recorded, in the list, or named with why neither is needed. On macOS a
+function has names by what the headers were asked for, as `fopen$DARWIN_EXTSN`: the
+linker gives the wrapper for each, and for the plain `close` on x86-64, which only Rust's
+name for it had. glibc's library has names of its own for many, as `__open`, `__libc_fork`
+and `_IO_popen`, which a program may call: the linker gives the wrapper for them too, only
+where the program takes them from that library, as musl has other functions by such names;
+a test asks the glibc it runs on for them.
+
+C also runs where no recording has its calls: before the program starts, in a constructor;
+on threads of its own; and after the program ended, in a destructor or a handler of `exit`.
+A replay runs it again there, as it did, and it goes on while it computes, prints, reads,
+or writes to a pipe of its own, to `/dev/null` or where the program prints. Any other call
+there ends the replay before it is made, with the same words and where it comes from: "the
+program calls `open`, which a recording does not have from a thread of C's". The runtime
+has the list of the calls that touch nothing outside the process, and not of those that
+act: a list of what acts lacks one until somebody loses a file, and one of what does not
+lacks a call that a program needs until its replay ends and names it. So a lock on a file,
+a socket bound to an address or a change of the terminal ends the replay there too. A call
+by its number, with `syscall`, goes by the same list, and one with no name in it is told
+as `syscall(9999)`. A constructor runs before the runtime, and knows a replay by its
+environment. Where the recording itself says how the run ended, as by a signal, such a
+call in a handler of `exit` ends the replay with that status and says nothing, as all that
+was recorded was given. Recording these calls instead was not chosen: a recording has one
+order, which is the program's, and theirs falls anywhere in it.
+
+A file may be open to write there, as many a library opens what it only reads, and
+`write` ends the replay. C's own streams write inside the C library, where the recorder
+sees nothing, to a descriptor that by then may be another file. So a file that C opens
+there to write is open only to read in a replay, whatever descriptor it gets, and
+nothing can write to it. The replay also ends, with its words, where C puts such a file
+in the place of the standard input, output or error, or of another open descriptor. To
+end it at that alone was not enough: a stream whose descriptor C closed writes to the
+next file that takes its number. C that asks with `fcntl` for the flags of the file
+sees that it is one to read.
+
+What C stores in the memory of a file makes no call, so in a replay `mmap` gives a
+mapping of its own where the program asks for one that others share: C reads there what
+it stored, and the file, and any other map of it, stays as it is. What the program's
+own thread maps is in the recording ("A recording keeps the files that a program
+maps"). A child is the program's by `fork` or `_Fork`, which a recording has; one that
+C makes past the recorder, as with musl's `__clone`, ends at its first call that is not
+in the list.
+
+`tgkill`, `prlimit`, `setpriority` and `sched_setaffinity` and its like are of the
+process itself most often, and a replay makes them on itself, with its own number where
+the program gives the one of its run, which may be another process's by now. On another
+process they end the replay. An attribute of a file is read and changed as the rest of it
+is, by the recording.
+
+What no wrapper sees is still made again: a function that C finds by itself with `dlsym`,
+what a shared library calls, and a call of the system that C makes with an instruction of
+its own. A pipe that the replay was started with is taken for one of its own.
+
 ## A live process's manifest is known by when it started
 
 Once a patch went in, the toolchain kept the process's manifest as
@@ -17539,10 +17611,11 @@ does not count while a write that the recording gave is still to be shown.
 - A thread of C may call the program as it ends, once the recording is written.
   Its replay came to the end of the recording there, and said so and ended with
   70 when it was sooner than `main`'s end. What such a thread does once `main`
-  ended and the recording has nothing left is done in the replay for real, as
-  in the run. It does not wait there for the process to end: it may hold the
-  output's lock, which that end waits for. So is what the handlers of `exit`
-  that come after the runtime's do.
+  ended and the recording has nothing left is done in the replay too, as in the
+  run, unless it acts on the world, which ends the replay ("A replay acts on
+  nothing, and ends at what it does not have"). It does not wait there for the
+  process to end: it may hold the output's lock, which that end waits for. So is
+  what the handlers of `exit` that come after the runtime's do.
 - The format has one more kind of entry and the same mark at its start. A
   recording holds its own program, whose runtime reads it, so one of before
   replays as it did, with no error, and nothing reads the new entry with an

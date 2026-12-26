@@ -227,6 +227,7 @@ pub(crate) fn at_exit(function: extern "C" fn(*mut u8)) {
         fn __cxa_atexit(function: extern "C" fn(*mut u8), argument: *mut u8, image: *mut u8) -> i32;
     }
     extern "C" fn once(entry: *mut u8) {
+        let _outside = replay::Outside::as_it_ends();
         let entry = unsafe { &*(entry as *const AtExit) };
         if !entry.done.swap(true, Ordering::AcqRel) {
             (entry.function)(std::ptr::null_mut());

@@ -520,6 +520,7 @@ pub(crate) fn on() -> bool {
 /// what the program writes from the probe `tick` on. The thread that watches
 /// for the end stayed in the other.
 pub(crate) fn goes_on_from(tick: u64) {
+    // The checkpoint made another copy of itself for it.
     is_the_program();
     SHOWN_FROM.store(tick, Ordering::Relaxed);
     if replaying() && END_AT.load(Ordering::Relaxed) != u64::MAX {
@@ -670,8 +671,9 @@ fn end_as_the_run() -> ! {
     // return, and another call of it would wait for that one.
     let _ = crate::tasks::try_spawn_thread(Some(64 * 1024), || ends_already(SOON * 5));
     // As `stop_for_good` ends.
-    ends_with_its_status();
-    unsafe { libc::exit(END_STATUS.load(Ordering::Relaxed)) }
+    let status = END_STATUS.load(Ordering::Relaxed);
+    ends_with_its_status(status);
+    unsafe { libc::exit(status) }
 }
 
 /// Another thread ends the program, with `END_STATUS`: it does in a moment,
@@ -685,11 +687,31 @@ pub(crate) fn ends_already(after: std::time::Duration) -> ! {
 }
 
 /// The thread that calls `exit` with the status the process is to have,
-/// whatever the recording says (`finishes`).
+/// whatever the recording says (`finishes`), and that status.
 static ENDER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static ENDS_WITH: AtomicI32 = AtomicI32::new(0);
+/// The thread that runs what is left of `exit` once a replay's program ended by itself.
+static FINISHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Whether this process is to replay a run, once the runtime reads what is asked of it: 1,
+/// or 2 where it is not. Before that only C's constructors ran.
+#[cfg_attr(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))), allow(dead_code))]
+static TO_REPLAY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-pub(crate) fn ends_with_its_status() {
+/// This thread calls `exit` with `status` next.
+pub(crate) fn ends_with_its_status(status: i32) {
+    ENDS_WITH.store(status, Ordering::Relaxed);
     ENDER.store(crate::tasks::this_thread(), Ordering::SeqCst);
+    only_c_is_left();
+}
+
+/// From here on a replay's thread runs C's handlers of `exit`, whose calls no recording
+/// has: they are neither the program's nor the runtime's, which marks its own
+/// (`Outside::as_it_ends`).
+fn only_c_is_left() {
+    if replaying() {
+        set_program(false);
+        set_inside(false);
+    }
 }
 
 /// The process ends, the handlers of `exit` run. Unless `ENDER` ends it, the
@@ -709,7 +731,8 @@ extern "C" fn finishes(_: *mut u8) {
         if END_AT.load(Ordering::Relaxed) != u64::MAX {
             unsafe { libc::_exit(END_STATUS.load(Ordering::Relaxed)) }
         }
-        set_inside(true);
+        FINISHES.store(crate::tasks::this_thread(), Ordering::SeqCst);
+        only_c_is_left();
         return;
     }
     let Some(mut log) = log_at_the_end() else { return };
@@ -931,6 +954,13 @@ impl Outside {
     pub(crate) fn enter() -> Outside {
         Outside(on().then(|| set_inside(true)))
     }
+
+    /// For what the runtime does in `exit`, once a replay runs C's handlers there too.
+    pub(crate) fn as_it_ends() -> Outside {
+        let me = crate::tasks::this_thread();
+        let ends = replaying() && [&ENDER, &FINISHES].iter().any(|ends| ends.load(Ordering::SeqCst) == me);
+        Outside(ends.then(|| set_inside(true)))
+    }
 }
 
 impl Drop for Outside {
@@ -950,8 +980,8 @@ pub(crate) fn clock() -> std::time::Instant {
 }
 
 /// Says that this process is the one that records or replays: the program's, or a copy
-/// of it that goes on in its place.
-fn is_the_program() {
+/// of it that may go on in its place.
+pub(crate) fn is_the_program() {
     let was = set_inside(true);
     PROCESS.store(unsafe { libc::getpid() }, Ordering::Relaxed);
     set_inside(was);
@@ -961,6 +991,10 @@ fn is_the_program() {
 /// to, or the recording to replay. Gives whether either is on.
 pub(crate) fn start() -> bool {
     let config = super::config::config();
+    TO_REPLAY.store(if config.replay.is_some() { 1 } else { 2 }, Ordering::SeqCst);
+    // What this thread does until the program starts is the runtime's own: a thread that a
+    // constructor started may act meanwhile, and is told by it.
+    let was = set_inside(config.replay.is_some());
     let asked = config.record.is_some() || config.replay.is_some();
     if asked && !cfg!(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))) {
         super::runtime_fault("a run is recorded and replayed on Linux and macOS");
@@ -1032,6 +1066,7 @@ pub(crate) fn start() -> bool {
         // no call, of a run killed as it started, ends once its debugger is
         // there to say so.
         if !(replaying() && log().recorded.is_empty()) {
+            set_inside(false);
             set_program(true);
             NUMBER.set(1);
             set_holds(true);
@@ -1039,6 +1074,10 @@ pub(crate) fn start() -> bool {
             set_holds(false);
             set_program(false);
         }
+        // What the runtime does until `begin` is its own.
+        set_inside(true);
+    } else {
+        set_inside(was);
     }
     on()
 }
@@ -1053,6 +1092,7 @@ pub(crate) fn begin() {
         if replaying() && end_comes(&log()) {
             watch_the_end();
         }
+        set_inside(false);
         set_program(true);
         NUMBER.set(1);
         set_holds(true);

@@ -177,6 +177,7 @@ pub unsafe extern "C" fn tondo_rt_coverage_start(counters: *mut u64, count: usiz
         return;
     }
     extern "C" fn written(_: *mut u8) {
+        let _outside = crate::replay::Outside::as_it_ends();
         let (counters, count) = (COUNTERS.load(Ordering::SeqCst), COUNTED.load(Ordering::SeqCst));
         let Some(dir) = &config().test_coverage else { return };
         let counts = unsafe { std::slice::from_raw_parts(counters, count) };

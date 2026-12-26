@@ -115,7 +115,7 @@ pub struct Inputs<'a> {
 /// executable that can record, a reference to one of these functions of the
 /// C library is to its wrapper, `tondo_rr_<name>`, which calls it as
 /// `tondo_real_<name>`.
-const RECORDED: &[&str] = &[
+pub(super) const RECORDED: &[&str] = &[
     "accept",
     "accept4",
     "access",
@@ -149,6 +149,7 @@ const RECORDED: &[&str] = &[
     "fdatasync",
     "fexecve",
     "fork",
+    "_Fork",
     "freeaddrinfo",
     "fstat",
     "fstat64",
@@ -289,12 +290,274 @@ const RECORDED: &[&str] = &[
     "__realpath_chk",
     "__recv_chk",
     "__recvfrom_chk",
+    // What acts on the world besides: files, children, terminals and who the process is.
+    "clone",
+    "close_range",
+    "creat",
+    "creat64",
+    "dup3",
+    "execveat",
+    "execvpe",
+    "fallocate",
+    "fallocate64",
+    "fchmodat",
+    "fchownat",
+    "futimes",
+    "futimesat",
+    "link",
+    "lockf",
+    "lockf64",
+    "lutimes",
+    "mkdtemp",
+    "mkfifoat",
+    "mknod",
+    "mknodat",
+    "mkostemp",
+    "mkostemp64",
+    "mkostemps",
+    "mkostemps64",
+    "mkstemp",
+    "mkstemp64",
+    "mkstemps",
+    "mkstemps64",
+    "pidfd_getfd",
+    "pidfd_open",
+    "pidfd_send_signal",
+    "pidfd_spawn",
+    "pidfd_spawnp",
+    "posix_fallocate",
+    "posix_fallocate64",
+    "posix_spawn",
+    "remove",
+    "renameat2",
+    "setegid",
+    "seteuid",
+    "setregid",
+    "setresgid",
+    "setresuid",
+    "setreuid",
+    "sigqueue",
+    "sync_file_range",
+    "syncfs",
+    "system",
+    "tcdrain",
+    "tcflow",
+    "tcflush",
+    "tcgetpgrp",
+    "tcsendbreak",
+    "tcsetpgrp",
+    "truncate",
+    "truncate64",
+    "utime",
+    "wait",
+    "wait3",
+    "wait4",
+    // What no recording has (`left_out` of the runtime): a replay ends at it.
+    "__dprintf_chk",
+    "__mq_open_2",
+    "__syslog_chk",
+    "__vdprintf_chk",
+    "__vsyslog_chk",
+    "acct",
+    "adjtime",
+    "adjtimex",
+    "aio_fsync",
+    "aio_fsync64",
+    "aio_read",
+    "aio_read64",
+    "aio_write",
+    "aio_write64",
+    "clock_adjtime",
+    "clock_settime",
+    "closefrom",
+    "daemon",
+    "delete_module",
+    "dprintf",
+    "execl",
+    "execle",
+    "execlp",
+    "fanotify_init",
+    "fanotify_mark",
+    "fdopen",
+    "fgetxattr",
+    "flistxattr",
+    "fopen",
+    "fopen64",
+    "forkpty",
+    "fremovexattr",
+    "freopen",
+    "freopen64",
+    "fsconfig",
+    "fsetxattr",
+    "fsmount",
+    "fsopen",
+    "fspick",
+    "getpt",
+    "getxattr",
+    "init_module",
+    "initgroups",
+    "klogctl",
+    "lgetxattr",
+    "lio_listio",
+    "lio_listio64",
+    "listxattr",
+    "llistxattr",
+    "login_tty",
+    "logwtmp",
+    "lremovexattr",
+    "lsetxattr",
+    "mount",
+    "mount_setattr",
+    "move_mount",
+    "mq_getattr",
+    "mq_notify",
+    "mq_open",
+    "mq_receive",
+    "mq_send",
+    "mq_setattr",
+    "mq_timedreceive",
+    "mq_timedsend",
+    "mq_unlink",
+    "msgctl",
+    "msgget",
+    "msgrcv",
+    "msgsnd",
+    "name_to_handle_at",
+    "ntp_adjtime",
+    "open_by_handle_at",
+    "open_tree",
+    "openat2",
+    "openpty",
+    "pivot_root",
+    "popen",
+    "posix_openpt",
+    "process_madvise",
+    "process_mrelease",
+    "process_vm_readv",
+    "process_vm_writev",
+    "ptrace",
+    "pututline",
+    "pututxline",
+    "pwritev2",
+    "pwritev64v2",
+    "quotactl",
+    "reboot",
+    "recvmmsg",
+    "removexattr",
+    "sem_open",
+    "sem_unlink",
+    "semctl",
+    "semget",
+    "semop",
+    "semtimedop",
+    "sendmmsg",
+    "setdomainname",
+    "sethostid",
+    "sethostname",
+    "setns",
+    "setpriority",
+    "settimeofday",
+    "setxattr",
+    "shm_open",
+    "shm_unlink",
+    "shmat",
+    "shmctl",
+    "shmget",
+    "swapoff",
+    "swapon",
+    "syslog",
+    "tee",
+    "tmpfile",
+    "tmpfile64",
+    "umount",
+    "umount2",
+    "updwtmp",
+    "updwtmpx",
+    "vdprintf",
+    "vhangup",
+    "vmsplice",
+    "vsyslog",
+    "addmntent",
+    "backtrace_symbols_fd",
+    "lchmod",
+    "lckpwdf",
+    "login",
+    "logout",
+    "prlimit",
+    "prlimit64",
+    "sched_setaffinity",
+    "sched_setattr",
+    "sched_setparam",
+    "sched_setscheduler",
+    "setmntent",
+    "tgkill",
+    "wordexp",
 ];
 
-/// What a reference to `name` is to (`Redirects`).
-fn redirected(name: &[u8], recordable: bool) -> &[u8] {
-    static REDIRECTS: std::sync::OnceLock<Redirects> = std::sync::OnceLock::new();
-    REDIRECTS.get_or_init(|| Redirects::new("", RECORDED, str::to_string)).redirected(name, recordable)
+/// The other names by which glibc's shared library has some of them, which its headers do
+/// not say and a program may. Another C library has functions of its own by such a name, as
+/// musl's `__wait`.
+const IN_GLIBC: &[(&str, &str)] = &[
+    ("_IO_fdopen", "fdopen"),
+    ("_IO_fopen", "fopen"),
+    ("_IO_popen", "popen"),
+    ("__adjtimex", "adjtimex"),
+    ("__backtrace_symbols_fd", "backtrace_symbols_fd"),
+    ("__clock_gettime", "clock_gettime"),
+    ("__clone", "clone"),
+    ("__close", "close"),
+    ("__close_nocancel", "close"),
+    ("__connect", "connect"),
+    ("__dup2", "dup2"),
+    ("__fcntl", "fcntl"),
+    ("__fork", "fork"),
+    ("__fstat64", "fstat64"),
+    ("__getpid", "getpid"),
+    ("__gettimeofday", "gettimeofday"),
+    ("__libc_fork", "fork"),
+    ("__libc_msgrcv", "msgrcv"),
+    ("__libc_msgsnd", "msgsnd"),
+    ("__libc_pread", "pread"),
+    ("__libc_pwrite", "pwrite"),
+    ("__libc_system", "system"),
+    ("__lseek", "lseek"),
+    ("__madvise", "madvise"),
+    ("__mmap", "mmap"),
+    ("__munmap", "munmap"),
+    ("__nanosleep", "nanosleep"),
+    ("__open", "open"),
+    ("__open64", "open64"),
+    ("__open64_nocancel", "open64"),
+    ("__open_nocancel", "open"),
+    ("__pipe", "pipe"),
+    ("__poll", "poll"),
+    ("__pread64", "pread64"),
+    ("__pread64_nocancel", "pread64"),
+    ("__pwrite64", "pwrite64"),
+    ("__read", "read"),
+    ("__read_nocancel", "read"),
+    ("__recv", "recv"),
+    ("__sched_setscheduler", "sched_setscheduler"),
+    ("__send", "send"),
+    ("__sendmmsg", "sendmmsg"),
+    ("__setmntent", "setmntent"),
+    ("__setpgid", "setpgid"),
+    ("__socket", "socket"),
+    ("__sysconf", "sysconf"),
+    ("__vfork", "vfork"),
+    ("__wait", "wait"),
+    ("__waitpid", "waitpid"),
+    ("__write", "write"),
+    ("__write_nocancel", "write"),
+];
+
+/// What a reference to `name` is to (`Redirects`), in a program that may take it from
+/// `glibc`'s shared library.
+fn redirected(name: &[u8], recordable: bool, glibc: bool) -> &[u8] {
+    static REDIRECTS: [std::sync::OnceLock<Redirects>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    let variants = if glibc { IN_GLIBC } else { &[] };
+    let redirects = REDIRECTS[glibc as usize].get_or_init(|| Redirects::new("", RECORDED, str::to_string, variants));
+    redirects.redirected(name, recordable)
 }
 
 /// The parts of the executable, in the order they are laid out: what is
@@ -747,6 +1010,7 @@ impl<'a> Linker<'a> {
         // time it uses to give memory back, as its own business, which a
         // replay does again.
         let allocator = symbols.iter().any(|s| s.name == b"mi_malloc" && s.section != SymbolSection::Undefined);
+        let glibc = self.libraries.iter().any(|l| l.soname == "libc.so.6");
         for symbol in symbols {
             // A weak reference asks whether the function is there, which
             // the wrapper always is: it is to the wrapper only where a
@@ -755,9 +1019,9 @@ impl<'a> Linker<'a> {
             let shared = || self.libraries.iter().any(|l| l.exports.contains_key(symbol.name));
             let symbol_name = match symbol.section {
                 SymbolSection::Undefined if !symbol.weak || shared() => {
-                    redirected(symbol.name, self.recordable && !allocator)
+                    redirected(symbol.name, self.recordable && !allocator, glibc)
                 }
-                SymbolSection::Undefined => redirected(symbol.name, false),
+                SymbolSection::Undefined => redirected(symbol.name, false, glibc),
                 _ => symbol.name,
             };
             let id = self.intern(symbol_name);
@@ -2552,7 +2816,7 @@ fn plt_entry(arch: Arch, stub: u64, slot: u64) -> Vec<u8> {
 
 #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
 mod tests {
-    use super::RECORDED;
+    use super::{IN_GLIBC, RECORDED};
 
     /// What a recording takes, it takes by the name that glibc gives it in C
     /// compiled with `_FORTIFY_SOURCE` too: a call by that name would be made
@@ -2560,13 +2824,66 @@ mod tests {
     /// checks another of them fails here.
     #[test]
     fn a_recording_takes_the_checked_names_of_what_it_takes() {
-        let there = |name: &str| {
-            let name = std::ffi::CString::new(name).unwrap();
-            !unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) }.is_null()
-        };
         assert!(there("__read_chk") && there("__open_2"), "glibc has its checked names");
         let checked = RECORDED.iter().flat_map(|name| [format!("__{name}_chk"), format!("__{name}_2")]);
         let missed: Vec<String> = checked.filter(|name| there(name) && !RECORDED.contains(&name.as_str())).collect();
         assert!(missed.is_empty(), "each needs its entry in RECORDED and its wrapper in replay/calls.rs: {missed:?}");
+    }
+
+    /// So it does by the other names that glibc's library has for it, which some C uses: a
+    /// newer glibc with another fails here.
+    #[test]
+    fn a_recording_takes_glibc_s_own_names_of_what_it_takes() {
+        let mut missed = Vec::new();
+        for name in RECORDED {
+            for name in [name, &*format!("{name}64")] {
+                let others = ["__", "__libc_", "_IO_"].map(|before| format!("{before}{name}"));
+                missed.extend(others.into_iter().flat_map(|other| [format!("{other}_nocancel"), other]));
+            }
+        }
+        missed.retain(|name| there(name) && !IN_GLIBC.iter().any(|(other, _)| other == name));
+        assert!(missed.is_empty(), "each needs its entry in IN_GLIBC: {missed:?}");
+        let gone = IN_GLIBC.iter().filter(|(_, name)| !RECORDED.contains(name)).collect::<Vec<_>>();
+        assert!(gone.is_empty(), "each is to a wrapper that RECORDED names: {gone:?}");
+    }
+
+    /// Each call of the system that glibc gives C by its name is in `RECORDED`, or here
+    /// with why not: one that nobody looked at would be made again in a replay, on the
+    /// user's own files and processes. A newer kernel or glibc with another fails here.
+    #[test]
+    fn a_recording_takes_each_call_of_the_system_or_says_why_not() {
+        // Of the process's memory and threads, which a replay has of its own.
+        const ITS_OWN: &str = "arch_prctl brk exit getcpu gettid get_kernel_syms madvise mincore mlock mlock2 mlockall \
+             modify_ldt mprotect mremap mseal msync munlock munlockall munmap pkey_alloc pkey_free pkey_mprotect \
+             remap_file_pages sched_yield shmdt sigaltstack";
+        // Of how the process runs, which a replay sets again for itself.
+        const HOW_IT_RUNS: &str = "alarm capset getitimer ioperm iopl personality prctl setfsgid setfsuid \
+             setitimer setrlimit timer_create timer_delete timer_getoverrun timer_gettime timer_settime umask unshare";
+        // Of what they only read or wait for, or a descriptor of its own: nothing outside changes.
+        const CHANGES_NOTHING: &str = "capget clock_getres epoll_create epoll_pwait epoll_pwait2 getdents64 getegid \
+             getgroups getpgid getpgrp getpriority getresgid getresuid getrlimit getsid inotify_init memfd_create ppoll \
+             preadv2 readahead sched_getattr sched_getparam sched_get_priority_max sched_get_priority_min \
+             sched_getscheduler sched_rr_get_interval select signalfd statfs statfs64 sync timerfd_create \
+             timerfd_gettime timerfd_settime times ustat";
+        // Of old kernels: they fail.
+        const GONE: &str = "create_module getpmsg nfsservctl putpmsg query_module uselib";
+        let known = [ITS_OWN, HOW_IT_RUNS, CHANGES_NOTHING, GONE].map(str::split_whitespace);
+        let known: Vec<&str> = known.into_iter().flatten().chain(RECORDED.iter().copied()).collect();
+        // As Debian and the others keep them, for each of its machines.
+        let headers = ["asm/unistd_64.h", "x86_64-linux-gnu/asm/unistd_64.h", "asm-generic/unistd.h"];
+        let headers = headers.iter().filter_map(|at| std::fs::read_to_string(format!("/usr/include/{at}")).ok());
+        let mut missed = std::collections::BTreeSet::new();
+        for header in headers {
+            for line in header.lines() {
+                let name = line.strip_prefix("#define __NR_").and_then(|rest| rest.split_whitespace().next());
+                missed.extend(name.filter(|name| there(name) && !known.contains(name)).map(String::from));
+            }
+        }
+        assert!(missed.is_empty(), "each needs a wrapper or its place in `left_out` of replay/calls.rs: {missed:?}");
+    }
+
+    fn there(name: &str) -> bool {
+        let name = std::ffi::CString::new(name).unwrap();
+        !unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) }.is_null()
     }
 }

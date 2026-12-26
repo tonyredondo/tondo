@@ -361,7 +361,7 @@ fn cut_short(status: i32) -> ! {
 
 /// The end of `cut_short`, whoever wrote the recording, or nobody.
 fn leaves(status: i32) -> ! {
-    crate::replay::ends_with_its_status();
+    crate::replay::ends_with_its_status(status);
     // A task that goes on may hold what this needs.
     if crate::testing::ACTIVE.load(Ordering::Relaxed) {
         while_it_goes(|| 0, crate::testing::tell_unheard);
