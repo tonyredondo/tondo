@@ -583,7 +583,10 @@ before.json after.json` says what grew, by place, and `tondo dump trend
 <dir>` does it over many. The trend gives the level of the heap, `memory
 held`, and that of the regions, `memory regions`, when the program has
 any: what a function that never returns keeps adding to can lie in its
-region, and grows there alone.
+region, and grows there alone. The places come from samples, one in
+every 512 KiB on average, so when little grew the trend says that they are
+too few to name one, and with which `TONDO_HEAP_RATE` to run it again:
+`few_samples` in its JSON.
 
 ## A timeline: trace
 

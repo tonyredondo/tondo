@@ -175,7 +175,11 @@ Each piece stopped where a session can take it up again from its branch.
   wait on sockets, which the design and the model read and the code does
   not; the marks' writes kept out of their lock, as a task left in a
   worker's own queue while another slept showed once in 200 runs on the
-  branch and never in 800 on main's scheduler; then its rebase and its gate.
+  branch and never in 800 on main's scheduler. That may have been the fault
+  mended on main on 2026-12-26, where a task was counted after its queue's
+  lock was let go ("A task started is counted with the lock it is pushed
+  with" in the decisions): the runs are to be made again over it first. Then
+  its rebase and its gate.
 
 - `trim`: studied on 2026-12-12, no code. A kept trim runs 312
   instructions where Go's runs 115: the scan 118 (Go's 91), the cut 77,
@@ -516,6 +520,7 @@ merged and taken out, and a switch in the MIR.
 | `json.decode[Float32]("4242e300")` reads, with no error, a number past what the type holds, which MessagePack refuses. To read what the specification says of one, for `Float` too, and hold every format to it | 2026-12-25 | Run on a case of that series; `Decode for Float32` in `crates/tondo/std/serialization.to` |
 | A pattern among a closure's parameters says "closures is not implemented yet": `[(1, 2)].map(((a, b)) { a + b })` does, with no code nor what to write, and with `=>` it is an `E0004` that shows the forms of a closure and not this. It should be an error with its code that says that a parameter is a name, and gives the edit: `(each) { let (a, b) = each ... }` | 2026-12-25 | `paren_inner` in `crates/tondo/src/parser.rs`, the only one that says it |
 | A warning for a write to the copy of a `var` that a closure took, when nothing reads it after. `var all = [1]`, `let add = (n: Int) { all.push(n) }`, `add(2)` and `all` is still `[1]`: a closure takes a copy of what it uses (11.8 has it, with a counter that lives in its closure), and `tondo check` says nothing of a push that is lost. The same write in a `defer` is `E1410`. A closure that reads what it wrote, as the counter does, stays without a warning. By the maintainer: whether to warn, and the words | 2026-12-25 |
+| The limit of the build cache, `TONDO_CACHE_LIMIT`, 10 GB by itself, does not hold once its work is cut short. It is looked at once a day, by whichever `tondo` comes first: that one writes the day's stamp, and then adds up and deletes before it goes on with its own command. If it is ended meanwhile, as a test's timeout does, nobody looks again for a day; and where much is to be deleted, a `tondo run` waits for minutes with nothing said. On 2026-12-25 `run/` held 109 GB in 14,886 builds, 12,600 of them of the two days before, by the random programs. To do: the stamp written once the limit holds, a lock so that one does it at a time, and the deleting where no command waits for it, a part at each or in a process of its own | 2026-12-25 | `bound` and `sweep` in `crates/tondo/src/driver.rs` |
 
 ## The manual
 
