@@ -878,8 +878,11 @@ impl Linker<'_> {
         let imported = self.hosted.contains_key(&name.name) || self.imports.contains_key(&name.name);
         let declared = || self.decls[self.module].values.contains_key(&name.name);
         if imported || self.prefixes[self.module].is_some() && declared() {
-            let message =
-                format!("`{}` would shadow a visible binding with the same name: choose another name", name.name);
+            let other = if imported { ", or import the module `as` another name" } else { "" };
+            let message = format!(
+                "`{}` would shadow a visible binding with the same name: choose another name{other}",
+                name.name
+            );
             self.diags.error("E1003", name.span, message);
         }
     }

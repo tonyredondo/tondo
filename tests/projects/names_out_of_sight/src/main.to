@@ -1,5 +1,6 @@
 // A binding out of its scope is no module, though it is called as one: nothing
-// is offered for it but where the module has what follows the dot.
+// is offered for it but where the module has what follows the dot. Where a dot
+// follows, the module may still be what is meant, and the hint names it.
 import std.console
 
 fn show(text: String): Int {
@@ -14,6 +15,6 @@ fn main() {
     console.println("{path.fileName("a/b") ?? ""}")
 }
 
-// expect-error: E1001 unknown name `path`; the `path` that this file has is not visible here
+// expect-error: E1001 unknown name `path`; the `path` that this file has is not visible here; for the module `std.path`, import it `as` another name
 // expect-error: E1001 unknown name `path`; the `path` that this file has is not visible here
 // expect-error: E1001 unknown name `path`; for the module, write `stdPath`, after `import std.path as stdPath`, as `path` is something else in this file

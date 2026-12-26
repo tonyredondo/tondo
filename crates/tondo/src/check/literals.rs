@@ -1656,8 +1656,9 @@ impl<'a> Checker<'a> {
         let unimported = self.unimported(name, span);
         // A binding of the file, called as a module that it is not.
         let file = self.sources.file_of(span.start);
-        let hidden =
-            unimported.is_none() && self.links.taken(file, name) && self.module_called(name, None, file).is_some();
+        let hidden = (unimported.is_none() && self.links.taken(file, name))
+            .then(|| self.module_called(name, None, file))
+            .flatten();
         // What the file writes for it, when the hint says so, and its imports.
         let mut read = None;
         let hint = match name {
@@ -1732,7 +1733,16 @@ impl<'a> Checker<'a> {
             "recover" | "catch_unwind" | "rescue" => {
                 "`recover { ... }` stops a panic of its block: `ok` with its value, or `err(p)` with the `Panic`".into()
             }
-            _ if hidden => format!("the `{name}` that this file has is not visible here"),
+            _ if let Some(module) = &hidden => {
+                let dotted = file.text[(span.start - file.base) as usize..]
+                    .strip_prefix(name)
+                    .is_some_and(|after| after.starts_with('.'));
+                let module = match dotted && !file.imports(module) {
+                    true => format!("; for the module `{module}`, import it `as` another name"),
+                    false => String::new(),
+                };
+                format!("the `{name}` that this file has is not visible here{module}")
+            }
             _ if let Some(import) = &unimported => self.import_hint(name, import, span),
             _ if let Some(found) = self.elsewhere.iter().find(|e| e.name == name && e.module == here) => {
                 let target = crate::driver::target();
@@ -1860,7 +1870,7 @@ impl<'a> Checker<'a> {
                 .and_then(|h| h.strip_suffix("`?"))
                 .map(|near| (false, near.to_string())),
         };
-        let owners = if hidden { Vec::new() } else { self.declaring(span, name) };
+        let owners = if hidden.is_some() { Vec::new() } else { self.declaring(span, name) };
         // A module of that name comes first, as in the hint: `json.encode`
         // wants `std.json` even where `cli.json` is a function.
         if let Some((safe, replacement)) = replacement {

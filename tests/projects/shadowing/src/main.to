@@ -13,5 +13,5 @@ fn main() {
     console.println("{util.report()} {times(2)} {url.parse(url).isOk()}")
 }
 
-// expect-error: E1003 `util` would shadow a visible binding with the same name
-// expect-error: E1003 `url` would shadow a visible binding with the same name
+// expect-error: E1003 `util` would shadow a visible binding with the same name: choose another name, or import the module `as` another name
+// expect-error: E1003 `url` would shadow a visible binding with the same name: choose another name, or import the module `as` another name
