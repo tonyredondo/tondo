@@ -82,7 +82,7 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
     // What may hold a task beyond what its type shows, whose release then
     // waits for it (11.11), and may give a panic it ended with (15.9).
     let held = crate::verify::holders(&plain, &program.types);
-    let waits = waiting(&plain, &program.types, held, live);
+    let waits = waiting(&plain, &program.types, &program.display, held, live);
     // A program with a `recover` unwinds to it from any panic (15.9).
     let recovering = recovers(&plain) || live;
     // What the program writes or reads by events is marked in the plain bodies.
@@ -105,6 +105,19 @@ pub fn recovers(bodies: &[Body]) -> bool {
         matches!(s, Statement::Assign(_, r, _)
             if matches!(**r, Rvalue::Call(hir::Callee::Std(hir::StdFn::RecoverEnter | hir::StdFn::WithinEnter), _)))
     })
+}
+
+/// Whether the `Display` or the view that writes a value, which no statement
+/// calls, may give nothing: a panic may unwind through it, or it waits and a
+/// cancel of its task ends it there (11.15).
+pub fn leaves(program: &hir::Program, bodies: &[Body]) -> bool {
+    let left = |id: &hir::FnId| {
+        bodies[id.0 as usize].blocks.iter().flat_map(|b| &b.stmts).any(|s| {
+            matches!(s, Statement::Assign(_, r, _)
+                if matches!(**r, Rvalue::Call(hir::Callee::Std(hir::StdFn::CancelReturn), _)))
+        })
+    };
+    recovers(bodies) || program.display.values().any(left) || program.views.values().any(|(view, _)| left(view))
 }
 
 /// Drops the checks for a panic after statements the optimizations made
@@ -151,10 +164,10 @@ pub fn drop_dead_checks(bodies: &mut [Body], types: &Types) {
 /// wait of a `defer` counts for the check after the call of its function and
 /// is not read where the `defer` runs: a function with one is never inlined
 /// (`inline::never_inlined`).
-pub fn drop_dead_cancellations(bodies: &mut [Body], types: &Types, inlined: bool) {
+pub fn drop_dead_cancellations(bodies: &mut [Body], types: &Types, display: &HashMap<Ty, hir::FnId>, inlined: bool) {
     // A release build's pass: a live build is a debug one.
     let held = crate::verify::holders(bodies, types);
-    let waits = waiting(bodies, types, held, false);
+    let waits = waiting(bodies, types, display, held, false);
     for body in bodies.iter_mut() {
         if body.osr.is_some() || body.blocks.is_empty() {
             continue;
@@ -173,7 +186,7 @@ pub fn drop_dead_cancellations(bodies: &mut [Body], types: &Types, inlined: bool
             body.blocks[b].stmts[..end].iter().fold(before, |so_far, s| {
                 let stops = match waits.lets_go_of_tasks(types, held, s, &|place| body.place_ty(types, place)) {
                     true => Stops::WhenCut,
-                    false => statement_stops(s, &waits, so_far),
+                    false => statement_stops(s, &waits, so_far, &|place| body.place_ty(types, place)),
                 };
                 so_far.max(stops)
             })
@@ -263,7 +276,7 @@ fn cancellation_check(block: &BlockData) -> Option<Check> {
 /// How a cancelled task stops after `statement`, which the next check for a
 /// cancellation has to ask. A callee inlined that left by its own check
 /// (`CancelReturn`) leaves to its caller what that check asked, `reached`.
-fn statement_stops(statement: &Statement, waits: &Waits, reached: Stops) -> Stops {
+fn statement_stops(statement: &Statement, waits: &Waits, reached: Stops, place_ty: &dyn Fn(&Place) -> Ty) -> Stops {
     let at_each = |waits: bool| if waits { Stops::AtEachCall } else { Stops::Never };
     match statement {
         Statement::Assign(_, rvalue, _) => match &**rvalue {
@@ -272,7 +285,7 @@ fn statement_stops(statement: &Statement, waits: &Waits, reached: Stops) -> Stop
             Rvalue::Call(callee, _) => waits.stops(*callee),
             Rvalue::CallIndirect(..) | Rvalue::CallOsr(..) | Rvalue::Select(..) => Stops::AtEachCall,
             Rvalue::TaskOp(op, ..) => at_each(op.waits()),
-            _ => Stops::Never,
+            written => waits.writes(written, place_ty),
         },
         Statement::OsrLoad(_) => Stops::AtEachCall,
         _ => Stops::Never,
@@ -604,9 +617,54 @@ struct Waits {
     /// can wait. Without one, nothing cuts what JSON and MessagePack read and
     /// write.
     streams: bool,
+    /// The program's `Display`s that write each type whose text a statement
+    /// makes, which nothing else says that it calls.
+    displays: HashMap<Ty, Vec<hir::FnId>>,
+}
+
+/// The types whose text a statement writes with their `Display`s.
+fn written_types(rvalue: &Rvalue, place_ty: &dyn Fn(&Place) -> Ty) -> Vec<Ty> {
+    match rvalue {
+        Rvalue::Concat(pieces) => pieces
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::Value(_, ty) => Some(*ty),
+                _ => None,
+            })
+            .collect(),
+        Rvalue::ArrayOp(hir::ArrayOp::Join, operands, _) => match &operands[0] {
+            Operand::Copy(array) => vec![place_ty(array)],
+            Operand::Const(_) => Vec::new(),
+        },
+        Rvalue::Reflect(hir::ReflectOp::Describe, ty, ..) => vec![*ty],
+        _ => Vec::new(),
+    }
+}
+
+/// The program's `Display`s that write a value of `ty`: its own, or those of
+/// its parts.
+fn displays_of(types: &Types, display: &HashMap<Ty, hir::FnId>, ty: Ty) -> Vec<hir::FnId> {
+    let (mut found, mut seen, mut pending) = (Vec::new(), HashSet::from([ty]), vec![ty]);
+    while let Some(ty) = pending.pop() {
+        match display.get(&ty) {
+            Some(&id) => found.push(id),
+            None => pending.extend(types.shown_parts(ty).into_iter().filter(|&part| seen.insert(part))),
+        }
+    }
+    found
 }
 
 impl Waits {
+    /// Whether a cancelled task stops after a statement that writes a text, as
+    /// after a call of the `Display`s that write it.
+    fn writes(&self, rvalue: &Rvalue, place_ty: &dyn Fn(&Place) -> Ty) -> Stops {
+        if self.displays.is_empty() {
+            return Stops::Never;
+        }
+        let displays = written_types(rvalue, place_ty).into_iter().filter_map(|ty| self.displays.get(&ty)).flatten();
+        displays.map(|id| self.functions[id.0 as usize]).max().unwrap_or(Stops::Never)
+    }
+
     /// Whether any function may wait.
     fn any(&self) -> bool {
         self.functions.iter().any(|&stops| stops != Stops::Never)
@@ -643,7 +701,13 @@ impl Waits {
 /// In a live build, a frame of older code may be within a limit that the new
 /// code no longer enters, and calls the new code: its spawns may wait for a
 /// place as if the new code entered one.
-fn waiting(bodies: &[Body], types: &Types, held: crate::verify::Holders, live: bool) -> Waits {
+fn waiting(
+    bodies: &[Body],
+    types: &Types,
+    display: &HashMap<Ty, hir::FnId>,
+    held: crate::verify::Holders,
+    live: bool,
+) -> Waits {
     let calls_one = |is: fn(hir::StdFn) -> bool| {
         live || bodies.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(
             |s| matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Call(hir::Callee::Std(f), _) if is(f))),
@@ -664,6 +728,7 @@ fn waiting(bodies: &[Body], types: &Types, held: crate::verify::Holders, live: b
             matches!(f, hir::StdFn::Native(index)
                 if hir::FORMATS_OVER_STREAMS.contains(&hir::NATIVES[index as usize].symbol))
         }),
+        displays: HashMap::new(),
     };
     let mut calls = vec![Vec::new(); bodies.len()];
     for (index, body) in bodies.iter().enumerate() {
@@ -690,6 +755,14 @@ fn waiting(bodies: &[Body], types: &Types, held: crate::verify::Holders, live: b
                 _ => Stops::Never,
             };
             waits.functions[index] = waits.functions[index].max(stops);
+            // The text of an array, a record or an error calls the `Display`s
+            // of what it holds.
+            if !display.is_empty() {
+                for ty in written_types(rvalue, &place_ty) {
+                    let displays = waits.displays.entry(ty).or_insert_with(|| displays_of(types, display, ty));
+                    calls[index].extend(displays.iter().map(|id| id.0 as usize));
+                }
+            }
         }
     }
     loop {
@@ -1807,11 +1880,15 @@ impl Builder<'_> {
         // unwinding lets go of it, so that no function of the runtime has to
         // give nothing then. One that panicked gives zeros.
         let given = crate::verify::may_give_unwinding(&rvalue) && self.needs_drop(ty);
+        let stops = self.waits.map_or(Stops::Never, |waits| waits.writes(&rvalue, &|place| self.place_ty(place)));
         self.in_hand.extend(given.then_some(local));
         self.assign(Place::local(local), rvalue, span);
         self.in_hand.truncate(self.in_hand.len() - usize::from(given));
         if owned {
             self.own(local);
+        }
+        if stops != Stops::Never {
+            self.cancellation_point_after(span, stops, stops == Stops::AtEachCall, |_| {});
         }
         Operand::local(local)
     }
@@ -4906,7 +4983,7 @@ mod tests {
         body.blocks[0].stmts.insert(0, gives(call));
         body.names.resize(body.locals.len(), None);
         let mut bodies = [body];
-        drop_dead_cancellations(&mut bodies, types, true);
+        drop_dead_cancellations(&mut bodies, types, &HashMap::new(), true);
         [0, 1].map(|block| cancellation_check(&bodies[0].blocks[block]).map(|check| check.stops))
     }
 

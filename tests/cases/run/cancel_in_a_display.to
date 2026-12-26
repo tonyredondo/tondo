@@ -1,0 +1,162 @@
+// A `Display` that waits gives nothing when its task is cancelled. Where a text
+// that holds its value is made, the task leaves as it does from `"{slow}"` alone,
+// whatever holds the value and whoever makes the text (11.15): no other
+// `Display` of that text runs, what was made until then is let go of, and the
+// task's `defer`s run. It ended the program with a fault, with no `recover` in it.
+
+import std.console
+import std.diagnostics
+import std.format
+import std.sync
+import std.time
+
+// Says that it is shown, and waits until its task is cancelled.
+type Slow = {
+    name: String
+    shown: sync.Atomic[Int]
+}
+
+impl Display for Slow {
+    fn display(self): String {
+        let mine = "the text of {self.name}, which its cancel lets go of"
+        _ = self.shown.add(1)
+        time.sleep(time.hours(1))
+        mine
+    }
+}
+
+// Waits for nothing.
+type Quick = {
+    value: Int
+}
+
+impl Display for Quick {
+    fn display(self): String {
+        "quick {self.value}"
+    }
+}
+
+type Pair = {
+    first: Quick
+    second: Slow
+}
+
+/// Cancels a task while it makes a text of a value that waits, and says how many
+/// times that value was shown, and what the task did after it.
+fn cancels(name: String, writes: fn(Slow): String) {
+    let shown: sync.Atomic[Int] = sync.Atomic(0)
+    let after: sync.Atomic[Int] = sync.Atomic(0)
+    let job = spawn works(Slow { name, shown }, writes, after)
+    for shown.load() == 0 {
+        time.sleep(time.milliseconds(1))
+    }
+    job.cancel()
+    console.println("{name}: shown {shown.load()}, after it {after.load()}")
+}
+
+fn works(slow: Slow, writes: fn(Slow): String, after: sync.Atomic[Int]) {
+    defer console.println("  the defer of {slow.name}")
+    let text = writes(slow)
+    after.store(text.length() + 1)
+}
+
+fn optional(slow: Slow): String {
+    let held: Slow? = slow
+    "{held}"
+}
+
+fn union(slow: Slow): String {
+    let kept: String | Slow = slow
+    "{kept}"
+}
+
+fn failed(slow: Slow): String {
+    let result: Int ! Slow = err(slow)
+    "{result}"
+}
+
+fn asserts(slow: Slow): String {
+    assert(slow.shown.load() < 0, "{[slow]}")
+    "went on"
+}
+
+fn all() {
+    cancels("alone", slow => "{slow}")
+    cancels("an array", slow => "{[slow, slow]}")
+    cancels("an array of arrays", slow => "{[[slow], [slow]]}")
+    cancels("a map", slow => "{["a": slow, "b": slow]}")
+    cancels("an optional", optional)
+    cancels("a result", failed)
+    cancels("a tuple", slow => "{(Quick { value: 1 }, slow, slow)}")
+    cancels("a record", slow => "{Pair { first: Quick { value: 1 }, second: slow }}")
+    cancels("a union", union)
+    cancels("a join", slow => [slow, slow].join(", "))
+    cancels("a format", slow => format.apply([slow, slow], ">40") ?? "no such format")
+    cancels("a message", asserts)
+}
+
+fn objects(): Int {
+    diagnostics
+        .metrics()
+        .find(metric => metric.name == "memory.objects")
+        .map(metric => metric.value) ??
+        -1
+}
+
+fn main() {
+    // What the library makes at its first use is made by then.
+    all()
+    let before = objects()
+    all()
+    console.println("{objects() - before} objects left")
+}
+
+// expect-stdout:   the defer of alone
+// expect-stdout: alone: shown 1, after it 0
+// expect-stdout:   the defer of an array
+// expect-stdout: an array: shown 1, after it 0
+// expect-stdout:   the defer of an array of arrays
+// expect-stdout: an array of arrays: shown 1, after it 0
+// expect-stdout:   the defer of a map
+// expect-stdout: a map: shown 1, after it 0
+// expect-stdout:   the defer of an optional
+// expect-stdout: an optional: shown 1, after it 0
+// expect-stdout:   the defer of a result
+// expect-stdout: a result: shown 1, after it 0
+// expect-stdout:   the defer of a tuple
+// expect-stdout: a tuple: shown 1, after it 0
+// expect-stdout:   the defer of a record
+// expect-stdout: a record: shown 1, after it 0
+// expect-stdout:   the defer of a union
+// expect-stdout: a union: shown 1, after it 0
+// expect-stdout:   the defer of a join
+// expect-stdout: a join: shown 1, after it 0
+// expect-stdout:   the defer of a format
+// expect-stdout: a format: shown 1, after it 0
+// expect-stdout:   the defer of a message
+// expect-stdout: a message: shown 1, after it 0
+// expect-stdout:   the defer of alone
+// expect-stdout: alone: shown 1, after it 0
+// expect-stdout:   the defer of an array
+// expect-stdout: an array: shown 1, after it 0
+// expect-stdout:   the defer of an array of arrays
+// expect-stdout: an array of arrays: shown 1, after it 0
+// expect-stdout:   the defer of a map
+// expect-stdout: a map: shown 1, after it 0
+// expect-stdout:   the defer of an optional
+// expect-stdout: an optional: shown 1, after it 0
+// expect-stdout:   the defer of a result
+// expect-stdout: a result: shown 1, after it 0
+// expect-stdout:   the defer of a tuple
+// expect-stdout: a tuple: shown 1, after it 0
+// expect-stdout:   the defer of a record
+// expect-stdout: a record: shown 1, after it 0
+// expect-stdout:   the defer of a union
+// expect-stdout: a union: shown 1, after it 0
+// expect-stdout:   the defer of a join
+// expect-stdout: a join: shown 1, after it 0
+// expect-stdout:   the defer of a format
+// expect-stdout: a format: shown 1, after it 0
+// expect-stdout:   the defer of a message
+// expect-stdout: a message: shown 1, after it 0
+// expect-stdout: 0 objects left

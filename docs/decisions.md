@@ -20978,28 +20978,40 @@ unix_socket_taken_as_the_program_ends.to the server of a program told to end.
 
 ## A `Display` that panics gives no text
 
-Compiled code looks for a panic after each statement that may give one, and goes
-to the `recover`. The code the compiler makes for a type, as the one that writes a
-value of it into a text, and the runtime's loops over an array or a map call the
-program's `Display` in the middle of a statement, and did not look. With the panic
-recorded for a `recover`, `display` came back with nothing, and that nothing was
-written into the text: `recover { "{cells}" }` ended the program with a fault, for
-an array, a map, an optional, a record or any other type that holds the value,
-where `"{cell}"` alone gave the panic to the `recover`. So did `join`,
-`format.apply`, an `assert` that shows its sides, a field `@log` or `@label` of a
-context, and a `debug.View` that the debugger showed.
+## A `Display` that gives nothing leaves no text
 
-All of them come to one call of the program's `Display`, and it is mended there.
-Before it, the code looks whether a panic unwinds the task, and then calls nothing:
-the loops go on to their end with the program's code run no more, and need no
-change. After it, a text that is not there is not written. Where the text is
-finished, one made while the task unwinds is let go of and none is given, which is
-what the way to the `recover` expects of a statement that did not end. The panic
-is the one of `"{cell}"`: the same message, place and stack.
+Compiled code looks after each statement that may panic whether one unwinds the
+task, and after each that may wait whether a cancel ended it, and goes to the
+`recover` or out of the function. The code the compiler makes for a type, as the one
+that writes a value of it into a text, and the runtime's loops over an array or a
+map call the program's `Display` in the middle of a statement, and did not look.
+After a panic recorded for a `recover`, or a wait that a cancel ended, `display`
+came back with nothing, and that nothing was written into the text:
+`recover { "{cells}" }`, or `"{cells}"` in a cancelled task when the `Display` waits,
+as for a lock, ended the program with a fault, for an array, a map, an optional, a
+record or any other type that holds the value. `"{cell}"` alone gave the panic to the
+`recover`, and ended the task that was cancelled. So did `join`, `format.apply`, an
+`assert` that shows its sides, a field `@log` or `@label` of a context, and a
+`debug.View` that the debugger showed.
 
-The compiler writes this only in a program where a panic may unwind, one with a
-`recover`, a `within` or a live build. In any other the panic ended the program
-inside `display`, and the code is the same as before.
+All of them come to one call of the program's `Display`, and it is mended there. A
+text that is not there is not written, and the task remembers it until the text it
+was a part of ends. Meanwhile no other `Display` of that text runs: the loops go on
+to their end with the program's code run no more, and need no change. Where the text
+is finished, what there is of it is let go of and none is given, which is what the
+way out expects of a statement that did not end. The panic is the one of `"{cell}"`:
+the same message, place and stack.
+
+For a cancel the statement also needs that way out. What decides which functions may
+wait looked at the calls that are written, and a text that holds a value calls its
+`Display` where nothing says so: it now counts as a call of each `Display` that
+writes a part of it, found from its type, and the check for a cancel follows it as it
+follows a call. A text whose `Display`s wait for nothing has no check.
+
+The compiler writes this only in a program where a `Display` or a view may give
+nothing: one with a `recover`, a `within` or a live build, where a panic may unwind,
+or one with a `Display` or a view that may wait. In any other the code is the same as
+before.
 
 A panic whose report shows the contexts' `@log` fields has their `Display` run
 while it is made. One that panics there does not take its place: it is told as
@@ -21007,7 +21019,8 @@ suppressed, as one of a cleanup is, and the report goes without fields. A `with`
 whose `@label` panics does not begin. A view that panics as the debugger shows its
 value ends the program with its report, as the library says of it, also where the
 stopped task runs a `recover`: that one is around the program's code and not around
-what a tool runs.
+what a tool runs. A view that waits in a task that was cancelled shows that instead
+of a value, and the program goes on.
 
 Refused:
 
@@ -21015,3 +21028,6 @@ Refused:
   for it, those with no `recover` too, and each new loop would have to remember.
 - **To leave the array where the panic was and jump out of the loops.** Nothing in
   the runtime unwinds: its frames are left by returning.
+- **To ask at each call whether the task unwinds or is cancelled.** A cancelled task
+  still runs what waits for nothing, so a `Display` that does not wait would be left
+  out of a text that nothing then discards.

@@ -1802,7 +1802,7 @@ fn optimize(bodies: &mut Vec<crate::mir::Body>, program: &crate::hir::Program, s
     crate::captured::captured(bodies, types);
     after("captured", bodies, types, sources);
     crate::inline::inline(bodies, types);
-    lower::drop_dead_cancellations(bodies, types, true);
+    lower::drop_dead_cancellations(bodies, types, &program.display, true);
     after("inline", bodies, types, sources);
     crate::elide::elide(bodies, types);
     after("elide", bodies, types, sources);
@@ -1833,7 +1833,7 @@ fn optimize(bodies: &mut Vec<crate::mir::Body>, program: &crate::hir::Program, s
     // Again: the passes since took out the releases of what was given away,
     // whose wait the check after each was for, and told apart the ways to a
     // check, some of which come straight from another.
-    lower::drop_dead_cancellations(bodies, types, false);
+    lower::drop_dead_cancellations(bodies, types, &program.display, false);
     passed("prove", bodies, types, sources);
     crate::split::split(bodies, types, sources);
     crate::pairs::pairs(bodies, types);

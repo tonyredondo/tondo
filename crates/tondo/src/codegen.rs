@@ -516,7 +516,7 @@ fn generate(program: &Program, bodies: &[Body], sources: &SourceMap, options: Op
         live: None,
         current: 0,
         takes_osr: bodies.iter().map(|body| body.osr.is_some()).collect(),
-        recovers: crate::lower::recovers(bodies),
+        leaves: crate::lower::leaves(program, bodies),
         forwarders: HashMap::new(),
         pending_forwarders: Vec::new(),
         coverage: None,
@@ -947,8 +947,9 @@ struct Codegen<'a> {
     current: usize,
     /// Which bodies take a live build's hidden parameter.
     takes_osr: Vec<bool>,
-    /// Whether a panic may unwind in the program (`lower::recovers`).
-    recovers: bool,
+    /// Whether the program's code that writes a value may give nothing
+    /// (`lower::leaves`).
+    leaves: bool,
     /// In a live build, what closures call their bodies through.
     forwarders: HashMap<FnId, FuncId>,
     pending_forwarders: Vec<(FnId, FuncId)>,
@@ -1804,9 +1805,8 @@ trait Gen<'t> {
     fn function_signature(&self, id: FuncId) -> ir::Signature;
     /// In a live build, the table of slots and a function's slot.
     fn live(&self) -> bool;
-    /// Whether a panic may unwind: a call of the program's code may then come
-    /// back with nothing.
-    fn recovers(&self) -> bool;
+    /// Whether a `Display` or a view of the program may come back with nothing.
+    fn leaves(&self) -> bool;
     fn slot_of(&self, id: FnId) -> Option<(DataId, u32)>;
     /// The number a patch's debugger sites start from.
     fn site_base(&self) -> u32;
@@ -1965,8 +1965,8 @@ impl<'t> Gen<'t> for Codegen<'t> {
     fn live(&self) -> bool {
         self.live.is_some()
     }
-    fn recovers(&self) -> bool {
-        self.recovers || self.live.is_some()
+    fn leaves(&self) -> bool {
+        self.leaves || self.live.is_some()
     }
     fn contexts(&self) -> Option<&[(u32, Vec<u32>)]> {
         self.live.as_ref().map(|live| &live.contexts[..])
@@ -2882,11 +2882,12 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         self.fb.ins().load(types::I32, flags(), address, 0)
     }
 
-    /// Goes on where no panic unwinds the task, and gives the block for where
-    /// one does. What calls the program's code by itself, as the text of an
-    /// array does for each element, looks here before each call: after one that
-    /// panicked it runs no more of that code (language 15.9).
-    fn unless_unwinding(&mut self) -> ir::Block {
+    /// Goes on where the program's code called before gave something, which
+    /// `left` of the runtime answers, and gives the block for where it did not.
+    /// What calls that code by itself, as the text of an array does for each
+    /// element, looks here before each call: after a panic, or the wait that a
+    /// cancel ended, it runs no more of it (language 11.15 and 15.9).
+    fn unless(&mut self, left: Rt) -> ir::Block {
         let (go, next) = (self.fb.create_block(), self.fb.create_block());
         if !self.cg.live() {
             let reasons = self.attention();
@@ -2895,8 +2896,8 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
             self.fb.set_cold_block(ask);
             self.fb.switch_to_block(ask);
         }
-        let unwinds = self.call_rt(Rt::UnwindingOwn, &[]).unwrap();
-        self.fb.ins().brif(unwinds, next, &[], go, &[]);
+        let left = self.call_rt(left, &[]).unwrap();
+        self.fb.ins().brif(left, next, &[], go, &[]);
         self.fb.switch_to_block(go);
         next
     }
@@ -2907,9 +2908,9 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
     }
 
     /// The text that `builder` holds; none when a part of it that the program's
-    /// code writes, as `runs` says it may have, panicked.
+    /// code writes, as `runs` says it may have, gave none.
     fn finish_shown(&mut self, builder: ir::Value, runs: bool) -> ir::Value {
-        let rt = if runs && self.cg.recovers() { Rt::SbFinishShown } else { Rt::SbFinish };
+        let rt = if runs && self.cg.leaves() { Rt::SbFinishShown } else { Rt::SbFinish };
         self.call_rt(rt, &[builder]).unwrap()
     }
 
@@ -2944,7 +2945,7 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
                 Val::Scalar(v) | Val::Memory(v) => vec![v],
                 Val::Zero => Vec::new(),
             };
-            let next = self.cg.recovers().then(|| self.unless_unwinding());
+            let next = self.cg.leaves().then(|| self.unless(Rt::SbLeft));
             let call = call_body(self.cg, &mut self.fb, id, &args);
             let text = self.fb.inst_results(call)[0];
             match next {

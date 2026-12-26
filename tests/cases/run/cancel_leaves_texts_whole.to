@@ -1,0 +1,52 @@
+// A task that was cancelled still does what waits for nothing (11.15), and so it
+// makes whole each text whose `Display`s do not wait, in a cleanup and out of
+// one, beside others that would have waited.
+
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+type Quick = {
+    value: Int
+}
+
+impl Display for Quick {
+    fn display(self): String {
+        "quick {self.value}"
+    }
+}
+
+// Waits when it is not zero.
+type Slow = {
+    value: Int
+}
+
+impl Display for Slow {
+    fn display(self): String {
+        time.sleep(time.hours(self.value))
+        "slow {self.value}"
+    }
+}
+
+fn works(started: sync.Atomic[Bool]) {
+    defer console.println("in a cleanup: {[Quick { value: 1 }, Quick { value: 2 }]}")
+    started.store(true)
+    for not tasks.cancelled() {}
+    console.println("out of one: {(Quick { value: 3 }, Quick { value: 4 })}")
+    console.println("not written: {(Quick { value: 5 }, Slow { value: 1 })}")
+}
+
+fn main() {
+    let started: sync.Atomic[Bool] = sync.Atomic(false)
+    let job = spawn works(started)
+    for not started.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    job.cancel()
+}
+
+// expect-stdout: out of one: (quick 3, quick 4)
+// expect-stdout: in a cleanup: [quick 1, quick 2]
+// expect-no-replay: a recorded run has one worker, which the computation keeps from the task that cancels it
+// expect-no-schedule: an order has one worker, which the computation keeps from the task that cancels it

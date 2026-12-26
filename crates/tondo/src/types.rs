@@ -2082,6 +2082,29 @@ impl Types {
         None
     }
 
+    /// The parts of a value of `ty` that its text shows, each with its own
+    /// `Display`, where `ty` has none: not a field that is `@secret`.
+    pub(crate) fn shown_parts(&self, ty: Ty) -> Vec<Ty> {
+        let shown = |fields: &[Field]| fields.iter().filter(|f| !f.secret).map(|f| f.ty).collect::<Vec<_>>();
+        match self.kind(ty) {
+            TyKind::Array(part) | TyKind::Deque(part) | TyKind::Set(part) | TyKind::Option(part) => vec![*part],
+            TyKind::Map(key, value) | TyKind::Result(key, value) => vec![*key, *value],
+            TyKind::Tuple(parts) | TyKind::Union(parts) => parts.clone(),
+            TyKind::Adt(id) => match &self.adt(*id).kind {
+                AdtKind::Record(fields) => shown(fields),
+                AdtKind::Enum(variants) => variants
+                    .iter()
+                    .flat_map(|v| match &v.payload {
+                        Payload::Record(fields) => shown(fields),
+                        payload => payload.types(),
+                    })
+                    .collect(),
+                AdtKind::Newtype(_) => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
     /// The types a value of this type can refer to, itself included.
     pub(crate) fn reach(&self, ty: Ty) -> Vec<Ty> {
         let (mut known, mut seen, mut pending) = (FastSet::from_iter([ty]), vec![ty], vec![ty]);

@@ -1,0 +1,32 @@
+// A signal that cancels the program while the `Display` of the error that `main`
+// failed with waits: the report says the error by its type, as that of one with
+// no `Display`, and the status is the signal's. It ended with a fault.
+import std.console
+import std.env
+import std.process
+import std.time
+
+type Slow = {
+    value: Int
+}
+
+impl Display for Slow {
+    fn display(self): String {
+        console.println("shows {self.value}")
+        _ = process.signal(env.processId(), process.Signal.Terminate)
+        time.sleep(time.hours(1))
+        "slow {self.value}"
+    }
+}
+
+type Many = {
+    all: Array[Slow]
+}
+
+fn main(): !Many {
+    fail Many { all: [Slow { value: 1 }, Slow { value: 2 }] }
+}
+
+// expect-stdout: shows 1
+// expect-stderr: error: Many
+// expect-exit: 143

@@ -14127,6 +14127,66 @@ fn debugger_shows_a_view_that_panics() {
     assert!(!told.contains("SIGSEGV") && !text.contains("crashed"), "{text}\n{told}");
 }
 
+const WAITING_VIEW: &str = r#"import std.console
+import std.debug
+import std.sync
+import std.time
+
+type Cell = { value: Int }
+
+type Shown = { name: String, all: Array[Int] }
+
+impl debug.View[Shown] for Cell {
+    fn view(self): Shown {
+        time.sleep(time.hours(1))
+        Shown { name: "cell", all: [self.value] }
+    }
+}
+
+fn works(started: sync.Atomic[Int]) {
+    defer {
+        let mine = Cell { value: 8 }
+        console.println("cleans up {mine.value}")
+    }
+    _ = started.add(1)
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let started: sync.Atomic[Int] = sync.Atomic(0)
+    let task = spawn works(started)
+    for started.load() == 0 {
+        time.sleep(time.milliseconds(1))
+    }
+    task.cancel()
+    console.println("ends")
+}
+"#;
+
+/// A view that waits as the debugger shows its value, in a task that was
+/// cancelled, gives none: the debugger says so, and the program goes on.
+#[test]
+fn debugger_shows_a_view_that_waits_in_a_cancelled_task() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-waiting-view");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("waiting.to"), WAITING_VIEW).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "waiting.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let script = "break waiting.to:20\ncontinue\nlocals\ncontinue\n";
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let (text, told) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(text.contains("its view waits, and its task is cancelled"), "{text}\n{told}");
+    assert!(text.contains("cleans up 8") && text.contains("ends") && !told.contains("SIGSEGV"), "{text}\n{told}");
+}
+
 /// A breakpoint that captures gives the stack and the bindings where its
 /// condition holds, and the program goes on.
 #[test]

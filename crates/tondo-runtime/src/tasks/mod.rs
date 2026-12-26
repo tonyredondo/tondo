@@ -324,6 +324,10 @@ pub(crate) const ALONE: u8 = 4;
 /// Code of a tool, a condition or a `call`: what fails there is the tool's, and
 /// leaves the task as it was (`panics::evaluated`).
 pub(crate) const EVALUATES: u8 = 8;
+/// A text of which a `Display` gave nothing, as one that panicked or whose wait a
+/// cancel ended: until the text ends, no other of its `Display`s runs
+/// (`builder::tondo_rt_sb_shown`).
+pub(crate) const WITHOUT_A_PART: u8 = 16;
 
 impl Task {
     pub(crate) fn is_showing(&self, what: u8) -> bool {

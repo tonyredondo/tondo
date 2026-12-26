@@ -1465,39 +1465,20 @@ impl<'a> Mono<'a> {
     /// Records the user `Display` of the types a displayed collection holds,
     /// which code generation calls element by element.
     fn collect_display(&mut self, ty: Ty) {
-        let parts = match self.types.kind(ty).clone() {
-            TyKind::Array(element) | TyKind::Deque(element) | TyKind::Set(element) | TyKind::Option(element) => {
-                vec![element]
+        if matches!(self.types.kind(ty), TyKind::Adt(_)) {
+            if self.display.contains_key(&ty) || self.shown_parts.contains(&ty) {
+                return;
             }
-            TyKind::Map(key, value) | TyKind::Result(key, value) => vec![key, value],
-            TyKind::Tuple(parts) | TyKind::Union(parts) => parts,
-            TyKind::Adt(id) => {
-                if self.display.contains_key(&ty) || self.shown_parts.contains(&ty) {
-                    return;
-                }
-                if let Resolved::Fn(function, types) = self.resolve(DISPLAY, 0, &[ty]) {
-                    let instance = self.instance(function, types);
-                    self.display.insert(ty, instance);
-                    return;
-                }
-                // A record or an enum without an `impl Display`, which
-                // shows its parts with theirs (language 9.4).
-                self.shown_parts.insert(ty);
-                match &self.types.adt(id).kind {
-                    AdtKind::Record(fields) => fields.iter().filter(|f| !f.secret).map(|f| f.ty).collect(),
-                    AdtKind::Enum(variants) => variants
-                        .iter()
-                        .flat_map(|v| match &v.payload {
-                            Payload::Record(fields) => fields.iter().filter(|f| !f.secret).map(|f| f.ty).collect(),
-                            payload => payload.types(),
-                        })
-                        .collect(),
-                    AdtKind::Newtype(_) => return,
-                }
+            if let Resolved::Fn(function, types) = self.resolve(DISPLAY, 0, &[ty]) {
+                let instance = self.instance(function, types);
+                self.display.insert(ty, instance);
+                return;
             }
-            _ => return,
-        };
-        for part in parts {
+            // A record or an enum without an `impl Display`, which
+            // shows its parts with theirs (language 9.4).
+            self.shown_parts.insert(ty);
+        }
+        for part in self.types.shown_parts(ty) {
             self.collect_display(part);
         }
     }

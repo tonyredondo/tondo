@@ -831,20 +831,33 @@ pub(crate) fn evaluated<T>(evaluate: impl FnOnce() -> Result<T, String>) -> Resu
 
 /// What `show` gives, which runs a `debug.View` of the program for the debugger.
 /// A view that panics ends the program (14.42 of the library), also where the
-/// task runs a `recover`, which is not around the view.
-pub(crate) fn viewed<T>(show: impl FnOnce() -> T) -> T {
-    let Some(task) = task().filter(|_| recoverable(8)) else { return show() };
-    let before = evaluates(task);
+/// task runs a `recover`, which is not around the view. A cancel of the task ends
+/// the view's waits alone, as those of a `defer`.
+pub(crate) fn viewed(show: impl FnOnce() -> String) -> String {
+    let Some(task) = task() else { return show() };
+    let around = recoverable(8).then(|| evaluates(task));
+    crate::tasks::defer_starts();
     let shown = show();
-    let panicked = task.unwinding.take_if(|record| record.deadline.is_none());
+    let cut = crate::tasks::tools_code_ends(task);
+    let panicked = task.unwinding.take_if(|record| around.is_some() && record.deadline.is_none());
     if panicked.is_some() {
         crate::tasks::attend(false);
     }
-    evaluated_failed(task, before);
+    if let Some(before) = around {
+        evaluated_failed(task, before);
+    }
     match panicked {
         Some(record) => end_with(record),
+        None if cut => "(its view waits, and its task is cancelled)".into(),
         None => shown,
     }
+}
+
+/// Whether the `debug.View` that ran left with nothing to show: it panicked, or
+/// a cancel of its task ended its wait.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_view_left() -> u8 {
+    task().is_some_and(|task| task.unwinding.is_some() || task.is_cut()).into()
 }
 
 /// What the running task was at before a tool's code ran on it: what it unwinds
@@ -1914,7 +1927,10 @@ pub(crate) unsafe fn values_message(code: u32, detail: u32, values: *const [u64;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_report_error(description: *const Str, ty: *const Str) {
     flush_before_errors();
-    let text = String::from_utf8_lossy(unsafe { str_bytes(&description) });
+    // Its `Display` gives none when a signal ends its wait: its type says what
+    // it was, as that of one with no `Display`.
+    let text = if description.is_null() { &ty } else { &description };
+    let text = String::from_utf8_lossy(unsafe { str_bytes(text) });
     if panics::json_reports() {
         let ty = String::from_utf8_lossy(unsafe { str_bytes(&ty) });
         let _ = writeln!(
