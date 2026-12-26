@@ -7364,6 +7364,225 @@ fn a_model_that_says_nothing_is_told() {
     assert!(stdout.contains("model: it never leaves its start state"), "{stdout}");
 }
 
+/// A test starts tasks as well when a trait's method does it for the test, by an
+/// `impl` or as the trait's own, or an iterator, or the text of a value or of what
+/// it holds, or a function it has as a value, of a constant or a default too, or
+/// what its suite set up, or a context's initial value: each loses an update in
+/// some order, which a plain run finds. Those that start none are not said to.
+#[test]
+fn a_plain_run_tries_the_orders_of_tasks_that_a_method_starts() {
+    let code = "import std.sync
+
+pub type Count = { cell: sync.Mutex[Int] }
+
+pub fn record(cell: sync.Mutex[Int]) {
+    let now = cell.get()
+    // tondo: allow W1016: the bug these tests find
+    cell.set(now + 1)
+}
+
+pub fn twice(count: Count) {
+    let other = spawn record(count.cell)
+    record(count.cell)
+    other.wait()
+}
+
+pub trait Runs {
+    fn count(self): Count
+
+    fn byItself(self) { twice(self.count()) }
+
+    fn byImpl(self)
+}
+
+impl Runs for Count {
+    fn count(self): Count { self }
+
+    fn byImpl(self) { twice(self) }
+}
+
+impl Display for Count {
+    fn display(self): String {
+        twice(self)
+        \"counted\"
+    }
+}
+
+pub type Turns = { count: Count, left: Int }
+
+impl Iterator[Int] for Turns {
+    fn next(mut self): Int? {
+        if self.left == 0 { return none }
+        self.left -= 1
+        twice(self.count)
+        self.left
+    }
+}
+
+pub type Holds = { inner: Count }
+
+pub const Act: fn(Count) = twice
+
+pub const Acts: Array[fn(Count)] = [twice]
+
+pub type Doer = { act: fn(Count) = twice }
+
+pub fn byDefault(count: Count, act: fn(Count) = twice) { act(count) }
+
+pub context Shared = { count: Count = Count { cell: sync.Mutex(0) } }
+
+pub fn startsShared(): Int {
+    twice(Shared.count)
+    1
+}
+
+pub context Computed = { one: Int = startsShared() }
+
+pub context Acting = { act: fn(Count) = twice }
+
+fn main() {}
+";
+    let tests = "import std.sync
+
+fn made(): Count { Count { cell: sync.Mutex(0) } }
+
+fn given(count: Count, act: fn(Count)) { act(count) }
+
+test ownBody {
+    let count = made()
+    count.byItself()
+    assert(count.cell.get() == 2)
+}
+
+test implBody {
+    let count = made()
+    count.byImpl()
+    assert(count.cell.get() == 2)
+}
+
+test iterator {
+    let count = made()
+    for _ in (Turns { count, left: 1 }) {}
+    assert(count.cell.get() == 2)
+}
+
+test shown {
+    let count = made()
+    _ = \"{count}\"
+    assert(count.cell.get() == 2)
+}
+
+test functionValue {
+    let count = made()
+    given(count, twice)
+    assert(count.cell.get() == 2)
+}
+
+test shownInArray {
+    let count = made()
+    _ = \"{[count]}\"
+    assert(count.cell.get() == 2)
+}
+
+test shownInRecord {
+    let count = made()
+    _ = \"{Holds { inner: count }}\"
+    assert(count.cell.get() == 2)
+}
+
+test shownInUnion {
+    let count = made()
+    let either: Count | Int = count
+    _ = \"{either}\"
+    assert(count.cell.get() == 2)
+}
+
+test joined {
+    let count = made()
+    _ = [count].join(\",\")
+    assert(count.cell.get() == 2)
+}
+
+test constant {
+    let count = made()
+    Act(count)
+    assert(count.cell.get() == 2)
+}
+
+test constantArray {
+    let count = made()
+    for act in Acts { act(count) }
+    assert(count.cell.get() == 2)
+}
+
+test parameterDefault {
+    let count = made()
+    byDefault(count)
+    assert(count.cell.get() == 2)
+}
+
+test fieldDefault {
+    let count = made()
+    let doer = Doer {}
+    doer.act(count)
+    assert(count.cell.get() == 2)
+}
+
+test contextComputed {
+    assert(Computed.one == 1)
+    assert(Shared.count.cell.get() == 2)
+}
+
+test contextFunction {
+    let count = made()
+    Acting.act(count)
+    assert(count.cell.get() == 2)
+}
+
+suite setUp {
+    let count = made()
+    let act = () => twice(count)
+    test setUpClosure {
+        act()
+        assert(count.cell.get() == 2)
+    }
+}
+
+suite started {
+    let count = made()
+    twice(count)
+    test setUpStarts { assert(count.cell.get() == 2) }
+}
+
+suite quiet {
+    let count = made()
+    test startsNone { assert(count.cell.get() == 0) }
+    test startsOne {
+        twice(count)
+        assert(count.cell.get() == 2)
+    }
+}
+";
+    let dir = project("orders-of-methods", tests);
+    std::fs::write(dir.join("src/main.to"), code).unwrap();
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    let all: Vec<&str> =
+        tests.lines().filter_map(|line| line.trim().strip_prefix("test ")?.split(' ').next()).collect();
+    let (list, stderr, _) = tondo(&dir, &["test", "--list", "--json"]);
+    let list: serde_json::Value = serde_json::from_str(&list).unwrap_or_else(|_| panic!("{list}{stderr}"));
+    let listed = |name: &str| {
+        let tests = list["tests"].as_array().unwrap();
+        tests.iter().find(|test| test["id"].as_str().unwrap().ends_with(&format!("::{name}"))).unwrap()["tasks"].clone()
+    };
+    for name in all {
+        // In another order, or already in the one the machine gave.
+        let found = [format!("::{name}: failed in order"), format!("::{name} ... FAILED")];
+        let found = found.iter().any(|said| stdout.contains(said));
+        assert_eq!((found, &listed(name)), (name != "startsNone", &(name != "startsNone").into()), "{name}: {stdout}");
+    }
+}
+
 /// A plain run tries by itself the orders of a test that starts tasks and
 /// stays in the program, and fails it in the order that loses an update;
 /// one that reaches files runs once, and says so; `--schedules 1` runs each

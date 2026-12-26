@@ -63,7 +63,6 @@ impl<'a> Checker<'a> {
 
     pub(super) fn function(&mut self, f: &ast::FnDecl, id: FnId) -> hir::Function {
         self.leaving = Some(f.name.span);
-        self.calling = Some(id);
         let signature = self.signatures[id.0 as usize].clone();
         let scope = self.fn_scopes[id.0 as usize].clone();
         let trait_default = scope.self_type.is_some_and(|ty| matches!(self.types.kind(ty), TyKind::Param(_)));
@@ -142,7 +141,6 @@ impl<'a> Checker<'a> {
         self.type_params = outer_types;
         self.self_type = outer_self;
         self.implementing = outer_implementing;
-        self.calling = None;
         let result = match cx.error {
             Some(error) if main => {
                 let result = self.types.intern(TyKind::Result(Ty::UNIT, error));
@@ -1357,15 +1355,6 @@ impl<'a> Checker<'a> {
     /// evaluated now, by value, and a new task makes the call.
     pub(super) fn spawn(&mut self, cx: &mut FnCx, call: &ast::Expr, span: Span) -> hir::Expr {
         self.meta_denied(span, "`spawn`");
-        // `std.model`'s own tasks share out its search, and are none of the
-        // program's.
-        let searching = self.module_paths.get(self.module as usize).is_some_and(|path| path == &["std", "model"]);
-        match (self.measuring, self.calling) {
-            _ if searching => {}
-            (Some(test), _) => _ = self.test_spawns.insert(test),
-            (None, Some(caller)) => _ = self.spawning.insert(caller),
-            (None, None) => {}
-        }
         let ast::ExprKind::Call { args, .. } = &call.kind else {
             let message =
                 "`spawn` takes a call, such as `spawn fetch(url)`; put other work in a function and spawn its call";

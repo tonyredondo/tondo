@@ -5,6 +5,17 @@
 
 use super::*;
 
+/// What may run code: a body, whatever a call of a trait's method on a type of
+/// this head runs, the parts of a value that shows them, and what makes a
+/// context.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Runs {
+    Body(FnId),
+    Method(TraitId, u32, Option<Head>),
+    Parts(Ty),
+    Context(u32),
+}
+
 /// The declared bodies checked, and those reached and not yet checked.
 pub(super) struct Reach {
     pub(super) functions: Vec<Option<hir::Function>>,
@@ -18,11 +29,18 @@ pub(super) struct Reach {
     methods: HashMap<(TraitId, u32, Option<Head>), usize>,
     /// The records and enums whose parts' `Display` was reached.
     shown_parts: HashSet<Ty>,
+    /// In a test build, what each may run, as it is walked: the one walked
+    /// now, the pairs, the bodies that start tasks, and that of each test.
+    marking: bool,
+    from: Option<Runs>,
+    runs: Vec<(Runs, Runs)>,
+    starts: Vec<Runs>,
+    tests: Vec<(u32, FnId)>,
 }
 
 impl Reach {
     /// For `count` declared bodies, the standard library's left until reached.
-    pub(super) fn new(count: usize) -> Reach {
+    pub(super) fn new(count: usize, marking: bool) -> Reach {
         Reach {
             functions: (0..count).map(|_| None).collect(),
             reached: vec![false; count],
@@ -31,10 +49,25 @@ impl Reach {
             closures: 0,
             methods: HashMap::new(),
             shown_parts: HashSet::new(),
+            marking,
+            from: None,
+            runs: Vec::new(),
+            starts: Vec::new(),
+            tests: Vec::new(),
+        }
+    }
+
+    /// What is walked now may run `to`.
+    fn may_run(&mut self, to: Runs) {
+        if self.marking
+            && let Some(from) = self.from
+        {
+            self.runs.push((from, to));
         }
     }
 
     pub(super) fn add(&mut self, id: FnId) {
+        self.may_run(Runs::Body(id));
         // Closures, a script's `main` and the tests are checked as they are made.
         if let Some(reached) = self.reached.get_mut(id.0 as usize)
             && !*reached
@@ -58,7 +91,8 @@ impl<'a> Checker<'a> {
             while reach.closures < self.closure_functions.len() {
                 let closure = self.closure_functions[reach.closures].take();
                 if let Some(closure) = &closure {
-                    self.reach_from(closure, reach);
+                    let id = FnId(self.closure_base + reach.closures as u32);
+                    self.reach_from(closure, Some(Runs::Body(id)), reach);
                 }
                 self.closure_functions[reach.closures] = closure;
                 reach.closures += 1;
@@ -66,14 +100,76 @@ impl<'a> Checker<'a> {
             let Some(&id) = reach.order.get(reach.next) else { break };
             reach.next += 1;
             let function = self.function(bodies[id.0 as usize], id);
-            self.reach_from(&function, reach);
+            self.reach_from(&function, Some(Runs::Body(id)), reach);
             reach.functions[id.0 as usize] = Some(function);
         }
     }
 
-    /// Adds to `reach` what a checked function may call.
-    pub(super) fn reach_from(&mut self, function: &hir::Function, reach: &mut Reach) {
-        each_expr(&function.body, &mut |e| self.reach_expr(e, reach));
+    /// Adds to `reach` what a checked function may call, as run by `from`.
+    pub(super) fn reach_from(&mut self, function: &hir::Function, from: Option<Runs>, reach: &mut Reach) {
+        reach.from = from;
+        expr_until(&function.body, &mut |e| {
+            self.reach_expr(e, reach);
+            if reach.marking {
+                self.reach_run(e, reach);
+            }
+            // The tests of a suite are no part of it.
+            !matches!(e.kind, hir::ExprKind::TestMembers(_))
+        });
+        reach.from = None;
+    }
+
+    /// Notes what running `e` may run that `reach_expr` need not say, as it is
+    /// always checked, and whether it starts a task.
+    fn reach_run(&mut self, e: &hir::Expr, reach: &mut Reach) {
+        // A closure runs where a value of its type is, if at all.
+        if let Some(body) = self.types.closure_body(e.ty) {
+            reach.may_run(Runs::Body(FnId(body)));
+        }
+        match &e.kind {
+            hir::ExprKind::Erase(_, id) | hir::ExprKind::Callback(_, id) => reach.may_run(Runs::Body(*id)),
+            hir::ExprKind::ContextRead(context, _) => reach.may_run(Runs::Context(*context)),
+            // `std.model`'s own tasks share out its search, and are none of the
+            // program's.
+            hir::ExprKind::Spawn(_) if self.sources.file_of(e.span.start).logical != "<std>/model.to" => {
+                reach.starts.extend(reach.from)
+            }
+            // A test runs in what its suite set up.
+            hir::ExprKind::TestMembers(members) => {
+                for (test, member) in members {
+                    if let hir::ExprKind::Erase(_, body) = member.kind {
+                        reach.tests.push((*test, body));
+                        reach.runs.extend(reach.from.map(|suite| (Runs::Body(body), suite)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Marks the tests that check a model, which reach a function of
+    /// `checks_models`, and those that start tasks, however deep.
+    pub(super) fn mark_tests(&mut self, reach: &Reach) {
+        let mut run_by: HashMap<Runs, Vec<Runs>> = HashMap::new();
+        for &(from, to) in &reach.runs {
+            run_by.entry(to).or_default().push(from);
+        }
+        let reaching = |mut next: Vec<Runs>| {
+            let mut seen: HashSet<Runs> = next.iter().copied().collect();
+            while let Some(at) = next.pop() {
+                next.extend(run_by.get(&at).into_iter().flatten().filter(|&&from| seen.insert(from)));
+            }
+            seen
+        };
+        let models = reaching(self.checks_models.iter().map(|&id| Runs::Body(id)).collect());
+        let tasks = reaching(reach.starts.clone());
+        for &(test, body) in &reach.tests {
+            let node = &mut self.test_nodes[test as usize];
+            if !node.suite {
+                node.model = models.contains(&Runs::Body(body));
+                node.tasks = tasks.contains(&Runs::Body(body));
+            }
+        }
     }
 
     fn reach_expr(&mut self, e: &hir::Expr, reach: &mut Reach) {
@@ -124,10 +220,12 @@ impl<'a> Checker<'a> {
     fn reach_method(&mut self, trait_id: TraitId, method: u32, receiver: Ty, reach: &mut Reach) {
         let later = matches!(self.types.kind(receiver), TyKind::Opaque(..) | TyKind::Union(_) | TyKind::Error);
         let head = if later { None } else { self.head(receiver) };
+        reach.may_run(Runs::Method(trait_id, method, head));
         // Once for each, unless implementations were added since.
         if reach.methods.insert((trait_id, method, head), self.impls.len()) == Some(self.impls.len()) {
             return;
         }
+        let from = reach.from.replace(Runs::Method(trait_id, method, head));
         let candidates: Vec<usize> = if later {
             (0..self.impls.len()).filter(|&at| self.impls[at].trait_id == trait_id).collect()
         } else {
@@ -150,6 +248,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        reach.from = from;
     }
 
     /// The `Display` of a displayed type and of what it holds, as
@@ -170,11 +269,15 @@ impl<'a> Checker<'a> {
                 self.reach_method(DISPLAY, 0, ty, reach);
                 // A record or an enum that shows its parts shows them with
                 // theirs (language 19.6).
-                if self.impl_candidates(DISPLAY, ty).is_empty()
-                    && reach.shown_parts.insert(ty)
-                    && let Some(parts) = self.displayed_parts(ty)
-                {
-                    parts.into_iter().for_each(|(_, part, _)| self.reach_display(part, reach));
+                if self.impl_candidates(DISPLAY, ty).is_empty() {
+                    reach.may_run(Runs::Parts(ty));
+                    if reach.shown_parts.insert(ty)
+                        && let Some(parts) = self.displayed_parts(ty)
+                    {
+                        let from = reach.from.replace(Runs::Parts(ty));
+                        parts.into_iter().for_each(|(_, part, _)| self.reach_display(part, reach));
+                        reach.from = from;
+                    }
                 }
             }
             TyKind::Param(_) | TyKind::Opaque(..) => self.reach_method(DISPLAY, 0, ty, reach),

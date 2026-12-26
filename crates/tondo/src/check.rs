@@ -176,11 +176,6 @@ fn check_with<'a>(
         instructions: HashMap::new(),
         instructions_used: HashSet::new(),
         checks_models: HashSet::new(),
-        calling: None,
-        calls: HashMap::new(),
-        test_calls: HashMap::new(),
-        spawning: HashSet::new(),
-        test_spawns: HashSet::new(),
         model_steps: Vec::new(),
         model_names: Vec::new(),
         interpolating: false,
@@ -997,24 +992,15 @@ struct Checker<'a> {
     instructions: HashMap<FnId, crate::instructions::Instruction>,
     /// The instructions the checked code uses, for `features.rs`.
     instructions_used: HashSet<crate::instructions::Instruction>,
-    /// The functions of `std.model` that make a test that calls them one
+    /// The functions of `std.model` that make a test that reaches them one
     /// that checks a model.
     checks_models: HashSet<FnId>,
-    /// The function whose body is being checked, and the functions each
-    /// body calls, and each test: a test that reaches `checks_models` through
-    /// its own functions checks a model too.
-    calling: Option<FnId>,
-    calls: HashMap<FnId, HashSet<FnId>>,
-    test_calls: HashMap<u32, HashSet<FnId>>,
     /// The names the program gives the steps of its models, `model.step`'s,
     /// and those it marks or makes fair, each as its text up to the first
     /// interpolation, whether that was all of it, and where: a name of the
     /// second kind that is no step's is a mistake (`W1020`).
     model_steps: Vec<(String, bool)>,
     model_names: Vec<(&'static str, String, bool, Span)>,
-    /// The functions whose bodies `spawn`, and the tests that do.
-    spawning: HashSet<FnId>,
-    test_spawns: HashSet<u32>,
     types: Types,
     diags: &'a mut Diagnostics,
     sources: &'a SourceMap,

@@ -542,39 +542,6 @@ impl<'a> Checker<'a> {
 
     /// A provider or generator gives the same output for the same request,
     /// so it cannot call what reads the clock or the system's entropy.
-    /// The tests that check a model: those that call a function of
-    /// `checks_models`, or one of theirs that does, however deep; and those
-    /// that start tasks, so.
-    pub(super) fn mark_models(&mut self) {
-        let models = self.reaching(self.checks_models.clone());
-        let tasks = self.reaching(self.spawning.clone());
-        for (test, callees) in &self.test_calls {
-            let node = &mut self.test_nodes[*test as usize];
-            node.model |= callees.iter().any(|f| models.contains(f));
-            node.tasks |= callees.iter().any(|f| tasks.contains(f));
-        }
-        for test in &self.test_spawns {
-            self.test_nodes[*test as usize].tasks = true;
-        }
-    }
-
-    /// The functions that call one of `reach`, however deep, with them.
-    pub(super) fn reaching(&self, mut reach: HashSet<FnId>) -> HashSet<FnId> {
-        loop {
-            let more: Vec<FnId> = self
-                .calls
-                .iter()
-                .filter(|(caller, callees)| !reach.contains(caller) && callees.iter().any(|f| reach.contains(f)))
-                .map(|(caller, _)| *caller)
-                .collect();
-            if more.is_empty() {
-                break;
-            }
-            reach.extend(more);
-        }
-        reach
-    }
-
     pub(super) fn repeatable(&mut self, id: FnId, span: Span) {
         if let Some(name) = self.unrepeatable.get(&id) {
             let what = format!("{name}, which gives another value each time,");

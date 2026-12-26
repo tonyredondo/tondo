@@ -3647,13 +3647,6 @@ impl<'a> Checker<'a> {
         args: &[ast::Arg],
         span: Span,
     ) -> hir::Expr {
-        if let Callee::Fn(id) = target.callee {
-            match (self.measuring, self.calling) {
-                (Some(test), _) => _ = self.test_calls.entry(test).or_default().insert(id),
-                (None, Some(caller)) => _ = self.calls.entry(caller).or_default().insert(id),
-                (None, None) => {}
-            }
-        }
         let CallTarget { callee, signature, explicit, prebound, expected } = target;
         if let Callee::Fn(id) = callee {
             self.repeatable(id, span);

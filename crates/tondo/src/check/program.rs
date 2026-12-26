@@ -1,6 +1,6 @@
 //! The program as a whole: tests, fuzzing, benchmarks, snapshots, `recover`, `within`, panics.
 
-use super::reach::Reach;
+use super::reach::{Reach, Runs};
 use super::*;
 
 impl<'a> Checker<'a> {
@@ -175,7 +175,7 @@ impl<'a> Checker<'a> {
             }
         }
         // The program's bodies, then those of the standard library they reach.
-        let mut reach = Reach::new(bodies.len());
+        let mut reach = Reach::new(bodies.len(), testing);
         for (f, i) in bodies.iter().zip(0..) {
             if !self.reached_later(f) {
                 reach.add(FnId(i));
@@ -228,7 +228,7 @@ impl<'a> Checker<'a> {
             None => main,
         };
         for function in &made {
-            self.reach_from(function, &mut reach);
+            self.reach_from(function, None, &mut reach);
         }
         // A failing `main` shows its error with `Display` (20.10).
         let result = main.and_then(|main| match reach.functions.get(main.0 as usize) {
@@ -241,15 +241,12 @@ impl<'a> Checker<'a> {
             self.reach_display(error, &mut reach);
         }
         self.check_reached(&bodies, &mut reach);
-        if testing {
-            self.mark_models();
-        }
         self.check_model_names();
         let makers = self.context_makers();
-        for context in &makers {
+        for (context, i) in makers.iter().zip(0..) {
             let initials = context.initials.iter().map(|initial| &initial.function);
             for function in [&context.maker].into_iter().chain(&context.log).chain(&context.label).chain(initials) {
-                self.reach_from(function, &mut reach);
+                self.reach_from(function, Some(Runs::Context(i)), &mut reach);
             }
             // What fails to compute an initial value is shown in its panic.
             for error in context.initials.iter().filter_map(|initial| initial.error) {
@@ -257,6 +254,9 @@ impl<'a> Checker<'a> {
             }
         }
         self.check_reached(&bodies, &mut reach);
+        if testing {
+            self.mark_tests(&reach);
+        }
         let mut unchecked = HashSet::new();
         let mut functions: Vec<hir::Function> = Vec::with_capacity(bodies.len());
         for ((function, f), i) in reach.functions.into_iter().zip(&bodies).zip(0..) {

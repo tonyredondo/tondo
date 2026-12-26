@@ -1263,6 +1263,12 @@ impl Types {
             .collect()
     }
 
+    /// The body of the closure of type `ty`.
+    pub fn closure_body(&self, ty: Ty) -> Option<u32> {
+        let (template, _) = self.instance_of(ty)?;
+        self.closures.get(&template).map(|info| info.body)
+    }
+
     /// For the type of a closure: its body and its signature with the
     /// enclosing type parameters replaced by the instance's arguments.
     /// Whether `ty` is the type of a closure.
