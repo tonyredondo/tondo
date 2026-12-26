@@ -2232,14 +2232,14 @@ int main(int argc, char **argv) {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_process_loads_several_libraries() {
-    let dir = project("several", "");
+    let dir = project("loadsSeveral", "");
     for name in ["first", "second"] {
         let source = format!(
             "import std.time\n\n/// The sum of 1 to `n`, made by a task after a pause.\n\
              pub extern fn {name}_sum(n: Int64): Int64 {{\n    let job = spawn total(n)\n    job.wait()\n}}\n\n\
              fn total(n: Int64): Int64 {{\n    time.sleep(time.milliseconds(2))\n    n * (n + 1) / 2\n}}\n"
         );
-        let built = tondo(&project(name, &source), &["build", "--library", "--output", "../several"]);
+        let built = tondo(&project(name, &source), &["build", "--library", "--output", "../loadsSeveral"]);
         let said = String::from_utf8_lossy(&built.stdout).into_owned();
         assert!(built.status.success(), "{said}{}", String::from_utf8_lossy(&built.stderr));
         // A library of the host's, with Tondo's static one in it.
@@ -2600,7 +2600,9 @@ static void whose(void) {
         } else if (now.sa_handler == SIG_DFL || now.sa_handler == SIG_IGN) {
             printf(" none");
         } else if (dladdr((void *)now.sa_sigaction, &in)) {
-            printf(" %c", strstr(in.dli_fname, "lib")[3]);
+            /* The file's name: macOS gives its whole path. */
+            const char *file = strrchr(in.dli_fname, '/');
+            printf(" %c", strstr(file ? file : in.dli_fname, "lib")[3]);
         } else {
             printf(" unmapped");
         }
