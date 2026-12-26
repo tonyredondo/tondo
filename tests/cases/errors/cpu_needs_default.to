@@ -1,0 +1,34 @@
+// E1809: the body that a trait gives a method may need no feature of the
+// processor beyond the build's level, as the one of an `impl` may not: what
+// calls the method does not see which runs (toolchain 7.8).
+// expect-platform: x86_64
+
+import std.cpu.x64
+
+trait Spread {
+    fn value(self): UInt
+
+    fn spread(self): UInt {
+        x64.depositBits(self.value(), 0xF0)
+    }
+}
+
+trait Holds[T] {
+    fn held(self): T
+}
+
+fn Holds[T: Display].wide(self): UInt {
+    x64.depositBits(1, 0xF0)
+}
+
+impl Spread for UInt {
+    fn value(self): UInt { self }
+}
+
+fn main() {
+    let five: UInt = 5
+    _ = five.spread()
+}
+
+// expect-error: E1809 `x64.depositBits` needs `Bmi2` of the processor, and a body that `Spread` gives a method cannot need one: write it in a function of its own, and call that under `if cpu.has(cpu.Feature.Bmi2) { ... }`
+// expect-error: E1809 `x64.depositBits` needs `Bmi2` of the processor, and a body that `Holds` gives a method cannot need one: write it in a function of its own, and call that under `if cpu.has(cpu.Feature.Bmi2) { ... }`

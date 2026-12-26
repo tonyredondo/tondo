@@ -25,7 +25,8 @@ enum Brings {
 impl Checker<'_> {
     /// Sets the `needs` of every function, and reports those that may need
     /// nothing but do: `main`, the tests, a `pub extern fn`, a method that
-    /// implements a trait, and a function or closure used as a value.
+    /// implements a trait, by an `impl` or as the trait's own, and a function
+    /// or closure used as a value.
     pub(super) fn check_features(&mut self, functions: &mut [hir::Function], main: Option<FnId>, closures: &[FnId]) {
         let level = crate::driver::checked_level();
         let beyond = |instruction| {
@@ -89,6 +90,12 @@ impl Checker<'_> {
             let name = &self.traits[imp.trait_id.0 as usize].name;
             for &method in imp.methods.iter().flatten() {
                 forbidden.push((method, format!("a method that implements `{name}` cannot need one")));
+            }
+        }
+        // What calls one does not see which body runs.
+        for def in &self.traits {
+            for method in def.methods.iter().filter_map(|method| method.default) {
+                forbidden.push((method, format!("a body that `{}` gives a method cannot need one", def.name)));
             }
         }
         for (&id, &(span, spawned)) in &values {
