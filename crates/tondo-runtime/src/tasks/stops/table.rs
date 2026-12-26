@@ -6,39 +6,40 @@
 //! What the runtime does another way is in `WAYS`, each with its name: the rule
 //! with all of them is what it does, and a mend takes its own out.
 
-use super::super::*;
+use super::Blocks;
 use crate::panics::table;
+use crate::tasks::*;
 use std::fmt::Debug;
 
 /// What a task is inside of: a `within`, a `recover`, a `defer` on a way where
 /// nothing unwinds, one that the unwinding of a panic or of a deadline runs, and
 /// a function that C called.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Block {
+enum Layer {
     Within,
     Recover,
     Defer,
     Unwinding,
     C,
 }
-use Block::*;
+use Layer::*;
 
 /// Why it would stop, each of those that come from a block with its place in the
 /// stack.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Reason {
+enum Why {
     Cancel,
     Panic(usize),
     Deadline(usize),
 }
-use Reason::{Cancel, Deadline, Panic};
+use Why::{Cancel, Deadline, Panic};
 
 /// Where the task is asked: before a call that brings something, after one that
 /// did not wait, by what it does, at `checkpoint()`, in a wait that is not ready,
 /// letting go of a job, at a wait for a task that ended with no value, and after a
 /// call that the next `defer` undoes.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Place {
+enum At {
     Before,
     Brought,
     Gave,
@@ -51,17 +52,17 @@ enum Place {
     Undone,
 }
 
-const PLACES: [Place; 10] = [
-    Place::Before,
-    Place::Brought,
-    Place::Gave,
-    Place::Other,
-    Place::Checkpoint,
-    Place::WaitBrings,
-    Place::WaitGives,
-    Place::Release,
-    Place::Nothing,
-    Place::Undone,
+const PLACES: [At; 10] = [
+    At::Before,
+    At::Brought,
+    At::Gave,
+    At::Other,
+    At::Checkpoint,
+    At::WaitBrings,
+    At::WaitGives,
+    At::Release,
+    At::Nothing,
+    At::Undone,
 ];
 
 /// Where the task goes: on; up to a `defer` that runs, a `recover` or a `within`,
@@ -80,24 +81,23 @@ enum Goes {
 }
 
 /// What the runtime does another way than the rule.
-const WAYS: [&str; 7] = [
+const WAYS: [&str; 6] = [
     "a passed deadline does not keep a call that needs no wait from beginning",
     "`checkpoint()` leaves a cleanup at a passed deadline",
     "a cleanup's own time does not hold a passed deadline",
     "a cleanup that an unwinding runs cancels its jobs at once, whatever its own time",
     "in a cleanup a call that would bring something begins whatever happened",
     "a function that C called does not hold a cancel nor a deadline",
-    "a wait in the cleanups of an unwinding ends for a passed deadline before the panic of a `recover` around them",
 ];
 const TODAY: u32 = (1 << WAYS.len()) - 1;
 
-fn cleanup(block: &Block) -> bool {
+fn cleanup(block: &Layer) -> bool {
     matches!(block, Defer | Unwinding)
 }
 
 /// The time that a cleanup gives itself: the outermost `within` of the innermost
 /// cleanup that has one. It holds what comes from outside it.
-fn own_time(stack: &[Block]) -> Option<usize> {
+fn own_time(stack: &[Layer]) -> Option<usize> {
     let (mut found, mut of, mut depth) = (None, 0, 0);
     for (at, block) in stack.iter().enumerate() {
         depth += usize::from(cleanup(block));
@@ -110,32 +110,32 @@ fn own_time(stack: &[Block]) -> Option<usize> {
 
 /// The rule, with those of `WAYS` whose bit is set. The deadlines of `reasons` come
 /// in the order in which they passed.
-fn rule(stack: &[Block], reasons: &[Reason], place: Place, ways: u32) -> Goes {
+fn rule(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
     let way = |at: u32| ways >> at & 1 != 0;
     let last_cleanup = |from: usize| (from..stack.len()).rev().find(|&at| cleanup(&stack[at]));
-    if place == Place::Nothing {
+    if place == At::Nothing {
         // It has nothing to go on with, whatever holds a cancel.
         return last_cleanup(0).map_or(Goes::End, Goes::Defer);
     }
-    if place == Place::Undone {
+    if place == At::Undone {
         // Whatever comes waits for the next check, once that `defer` is there.
         return Goes::On;
     }
-    if way(4) && place == Place::Before && stack.iter().any(cleanup) {
+    if way(4) && place == At::Before && stack.iter().any(cleanup) {
         return Goes::On;
     }
     let own_time = own_time(stack);
     // What a cleanup lets go of as something unwinds is let go of by that, unless
     // the cleanup has time of its own.
-    if place == Place::Release
+    if place == At::Release
         && let Some(at) = stack.iter().rposition(|block| *block == Unwinding)
         && (way(3) || own_time.is_none_or(|within| within < at))
     {
         return Goes::Cuts;
     }
-    let waits = matches!(place, Place::WaitBrings | Place::WaitGives | Place::Release);
+    let waits = matches!(place, At::WaitBrings | At::WaitGives | At::Release);
     // The cancel, the innermost panic, and the deadline that passed first.
-    let mut asked: Vec<(usize, usize, Reason)> = Vec::new();
+    let mut asked: Vec<(usize, usize, Why)> = Vec::new();
     for (order, &reason) in reasons.iter().enumerate() {
         asked.push(match reason {
             Cancel => (0, 0, reason),
@@ -151,12 +151,8 @@ fn rule(stack: &[Block], reasons: &[Reason], place: Place, ways: u32) -> Goes {
             Deadline(at) => (Some(at), false, true),
         };
         let inside = from.map_or(0, |at| at + 1);
-        let passed = reasons.iter().any(|reason| matches!(reason, Deadline(_)));
-        if way(6) && panic && waits && passed && stack[inside..].contains(&Unwinding) {
-            continue;
-        }
         // A deadline that `checkpoint()` reads by the clock, and leaves with.
-        let read = way(1) && deadline && place == Place::Checkpoint;
+        let read = way(1) && deadline && place == At::Checkpoint;
         let unheld = read || way(2) && deadline && waits;
         if !unheld && own_time.is_some_and(|within| from.is_none_or(|at| at < within)) {
             continue;
@@ -165,8 +161,8 @@ fn rule(stack: &[Block], reasons: &[Reason], place: Place, ways: u32) -> Goes {
         if stack[inside..].contains(&C) && (panic || !way(5)) {
             // The function goes on until C has it back, but for a wait that the
             // panic of another task ends, which gives it nothing to go on with.
-            let asks = place == Place::Checkpoint && cleanup.is_none();
-            if panic && (asks || matches!(place, Place::WaitBrings | Place::WaitGives)) {
+            let asks = place == At::Checkpoint && cleanup.is_none();
+            if panic && (asks || matches!(place, At::WaitBrings | At::WaitGives)) {
                 return Goes::Program;
             }
             continue;
@@ -175,14 +171,14 @@ fn rule(stack: &[Block], reasons: &[Reason], place: Place, ways: u32) -> Goes {
             || read
             || cleanup.is_none()
                 && match place {
-                    Place::Before => !(way(0) && deadline),
-                    Place::Brought => !deadline,
-                    Place::Checkpoint => true,
+                    At::Before => !(way(0) && deadline),
+                    At::Brought => !deadline,
+                    At::Checkpoint => true,
                     _ => panic,
                 };
         if stops {
             return match (place, cleanup, from) {
-                (Place::Release, ..) => Goes::Cuts,
+                (At::Release, ..) => Goes::Cuts,
                 (_, Some(at), _) => Goes::Defer(at),
                 (_, None, Some(at)) => Goes::To(at),
                 (_, None, None) => Goes::End,
@@ -196,17 +192,17 @@ fn rule(stack: &[Block], reasons: &[Reason], place: Place, ways: u32) -> Goes {
 /// waits, and whether the deadlines passed as the task entered their blocks or
 /// after it entered them all.
 struct Case<'a> {
-    stack: &'a [Block],
-    before: Vec<Reason>,
-    during: Option<Reason>,
+    stack: &'a [Layer],
+    before: Vec<Why>,
+    during: Option<Why>,
     early: bool,
-    place: Place,
+    place: At,
 }
 
 /// What brings a reason to the task that waits, from another thread.
 struct Brings {
     task: usize,
-    reason: Option<Reason>,
+    reason: Option<Why>,
     /// The `recover`s that the task runs, each with its place in the stack.
     owners: Vec<(usize, Arc<crate::panics::Owner>)>,
     /// The places of its `within`s.
@@ -326,7 +322,6 @@ unsafe extern "C" fn job(_: *mut u8) {
 fn today(case: &Case) -> Goes {
     let &Case { stack, ref before, during, early, place } = case;
     let (mut owners, mut levels) = (Vec::new(), Vec::new());
-    let callbacks = me().callbacks;
     for (at, block) in stack.iter().enumerate() {
         match block {
             Within => {
@@ -345,12 +340,12 @@ fn today(case: &Case) -> Goes {
                 table::unwinds_frame();
                 defer_starts();
             }
-            C => me().callbacks += 1,
+            C => me().blocks.enter(super::Block::C),
         }
     }
     let task = current() as usize;
     let mut join = std::ptr::null_mut();
-    if place == Place::Release {
+    if place == At::Release {
         JOB_CANCELLED.store(false, Ordering::SeqCst);
         let body = crate::tondo_rt_fn_new(job as *const u8, 0, None, None);
         join = unsafe { tondo_rt_spawn(body.cast(), 0, 0, 8, None, None, -1, None) };
@@ -384,23 +379,23 @@ fn today(case: &Case) -> Goes {
     let mut goes = None;
     let cancelled = match place {
         // As `stops` says, where nothing is done.
-        Place::Before => refused() && tondo_rt_cancelled() == 1,
-        Place::Brought => tondo_rt_cancelled() == 1,
-        Place::Gave => tondo_rt_cancelled_in_wait() == 1,
-        Place::Other => false,
-        Place::Checkpoint => {
+        At::Before => refused() && tondo_rt_cancelled() == 1,
+        At::Brought => tondo_rt_cancelled() == 1,
+        At::Gave => tondo_rt_cancelled_in_wait() == 1,
+        At::Other => false,
+        At::Checkpoint => {
             tondo_rt_tasks_checkpoint();
             tondo_rt_cancelled() == 1
         }
-        Place::WaitBrings => {
+        At::WaitBrings => {
             cut_short();
             tondo_rt_cancelled() == 1
         }
-        Place::WaitGives => {
+        At::WaitGives => {
             cut_short();
             tondo_rt_cancelled_in_wait() == 1
         }
-        Place::Release => {
+        At::Release => {
             *TO_JOB.lock().unwrap() = Some(asks());
             unsafe {
                 finish_owned(join);
@@ -410,11 +405,11 @@ fn today(case: &Case) -> Goes {
             goes = Some(if JOB_CANCELLED.load(Ordering::SeqCst) { Goes::Cuts } else { Goes::On });
             false
         }
-        Place::Nothing => {
+        At::Nothing => {
             given_nothing();
             tondo_rt_cancelled() == 1
         }
-        Place::Undone => {
+        At::Undone => {
             goes = (crate::panics::tondo_rt_unwinding_own() == 0).then_some(Goes::On);
             false
         }
@@ -425,7 +420,7 @@ fn today(case: &Case) -> Goes {
             return last_cleanup(0).map_or(Goes::End, Goes::Defer);
         }
         // The check before the call took it already where it was not begun.
-        if place != Place::Before || me().unwinding.is_some() {
+        if place != At::Before || me().unwinding.is_some() {
             crate::panics::tondo_rt_unwinding();
         }
         match table::unwinds_to() {
@@ -443,27 +438,25 @@ fn today(case: &Case) -> Goes {
             }
         }
     });
-    leaves(callbacks);
+    leaves();
     goes
 }
 
 /// The task is as it was before the case.
-fn leaves(callbacks: u32) {
+fn leaves() {
     table::over();
     let task = me();
     task.withins.clear();
-    (task.deferring, task.cut, task.grace, task.callbacks) = (0, 0, None, callbacks);
-    let cancelled = task.cancelled.swap(false, Ordering::SeqCst);
-    for raised in [cancelled, std::mem::take(&mut task.expired)] {
-        if raised {
-            attend(false);
-        }
+    (task.blocks, task.cut) = (Blocks::NONE, false);
+    task.take_told();
+    if task.cancelled.swap(false, Ordering::SeqCst) {
+        attend(false);
     }
 }
 
 /// Every set of at most three of the reasons that a stack may have, with two
 /// deadlines in either order.
-fn sets(stack: &[Block]) -> Vec<Vec<Reason>> {
+fn sets(stack: &[Layer]) -> Vec<Vec<Why>> {
     let mut all = vec![Cancel];
     for (at, block) in stack.iter().enumerate() {
         match block {
@@ -489,16 +482,16 @@ fn sets(stack: &[Block]) -> Vec<Vec<Reason>> {
 }
 
 /// The cases of a stack and a set of reasons at a place.
-fn cases<'a>(stack: &'a [Block], reasons: &[Reason], place: Place) -> Vec<Case<'a>> {
-    let case = |before: Vec<Reason>, during, early| Case { stack, before, during, early, place };
+fn cases<'a>(stack: &'a [Layer], reasons: &[Why], place: At) -> Vec<Case<'a>> {
+    let case = |before: Vec<Why>, during, early| Case { stack, before, during, early, place };
     let mut cases = vec![case(reasons.to_vec(), None, false)];
     if reasons.iter().any(|reason| matches!(reason, Deadline(_))) {
         cases.push(case(reasons.to_vec(), None, true));
     }
-    if matches!(place, Place::WaitBrings | Place::WaitGives | Place::Release) {
+    if matches!(place, At::WaitBrings | At::WaitGives | At::Release) {
         // Each of them comes last, where the others do not end the wait before.
         for &last in reasons {
-            let rest: Vec<Reason> = reasons.iter().copied().filter(|&reason| reason != last).collect();
+            let rest: Vec<Why> = reasons.iter().copied().filter(|&reason| reason != last).collect();
             if rule(stack, &rest, place, TODAY) == Goes::On {
                 cases.push(case(rest, Some(last), false));
             }
@@ -514,10 +507,10 @@ unsafe extern "C" fn compares() -> i32 {
     for length in 0..=4u32 {
         for code in 0..5usize.pow(length) {
             let kind = |at| [Within, Recover, Defer, Unwinding, C][code / 5usize.pow(at) % 5];
-            let stack: Vec<Block> = (0..length).map(kind).collect();
+            let stack: Vec<Layer> = (0..length).map(kind).collect();
             for (reasons, place) in sets(&stack).iter().flat_map(|set| PLACES.map(|place| (set, place))) {
                 for case in cases(&stack, reasons, place) {
-                    let mut order: Vec<Reason> = case.before.iter().copied().chain(case.during).collect();
+                    let mut order: Vec<Why> = case.before.iter().copied().chain(case.during).collect();
                     // Passed as each was entered: the outer one first.
                     if case.early {
                         order.sort();

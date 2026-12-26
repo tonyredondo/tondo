@@ -249,15 +249,12 @@ fn refused(waited: bool) -> bool {
         return false;
     }
     let Some(task) = (unsafe { current().as_mut() }) else { return false };
-    if task.withins.last().is_some_and(|within| deadline_now(task.clock) >= within.at) {
-        expire(task);
+    let late = task.withins.last().is_some_and(|within| deadline_now(task.clock) >= within.at);
+    // As after a wait that the deadline ended (`Wait::parked`).
+    if let Some(stop) = task.deadline(late).and_then(|reason| task.wait_stops(reason)) {
+        task.is_told_to(stop);
     }
-    // In a `defer`, the code that waited unwinds to it, as after a wait the
-    // deadline ended (`Wait::parked`).
-    if task.expired && task.deferring > 0 && task.grace.is_none() {
-        task.cut |= 1;
-    }
-    task.expired
+    task.told.is_some()
 }
 
 /// Gives back the places a task that ends holds, and lets go of the

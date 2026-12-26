@@ -734,9 +734,9 @@ pub unsafe extern "C" fn tondo_rt_callback(
         enter_tondo();
         // The task stays on this thread, and returns here or never.
         unsafe {
-            (*task).callbacks += 1;
+            (*task).blocks.enter(Block::C);
             inner.call(frame);
-            (*task).callbacks -= 1;
+            (*task).blocks.leave(Block::C);
         }
         leave_for_c();
         // C goes on, for as long as it likes.

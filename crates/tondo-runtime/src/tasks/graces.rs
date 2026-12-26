@@ -122,7 +122,7 @@ pub(super) fn say(task: &Task) {
     if gives_none(task) {
         return;
     }
-    let last = task.withins.iter().filter(|within| within.gives()).map(|within| within.at).max();
+    let last = task.withins.iter().zip(task.blocks.of_cleanups()).filter(|(_, gives)| *gives).map(|(w, _)| w.at).max();
     if let Some(word) = word(task, true) {
         let now = now();
         // The end of the program counts real time: what a virtual clock leaves.

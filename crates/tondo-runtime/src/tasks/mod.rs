@@ -82,8 +82,8 @@ pub(crate) use shares::*;
 mod cancel;
 pub(crate) use cancel::*;
 
-#[cfg(test)]
 mod stops;
+pub(crate) use stops::*;
 
 mod reload;
 pub(crate) use reload::*;
@@ -171,9 +171,9 @@ pub(crate) struct Task {
     /// and whether a lock, a channel to receive from or send to, or a task
     /// to finish (`LOCK`…), 0 when it runs.
     blocked_kind: AtomicU8,
-    /// How many functions that C called it is inside, one within another:
-    /// each has frames of C under it, which nothing unwinds.
-    pub(crate) callbacks: u32,
+    /// A wait of its code outside of any `defer` ended because it is cancelled
+    /// (`is_cut`).
+    pub(crate) cut: bool,
     blocked: AtomicUsize,
     /// Where the set of tasks alive keeps it.
     slot: usize,
@@ -187,17 +187,9 @@ pub(crate) struct Task {
     join: *mut JoinObject,
     /// Its `defer` cleanups, innermost last (13.7).
     cleanups: Vec<(Cleanup, usize)>,
-    /// In the `defer`s it runs, a wait ended at once because the task is
-    /// cancelled: the code unwinds to the `defer` that runs. A bit for each,
-    /// the innermost the lowest, as one cut short runs others on its way out.
-    /// Past 64, one inside another, the outermost lose theirs until the
-    /// function that runs them returns (`tondo_rt_cancel_return`): the block
-    /// of a `recover` left before that, under the grace of a `within`, is
-    /// left as if nothing cancelled its task.
-    pub(crate) cut: u64,
-    /// The `defer`s it runs, nested: in them a cancelled task still does
-    /// what needs no wait (11.15).
-    pub(crate) deferring: u32,
+    /// What it is inside of: its `within`s, `recover`s and cleanups, and the
+    /// functions that C called, one within another (`stop_for`).
+    pub(crate) blocks: Blocks,
     /// Its own panic ends the program: its cleanups have the time that the end
     /// gives them, and only a signal cancels it (`cancel_task`).
     pub(crate) ends: AtomicBool,
@@ -210,14 +202,14 @@ pub(crate) struct Task {
     /// Set by a live build's reload: the wait ends, and the statement it is
     /// in starts again (toolchain 7.10).
     pub(crate) again: AtomicBool,
-    /// The wait the task is blocked in, which a cancellation claims;
-    /// guarded by `waiting_lock`.
-    waiting: *const Wait,
     waiting_lock: AtomicBool,
     finished: bool,
     /// How far the end of the program was when it started (`ending::END`), and
     /// `ending::NEVER` if it does not run.
     pub(super) late: AtomicU8,
+    /// The wait the task is blocked in, which a cancellation claims;
+    /// guarded by `waiting_lock`.
+    waiting: *const Wait,
     /// The wait it waited with last, which its next takes again when
     /// nothing else holds it (`Wait::new`).
     kept_wait: Option<Arc<Wait>>,
@@ -266,22 +258,18 @@ pub(crate) struct Task {
     /// a box of them or null: one word, which a program that made no
     /// limit never looks at, and which needs nothing to drop.
     pub(crate) limits: *mut Limits,
-    /// The `within` entered in the innermost `defer` that entered one, whose
-    /// waits go on until its deadline if the task is cancelled (11.15): its
-    /// level among `withins`.
-    pub(crate) grace: Option<usize>,
     /// The deadline of the block that spawned it, which it reads and does
     /// not keep (`contexts::deadline_nanos`).
     pub(crate) inherited: AtomicU64,
-    /// The `recover` blocks it is running, innermost last (language 15.9),
-    /// with the tasks of each once it starts one.
-    pub(crate) recovers: Vec<super::panics::Recovering>,
+    /// The `recover` blocks it is running, innermost last (language 15.9): each
+    /// the owner of the tasks started in it, made with the first.
+    pub(crate) recovers: Vec<Option<Arc<super::panics::Owner>>>,
     /// The `recover` it belongs to: started without `detached` inside one,
     /// or by a task that belongs to one.
     pub(crate) owner: Option<Arc<super::panics::Owner>>,
-    /// Its deadline passed in a wait: it unwinds to the block of it. Beside
-    /// the other flags, where it takes no word of its own.
-    pub(crate) expired: bool,
+    /// The deadline that ended a wait of it, or the panic of a task of one of its
+    /// `recover`s: it unwinds to the block of it from its next check.
+    pub(crate) told: Option<Reason>,
     /// Detached since, or the program ends in it: it belongs to no `recover`
     /// but its own.
     pub(crate) free: AtomicBool,
@@ -290,9 +278,6 @@ pub(crate) struct Task {
     /// A task of one of its `recover`s ended with a panic, which stops it
     /// as a cancellation would, without cancelling it.
     pub(crate) alarm: AtomicBool,
-    /// The panic of a task of one of its `recover`s ended a wait, or what may
-    /// wait, since the last check: it gave nothing (`ends_early`).
-    pub(crate) ended_early: bool,
     /// It waits for a task that it lets go of (`join::finish_owned`).
     lets_go: bool,
     /// The panic it unwinds from: compiled code returns until a `recover`
@@ -996,9 +981,9 @@ fn new_task(
         cleanups: Vec::new(),
         state: AtomicU8::new(RUNNING),
         cancelled: AtomicBool::new(false),
-        deferring: 0,
+        blocks: Blocks::NONE,
         cleaning: cancel::in_cleanup(unsafe { parent.as_ref() }),
-        cut: 0,
+        cut: false,
         ends: AtomicBool::new(false),
         says: AtomicBool::new(false),
         showing: 0,
@@ -1033,12 +1018,9 @@ fn new_task(
         context,
         withins: Vec::new(),
         limits: std::ptr::null_mut(),
-        grace: None,
-        expired: false,
+        told: None,
         inherited: AtomicU64::new(inherited),
         recovers: Vec::new(),
-        callbacks: 0,
-        ended_early: false,
         lets_go: false,
         // A task started inside a `recover` belongs to it, until detached.
         owner,

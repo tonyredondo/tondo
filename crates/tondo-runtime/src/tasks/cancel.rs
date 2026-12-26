@@ -7,40 +7,13 @@ use super::*;
 /// Whether the current task has to stop: it is cancelled, past a deadline or
 /// alarmed by a `recover`, whose panic nothing holds.
 pub(crate) fn cancelled() -> bool {
-    unsafe { current().as_ref() }.is_some_and(must_stop)
+    unsafe { current().as_ref() }.is_some_and(|task| task.is_told() || task.stops_at(Place::Release, false).is_some())
 }
 
 /// Whether the current task itself is cancelled, not only past a deadline
 /// or alarmed by a `recover`.
 pub(crate) fn cancelled_itself() -> bool {
     unsafe { current().as_ref() }.is_some_and(|task| task.cancelled.load(Ordering::Acquire))
-}
-
-/// Whether a task's waits end at once: it is cancelled, but for those of a
-/// `within` its cleanup entered, or a deadline of its passed (11.15). Where
-/// a `defer` of it is cut short, that one's end too, inside a `within`.
-pub(super) fn halted(task: &Task) -> bool {
-    halted_itself(task) || (task.alarm.load(Ordering::Acquire) && task.grace.is_none())
-}
-
-/// `halted`, by a cancel or a deadline.
-fn halted_itself(task: &Task) -> bool {
-    task.expired || (task.cancelled.load(Ordering::Acquire) && (task.grace.is_none() || task.is_cut()))
-}
-
-/// Whether a task whose waits end at once also has to stop where it waits for
-/// nothing, and to cancel the tasks that it lets go of. Not where all that ends
-/// them is a panic that a call of C holds (`panics::held_by_c`), as in a
-/// `defer`: the task was not cancelled, and gives C what it asked for.
-fn must_stop(task: &Task) -> bool {
-    halted(task) && !only_held(task)
-}
-
-/// Whether all that ends the waits of the task is a panic that a call of C
-/// holds. Never asked under the lock of its wait, which whoever gives a panic to
-/// a `recover` takes after the one that this takes.
-pub(super) fn only_held(task: &Task) -> bool {
-    !halted_itself(task) && crate::panics::held_by_c(task)
 }
 
 /// A `within` that a task runs (11.17).
@@ -51,9 +24,6 @@ pub(crate) struct Within {
     pub(crate) setter: usize,
     /// That deadline in the system's clock, once asked (`past_deadline`).
     pub(crate) system: u64,
-    /// When it gave the task its grace: how many `defer`s ran, and the grace
-    /// there was, which comes back as it ends.
-    gave: Option<(u32, Option<usize>)>,
     /// How many cleanups the task had registered as it entered it: those
     /// are outside it, and later ones inside.
     cleanups: usize,
@@ -61,27 +31,19 @@ pub(crate) struct Within {
 
 impl Within {
     pub(crate) fn new(at: Instant, setter: usize, system: u64) -> Within {
-        Within { at, setter, system, gave: None, cleanups: 0 }
-    }
-
-    /// Whether a cleanup entered it and has its time.
-    pub(super) fn gives(&self) -> bool {
-        self.gave.is_some()
+        Within { at, setter, system, cleanups: 0 }
     }
 }
 
-/// A `within` starts at `level` among the task's: in a `defer`, its waits
-/// go on until its deadline, whether the task is cancelled by now or while
-/// they wait. In a `defer` that runs inside the `within` of another, it
-/// takes that one's grace, as what is between them no longer ends its waits.
-pub(crate) fn within_starts(task: &mut Task, level: usize) {
-    task.withins[level].cleanups = task.cleanups.len();
-    let gave = |level: usize| task.withins[level].gave.map_or(0, |(deferring, _)| deferring);
-    if task.deferring > task.grace.map_or(0, gave) {
-        task.withins[level].gave = Some((task.deferring, task.grace));
-        task.grace = Some(level);
+/// The innermost `within` of the task started: in a `defer`, its waits go on until
+/// its deadline, whether the task is cancelled by now or while they wait. In a
+/// `defer` that runs inside the `within` of another, it is that one's time that
+/// goes on, as what is between them no longer ends its waits (`stop_for`).
+pub(crate) fn within_starts(task: &mut Task) {
+    task.withins.last_mut().expect("the `within` that started").cleanups = task.cleanups.len();
+    if task.blocks.of_cleanups().last() == Some(true) {
         // Code that enters it was not cut short: what a `recover` ended was.
-        task.cut &= !1;
+        task.blocks.cuts(false);
         graces::say(task);
     }
 }
@@ -90,13 +52,17 @@ pub(crate) fn within_starts(task: &mut Task, level: usize) {
 /// entered, whose deadline would say how long the cleanup may take: work that
 /// a cancel could stop is then done whole.
 pub(crate) fn cleans_whole() -> bool {
-    unsafe { current().as_ref() }.is_some_and(|task| task.deferring > 0 && task.grace.is_none())
+    unsafe { current().as_ref() }.is_some_and(|task| task.blocks.defers() > 0 && !task.blocks.have_time())
 }
 
-/// The `within` at `level` ended, and the grace it gave with it.
-pub(crate) fn within_ends(task: &mut Task, level: usize) {
-    if let Some((_, former)) = task.withins.get_mut(level).and_then(|within| within.gave.take()) {
-        task.grace = former;
+/// The innermost `within` of the task ended, and with it the time that it gave to
+/// its cleanup.
+pub(crate) fn within_ends(task: &mut Task) {
+    let gave = task.blocks.of_cleanups().last() == Some(true);
+    if task.withins.pop().is_some() {
+        task.blocks.leave(Block::Within);
+    }
+    if gave {
         graces::say(task);
     }
 }
@@ -158,56 +124,30 @@ fn stops_apart(task: *mut Task) -> bool {
 }
 
 fn stops_as_it_is(task: *mut Task) -> bool {
-    unsafe { task.as_ref() }.is_some_and(|task| task.deferring == 0 && must_stop(task))
-}
-
-/// A wait of the running task ends with nothing to give, or a turn of a loop
-/// that waits (`tasks.checkpoint()`, `sync::changed_nothing`): whether the
-/// panic of a task of a `recover` may be why, for the check that comes next
-/// (`panics::take_alarm`). Never of a wait for a task let go of, which one that
-/// C holds does not end: the panic of a `recover` on this side of C goes on with
-/// no mark.
-pub(crate) fn ends_early(task: &mut Task) {
-    task.ended_early |= !task.lets_go && task.alarm.load(Ordering::Acquire);
-}
-
-/// A wait of the running task ended with nothing to give. In a `defer` the
-/// code that waited unwinds to it, unless what ended the wait comes from
-/// inside the `defer` and goes only that far: the panic of a task of a
-/// `recover` there, or the deadline of a `within`.
-pub(super) fn cuts(task: &mut Task) {
-    if task.lets_go && only_held(task) {
-        return;
-    }
-    ends_early(task);
-    if task.deferring == 0 {
-        return;
-    }
-    let around = task.grace.is_none() && (task.cancelled.load(Ordering::Acquire) || task.expired);
-    if around || crate::panics::alarmed_around(task) {
-        task.cut |= 1;
-    }
-}
-
-/// Whether all that ends the waits of the running task is a panic that a call of
-/// C holds: a wait of `finish_owned` goes on then.
-pub(super) fn only_held_here() -> bool {
-    unsafe { current().as_ref() }.is_some_and(only_held)
+    unsafe { task.as_ref() }.is_some_and(|task| {
+        task.stops_at(Place::Before, false).is_some() || (task.blocks.defers() == 0 && task.is_told())
+    })
 }
 
 impl Task {
     /// Whether the cancel ended a wait of the innermost `defer` that runs, or
     /// of the task's code outside of any.
     pub(crate) fn is_cut(&self) -> bool {
-        self.cut & 1 != 0
+        self.blocks.is_cut().unwrap_or(self.cut)
+    }
+
+    /// The cancel ended one there.
+    pub(crate) fn is_cut_short(&mut self) {
+        if !self.blocks.cuts(true) {
+            self.cut = true;
+        }
     }
 }
 
 /// A `defer` starts to run.
 pub(crate) fn defer_starts() {
     if let Some(task) = unsafe { current().as_mut() } {
-        task.deferring += 1;
-        task.cut <<= 1;
+        task.blocks.enter(Block::Defer(false));
     }
 }
 
@@ -215,8 +155,7 @@ pub(crate) fn defer_starts() {
 /// cancel ended a wait of it. The task goes on as it was.
 pub(crate) fn tools_code_ends(task: &mut Task) -> bool {
     let cut = task.is_cut() && task.cancelled.load(Ordering::Acquire);
-    task.deferring -= 1;
-    task.cut >>= 1;
+    task.blocks.leave_defer();
     cut
 }
 
@@ -226,7 +165,7 @@ pub(crate) fn in_defer() -> bool {
 }
 
 pub(super) fn in_cleanup(task: Option<&Task>) -> bool {
-    task.is_some_and(|task| task.deferring > 0 || task.cleaning)
+    task.is_some_and(|task| task.blocks.defers() > 0 || task.cleaning)
 }
 
 /// The `defer` ended, however it did: the code that ran it goes on. The wait
@@ -238,9 +177,8 @@ pub(super) fn in_cleanup(task: Option<&Task>) -> bool {
 pub(crate) fn defer_ends() {
     if let Some(task) = unsafe { current().as_mut() } {
         let cut = task.is_cut() && task.cancelled.load(Ordering::Acquire);
-        task.deferring = task.deferring.saturating_sub(1);
-        task.cut >>= 1;
-        task.cut |= u64::from(cut && task.deferring == 0);
+        task.blocks.leave_defer();
+        task.cut |= cut && task.blocks.defers() == 0;
     }
 }
 
@@ -251,15 +189,15 @@ pub(crate) fn defer_ends() {
 pub extern "C" fn tondo_rt_cancel_return() {
     let Some(task) = (unsafe { current().as_mut() }) else { return };
     super::super::panics::cancel_returns(task);
-    if task.deferring > 0 {
-        task.cut |= 1;
+    if task.blocks.defers() > 0 {
+        task.is_cut_short();
     } else if let Some(join) = unsafe { task.join.as_mut() } {
         join.empty = join.size > 0;
     }
 }
 
 /// The running task waited for one that ended with no value: the wait ends
-/// as one a cancellation ended, also under the grace of a `within`, so the
+/// as one a cancellation ended, also inside a `within` of a cleanup, so the
 /// `defer` it is in ends there (11.15); a `within` around that `defer`, in
 /// another, keeps its time. As a rule this task is cancelled too, or is
 /// about to be, by the end of the program or of a library's runtime. One
@@ -275,7 +213,7 @@ pub(crate) fn given_nothing() {
     if !task.cancelled.load(Ordering::Acquire) {
         unsafe { cancel_always(task) };
     }
-    task.cut |= u64::from(task.deferring > 0);
+    task.blocks.cuts(true);
 }
 
 /// The standard library has detached a task that what the caller does next
@@ -301,7 +239,7 @@ pub extern "C" fn tondo_rt_cancelled() -> u8 {
     }
     let Some(task) = (unsafe { current().as_ref() }) else { return 0 };
     // In a `defer`, only after a wait that ended at once.
-    if task.cancelled.load(Ordering::Acquire) && (task.is_cut() || (task.grace.is_none() && task.deferring == 0)) {
+    if task.cancel_stops() {
         return 1;
     }
     // A panic unwinds to a `recover` (language 15.9).
@@ -342,7 +280,7 @@ pub(super) fn reload_ended_it() -> bool {
 /// Checked by compiled code after a call that only gives something out, as a
 /// write: a cancelled task unwinds from there only when the call had to wait
 /// and the cancel ended that wait (11.15), which `start_noted` marked, or
-/// `cuts` in a `defer`. A reload's mark stays for the next check that may start
+/// `is_told_to` in a `defer`. A reload's mark stays for the next check that may start
 /// its statement again.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_cancelled_in_wait() -> u8 {
@@ -396,9 +334,6 @@ pub(crate) fn deadline_now(clock: u32) -> Instant {
 /// choices moves its clock itself, which only the exact reading follows, and
 /// so does a test's virtual clock.
 fn past_deadline(task: &mut Task) -> bool {
-    if task.expired {
-        return true;
-    }
     let Some(entry) = task.withins.last_mut() else { return false };
     if task.clock != 0 || ahead() != 0 {
         return deadline_now(task.clock) >= entry.at;
@@ -442,10 +377,12 @@ pub extern "C" fn tondo_rt_tasks_checkpoint() {
         give_way_to_waiting(task);
     }
     let task = unsafe { &mut *task };
-    if !task.expired && past_deadline(task) {
-        expire(task);
+    let late = past_deadline(task);
+    if !task.is_told()
+        && let Some(stop) = task.stops_at(Place::Checkpoint, late)
+    {
+        task.is_told_to(stop);
     }
-    ends_early(task);
 }
 
 /// Switches the running task out to its worker, as a wait does, to run
@@ -512,11 +449,11 @@ pub(super) unsafe fn cancel_always(task: *mut Task) {
         // Every step of a task is one that this could come before.
         touch_task(t);
         lock_unseen(&t.waiting_lock);
-        // Its grace is read only while it waits, which it leaves only under
+        // Its blocks are read only while it waits, which it leaves only under
         // this lock.
-        let woken = match t.waiting.is_null() || t.grace.is_some() {
-            true => None,
-            false => (*t.waiting).claim(CANCELLED),
+        let woken = match !t.waiting.is_null() && t.wait_stops(Reason::Cancel).is_some() {
+            true => (*t.waiting).claim(CANCELLED),
+            false => None,
         };
         unlock(&t.waiting_lock);
         deliver_all(woken);
@@ -525,11 +462,9 @@ pub(super) unsafe fn cancel_always(task: *mut Task) {
 
 /// Stops `task`, which runs a `recover` a task of which ended with a panic
 /// (language 15.9), as soon as it can: its wait ends as a cancellation's
-/// would, and it unwinds from there. Called while it runs the `recover`;
-/// `within` is how many `within` blocks it ran as it entered it: the grace
-/// of a cleanup's `within` entered after that, inside the `recover`, holds
-/// the panic (11.15).
-pub(crate) unsafe fn alarm(task: *mut Task, within: usize) {
+/// would, and it unwinds from there. Called while it runs the `recover`, which
+/// has `level` others of the task around it.
+pub(crate) unsafe fn alarm(task: *mut Task, level: usize) {
     unsafe {
         let t = &mut *task;
         if !t.alarm.swap(true, Ordering::SeqCst) {
@@ -537,14 +472,13 @@ pub(crate) unsafe fn alarm(task: *mut Task, within: usize) {
         }
         touch_task(t);
         lock_unseen(&t.waiting_lock);
-        // A task sets its grace before it waits, so a wait read here was
-        // made under the grace read with it. Without a wait the task runs,
-        // and may be setting its grace: it is read only once the task is
-        // seen waiting, which it leaves only under this lock.
-        let woken = if t.waiting.is_null() || t.grace.is_some_and(|level| within <= level) {
-            None
-        } else {
-            (*t.waiting).claim(CANCELLED)
+        // Without a wait the task runs, and may be changing its blocks: they are
+        // read only once it is seen waiting, which it leaves only under this lock.
+        // It looks for a panic once it is.
+        let stops = |t: &Task| t.wait_stops(Reason::Panic(t.blocks.place(Block::Recover, level))).is_some();
+        let woken = match !t.waiting.is_null() && stops(t) {
+            true => (*t.waiting).claim(CANCELLED),
+            false => None,
         };
         unlock(&t.waiting_lock);
         deliver_all(woken);

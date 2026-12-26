@@ -22658,3 +22658,45 @@ a part of the cache.
 Refused: a mark that the cache writes in its directory when it makes it. No cache there
 is today has one, nor would one that a program's dump makes first, so the names have to
 be enough without it; with it, the mark could only let more go.
+
+## One function says why a task stops
+
+A cancel, the panic of a task of a `recover` and the deadline of a `within` each
+end a wait, or stop the task after a call, and unwind it up to where they come
+from. Some twenty functions of the runtime decided that by themselves, from six facts,
+each saying a position among the blocks that the task is inside of: how many
+`defer`s run, the level of the `within` that holds a cancel, what that one held
+before, and how many `within`s, `defer`s and unwindings there were as each
+`recover` was entered. Each mend added a condition to some of them, and the
+others went on without it.
+
+- **`stop_for` decides, and everyone asks it** (`tasks/stops.rs`): it takes the
+  blocks, the reasons that there are, in their order, and what asks, and gives the
+  reason that acts and the cleanup that ends with it. It is a pure function.
+- **The blocks are one list on the task**, the innermost last: `within`,
+  `recover`, a `defer` that runs and whether something ended a wait of it, the
+  cleanups of a frame that something unwinds, and a function that C called. The six
+  facts go, and what they said is read from the list.
+- **Another thread that brings a reason asks for that one alone**, with the lock of
+  the task's wait held and the task waiting, when its list stands still. The task
+  shows its wait before it looks at what came before, so one of the two sees the
+  other.
+- **What a task was told is a reason and not a mark.** The deadline or the panic that
+  ended a wait is kept until the check after it unwinds for it. Two marks said that
+  something had, and each reader looked again for what.
+- **The rule is written twice.** `tasks/stops/table.rs` has it from the
+  specification, apart from the runtime, and compares the two over every stack of up
+  to four blocks, with up to three reasons, there before or come during the wait, at
+  ten places: 92,135 cases, a second. What the runtime does another way has a name
+  there, and a mend takes it out.
+
+One answer changed with this. In a cleanup of an unwinding, in a function that C
+called, a deadline that had passed ended a wait before the panic of a task of a
+`recover` around, which the check after the wait then dropped. The panic goes
+first, as everywhere else.
+
+The list is a `Vec` of a byte for each block, which a task that enters none never
+allocates. A task asks at each wait, and with no reason to stop reads none of it.
+Refused: to keep with each block what it holds, as blocks come and go. It would
+make the question cheaper where there is a reason, and be a second place that
+knows the rule.

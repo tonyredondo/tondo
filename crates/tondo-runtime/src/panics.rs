@@ -6,7 +6,7 @@
 //! `TONDO_PANIC_FORMAT=json` (toolchain 7.5).
 
 use super::*;
-use crate::tasks::Task;
+use crate::tasks::{Block, Place, Reason, Task};
 use std::cell::RefCell;
 use std::fmt::Write;
 use std::io::Write as _;
@@ -323,7 +323,7 @@ pub(crate) struct Record {
     copy: bool,
     /// Of a `defer` that a cancellation ran, kept while the function's others
     /// run: how deep in cleanups that function is.
-    kept: Option<u32>,
+    kept: Option<usize>,
     /// Of one that a task of a test ended with, whether anybody heard of it.
     unheard: Option<Arc<crate::testing::Unheard>>,
 }
@@ -438,7 +438,7 @@ fn recoverable(code: u32) -> bool {
 /// unwinds from there: C's frames are in the way, and C would go on with what
 /// nobody gave it (language 15.9).
 fn below_c(task: &Task) -> bool {
-    task.callbacks > task.recovers.last().map_or(0, |recovering| recovering.callbacks)
+    task.blocks.below_c()
 }
 
 /// Whether a panic that another task ended with ends the program here: there is
@@ -460,43 +460,14 @@ struct Stop {
     /// The task that runs the `recover`, `None` once it ended.
     task: Option<usize>,
     panic: Option<Box<Record>>,
-    /// How many `within`s that task ran as it entered the `recover`.
-    within: usize,
+    /// How many `recover`s of that task are around this one.
+    level: usize,
     /// The `recover` around it, when that one has tasks, until this one ends:
     /// of the task that runs it, or the one that task belongs to.
     outer: Option<Arc<Owner>>,
     /// The program ended in the task that runs it before it took that panic,
     /// which nobody was told of: it is left to whoever waits for its task.
     left: bool,
-}
-
-/// A `recover` a task runs: the owner of the tasks started in it, made
-/// with the first, and how many `within`s the task ran as it entered it,
-/// which says whether the grace of a cleanup's `within` (11.15) holds the
-/// panics of its tasks: those of a `recover` around that `within`. With how
-/// many `defer`s it ran and frames it unwound, which say as much of the
-/// cleanup it runs now.
-pub(crate) struct Recovering {
-    owner: Option<Arc<Owner>>,
-    within: usize,
-    deferring: u32,
-    paused: usize,
-    /// How many functions that C called the task was inside as it entered it
-    /// (`below_c`).
-    callbacks: u32,
-}
-
-impl Recovering {
-    /// Whether the grace of the `within` at `level` holds its panics.
-    fn graced(&self, level: usize) -> bool {
-        self.within <= level
-    }
-
-    /// Whether it is around the cleanup the task runs, if it runs one,
-    /// which then holds its panics as it does a cancellation (11.15).
-    fn around_cleanup(&self, task: &Task) -> bool {
-        self.deferring < task.deferring || self.paused < task.paused.len()
-    }
 }
 
 impl Owner {
@@ -543,13 +514,13 @@ pub(crate) fn owner_of_new() -> Option<Arc<Owner>> {
     let at = task as *mut Task as usize;
     let belongs = belongs(task);
     let own = || task.owner.clone().filter(|_| belongs);
-    let Some((recovering, around)) = task.recovers.split_last_mut() else { return own() };
-    let within = recovering.within;
+    let Some((innermost, around)) = task.recovers.split_last_mut() else { return own() };
+    let level = around.len();
     let make = || {
-        let outer = around.iter().rev().find_map(|recovering| recovering.owner.clone()).or_else(own);
-        Arc::new(Owner(Mutex::new(Stop { task: Some(at), panic: None, within, outer, left: false })))
+        let outer = around.iter().rev().find_map(Option::clone).or_else(own);
+        Arc::new(Owner(Mutex::new(Stop { task: Some(at), panic: None, level, outer, left: false })))
     };
-    Some(recovering.owner.get_or_insert_with(make).clone())
+    Some(innermost.get_or_insert_with(make).clone())
 }
 
 /// A task ended with `panic`: its `recover` takes it, while it runs, and
@@ -575,43 +546,49 @@ pub(crate) fn deliver(task: &Task, mut panic: Box<Record>) -> (Box<Record>, bool
     let copy = Box::new(Record { copy: true, ..(*panic).clone() });
     state.panic = Some(panic);
     // Under the lock: the task cannot leave the `recover` meanwhile.
-    unsafe { crate::tasks::alarm(at as *mut Task, state.within) };
+    unsafe { crate::tasks::alarm(at as *mut Task, state.level) };
     (copy, true)
 }
 
-/// The panic a task of one of its `recover`s delivered goes on in the
-/// running task, which unwinds from here.
-fn take_alarm(task: &mut Task) {
-    // One that unwinds goes on alone: it may stop before their `recover`.
-    if task.unwinding.is_some() || !task.alarm.load(Ordering::Acquire) {
-        return;
+/// The `recover`s of `task` that have the panic of a task of theirs, which has not
+/// gone on in it yet, the innermost first.
+pub(crate) fn panics(task: &Task) -> impl Iterator<Item = Reason> {
+    let alarmed = task.alarm.load(Ordering::Acquire);
+    let recovers = task.recovers.iter().enumerate().rev().filter(move |_| alarmed);
+    let has = |owner: &Option<Arc<Owner>>| owner.as_ref().is_some_and(|owner| owner.state().panic.is_some());
+    recovers
+        .filter(move |(_, owner)| has(owner))
+        .map(|(level, _)| Reason::Panic(task.blocks.place(Block::Recover, level)))
+}
+
+/// The running task unwinds from here, for `reason`: to its `recover` or its
+/// `within`. A cancel, which compiled code asks for, unwinds with nothing to say.
+fn unwinds_for(task: &mut Task, reason: Reason) {
+    match reason {
+        Reason::Cancel => {}
+        Reason::Panic(at) => {
+            let level = task.blocks.level(Block::Recover, at);
+            let owner = level.and_then(|level| task.recovers.get(level)?.as_ref());
+            let panic = owner.and_then(|owner| owner.state().panic.take());
+            calm(task);
+            if let Some(panic) = panic {
+                unwind_from(task, panic);
+            }
+        }
+        Reason::Deadline(at) => {
+            if let Some(level) = task.blocks.level(Block::Within, at) {
+                unwinds_untold(task, Some(level), String::new());
+            }
+        }
     }
-    // In a function that C called, the panics of the `recover`s on the other
-    // side of C wait until C has returned (15.9), unless one ended a wait: the
-    // code after it has nothing to go on with, and the program ends there.
-    let through_c = std::mem::take(&mut task.ended_early);
-    let callbacks = task.callbacks;
-    // In a cleanup, the panics of the `recover`s around it wait for it to
-    // end, as a cancellation does, unless a wait of it ended at once: then
-    // it ends there (11.15). While another unwinds, that wait takes it
-    // (`delivered_in_cleanup`), or its `recover` reports it as it ends.
-    let cut = task.is_cut() && task.paused.is_empty();
-    // Under the grace of a `within`, the panics of the `recover`s around it
-    // wait for it to end, as a cancellation does, whose deadline alone ends
-    // its waits (11.15); those of one entered inside it go on (15.9).
-    // The innermost of them first: the others' wait in their `recover`s.
-    let level = task.grace;
-    let delivered = task
-        .recovers
-        .iter()
-        .rev()
-        .filter(|recovering| through_c || recovering.callbacks == callbacks)
-        .filter(|recovering| level.is_none_or(|level| !recovering.graced(level)))
-        .filter(|recovering| cut || !recovering.around_cleanup(task))
-        .find_map(|recovering| recovering.owner.as_ref()?.state().panic.take());
-    calm(task);
-    if let Some(panic) = delivered {
-        unwind_from(task, panic);
+}
+
+/// A turn of a loop that waits for what another task changes, which changed
+/// nothing: the panic of a task of a `recover` goes on here, as at
+/// `tasks.checkpoint()`.
+pub(crate) fn turns(task: &mut Task) {
+    if let Some(reason) = task.panic_stops_at(Place::Checkpoint).filter(|_| task.unwinding.is_none()) {
+        unwinds_for(task, reason);
     }
 }
 
@@ -630,40 +607,10 @@ fn unwind_from(task: &mut Task, panic: Box<Record>) {
     crate::tasks::attend(true);
 }
 
-/// Whether a task of a `recover` the running task entered inside the
-/// `within` that gives it grace delivered a panic: the grace does not hold
-/// it, and a wait ends at it as it would outside (15.9).
-pub(crate) fn alarmed_in_grace(task: &Task) -> bool {
-    task.grace.is_some() && alarmed_by(task).is_some()
-}
-
-/// Whether the panic that ends a wait of the task is of a `recover` around
-/// the `defer` it runs, which then ends too (11.15).
-pub(crate) fn alarmed_around(task: &Task) -> bool {
-    alarmed_by(task).is_some_and(|recovering| recovering.around_cleanup(task))
-}
-
-/// The innermost `recover` with the panic of a task of its that no grace
-/// holds, which goes on first (`take_alarm`).
-fn alarmed_by(task: &Task) -> Option<&Recovering> {
-    if !task.alarm.load(Ordering::Acquire) {
-        return None;
-    }
-    let holds = |recovering: &&Recovering| recovering.owner.as_ref().is_some_and(|owner| owner.state().panic.is_some());
-    let graced = |recovering: &Recovering| task.grace.is_some_and(|level| recovering.graced(level));
-    task.recovers.iter().rev().filter(|recovering| !graced(recovering)).find(holds)
-}
-
-/// Whether the panic that stops the task waits until C has returned: the task
-/// runs a function that C called, inside every `recover` that one is of.
-pub(crate) fn held_by_c(task: &Task) -> bool {
-    task.callbacks > 0 && alarmed_by(task).is_some_and(|recovering| recovering.callbacks < task.callbacks)
-}
-
 /// The reports of the panics that tasks of the `recover`s of `task` ended with,
 /// and that it has not taken: as while C runs what it called, or in a cleanup.
 pub(crate) fn untaken(task: &Task) -> Vec<String> {
-    let owners = task.recovers.iter().filter_map(|recovering| recovering.owner.as_ref());
+    let owners = task.recovers.iter().flatten();
     owners.filter_map(|owner| Some(owner.state().panic.as_ref()?.report())).collect()
 }
 
@@ -674,30 +621,10 @@ pub(crate) fn untaken(task: &Task) -> Vec<String> {
 /// another task, or in a cleanup of the unwinding of that same panic.
 pub(crate) fn delivered(copy: Box<Record>) {
     let Some(task) = task() else { return };
-    let held = task
-        .recovers
-        .iter()
-        .filter_map(|recovering| recovering.owner.as_ref())
-        .find(|owner| copy.is_of(owner))
-        .and_then(|owner| owner.state().panic.take());
+    let held =
+        task.recovers.iter().flatten().find(|owner| copy.is_of(owner)).and_then(|owner| owner.state().panic.take());
     calm(task);
     rethrow(held.unwrap_or(copy), true);
-}
-
-/// After a wait that the panic of a task of a `recover` ended, in a
-/// cleanup, which would hold that panic: it goes on here, as a wait's
-/// (`rethrow`), and ends the cleanup. Elsewhere, the check after the wait
-/// takes it.
-fn delivered_in_cleanup() {
-    let Some(task) = task() else { return };
-    if task.paused.is_empty() && task.grace.is_none() {
-        return;
-    }
-    let delivered = task.recovers.iter().rev().find_map(|recovering| recovering.owner.as_ref()?.state().panic.take());
-    calm(task);
-    if let Some(panic) = delivered {
-        rethrow(panic, true);
-    }
 }
 
 /// Ends the alarm when no `recover` of the task holds a panic any more.
@@ -705,11 +632,13 @@ fn calm(task: &mut Task) {
     if !task.alarm.load(Ordering::Acquire) {
         return;
     }
-    let states: Vec<_> =
-        task.recovers.iter().filter_map(|recovering| Some(recovering.owner.as_ref()?.state())).collect();
+    let states: Vec<_> = task.recovers.iter().flatten().map(|owner| owner.state()).collect();
     if states.iter().all(|state| state.panic.is_none()) && task.alarm.swap(false, Ordering::AcqRel) {
-        task.ended_early = false;
+        drop(states);
         crate::tasks::attend(false);
+        if matches!(task.told, Some(Reason::Panic(_))) {
+            task.take_told();
+        }
     }
 }
 
@@ -914,7 +843,7 @@ fn evaluates(task: &mut Task) -> Before {
 /// something ended it.
 fn evaluated_failed(task: &mut Task, (unwinding, cleans, ran): Before) -> Option<String> {
     task.shows(crate::tasks::EVALUATES, ran);
-    let of_a_task = task.recovers.pop().and_then(|recovering| recovering.owner?.close());
+    let of_a_task = recover_over(task).and_then(|owner| owner.close());
     let cancelled = crate::tasks::tools_code_ends(task);
     calm(task);
     // Those of the expression are over. Not `=`, which releases a `Vec`: only the
@@ -944,13 +873,13 @@ fn evaluated_failed(task: &mut Task, (unwinding, cleans, ran): Before) -> Option
 /// here took, is again where the running task finds it by itself. No other one is
 /// of the program.
 fn waits_again(task: &mut Task, record: Box<Record>) {
-    let mut around = task.recovers.iter().filter_map(|recovering| recovering.owner.clone());
+    let mut around = task.recovers.iter().flatten().cloned();
     let Some(owner) = around.find(|owner| !record.copy && record.is_of(owner)) else { return };
     let mut state = owner.state();
     if let Some(other) = state.panic.replace(record) {
         other.print(false, true);
     }
-    unsafe { crate::tasks::alarm(task, state.within) };
+    unsafe { crate::tasks::alarm(task, state.level) };
 }
 
 /// A panic that a task ended with goes on in the task that waits for it:
@@ -998,12 +927,11 @@ fn reads(task: &Task) -> bool {
     }
     let held = task.paused.last().and_then(|held| held.as_ref());
     if task.unwinding.as_ref().or(held).is_some_and(|panic| panic.deadline.is_some()) {
-        return task.deferring > 0;
+        return task.blocks.defers() > 0;
     }
     // One that a cleanup entered is not around what it cleans up after.
-    let around = task.paused.len().saturating_sub(usize::from(task.unwinding.is_none()));
-    let stops = task.recovers.iter().rfind(|recovering| recovering.paused <= around);
-    stops.is_none_or(|recovering| recovering.deferring > 0)
+    let around = task.blocks.unwindings().saturating_sub(usize::from(task.unwinding.is_none()));
+    task.blocks.recover_in(around).is_none_or(|outside| outside.iter().any(|block| matches!(block, Block::Defer(_))))
 }
 
 /// A panic that was written as suppressed is dropped: who has the one it came
@@ -1065,7 +993,7 @@ pub(crate) fn cleaning() -> bool {
 /// The `within` at `level` ended: the task no longer unwinds to it, nor
 /// will once the `defer`s that a cancellation runs have.
 pub(crate) fn deadline_gone(task: &mut Task, level: usize) {
-    let kept = |record: &Record| record.kept == Some(task.deferring) && record.deadline == Some(level);
+    let kept = |record: &Record| record.kept == Some(task.blocks.defers()) && record.deadline == Some(level);
     if matches!(task.paused.last(), Some(Some(record)) if kept(record)) {
         kept_gone(task);
     }
@@ -1083,9 +1011,9 @@ pub(crate) fn deadline_gone(task: &mut Task, level: usize) {
 #[inline(never)]
 fn kept_gone(task: &mut Task) {
     settle(task);
-    if let Some(mut panic) = task.paused.pop().flatten().and_then(|held| held.first) {
-        panic.kept = Some(task.deferring);
-        task.paused.push(Some(panic));
+    if let Some(mut panic) = goes_again(task).flatten().and_then(|held| held.first) {
+        panic.kept = Some(task.blocks.defers());
+        pauses(task, Some(panic));
     }
 }
 
@@ -1097,18 +1025,20 @@ pub extern "C" fn tondo_rt_unwinding() -> u8 {
     if !task.recovers.is_empty() {
         crate::tasks::asks();
     }
-    take_alarm(task);
-    // A deadline that passed unwinds to the `within` that set it (11.17).
-    if task.expired {
-        task.expired = false;
-        crate::tasks::attend(false);
-        if task.unwinding.is_none()
-            && let Some(&crate::tasks::Within { setter: owner, .. }) = task.withins.last()
-        {
-            unwinds_untold(task, Some(owner), String::new());
-        }
-    }
+    starts(task, Place::Other);
     u8::from(task.unwinding.is_some())
+}
+
+/// The running task starts to unwind for what it was told, or for a panic that
+/// stops it where `place` asks. One that unwinds goes on alone: it may stop before
+/// the `recover` of another.
+fn starts(task: &mut Task, place: Place) {
+    let told = task.take_told();
+    if task.unwinding.is_none()
+        && let Some(reason) = told.or_else(|| task.panic_stops_at(place))
+    {
+        unwinds_for(task, reason);
+    }
 }
 
 /// The level of no `within`: what unwinds to it passes every `recover` and every
@@ -1157,27 +1087,14 @@ fn fails_alone(what: &'static str) -> bool {
 /// (language 11.15). A task's own cancellation marks the task: the check
 /// after a call that only gives something out asks for it
 /// (`tondo_rt_cancelled_in_wait`), and the one after the others ends the task
-/// without it. A `defer` was marked as its wait ended (`cuts`). A cleanup may give its waits a
-/// deadline even while a cancellation or a panic waits for it to end.
+/// without it. A `defer` was marked as its wait ended (`is_told_to`).
 pub(crate) fn start_noted() {
     let Some(task) = task() else { return };
-    crate::tasks::ends_early(task);
-    if task.expired && (task.grace.is_some() || !task.paused.is_empty()) {
-        tondo_rt_unwinding();
+    if task.told.is_none() && task.stops_at(Place::Before, false).is_some_and(|stop| stop.reason == Reason::Cancel) {
+        task.is_cut_short();
         return;
     }
-    if !task.paused.is_empty() {
-        delivered_in_cleanup();
-        return;
-    }
-    // Under grace, a cancellation ends no wait: a panic did.
-    if task.grace.is_none() && crate::tasks::cancelled_itself() {
-        if task.deferring == 0 {
-            task.cut |= 1;
-        }
-        return;
-    }
-    tondo_rt_unwinding();
+    starts(task, Place::Before);
 }
 
 /// Whether the running task unwinds: a native whose wait ended so may give
@@ -1214,7 +1131,7 @@ pub extern "C" fn tondo_rt_unwind_hold() {
     if held.is_some() {
         crate::tasks::attend(false);
     }
-    task.paused.push(held);
+    pauses(task, held);
 }
 
 /// After the cleanups: the panic goes on, to the caller.
@@ -1222,7 +1139,7 @@ pub extern "C" fn tondo_rt_unwind_hold() {
 pub extern "C" fn tondo_rt_unwind_resume() {
     let Some(task) = task() else { return };
     settle(task);
-    if let Some(held) = task.paused.pop().flatten() {
+    if let Some(held) = goes_again(task).flatten() {
         task.unwinding = Some(held);
         crate::tasks::attend(true);
     }
@@ -1314,8 +1231,8 @@ pub(crate) fn defer_runs() {
     settle(task);
     if let Some(panic) = task.unwinding.take() {
         crate::tasks::attend(false);
-        let kept = Some(task.deferring);
-        task.paused.push(Some(Box::new(Record { kept, ..*panic })));
+        let kept = Some(task.blocks.defers());
+        pauses(task, Some(Box::new(Record { kept, ..*panic })));
     }
 }
 
@@ -1323,7 +1240,7 @@ pub(crate) fn defer_runs() {
 /// a `recover`, the panic of a `defer` of its stops there.
 pub(crate) fn cancel_returns(task: &mut Task) {
     defers_ran(task);
-    if task.recovers.last().is_some_and(|recovering| recovering.deferring == task.deferring) {
+    if task.blocks.innermost_recover_runs() {
         stop_unread(task);
     }
 }
@@ -1351,9 +1268,11 @@ fn frames_left() {
         panic.tell(true);
     }
     task.free.store(true, Ordering::Release);
-    for owner in std::mem::take(&mut task.recovers).into_iter().filter_map(|recovering| recovering.owner) {
+    for owner in std::mem::take(&mut task.recovers).into_iter().flatten() {
         owner.leave();
     }
+    task.blocks.leave_all(Block::Recover);
+    task.blocks.leave_all(Block::Unwinding);
     calm(task);
 }
 
@@ -1382,9 +1301,9 @@ fn stop_unread(task: &mut Task) {
 /// The function whose `defer`s a cancellation ran has run them all: the
 /// panic of one goes on.
 fn defers_ran(task: &mut Task) {
-    if matches!(task.paused.last(), Some(Some(record)) if record.kept == Some(task.deferring)) {
+    if matches!(task.paused.last(), Some(Some(record)) if record.kept == Some(task.blocks.defers())) {
         settle(task);
-        task.unwinding = task.paused.pop().flatten().map(|panic| Box::new(Record { kept: None, ..*panic }));
+        task.unwinding = goes_again(task).flatten().map(|panic| Box::new(Record { kept: None, ..*panic }));
         crate::tasks::attend(true);
     }
 }
@@ -1398,11 +1317,31 @@ pub extern "C" fn tondo_rt_defers_ran() {
     }
 }
 
+/// The innermost `recover` of the task is over.
+fn recover_over(task: &mut Task) -> Option<Arc<Owner>> {
+    let owner = task.recovers.pop()?;
+    task.blocks.leave(Block::Recover);
+    owner
+}
+
+/// What unwinds waits while cleanups run, or as its `recover` reads it.
+fn pauses(task: &mut Task, held: Option<Box<Record>>) {
+    task.paused.push(held);
+    task.blocks.enter(Block::Unwinding);
+}
+
+/// The last that waits does no more.
+fn goes_again(task: &mut Task) -> Option<Option<Box<Record>>> {
+    let held = task.paused.pop()?;
+    task.blocks.leave(Block::Unwinding);
+    Some(held)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_recover_enter() {
     if let Some(task) = task() {
-        let (within, deferring, paused) = (task.withins.len(), task.deferring, task.paused.len());
-        task.recovers.push(Recovering { owner: None, within, deferring, paused, callbacks: task.callbacks });
+        task.recovers.push(None);
+        task.blocks.enter(Block::Recover);
     }
 }
 
@@ -1411,21 +1350,21 @@ pub extern "C" fn tondo_rt_recover_enter() {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_recover_end() -> u8 {
     let Some(task) = task() else { return 0 };
-    if let Some(panic) = task.recovers.last().and_then(|recovering| recovering.owner.as_ref()?.close()) {
+    if let Some(panic) = task.recovers.last().and_then(|owner| owner.as_ref()?.close()) {
         match task.unwinding.is_some() {
             true => rethrow(panic, false),
             false => unwind_from(task, panic),
         }
     }
-    take_alarm(task);
+    starts(task, Place::Other);
     match task.unwinding.take() {
         Some(panic) => {
             crate::tasks::attend(false);
-            task.paused.push(Some(panic));
+            pauses(task, Some(panic));
             1
         }
         None => {
-            task.recovers.pop();
+            recover_over(task);
             calm(task);
             0
         }
@@ -1439,14 +1378,14 @@ pub extern "C" fn tondo_rt_recover_end() -> u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_recover_leave() {
     let Some(task) = task() else { return };
-    // Under the grace of a `within`, code goes on as if it were not, but on
-    // the way out of a `defer` that a wait with nothing to give cut short.
-    let cancelled = crate::tasks::cancelled_itself() && (task.grace.is_none() || task.is_cut());
+    // In the time that a cleanup gives itself, code goes on as if it were not, but
+    // on the way out of a `defer` that a wait with nothing to give cut short.
+    let cancelled = task.cancel_leaves();
     if cancelled {
         defers_ran(task);
         stop_unread(task);
     }
-    let delivered = task.recovers.pop().and_then(|recovering| recovering.owner?.close());
+    let delivered = recover_over(task).and_then(|owner| owner.close());
     calm(task);
     match delivered {
         Some(panic) if cancelled => panic.stops_unread(),
@@ -1461,7 +1400,7 @@ pub extern "C" fn tondo_rt_recover_leave() {
 /// block are inside it.
 fn passes(task: &Task, record: &Record) -> bool {
     record.deadline.is_some()
-        || task.recovers.iter().filter_map(|recovering| recovering.owner.as_ref()).any(|owner| record.is_of(owner))
+        || task.recovers.iter().flatten().any(|owner| record.is_of(owner))
         || task.owner.as_ref().is_some_and(|owner| belongs(task) && record.is_around(owner))
 }
 
@@ -1476,21 +1415,21 @@ pub extern "C" fn tondo_rt_recover_catch() -> u8 {
     let Some(task) = task() else { return 0 };
     settle(task);
     let read = reads(task);
-    let stopped = task.recovers.pop();
+    let stopped = recover_over(task);
     let passes = matches!(task.paused.last(), Some(Some(record)) if passes(task, record));
     if passes {
         // The deadline leaves the block as a cancellation does, and the first
         // panic behind it stops here, unless it is of a `recover` around.
-        let mut held = task.paused.pop().flatten();
+        let mut held = goes_again(task).flatten();
         let first = held.as_mut().and_then(|held| held.first.take_if(|first| !self::passes(task, first)));
         match first {
             Some(panic) if panic.copy || behind(task) => goes_with(&panic, read),
             Some(panic) => panic.stops_unread(),
             None => {}
         }
-        task.paused.push(held);
+        pauses(task, held);
     } else {
-        task.caught = task.paused.pop().flatten();
+        task.caught = goes_again(task).flatten();
         if let Some(unheard) = task.caught.as_ref().and_then(|panic| panic.unheard.as_ref()) {
             match read {
                 true => unheard.heard(),
@@ -1498,7 +1437,7 @@ pub extern "C" fn tondo_rt_recover_catch() -> u8 {
             }
         }
     }
-    if let Some(other) = stopped.and_then(|recovering| recovering.owner?.close()) {
+    if let Some(other) = stopped.and_then(|owner| owner.close()) {
         other.print(false, true);
         goes_with(&other, read);
     }
@@ -1521,8 +1460,7 @@ pub extern "C" fn tondo_rt_within_catch() -> u8 {
     let Some(task) = task() else { return 0 };
     settle(task);
     let level = task.withins.len().saturating_sub(1);
-    crate::tasks::within_ends(task, level);
-    task.withins.pop();
+    crate::tasks::within_ends(task);
     match task.paused.last_mut() {
         Some(Some(record)) if record.deadline == Some(level) => match record.first.take() {
             Some(panic) => {
@@ -1530,7 +1468,7 @@ pub extern "C" fn tondo_rt_within_catch() -> u8 {
                 0
             }
             None => {
-                task.paused.pop();
+                goes_again(task);
                 1
             }
         },
@@ -2088,7 +2026,7 @@ mod tests {
     use super::*;
 
     fn owner(outer: Option<Arc<Owner>>) -> Arc<Owner> {
-        Arc::new(Owner(Mutex::new(Stop { task: None, panic: None, within: 0, outer, left: false })))
+        Arc::new(Owner(Mutex::new(Stop { task: None, panic: None, level: 0, outer, left: false })))
     }
 
     /// A `Join` keeps the copy of a panic, and with it the `recover` that has
@@ -2145,7 +2083,7 @@ pub(crate) mod table {
         let mut state = owner.state();
         let at = state.task.expect("a task runs the `recover`");
         state.panic = Some(Box::new(Record { owner: Some(owner.clone()), ..*told() }));
-        unsafe { crate::tasks::alarm(at as *mut Task, state.within) };
+        unsafe { crate::tasks::alarm(at as *mut Task, state.level) };
     }
 
     /// Where it unwinds to: the `within` of a level, or a `recover`.
@@ -2161,12 +2099,11 @@ pub(crate) mod table {
             crate::tasks::attend(false);
         }
         task.paused.clear();
-        for recovering in std::mem::take(&mut task.recovers) {
-            drop(recovering.owner.and_then(|owner| owner.close()));
+        for owner in std::mem::take(&mut task.recovers).into_iter().flatten() {
+            drop(owner.close());
         }
         if task.alarm.swap(false, Ordering::AcqRel) {
             crate::tasks::attend(false);
         }
-        task.ended_early = false;
     }
 }

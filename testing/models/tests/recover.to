@@ -1,5 +1,5 @@
 // Whose a task's panic is (crates/tondo-runtime/src/panics.rs: deliver,
-// take_alarm, delivered, tondo_rt_recover_end, tondo_rt_recover_catch; take
+// starts, delivered, tondo_rt_recover_end, tondo_rt_recover_catch; take
 // in tasks/join.rs). A task runs a `recover` inside another. One started in
 // the outer block ends in a panic, while a second of that block holds its
 // `Join` and waits for it inside a `recover` of its own; one started in the

@@ -15,15 +15,6 @@ pub(super) const DEADLINE: usize = CANCELLED - 1;
 /// The bit of `fired` that says the claimer delivered the claim.
 const DELIVERED: usize = 1;
 
-/// The deadline of the task passed: it unwinds to its `within` at its next
-/// check (11.17).
-pub(super) fn expire(task: &mut Task) {
-    if !task.expired {
-        attend(true);
-        task.expired = true;
-    }
-}
-
 /// A task's wait for the first of one or more operations. The objects it
 /// waits on point to it until the task removes itself, and timers hold it,
 /// since they outlive it.
@@ -228,47 +219,36 @@ impl Wait {
         if late {
             tests::past_the_deadline(self);
         }
-        let held = task.lets_go && only_held(task);
+        // Whoever brings a reason from now on ends the wait; what came before is
+        // seen here. The panics are asked with no lock of the wait held: whoever
+        // gives one to a `recover` takes that lock inside the `recover`'s.
         lock_unseen(&task.waiting_lock);
-        let stopped = (halted(task) && !held) || late;
-        let fired = if stopped && self.claim_own(CANCELLED) {
-            unlock(&task.waiting_lock);
-            CANCELLED
-        } else {
-            task.waiting = self;
-            unlock(&task.waiting_lock);
-            // A panic that grace does not hold ends the wait as it would
-            // outside (15.9). One delivered from now on claims the wait
-            // (`alarm`); one delivered before, while there was no wait to
-            // end, is seen here. So is all that came since C alone held it.
-            let ended = match held {
-                true => !only_held(task),
-                false => task.grace.is_some() && crate::panics::alarmed_in_grace(task),
-            };
-            let fired = if ended && self.claim_own(CANCELLED) { CANCELLED } else { self.block_fully() };
-            lock_unseen(&task.waiting_lock);
-            task.waiting = std::ptr::null();
-            unlock(&task.waiting_lock);
-            fired
-        };
-        let fired = if fired == DEADLINE || (late && fired == CANCELLED) {
-            expire(task);
-            CANCELLED
-        } else {
-            if timed {
-                timers_ended(1);
-            }
-            fired
-        };
-        // In a `defer`, the code that waited unwinds to it; but under the
-        // grace of a `within` the wait ended at its deadline, and the code
-        // unwinds to that `within`, after which the `defer` goes on (11.15).
-        // A panic that the grace does not hold ends a `defer` inside it.
-        if fired == CANCELLED {
-            tools::note(|| "x\n".to_string());
-            cuts(task);
+        task.waiting = self;
+        unlock(&task.waiting_lock);
+        let (told, place) = (task.is_told(), task.waits_at());
+        let mut stop = if told { None } else { task.stops_at(place, late) };
+        let stops = told || stop.is_some();
+        let fired = if stops && self.claim_own(CANCELLED) { CANCELLED } else { self.block_fully() };
+        lock_unseen(&task.waiting_lock);
+        task.waiting = std::ptr::null();
+        unlock(&task.waiting_lock);
+        if timed && fired != DEADLINE {
+            timers_ended(1);
         }
-        fired
+        if fired != CANCELLED && fired != DEADLINE {
+            return fired;
+        }
+        tools::note(|| "x\n".to_string());
+        // The code that waited has nothing to go on with: it unwinds to where the
+        // reason comes from, or to the `defer` that runs inside of that. A reload
+        // ends a wait with no reason, and the statement starts again.
+        if !stops {
+            stop = task.stops_at(place, late || fired == DEADLINE);
+        }
+        if let Some(stop) = stop {
+            task.is_told_to(stop);
+        }
+        CANCELLED
     }
 
     /// Parks until the operation that claimed the wait delivers it, even if
@@ -491,13 +471,16 @@ pub extern "C" fn tondo_rt_sleep(nanos: i64) {
     if nanos <= 0 {
         return;
     }
-    if cancelled() {
-        // A sleep always waits: in a `defer` too, it ends at once.
-        if let Some(task) = unsafe { current().as_mut() } {
-            cuts(task);
+    // A sleep always waits: in a `defer` too, it ends at once.
+    if let Some(task) = unsafe { current().as_mut() } {
+        let stop = task.stops_at(Place::Wait, false).filter(|_| !task.is_told());
+        if let Some(stop) = stop {
+            task.is_told_to(stop);
         }
-        crate::panics::start_noted();
-        return;
+        if task.is_told() || stop.is_some() {
+            crate::panics::start_noted();
+            return;
+        }
     }
     let wait = Wait::new();
     let timed = add_timer(Duration::from_nanos(nanos as u64), wait.clone(), 0);
@@ -694,7 +677,7 @@ mod tests {
             let late = |index: usize, waits: &mut dyn FnMut() -> bool| {
                 crate::contexts::tondo_rt_within_enter(0);
                 let gave = waits();
-                KEPT[index].store(gave && !(*current()).expired, Ordering::SeqCst);
+                KEPT[index].store(gave && (*current()).told.is_none(), Ordering::SeqCst);
                 crate::contexts::tondo_rt_within_leave();
             };
             HOLDS.store(true, Ordering::SeqCst);

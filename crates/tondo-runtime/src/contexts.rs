@@ -5,7 +5,7 @@
 //! made, so tasks share them without locks.
 
 use super::{RefHeader, Release, Str};
-use crate::tasks::Within;
+use crate::tasks::{Block, Reason, Within};
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -716,22 +716,22 @@ pub extern "C" fn tondo_rt_within_enter(limit: i64) {
         _ => Within::new(at, level, 0),
     };
     task.withins.push(held);
-    crate::tasks::within_starts(task, level);
+    task.blocks.enter(Block::Within);
+    crate::tasks::within_starts(task);
 }
 
 /// The first instruction of the private `within` in the SQL rollback
 /// defer. Give just this block its own budget even if its caller's
 /// deadline caused the unwind. Leaving or catching the block restores
-/// the outer deadline as usual. Renew cancellation grace for this level.
+/// the outer deadline as usual. The time of the cleanup starts again.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_sql_cleanup_deadline(limit: i64) {
     let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
     let Some(level) = task.withins.len().checked_sub(1) else { return };
-    crate::tasks::within_ends(task, level);
     crate::tasks::asks_time();
     let at = crate::tasks::deadline_now(task.clock) + Duration::from_nanos(limit.max(0) as u64);
     task.withins[level] = Within::new(at, level, 0);
-    crate::tasks::within_starts(task, level);
+    crate::tasks::within_starts(task);
 }
 
 /// The block of a `within` ends: a deadline of its that passed with no
@@ -742,10 +742,11 @@ pub extern "C" fn tondo_rt_sql_cleanup_deadline(limit: i64) {
 pub extern "C" fn tondo_rt_within_leave() {
     let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
     let level = task.withins.len().saturating_sub(1);
-    crate::tasks::within_ends(task, level);
-    if task.withins.pop().is_some_and(|within| within.setter == level) && task.expired {
-        task.expired = false;
-        crate::tasks::attend(false);
+    if !task.withins.is_empty() {
+        if task.told == Some(Reason::Deadline(task.blocks.place(Block::Within, level))) {
+            task.take_told();
+        }
+        crate::tasks::within_ends(task);
     }
     crate::panics::deadline_gone(task, level);
 }
