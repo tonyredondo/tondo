@@ -780,6 +780,7 @@ fn waiting(
     }
 }
 
+#[derive(Clone)]
 struct LoopCx {
     break_to: BlockId,
     continue_to: BlockId,
@@ -850,10 +851,25 @@ struct Again {
 /// closure one of its captures, which are fields of the closure.
 type Changed = (LocalId, Option<u32>);
 
+/// What was open around a point that an entry runs or goes on at
+/// (`Builder::catch_up_entries`), as in the fields of the builder.
+#[derive(Clone)]
+struct Around {
+    scopes: Vec<Vec<Exit>>,
+    frames: Vec<Vec<(Local, usize)>>,
+    loops: Vec<LoopCx>,
+    recovers: Vec<(usize, usize, BlockId)>,
+    in_hand: Vec<Local>,
+}
+
 struct Builder<'a> {
     /// The entries a patch asks for, and what the bindings they run give.
     entries: Option<&'a crate::live::Entries>,
     lets: HashMap<u32, hir::Stmt>,
+    /// What was open around the points they run and those they go on at, and
+    /// whether one is being lowered, whose statements are no points.
+    around: HashMap<u32, Around>,
+    entering: bool,
     types: &'a Types,
     function: &'a hir::Function,
     functions: &'a [hir::Function],
@@ -990,6 +1006,8 @@ fn lower_function(
         function,
         entries,
         lets: HashMap::new(),
+        around: HashMap::new(),
+        entering: false,
         functions,
         debug,
         computed,
@@ -2534,7 +2552,7 @@ impl Builder<'_> {
         // What the statement made since it started goes, and it starts
         // again, unless it gave a binding away.
         let again = self.again.filter(|again| restartable && !again.moved);
-        if self.restart.is_some() {
+        if self.restart.is_some() && !self.entering {
             self.pauses.push((span, again.is_some()));
         }
         let Some(again) = again else { return };
@@ -2575,9 +2593,23 @@ impl Builder<'_> {
     /// same point, while this frame returns what the new one does.
     fn restart_point(&mut self, span: Span, kind: &'static str) {
         let Some(function) = self.restart else { return };
-        if self.cleaning > 0 {
+        if self.cleaning > 0 || self.entering {
             return;
         }
+        let point = self.points.len() as u32;
+        let asked = |entries: &crate::live::Entries| {
+            entries.iter().any(|(&target, each)| target == point || each.iter().flatten().any(|&at| at == point))
+        };
+        if self.entries.is_some_and(asked) {
+            let (scopes, frames) = (self.scopes.clone(), self.frames.clone());
+            let (loops, recovers, in_hand) = (self.loops.clone(), self.recovers.clone(), self.in_hand.clone());
+            self.around.insert(point, Around { scopes, frames, loops, recovers, in_hand });
+        }
+        self.probe(function, span, kind);
+    }
+
+    /// What `restart_point` puts where a statement starts.
+    fn probe(&mut self, function: hir::FnId, span: Span, kind: &'static str) {
         let point = self.points.len() as u32;
         let start = self.new_block();
         self.terminate(Terminator::Goto(start));
@@ -2724,50 +2756,83 @@ impl Builder<'_> {
 
     /// The entries a patch asks for: each runs bindings and `defer`s a frame
     /// already passed, which the new code needs or wrote anew, and goes on at
-    /// its point. Their values are released where their scopes end.
+    /// its point. Each runs with what is open around that point, as the frame
+    /// holds it all, but for what is still to be made; and in the loops and
+    /// the `recover`s around its own line, as one opened since is not where
+    /// its panic stops.
     fn catch_up_entries(&mut self) {
+        let Some(function) = self.restart else { return };
+        self.entering = true;
         let entries = self.entries.into_iter().flatten();
         for (&target, lets) in entries.flat_map(|(target, each)| each.iter().map(move |lets| (target, lets))) {
             let Some(point) = self.points.get(target as usize).cloned() else { continue };
-            let entry = self.new_block();
-            self.switch_to(entry);
-            self.cleaning += 1;
-            self.scopes.push(Vec::new());
-            for at in lets {
-                match self.lets.get(at).cloned() {
-                    Some(ref made @ (hir::Stmt::Let(id, ref value) | hir::Stmt::Observe(id, ref value))) => {
-                        self.in_frame(|b| b.bind_value(id, value, matches!(made, hir::Stmt::Observe(..))));
-                    }
-                    Some(hir::Stmt::Destructure(pattern, value)) => self.in_frame(|b| {
-                        let value = b.expr(&value);
-                        let place = b.place_of(value, pattern.ty);
-                        b.bind_pattern(&pattern, &place);
-                    }),
-                    Some(hir::Stmt::Defer { local, closure, call }) => self.in_frame(|b| {
-                        let value = b.expr(&closure);
-                        let local = b.bind(local);
-                        b.store(Place::local(local), value, closure.span);
-                        let hir::ExprKind::Call(hir::Callee::Fn(body), _, _) = &call.kind else {
-                            unreachable!("monomorphization calls a deferred closure directly")
-                        };
-                        b.push(Statement::DeferPush(*body, Place::local(local)));
-                    }),
-                    _ => {}
-                }
+            let Some(around) = self.around.get(&target).cloned() else { continue };
+            let first = self.new_block();
+            self.switch_to(first);
+            // What they make that no scope around the point holds goes as the
+            // entry ends.
+            let mut passing: Vec<Exit> = Vec::new();
+            for (index, at) in lets.iter().enumerate() {
+                let Some(stmt) = self.lets.get(at).cloned() else { continue };
+                let unmade: Vec<Local> = lets[index..].iter().flat_map(|at| self.made_by_let(*at)).collect();
+                self.frames = around.frames.clone();
+                self.scopes = around.scopes.clone();
+                self.scopes.iter_mut().for_each(|scope| scope.retain(|exit| !holds_one_of(exit, &unmade)));
+                self.scopes.push(std::mem::take(&mut passing));
+                (self.loops, self.recovers) = (self.around[at].loops.clone(), self.around[at].recovers.clone());
+                self.in_hand = around.in_hand.clone();
+                self.in_frame(|b| {
+                    b.entry_point(function, target, &point, &lets[index..]);
+                    b.ends_at(stmt_span(&stmt));
+                    b.stmt(&stmt);
+                });
+                self.again = None;
+                passing = self.scopes.pop().unwrap_or_default();
+                let open = |exit: &Exit| {
+                    let held = |other: &Exit| exit_local(exit).is_some_and(|local| holds_one_of(other, &[local]));
+                    around.scopes.iter().flatten().any(held)
+                };
+                passing.retain(|exit| !open(exit));
             }
-            self.scopes.pop();
-            self.cleaning -= 1;
+            (self.scopes, self.frames) = (around.scopes, around.frames);
+            (self.recovers, self.in_hand) = (around.recovers, around.in_hand);
+            self.scopes.push(passing);
+            self.leave_scope();
             self.terminate(Terminator::Goto(point.continues));
-            let runs = lets.clone();
-            self.points.push(Point {
-                continues: entry,
-                kind: "entry",
-                entry_of: Some(target),
-                runs,
-                binds: Vec::new(),
-                ..point
-            });
+            (self.scopes, self.frames, self.recovers) = (Vec::new(), vec![Vec::new()], Vec::new());
+            (self.loops, self.in_hand) = (Vec::new(), Vec::new());
         }
+        self.entering = false;
+    }
+
+    /// Where a frame that comes for the statement of the first of `runs`, by
+    /// their points, enters, on its way to `target`. The code before it goes
+    /// by; after the fix of its held panic, a frame moves from there to the
+    /// newer code, as from the target, with what is left to run.
+    fn entry_point(&mut self, function: hir::FnId, target: u32, point: &Point, runs: &[u32]) {
+        let (probed, runs_it) = (self.new_block(), self.new_block());
+        self.terminate(Terminator::Goto(runs_it));
+        self.switch_to(probed);
+        self.probe(function, point.span, "entry");
+        self.terminate(Terminator::Goto(runs_it));
+        self.switch_to(runs_it);
+        let made = self.points.last_mut().expect("the entry's point");
+        made.path.clone_from(&point.path);
+        (made.defers, made.loops) = (point.defers, point.loops);
+        (made.entry_of, made.runs) = (Some(target), runs.to_vec());
+    }
+
+    /// The locals that the statement of the point `at`, which an entry runs,
+    /// gives a value.
+    fn made_by_let(&self, at: u32) -> Vec<Local> {
+        let mut made = Vec::new();
+        match self.lets.get(&at) {
+            Some(hir::Stmt::Let(id, _) | hir::Stmt::Observe(id, _)) => made.push(*id),
+            Some(hir::Stmt::Destructure(pattern, _)) => pattern_locals(pattern, &mut made),
+            Some(hir::Stmt::Defer { local, .. }) => made.push(*local),
+            _ => {}
+        }
+        made.iter().filter_map(|id| self.hir_locals[id.0 as usize]).collect()
     }
 
     /// Whether a cancelled task stops after a call (see `waiting`).
@@ -3240,14 +3305,14 @@ impl Builder<'_> {
         for (index, stmt) in block.stmts.iter().enumerate() {
             self.path = at(index);
             self.ends_at(stmt_span(stmt));
-            let outer = self.again.take();
+            let outer = self.enter_statement();
             self.in_frame(|b| b.stmt(stmt));
             self.leave_statement(outer);
         }
         self.path = at(block.stmts.len());
         let mut value = match &block.tail {
             Some(tail) => {
-                let outer = self.again.take();
+                let outer = self.enter_statement();
                 self.ends_at(tail.span);
                 self.restart_point(tail.span, "tail");
                 self.start(tail.span);
@@ -3288,6 +3353,15 @@ impl Builder<'_> {
     fn ends_at(&mut self, span: Span) {
         if span != Span::default() {
             self.ending = Span::new(span.end, span.end);
+        }
+    }
+
+    /// The statement around one that starts, which has a start of its own but
+    /// in an entry: there the statement that the entry runs starts again, whole.
+    fn enter_statement(&mut self) -> Option<Again> {
+        match self.entering {
+            true => self.again,
+            false => self.again.take(),
         }
     }
 
@@ -4827,7 +4901,18 @@ fn stmt_span(stmt: &hir::Stmt) -> Span {
     }
 }
 
-/// What a statement is, for matching it with one of the new code.
+/// The local that an exit lets go of, or calls.
+fn exit_local(exit: &Exit) -> Option<Local> {
+    match exit {
+        Exit::Release(local) | Exit::Defer(_, local) => Some(*local),
+        _ => None,
+    }
+}
+
+fn holds_one_of(exit: &Exit, locals: &[Local]) -> bool {
+    exit_local(exit).is_some_and(|local| locals.contains(&local))
+}
+
 /// The locals a pattern binds.
 fn pattern_locals(pattern: &hir::Pattern, found: &mut Vec<LocalId>) {
     match &pattern.kind {
@@ -4840,6 +4925,7 @@ fn pattern_locals(pattern: &hir::Pattern, found: &mut Vec<LocalId>) {
     }
 }
 
+/// What a statement is, for matching it with one of the new code.
 fn stmt_kind(stmt: &hir::Stmt) -> &'static str {
     match stmt {
         hir::Stmt::Let(..) => "let",

@@ -4537,6 +4537,269 @@ fn a_loop_takes_the_bindings_it_passed() {
     let _ = server.child.wait();
 }
 
+const UNWINDS: &str = r#"import std.console
+import std.ffi
+import std.time
+
+extern fn strlen(text: ffi.CString): ffi.CSize
+
+enum Refused { No }
+
+fn less(n: Int): Int {
+    if n < 5 { panic("less") }
+    n
+}
+
+fn named(n: Int): String {
+    if n < 5 { panic("less") }
+    "a name with the number {n} in it"
+}
+
+fn given(n: Int): Int ! Refused {
+    if n < 5 { fail Refused.No }
+    n
+}
+
+fn maybe(n: Int): Int? {
+    if n < 5 { none } else { some(n) }
+}
+
+fn work(held: String): Int ! Refused {
+    let label = "held {held}, longer than what a text holds in place"
+    defer console.println("leaves {label.byteLength()}")
+    // before
+    LOOP
+    _ = given(5)?
+    label.byteLength()
+}
+
+fn main() {
+    // A reload links no function of C that the program does not.
+    _ = unsafe { strlen("good") }
+    MAIN
+    console.println("goes on")
+}
+"#;
+
+/// The loop of `work`, in itself, in a `recover` and in a `within`.
+const PLAIN: &str = "for {
+        match console.readLine() {
+            some(line) => console.println(\"{line} v1\")
+            none => break
+        }
+    }";
+const RECOVERS: &str = "let got = recover {
+        // inside
+        for {
+            match console.readLine() {
+                some(line) => console.println(\"{line} v1\")
+                none => break
+            }
+        }
+        1
+    }
+    console.println(\"after {got.isErr()}\")";
+const WITHIN: &str = "let got = within time.seconds(600) {
+        // inside
+        for {
+            match console.readLine() {
+                some(line) => console.println(\"{line} v1\")
+                none => break
+            }
+        }
+        1
+    }
+    console.println(\"after {got.isErr()}\")";
+/// `main`, which stops the panic of `work` or does not.
+const STOPS: &str = "match recover { work(\"one\") } {
+        ok(got) => console.println(\"gives {got.isErr()}\")
+        err(why) => console.println(\"stopped: {why.message}\")
+    }";
+const LETS_BY: &str = "console.println(\"gives {work(\"one\").isErr()}\")";
+
+/// What the program prints once a reload adds `line` at `place`, above the
+/// loop where its frame is, and how it ends, with nothing leaked.
+fn unwinds_from(name: &str, around: &str, main: &str, place: &str, line: &str) -> (Vec<String>, Option<i32>, String) {
+    let dir = dir(&format!("live_entry_{name}"));
+    let file = dir.join("work.to");
+    let program = UNWINDS.replace("LOOP", around).replace("MAIN", main);
+    std::fs::write(&file, program).unwrap();
+    let mut server = Running::with(&dir, &["run", "work.to", "--live"], &[("TONDO_RT_CHECK_LEAKS", "1")]);
+    assert_eq!(server.answer("a"), "a v1", "{name}");
+    edit(&file, place, line);
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && !said.contains("stays on the old code"), "{name}: {said}");
+    // The frame moves as its line is over. The end of the input is for a program
+    // that goes on.
+    writeln!(server.input, "b").unwrap();
+    drop(server.input);
+    assert_eq!(server.lines.recv_timeout(Duration::from_secs(60)).unwrap(), "b v1", "{name}");
+    let printed: Vec<String> = server.lines.iter().collect();
+    let status = server.child.child.wait().unwrap();
+    (printed, status.code(), server.errors.iter().collect::<Vec<_>>().join("\n"))
+}
+
+/// A binding that a reload runs again unwinds as it does where it is written:
+/// a panic in it lets go of what the frame holds, runs its `defer`s and goes
+/// to the `recover` around it. The code went on after it with no value.
+#[test]
+fn a_binding_that_runs_again_unwinds_from_its_panic() {
+    let panics = [
+        ("call", "let size = less(3)", "less"),
+        ("index", "let third = [1, 2][held.byteLength()]", "index"),
+        ("zero", "let size = unsafe { strlen(\"a\\u{0}b\") }", "zero"),
+        ("channel", "let (out, inbox) = channel[Int](-1)\n    let closed = inbox.isClosed()", "capacity"),
+    ];
+    for (name, line, says) in panics {
+        let (printed, code, errors) = unwinds_from(name, PLAIN, STOPS, "// before", line);
+        assert_eq!((printed.len(), code), (3, Some(0)), "{name}: {printed:?} {errors}");
+        assert_eq!(printed[0], "leaves 48", "{name}");
+        assert!(printed[1].starts_with("stopped: ") && printed[1].contains(says), "{name}: {printed:?}");
+        assert_eq!(printed[2], "goes on", "{name}");
+    }
+    // The `recover` is the frame's own: it stops what is in it, not what is
+    // before it.
+    let less = "let size = less(3)";
+    let (printed, code, errors) = unwinds_from("inside", RECOVERS, STOPS, "// inside", less);
+    assert_eq!(printed, ["after true", "leaves 48", "gives false", "goes on"], "{errors}");
+    assert_eq!(code, Some(0), "{errors}");
+    let (printed, code, errors) = unwinds_from("outside", RECOVERS, STOPS, "// before", less);
+    assert_eq!(printed, ["leaves 48", "stopped: less", "goes on"], "{errors}");
+    assert_eq!(code, Some(0), "{errors}");
+}
+
+/// With no `recover` the program ends with that panic, once the frame let go
+/// of what it holds; and through a `within`, which stops none.
+#[test]
+fn a_binding_that_runs_again_ends_the_program_with_its_panic() {
+    // What reads it does not run: it has no value.
+    let named = "let size = named(3).byteLength()";
+    for (name, around, place) in
+        [("plain", PLAIN, "// before"), ("within", WITHIN, "// inside"), ("before_within", WITHIN, "// before")]
+    {
+        let (printed, code, errors) = unwinds_from(name, around, LETS_BY, place, named);
+        assert_eq!((printed, code), (vec!["leaves 48".to_string()], Some(101)), "{name}: {errors}");
+        assert!(errors.contains("panic[P0008]") && errors.contains("less"), "{name}: {errors}");
+    }
+    let (printed, code, errors) = unwinds_from("within_recover", WITHIN, STOPS, "// inside", named);
+    assert_eq!(printed, ["leaves 48", "stopped: less", "goes on"], "{errors}");
+    assert_eq!(code, Some(0), "{errors}");
+}
+
+/// Under `tondo run --watch` its panic waits there for a fix, and then the
+/// frame goes on to its loop with the binding as the fix has it, in `main` as
+/// in a function it calls, and with what the reload added beside it.
+#[test]
+fn a_binding_that_runs_again_holds_its_panic_for_a_fix() {
+    let main = format!("defer console.println(\"leaves main\")\n    // here\n    {PLAIN}");
+    let size = "let size = named(3).byteLength()";
+    let above = format!("{size}\n    defer console.println(\"added {{size}}\")");
+    let below = format!("let own = named(8)\n    defer console.println(\"added {{own}}\")\n    {size}");
+    // The statement starts again whole, from inside a block of its value.
+    let block = "let size = if maybe(9).isSome() {
+        let first = named(8)
+        first.byteLength() + named(3).byteLength()
+    } else { 0 }";
+    let turns = "let all = if maybe(9).isSome() {
+        var got = [named(8)]
+        for _ in 0..2 { got.push(named(3)) }
+        got
+    } else { [] }";
+    let added = ["added a name with the number 8 in it", "leaves 48", "gives false", "goes on"];
+    let cases: [(&str, &str, &str, &str, &[&str]); 6] = [
+        ("called", LETS_BY, "// before", size, &["leaves 48", "gives false", "goes on"]),
+        ("main", &main, "// here", size, &["goes on", "leaves main"]),
+        ("above", LETS_BY, "// before", &above, &["added 30", "leaves 48", "gives false", "goes on"]),
+        ("below", LETS_BY, "// before", &below, &added),
+        ("block", &main, "// here", block, &["goes on", "leaves main"]),
+        ("turns", LETS_BY, "// before", turns, &["leaves 48", "gives false", "goes on"]),
+    ];
+    for (name, main, place, line, ends) in cases {
+        let dir = dir(&format!("live_entry_held_{name}"));
+        let file = dir.join("work.to");
+        std::fs::write(&file, UNWINDS.replace("LOOP", PLAIN).replace("MAIN", main)).unwrap();
+        let mut server = Running::start(&dir, &["run", "--watch", "work.to"]);
+        assert_eq!(server.answer("a"), "a v1", "{name}");
+        let said = |server: &Running, what: &str| loop {
+            let line = server.errors.recv_timeout(BUILDING).unwrap_or_else(|e| panic!("{name}: `{what}`: {e}"));
+            assert!(!line.contains("the program ended"), "{name}: {line}");
+            if line.contains(what) {
+                break;
+            }
+        };
+        edit(&file, place, line);
+        said(&server, "tondo: reloaded: ");
+        assert_eq!(server.answer("b"), "b v1", "{name}");
+        said(&server, "save a fix, and this function starts again");
+        edit(&file, "named(3)", "named(7)");
+        said(&server, "tondo: reloaded: ");
+        assert_eq!(server.answer("c"), "c v1", "{name}");
+        drop(server.input);
+        let printed: Vec<String> = ends.iter().map(|_| server.lines.recv_timeout(BUILDING).unwrap()).collect();
+        assert_eq!(printed, ends, "{name}");
+    }
+}
+
+/// A binding of a block that was over before the loop made nothing that is
+/// still there, and does not run again: neither where it ran, as its panic
+/// would go to a `recover` that ended, nor where it never did.
+#[test]
+fn a_binding_of_a_block_that_was_over_does_not_run_again() {
+    let over = |block: &str| format!("{block}\n    defer console.println(\"between\")\n    {PLAIN}");
+    let stopped = "if held.byteLength() > 0 {
+        if held.byteLength() > 1 {
+            _ = recover {
+                let size = named(9)
+                size.byteLength()
+            }
+        }
+    }";
+    let never = "if held.byteLength() > 100 {
+        let size = named(9)
+        _ = [size]
+    }";
+    for (name, block) in [("stopped", stopped), ("never", never)] {
+        for number in [8, 3] {
+            let (name, line) = (format!("{name}_{number}"), format!("named({number})"));
+            let (printed, code, errors) = unwinds_from(&name, &over(block), STOPS, "named(9)", &line);
+            assert_eq!(printed, ["between", "leaves 48", "gives false", "goes on"], "{name}: {errors}");
+            assert_eq!(code, Some(0), "{name}: {errors}");
+        }
+    }
+}
+
+/// A `continue` and a `break` in it are those of the loop around its line,
+/// not of the one it is above.
+#[test]
+fn a_binding_that_runs_again_leaves_its_own_loop() {
+    let turns = format!(
+        "var turns = 0
+    for _ in 0..2 {{
+        turns += 1
+        // inside
+        {PLAIN}
+    }}
+    console.println(\"turns {{turns}}\")"
+    );
+    for (way, count) in [("continue", 2), ("break", 1)] {
+        let line = format!("let size = maybe(turns) ?? {way}");
+        let (printed, code, errors) = unwinds_from(way, &turns, STOPS, "// inside", &line);
+        let turns = format!("turns {count}");
+        assert_eq!(printed, [&turns, "leaves 48", "gives false", "goes on"], "{way}: {errors}");
+        assert_eq!(code, Some(0), "{way}: {errors}");
+    }
+}
+
+/// A `?` in it leaves the function as one written there does.
+#[test]
+fn a_binding_that_runs_again_leaves_by_its_question_mark() {
+    for (name, around) in [("fails", PLAIN), ("fails_within", WITHIN), ("fails_recover", RECOVERS)] {
+        let (printed, code, errors) = unwinds_from(name, around, STOPS, "// before", "let size = given(3)?");
+        assert_eq!(printed, ["leaves 48", "gives true", "goes on"], "{name}: {errors}");
+        assert_eq!(code, Some(0), "{name}: {errors}");
+    }
+}
+
 const LIMITED: &str = r#"import std.console
 import std.tasks
 

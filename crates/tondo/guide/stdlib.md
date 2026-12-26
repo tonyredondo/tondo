@@ -1169,7 +1169,8 @@ moves to it at its next statement, with its values: a loop in `main` goes on
 with the new body. A loop that never ends takes the change too: what the new
 code needs and the call already passed runs as it moves, a new `let`, `var` or
 `defer`, or one of another type, and so does a `let` written anew above the
-loop; a `var` keeps its value, and reload says what ran again. Where a call
+loop, but not in a block that was over by then; a `var` keeps its value, and
+reload says what ran again. Where a call
 cannot move yet, as inside a `lock`, it stays on the old code until another
 statement, and reload says which lines and why; so does one whose new `let`
 may wait, as it starts a task or calls a function or a function value that may

@@ -219,13 +219,20 @@ pub(super) fn moves(
         let at: HashMap<&(u64, String, usize), usize> = new_places.iter().enumerate().map(|(i, p)| (p, i)).collect();
         // A line changed in place may hold another kind of statement.
         let first = |line: u64| new_places.iter().position(|(on, kind, _)| *on == line && kind != "entry");
-        let pairs: Vec<Option<usize>> = old_places
+        let mut pairs: Vec<Option<usize>> = old_places
             .iter()
             .map(|(line, kind, ordinal)| {
                 let line = *lines.get(&(*line as usize))? as u64;
                 at.get(&(line, kind.clone(), *ordinal)).copied().or_else(|| first(line).filter(|_| *ordinal == 0))
             })
             .collect();
+        // A frame that waits in an entry goes on where the entry does.
+        let numbered = |point: &Value| from.iter().position(|other| other["point"] == *point);
+        for (index, point) in from.iter().enumerate() {
+            if let Some(of) = numbered(&point["entry_of"]) {
+                pairs[index] = pairs[of];
+            }
+        }
         // The statements of the old code by those of the new, which name
         // the values the compiler makes for them.
         let mut paths: HashMap<&str, &str> = HashMap::from([("", "")]);
@@ -257,13 +264,21 @@ pub(super) fn moves(
                         && other["runs"].as_array().is_some_and(same)
                 })
             };
-            let mut lets = passed_lets(point, &to[pair], pair, to, &paths, migrations, &kept);
+            // What an entry had still to run, of which the frame has nothing.
+            let left: Vec<usize> = list(point, "runs").iter().filter_map(numbered).collect();
+            let defers = left.iter().filter(|&&at| from[at]["kind"] == "defer").count() as u64;
+            let left: Vec<u64> = left.iter().filter_map(|&at| to[pairs[at]?]["line"].as_u64()).collect();
+            let kept = |line: u64| kept(line) && !left.contains(&line);
+            let registered = point["defers"].as_u64().unwrap_or(0).saturating_sub(defers);
+            let passed_lets =
+                |target: &Value| passed_lets(point, registered, target, pair, to, &paths, migrations, &kept);
+            let mut lets = passed_lets(&to[pair]);
             let mut entry;
             let runs = loop {
                 let runs: Vec<u32> = lets.iter().map(|&at| number(at)).collect();
                 entry = of_entry(&runs);
                 let Some(found) = entry else { break runs };
-                let more = passed_lets(point, found, pair, to, &paths, migrations, &kept);
+                let more = passed_lets(found);
                 if more.iter().all(|at| lets.contains(at)) {
                     break runs;
                 }
@@ -296,6 +311,7 @@ pub(super) fn moves(
                 continue;
             }
             let running = Entering {
+                registered,
                 bindings: lets.iter().flat_map(|&at| list(&to[at], "binds")).filter_map(Value::as_str).collect(),
                 defers: lets.iter().filter(|&&at| to[at]["kind"] == "defer").count() as u64,
                 leaves: true,
@@ -431,9 +447,13 @@ pub(super) fn moves(
 /// `target`, the point `pair` or its entry, by their places in `to`: what the
 /// new code needs there that the old does not have, and those written anew,
 /// so that a change to a line above a loop that never ends takes effect. A
-/// binding of the loop the frame is in comes again by itself.
+/// binding of the loop the frame is in comes again by itself, and one of a
+/// block that was over by `target` made nothing that is still there.
+/// `registered` is how many `defer`s the frame has.
+#[allow(clippy::too_many_arguments)]
 fn passed_lets(
     old: &Value,
+    registered: u64,
     target: &Value,
     pair: usize,
     to: &[Value],
@@ -442,13 +462,20 @@ fn passed_lets(
     kept: &impl Fn(u64) -> bool,
 ) -> Vec<usize> {
     let depth = |point: &Value| point["loops"].as_u64().unwrap_or(0);
-    let passed = |at: &usize| depth(&to[*at]) == 0 || depth(&to[*at]) < depth(&to[pair]);
+    let place = |at: usize| to[at]["path"].as_str().unwrap_or_default();
+    // Its block is still open there, and it comes before.
+    let open = |at: usize| {
+        let block = place(at).rsplit_once('.').map_or("", |(block, _)| block);
+        let after = place(pair).strip_prefix(block).and_then(|rest| rest.strip_prefix('.'));
+        after.is_some() && !format!("{}.", place(pair)).starts_with(&format!("{}.", place(at)))
+    };
+    let passed = |at: &usize| open(*at) && (depth(&to[*at]) == 0 || depth(&to[*at]) < depth(&to[pair]));
     let binds = |at: usize, name: &str| list(&to[at], "binds").iter().any(|bound| bound == name);
     let declared = |name: &str| (0..pair).rev().filter(passed).find(|&at| binds(at, name));
     let given = given_state(old, paths);
     let line = |at: usize| to[at]["line"].as_u64().unwrap_or(0);
     // The `defer`s written since, which the old code never registered.
-    let added = target["defers"].as_u64().unwrap_or(0).saturating_sub(old["defers"].as_u64().unwrap_or(0)) as usize;
+    let added = target["defers"].as_u64().unwrap_or(0).saturating_sub(registered) as usize;
     let defers: Vec<usize> =
         (0..pair).filter(passed).filter(|&at| to[at]["kind"] == "defer" && !kept(line(at))).collect();
     let mut lets = if defers.len() == added { defers } else { Vec::new() };
@@ -540,6 +567,8 @@ fn around_loop<'a>(point: &Value, to: &'a [Value], kept: &impl Fn(u64) -> bool) 
 /// holds and the new code does not may stay unreleased.
 struct Entering<'a> {
     bindings: Vec<&'a str>,
+    /// How many `defer`s the frame has registered, and how many of those run.
+    registered: u64,
     defers: u64,
     leaves: bool,
     /// The function, for what a frame that stays is told.
@@ -826,7 +855,7 @@ fn copies(
     running: &Entering,
     called: &Called,
 ) -> Result<(Vec<(u32, u32, u32)>, Vec<(u32, u32, u32, bool, String)>), String> {
-    if old["defers"].as_u64().unwrap_or(0) + running.defers != new["defers"].as_u64().unwrap_or(0) {
+    if running.registered + running.defers != new["defers"].as_u64().unwrap_or(0) {
         return Err("the `defer`s registered there changed".into());
     }
     // The frame passes on what it was called with, zeros for what it gave
@@ -967,7 +996,8 @@ pub(super) fn goto(entry: &Value, slot: u32, from: u64, to: u64) -> Result<(Vec<
     let there = at(to, false).ok_or(format!("no statement of this function starts at line {to}"))?;
     let paths: HashMap<&str, &str> =
         points.iter().filter_map(|p| p["path"].as_str()).map(|p| (p, p)).chain([("", "")]).collect();
-    let staying = Entering { bindings: Vec::new(), defers: 0, leaves: false, function: "" };
+    let registered = here["defers"].as_u64().unwrap_or(0);
+    let staying = Entering { registered, bindings: Vec::new(), defers: 0, leaves: false, function: "" };
     let called = Called { owns: &entry["owns"], passed: &[] };
     let (copies, _) = copies(here, there, &paths, &Migrations::default(), &staying, &called).map_err(|why| {
         let why = why.replace("is new there", &format!("holds no value at line {from} yet"));
