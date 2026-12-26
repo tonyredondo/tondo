@@ -91,6 +91,8 @@ const NAMES: &[&str] = &[
     "lstat64",
     "mkdir",
     "mkdirat",
+    "mmap",
+    "mmap64",
     "nanosleep",
     "open",
     "open64",
@@ -962,19 +964,317 @@ wrap!(dup2(from: c_int, to: c_int) -> c_int, |r| {
     duplicated(from, r);
     none(r)
 });
+/// What a question about a lock of a file writes: the lock that is in its way, or
+/// that none is, which SQLite asks before it opens the index of a WAL.
+fn held_lock(command: c_int, argument: usize, result: i64) -> Option<(*mut u8, usize)> {
+    let asks = matches!(command, libc::F_GETLK | libc::F_OFD_GETLK);
+    (asks && result == 0).then(|| of(argument as *mut libc::flock))
+}
+
 wrap_variadic!("x2", fcntl(fd: c_int, command: c_int; argument: usize) -> c_int, |r| {
     if matches!(command, libc::F_DUPFD | libc::F_DUPFD_CLOEXEC) {
         duplicated(fd, r);
     }
-    none(r)
+    held_lock(command, argument, r)
 });
 #[cfg(target_os = "linux")]
 wrap_variadic!("x2", fcntl64(fd: c_int, command: c_int; argument: usize) -> c_int, |r| {
     if matches!(command, libc::F_DUPFD | libc::F_DUPFD_CLOEXEC) {
         duplicated(fd, r);
     }
-    none(r)
+    held_lock(command, argument, r)
 });
+/// How many bytes of a file a recording keeps of a map of it. A read says what
+/// the program took; a map does not say what of it will be read, and one of a
+/// large file would fill the disk.
+const MAP_KEPT: usize = 256 << 20;
+
+/// What an entry of `mmap` has before the bytes: which of these it is, how many
+/// bytes of the file the map shows, and how long the file was.
+type Mapped = [u64; 3];
+const KEPT: u64 = 0;
+/// A device, or memory that processes share: other than a file, what it holds
+/// is not what it held when it was mapped.
+const NO_FILE: u64 = 1;
+const TOO_LARGE: u64 = 2;
+const UNREAD: u64 = 3;
+
+/// The bytes that a map of `length` bytes of `fd` from `offset` on shows, up to
+/// the end of the file. Read from the descriptor: the map may not be readable,
+/// and faults past that end.
+fn mapped(fd: c_int, offset: libc::off_t, length: size_t) -> (Mapped, Vec<u8>) {
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    let file = unsafe { libc::fstat(fd, &mut stat) } == 0 && stat.st_mode & libc::S_IFMT == libc::S_IFREG;
+    // Linux gives the memory that processes share as files of its own.
+    #[cfg(target_os = "linux")]
+    let file = file
+        && !std::fs::read_link(format!("/proc/self/fd/{fd}"))
+            .is_ok_and(|name| name.starts_with("/dev/shm") || name.to_string_lossy().starts_with("/memfd:"));
+    if !file {
+        return ([NO_FILE, 0, 0], Vec::new());
+    }
+    let size = stat.st_size.max(0) as u64;
+    let shown = size.saturating_sub(offset as u64).min(whole_pages(length) as u64) as usize;
+    if shown > MAP_KEPT {
+        return ([TOO_LARGE, shown as u64, size], Vec::new());
+    }
+    let mut bytes = vec![0; shown];
+    let mut read = 0;
+    while read < shown {
+        let at = offset + read as libc::off_t;
+        match unsafe { libc::pread(fd, bytes[read..].as_mut_ptr().cast(), shown - read, at) } {
+            count @ 1.. => read += count as usize,
+            // Cut short meanwhile.
+            0 => break,
+            _ if unsafe { *errno() } == libc::EINTR => {}
+            _ => return ([UNREAD, shown as u64, size], Vec::new()),
+        }
+    }
+    bytes.truncate(read);
+    ([KEPT, shown as u64, size], bytes)
+}
+
+/// `length` up to the end of its last page, which a map shows whole.
+fn whole_pages(length: size_t) -> size_t {
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as size_t;
+    length.checked_next_multiple_of(page).unwrap_or(length)
+}
+
+/// The flags of a map that goes where the program says and nowhere else.
+#[cfg(target_os = "linux")]
+const PLACED: c_int = libc::MAP_FIXED | libc::MAP_FIXED_NOREPLACE;
+#[cfg(target_os = "macos")]
+const PLACED: c_int = libc::MAP_FIXED;
+
+/// Where a replay has a map of `length` bytes: memory of its own, at `place` if
+/// nothing else is there, or whatever is there with `PLACED`. Private whatever
+/// the run's was, as nothing else runs in a replay, and its checkpoints are
+/// copies of the process that keep the memory they were made with.
+fn map_again(place: *mut c_void, length: size_t, flags: c_int) -> *mut c_void {
+    let flags = flags & PLACED | libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
+    unsafe { libc::mmap(place, length, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0) }
+}
+
+/// The memory of a replay that stands for a map of a file, or for one that
+/// processes share: from where to where, and whether the run's was shared. Only a
+/// call of the program locks it, with the baton and `Outside`: a map that is made
+/// meanwhile, to allocate or in a handler, is the runtime's and passes, and nobody
+/// else holds it as the process is copied.
+#[cfg(target_os = "linux")]
+static STANDS: std::sync::Mutex<Vec<(usize, usize, bool)>> = std::sync::Mutex::new(Vec::new());
+
+/// The `length` bytes at `at` stand for a map, shared or not, or for none: what
+/// they stood for before is gone.
+#[cfg(target_os = "linux")]
+fn stands(at: *mut c_void, length: size_t, shared: Option<bool>) {
+    let _outside = Outside::enter();
+    let (from, to) = (at as usize, at as usize + whole_pages(length));
+    let mut all = STANDS.lock().unwrap_or_else(|e| e.into_inner());
+    if all.is_empty() && shared.is_none() {
+        return;
+    }
+    let parts =
+        |(start, end, shared): (usize, usize, bool)| [(start, end.min(from), shared), (start.max(to), end, shared)];
+    let left = all.drain(..).flat_map(parts).filter(|&(start, end, _)| start < end).collect();
+    *all = left;
+    all.extend(shared.map(|shared| (from, to, shared)));
+}
+/// macOS drops nothing that the program sees go.
+#[cfg(target_os = "macos")]
+fn stands(_at: *mut c_void, _length: size_t, _shared: Option<bool>) {}
+
+/// What a replay answers to a `madvise` that lets go of pages where it has memory
+/// for a map, which has no file to read them from again: nothing if none is
+/// there. A shared map has what the file has, and keeps it. A private one would
+/// lose what the program wrote and have the file's again, and a file may be cut.
+#[cfg(target_os = "linux")]
+fn lets_go(place: *mut c_void, length: size_t, advice: c_int) -> Option<c_int> {
+    const DONTNEED_LOCKED: c_int = 24;
+    let drops = matches!(advice, libc::MADV_DONTNEED | DONTNEED_LOCKED);
+    if !drops && !matches!(advice, libc::MADV_FREE | libc::MADV_REMOVE) {
+        return None;
+    }
+    let (from, to, over): (_, _, Vec<_>) = {
+        let _outside = Outside::enter();
+        let (from, to) = (place as usize, place as usize + whole_pages(length));
+        let all = STANDS.lock().unwrap_or_else(|e| e.into_inner());
+        (from, to, all.iter().copied().filter(|&(start, end, _)| start < to && from < end).collect())
+    };
+    match over[..] {
+        [] => None,
+        // Only of memory that is the process's own.
+        _ if advice == libc::MADV_FREE => {
+            unsafe { *errno() = libc::EINVAL };
+            Some(-1)
+        }
+        [(start, end, true)] if drops && start <= from && to <= end => Some(0),
+        _ => ended("the program lets go with `madvise` of pages that it mapped, which a recording has only once"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::missing_safety_doc)]
+pub mod madvise {
+    use super::*;
+    weak!("madvise");
+    unsafe extern "C" {
+        #[link_name = "tondo_real_madvise"]
+        fn real(place: *mut c_void, length: size_t, advice: c_int) -> c_int;
+    }
+    #[unsafe(export_name = "tondo_rr_madvise")]
+    pub unsafe extern "C" fn wrapper(place: *mut c_void, length: size_t, advice: c_int) -> c_int {
+        let answer = if here() == Here::Replay { lets_go(place, length, advice) } else { None };
+        answer.unwrap_or_else(|| unsafe { real(place, length, advice) })
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::missing_safety_doc)]
+pub mod munmap {
+    use super::*;
+    weak!("munmap");
+    unsafe extern "C" {
+        #[link_name = "tondo_real_munmap"]
+        fn real(place: *mut c_void, length: size_t) -> c_int;
+    }
+    #[unsafe(export_name = "tondo_rr_munmap")]
+    pub unsafe extern "C" fn wrapper(place: *mut c_void, length: size_t) -> c_int {
+        let result = unsafe { real(place, length) };
+        if result == 0 && here() == Here::Replay {
+            stands(place, length, None);
+        }
+        result
+    }
+}
+
+/// `mmap` of a file, whose bytes a recording keeps as they were when it was
+/// mapped. One of memory alone is the process's own, and passes.
+#[allow(clippy::too_many_arguments)]
+fn map(
+    name: &str,
+    place: *mut c_void,
+    length: size_t,
+    protection: c_int,
+    flags: c_int,
+    fd: c_int,
+    offset: libc::off_t,
+    real: impl FnOnce() -> *mut c_void,
+) -> *mut c_void {
+    let (file, shared) = (flags & libc::MAP_ANON == 0, flags & libc::MAP_SHARED != 0);
+    let (here, id) = (here(), id(name));
+    match here {
+        Here::Record if file && fd >= 0 => {
+            let at = inside(real);
+            let _outside = Outside::enter();
+            if at == libc::MAP_FAILED {
+                record(id, -1, &[]);
+                return at;
+            }
+            MAPPED.store(true, Ordering::Relaxed);
+            let error = unsafe { *errno() };
+            let (mut what, mut bytes) = mapped(fd, offset, length);
+            unsafe { *errno() = error };
+            record(id, at as i64, &[of(&mut what), (bytes.as_mut_ptr(), bytes.len())]);
+            at
+        }
+        Here::Replay if file && fd >= 0 => {
+            let (mut what, mut at): (Mapped, _) = ([0; 3], libc::MAP_FAILED);
+            let result = replay(id, name, |result| {
+                if result == -1 {
+                    return Vec::new();
+                }
+                // What the program put there before is its own, and is
+                // elsewhere than in the run.
+                let place = if flags & PLACED != 0 { place } else { result as *mut c_void };
+                at = map_again(place, length, flags);
+                let to = if at == libc::MAP_FAILED { std::ptr::null_mut() } else { at.cast() };
+                vec![of(&mut what), (to, whole_pages(length))]
+            });
+            if result == -1 {
+                return libc::MAP_FAILED;
+            }
+            let [kind, shown, size] = what;
+            match kind {
+                KEPT => {}
+                NO_FILE => ended("the program maps a device or shared memory, whose bytes a recording does not keep"),
+                TOO_LARGE => ended(&format!(
+                    "the program maps {shown} bytes of a file of {size}, and a recording keeps the bytes of a map \
+                     of up to {MAP_KEPT}"
+                )),
+                _ => ended(&format!("the recorded run could not read the file of {size} bytes that it mapped")),
+            }
+            let error = unsafe { *errno() };
+            if at == libc::MAP_FAILED || unsafe { libc::mprotect(at, length, protection) } != 0 {
+                let why = std::io::Error::last_os_error();
+                ended(&format!("no memory for the {length} bytes of a file that the program maps: {why}"));
+            }
+            stands(at, length, Some(shared));
+            unsafe { *errno() = error };
+            at
+        }
+        // Memory that processes share, which the debugger's copies would too. As the
+        // program asks for it but for that: what the system refuses, it refused.
+        Here::Replay if !file && shared => {
+            let flags = flags & !(libc::MAP_SHARED | libc::MAP_PRIVATE) | libc::MAP_PRIVATE;
+            let at = unsafe { libc::mmap(place, length, protection, flags, fd, offset) };
+            if at != libc::MAP_FAILED {
+                stands(at, length, Some(true));
+            }
+            at
+        }
+        _ => {
+            let at = real();
+            if at == libc::MAP_FAILED {
+                return at;
+            }
+            if here == Here::Replay {
+                stands(at, length, None);
+            } else if (file || shared) && (here == Here::Record || MODE.load(Ordering::Relaxed) == OFF) {
+                // A copy of the program would share it, and what C mapped before
+                // `main` as well.
+                MAPPED.store(true, Ordering::Relaxed);
+            }
+            at
+        }
+    }
+}
+
+macro_rules! wrap_map {
+    ($name:ident) => {
+        #[allow(clippy::missing_safety_doc)]
+        pub mod $name {
+            use super::*;
+            weak!(stringify!($name));
+            unsafe extern "C" {
+                #[link_name = concat!("tondo_real_", stringify!($name))]
+                fn real(
+                    place: *mut c_void,
+                    length: size_t,
+                    protection: c_int,
+                    flags: c_int,
+                    fd: c_int,
+                    offset: libc::off_t,
+                ) -> *mut c_void;
+            }
+            #[unsafe(export_name = concat!("tondo_rr_", stringify!($name)))]
+            pub unsafe extern "C" fn wrapper(
+                place: *mut c_void,
+                length: size_t,
+                protection: c_int,
+                flags: c_int,
+                fd: c_int,
+                offset: libc::off_t,
+            ) -> *mut c_void {
+                map(stringify!($name), place, length, protection, flags, fd, offset, || unsafe {
+                    real(place, length, protection, flags, fd, offset)
+                })
+            }
+        }
+    };
+}
+wrap_map!(mmap);
+#[cfg(target_os = "linux")]
+wrap_map!(mmap64);
 wrap_variadic!("x2", ioctl(fd: c_int, request: c_ulong; argument: *mut c_void) -> c_int, |r| [(
     argument.cast::<u8>(),
     // What the requests the runtime makes write: a count, a terminal's

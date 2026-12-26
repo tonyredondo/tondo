@@ -1697,7 +1697,12 @@ mundo: un fallo que pasó una vez se depura con todas las órdenes de esta
 sección. El editor lo hace con `"replay"` en `launch`, y el servidor MCP con
 `record` en `run` y `replay` en `debug_start`. En Linux y en macOS. Mientras se
 graba, una lectura de la entrada estándar o de un archivo, o una llamada a C
-que tarda, detiene las demás tareas. La red y HTTP (`std.net`, `std.http`, `std.grpc` y los módulos que
+que tarda, detiene las demás tareas. De un archivo que el programa mapea se
+guardan los bytes que el mapa muestra en ese momento, hasta 256 MB por mapa, y
+la reproducción los da en memoria propia: no ve lo que otro proceso, un `write`,
+un `mremap` u otro mapa del mismo archivo cambien después en él. En el mapa de un
+dispositivo, de memoria compartida o de más de 256 MB, la reproducción acaba ahí
+y dice por qué. La red y HTTP (`std.net`, `std.http`, `std.grpc` y los módulos que
 los usan) y los procesos (`std.process`) se graban también: lo que el
 runtime hace con ellos en threads propios lo hace ese mismo thread entre
 tareas, y `fs.watch` también, que lee inotify o kqueue en ese thread. En
@@ -1748,7 +1753,10 @@ contenedor: `--last` es para un programa que se investiga donde corre, y para
 llevarse una grabación a otra máquina, como en CI, se graba entera. Si la
 ejecución va bien, las copias y las llamadas se borran; si es más corta que la
 duración, queda entera. Un programa con threads de C no se copia, porque la
-copia los perdería, y queda entero también. Las grabaciones de hijos que no
+copia los perdería, y queda entero también. Un programa que mapea un archivo deja
+de copiarse desde entonces, porque la reproducción de la copia usaría el archivo
+de verdad, y la grabación sigue desde la copia más vieja, o desde el principio si
+aún no hay ninguna, hasta el final. Las grabaciones de hijos que no
 escribieron nada en esa duración se borran con lo demás.
 Si falla, `tondo run` deja además en el directorio `report.txt` y `report.json`:
 dónde acabó, las variables de cada frame allí y de dónde vino lo que lee su última

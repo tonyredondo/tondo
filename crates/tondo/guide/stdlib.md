@@ -1118,7 +1118,11 @@ with status 0, and starts nothing. C
 runs again in a replay, its threads too, and each of their calls to the
 program waits for its place in the recording: C that depends only on what it
 is given replays the same, but what it reads or writes by itself from its
-threads is done again and not recorded. `origins total` gives the whole chain at once: the line
+threads is done again and not recorded. A file the program maps, as SQLite does
+with a WAL, is kept as it was when it was mapped: the replay does not see what
+another process, a `write`, an `mremap` or another map of the same file changes
+in the map later, and at a map of a device, of shared memory or of over 256 MB, or
+at a `madvise` that lets go of a private one's pages, it ends, saying so. `origins total` gives the whole chain at once: the line
 that gave `total`, what that line read and where each came from, back to
 what the program read. `tondo debug --compare good bad` takes two recordings
 of the same build, as a run that passed and one that failed: it gives the
@@ -1141,7 +1145,8 @@ fails, the oldest copy waits for an hour, or what `--hold 2h` says, and
 `tondo debug --replay rec` starts from it, with all of the above over those minutes. The copies live on
 that machine, so to take a recording elsewhere, as from CI, record it whole;
 its calls are compressed. A run that goes well keeps
-nothing, and one with threads of C is kept whole. A run that fails also
+nothing, and one with threads of C is kept whole; from when it maps a file or shared memory, as
+SQLite does with a WAL, all that follows is kept too, with no more copies. A run that fails also
 leaves `report.txt` in the directory: where it ended and what its frames held.
 
 A debug build has DWARF, on Linux and macOS, so gdb and lldb stop at `app.to:12` and

@@ -134,6 +134,13 @@ anywhere. It holds the program's whole environment, with the tokens that are
 in it, and so only your user can read it: look at what it has before you give
 it to someone. Recording again into a directory replaces the recording there.
 
+A file that the program maps, as SQLite does with a WAL, is kept as it was
+when it was mapped. The replay does not see what another process, a `write`,
+an `mremap`, or another map of the same file changes in it later. At a map of
+a device, of shared memory or of more than 256 MB, or where the program lets
+go of pages of a private one with `madvise`, the replay ends and says so. A run that a read past the end of the file ended goes past that read in
+its replay, with a zero, and ends at the program's next call.
+
 ```text
 $ tondo run --record run.rec
 to 2
@@ -207,7 +214,8 @@ task 1 stopped at src/main.to:11 in count (the first time `counts.length() > 2` 
 | `diff 120` | what changed since a probe, task by task |
 
 `tondo run --record run.rec --last 5m` keeps only the end of a run, for a
-server whose failure comes after hours, and `tondo debug --compare a.rec
+server whose failure comes after hours. Once the program maps a file, or
+memory that processes share, it keeps all that follows. `tondo debug --compare a.rec
 b.rec` takes two recordings of the same build, as one that passed and one
 that failed, and says where they part.
 

@@ -135,13 +135,14 @@ pub(super) fn calls_from(calls: &Path, first: u32) -> Result<Vec<u8>, String> {
 }
 
 /// Whether a copy of the program is due, as the end of the recording moves
-/// on, looked at every so many probes. A copy would lose threads of C, so a
-/// run that has them keeps it all.
+/// on, looked at every so many probes. A copy would lose threads of C, and
+/// share the files that the program mapped, so a run that has either keeps all
+/// that follows.
 #[inline]
 pub(crate) fn copy_due() -> bool {
     static LOOK: AtomicU64 = AtomicU64::new(0);
     let last = LAST.load(Ordering::Relaxed);
-    if last == 0 || !look_at(&LOOK, 1 << 12) || !program() || threaded() {
+    if last == 0 || !look_at(&LOOK, 1 << 12) || !program() || threaded() || MAPPED.load(Ordering::Relaxed) {
         return false;
     }
     let _outside = Outside::enter();
@@ -268,6 +269,11 @@ pub(super) fn store_in(log: &mut Log, compressed: bool) {
         let _ = file.write_all(stored);
         STORES.store(u64::MAX, Ordering::SeqCst);
         buffer.clear();
+        // The bytes of a large map are not kept for the rest of the run. The end
+        // of one that crashed frees nothing.
+        if compressed {
+            buffer.shrink_to(1 << 21);
+        }
     }
 }
 

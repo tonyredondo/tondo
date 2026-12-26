@@ -7135,6 +7135,327 @@ fn a_replay_of_a_longer_read_ends_there() {
     assert!(!said.contains("panicked"), "{said}");
 }
 
+/// Records `source` in a new directory `name`, which `made` fills first, and
+/// gives the directory and what the run printed.
+fn mapped_run(name: &str, source: &str, made: impl FnOnce(&Path)) -> (PathBuf, String) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    made(&dir);
+    std::fs::write(dir.join("maps.to"), source).unwrap();
+    let recorded = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "--record", "maps.rec", "maps.to"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(recorded.status.success(), "{}", String::from_utf8_lossy(&recorded.stderr));
+    (dir, String::from_utf8(recorded.stdout).unwrap())
+}
+
+/// A replay gives a program the files it mapped as they were then, though they
+/// are gone, and writes none: a map that is written to and shared, one from a
+/// later page to past the end of the file, whose page ends in zeros, and one
+/// made once the first had written. A recording of an older format is refused.
+#[test]
+fn a_replay_has_the_files_its_run_mapped() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let source = r#"import std.console
+import std.os
+import std.os.unix
+
+fn maps(): !os.Errno {
+    let file = unix.open("mapped", unix.O_RDWR)?
+    let write = unix.PROT_READ | unix.PROT_WRITE
+    let all = unsafe { unix.Mapping.of(ref file, 65546, write, unix.MAP_SHARED)? }
+    let later =
+        unsafe { unix.Mapping.of(ref file, 100, unix.PROT_READ, unix.MAP_PRIVATE, offset: 65536)? }
+    unsafe {
+        let (start, last) = (all.pointer(), later.pointer())
+        console.println(
+            "{start.read()} {last.read()} {last.offset(9).read()} {last.offset(10).read()}",
+        )
+        start.write(7)
+        console.println("{start.read()}")
+    }
+    let again = unsafe { unix.Mapping.of(ref file, 1, unix.PROT_READ, unix.MAP_PRIVATE)? }
+    console.println("{unsafe { again.pointer().read() }}")
+}
+
+fn main() {
+    match maps() {
+        ok(_) => {}
+        err(error) => console.println("failed: {error}")
+    }
+}
+"#;
+    let (dir, printed) = mapped_run("replay-maps", source, |dir| {
+        let mut bytes = vec![b'a'; 65536];
+        bytes.extend(b"bcccccccce");
+        std::fs::write(dir.join("mapped"), bytes).unwrap();
+    });
+    assert_eq!(printed, "97 98 101 0\n7\n7\n");
+    std::fs::write(dir.join("mapped"), "another").unwrap();
+    assert_eq!(replayed_alone(&dir, "maps"), (Some(0), printed, String::new()));
+    assert_eq!(std::fs::read(dir.join("mapped")).unwrap(), b"another");
+    std::fs::remove_file(dir.join("mapped")).unwrap();
+    assert_eq!(replayed_alone(&dir, "maps").0, Some(0));
+    // One of a runtime that kept neither the maps nor the locks' answers.
+    let calls = dir.join("maps.rec/calls");
+    let mut older = std::fs::read(&calls).unwrap();
+    older[..8].copy_from_slice(b"TONDORR3");
+    std::fs::write(&calls, older).unwrap();
+    let (status, _, said) = replayed_alone(&dir, "maps");
+    assert_ne!(status, Some(0));
+    assert!(said.contains("the file is not a recording of this tondo"), "{said}");
+}
+
+/// SQLite asks who has a lock before it opens the index of a WAL, and maps
+/// that index: a replay has the answer, and the file, though neither is there.
+#[test]
+fn a_replay_of_a_database_with_a_wal_is_whole() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let source = r#"import std.console
+import std.sql
+
+fn main(): !sql.SqlError {
+    let db = sql.open("sqlite:kept.db", connections: 2)?
+    _ = db.execute("PRAGMA journal_mode = WAL")?
+    _ = db.execute("CREATE TABLE seen (n INTEGER)")?
+    for n in 0..20 {
+        _ = db.execute("INSERT INTO seen VALUES ({n})")?
+    }
+    console.println("{db.queryOne[Int]("SELECT sum(n) FROM seen")?}")
+    db.close()
+}
+"#;
+    let (dir, printed) = mapped_run("replay-wal", source, |_| {});
+    assert_eq!(printed, "190\n");
+    std::fs::remove_file(dir.join("kept.db")).unwrap();
+    assert_eq!(replayed_alone(&dir, "maps"), (Some(0), printed, String::new()));
+    assert!(!dir.join("kept.db").exists());
+}
+
+/// What a recording does not keep of a map ends its replay there, saying what:
+/// a device, and more of a file than `MAP_KEPT`; a little of that file is kept.
+#[test]
+fn a_replay_ends_at_a_map_that_its_recording_does_not_keep() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let source = r#"import std.console
+import std.os
+import std.os.unix
+
+fn maps(): !os.Errno {
+    let file = unix.open("PATH", unix.O_RDONLY)?
+    let mapping = unsafe { unix.Mapping.of(ref file, LENGTH, unix.PROT_READ, unix.MAP_PRIVATE)? }
+    console.println("read {unsafe { mapping.pointer().read() }}")
+}
+
+fn main() {
+    match maps() {
+        ok(_) => {}
+        err(error) => console.println("failed: {error}")
+    }
+}
+"#;
+    let large = (256u64 << 20) + 1;
+    let device = "the program maps a device or shared memory, whose bytes a recording does not keep";
+    let bound = "the program maps 268435457 bytes of a file of 268435457, and a recording keeps the bytes of a map of \
+                 up to 268435456";
+    for (name, path, length, ends) in [
+        ("replay-map-device", "/dev/zero", 10, Some(device)),
+        ("replay-map-large", "large", large, Some(bound)),
+        ("replay-map-little", "large", 10, None),
+    ] {
+        let (dir, printed) =
+            mapped_run(name, &source.replace("PATH", path).replace("LENGTH", &length.to_string()), |dir| {
+                // With no block of its own on the disk.
+                std::fs::File::create(dir.join("large")).unwrap().set_len(large).unwrap();
+            });
+        assert_eq!(printed, "read 0\n", "{name}");
+        let (status, shown, said) = replayed_alone(&dir, "maps");
+        match ends {
+            Some(why) => {
+                assert!(said.contains(&format!("the replay ends here: {why}")), "{name}: {said}");
+                assert_eq!((status, &*shown), (Some(70), ""), "{name}");
+            }
+            None => assert_eq!((status, shown, said), (Some(0), printed, String::new()), "{name}"),
+        }
+    }
+}
+
+/// Records the program of C and Tondo of `dir`, whose run ends well, in `maps.rec`,
+/// and gives what it printed.
+fn recorded_with_c(dir: &Path) -> String {
+    let mut record = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let recorded = record.args(["run", "--record", "maps.rec", "."]).current_dir(dir).output().unwrap();
+    assert!(recorded.status.success(), "{}", String::from_utf8_lossy(&recorded.stderr));
+    String::from_utf8(recorded.stdout).unwrap()
+}
+
+/// What C does with maps that a program of Tondo does not: a file placed over memory
+/// it reserved, which is elsewhere in the replay, `madvise` that lets go of the pages of
+/// a map, and memory that processes share.
+const MAPS_OF_C: &str = r#"#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
+#include <unistd.h>
+
+#define PAGE 16384
+static int file(void) { return open("mapped", O_RDWR); }
+
+long placed(void) {
+    unsigned char *all = mmap(0, 3 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    all[0] = 1;
+    all[2 * PAGE] = 2;
+    unsigned char *one = mmap(all + PAGE, PAGE, PROT_READ, MAP_PRIVATE | MAP_FIXED, file(), 0);
+    return (one == all + PAGE) * 1000000 + all[0] * 100000 + all[2 * PAGE] * 10000 + all[PAGE];
+}
+
+long dropped(void) {
+    unsigned char *all = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, file(), 0);
+    all[1] = 7;
+    long gone = madvise(all, PAGE, MADV_DONTNEED);
+    // Memory of its own in the same place has zeros after it.
+    unsigned char *own = mmap(all, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+    long had = 0;
+#ifdef __linux__
+    own[0] = 9;
+    madvise(own, PAGE, MADV_DONTNEED);
+    had = own[0];
+    all = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, file(), 0);
+    madvise(all, PAGE, MADV_DONTNEED);
+    if (madvise(all, PAGE, MADV_FREE) == 0 || errno != EINVAL) return -1;
+#else
+    all = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, file(), 0);
+#endif
+    return gone * 1000000 + had * 100000 + all[1] * 1000 + all[0];
+}
+
+long private_one(void) {
+    unsigned char *all = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE, file(), 0);
+    all[0] = 1;
+    madvise(all, PAGE, MADV_DONTNEED);
+    return all[0];
+}
+
+// Pages larger than any machine has are refused, in the replay as in the run.
+long refused(void) {
+#ifdef __linux__
+    int huge = MAP_HUGETLB | (int)(40u << 26);
+    if (mmap(0, PAGE, PROT_READ, MAP_SHARED | MAP_ANON | huge, -1, 0) != MAP_FAILED) return 0;
+#endif
+    return 1;
+}
+
+// What is where a map was, by a way that no wrapper sees, as the C library's own.
+long gone(void) {
+#ifdef __linux__
+    unsigned char *all = mmap(0, PAGE, PROT_READ, MAP_SHARED, file(), 0);
+    munmap(all, PAGE);
+    int flags = MAP_PRIVATE | MAP_ANON | MAP_FIXED;
+    all = (unsigned char *)syscall(SYS_mmap, all, PAGE, PROT_READ | PROT_WRITE, flags, -1, 0);
+    all[0] = 9;
+    madvise(all, PAGE, MADV_DONTNEED);
+    return all[0];
+#else
+    return 0;
+#endif
+}
+
+static unsigned char *shared, *early;
+
+long shares(void) {
+    if (!shared) shared = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+    return ++shared[0];
+}
+
+__attribute__((constructor)) static void before(void) {
+    if (getenv("MAPS_EARLY")) early = mmap(0, PAGE, PROT_READ, MAP_SHARED, file(), 0);
+}
+"#;
+
+/// A replay has a file where the program placed it, over memory of its own, and what a
+/// shared map had though `madvise` let go of its pages, but not what is there after it;
+/// it ends at a private map that has its pages gone, whose bytes it would not have.
+#[test]
+fn a_replay_places_and_keeps_the_maps_of_c() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = r#"import std.console
+
+extern fn placed(): Int64
+extern fn dropped(): Int64
+extern fn refused(): Int64
+extern fn gone(): Int64
+extern fn private_one(): Int64
+extern fn shares(): Int64
+
+fn main() {
+    unsafe {
+        console.println("{placed()} {dropped()} {refused()} {gone()} {shares()} {shares()}")
+        console.println("{private_one()}")
+    }
+}
+"#;
+    let Some(dir) = built_with_c("replay-maps-c", MAPS_OF_C, program, &[]) else { return };
+    std::fs::write(dir.join("mapped"), "xy").unwrap();
+    let printed = recorded_with_c(&dir);
+    let first = "1120120 7120 1 0 1 2\n";
+    std::fs::write(dir.join("mapped"), "another").unwrap();
+    let (status, shown, said) = replayed_alone(&dir, "maps");
+    if cfg!(target_os = "linux") {
+        assert_eq!(printed, format!("{first}120\n"));
+        assert_eq!((status, &*shown), (Some(70), first), "{said}");
+        let why = "the replay ends here: the program lets go with `madvise` of pages that it mapped";
+        assert!(said.contains(why), "{said}");
+    } else {
+        assert!(printed.starts_with(first), "{printed}");
+        assert_eq!((status, shown, said), (Some(0), printed, String::new()));
+    }
+    assert_eq!(std::fs::read(dir.join("mapped")).unwrap(), b"another");
+}
+
+/// A run takes no copies for `--last` once it has memory that a copy would share: some
+/// that C asks for with no file, and a file that C mapped before `main`.
+#[test]
+fn a_run_that_shares_memory_takes_no_copies() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "import std.console\nimport std.env\nimport std.time\n\nextern fn shares(): Int64\n\nfn main() {\n    \
+                   if env.get(\"MAPS_EARLY\") == none {\n        _ = unsafe { shares() }\n    }\n    let started = \
+                   time.now()\n    var round = 0\n    for started.elapsed() < time.seconds(1) {\n        round = round + \
+                   1\n        if round % 2000 == 0 {\n            time.sleep(time.milliseconds(1))\n        }\n    }\n    \
+                   console.println(\"done\")\n}\n";
+    let Some(dir) = built_with_c("replay-shares-c", MAPS_OF_C, program, &[]) else { return };
+    std::fs::write(dir.join("mapped"), "xy").unwrap();
+    for early in [false, true] {
+        let mut record = common::command(env!("CARGO_BIN_EXE_tondo"));
+        if early {
+            record.env("MAPS_EARLY", "1");
+        }
+        // Time is what is under test: ten times what it keeps, and no copy.
+        let run = ["run", "--record", "maps.rec", "--last", "100ms", "."];
+        let recorded = record.args(run).current_dir(&dir).output().unwrap();
+        let said = String::from_utf8_lossy(&recorded.stderr);
+        assert!(recorded.status.success(), "{said}");
+        assert!(said.contains("the run is recorded in maps.rec"), "early {early}: {said}");
+        assert!(!dir.join("maps.rec/held").exists(), "early {early}");
+    }
+}
+
 /// Two threads of C that call the program in whichever order they get to
 /// it, with what each sees of the other in what it prints.
 const RACING: &str = r#"import std.console
@@ -14534,6 +14855,7 @@ fn main() {
 /// which wait for a replay long after the run: they end with the test.
 struct Recorded {
     status: std::process::ExitStatus,
+    printed: String,
     said: String,
     held: Vec<i32>,
 }
@@ -14568,7 +14890,8 @@ fn record_its_end(dir: &Path, name: &str, file: &str) -> Recorded {
     let ran = common::ended(child.take(), "the recorded run");
     let held = std::fs::read_to_string(dir.join(name).join("held")).unwrap();
     let held = held.lines().filter_map(|line| line.split_once(' ')?.1.parse().ok()).filter(|&pid| pid > 1).collect();
-    Recorded { status: ran.status, said: String::from_utf8_lossy(&ran.stderr).into_owned(), held }
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    Recorded { status: ran.status, printed: text(&ran.stdout), said: text(&ran.stderr), held }
 }
 
 /// A copy that a recording keeps goes on as the program, under a number of its own: past
@@ -14608,6 +14931,78 @@ fn going_back_in_the_end_of_a_run_starts_no_program() {
     let stops = format!("stopped at fails.to:{line} in main (breakpoint 1)");
     assert_eq!(told.matches(&stops).count(), 2, "{told}");
     assert!(!dir.join("ran").exists(), "a copy started the program: {told}");
+}
+
+/// The end of a run that `--last` keeps is in copies of the program, which would
+/// have its maps of files too, and not what these held: from its first map on
+/// there are no more. A replay reads what the run read, and leaves the file as
+/// it is by then, whether the run mapped it before its first copy or after two.
+#[test]
+fn a_replay_of_the_end_of_a_run_leaves_the_files_it_mapped() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let maps = "    let file = unix.open(\"mapped\", unix.O_RDWR)?\n    \
+                let write = unix.PROT_READ | unix.PROT_WRITE\n    \
+                let all = unsafe { unix.Mapping.of(ref file, 5, write, unix.MAP_SHARED)? }\n";
+    // Time is what is under test: that no copy is taken in several times what is
+    // kept, though the run passes probes enough for one to be due.
+    let goes_on = "    let started = time.now()\n    var last = 0\n    var going = true\n    \
+                   for going {\n        round = round + 1\n        if round % 20000 == 0 {\n            \
+                   last = Int(unsafe { all.pointer().read() })\n            \
+                   unsafe { all.pointer().write(Byte(last % 90 + 1) ?? 0) }\n            \
+                   going = started.elapsed() < time.milliseconds(1500)\n        }\n    }\n    \
+                   console.println(\"saw {last}\")\n    panic(\"the end\")\n}\n";
+    let until_told = UNTIL_TOLD
+        .replace("import std.time\n", "import std.os\nimport std.os.unix\nimport std.time\n")
+        .replace("fn main() {", "fn main(): !os.Errno {");
+    let programs = [
+        ("after", format!("{until_told}{maps}{goes_on}")),
+        (
+            "before",
+            format!(
+                "import std.console\nimport std.os\nimport std.os.unix\nimport std.time\n\n\
+                            fn main(): !os.Errno {{\n    var round = 0\n{maps}{goes_on}"
+            ),
+        ),
+    ];
+    for (name, source) in programs {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("debug-last-maps-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mapped"), "aaaaa").unwrap();
+        std::fs::write(dir.join("maps.to"), source).unwrap();
+        let args = ["run", "--record", "maps", "--last", "200ms", "--hold", "2m", "maps.to"];
+        let (_copies, ran) = match name {
+            "after" => {
+                let copies = record_its_end(&dir, "maps", "maps.to");
+                let printed = copies.printed.clone();
+                (Some(copies), printed)
+            }
+            _ => {
+                let ran = common::command(env!("CARGO_BIN_EXE_tondo")).args(args).current_dir(&dir).output().unwrap();
+                assert!(String::from_utf8_lossy(&ran.stderr).contains("the end"), "{ran:?}");
+                (None, String::from_utf8(ran.stdout).unwrap())
+            }
+        };
+        assert_eq!(dir.join("maps/calls").exists(), name == "before", "{name}: the start of the run");
+        let saw = ran.lines().find(|line| line.starts_with("saw ")).expect("what the run saw").to_string();
+        std::fs::write(dir.join("mapped"), "ZZZZZ").unwrap();
+        let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["debug", "--replay", "maps"])
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut debugger.stdin.take().unwrap(), b"continue\nquit\n").unwrap();
+        let replayed = common::ended(debugger, "the replay of the end");
+        let said = String::from_utf8_lossy(&replayed.stdout).into_owned() + &String::from_utf8_lossy(&replayed.stderr);
+        assert_eq!(std::fs::read(dir.join("mapped")).unwrap(), b"ZZZZZ", "{name}: {said}");
+        assert!(said.lines().any(|line| line == saw), "{name}: {saw}: {said}");
+        assert!(said.contains("the end") && !said.contains("the replay ends here"), "{name}: {said}");
+    }
 }
 
 /// The editor that asks for a stop at the entry of a recording that let its

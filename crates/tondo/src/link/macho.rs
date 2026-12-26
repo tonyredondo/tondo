@@ -207,6 +207,7 @@ const RECORDED: &[&str] = &[
     "mkdir",
     "mkdirat",
     "mkfifo",
+    "mmap",
     "nanosleep",
     "open",
     "openat",

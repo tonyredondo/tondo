@@ -21824,3 +21824,52 @@ Refused:
 
 - **A depth.** It would show an array of arrays of a type with a view as its view down
   to one level and raw from there, and still make as many types as double at each.
+
+## A recording keeps the files that a program maps
+
+Decision 548. A recorded run that mapped a file could not be replayed: the replay
+made the map again, over a descriptor that is not there. SQLite with a WAL maps its
+index, after it asks with `F_GETLK` who has a lock, and that answer was not kept
+either: the replay read its own question, and took the database for locked.
+
+A recording now has the answer, and the bytes that a map shows when it is made, read
+from the descriptor up to the end of the file. The replay gives them in memory of
+its own. That memory is private although the run's map was shared: the debugger goes
+back to copies of the process, and a shared map would change under them.
+
+- **Up to 256 MB a map.** What a program reads of a file is what it asked for; a map
+  does not say what of it will be read, and one of a large file would fill the disk.
+  Past the bound the recording keeps the call without its bytes. The bound is of each
+  map: a program that maps a file many times has it kept as many times, and five maps
+  of one of 200 MB that compresses badly made a recording of 1 GB and held the program
+  for over a minute on a loaded machine.
+- **What was not kept ends the replay at that call**, which says so: more than the
+  bound, a device, or memory that processes share, which on Linux are the files of
+  `/dev/shm` and `memfd`. Zeros in its place would make another run in silence.
+- **What changes in the map later is not seen**: by another process, a `write`, an
+  `mremap` or another map of the same file. To follow each would be to record every
+  page that the program reads.
+- **A map goes where the program puts it** when it says where (`MAP_FIXED`): memory
+  that it reserved for that is its own, and has another address in the replay than
+  in the run. Any other goes where the run had it, if nothing is there.
+- **`madvise` that lets go of pages of a map** gives zeros in memory with no file
+  behind it. A replay leaves a shared map as it is, which is what the file has, and
+  ends at a private one: the program would read the file again there without what it
+  wrote, and the bytes of then would have to be kept twice.
+- **Once a run maps a file, or memory that processes share, `--last` takes no more
+  copies of it.** A copy is a fork, which has the run's map itself: its replay read
+  the file as it was by then, and wrote in it, which with SQLite is the index of a
+  database in use. The recording goes on from the oldest copy to the end, as it does
+  whole with threads of C, so such a run is no longer bounded by the time that
+  `--last` says.
+
+A recording is replayed by the program that it keeps, whose runtime wrote it, so an
+older one replays as it did. The mark of the format is another all the same: calls of
+before under a program of now would have a lock's answer that is not in them.
+
+Refused:
+
+- **To give each copy private memory with the bytes of the maps.** It keeps `--last`
+  bounded, but the program would stand still while they are copied, and every unmap
+  would have to be followed.
+- **To keep a shared map shared in the replay**, for the reason above.

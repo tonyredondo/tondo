@@ -74,7 +74,7 @@ fn set_program(program: bool) -> bool {
     PROGRAM.replace(program)
 }
 
-const MAGIC: &[u8; 8] = b"TONDORR3";
+const MAGIC: &[u8; 8] = b"TONDORR4";
 
 /// What a recording holds, as it is written: the calls, each with its
 /// function, the probe it came after, its result, `errno` and the bytes it
@@ -504,6 +504,11 @@ pub(crate) fn left() {
 pub(crate) fn threaded() -> bool {
     THREADED.load(Ordering::Relaxed)
 }
+
+/// The recorded run mapped a file, or memory that processes share. A copy of the
+/// process would have the map itself: its replay would read what is there then,
+/// and write in it.
+static MAPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the runtime records or replays the program.
 #[inline]
