@@ -542,7 +542,7 @@ enum Constant {
 /// bindings.
 #[derive(Default)]
 struct Bindings {
-    saved: Vec<(usize, i64)>,
+    saved: Vec<(usize, i64, u32)>,
     bound: Vec<Bound>,
     records: Vec<Record>,
 }
@@ -609,7 +609,11 @@ fn bindings(program: &[u8]) -> (HashMap<usize, Bindings>, Vec<String>) {
         match fields[..] {
             ["F", index] => current = index.parse().unwrap_or(0),
             ["Y", shape] => shapes.push(shape.to_string()),
-            ["C", register, at] => function.saved.extend(register.parse().ok().zip(at.parse().ok())),
+            // An older build does not say from where in its code on.
+            ["C", register, at, ref from @ ..] => {
+                let from = from.first().and_then(|from| from.parse().ok()).unwrap_or(0);
+                function.saved.extend(register.parse().ok().zip(at.parse().ok()).map(|(r, at)| (r, at, from)));
+            }
             ["B", name, ty, kind, value, _, scope, from, shape] => {
                 let constant = match kind {
                     "k" => value.parse().ok().map(Constant::Word),
@@ -985,7 +989,8 @@ fn values(task: u64, start: Start, memory: &Memory, code: &Code, reading: &Readi
         }
         let mut caller = [None; 32];
         reading.callee.iter().for_each(|&register| caller[register] = registers[register]);
-        for &(register, saved) in table.iter().flat_map(|t| &t.saved) {
+        // One not saved yet, as where the stack ended, has the caller's.
+        for &(register, saved, _) in table.iter().flat_map(|t| &t.saved).filter(|&&(.., from)| from <= offset) {
             if let Some(slot) = caller.get_mut(register) {
                 *slot = memory.word(fp.wrapping_add_signed(16 + saved));
             }

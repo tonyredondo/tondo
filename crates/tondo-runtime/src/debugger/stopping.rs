@@ -1235,6 +1235,9 @@ pub(super) fn render(
             if pc.is_some() {
                 registers = crate::diagnostics::faulted_registers();
             }
+            // Code that had no frame yet stopped in that of its caller.
+            let caller = pc.and_then(|_| crate::diagnostics::fault_caller());
+            let top = top.into_iter().chain(caller.map(|address| (frame, address)));
             // One that switched out left them where it did, in the
             // runtime's frame that called the switch.
             if let Some((saved, address)) = switched {
@@ -1244,7 +1247,7 @@ pub(super) fn render(
             let callers = crate::tasks::callers(frame, bounds)
                 .into_iter()
                 .map(|caller| (caller.fp, caller.address, caller.apart));
-            for (fp, address, apart) in top.into_iter().map(|(fp, address)| (fp, address, false)).chain(callers) {
+            for (fp, address, apart) in top.map(|(fp, address)| (fp, address, false)).chain(callers) {
                 if apart {
                     registers = [None; 32];
                 }
@@ -1328,7 +1331,7 @@ pub(super) fn render(
                     break;
                 }
                 let saved = found.map_or(&[][..], |f| &f.saved);
-                registers = caller_registers(&registers, fp, saved);
+                registers = caller_registers(&registers, fp, offset, saved);
             }
         }
     }
@@ -1433,8 +1436,8 @@ pub(super) struct DumpFunction {
     pub(super) bindings: Vec<DumpBinding>,
     pub(super) records: Vec<DumpRecord>,
     /// Where it saves its caller's registers, from the canonical frame
-    /// address, by number.
-    pub(super) saved: Vec<(usize, isize)>,
+    /// address, by number, and from where in its code on.
+    pub(super) saved: Vec<(usize, isize, u32)>,
 }
 
 /// The registers of a frame, those known.
@@ -1514,13 +1517,19 @@ impl DumpBinding {
 }
 
 /// The registers of the caller of the frame at `fp`, of a function that
-/// saves these.
-pub(super) fn caller_registers(registers: &Registers, fp: usize, saved: &[(usize, isize)]) -> Registers {
+/// saves these and stands at `offset`: one it has not saved yet, as where the
+/// stack ends while it takes its frame, still has the caller's.
+pub(super) fn caller_registers(
+    registers: &Registers,
+    fp: usize,
+    offset: u32,
+    saved: &[(usize, isize, u32)],
+) -> Registers {
     let mut caller: Registers = [None; 32];
     for &register in CALLEE_SAVED {
         caller[register] = registers[register];
     }
-    for &(register, at) in saved {
+    for &(register, at, _) in saved.iter().filter(|&&(.., from)| from <= offset) {
         let word = peek((fp as isize + 16 + at) as usize, 8).try_into().ok().map(usize::from_ne_bytes);
         if let Some(slot) = caller.get_mut(register) {
             *slot = word;
@@ -1585,9 +1594,9 @@ pub(super) fn dump_functions() -> std::collections::BTreeMap<usize, DumpFunction
         let function = functions.entry(current).or_default();
         match fields[..] {
             ["F", index] => current = index.parse().unwrap_or(0),
-            ["C", register, at] => {
-                if let (Ok(register), Ok(at)) = (register.parse(), at.parse()) {
-                    function.saved.push((register, at));
+            ["C", register, at, from] => {
+                if let (Ok(register), Ok(at), Ok(from)) = (register.parse(), at.parse(), from.parse()) {
+                    function.saved.push((register, at, from));
                 }
             }
             ["B", name, ty, kind, value, keep, scope, from, _] => {

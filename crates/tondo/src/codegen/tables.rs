@@ -207,8 +207,8 @@ impl Codegen<'_> {
         for index in declared {
             let function = &self.traced[index];
             text.push_str(&format!("F\t{index}\n"));
-            for (register, at) in &function.saved {
-                text.push_str(&format!("C\t{register}\t{at}\n"));
+            for (register, at, from) in &function.saved {
+                text.push_str(&format!("C\t{register}\t{at}\t{from}\n"));
             }
             let bound = self.dump_bindings.get(&(function.body, function.version)).map_or(&[][..], Vec::as_slice);
             follows.clear();

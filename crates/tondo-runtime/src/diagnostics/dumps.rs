@@ -633,6 +633,18 @@ pub(crate) fn faulted_registers() -> [Option<usize>; 32] {
     FAULT_REGISTERS.each_ref().map(|slot| known.then(|| slot.load(Ordering::SeqCst)))
 }
 
+/// Where the code of a fault returns to, when its frame does not say as it is
+/// still its caller's.
+static FAULTED_FROM: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn faulted_from(caller: Option<usize>) {
+    FAULTED_FROM.store(caller.unwrap_or(0), Ordering::SeqCst);
+}
+
+pub(crate) fn fault_caller() -> Option<usize> {
+    Some(FAULTED_FROM.load(Ordering::SeqCst)).filter(|&caller| caller != 0)
+}
+
 /// Where the task of this thread stands: at the fault that stopped it, or
 /// here. The code of a fault, its frame and its stack.
 pub(super) fn here_now() -> Here {

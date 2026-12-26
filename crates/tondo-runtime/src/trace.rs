@@ -1657,7 +1657,14 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
         // one in compiled code, at the call it may have been making.
         let (fp, link) = called.unwrap_or((fp, link));
         let walk = own(fp, bounds);
-        let first = (resolve(link).is_some() && walk.clone().next() != Some(link)).then_some(link);
+        // Compiled code has its caller in its frame, but at the first instruction,
+        // which takes the frame and where the stack may end: the walk starts at the
+        // caller's then, and what called that is the same call in a recursion.
+        let unwalked = match function_at(pc + 1) {
+            Some((_, start)) => start == pc,
+            None => walk.clone().next() != Some(link),
+        };
+        let first = (unwalked && resolve(link).is_some()).then_some(link);
         // The function that touched it, unless a call it was making says so,
         // or the stack ended in a recursion of it.
         let within = |address| function_at(address).map(|(function, _)| function);
@@ -1698,6 +1705,7 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
         let frames: Vec<usize> = std::iter::once(pc + 1).chain(first).chain(walk).collect();
         crate::diagnostics::fault_registers(&fault_registers(context), !in_c);
         crate::diagnostics::faulted_at(if in_c { link } else { pc }, fp, bounds);
+        crate::diagnostics::faulted_from(first.filter(|_| !in_c));
         crate::diagnostics::crash_dump("fault", &message, frames.clone(), false);
         if let Some(why) = crate::diagnostics::values_left_out() {
             let line = format!("tondo runtime: the dump has no values of the bindings: {why}\n");

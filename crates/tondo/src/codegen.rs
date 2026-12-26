@@ -1065,7 +1065,7 @@ struct Traced {
     body: usize,
     labelled: Vec<(u32, u32, u32, Located)>,
     slots: Vec<(u32, i64)>,
-    saved: Vec<(u16, i64)>,
+    saved: Vec<(u16, i64, u32)>,
     /// Its latent sites: where each starts, how long it is, and its site.
     latent: Vec<(u32, u32, u32)>,
     /// The next latent site of each in its block (`Follow`).
@@ -1154,7 +1154,7 @@ struct Compiled {
     /// stack slot is from the frame pointer.
     labelled: Vec<(u32, u32, u32, Located)>,
     slots: Vec<(u32, i64)>,
-    saved: Vec<(u16, i64)>,
+    saved: Vec<(u16, i64, u32)>,
     /// The calls left as nothing until a logpoint needs them: where each
     /// starts, how long it is, and its statement's site.
     latent: Vec<(u32, u32, u32)>,
@@ -1172,11 +1172,12 @@ enum Located {
 }
 
 /// Where a compiled function keeps the registers it saves, from the
-/// canonical frame address: a dump reads the caller's values there.
+/// canonical frame address, and from where in its code on they are there: a
+/// dump reads the caller's values there.
 fn saved_registers(
     isa: &dyn cranelift_codegen::isa::TargetIsa,
     code: &cranelift_codegen::CompiledCode,
-) -> Vec<(u16, i64)> {
+) -> Vec<(u16, i64, u32)> {
     use gimli::UnwindSection;
     use gimli::write::{Address, EhFrame, EndianVec, FrameTable};
     let (Ok(Some(cranelift_codegen::isa::unwind::UnwindInfo::SystemV(info))), Some(cie)) =
@@ -1195,7 +1196,7 @@ fn saved_registers(
     let frame = gimli::read::EhFrame::new(&bytes, gimli::LittleEndian);
     let bases = gimli::read::BaseAddresses::default();
     let mut entries = frame.entries(&bases);
-    let mut saved = Vec::new();
+    let mut saved: Vec<(u16, i64, u32)> = Vec::new();
     while let Ok(Some(entry)) = entries.next() {
         let gimli::read::CieOrFde::Fde(partial) = entry else { continue };
         let Ok(fde) = partial.parse(gimli::read::EhFrame::cie_from_offset) else { continue };
@@ -1204,9 +1205,9 @@ fn saved_registers(
         while let Ok(Some(row)) = rows.next_row() {
             for (register, rule) in row.registers() {
                 if let gimli::read::RegisterRule::Offset(offset) = rule
-                    && !saved.iter().any(|&(known, _)| known == register.0)
+                    && !saved.iter().any(|&(known, ..)| known == register.0)
                 {
-                    saved.push((register.0, *offset));
+                    saved.push((register.0, *offset, row.start_address() as u32));
                 }
             }
         }

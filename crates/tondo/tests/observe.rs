@@ -17283,6 +17283,79 @@ fn a_stack_overflows_dump_shows_views_within_views() {
     assert_eq!(held["value"], format!("[{tree}]"));
 }
 
+const DEEPEST: &str = r#"import std.console
+import std.env
+
+fn down(n: Int): Int {
+    if n == 0 { 0 } else { down(n - 1) + n }
+}
+
+fn wider(k: Int, n: Int, a: Int, b: Int): Int {
+    if k == 0 { down(n) } else { wider(k - 1, n, b, a) + k + a * b }
+}
+
+fn main() {
+    let args = env.args()
+    let k = Int.parse(args.get(0) ?? "0") ?? 0
+    let n = Int.parse(args.get(1) ?? "1") ?? 1
+    let sum = spawn wider(k, n, k, n)
+    console.println("{sum.wait()}")
+}
+"#;
+
+/// A stack may end as a function takes its frame, before it saved what its caller
+/// kept in registers: at its first instruction where a call writes no stack, as on
+/// arm64. The dump has that caller and its values too.
+#[test]
+fn a_stack_overflows_dump_has_the_caller_of_the_last_call() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("overflown-deepest");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("deepest.to"), DEEPEST).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "deepest.to", "--output", "deepest"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let run = |wider: usize, calls: usize, dump: &Path| {
+        let mut command = common::command(dir.join("deepest"));
+        command.args([wider.to_string(), calls.to_string()]).env("TONDO_DUMP", dump).current_dir(&dir);
+        command.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    };
+    // Each wider frame before those of `down` moves where the stack ends by 16 bytes, in
+    // one of 96. One call more than those that fit ends it, so what each frame is of is
+    // known.
+    let mut bounds = (1, 1 << 20);
+    let mut overflown = Vec::new();
+    for wider in 3..9 {
+        let (mut fits, mut over) = bounds;
+        while over - fits > 1 {
+            let calls = (fits + over) / 2;
+            match run(wider, calls, Path::new("off")).wait().unwrap().success() {
+                true => fits = calls,
+                false => over = calls,
+            }
+        }
+        bounds = (fits - 64, over);
+        let dumps = dir.join(wider.to_string());
+        overflown.push((run(wider, over, &dumps), dumps));
+    }
+    for (mut ran, dumps) in overflown {
+        assert!(!ran.wait().unwrap().success());
+        let dump: Value =
+            serde_json::from_slice(&std::fs::read(dumps_in(&dumps).pop().expect("a dump")).unwrap()).unwrap();
+        let shown = dump["values"].as_array().unwrap().iter().filter(|value| value["name"] == "n");
+        let shown: Vec<(u64, &str)> =
+            shown.take(3).map(|v| (v["frame"].as_u64().unwrap(), v["value"].as_str().unwrap())).collect();
+        // The last call is of `down(1)`, which has `down(0)` inlined: frame 0 when the
+        // stack ended in it, and otherwise that of `down(2)`, which was making it.
+        let made = shown[0].0;
+        assert!(made <= 1, "{dumps:?}: {shown:?}");
+        assert_eq!(shown, [(made, "2"), (made + 1, "3"), (made + 2, "4")], "{dumps:?}");
+    }
+}
+
 const PANICKING_STEP: &str = r#"import std.console
 
 fn named(n: Int): String {
