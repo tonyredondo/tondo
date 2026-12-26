@@ -369,6 +369,14 @@ impl<'a> Code<'a> {
         (address <= code.wrapping_add(size as u64)).then_some((code, meta as usize))
     }
 
+    /// Where the code at `pc` returns to when its frame is still its caller's:
+    /// at a function's first instruction, which takes the frame. Only a
+    /// processor whose call leaves that address in `link` stops there.
+    fn entered(&self, pc: u64, link: Option<u64>) -> Option<u64> {
+        let (start, _) = self.function(pc.wrapping_add(1))?;
+        link.filter(|&link| start == pc && link != 0)
+    }
+
     fn text(&self, at: usize, length: usize) -> Option<String> {
         Some(String::from_utf8_lossy(self.blob.get(at..at + length)?).into_owned())
     }
@@ -859,13 +867,21 @@ fn shown(id: usize, value: Place, shapes: &[String], memory: &Memory, depth: usi
 }
 
 /// Where a stack starts: the frame and code of what stands innermost, the
-/// next instruction when `exact` and otherwise where it goes on, with the
-/// registers known there.
+/// next instruction when `exact` and otherwise where it goes on, where it
+/// returns to when `fp` is still its caller's, and the registers known there.
 struct Start {
     fp: u64,
     pc: Option<u64>,
+    entered: Option<u64>,
     exact: bool,
     registers: [Option<u64>; 32],
+}
+
+impl Start {
+    fn of(thread: &Thread, code: &Code) -> Start {
+        let entered = code.entered(thread.pc, thread.link);
+        Start { fp: thread.fp, pc: Some(thread.pc), entered, exact: true, registers: thread.registers }
+    }
 }
 
 /// The frame tables of the executable, which say what a frame of the
@@ -924,9 +940,10 @@ struct Reading<'a> {
 /// The numbers and strings of the frames of a task: as `dump` has them,
 /// but for what only the program's code can show.
 fn values(task: u64, start: Start, memory: &Memory, code: &Code, reading: &Reading) -> Vec<Value> {
-    let Start { mut fp, pc, exact, mut registers } = start;
+    let Start { mut fp, pc, entered, exact, mut registers } = start;
     let mut frames = Vec::new();
     frames.extend(pc.map(|pc| (fp, pc, exact)));
+    frames.extend(entered.map(|caller| (fp, caller, false)));
     while frames.len() < FRAMES && fp != 0 {
         let (Some(next), Some(back)) = (memory.word(fp), memory.word(fp.wrapping_add(8))) else { break };
         if back == 0 || next == fp {
@@ -1001,14 +1018,14 @@ fn values(task: u64, start: Start, memory: &Memory, code: &Code, reading: &Readi
 }
 
 /// Adds to `stack` what the chain of frame pointers compiled code and the
-/// runtime keep says, from `frame` out.
-fn follow(mut frame: u64, memory: &Memory, stack: &mut Vec<u64>) {
+/// runtime keep says, from `frame` out, but for its first when it is `known`.
+fn follow(mut frame: u64, mut known: Option<u64>, memory: &Memory, stack: &mut Vec<u64>) {
     while stack.len() < FRAMES && frame != 0 {
         let (Some(next), Some(back)) = (memory.word(frame), memory.word(frame.wrapping_add(8))) else { break };
         if back == 0 || next == frame {
             break;
         }
-        if stack.last() != Some(&back) {
+        if known.take() != Some(back) {
             stack.push(back);
         }
         frame = next;
@@ -1020,13 +1037,15 @@ fn follow(mut frame: u64, memory: &Memory, stack: &mut Vec<u64>) {
 /// address of compiled code above it.
 fn stack(thread: &Thread, memory: &Memory, code: &Code) -> Vec<u64> {
     let mut stack = vec![thread.pc];
+    let mut known = None;
     if code.function(thread.pc.wrapping_add(1)).is_none() {
         let end = thread.fp.min(thread.sp.saturating_add(0x10000));
         let above = (thread.sp..end).step_by(8).filter_map(|at| memory.word(at));
-        let caller = thread.link.into_iter().chain(above).find(|&word| code.call(word).is_some());
-        stack.extend(caller);
+        known = thread.link.into_iter().chain(above).find(|&word| code.call(word).is_some());
+        stack.extend(known);
     }
-    follow(thread.fp, memory, &mut stack);
+    stack.extend(code.entered(thread.pc, thread.link));
+    follow(thread.fp, known, memory, &mut stack);
     stack
 }
 
@@ -1249,10 +1268,7 @@ pub fn read(path: &Path, executable: Option<&Path>) -> Result<Value, String> {
     let (tables, shapes) = bindings(&bytes);
     let frame_register = if machine == 62 { 6 } else { 29 };
     let reading = Reading { tables, shapes, unwinder: Unwinder::of(&bytes, bias, frame_register), callee };
-    let of_thread = |task: u64, thread: &Thread| {
-        let start = Start { fp: thread.fp, pc: Some(thread.pc), exact: true, registers: thread.registers };
-        values(task, start, &memory, &code, &reading)
-    };
+    let of_thread = |task: u64, thread: &Thread| values(task, Start::of(thread, &code), &memory, &code, &reading);
     // What `switch` left on a task's stack: what it saved, in the order of
     // the registers it says, and where the task goes on.
     let switched = |sp: u64| {
@@ -1288,9 +1304,9 @@ pub fn read(path: &Path, executable: Option<&Path>) -> Result<Value, String> {
             None => {
                 let mut stack = Vec::new();
                 let fp = memory.word(task.sp.wrapping_add(saved)).unwrap_or(0);
-                follow(fp, &memory, &mut stack);
+                follow(fp, None, &memory, &mut stack);
                 let (registers, pc) = switched(task.sp);
-                let start = Start { fp, pc, exact: false, registers };
+                let start = Start { fp, pc, entered: None, exact: false, registers };
                 bound.extend(values(task.id, start, &memory, &code, &reading));
                 let state = if task.state == PARKED { "waits" } else { "ready" };
                 rows.push(Row {
@@ -1455,4 +1471,64 @@ fn from_pipe(output: Option<&Path>) -> Result<PathBuf, String> {
     let mut written = std::fs::File::create(&file).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     std::io::copy(&mut std::io::stdin(), &mut written).map_err(|e| format!("cannot read the core: {e}"))?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stack that ends in a recursion as `down(1)` takes its frame: at its first
+    /// instruction, where only the link says what called it and the frame is that
+    /// caller's, and where it saves the caller's register. Each frame shows its own.
+    #[test]
+    fn a_core_has_the_caller_of_the_last_call() {
+        // `down`, of 256 bytes, with the line 5 from its start and no calls.
+        let mut blob =
+            [&4u32.to_le_bytes()[..], &[0; 4], b"down", &[0; 4], &3u32.to_le_bytes(), &[0, 10, 0, 0]].concat();
+        let files = blob.len();
+        blob.extend([&1u32.to_le_bytes()[..], &7u32.to_le_bytes(), b"deep.to\0"].concat());
+        let code = Code { functions: vec![(0x1000, 256, 0, 0)], blob: &blob, files, words: None };
+        // The frames of `down(1)` to `down(4)`, each a pointer to the next one and
+        // where it returns to. 16 bytes below is the `n` of its caller, but for the
+        // last call's, which holds what was there.
+        let (mut stack, at) = (vec![0u8; 0x140], |frame: u64| (frame - 0x7f00) as usize);
+        for (n, frame) in (1u64..).zip([0x7f40u64, 0x7f80, 0x7fc0, 0x8000]) {
+            let (next, back) = if n < 4 { (frame + 0x40, 0x1020u64) } else { (0, 0) };
+            stack[at(frame)..][..8].copy_from_slice(&next.to_le_bytes());
+            stack[at(frame) + 8..][..8].copy_from_slice(&back.to_le_bytes());
+            stack[at(frame) - 16..][..8].copy_from_slice(&if n == 1 { 99 } else { n + 1 }.to_le_bytes());
+        }
+        let file = std::env::temp_dir().join(format!("tondo-cores-{}", std::process::id()));
+        std::fs::write(&file, &stack).unwrap();
+        let core = std::fs::File::open(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let kept = vec![Segment { address: 0x7f00, offset: 0, size: stack.len() as u64 }];
+        let memory = Memory { core: &core, kept, program: &[], loads: Vec::new(), bias: 0 };
+        // Its `n` is in a register from the end of the entry on, and what that held
+        // is saved from the ninth byte on.
+        let n = Bound {
+            name: "n".to_string(),
+            ty: "Int".to_string(),
+            slot: None,
+            pointer: false,
+            constant: None,
+            ranges: vec![(16, 256, Located::Register(19))],
+            scope: u32::MAX,
+            from: 0,
+            shape: Some(0),
+        };
+        let down = Bindings { saved: vec![(19, -32, 8)], bound: vec![n], records: Vec::new() };
+        let tables = HashMap::from([(0, down)]);
+        let reading = Reading { tables, shapes: vec!["s Int".to_string()], unwinder: None, callee: &[19] };
+        for (pc, fp) in [(0x1000, 0x7f80), (0x1004, 0x7f40)] {
+            let mut registers = [None; 32];
+            registers[19] = Some(2);
+            let thread = Thread { id: 1, pc, sp: 0x7f00, fp, link: Some(0x1020), registers };
+            assert_eq!(super::stack(&thread, &memory, &code), [pc, 0x1020, 0x1020, 0x1020]);
+            let shown = values(1, Start::of(&thread, &code), &memory, &code, &reading);
+            let shown: Vec<(u64, &str)> =
+                shown.iter().map(|v| (v["frame"].as_u64().unwrap(), v["value"].as_str().unwrap())).collect();
+            assert_eq!(shown, [(1, "2"), (2, "3"), (3, "4")], "{pc:x}");
+        }
+    }
 }
