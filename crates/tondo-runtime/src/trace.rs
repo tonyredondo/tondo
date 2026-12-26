@@ -1082,8 +1082,10 @@ impl Write for Stderr {
 }
 
 /// The stack a thread reports a fault on: its own stack may be the one
-/// that is full.
-const SIGNAL_STACK: usize = 128 * 1024;
+/// that is full. As large as that of the thread that answers the tools, as the
+/// copy that shows a dump's values, with the program's views, runs on it. Only
+/// what is touched of it is memory.
+const SIGNAL_STACK: usize = 1024 * 1024;
 
 /// The signal stacks of a program's threads that ended, for those that
 /// start: mapping and unmapping one took longer than a call that a new
@@ -1203,12 +1205,17 @@ pub(crate) fn guard_thread(runtime: bool, kept: &crate::tasks::Kept) {
             Some(stack) => stack as *mut libc::c_void,
             None => {
                 let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
-                libc::mmap(std::ptr::null_mut(), SIGNAL_STACK, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0)
+                let stack =
+                    libc::mmap(std::ptr::null_mut(), SIGNAL_STACK, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0);
+                if stack == libc::MAP_FAILED {
+                    return;
+                }
+                // Those of two threads side by side would hold a huge page's 2 MiB.
+                #[cfg(target_os = "linux")]
+                libc::madvise(stack, SIGNAL_STACK, libc::MADV_NOHUGEPAGE);
+                stack
             }
         };
-        if stack == libc::MAP_FAILED {
-            return;
-        }
         let alternate = libc::stack_t { ss_sp: stack, ss_flags: 0, ss_size: SIGNAL_STACK };
         libc::sigaltstack(&alternate, std::ptr::null_mut());
         kept.signal.set(stack);

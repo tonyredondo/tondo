@@ -863,6 +863,12 @@ pub struct Viewed {
     repeated: usize,
     endless: usize,
     counted: usize,
+    /// Within how many views of the program, one in another, is what is written now, and
+    /// the text within `DEEP` of them or more; and whether the stack ended one, from
+    /// when on it is the text within any.
+    views: u32,
+    viewed: usize,
+    ended: bool,
 }
 
 /// What a value shows where it has more than is shown. A debugger that compares
@@ -882,6 +888,9 @@ const DEEP: u8 = 6;
 const ENDLESS: usize = 1 << 20;
 const REPEATED: usize = 64 << 20;
 
+/// The stack that a view within others needs, as its code is the program's.
+const VIEW_ROOM: usize = 256 * 1024;
+
 impl Viewed {
     /// Counts the text written since the last time as what it is.
     fn count(&mut self) {
@@ -889,6 +898,8 @@ impl Viewed {
         let text = length - self.counted;
         self.repeated += if self.again > 0 { text } else { 0 };
         self.endless += if self.again == DEEP { text } else { 0 };
+        let within = if self.ended { 1 } else { u32::from(DEEP) };
+        self.viewed += if self.views >= within { text } else { 0 };
         self.counted = length;
     }
 }
@@ -905,6 +916,9 @@ pub(crate) unsafe fn viewed(view: View, value: *const u8) -> String {
         repeated: 0,
         endless: 0,
         counted: 0,
+        views: 0,
+        viewed: 0,
+        ended: false,
     };
     unsafe { view.call(&mut viewed, value) };
     let text = viewed.builder.finish();
@@ -922,7 +936,7 @@ pub(crate) unsafe fn viewed(view: View, value: *const u8) -> String {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_debug_state(viewed: *mut Viewed, at: usize, kind: u8, view: Option<View>) {
     let Some(view) = view else { return unsafe { (*viewed).builder.extend(b"()") } };
-    if !unsafe { has_room(viewed) } {
+    if !unsafe { has_room(viewed, ROOM) } {
         return;
     }
     let value = unsafe { &mut *viewed };
@@ -967,10 +981,45 @@ pub unsafe extern "C" fn tondo_rt_debug_state(viewed: *mut Viewed, at: usize, ki
     value.shown.insert(at, 0);
 }
 
-/// Whether the stack has room for the parts of a value; where not, writes `MORE`.
-unsafe fn has_room(viewed: *mut Viewed) -> bool {
+/// Asks to show a value as a `debug.View` gives it: 0 where `MORE` is written instead.
+/// Views may give a value that has one again, each made by the one before, without end
+/// and without an address that comes back. So the stack ends them, and then no other
+/// within `DEEP` is shown, as there may be two in each, and none within another past
+/// `ENDLESS` of text, as there may be many. Those that end, after more ways than can be
+/// written, do so past `REPEATED` of text within `DEEP`. What the program holds, as a
+/// tree of any size, is shown whole while the stack holds it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_debug_view(viewed: *mut Viewed) -> u8 {
     let value = unsafe { &mut *viewed };
-    let room = super::tasks::stack_left(value.floor) >= ROOM;
+    value.count();
+    let most = if value.ended { ENDLESS } else { REPEATED };
+    if value.views > 0 && (value.viewed > most || value.ended && value.views >= u32::from(DEEP)) {
+        value.builder.extend(MORE.as_bytes());
+        return 0;
+    }
+    if value.views > 0 && !unsafe { has_room(viewed, VIEW_ROOM) } {
+        if !value.ended {
+            (value.ended, value.viewed) = (true, 0);
+        }
+        return 0;
+    }
+    value.views += 1;
+    1
+}
+
+/// Ends what `tondo_rt_debug_view` let through, also where the view gave nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_debug_viewed(viewed: *mut Viewed) {
+    let value = unsafe { &mut *viewed };
+    value.count();
+    value.views -= 1;
+}
+
+/// Whether the stack has `needed` left for the parts of a value; where not, writes
+/// `MORE`.
+unsafe fn has_room(viewed: *mut Viewed, needed: usize) -> bool {
+    let value = unsafe { &mut *viewed };
+    let room = super::tasks::stack_left(value.floor) >= needed;
     if !room {
         value.builder.extend(MORE.as_bytes());
     }
@@ -986,7 +1035,7 @@ pub unsafe extern "C" fn tondo_rt_debug_array(
     size: usize,
     show: super::compiled::Show,
 ) {
-    if unsafe { has_room(viewed) } {
+    if unsafe { has_room(viewed, ROOM) } {
         unsafe { super::tondo_rt_sb_array(viewed.cast(), array, size, show) };
     }
 }
@@ -999,7 +1048,7 @@ pub unsafe extern "C" fn tondo_rt_debug_map(
     key: super::compiled::Show,
     value: Option<super::compiled::Show>,
 ) {
-    if unsafe { has_room(viewed) } {
+    if unsafe { has_room(viewed, ROOM) } {
         unsafe { super::tondo_rt_sb_map(viewed.cast(), map, key, value) };
     }
 }

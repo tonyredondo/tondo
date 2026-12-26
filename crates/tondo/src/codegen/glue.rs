@@ -157,6 +157,12 @@ pub(super) fn define_glue(
         // A type the program views otherwise shows as its view.
         (Glue::Show, _) if e.cg.views().contains_key(&ty) => {
             let (view, shown) = e.cg.views()[&ty];
+            let (runs, cut) = (e.fb.create_block(), e.fb.create_block());
+            let room = e.call_rt(Rt::DebugView, &[params[0]]).unwrap();
+            e.fb.ins().brif(room, runs, &[], cut, &[]);
+            e.fb.switch_to_block(cut);
+            e.fb.ins().return_(&[]);
+            e.fb.switch_to_block(runs);
             let value = e.value_at(params[1], ty);
             let args: Vec<ir::Value> = match value {
                 Val::Scalar(v) | Val::Memory(v) => vec![v],
@@ -190,6 +196,7 @@ pub(super) fn define_glue(
                 e.fb.ins().jump(left, &[]);
                 e.fb.switch_to_block(left);
             }
+            e.call_rt(Rt::DebugViewed, &[params[0]]);
             e.fb.ins().return_(&[]);
         }
         (Glue::Show | Glue::ShowRaw, _) => {

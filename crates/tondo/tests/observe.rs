@@ -15959,6 +15959,181 @@ fn debugger_ends_the_views_of_ever_larger_types() {
     }
 }
 
+const ENDLESS_VIEWS: &str = r#"import std.console
+import std.debug
+
+type A = { a: Int }
+
+type B = { b: Int }
+
+impl debug.View[B] for A {
+    fn view(self): B {
+        B { b: self.a }
+    }
+}
+
+impl debug.View[A] for B {
+    fn view(self): A {
+        A { a: self.b }
+    }
+}
+
+type Left = { n: Int }
+
+type Right = { n: Int }
+
+impl debug.View[Array[Right]] for Left {
+    fn view(self): Array[Right] {
+        [Right { n: self.n }].repeat(30)
+    }
+}
+
+impl debug.View[Array[Left]] for Right {
+    fn view(self): Array[Left] {
+        [Left { n: self.n }].repeat(30)
+    }
+}
+
+type Page = { rows: Array[Int] }
+
+type Table = { page: Page }
+
+impl debug.View[Ref[Table]] for Page {
+    fn view(self): Ref[Table] {
+        Ref(Table { page: self })
+    }
+}
+
+type Halves = { n: Int }
+
+impl debug.View[Array[Halves]] for Halves {
+    fn view(self): Array[Halves] {
+        if self.n == 0 { [] } else { [Halves { n: self.n - 1 }, Halves { n: self.n - 1 }] }
+    }
+}
+
+type Tree = { n: Int, kids: Array[Tree] }
+
+impl debug.View[(Int, Array[Tree])] for Tree {
+    fn view(self): (Int, Array[Tree]) {
+        (self.n, self.kids)
+    }
+}
+
+fn main() {
+    let a = A { a: 1 }
+    let left = Left { n: 1 }
+    let page = Page { rows: [1] }
+    let halves = Halves { n: 60 }
+    var deep = Tree { n: 77, kids: [] }
+    for n in 0..200 {
+        deep = Tree { n: n, kids: [deep] }
+    }
+    var full = Tree { n: 0, kids: [] }
+    var wide = Tree { n: 88, kids: [] }
+    for n in 1..=17 {
+        wide = Tree { n: n, kids: [full, wide] }
+        full = Tree { n: n, kids: [full, full] }
+    }
+    console.println("{a.a} {left.n} {page.rows} {halves.n} {deep.n} {wide.n}")
+}
+"#;
+
+/// Views that give each other's type have no end, and no larger type to tell it by: the
+/// stack ends them, with `<more>`, also where each gives 30 of the other or makes a cell
+/// around it, and the program goes on. So with one that ends after more ways than can be
+/// written. A tree that the program holds has its view at every node, 200 deep or
+/// with 262,143 of them.
+#[test]
+fn debugger_ends_the_views_that_give_each_other() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-endless-views");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("endless.to"), ENDLESS_VIEWS).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "endless.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stop = ENDLESS_VIEWS.lines().position(|l| l.contains("console.println")).unwrap() + 1;
+    let (deep, wide) = (format!("deep{}.0", ".1[0]".repeat(200)), format!("wide{}.0", ".1[1]".repeat(17)));
+    let asked = ["a", "left", "page", "halves", &deep, &wide];
+    let prints: String = asked.iter().map(|path| format!("print {path}\n")).collect();
+    let script = format!("break endless.to:{stop}\ncontinue\n{prints}continue\n");
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let value = |name: &str| {
+        let line = lines.iter().find(|l| l["path"] == name).unwrap_or_else(|| panic!("no {name:.20}: {text:.6000}"));
+        line["value"].as_str().unwrap()
+    };
+    assert_eq!(value("a"), "<more>");
+    assert!(value("left").starts_with("[[[["), "{:.200}", value("left"));
+    assert!(value("page").starts_with("Ref { value: Table { page: Ref { value: "), "{:.200}", value("page"));
+    assert!(value("halves").starts_with("[[[["), "{:.200}", value("halves"));
+    assert_eq!((value(&deep), value(&wide)), ("77", "88"));
+    assert!(output.status.success() && text.contains("1 1 [1] 60 199 17"), "{text:.6000}");
+}
+
+const OVERFLOWN_VIEWS: &str = r#"import std.console
+import std.debug
+
+type Leaf = { n: Int, names: Array[String] }
+
+impl debug.View[String] for Leaf {
+    fn view(self): String {
+        "leaf {self.n}"
+    }
+}
+
+type Tree = { n: Int, kids: Array[Tree], leaves: Array[Leaf] }
+
+impl debug.View[(Int, Array[Leaf], Array[Tree])] for Tree {
+    fn view(self): (Int, Array[Leaf], Array[Tree]) {
+        (self.n, self.leaves, self.kids)
+    }
+}
+
+fn down(n: Int, held: Array[Tree]): Int {
+    if n == 0 { held.length() } else { 1 + down(n + 1, held) }
+}
+
+fn main() {
+    var tree = Tree { n: 0, kids: [], leaves: [Leaf { n: 0, names: ["x"] }] }
+    for n in 1..=5 {
+        tree = Tree { n: n, kids: [tree], leaves: [Leaf { n: n, names: ["x"] }] }
+    }
+    let all = [tree]
+    console.println("{down(1, all)} {all.length()}")
+}
+"#;
+
+/// The dump of a stack overflow shows its values on the stack of the signal, which has
+/// room for the views within others.
+#[test]
+fn a_stack_overflows_dump_shows_views_within_views() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("overflown-views");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("over.to"), OVERFLOWN_VIEWS).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "over.to", "--output", "over"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let ran = common::command(dir.join("over")).env("TONDO_DUMP", &dir).current_dir(&dir).output().unwrap();
+    assert!(String::from_utf8_lossy(&ran.stderr).contains("stack overflow"), "{ran:?}");
+    let dump: Value = serde_json::from_slice(&std::fs::read(dumps_in(&dir).pop().expect("a dump")).unwrap()).unwrap();
+    let tree = (1..=5).fold("(0, [\"leaf 0\"], [])".to_string(), |kid, n| format!("({n}, [\"leaf {n}\"], [{kid}])"));
+    let values = dump["values"].as_array().unwrap();
+    let held = values.iter().find(|value| value["name"] == "held").unwrap_or_else(|| panic!("{values:?}"));
+    assert_eq!(held["value"], format!("[{tree}]"));
+}
+
 const PANICKING_STEP: &str = r#"import std.console
 
 fn named(n: Int): String {

@@ -21794,6 +21794,24 @@ only for a type with fewer parts than the one it was taken for; any other shows 
 is. So `Wrap[Int]` shows as a `Wrap[Array[Int]] { part: [1] }`, and a value within
 itself, `Later[Later[Int]]`, has its view at each level.
 
+Two types of one size may give each other: `A` shows as a `B`, and `B` as an `A`. No
+type tells that apart from a list whose view gives its next link, which ends, so the
+values do. The stack ends those without end: a view within another asks for 256 KiB of
+it, as its code is the program's, and with less the text has `<more>`, as that of a cell
+does. After that no view within six others is shown in that value, as each may give two,
+and none within another past 1 MiB of text, as each may give thirty. Views that do end,
+after more ways than can be written, stop past 64 MiB of text within six. The 1 MiB of
+the cells would cut a tree that the program holds, whose nodes are each within the view
+of the one above, so it was not taken; nor was a number of views, which would cut a long
+list.
+
+The dump of a stack overflow shows its values on the stack that its signal came to,
+which had 128 KiB, less than one view within another asks for. It has 1 MiB now, as the
+thread that answers the tools. Each thread that runs tasks has one, and up to 64 of
+threads that ended are kept. They take addresses, not memory: nothing touches one but a
+signal. In a library, a thread of the host that has a signal stack of its own keeps it,
+and with less than 256 KiB shows the first view of a value and `<more>` within it.
+
 The program does not call its views, so none can make it wrong. One that does not
 compile for a type, as a `reflect.convert` that cannot convert there, is left out for
 that type, whose value shows as it is, and nothing is said.
