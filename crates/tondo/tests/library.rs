@@ -2815,7 +2815,9 @@ fn libraries_that_end_in_any_order_leave_the_hosts_handlers() {
 }
 
 /// A program that hears a signal after its plugin does unloads the plugin all
-/// the same, each time: its own handler never calls the one before it.
+/// the same, each time: its own handler never calls the one before it. So it
+/// does under the handler of another plugin, loaded before the first is
+/// closed, as in a reload.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[test]
 fn a_program_that_hears_a_signal_unloads_its_plugin() {
@@ -2830,21 +2832,43 @@ import std.ffi
 import std.fs
 import std.process
 
+fn hearing(path: String): ffi.Library ! ffi.LibraryError {
+    let library = unsafe { ffi.Library.openUnloadable(path) }?
+    let one = unsafe { library.function[extern fn(): Int64]("hears_one") }?
+    _ = unsafe { one.raw()() }
+    library
+}
+
+fn loaded(name: String): Bool ! fs.FsError {
+    fs.readText("/proc/self/maps")?.contains(name)
+}
+
 fn main(): !(ffi.LibraryError | fs.FsError) {
+    let old = hearing(env.args()[0])?
+    _ = process.signals(process.Signal.Terminate)
+    let new = hearing(env.args()[1])?
+    unsafe { old.close() }?
+    console.println("the old one loaded still: {loaded("libhears")?}")
+    unsafe { new.close() }?
+    console.println("the new one loaded still: {loaded("libnewer")?}")
     for _ in 0..3 {
-        let library = unsafe { ffi.Library.openUnloadable(env.args()[0]) }?
-        let one = unsafe { library.function[extern fn(): Int64]("hears_one") }?
-        _ = unsafe { one.raw()() }
+        let library = hearing(env.args()[0])?
         _ = process.signals(process.Signal.Terminate)
         unsafe { library.close() }?
-        console.println("loaded still: {fs.readText("/proc/self/maps")?.contains("libhears")}")
+        console.println("loaded still: {loaded("libhears")?}")
     }
 }
 "#;
     let host = project("hearer", program);
-    let run = tondo(&host, &["run", "src/hearer.to", "--", plugin.join("out/libhears.so").to_str().unwrap()]);
+    let (old, new) = (plugin.join("out/libhears.so"), plugin.join("out/libnewer.so"));
+    std::fs::copy(&old, &new).unwrap();
+    let run = tondo(&host, &["run", "src/hearer.to", "--", old.to_str().unwrap(), new.to_str().unwrap()]);
     let said = String::from_utf8_lossy(&run.stderr);
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "loaded still: false\n".repeat(3), "{said}");
+    let expected = format!(
+        "the old one loaded still: false\nthe new one loaded still: false\n{}",
+        "loaded still: false\n".repeat(3)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{said}");
 }
 
 /// Tells mimalloc of two pages where an arm64 host's kernel puts memory,

@@ -153,6 +153,7 @@ unsafe fn ask_one(over: *const c_void, signal: i32, ours: usize, before: &libc::
     let Some(found) = image(over) else { return 0 };
     let same = |address| image(address).is_some_and(|image| image.dli_fbase == found.dli_fbase);
     let programs = PROGRAMS.load(Ordering::SeqCst) as *const c_void;
+    *under = over as usize;
     unsafe {
         if !programs.is_null() && same(programs) {
             return std::mem::transmute::<*const c_void, Entry>(programs)(VERSION, signal, ours, before, under);
@@ -174,11 +175,12 @@ unsafe fn ask_one(over: *const c_void, signal: i32, ours: usize, before: &libc::
 
 /// What another library of Tondo calls as it ends: where this one's handler
 /// of `signal` is right over `handler`, it is over `before` from now on.
-/// It never waits. For the signal 0, `handler` is the entry of the program
-/// that loaded this library, which answers whether its own is in place.
+/// It never waits. `under` has the handler that is asked about, which a
+/// program looks at: it may have others over it. For the signal 0, `handler`
+/// is the entry of the program that loaded this library.
 ///
 /// # Safety
-/// `before` is a handler of the signal, and `under` can be written.
+/// `before` is a handler of the signal, and `under` can be read and written.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_library_handlers(
     version: u32,
@@ -197,7 +199,7 @@ pub unsafe extern "C" fn tondo_library_handlers(
     // A program's own never call the one before.
     if !crate::library() {
         let own = [crate::signals::caught as *const (), crate::trace::fault as _, crate::recorder::sample as _];
-        return if own.contains(&(in_place(signal) as *const ())) { TAKEN } else { 0 };
+        return if own.contains(&(unsafe { *under } as *const ())) { TAKEN } else { 0 };
     }
     let change = |kept: &mut libc::sigaction| unsafe {
         if kept.sa_sigaction != handler {

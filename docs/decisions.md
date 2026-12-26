@@ -6814,7 +6814,8 @@ less, but a plugin's memory would grow with each load.
 
 A program of Tondo that loads a plugin is no stranger to it, although `dlopen` gives no handle of a
 program: as it loads the plugin it tells it, by the plugin's own entry, where the program's is. Its
-handlers never call the ones before, so it answers yes and has nothing to change.
+handlers never call the ones before, so where the one asked about is its own, on top or under another
+plugin's, it answers yes and has nothing to change.
 
 `dladdr` and `dlopen` with `RTLD_NOLOAD` find the library of a handler, loaded with `RTLD_LOCAL` too.
 What they do not find is a stranger, as a host's executable, even with Tondo's static library in it, or
