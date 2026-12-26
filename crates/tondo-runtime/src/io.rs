@@ -359,6 +359,12 @@ pub(crate) fn open() {
     locked_pool().last_drained = false;
 }
 
+/// The threads of the pool.
+#[cfg(test)]
+pub(crate) fn threads() -> usize {
+    locked_pool().threads
+}
+
 fn locked_pool() -> MutexGuard<'static, Pool> {
     POOL.lock().unwrap_or_else(|e| e.into_inner())
 }

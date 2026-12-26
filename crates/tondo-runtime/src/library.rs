@@ -34,7 +34,7 @@ impl Drop for Library {
         {
             let stop = opened.stop;
             // The end of a library that Tondo built waits for its tasks.
-            crate::cycles::ends(move || {
+            crate::cycles::ends(true, move || {
                 if let Some(stop) = stop {
                     stop();
                 }

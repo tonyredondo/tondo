@@ -303,11 +303,11 @@ impl Connection {
 impl Drop for Database {
     fn drop(&mut self) {
         // The last connection to a file writes its journal back to it, and
-        // waits for the disk.
+        // waits for the disk, but for nobody.
         if let Database::Open(connection, _) = self
             && let Some(connection) = connection.get_mut().unwrap_or_else(|e| e.into_inner()).take()
         {
-            crate::cycles::ends(move || drop(connection));
+            crate::cycles::ends(false, move || drop(connection));
         }
     }
 }
@@ -856,6 +856,54 @@ mod tests {
             std::thread::yield_now();
         }
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Hundreds of databases let go in one collection close on the threads
+    /// that short work of the host has, and not on one each, which the system
+    /// may refuse. Each close waits here until the test looked.
+    #[test]
+    fn databases_let_go_together_share_the_threads_of_the_host() {
+        let path = "sqlite::tests::databases_let_go_together_share_the_threads_of_the_host";
+        if !crate::passes_alone(path, None) {
+            return;
+        }
+        /// Goes with its connection, as that closes, once the test looked.
+        struct Waits(Arc<Mutex<()>>);
+        impl Drop for Waits {
+            fn drop(&mut self) {
+                drop(self.0.lock().unwrap_or_else(|e| e.into_inner()));
+            }
+        }
+        const DATABASES: usize = 300;
+        let looks = Arc::new(Mutex::new(()));
+        let databases: Vec<usize> = (0..DATABASES)
+            .map(|_| {
+                let mut db = rusqlite::Connection::open_in_memory()?;
+                let waits = Waits(looks.clone());
+                let hook = move || {
+                    let _ = &waits;
+                    false
+                };
+                db.commit_hook(Some(hook))?;
+                let connection = Connection::new(db)?;
+                let stop = Stop { runs: connection.runs.clone(), handle: connection.db.interrupter() };
+                Ok(native::new(Database::Open(Mutex::new(Some(connection)), stop)) as usize)
+            })
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let held = looks.lock().unwrap();
+        crate::cycles::let_go_here(|| {
+            databases.iter().for_each(|&object| unsafe { native::tondo_rt_native_release(object as *mut _) });
+        });
+        // Started or not, a thread is counted before the work is left to it.
+        let threads = crate::io::threads();
+        drop(held);
+        assert!(threads < DATABASES / 2, "{threads} threads close {DATABASES} databases");
+        let since = Instant::now();
+        while Arc::strong_count(&looks) > 1 {
+            assert!(since.elapsed() < Duration::from_secs(600), "not every database closed");
+            std::thread::yield_now();
+        }
     }
 
     /// A statement that never ends, and gives no row.

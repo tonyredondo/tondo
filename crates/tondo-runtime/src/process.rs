@@ -1425,7 +1425,7 @@ pub unsafe extern "C" fn tondo_rt_process_release(process: *mut ProcessObject) {
         if crate::cycles::collecting_here() {
             (*process).rc.store(1, Ordering::Relaxed);
             let held = Process(process);
-            crate::cycles::apart(move || {
+            crate::cycles::apart(true, move || {
                 let held = held;
                 super::io::host(true, move || {
                     let held = held;

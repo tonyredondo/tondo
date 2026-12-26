@@ -399,21 +399,25 @@ pub(crate) fn without_collections_until<R>(until: std::time::Instant, f: impl Fn
     Some(f())
 }
 
-/// What letting go of the garbage left to do, which may wait.
-type Work = Box<dyn FnOnce() + Send>;
+/// What letting go of the garbage left to do, which may wait, and whether that
+/// may be for good (`io::submit`).
+type Work = (Box<dyn FnOnce() + Send>, bool);
 static APART: Mutex<Vec<Work>> = Mutex::new(Vec::new());
 
 /// Leaves `work` for when this collection is over: what letting go of a
-/// value does and may wait, as the end of a process.
-pub(crate) fn apart(work: impl FnOnce() + Send + 'static) {
-    APART.lock().unwrap_or_else(|e| e.into_inner()).push(Box::new(work));
+/// value does and may wait, as the end of a process. `long` work waits for
+/// somebody, and gets a thread whatever others do; what waits for the disk
+/// alone ends, and hundreds of them share the threads there are.
+pub(crate) fn apart(long: bool, work: impl FnOnce() + Send + 'static) {
+    APART.lock().unwrap_or_else(|e| e.into_inner()).push((Box::new(work), long));
 }
 
 /// Does `end`, with which a value goes and which may wait: here, or once this
-/// collection is over, as a collection waits for nothing.
-pub(crate) fn ends(end: impl FnOnce() + Send + 'static) {
+/// collection is over, as a collection waits for nothing; `long` as for
+/// `apart`.
+pub(crate) fn ends(long: bool, end: impl FnOnce() + Send + 'static) {
     match collecting_here() {
-        true => apart(move || super::io::host(true, end)),
+        true => apart(long, move || super::io::host(long, end)),
         false => end(),
     }
 }
@@ -445,8 +449,8 @@ pub(crate) fn let_go_here(release: impl FnOnce()) {
 fn do_apart(mut work: Vec<Work>, streams: Vec<usize>) {
     if !super::tasks::deterministic() {
         super::io::close_later(streams);
-        for work in work {
-            super::io::submit(work, true);
+        for (work, long) in work {
+            super::io::submit(work, long);
         }
         return;
     }
@@ -454,16 +458,17 @@ fn do_apart(mut work: Vec<Work>, streams: Vec<usize>) {
     let (in_a_task, by_the_collector) = (!super::tasks::current().is_null(), collecting_here());
     if !streams.is_empty() {
         let closing = super::io::Closing::begins(&streams);
-        work.push(Box::new(move || {
+        let close = move || {
             let _closing = closing;
             close_in_order(streams);
-        }));
+        };
+        work.push((Box::new(close), true));
     }
-    for work in work {
+    for (work, long) in work {
         if in_a_task {
             super::tasks::start_apart(work);
         } else if by_the_collector {
-            APART.lock().unwrap_or_else(|e| e.into_inner()).push(work);
+            APART.lock().unwrap_or_else(|e| e.into_inner()).push((work, long));
         } else {
             crate::indirect::run(work);
         }
@@ -480,7 +485,7 @@ fn close_in_order(mut streams: Vec<usize>) {
     streams.into_iter().for_each(super::io::close_let_go);
     for stream in waiting {
         let closing = super::io::Closing::begins(&[stream]);
-        let close: Work = Box::new(move || {
+        let close: Box<dyn FnOnce() + Send> = Box::new(move || {
             let _closing = closing;
             super::io::close_let_go(stream);
         });
@@ -853,7 +858,7 @@ mod tests {
         }
         // Read once, by the first that asks for it, which is below.
         unsafe { std::env::set_var("TONDO_DUMP", "stderr") };
-        apart(|| {});
+        apart(true, || {});
         crate::tasks::THREADS_REFUSE_NEXT.store(1, Ordering::SeqCst);
         collect();
     }

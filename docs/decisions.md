@@ -21172,6 +21172,13 @@ database wrote its journal back to the file there, and waited for the disk.
   where one worker runs the program. A reload and a detached task let go of what
   they end with by the same rules. The descriptor's number, and what the
   database locks, stay taken until then.
+- **A database's end is short work, and the others' long.** It waits for the disk
+  and for nobody, so hundreds of them share the threads that files have: with one
+  each, a program at its limit of threads ended as they closed. A socket may
+  linger for good, and as short work a few would hold every file.
+- **The end of the program does not wait for them.** A journal may stay beside its
+  file, as where the program ends with no collection, and SQLite takes it up as it
+  opens the file again.
 - **The other values of the runtime wait for nobody as they go**, read one by one
   and not proven. A stream, one of gzip over a full pipe too, is closed by
   another thread, and the last text of a live region goes to the buffer alone. A
@@ -21188,4 +21195,4 @@ database wrote its journal back to the file there, and waited for the disk.
 `a_screen_let_go_as_garbage_holds_up_no_quit` and
 `a_socket_let_go_as_garbage_holds_up_nothing` hold it, with a thread of the
 collector's and in the order of a seed, and `a_collection_waits_for_no_database`
-the database.
+and `databases_let_go_together_share_the_threads_of_the_host` the database.

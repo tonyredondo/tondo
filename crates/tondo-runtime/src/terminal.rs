@@ -227,7 +227,7 @@ impl Drop for Taken {
         // the terminal has no level to end.
         let id = self.id;
         if id != 0 {
-            super::cycles::ends(move || release(id));
+            super::cycles::ends(true, move || release(id));
         }
     }
 }

@@ -19,7 +19,7 @@ impl Drop for Descriptor {
         if self.owned && number >= 0 {
             // A socket may wait as it closes for who reads what it sent
             // (`SO_LINGER`). An error has no one to tell: `close` gives it.
-            super::cycles::ends(move || _ = unsafe { libc::close(number as libc::c_int) });
+            super::cycles::ends(true, move || _ = unsafe { libc::close(number as libc::c_int) });
         }
     }
 }
