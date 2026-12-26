@@ -18,6 +18,12 @@ pub(crate) struct Program {
     pub(crate) pid: u32,
     pub(crate) reader: BufReader<UnixStream>,
     pub(crate) writer: UnixStream,
+    /// Whether `pid` was that of a process here when it was connected to. One
+    /// in another namespace of processes, whose sockets this one shares, has a
+    /// number that is nobody's here, or another's.
+    pub(crate) here: bool,
+    /// Whether its process was seen to have ended.
+    pub(crate) ended: bool,
 }
 
 /// Where a process's socket is when it is in a file system this one does
@@ -63,7 +69,7 @@ impl Program {
         let path = elsewhere(pid).then(|| socket_elsewhere(pid)).flatten();
         let stream = UnixStream::connect(path.unwrap_or_else(|| directory().join(pid.to_string())))?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        Ok(Program { pid, reader: BufReader::new(stream.try_clone()?), writer: stream })
+        Ok(Program { pid, reader: BufReader::new(stream.try_clone()?), writer: stream, here: alive(pid), ended: false })
     }
 
     /// The program's answer to `request`, as long as it takes, unless `wait` or
@@ -83,11 +89,15 @@ impl Program {
         None
     }
 
-    /// Whether the program's process ended, for one of this machine. Its
-    /// connections may not end with it: a process that it forked, and that runs
-    /// no other program, holds them, and answers nothing.
-    fn gone(&self) -> bool {
-        VIA.get().is_none() && !alive(self.pid)
+    /// Whether the program's process ended, asked after a read that had
+    /// nothing. Its connections may not end with it: a process that it forked,
+    /// and that runs no other program, holds them, and answers nothing. The
+    /// first time that it is seen, one more read is due, as what the program
+    /// wrote last may have come after the one before.
+    fn gone(&mut self) -> bool {
+        let before = self.ended;
+        self.ended = before || self.here && !alive(self.pid);
+        before
     }
 
     /// Whether the program runs, after a look at it as long as `LISTENS`, for
@@ -123,7 +133,9 @@ impl Program {
 /// never collects it. One whose first thread ended has the state of such a
 /// process on Linux while its other threads run.
 pub(crate) fn alive(pid: u32) -> bool {
-    if unsafe { libc::kill(pid as i32, 0) } != 0 {
+    // One that may not be signalled, as from a sandbox, is there.
+    if unsafe { libc::kill(pid as i32, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    {
         return false;
     }
     #[cfg(target_os = "macos")]
@@ -344,7 +356,8 @@ pub(crate) fn via(command: &str, name: &str) -> Result<Program, String> {
         let _ = from_relay.shutdown(std::net::Shutdown::Both);
         let _ = child.wait();
     });
-    Ok(Program { pid: pid as u32, reader: BufReader::new(ours.try_clone().map_err(|e| e.to_string())?), writer: ours })
+    let reader = BufReader::new(ours.try_clone().map_err(|e| e.to_string())?);
+    Ok(Program { pid: pid as u32, reader, writer: ours, here: false, ended: false })
 }
 
 /// From now on, a write of this thread's to `pipe` once nobody reads it fails,
@@ -617,22 +630,27 @@ pub(crate) fn say(text: &str) {
     }
 }
 
-/// Why a trace's connection ended with no word of the program's end, and a new
-/// connection to the program where it runs on, which only its answer says: one
-/// that a signal ends closes its sockets one after another, and may still take a
-/// connection when the trace's is gone. No program closes one that asks and
-/// listens, so an end with no answer is the program's; but not through
+/// Why a trace's connection, `program`, ended with no word of the program's
+/// end, and a new connection to it where it runs on, which only its answer says:
+/// one that a signal ends closes its sockets one after another, and may still
+/// take a connection when the trace's is gone. No program closes one that asks
+/// and listens, so an end with no answer is the program's; but not through
 /// `--via`, whose command ends by itself too: that a program there let the
 /// trace go is known only where it answered so, `told`.
-fn let_go(pid: u32, told: bool, wait: &mut Wait) -> (&'static str, Option<Program>) {
+fn let_go(program: &Program, told: bool, wait: &mut Wait) -> (&'static str, Option<Program>) {
     use std::io::ErrorKind::{ConnectionRefused, ConnectionReset, InvalidInput};
+    let &Program { pid, here, .. } = program;
     let (connected, ended) = match VIA.get() {
         Some(command) => (via(command, &pid.to_string()).ok(), false),
         None => match Program::connect(pid) {
-            Ok(program) => (Some(program), true),
+            // It may have ended since.
+            Ok(program) => (Some(Program { here, ..program }), true),
             // macOS refuses to set the timeout of one that closed meanwhile, as
             // invalid. A socket that is not there may have been removed.
-            Err(e) => (None, matches!(e.kind(), ConnectionRefused | ConnectionReset | InvalidInput) || !alive(pid)),
+            Err(e) => {
+                let closed = matches!(e.kind(), ConnectionRefused | ConnectionReset | InvalidInput);
+                (None, closed || here && !alive(pid))
+            }
         },
     };
     if let Some(mut program) = connected
@@ -776,7 +794,8 @@ pub(crate) fn record(
         if !stopping && over() {
             stopping = true;
             if let Some(request) = ask {
-                asked = connect(&program.pid.to_string()).ok().and_then(|mut other| other.answer(request, &mut wait));
+                let other = connect(&program.pid.to_string()).ok();
+                asked = other.and_then(|other| Program { here: program.here, ..other }.answer(request, &mut wait));
             }
             let _ = writeln!(program.writer, "stop");
         }
@@ -820,7 +839,7 @@ pub(crate) fn record(
     let (cut, mut other) = if cut && !wait.over() {
         // What it is asked later is waited for as long as it takes, and so is this.
         let until = duration.filter(|_| ask.is_none()).and_then(|duration| started_at.checked_add(duration));
-        let (why, other) = let_go(program.pid, told, &mut Wait { until, ..Wait::default() });
+        let (why, other) = let_go(&program, told, &mut Wait { until, ..Wait::default() });
         (Some(why), other)
     } else {
         (None, None)
@@ -4630,6 +4649,40 @@ mod tests {
         assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
         assert!(!super::alive(child.id()), "one that ended is taken to run");
         child.wait().unwrap();
+    }
+
+    /// A process that this one may not signal runs, as the first of the system
+    /// does for whoever is not root.
+    #[test]
+    fn a_program_that_may_not_be_signalled_runs() {
+        assert!(super::alive(1));
+    }
+
+    /// What a program wrote between a read that had nothing and the look that
+    /// finds it ended is read before its end is believed. A number that was
+    /// nobody's as it was connected to says nothing of it.
+    #[test]
+    fn the_end_of_a_program_waits_for_what_it_wrote_last() {
+        use std::io::{BufRead, BufReader, Write};
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(super::LISTENS)).unwrap();
+        let reader = BufReader::new(ours.try_clone().unwrap());
+        let mut program = super::Program { pid: child.id(), reader, writer: ours, here: true, ended: false };
+        let read = |program: &mut super::Program| {
+            let mut line = String::new();
+            program.reader.read_line(&mut line).map(|_| line)
+        };
+        assert!(super::silent(&read(&mut program).unwrap_err()));
+        writeln!(theirs, "the last").unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!program.gone());
+        assert_eq!(read(&mut program).unwrap(), "the last\n");
+        assert!(super::silent(&read(&mut program).unwrap_err()));
+        assert!(program.gone());
+        program = super::Program { here: false, ended: false, ..program };
+        assert!(!program.gone() && !program.gone());
     }
 
     /// A dump whose values were cut short or left out says why, in `why`

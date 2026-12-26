@@ -9541,13 +9541,12 @@ fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
     use std::os::unix::fs::DirBuilderExt;
     let served = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() }));
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&served).unwrap();
-    let sleep = Path::new("sleep");
-    // What it says of a process, `program`, which runs until `then` ends it.
-    let said_of = |program: &Path, name: &str, arguments: &[&str], then: &dyn Fn(&mut Begun)| {
+    let start = |program: &Path| common::command(program).arg("1000").spawn().unwrap();
+    // What it says of `process`, which ends with it at the latest.
+    let said_of = |mut process: std::process::Child, name: &str, arguments: &[&str], then: &dyn Fn(&mut Begun)| {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("trace-no-word-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut process = common::command(program).arg("1000").spawn().unwrap();
         let socket = served.join(process.id().to_string());
         let _ = std::fs::remove_file(&socket);
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -9576,7 +9575,9 @@ fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
         assert!(ran.status.success(), "{name}: {}", begun.said);
         begun.said
     };
-    let said = |name: &str, arguments: &[&str], then: &dyn Fn(&mut Begun)| said_of(sleep, name, arguments, then);
+    let said = |name: &str, arguments: &[&str], then: &dyn Fn(&mut Begun)| {
+        said_of(start(Path::new("sleep")), name, arguments, then)
+    };
     let (over, runs) =
         ("cut short: the program ended before it said all of it", "cut short: the program let the trace go");
     let unknown = "cut short: the program's connection ended, and it has not answered since";
@@ -9617,6 +9618,17 @@ fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
         begun.stream.shutdown(std::net::Shutdown::Both).unwrap();
     });
     assert!(removed.contains(unknown), "{removed}");
+    // One of another namespace of processes, whose number is nobody's here.
+    let silent = |begun: &mut Begun| {
+        // Time is what is under test: the trace goes on in a silence.
+        std::thread::sleep(Duration::from_secs(1));
+        writeln!(&begun.stream, r#"{{"end":"exit","memory":null,"sampled":null,"frames":{{}}}}"#).unwrap();
+    };
+    let mut process = start(Path::new("sleep"));
+    process.kill().unwrap();
+    soon("the end of the process", || ended(process.id() as i32));
+    let nobody = said_of(process, "nobody", &[], &silent);
+    assert!(!nobody.contains("cut"), "{nobody}");
     // One whose first thread ended runs, though Linux gives it the state of one
     // that ended.
     let code = "#include <pthread.h>\n#include <unistd.h>\n\nstatic void *stands(void *p) { sleep(1000); return p; }\n\nint main(void) { pthread_t t; pthread_create(&t, 0, stands, 0); pthread_exit(0); }\n";
@@ -9627,11 +9639,9 @@ fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
     if !cfg!(target_os = "linux") || !compiled.is_ok_and(|compiled| compiled.status.success()) {
         return;
     }
-    let first = said_of(&dir.join("first-thread"), "first-thread", &[], &|begun| {
+    let first = said_of(start(&dir.join("first-thread")), "first-thread", &[], &|begun| {
         soon("the end of its first thread", || ended(begun.process));
-        // Time is what is under test: the trace goes on in a silence.
-        std::thread::sleep(Duration::from_secs(1));
-        writeln!(&begun.stream, r#"{{"end":"exit","memory":null,"sampled":null,"frames":{{}}}}"#).unwrap();
+        silent(begun);
     });
     assert!(!first.contains("cut"), "{first}");
 }
