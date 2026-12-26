@@ -301,8 +301,16 @@ fn gave_up_apart(o: &SyncObject, task: *mut Task, exclusive: bool) {
 /// More locks to change than a task holds at once.
 const CHAIN_LIMIT: usize = 64;
 
+/// The task that holds the lock `object` to change it, or 0, and where it
+/// took it.
+pub(crate) fn owner(object: usize) -> (usize, *const Str) {
+    let cell = unsafe { &*(object as *const SyncObject) };
+    (cell.owner.load(Ordering::Relaxed), cell.taken_at.load(Ordering::Relaxed))
+}
+
 /// The locks a task holds, in the order it took them, for a dump, a
-/// debugger and the order of locks.
+/// debugger and the order of locks: the running task's, or those of one that
+/// does not run meanwhile, as the list and the cells are its own to change.
 pub(crate) fn locks_of(task: &Task) -> Vec<super::tasks::Held> {
     let mut locks = Vec::new();
     let mut at = task.locked.load(Ordering::Relaxed) as *const SyncObject;

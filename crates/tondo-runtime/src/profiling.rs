@@ -670,12 +670,8 @@ pub extern "C" fn tondo_rt_profile_tasks() -> *mut super::native::NativeObject {
     // This thread stands still too while the others stop.
     let paused = super::tasks::pause_here(super::trace::frame_pointer());
     let shots = super::cycles::without_collections(|| {
-        let stopped = super::tasks::stop_world(std::time::Duration::from_millis(100));
-        let shots = super::tasks::snapshot(Some(here));
-        if stopped {
-            super::tasks::resume_world();
-        }
-        shots
+        let _still = super::tasks::hold_still(std::time::Duration::from_millis(100));
+        super::tasks::snapshot(Some(here), super::tasks::Others::Asked)
     });
     if paused {
         super::tasks::go_on_here();
@@ -827,6 +823,7 @@ mod tests {
             locks: Vec::new(),
             cancelled: false,
             request: None,
+            still: true,
             wait: None,
             woken: None,
             wakes: Vec::new(),

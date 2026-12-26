@@ -801,12 +801,13 @@ pub(super) fn run(task: *mut Task) {
                     attend(false);
                 }
             }
-            if let Some(stack) = (*task).stack.take() {
-                recycle(stack);
-            }
             Wait::left(&mut *task);
             left_held(&mut *task);
             unregister(task);
+            // Only now: who reads the tasks with their set locked may walk it.
+            if let Some(stack) = (*task).stack.take() {
+                recycle(stack);
+            }
             (*task).mark = 0;
             // A spawned task lives in its join's block.
             if join.is_null() {

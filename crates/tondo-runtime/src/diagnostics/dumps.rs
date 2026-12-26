@@ -329,9 +329,15 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
     // Only what runs the program's code is here, as that code may switch the
     // task to another thread: what reads thread-locals after it is `written`.
     let gather = |collects: bool| {
-        let stopped = wait.is_some_and(crate::tasks::stop_world);
+        let still = wait.map(crate::tasks::hold_still);
+        let stopped = still.as_ref().is_some_and(crate::tasks::Still::whole);
         let current = here.is_some();
-        let tasks = crate::tasks::snapshot(here);
+        let others = match (wait, reason) {
+            (Some(_), _) => crate::tasks::Others::Asked,
+            (None, "debugger") => crate::tasks::Others::Halted,
+            (None, _) => crate::tasks::Others::Free,
+        };
+        let tasks = crate::tasks::snapshot(here, others);
         // The times a slot keeps, but under a debugger, whose stop the clock
         // ran through.
         let viewed = crate::tasks::views::viewed(&tasks, reason != "debugger", &unmoved, reason == "scheduler-rule");
@@ -346,10 +352,11 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
             false => ((Vec::new(), None), None),
         };
         // Each task's contexts (language 11.16), the fields a `with` set:
-        // not at a fault, where showing them could not allocate.
+        // not at a fault, where showing them could not allocate, nor of a
+        // task that may run meanwhile.
         let contexts: Vec<String> = tasks
             .iter()
-            .map(|task| match crate::tasks::by_id(task.id).filter(|_| shown && !fault) {
+            .map(|task| match crate::tasks::by_id(task.id).filter(|_| shown && !fault && task.still) {
                 Some(pointer) => contexts_json(unsafe { crate::contexts::described(pointer) }),
                 None => "[]".to_string(),
             })
@@ -370,9 +377,7 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
             None if crate::heap::tracks_objects() => Err(not_stopped_text()),
             None => Ok(None),
         };
-        if stopped {
-            crate::tasks::resume_world();
-        }
+        drop(still);
         (stopped, tasks, contexts, values, unread, objects, viewed)
     };
     let (stopped, tasks, contexts, values, unread, objects, (ready, scheduler)) = match fault {
@@ -1091,12 +1096,8 @@ pub(crate) fn tasks_to_stderr() {
         crate::console::flush_before_errors();
     }
     let tasks = crate::cycles::without_collections(|| {
-        let stopped = crate::tasks::stop_world(std::time::Duration::from_millis(200));
-        let tasks = crate::tasks::snapshot(None);
-        if stopped {
-            crate::tasks::resume_world();
-        }
-        tasks
+        let _still = crate::tasks::hold_still(std::time::Duration::from_millis(200));
+        crate::tasks::snapshot(None, crate::tasks::Others::Asked)
     });
     let mut report = String::from("SIGQUIT: where the tasks are");
     for task in tasks {

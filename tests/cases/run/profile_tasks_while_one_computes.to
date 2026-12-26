@@ -1,0 +1,64 @@
+// A profile of the tasks while one computes with no call: the program does not
+// stop in the time that the profile waits for it, and tasks end, and are
+// freed, as it reads them. It shows none that is gone, nor reads one, which
+// `TONDO_HEAP_CHECK=1` would fault at, and a task that waits is shown where it
+// waits in each.
+import std.console
+import std.profile
+import std.sync
+
+context Run = {
+    over: sync.Atomic[Int] = sync.Atomic(0)
+}
+
+fn computes(): Int {
+    let over = Run.over
+    var turns = 0
+    for over.load() == 0 {
+        turns += 1
+    }
+    turns
+}
+
+fn small(n: Int): Int {
+    "text {n}".length()
+}
+
+/// Starts tasks that end at once, until told.
+fn starts(): Int {
+    var total = 0
+    for Run.over.load() == 0 {
+        for n in 0..20 {
+            total += (spawn small(n)).wait()
+        }
+    }
+    total
+}
+
+fn waits(told: Receiver[Int]) {
+    _ = told.receive()
+}
+
+fn main() {
+    let (tell, told) = channel[Int](1)
+    let waiter = spawn waits(told)
+    let computer = spawn computes()
+    let starters = [spawn starts(), spawn starts(), spawn starts()]
+    // Until it is in its wait: it may not have run yet.
+    for not profile.tasks().folded().contains("waits") {}
+    var shown = 0
+    for _ in 0..10 {
+        if profile.tasks().folded().contains("waits") {
+            shown += 1
+        }
+    }
+    Run.over.store(1)
+    let worked = computer.wait() > 0 and starters.wait().all(total => total > 0)
+    tell.send(1)
+    waiter.wait()
+    console.println("{worked}, and the task that waits is in {shown} of 10")
+}
+
+// expect-stdout: true, and the task that waits is in 10 of 10
+// expect-no-replay: a recorded run has one worker, which the task that computes keeps
+// expect-no-schedule: one worker runs the tasks, and the task that computes keeps it

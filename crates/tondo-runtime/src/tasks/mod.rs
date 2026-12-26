@@ -785,8 +785,7 @@ pub(crate) unsafe fn origin_of(task: *mut Task) -> Option<&'static Origin> {
 
 /// The request the task `id` works for, in words.
 pub(crate) fn request_of(id: u64) -> Option<String> {
-    let task = unsafe { by_id(id)?.as_ref()? };
-    super::diagnostics::flight_text(task.flight)
+    super::diagnostics::flight_text(with_id(id, |task| task.flight)?)
 }
 
 /// A frame of the running task is at a probe: those below it returned.
@@ -1132,7 +1131,15 @@ pub fn run_cleanups() {
 }
 
 // ---------------------------------------------------------------------------
-/// The task of an id, while it lives.
+/// The task of an id, for one that does not run until it is read
+/// (`Shot::still`): any other may end, and be freed, as this returns.
 pub(crate) fn by_id(id: u64) -> Option<*mut Task> {
-    tasks().iter().find(|&&t| unsafe { (*(t as *mut Task)).id } == id).map(|&t| t as *mut Task)
+    with_id(id, |task| task as *const Task as *mut Task)
+}
+
+/// What `read` says of the task of an id, if it lives, which stays while it
+/// reads it.
+fn with_id<R>(id: u64, read: impl FnOnce(&Task) -> R) -> Option<R> {
+    let all = tasks();
+    all.iter().map(|&task| unsafe { &*(task as *const Task) }).find(|task| task.id == id).map(read)
 }

@@ -2742,8 +2742,14 @@ pub(crate) fn lock_taken(object: usize) {
     if !attached() || EVENTS.load(Ordering::Relaxed) & ON_LOCK == 0 || calling_here() {
         return;
     }
-    let held: Vec<String> =
-        crate::tasks::holders(object).iter().map(|(t, _, at)| format!("task {t} holds, taken at {at}")).collect();
+    // Those that wait do not go on as they are read. In another's stop, which
+    // waits for this thread, only who changes the lock is said.
+    let still = crate::tasks::hold_still(std::time::Duration::ZERO);
+    let held: Vec<String> = crate::tasks::holders(object, still.held())
+        .iter()
+        .map(|(t, _, at)| format!("task {t} holds, taken at {at}"))
+        .collect();
+    drop(still);
     stop_here(format!("wants a std.sync lock {}", held.join(" and ")), None);
 }
 
@@ -2880,17 +2886,22 @@ pub(super) fn stop_here(why: String, patches: Option<u64>) -> bool {
 /// those that hold the lock it wants, or that it waits to finish, each of
 /// which must do its part.
 pub(crate) fn waits_for(task: u64) -> Option<(String, Vec<u64>)> {
+    let (kind, object) = crate::tasks::blocked_of(task)?;
+    waits_on(kind, object)
+}
+
+/// The same of a wait of `kind` on `object`, which lives while a task waits.
+pub(crate) fn waits_on(kind: u8, object: usize) -> Option<(String, Vec<u64>)> {
     use crate::tasks::{
         BARRIER, CHANGE, GROUP, GROUP_NEXT, INITIAL, JOIN, LOCK, PERMIT, PLACE, RECEIVING, SELECT, SENDING, TURN,
     };
-    let (kind, object) = crate::tasks::blocked_of(task)?;
     let filled = |object: usize| {
         let (count, capacity) = crate::tasks::channel_fill(object);
         capacity.map_or(format!("{count}"), |capacity| format!("{count} of {capacity}"))
     };
     Some(match kind {
         LOCK => {
-            let holders = crate::tasks::holders(object);
+            let holders = crate::tasks::holders(object, true);
             let held: Vec<String> = holders.iter().map(|(t, _, at)| format!("task {t} holds, taken at {at}")).collect();
             let text = match held.is_empty() {
                 true => "a std.sync lock".to_string(),

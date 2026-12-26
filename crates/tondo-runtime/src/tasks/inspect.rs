@@ -26,6 +26,10 @@ pub(crate) struct Shot {
     pub cancelled: bool,
     /// The request it works for.
     pub request: Option<String>,
+    /// Whether it does not run while whoever took this holds the others
+    /// (`hold_still`): of one that may, its locks and what it waits for are
+    /// not read, as they change, and may go, meanwhile.
+    pub still: bool,
     /// What it waits for, in words; the tasks that can end that wait; the
     /// object, which tasks that wait for the same one share; and for how
     /// many milliseconds.
@@ -138,12 +142,13 @@ pub(super) fn within(frame: usize, (low, high): (usize, usize)) -> bool {
     (low..high).contains(&frame)
 }
 
-/// The tasks that have not ended, by their numbers. One that ended is freed
-/// by its worker, in a stopped world too, as it left Tondo code by then: it
-/// is told apart while the set is locked, before it leaves it.
-fn living() -> Vec<*mut Task> {
-    let mut all: Vec<*mut Task> =
-        tasks().iter().map(|&t| t as *mut Task).filter(|&t| unsafe { !(*t).finished }).collect();
+/// The tasks of `all` that have not ended, by their numbers. One that ended is
+/// freed by its worker, in a stopped world too, as it left Tondo code by then:
+/// it is told apart while the set is locked, before it leaves it. Where a
+/// thread may run, one that has not may end too, and stays only as long as the
+/// set is locked.
+fn living(all: &All) -> Vec<*mut Task> {
+    let mut all: Vec<*mut Task> = all.iter().map(|&t| t as *mut Task).filter(|&t| unsafe { !(*t).finished }).collect();
     all.sort_by_key(|&t| unsafe { (*t).id });
     all
 }
@@ -237,10 +242,24 @@ fn callers_through(threads: &[&InC], fp: usize, bounds: (usize, usize)) -> Vec<C
     crate::trace::callers(fp, bounds, calls).collect()
 }
 
+/// What keeps the other threads from changing the tasks as a snapshot reads
+/// them.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Others {
+    /// Whoever takes it asked them to stand (`hold_still`), or did not: of a
+    /// task that may go on, only what the set's lock keeps is read.
+    Asked,
+    /// A debugger stopped them all.
+    Halted,
+    /// Nothing, as at a crash, which waits for nobody: what a parked task holds
+    /// and waits for is read as it is, which is better than none.
+    Free,
+}
+
 /// Every task and where it is, for a dump: best while the world stands
 /// still, when each is at a known place; one that runs on is asked with a
 /// signal. The running task of this thread, if any, is where `here` says.
-pub(crate) fn snapshot(here: Option<Vec<usize>>) -> Vec<Shot> {
+pub(crate) fn snapshot(here: Option<Vec<usize>>, others: Others) -> Vec<Shot> {
     // While the others run, a task a worker took off the queue and has not
     // yet run, or one that is parking, is where no runner, queue or wait
     // says, for microseconds unless a busy machine leaves the worker unrun:
@@ -253,8 +272,11 @@ pub(crate) fn snapshot(here: Option<Vec<usize>>) -> Vec<Shot> {
     // How long it waits for them is not the program's either.
     let _outside = crate::replay::Outside::enter();
     let mut tries = 0;
+    // One that did not answer in its time is not asked again while the others
+    // are held: they stand for no more than one such time.
+    let mut silent = Vec::new();
     loop {
-        let shots = snapshot_once(here.clone());
+        let shots = snapshot_once(here.clone(), others, &mut silent);
         let between = shots.iter().any(|shot| shot.state == "runs" && shot.stack.is_empty() && Some(shot.id) != me);
         tries += 1;
         if !between || tries >= 1000 || stopped_here() {
@@ -265,8 +287,9 @@ pub(crate) fn snapshot(here: Option<Vec<usize>>) -> Vec<Shot> {
 }
 
 /// Every task and where it is, once.
-fn snapshot_once(here: Option<Vec<usize>>) -> Vec<Shot> {
+fn snapshot_once(here: Option<Vec<usize>>, kept: Others, silent: &mut Vec<*const Runner>) -> Vec<Shot> {
     let places = Places::now();
+    let held = held_here();
     let me_runner = worker(|w| w.runner.get());
     // In a stopped world none runs to be asked.
     let others: Vec<&Runner> = places
@@ -275,12 +298,20 @@ fn snapshot_once(here: Option<Vec<usize>>) -> Vec<Shot> {
         .copied()
         .filter(|r| !places.stopped && Some(*r).map(|r| r as *const Runner) != me_runner.map(|r| r as *const Runner))
         .collect();
-    let answers = ask_where(&others);
+    let asked: Vec<&Runner> = others.iter().copied().filter(|&r| !silent.contains(&(r as *const Runner))).collect();
+    let answers = ask_where(&asked);
+    // Those that run on and did not say which task they run.
+    let unsaid = others.iter().filter(|&&r| r.inside() && !answers.iter().any(|&(_, _, it)| std::ptr::eq(it, r)));
+    let unsaid: Vec<*const Runner> = unsaid.map(|&r| r as *const Runner).collect();
     let ready: std::collections::BTreeSet<usize> =
         queue().runnable.iter().copied().chain(waiting_next()).chain(waiting_local()).map(|t| t as usize).collect();
     let me = current();
     let mut here = here;
-    living()
+    // While the set is locked no task in it is freed, nor is its stack. What a
+    // task waits for takes the set again, and is read after, of those that
+    // stay.
+    let all = tasks();
+    let shots: Vec<(Shot, Option<Blocked>)> = living(&all)
         .into_iter()
         .filter_map(|task| unsafe {
             let known = bounds_of(task);
@@ -328,11 +359,33 @@ fn snapshot_once(here: Option<Vec<usize>>) -> Vec<Shot> {
                     _ => ("runs", Vec::new()),
                 }
             };
-            let locks = crate::sync::locks_of(shown)
-                .iter()
-                .map(|&(_, _, at)| String::from_utf8_lossy(crate::str_bytes(&at)).into_owned())
-                .collect();
-            Some(Shot {
+            // What says that no thread runs it, nor will while the others are
+            // held: one that calls C may be back in Tondo, in a function that
+            // C called, on a thread that did not say so.
+            let out = || {
+                shown.state.load(Ordering::Acquire) == PARKED
+                    || ready.contains(&(task as usize))
+                    || places.runner(task).is_some()
+                    || match place {
+                        Some(Place::Stands(_) | Place::Waits(_)) => true,
+                        Some(Place::InC(..)) => answered.is_none() && unsaid.is_empty(),
+                        None => false,
+                    }
+            };
+            let still = task == me
+                || places.stopped
+                || match kept {
+                    Others::Asked => held && out(),
+                    Others::Halted => true,
+                    Others::Free => out(),
+                };
+            let locks = match still {
+                true => crate::sync::locks_of(shown),
+                false => Vec::new(),
+            };
+            let locks =
+                locks.iter().map(|&(_, _, at)| String::from_utf8_lossy(crate::str_bytes(&at)).into_owned()).collect();
+            let shot = Shot {
                 id: shown.id,
                 main: shown.main,
                 state,
@@ -343,13 +396,33 @@ fn snapshot_once(here: Option<Vec<usize>>) -> Vec<Shot> {
                 locks,
                 cancelled: shown.cancelled.load(Ordering::Relaxed),
                 request: crate::diagnostics::flight_text(shown.flight),
-                wait: crate::debugger::waits_for(shown.id)
-                    .map(|(text, on)| (text, on, shown.blocked.load(Ordering::Relaxed), blocked_for(shown.id))),
+                still,
+                wait: None,
                 woken: woken(shown),
                 wakes: if tools::listens(tools::WAKES) { super::wakes::of(shown.id) } else { Vec::new() },
-            })
+            };
+            Some((shot, blocked_on(shown).filter(|_| still)))
         })
-        .collect()
+        .collect();
+    drop(all);
+    *silent = if held { unsaid } else { Vec::new() };
+    let waits = |id: u64, (kind, object, since): Blocked| {
+        let (text, on) = crate::debugger::waits_on(kind, object)?;
+        // With nobody held, as at a crash, it may have gone on meanwhile, and
+        // this is of no wait of its.
+        let same = held || with_id(id, blocked_on).flatten() == Some((kind, object, since));
+        same.then(|| (text, on, object, millis().saturating_sub(since)))
+    };
+    let waited = |(shot, on): (Shot, Option<_>)| Shot { wait: on.and_then(|on| waits(shot.id, on)), ..shot };
+    shots.into_iter().map(waited).collect()
+}
+
+/// What a task is blocked on, its kind and the object, and since when.
+type Blocked = (u8, usize, u64);
+
+fn blocked_on(task: &Task) -> Option<Blocked> {
+    let kind = task.blocked_kind.load(Ordering::Acquire);
+    (kind != 0).then(|| (kind, task.blocked.load(Ordering::Relaxed), task.blocked_since.load(Ordering::Relaxed)))
 }
 
 /// Whether an operation claimed the wait `task` is parked in, when it is.
@@ -375,7 +448,8 @@ fn woken(task: &Task) -> Option<bool> {
 /// out saved its registers, or all of it for one that runs.
 pub(crate) fn stacks() -> Vec<(u64, usize, usize)> {
     let mut out = Vec::new();
-    for task in living() {
+    let all = tasks();
+    for task in living(&all) {
         unsafe {
             let Some(stack) = (*task).stack.as_ref() else { continue };
             let (low, high) = (stack.base as usize + GUARD, stack.top() as usize);
@@ -443,7 +517,8 @@ pub(crate) fn standing() -> Vec<Standing> {
     let places = Places::now();
     let me = current();
     let mut out = Vec::new();
-    for task in living().into_iter().filter(|&task| task != me && unsafe { !(*task).native }) {
+    let all = tasks();
+    for task in living(&all).into_iter().filter(|&task| task != me && unsafe { !(*task).native }) {
         let Ok(Some(bounds)) = bounds_of(task) else { continue };
         let (frame, saved) = match places.of(task, bounds) {
             Some(place) => (place.frame(), None),
@@ -460,9 +535,8 @@ pub(crate) fn standing() -> Vec<Standing> {
 /// Where the task `id` was spawned, the return addresses of each spawn,
 /// innermost first, then where its spawner was, and on.
 pub(crate) fn spawned_at(id: u64) -> Vec<usize> {
-    let Some(task) = by_id(id) else { return Vec::new() };
     let mut out = Vec::new();
-    let mut origin = unsafe { (*task).origin };
+    let mut origin = with_id(id, |task| task.origin).flatten();
     while let Some(Origin::Spawned { parent, .. }) = origin {
         out.extend_from_slice(origin.map_or(&[][..], |o| o.frames()));
         origin = *parent;
@@ -541,26 +615,38 @@ pub(super) fn millis() -> u64 {
 
 /// How long the task `id` has been blocked, in milliseconds.
 pub(crate) fn blocked_for(id: u64) -> u64 {
-    let Some(task) = (unsafe { by_id(id).and_then(|task| task.as_ref()) }) else { return 0 };
-    millis().saturating_sub(task.blocked_since.load(Ordering::Relaxed))
+    let since = with_id(id, |task| task.blocked_since.load(Ordering::Relaxed));
+    since.map_or(0, |since| millis().saturating_sub(since))
 }
 
 /// What the task `id` is blocked on: its kind and the object.
 pub(crate) fn blocked_of(id: u64) -> Option<(u8, usize)> {
-    let task = unsafe { by_id(id)?.as_ref()? };
-    let kind = task.blocked_kind.load(Ordering::Acquire);
-    (kind != 0).then(|| (kind, task.blocked.load(Ordering::Relaxed)))
+    with_id(id, blocked_on).flatten().map(|(kind, object, _)| (kind, object))
 }
 
 /// The tasks that hold the lock `object`, whether exclusively, and where
-/// they took it.
-pub(crate) fn holders(object: usize) -> Vec<(u64, bool, String)> {
-    let all: Vec<*mut Task> = tasks().iter().map(|&t| t as *mut Task).collect();
+/// they took it. The lock does not say who reads it: their own lists do, which
+/// change as they run, so with `readers` those are given that wait or stand
+/// still, where nothing lets them go on meanwhile.
+pub(crate) fn holders(object: usize, readers: bool) -> Vec<(u64, bool, String)> {
+    let (owner, taken) = crate::sync::owner(object);
+    let places = Places::now();
+    let (me, stopped) = (current(), stopped_here());
     let mut out = Vec::new();
-    for task in all {
-        let task = unsafe { &*task };
-        for (_, exclusive, at) in crate::sync::locks_of(task).into_iter().filter(|&(held, ..)| held == object) {
-            out.push((task.id, exclusive, String::from_utf8_lossy(unsafe { crate::str_bytes(&at) }).into_owned()));
+    let mut holds = |task: &Task, exclusive, at: *const crate::Str| {
+        out.push((task.id, exclusive, String::from_utf8_lossy(unsafe { crate::str_bytes(&at) }).into_owned()));
+    };
+    // While the set is locked no task in it is freed.
+    let all = tasks();
+    for task in all.iter().map(|&t| t as *mut Task) {
+        let shown = unsafe { &*task };
+        let waits = || matches!(shown.state.load(Ordering::Acquire), PARKED | PINNED) || places.runner(task).is_some();
+        if task as usize == owner {
+            holds(shown, true, taken);
+        } else if task == me || readers && (stopped || waits()) {
+            for &(_, exclusive, at) in shown.held.iter().filter(|&&(held, ..)| held == object) {
+                holds(shown, exclusive, at);
+            }
         }
     }
     out
@@ -568,8 +654,9 @@ pub(crate) fn holders(object: usize) -> Vec<(u64, bool, String)> {
 
 /// The task whose end the join `object` waits for.
 pub(crate) fn joined(object: usize) -> Option<u64> {
-    let all: Vec<*mut Task> = tasks().iter().map(|&t| t as *mut Task).collect();
-    all.into_iter().map(|t| unsafe { &*t }).find(|t| t.join as usize == object).map(|t| t.id)
+    // While the set is locked no task in it is freed.
+    let all = tasks();
+    all.iter().map(|&t| unsafe { &*(t as *const Task) }).find(|t| t.join as usize == object).map(|t| t.id)
 }
 
 /// The tasks of the group `object` that have not ended.

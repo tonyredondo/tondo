@@ -308,7 +308,7 @@ fn put_in(patch: &[u8], guarded: &[&str], conditions: &[&str]) -> String {
         ));
     }
     let mut alive = Vec::new();
-    for shot in super::tasks::snapshot(None) {
+    for shot in super::tasks::snapshot(None, super::tasks::Others::Asked) {
         // It may be in a function whose frames hold values of the old shape.
         if let Some(unseen) = shot.unseen {
             super::tasks::resume_world();
@@ -979,7 +979,7 @@ fn report() -> String {
     };
     let stopped: Vec<(u64, i64)> =
         WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(id, site, _)| (*id, *site)).collect();
-    let tasks: Vec<String> = super::tasks::snapshot(None)
+    let tasks: Vec<String> = super::tasks::snapshot(None, super::tasks::Others::Asked)
         .into_iter()
         .map(|shot| {
             let site = stopped.iter().find(|(id, _)| *id == shot.id).map(|(_, site)| *site);

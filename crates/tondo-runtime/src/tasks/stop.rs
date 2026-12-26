@@ -26,12 +26,18 @@ struct Stopper {
 /// a dump shows, does not wait for its own stop, which would never end.
 static STOPPED_BY: AtomicUsize = AtomicUsize::new(0);
 
+/// Whether a thread still ran Tondo code when the time to stop was over, and
+/// the stop there is goes on without it (`hold_still`).
+static RAN_ON: AtomicBool = AtomicBool::new(false);
+
 thread_local! {
     static HERE: u8 = const { 0 };
 }
 
 /// This thread, by the address of a thread-local of its own, which a fork
-/// keeps for the thread it copies.
+/// keeps for the thread it copies. Never inlined, as a stop is asked for its
+/// thread before and after what may switch the task.
+#[inline(never)]
 pub(crate) fn this_thread() -> usize {
     HERE.with(|here| here as *const u8 as usize)
 }
@@ -368,6 +374,7 @@ fn take_turn(deadline: Instant, #[cfg(test)] registered: Option<&dyn Fn()>) -> b
     // A fork must see both the stop and its count of attention or
     // neither. Publish and end them under the same lock as the turn.
     STOPPED_BY.store(this_thread(), Ordering::SeqCst);
+    RAN_ON.store(false, Ordering::SeqCst);
     attend(true);
     STOPPING.store(true, Ordering::SeqCst);
     true
@@ -376,6 +383,46 @@ fn take_turn(deadline: Instant, #[cfg(test)] registered: Option<&dyn Fn()>) -> b
 /// Stops every thread at its next safe point. Waiting for the previous
 /// stopper and waiting for the threads share one deadline.
 pub(crate) fn stop_world(timeout: Duration) -> bool {
+    let still = hold_still(timeout);
+    let whole = still.whole();
+    if whole {
+        // Until `resume_world`.
+        std::mem::forget(still);
+    }
+    whole
+}
+
+/// The threads that are out of Tondo code stay out while this lives, for a
+/// reader of the tasks: it may read whole those that none of the others runs.
+pub(crate) struct Still {
+    held: bool,
+}
+
+impl Still {
+    /// Whether every thread stopped.
+    pub(crate) fn whole(&self) -> bool {
+        self.held && stopped_here()
+    }
+
+    /// Whether any is held, and not another stop's or none's.
+    pub(crate) fn held(&self) -> bool {
+        self.held
+    }
+}
+
+impl Drop for Still {
+    fn drop(&mut self) {
+        if self.held {
+            resume_world();
+        }
+    }
+}
+
+/// Stops every thread at its next safe point, as `stop_world`, and keeps
+/// standing those that stopped when another did not in time. A thread stands
+/// with no lock that whoever stopped it may need, so this waits for none of
+/// them, and holds none when another stop does not end in time.
+pub(crate) fn hold_still(timeout: Duration) -> Still {
     // It reads the clock for as long as the others take, which is of each run:
     // a profile and a collection come here on the program's own thread.
     let _outside = crate::replay::Outside::enter();
@@ -385,24 +432,28 @@ pub(crate) fn stop_world(timeout: Duration) -> bool {
         #[cfg(test)]
         None,
     ) {
-        return false;
+        return Still { held: false };
     }
     let threads = IN_TONDO.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    loop {
-        if threads.iter().all(|runner| !runner.inside()) {
-            return true;
-        }
+    while threads.iter().any(|runner| runner.inside()) {
         if Instant::now() >= deadline {
-            resume_world();
-            return false;
+            RAN_ON.store(true, Ordering::SeqCst);
+            break;
         }
         std::thread::yield_now();
     }
+    Still { held: true }
 }
 
 /// Whether this thread stopped the world, which stands still until it lets
 /// it go on.
 pub(super) fn stopped_here() -> bool {
+    held_here() && !RAN_ON.load(Ordering::SeqCst)
+}
+
+/// Whether this thread keeps the others out of Tondo code, but those that ran
+/// on past its stop.
+pub(super) fn held_here() -> bool {
     STOPPING.load(Ordering::SeqCst) && STOPPED_BY.load(Ordering::SeqCst) == this_thread()
 }
 

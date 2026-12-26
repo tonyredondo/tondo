@@ -274,7 +274,7 @@ pub(crate) fn leaked(before: &std::collections::HashSet<usize>) -> Vec<String> {
     let moving = |task: usize| unsafe { (*(task as *mut Task)).state.load(Ordering::Acquire) } != PARKED;
     // Asked first, as asking takes the set's lock.
     let running = tasks().iter().any(|&task| left(task) && moving(task));
-    let shots = if running { snapshot(None) } else { Vec::new() };
+    let shots = if running { snapshot(None, Others::Asked) } else { Vec::new() };
     // While the set is locked no task in it is freed.
     let alive = tasks();
     let mut found: Vec<usize> = alive.iter().copied().filter(|&t| left(t)).collect();

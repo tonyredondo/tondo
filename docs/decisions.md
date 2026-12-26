@@ -21244,3 +21244,49 @@ Refused:
   have read.
 - **To make the whole dump in a copy.** macOS has only `fork`, which takes the locks of
   C's allocator that the fault may hold.
+
+## No tool reads a task that may be gone
+
+A task that computes with no point to stop at keeps the world from stopping, and
+a profile of the tasks waits for it 100 ms, then reads the tasks as they are. It
+copied their pointers with the set of tasks locked, let the set go, and read each:
+a task that ended meanwhile was read after it was freed. So did a dump whose stop
+ran out of time, the list that `SIGQUIT` writes, the tests' look for tasks left
+behind and the report of a live build, and so did what looks a task up by its
+number, or looks for the tasks that hold a lock. The heap's check ended a program
+there; without it, the profile had whatever the memory held.
+
+- **The set stays locked while the tasks are read.** A task leaves it before it
+  is freed, and now before its stack goes back too, so all that a task owns for
+  its whole life can be read: its number, its state, where it was spawned, its
+  request and its stack. What it waits for is read after, as naming that takes the
+  set again.
+- **The threads that stood keep standing.** A stop that ran out of time let every
+  thread go on before the tasks were read. For a tool that only reads them it
+  stays now (`hold_still`), without the thread that ran on: a task that is parked,
+  ready or standing cannot run until the tool has read it, and its locks, what it
+  waits for and its contexts are read whole. A thread stands with no lock that
+  the reader needs. A reload, the collector and a logpoint need every thread, and
+  give up as they did.
+- **A task that may run says so.** It is `runs`, with the stack its thread
+  answered the signal with, or none, as before. Its locks and contexts, which a
+  running task changes and lets go of, are not read, and the dump's `stopped` is
+  still false. A task that calls C is taken for one that may run only if a thread
+  that ran on did not say which task it has, as C may have called the program back.
+- **When another stop does not end in time** nobody is held, and only the task
+  that asks has its locks and contexts.
+- **A crash waits for nobody**, and takes no lock that it did not take before. It
+  reads what parked tasks hold and wait for with the others running, and leaves out
+  the wait of one that went on meanwhile. Its reading of a lock that is freed in
+  that moment is not closed: the way to close it is to stop the program, which a
+  fault cannot do. A dump that gdb or lldb asks for finds every thread halted, and
+  reads all.
+- **A breakpoint on a lock found taken** names the tasks that read it only if it
+  could hold the others for that moment, without waiting.
+
+Refused:
+
+- **No list of what could not be stopped.** A program that computes is the one
+  whose tasks one wants to see, and all but the running ones can be read whole.
+- **A count on each task that a reader holds.** Each start and end of a task would
+  pay for it, for a moment only a tool sees.
