@@ -7049,6 +7049,39 @@ test aLockIsTried {
     assert_eq!(stdout.matches(": failed in order ").count(), all, "{stdout}{stderr}");
 }
 
+/// A block that ends waits for its tasks right after the last thing it did,
+/// which comes before none of what they did for that: here another takes the
+/// lock and reads before the task of the first adds. It was taken for granted
+/// that it read later, and that three orders were all.
+#[test]
+fn what_a_block_did_does_not_come_after_the_tasks_it_waits_for() {
+    let tests = "import std.sync
+
+fn adds(x: sync.Atomic[Int]) { _ = x.add(1) }
+
+fn first(x: sync.Atomic[Int], m: sync.Mutex[Int]): Int {
+    spawn adds(x)
+    m.get()
+}
+
+fn second(x: sync.Atomic[Int], m: sync.Mutex[Int]): Int {
+    m.update((v) {
+        v = 1
+        x.load()
+    })
+}
+
+test aBlockWaits {
+    let (x, m) = (sync.Atomic(0), sync.Mutex(0))
+    let (a, b) = (spawn first(x, m), spawn second(x, m))
+    assert(a.wait() * 10 + b.wait() != 0)
+}
+";
+    let dir = project("order-block-waits", tests);
+    let (stdout, stderr, _) = tondo(&dir, &["test", "--schedules", "all"]);
+    assert!(stdout.contains(": failed in order "), "{stdout}{stderr}");
+}
+
 /// The time that the machine takes is no part of an order: the same choices
 /// give the same run however long its steps take, and a timer ends its wait
 /// only where the order says that time passes. Here that is once the other task

@@ -761,6 +761,9 @@ pub(super) unsafe fn finish(join: *mut JoinObject, fully: bool) -> bool {
     unsafe {
         let j = &mut *join;
         let ended = &raw const j.lock as usize;
+        // What a task that ended did comes before the step that waits for it,
+        // and not before what this one did until now.
+        apart();
         if fully {
             tools::note(|| format!("h {}\n", named(ended)));
         } else {

@@ -22008,6 +22008,13 @@ enough because an execution of several threads is an order of such touches,
 each whole under the lock of what it touches; and any order of whole touches is
 one of steps when each step holds one.
 
+What a step learns it learns whole, so what a task comes after begins a step too.
+A block that ends waits for its tasks right after the last thing it did, as it
+lets go of a lock. In one step with that, the lock's next holder came after the
+task that had ended, in an order where nothing asked for it, and what the two
+did was never turned around: `all` missed the usual outcome of a test and said
+"all that differ".
+
 More steps are more orders, and one reduction takes most of them back. A task
 that waits for a lock comes to the same whether it starts to wait before or
 after another lets go of it: only who tries the lock, and does not wait, sees
