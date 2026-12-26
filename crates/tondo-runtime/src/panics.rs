@@ -160,7 +160,7 @@ fn logged() -> Vec<(String, String)> {
     let shown = evaluated(|| {
         let fields = crate::contexts::shown(false);
         match task().and_then(|task| task.unwinding.as_ref()) {
-            Some(record) if record.deadline.is_none() => record.print(false, true),
+            Some(record) if !record.takes() => record.first.as_ref().unwrap_or(record).print(false, true),
             _ => {}
         }
         Ok(fields)
@@ -870,7 +870,7 @@ pub(crate) fn viewed(show: impl FnOnce() -> String) -> String {
     crate::tasks::defer_starts();
     let shown = show();
     let cut = crate::tasks::tools_code_ends(task);
-    let panicked = task.unwinding.take_if(|record| around.is_some() && record.deadline.is_none());
+    let panicked = task.unwinding.take_if(|record| around.is_some() && !record.takes()).map(Record::goes_on);
     if panicked.is_some() {
         crate::tasks::attend(false);
     }
@@ -960,26 +960,25 @@ pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
         end_with(record)
     }
     let suppressed = behind(task) || task.unwinding.as_ref().is_some_and(|held| !held.takes());
-    if suppressed && !record.copy {
-        record.print(false, true);
+    if suppressed {
+        if !record.copy {
+            record.print(false, true);
+        }
+        if task.unwinding.is_some() || !waited {
+            goes_with(&record, reads(task));
+            return;
+        }
+    } else if !recoverable(code) {
+        // Behind a deadline too: past its `within` nothing would stop it.
+        end_with(record)
     }
-    if task.unwinding.is_some() || (!task.paused.is_empty() && !waited) {
-        let read = reads(task);
-        let held = task.unwinding.as_mut().or(task.paused.last_mut().and_then(|held| held.as_mut()));
-        ends_behind(held, record, read);
-        return;
+    match &mut task.unwinding {
+        Some(deadline) => deadline.first = Some(record),
+        None => {
+            task.unwinding = Some(record);
+            crate::tasks::attend(true);
+        }
     }
-    if !task.paused.is_empty() {
-        task.unwinding = Some(record);
-        crate::tasks::attend(true);
-        return;
-    }
-    if recoverable(code) {
-        task.unwinding = Some(record);
-        crate::tasks::attend(true);
-        return;
-    }
-    end_with(record)
 }
 
 /// Whether somebody has the panic that the task unwinds from, or whose cleanups
@@ -998,15 +997,6 @@ fn reads(task: &Task) -> bool {
     let around = task.paused.len().saturating_sub(usize::from(task.unwinding.is_none()));
     let stops = task.recovers.iter().rfind(|recovering| recovering.paused <= around);
     stops.is_none_or(|recovering| recovering.deferring > 0)
-}
-
-/// A panic of a cleanup is over there: the first behind a deadline, `held`, goes
-/// on from its `within`, and any other is dropped.
-fn ends_behind(held: Option<&mut Box<Record>>, panic: Box<Record>, read: bool) {
-    match held {
-        Some(held) if held.takes() && panic.deadline.is_none() => held.first = Some(panic),
-        _ => goes_with(&panic, read),
-    }
 }
 
 /// A panic that was written as suppressed is dropped: who has the one it came
@@ -1279,7 +1269,8 @@ unsafe extern "C" fn pass_returning(frame: *mut usize) {
     }
 }
 
-/// A cleanup that panicked is over (`ends_behind`).
+/// A cleanup is over: the first panic behind a deadline goes on from its
+/// `within`, and any other, already reported as suppressed, is dropped.
 #[inline]
 fn settle(task: &mut crate::tasks::Task) {
     if !task.paused.is_empty() && task.unwinding.is_some() {
@@ -1293,8 +1284,11 @@ fn settle(task: &mut crate::tasks::Task) {
 fn settles(task: &mut Task) {
     let Some(panic) = task.unwinding.take() else { return };
     crate::tasks::attend(false);
-    let read = reads(task);
-    ends_behind(task.paused.last_mut().and_then(|held| held.as_mut()), panic.goes_on(), read);
+    let (panic, read) = (panic.goes_on(), reads(task));
+    match task.paused.last_mut() {
+        Some(Some(held)) if held.takes() && panic.deadline.is_none() => held.first = Some(panic),
+        _ => goes_with(&panic, read),
+    }
 }
 
 /// Before a `defer` runs: one that ran before it and panicked is done. On
@@ -1470,12 +1464,16 @@ pub extern "C" fn tondo_rt_recover_catch() -> u8 {
     let stopped = task.recovers.pop();
     let passes = matches!(task.paused.last(), Some(Some(record)) if passes(task, record));
     if passes {
-        // The `defer` that panicked behind a deadline is of the block, which
-        // the deadline leaves as a cancellation does.
-        let first = task.paused.last_mut().and_then(|held| held.as_mut()?.first.take());
-        if let Some(panic) = first.filter(|panic| !panic.copy && !behind(task)) {
-            panic.stops_unread();
+        // The deadline leaves the block as a cancellation does, and the first
+        // panic behind it stops here, unless it is of a `recover` around.
+        let mut held = task.paused.pop().flatten();
+        let first = held.as_mut().and_then(|held| held.first.take_if(|first| !self::passes(task, first)));
+        match first {
+            Some(panic) if panic.copy || behind(task) => goes_with(&panic, read),
+            Some(panic) => panic.stops_unread(),
+            None => {}
         }
+        task.paused.push(held);
     } else {
         task.caught = task.paused.pop().flatten();
         if let Some(unheard) = task.caught.as_ref().and_then(|panic| panic.unheard.as_ref()) {
@@ -1493,9 +1491,9 @@ pub extern "C" fn tondo_rt_recover_catch() -> u8 {
     // One that goes on past the function that C called ends the program.
     if passes
         && below_c(task)
-        && let Some(panic) = task.paused.pop_if(|held| held.as_ref().is_some_and(|panic| panic.deadline.is_none()))
+        && let Some(panic) = task.paused.pop_if(|held| held.as_ref().is_some_and(|held| !held.takes()))
     {
-        end_with(panic.expect("a panic that passes"))
+        end_with(panic.expect("a panic that passes").goes_on())
     }
     u8::from(!passes)
 }

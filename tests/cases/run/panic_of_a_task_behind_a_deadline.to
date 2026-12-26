@@ -1,0 +1,48 @@
+// A `defer` that runs as the deadline of a `within` passes finds the panic of a
+// task whose `Join` left the `recover` that it was started in. No other
+// `recover` is around, so that panic ends the program (language 15.9), as with
+// no deadline. Before, it was told as suppressed and the program went on.
+import std.console
+import std.sync
+import std.time
+
+fn soon(): time.Duration {
+    time.milliseconds(30)
+}
+
+// Computes until it is told to, with no wait that a cancel would end.
+fn onCue(why: String, now: sync.Atomic[Bool]) {
+    for not now.load() {}
+    panic(why)
+}
+
+// The deadline's cleanup finds the panic of `job`, which it cancels and waits
+// for.
+fn waits(job: Join[Unit], now: sync.Atomic[Bool]) {
+    defer {
+        now.store(true)
+        job.wait()
+        console.println("not here: the wait gave a value")
+    }
+    time.sleep(time.hours(1))
+}
+
+// A job whose `Join` leaves the `recover` it was started in.
+fn escaped(why: String, now: sync.Atomic[Bool]): Join[Unit] {
+    match recover { spawn onCue(why, now) } {
+        ok(job) => job
+        err(p) => p.resume()
+    }
+}
+
+fn main() {
+    defer console.println("the defer of main")
+    let now = sync.Atomic(false)
+    let job = escaped("found by the cleanup", now)
+    let done = within soon() { waits(job, now) }
+    console.println("not here: {done.isOk()}")
+}
+
+// expect-panic: P0008
+// expect-stdout: the defer of main
+// expect-stderr: panic[P0008]: explicit-panic: found by the cleanup

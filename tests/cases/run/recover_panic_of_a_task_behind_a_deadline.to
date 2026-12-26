@@ -1,0 +1,104 @@
+// The panic of a task that a `defer` finds as the deadline of a `within` passes
+// stops where it would without the deadline (language 15.9). A `recover` in that
+// `defer` takes the one of a task whose `Join` left its own. The one of a task
+// of a block around the `within` goes on to the `recover` of that block, past
+// those inside it. Before, both were told as suppressed and lost.
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+fn tells(what: String, result: !Panic) {
+    match result {
+        ok(_) => console.println("{what}: no panic")
+        err(p) => console.println("{what}: {p.message}")
+    }
+}
+
+fn soon(): time.Duration {
+    time.milliseconds(30)
+}
+
+// Computes until it is told to, with no wait that a cancel would end.
+fn onCue(why: String, now: sync.Atomic[Bool]) {
+    for not now.load() {}
+    panic(why)
+}
+
+fn noop() {}
+
+// Ends once the job that holds the one place of `limit` has: whoever cancels it
+// waits for its cleanup, which has the time of its `within`.
+fn hasEnded(limit: tasks.Limit) {
+    defer {
+        _ = within time.minutes(1), limit { (spawn noop()).wait() }
+    }
+    time.sleep(time.hours(1))
+}
+
+// The cleanup of the deadline: the job panics and ends, and then its panic is
+// found.
+fn ends(now: sync.Atomic[Bool], limit: tasks.Limit) {
+    let ended = spawn hasEnded(limit)
+    now.store(true)
+    ended.cancel()
+}
+
+fn waits(job: Join[Unit], now: sync.Atomic[Bool], limit: tasks.Limit) {
+    defer {
+        ends(now, limit)
+        job.wait()
+        console.println("not here: the wait gave a value")
+    }
+    time.sleep(time.hours(1))
+}
+
+fn letsGo(job: Join[Unit]) {
+    let _kept = job
+}
+
+fn cleans(job: Join[Unit]) {
+    defer {
+        tells("in the cleanup", recover { letsGo(job) })
+    }
+    time.sleep(time.hours(1))
+}
+
+// A job whose `Join` leaves the `recover` it was started in.
+fn escaped(why: String, now: sync.Atomic[Bool], limit: tasks.Limit): Join[Unit] {
+    match recover { within limit { spawn onCue(why, now) } } {
+        ok(job) => job
+        err(p) => p.resume()
+    }
+}
+
+fn main() {
+    tells(
+        "own recover",
+        recover {
+            let (now, limit) = (sync.Atomic(false), tasks.limit(1))
+            let job = escaped("let go of in the cleanup", now, limit)
+            now.store(true)
+            within limit { (spawn noop()).wait() }
+            let done = within soon() { cleans(job) }
+            console.println("the deadline went on: {done.isOk()}")
+        },
+    )
+    tells(
+        "outer",
+        recover {
+            let (now, limit) = (sync.Atomic(false), tasks.limit(1))
+            let job = within limit { spawn onCue("of the outer block", now) }
+            _ =
+                within soon() {
+                    _ = recover { waits(job, now, limit) }
+                    console.println("not here: after the inner recover")
+                }
+        },
+    )
+}
+
+// expect-stdout: in the cleanup: let go of in the cleanup
+// expect-stdout: the deadline went on: false
+// expect-stdout: own recover: no panic
+// expect-stdout: outer: of the outer block
