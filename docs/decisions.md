@@ -18082,6 +18082,15 @@ architecture. The decoders of both are dependencies of the tests alone: a
 as a runtime that an old clippy left would answer for code that has changed; a
 target that has none is an error that says what builds it.
 
+Linux on arm64 is read so too (2026-12-26), its runtimes built with zig as CI
+crosses them (`across.sh`). It has uses that no other target has: LLVM reads
+the thread's pointer once, where a function first uses a thread-local, and
+keeps it for those that come later. `stop_runtime`, which runs a library's
+last tasks, used one of `replay` before them and `KEPT` after, each read once
+and where it is used in the source, and the second had the thread of the
+first. So a function that uses a thread-local after a call that may switch is
+never inlined, though nothing in its caller seems to hold an address.
+
 ## A fault that was sent ends the program (2026-12-23)
 
 The report of a fault gives the signal back to the system and returns: the

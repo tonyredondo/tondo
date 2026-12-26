@@ -866,6 +866,10 @@ fn give_back(kept: *mut Kept) {
 /// stacks of the others and the shared ones, and deletes the key. A
 /// signal stack another thread has stays, as the system may still deliver
 /// a signal on it, and that thread keeps it if it calls the library again.
+/// Never inlined, so that the address of `KEPT` is taken here, after the
+/// calls of `stop_runtime` that run tasks: its thread runs none and stays the
+/// same one, which the machine code does not show.
+#[inline(never)]
 pub(super) fn give_back_kept() {
     let own = KEPT.with(|cell| cell.replace(std::ptr::null_mut()));
     let key = KEY.lock().unwrap_or_else(|e| e.into_inner()).take();

@@ -131,15 +131,19 @@ before it is pushed, with a C compiler for the target in
 
 That clippy builds the runtime of each Mac, whose machine code the tests of
 `thread_locals` read here, as a Mac's own run would: which natives may wait,
-and which addresses of thread-locals outlive a switch. After it, without
-`TONDO_RUNTIME_FAST`:
+and which addresses of thread-locals outlive a switch. The runtimes of Linux
+on arm64 are built here with zig, and read with them. After the clippy,
+without `TONDO_RUNTIME_FAST`:
 
 ```sh
-TONDO_RUNTIMES_OF="aarch64-apple-darwin x86_64-apple-darwin" cargo test -p tondo --lib thread_locals
+(export RUNNER_TEMP=$(mktemp -d); . .github/scripts/across.sh aarch64
+ cargo check -p tondo --lib --target aarch64-unknown-linux-gnu)
+TONDO_RUNTIMES_OF="aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu aarch64-unknown-linux-musl" \
+  cargo test -p tondo --lib thread_locals
 ```
 
-A change to the runtime runs both before its push: what LLVM inlines differs
-from one target to another, and with it what these tests find.
+A change to the runtime runs all of it before its push: what LLVM inlines
+differs from one target to another, and with it what these tests find.
 
 `TONDO_CASES_ONLY=<text>` runs only the cases whose path holds it, or one of
 several with a comma between them, in the mode the other variables of

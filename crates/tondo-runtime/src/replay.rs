@@ -1038,7 +1038,11 @@ pub(crate) fn start() -> bool {
     on()
 }
 
-/// From here on, this thread's calls are the program's.
+/// From here on, this thread's calls are the program's. Never inlined, so that
+/// `NUMBER` and the keys of the hash maps have their addresses taken here,
+/// after the calls of `tondo_rt_main` that start the tools, which the machine
+/// code shows as calls that may switch a task.
+#[inline(never)]
 pub(crate) fn begin() {
     if on() {
         if replaying() && end_comes(&log()) {
