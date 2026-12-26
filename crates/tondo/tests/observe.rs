@@ -3625,6 +3625,101 @@ fn a_debugger_holds_the_time_of_the_cleanups() {
     child.wait().unwrap();
 }
 
+/// A task whose every turn brings the recording 4 KiB that do not compress,
+/// beside a panic whose own cleanup outlasts its time, or a wait for a signal.
+const WRITTEN: &str = r#"import std.console
+import std.env
+import std.random
+import std.time
+
+fn works() {
+    defer console.println("the other cleaned")
+    for {
+        _ = random.entropy(4096)
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn main() {
+    spawn detached works()
+    time.sleep(time.milliseconds(100))
+    if env.args().length() > 0 {
+        defer time.sleep(time.hours(1))
+        panic("ready")
+    }
+    console.eprintln("ready")
+    time.sleep(time.hours(1))
+}
+"#;
+
+/// The time that the cleanups of a program have as it ends (language 11.11)
+/// does not go by while the one thread of a recorded run writes the recording,
+/// with which no task runs. The recording goes here to a pipe that the test
+/// leaves unread, as a disk that takes long, from before the other tasks are
+/// cancelled until their time would be over: at a panic and at a signal.
+#[test]
+fn a_recording_that_waits_for_its_disk_takes_no_time_from_the_cleanups() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("written-late");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("written.to"), WRITTEN).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "--debug", "written.to", "--output", "written"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // Until the pipe is left unread, from there to the end of the program's
+    // wait for it, and what the program ends with.
+    let ends = |args: &[&str], read: Duration, unread: Duration, status: i32| {
+        let calls = dir.join(format!("calls-{status}"));
+        let name = std::ffi::CString::new(calls.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let left = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut recording = std::fs::File::open(&calls).unwrap();
+                let mut some = vec![0; 1 << 16];
+                while recording.read(&mut some).unwrap() > 0 {
+                    while left.load(std::sync::atomic::Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            });
+            let mut child = common::command(dir.join("written"))
+                .args(args)
+                .env("TONDO_RT_RECORD", &calls)
+                .env("TONDO_DUMP", "off")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut said = BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok);
+            assert!(said.any(|line| line.contains("ready")));
+            // Time is what is under test.
+            std::thread::sleep(read);
+            left.store(true, std::sync::atomic::Ordering::SeqCst);
+            if status > 128 {
+                // Its thread comes to the write meanwhile.
+                std::thread::sleep(Duration::from_secs(2));
+                unsafe { libc::kill(child.id() as i32, status - 128) };
+            }
+            std::thread::sleep(unread);
+            left.store(false, std::sync::atomic::Ordering::SeqCst);
+            let ended = common::ended(child, "a program whose recording waits");
+            assert_eq!(String::from_utf8_lossy(&ended.stdout), "the other cleaned\n", "{status}");
+            assert_eq!(ended.status.code(), Some(status));
+        });
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| ends(&["panics"], Duration::from_secs(4), Duration::from_secs(4), 101));
+        scope.spawn(|| ends(&[], Duration::ZERO, Duration::from_secs(7), 128 + libc::SIGTERM));
+    });
+}
+
 const PAUSED: &str = r#"import std.time
 
 fn main() {

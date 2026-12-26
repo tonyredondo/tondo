@@ -158,8 +158,9 @@ static THREADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// How long a replay waits with no thread running the program and nothing
 /// of the recording used: then it says so and ends, rather than hang. And how
 /// long the end of a run waits for a write that no reader holds (`cut`), and for
-/// the recording to be written (`log_at_the_end`).
-const STUCK: std::time::Duration = std::time::Duration::from_secs(30);
+/// the recording to be written (`log_at_the_end`), and how much of the time that
+/// this takes it leaves out of its cleanups' (`tasks::ending`).
+pub(crate) const STUCK: std::time::Duration = std::time::Duration::from_secs(30);
 /// A move of the baton in a recording, among the calls: the program's calls
 /// of C in the place of a result, how it was let go in that of `errno`, and
 /// the thread it went to, the function that thread called and the worker's
@@ -761,6 +762,12 @@ pub(crate) fn cut_by_another() -> bool {
 /// When the write of the recording that is under way began, as `tasks::nanos` says; past
 /// every moment while there is none.
 static STORES: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Whether the one thread that runs the tasks writes the recording, so that none
+/// runs meanwhile: not once the end of the run writes the last of it (`cut`).
+pub(crate) fn writes() -> bool {
+    STORES.load(Ordering::SeqCst) != u64::MAX && END_AT.load(Ordering::SeqCst) == u64::MAX
+}
 
 /// How long the end of a run waits for what another thread does in a moment.
 pub(crate) const SOON: std::time::Duration = std::time::Duration::from_secs(1);

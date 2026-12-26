@@ -160,17 +160,52 @@ pub(super) fn library_stopped() {
 }
 
 /// Waits at a `pace` until `by`, asked again each time, as a `within` may end
-/// before its deadline, or until it is `done`. What a debugger holds the
-/// program for counts in `held`, which the wait has besides.
+/// before its deadline, or until it is `done`. The time that no task could run
+/// in counts in `held`, which the wait has besides (`stands_still`).
 fn wait_until(held: &mut Duration, pace: Duration, by: impl Fn() -> Instant, done: impl Fn() -> bool) {
     let mut now = Instant::now();
     while !done() && now < by() + *held {
         let looked = now;
         std::thread::sleep(pace);
         now = Instant::now();
-        if crate::debugger::holding() {
-            *held += now - looked;
+        *held += stands_still(looked, now);
+    }
+}
+
+/// For how long the program stood still between `from` and `to`, which is now:
+/// all of it if a debugger holds it. If the one thread of a recorded run writes
+/// the recording, only up to `STUCK` in the whole end, as a disk may never
+/// answer.
+fn stands_still(from: Instant, to: Instant) -> Duration {
+    static WRITTEN: Mutex<Written> = Mutex::new(Written { all: Duration::ZERO, until: None });
+    if crate::debugger::holding() {
+        return to - from;
+    }
+    if !crate::replay::writes() {
+        return Duration::ZERO;
+    }
+    WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).counts(from, to)
+}
+
+/// The time that writing the recording took in the end of a run, and until when
+/// it is counted: two may wait at once, for the end of a panic and for a signal
+/// that came then, and each leaves out what the other did.
+struct Written {
+    all: Duration,
+    until: Option<Instant>,
+}
+
+impl Written {
+    /// How much of the time between `from` and `to` is left out.
+    fn counts(&mut self, from: Instant, to: Instant) -> Duration {
+        let since = self.until.map_or(from, |until| until.max(from));
+        let new = to.saturating_duration_since(since);
+        let fits = new.min(crate::replay::STUCK.saturating_sub(self.all));
+        if !fits.is_zero() {
+            self.all += fits;
+            self.until = Some(since + fits);
         }
+        to - from - (new - fits)
     }
 }
 
@@ -300,10 +335,13 @@ fn watch(status: i32, own: Option<&'static graces::Word>, from: Instant) {
             false => end_others(status),
         }
     }
+    // What was left out until here is not of the others' second, which begins
+    // now, but it is of a `within` that one of them was in.
+    let (from, before) = (from + held, std::mem::take(&mut held));
     // With no task left the main thread ends the program, which waits for
     // whoever reads its output. A library has no such thread.
     let done = || CLEANED.load(Ordering::SeqCst) || (MAIN_DONE.load(Ordering::SeqCst) && live_tasks() == 0);
-    wait_until(&mut held, PACE, || cleaned_by(from), done);
+    wait_until(&mut held, PACE, || cleaned_by(from).max(graces::last() + before), done);
     if done() {
         return;
     }
@@ -515,6 +553,27 @@ mod tests {
         cancelled_now();
         assert!(cleaned_by(long_ago) >= before + LEAST);
         assert_eq!(cleaned_by(before), before + PANIC_GRACE);
+    }
+
+    /// Two waits at once, each at its own pace, leave out the same time once: both
+    /// have all of it up to `STUCK`, and neither has more.
+    #[test]
+    fn two_waits_leave_out_the_same_time_once() {
+        let mut written = Written { all: Duration::ZERO, until: None };
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let (mut panics, mut signals) = (Duration::ZERO, Duration::ZERO);
+        for ms in (0..40_000).step_by(10) {
+            panics += written.counts(at(ms), at(ms + 10));
+            // The second comes at 2 s, and looks 5 ms after the first.
+            if ms >= 2000 {
+                signals += written.counts(at(ms - 5), at(ms + 5));
+            }
+        }
+        assert_eq!(written.all, crate::replay::STUCK);
+        assert_eq!(panics, crate::replay::STUCK);
+        let whole = crate::replay::STUCK - Duration::from_secs(2);
+        assert!(signals >= whole && signals <= whole + Duration::from_millis(20), "{signals:?}");
     }
 
     /// Past the last round no task starts, but for those of the runtime's own

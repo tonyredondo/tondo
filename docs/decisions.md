@@ -15344,6 +15344,26 @@ in a cleanup for longer than that, one goes on to its end. It ran before
 too, for the cleanups of the other tasks. A `pause` that finds every task
 waiting stops none, and the clock runs on.
 
+Nor does it run while a recorded run writes its recording. The one thread that
+runs its tasks also writes each block of 1 MiB to the disk, and on a busy one
+that took up to eight seconds: no task could run, the second that the others
+have went by, and the program ended with their cleanups not run, 11 times in
+120, and in none since, side by side. The last write, which the end itself
+makes, holds no task, and the clock runs in it.
+
+What is left out is 30 s at most in a whole end, and not for each block, as a
+disk may never answer. A signal that comes in the end of a panic has a wait of
+its own, and the time that both see counts once. Past the 30 s the clock runs
+on as if nothing were written: the cleanups have what was left of their time,
+and those that the thread does not come to are lost. The program then waits up
+to 30 s more for the block, as any end of a recorded run does, and says that
+its recording is not whole: on a disk that never answers, a panic ends it after
+66 s, where it was 36.
+
+What was left out before the other tasks were cancelled, by a debugger or by a
+write, is not added to their second, which begins there. It was, for a
+debugger.
+
 With no thread to be had for the clock, the cleanups of the task that
 panicked run without one, and the end of the program asks again, as it did.
 
