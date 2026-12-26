@@ -1,0 +1,38 @@
+// The text of a tuple shows each part with its own `Display`, as an array, a
+// map or a record does, also when nothing else in the program shows a value of
+// that part's type (language 9.4).
+
+import std.console
+
+type Cell = {
+    value: Int
+}
+
+impl Display for Cell {
+    fn display(self): String {
+        "cell {self.value}"
+    }
+}
+
+type Row = {
+    name: String
+    at: (Int, Pair)
+}
+
+type Pair = {
+    value: Int
+}
+
+impl Display for Pair {
+    fn display(self): String {
+        "pair {self.value}"
+    }
+}
+
+fn main() {
+    console.println("{(1, Cell { value: 7 })}")
+    console.println("{Row { name: "a", at: (2, Pair { value: 8 }) }}")
+}
+
+// expect-stdout: (1, cell 7)
+// expect-stdout: Row { name: a, at: (2, pair 8) }

@@ -1470,7 +1470,7 @@ impl<'a> Mono<'a> {
                 vec![element]
             }
             TyKind::Map(key, value) | TyKind::Result(key, value) => vec![key, value],
-            TyKind::Union(members) => members,
+            TyKind::Tuple(parts) | TyKind::Union(parts) => parts,
             TyKind::Adt(id) => {
                 if self.display.contains_key(&ty) || self.shown_parts.contains(&ty) {
                     return;
