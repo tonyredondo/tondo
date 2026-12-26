@@ -867,8 +867,9 @@ fn give_back(kept: *mut Kept) {
 /// signal stack another thread has stays, as the system may still deliver
 /// a signal on it, and that thread keeps it if it calls the library again.
 /// Never inlined, so that the address of `KEPT` is taken here, after the
-/// calls of `stop_runtime` that run tasks: its thread runs none and stays the
-/// same one, which the machine code does not show.
+/// calls of `stop_runtime` that run tasks: those run on stacks of their own,
+/// and this on the thread's, which stays the same one. The machine code does
+/// not show it.
 #[inline(never)]
 pub(super) fn give_back_kept() {
     let own = KEPT.with(|cell| cell.replace(std::ptr::null_mut()));
