@@ -441,6 +441,13 @@ fn below_c(task: &Task) -> bool {
     task.callbacks > task.recovers.last().map_or(0, |recovering| recovering.callbacks)
 }
 
+/// Whether a panic that another task ended with ends the program here: there is
+/// no way on for it but through C (`below_c`). Never in the tests of the runtime,
+/// which read where it goes.
+fn ends_below_c(task: &Task) -> bool {
+    below_c(task) && !cfg!(test)
+}
+
 fn belongs(task: &Task) -> bool {
     task.owner.is_some() && !task.free.load(Ordering::Acquire)
 }
@@ -613,7 +620,7 @@ fn take_alarm(task: &mut Task) {
 /// it is reported as every panic is (15.7). In a function that C called it ends
 /// the program.
 fn unwind_from(task: &mut Task, panic: Box<Record>) {
-    if below_c(task) {
+    if ends_below_c(task) {
         end_with(panic)
     }
     if behind(task) {
@@ -956,7 +963,7 @@ pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
     let code = record.panic.code.strip_prefix('P').and_then(|c| c.parse().ok()).unwrap_or(8);
     let Some(task) = task() else { return };
     // The cleanup it would end may have called the C that called this.
-    if waited && task.unwinding.is_none() && !task.paused.is_empty() && below_c(task) {
+    if waited && task.unwinding.is_none() && !task.paused.is_empty() && ends_below_c(task) {
         end_with(record)
     }
     let suppressed = behind(task) || task.unwinding.as_ref().is_some_and(|held| !held.takes());
@@ -2102,5 +2109,64 @@ mod tests {
         drop(inner.close());
         drop(inner);
         assert_eq!(Arc::strong_count(&outer), 1, "the copy keeps the outer one");
+    }
+}
+
+/// What the table of why a task stops (`tasks::stops::table`) does to the running
+/// task as a program would: its `recover`s, and the panics of their tasks.
+#[cfg(test)]
+pub(crate) mod table {
+    use super::*;
+
+    /// A panic told already, so that it prints nothing.
+    fn told() -> Box<Record> {
+        let (code, message, location) = (String::from("P0008"), String::new(), String::new());
+        let (data, context) = (Vec::new(), Vec::new());
+        let panic = Panic { code, name: None, message, data, given: false, location, context };
+        Box::new(Record { copy: true, ..Record::new(panic, String::new(), String::new()) })
+    }
+
+    /// It enters a `recover` that has tasks.
+    pub(crate) fn enters() -> Arc<Owner> {
+        tondo_rt_recover_enter();
+        owner_of_new().expect("the task runs a `recover`")
+    }
+
+    /// It starts to unwind a frame, whose cleanups run.
+    pub(crate) fn unwinds_frame() {
+        let task = task().expect("a task runs");
+        task.unwinding = Some(told());
+        crate::tasks::attend(true);
+        tondo_rt_unwind_hold();
+    }
+
+    /// A task of the `recover` of `owner` ends with a panic, as `deliver` says.
+    pub(crate) fn panics(owner: &Arc<Owner>) {
+        let mut state = owner.state();
+        let at = state.task.expect("a task runs the `recover`");
+        state.panic = Some(Box::new(Record { owner: Some(owner.clone()), ..*told() }));
+        unsafe { crate::tasks::alarm(at as *mut Task, state.within) };
+    }
+
+    /// Where it unwinds to: the `within` of a level, or a `recover`.
+    pub(crate) fn unwinds_to() -> Option<Result<usize, Arc<Owner>>> {
+        let record = task()?.unwinding.as_ref()?;
+        Some(record.deadline.ok_or_else(|| record.owner.clone().expect("a panic of a `recover`")))
+    }
+
+    /// Its `recover`s and unwindings are over.
+    pub(crate) fn over() {
+        let task = task().expect("a task runs");
+        if task.unwinding.take().is_some() {
+            crate::tasks::attend(false);
+        }
+        task.paused.clear();
+        for recovering in std::mem::take(&mut task.recovers) {
+            drop(recovering.owner.and_then(|owner| owner.close()));
+        }
+        if task.alarm.swap(false, Ordering::AcqRel) {
+            crate::tasks::attend(false);
+        }
+        task.ended_early = false;
     }
 }

@@ -82,6 +82,9 @@ pub(crate) use shares::*;
 mod cancel;
 pub(crate) use cancel::*;
 
+#[cfg(test)]
+mod stops;
+
 mod reload;
 pub(crate) use reload::*;
 
