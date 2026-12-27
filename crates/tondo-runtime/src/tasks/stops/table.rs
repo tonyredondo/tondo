@@ -183,7 +183,7 @@ fn caught(stack: &[Layer], reasons: &[Why], place: At, at: usize) -> Goes {
     if cut {
         return around.iter().rposition(cleanup).map_or(Goes::End, Goes::Defer);
     }
-    lands(around, &cancel, At::Brought, TODAY)
+    lands(around, &cancel, At::BroughtLast, TODAY)
 }
 
 /// Where the first of `reasons` that acts at `place` takes the task.

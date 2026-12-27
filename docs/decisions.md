@@ -22826,6 +22826,10 @@ with the `defer` registered.
   gave is lost. In the programs written for this there were 3 checks at most between
   an opening and its `defer`; and whoever waits for a cancelled loop whose every turn
   takes 10 ms waits 0.2 s, where 100 checks would be a second.
+- **Not where a `recover` stops the panic of a task of its.** The cancel ends the task
+  there at once, as nobody reads that `err`: what its block opened was closed by its
+  `defer`s on the way. A cancel alone no longer stops the task after a `receive()`
+  that gave its message, be it an `Int` or a `String`.
 - **Not while the program ends.** The first check stops the task there, as before:
   its cleanups have a time, which a loop with slow turns would use up, and the
   process takes with it what was open. A panic counts from its report, before the
