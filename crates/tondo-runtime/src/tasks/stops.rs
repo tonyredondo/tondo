@@ -372,6 +372,12 @@ impl Task {
         self.is_cut() || stop_for(&self.blocks.0, [Reason::Cancel], place, ending::begun()).is_some()
     }
 
+    /// Whether its cancel goes on from the `recover` that it has left, which stopped
+    /// the panic of a task of its: as after a call, and nothing counts that it asks.
+    pub(crate) fn cancel_goes_on(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire) && self.cancel_ends(Place::Brought)
+    }
+
     /// Whether its cancel takes it out of the block that it leaves: its cleanup has
     /// no time of its own that holds it, or something cut that short.
     pub(crate) fn cancel_leaves(&self) -> bool {

@@ -3,8 +3,8 @@
 // `TimedOut` (language 11.17): the task ends there. Before, the `within` gave
 // `err` and the task went on after it. With the panic of a task of a `recover`,
 // in a `defer` inside of it, the cancel ends the wait of the `defer`, and the
-// panic goes to its `recover`, which gives `err` (11.15): the task goes on from
-// there to its next wait. Before, it ended with the `recover`, which gave nothing.
+// panic goes to its `recover` (11.15), where the cancel goes on: the task ends
+// there, and nobody reads the panic, which is reported as suppressed (15.9).
 import std.console
 import std.tasks
 import std.time
@@ -79,12 +79,7 @@ fn recovers(ready: Sender[Unit]) {
             let _job = within limit { spawn fails(told) }
             failsToo(limit, go, ready)
         }
-    match done {
-        ok(_) => console.println("  not here: the recover gave no panic")
-        err(stopped) => console.println("  the recover gives {stopped.message}")
-    }
-    time.sleep(time.hours(1))
-    console.println("  not here: the task went on")
+    console.println("  not here: the recover gave {done.isErr()}")
 }
 
 fn main() {
@@ -106,5 +101,4 @@ fn main() {
 // expect-stdout: as it lets go of a job
 // expect-stdout:   it ends, with its cleanup
 // expect-stdout: with a panic of its recover's
-// expect-stdout:   the recover gives the job's
 // expect-stdout:   it ends, with its cleanup

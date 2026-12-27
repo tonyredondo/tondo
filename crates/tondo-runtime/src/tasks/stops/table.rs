@@ -3,7 +3,9 @@
 //! stack of up to four blocks, every set of up to three reasons, each there before
 //! the task asks or come while it waits, and every place that asks. Whatever it
 //! finds there, the function that asked returns and its caller asks once more, as
-//! compiled code does: a mark that the first left behind shows in the second.
+//! compiled code does: a mark that the first left behind shows in the second. Where
+//! the panic of a task of a `recover` takes it there, that one stops it as well, and
+//! says whether a cancel goes on. That of the task's own code is read, cancelled or not.
 //!
 //! What the runtime does another way is in `WAYS`, each with its name: the rule
 //! with all of them is what it does, and a mend takes its own out.
@@ -85,10 +87,7 @@ enum Goes {
 }
 
 /// What the runtime does another way than the rule.
-const WAYS: [&str; 2] = [
-    "a passed deadline does not keep a call that needs no wait from beginning",
-    "after a call the panic of a task of a `recover` goes before a cancel, which stops the task later",
-];
+const WAYS: [&str; 1] = ["a passed deadline does not keep a call that needs no wait from beginning"];
 const TODAY: u32 = (1 << WAYS.len()) - 1;
 
 fn cleanup(block: &Layer) -> bool {
@@ -115,8 +114,9 @@ fn rule(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
         // Whatever comes waits for the next check, once that `defer` is there.
         return Goes::On;
     }
-    // Compiled code asks for a panic first, and for a cancel if there was none.
-    let panic = if ways >> 1 & 1 != 0 && place != At::Release { panics_first(stack, reasons) } else { Goes::On };
+    // Compiled code asks for a panic first, and for a cancel if there was none: the
+    // cancel goes on from the `recover` (`caught`).
+    let panic = if place != At::Release { panics_first(stack, reasons) } else { Goes::On };
     if panic != Goes::On {
         return panic;
     }
@@ -159,6 +159,25 @@ fn again(stack: &[Layer], reasons: &[Why], place: At, first: Goes) -> Goes {
         },
         goes => goes,
     }
+}
+
+/// Where the task goes from the `recover` at `at`, which stops the panic of a task of
+/// its: a cancel that stops the task there, as after a call, goes on, and so does one
+/// that ended the wait, which had nothing to give. A deadline waits for the next wait.
+fn caught(stack: &[Layer], reasons: &[Why], place: At, at: usize) -> Goes {
+    let cancel: Vec<Why> = reasons.iter().copied().filter(|reason| matches!(reason, Cancel | End)).collect();
+    let around = &stack[..at];
+    let cut = match place {
+        At::WaitBrings | At::WaitGives => lands(stack, &cancel, place, TODAY) != Goes::On,
+        At::Release => !drops(stack) && lands(stack, &cancel, place, TODAY) != Goes::On,
+        // That wait cancels the task that made it.
+        At::Nothing => true,
+        _ => false,
+    };
+    if cut {
+        return around.iter().rposition(cleanup).map_or(Goes::End, Goes::Defer);
+    }
+    lands(around, &cancel, At::Brought, TODAY)
 }
 
 /// Where the first of `reasons` that acts at `place` takes the task.
@@ -354,9 +373,41 @@ unsafe extern "C" fn job(_: *mut u8) {
     }
 }
 
+/// The task enters a block, a `within` of so many hours; the owner of a `recover`'s tasks.
+fn enters(block: &Layer, hours: i64) -> Option<Arc<crate::panics::Owner>> {
+    match block {
+        Within => crate::contexts::tondo_rt_within_enter(hours * 3_600_000_000_000),
+        Recover => return Some(table::enters()),
+        Defer => defer_starts(),
+        Unwinding => {
+            table::unwinds_frame();
+            defer_starts();
+        }
+        C => me().blocks.enter(super::Block::C),
+    }
+    None
+}
+
+/// Whether the `recover` inside of `stack` gives the panic of the task's own code, which
+/// is cancelled, and by a wait that it cut in a `defer` which ran as it unwound.
+fn reads_its_own(stack: &[Layer], cut: bool) -> bool {
+    stack.iter().for_each(|block| drop(enters(block, 100)));
+    enters(&Recover, 0);
+    Brings { task: current() as usize, reason: Some(Cancel), owners: Vec::new(), levels: Vec::new() }.bring();
+    table::panics_itself();
+    if cut {
+        me().is_cut_short();
+    }
+    stops_at_its_recover(&[]);
+    let read = crate::panics::tondo_rt_recover_unread() == 0 && me().caught.take().is_some();
+    leaves();
+    read
+}
+
 /// Runs a case with the runtime's own functions, as compiled code calls them: where
-/// the task goes, and where its caller finds that it goes.
-fn today(case: &Case) -> (Goes, Goes) {
+/// the task goes, where its caller finds that it goes, and from a `recover` that this
+/// takes it to, where that one lets it go on.
+fn today(case: &Case) -> (Goes, Goes, Option<Goes>) {
     let &Case { stack, ref before, during, early, place } = case;
     let (mut owners, mut levels) = (Vec::new(), Vec::new());
     for (at, block) in stack.iter().enumerate() {
@@ -364,20 +415,13 @@ fn today(case: &Case) -> (Goes, Goes) {
             Within => {
                 // Those that pass, in their order; the others, long after.
                 let order = before.iter().copied().chain(during).position(|reason| reason == Deadline(at));
-                let hours = order.map_or(100, |order| order as i64 + 1);
-                crate::contexts::tondo_rt_within_enter(hours * 3_600_000_000_000);
+                enters(block, order.map_or(100, |order| order as i64 + 1));
                 levels.push(at);
                 if early && before.contains(&Deadline(at)) {
                     passes(me(), levels.len() - 1);
                 }
             }
-            Recover => owners.push((at, table::enters())),
-            Defer => defer_starts(),
-            Unwinding => {
-                table::unwinds_frame();
-                defer_starts();
-            }
-            C => me().blocks.enter(super::Block::C),
+            _ => owners.extend(enters(block, 0).map(|owner| (at, owner))),
         }
     }
     let task = current() as usize;
@@ -486,8 +530,34 @@ fn today(case: &Case) -> (Goes, Goes) {
         tondo_rt_cancel_return();
     }
     let again = finds(brought());
+    let stopped = match again {
+        Goes::To(at) if stack[at] == Recover => {
+            stops_at_its_recover(&stack[at + 1..]);
+            let unread = crate::panics::tondo_rt_recover_unread() == 1;
+            assert_eq!(unread, tondo_rt_cancelled_in_wait() == 1 && me().caught.is_none(), "{stack:?}");
+            Some(if unread { stack[..at].iter().rposition(cleanup).map_or(Goes::End, Goes::Defer) } else { Goes::On })
+        }
+        _ => None,
+    };
     leaves();
-    (goes, again)
+    (goes, again, stopped)
+}
+
+/// What unwinds passes the blocks `inside` of its `recover`, which then stops it, each
+/// with what compiled code calls there.
+fn stops_at_its_recover(inside: &[Layer]) {
+    use crate::panics::*;
+    for block in inside.iter().rev() {
+        tondo_rt_unwind_hold();
+        let stops = match block {
+            Within => tondo_rt_within_catch(),
+            _ => tondo_rt_recover_catch(),
+        };
+        assert_eq!(stops, 0, "a {block:?} stops what is not its own");
+        tondo_rt_unwind_resume();
+    }
+    tondo_rt_unwind_hold();
+    assert_eq!(tondo_rt_recover_catch(), 1, "its `recover` does not stop it");
 }
 
 /// The task is as it was before the case.
@@ -567,21 +637,31 @@ unsafe extern "C" fn compares() -> i32 {
                     if case.early {
                         order.sort();
                     }
-                    let (goes, after) = today(&case);
+                    let (goes, after, stopped) = today(&case);
                     total += 1;
                     let said = rule(&stack, &order, place, TODAY);
                     let then = again(&stack, &order, place, said);
-                    if (goes, after) != (said, then) {
+                    let from = match then {
+                        Goes::To(at) if stack[at] == Recover => Some(caught(&stack, &order, place, at)),
+                        _ => None,
+                    };
+                    if (goes, after, stopped) != (said, then, from) {
                         let Case { before, during, early, .. } = &case;
                         wrong.push(format!(
                             "{stack:?} at {place:?}, before {before:?}, during {during:?}, early {early}: \
-                             the runtime {goes:?} and then {after:?}, the rule {said:?} and then {then:?}"
+                             the runtime {goes:?}, then {after:?} and {stopped:?}, the rule {said:?}, then {then:?} and {from:?}"
                         ));
                     }
                     // A way that no case tells is one the runtime has no more.
                     for (at, told) in told.iter_mut().enumerate() {
                         *told += usize::from(rule(&stack, &order, place, TODAY & !(1 << at)) != goes);
                     }
+                }
+            }
+            for cut in [false, true] {
+                total += 1;
+                if !reads_its_own(&stack, cut) {
+                    wrong.push(format!("its own panic in a `recover` in {stack:?}, cut {cut}: nobody reads it"));
                 }
             }
         }

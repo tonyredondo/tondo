@@ -3852,6 +3852,7 @@ fn runtime_keeps(std: &crate::hir::StdFn) -> bool {
         | StdFn::RecoverEnd
         | StdFn::RecoverLeave
         | StdFn::RecoverCatch
+        | StdFn::RecoverUnread
         | StdFn::UnwindHold
         | StdFn::UnwindResume
         | StdFn::DeferEnd

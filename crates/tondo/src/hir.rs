@@ -1192,11 +1192,13 @@ pub enum StdFn {
     ContextField(u32, u32),
     /// A `recover` block starts, ends as code does (true when a task of it
     /// ended with a panic), ends another way, and stops the panic that
-    /// unwinds to it (15.9).
+    /// unwinds to it; and then, whether a cancel goes on from there, as nobody
+    /// reads the panic (15.9).
     RecoverEnter,
     RecoverEnd,
     RecoverLeave,
     RecoverCatch,
+    RecoverUnread,
     /// The cleanups of a frame a panic unwinds start and end (15.9).
     UnwindHold,
     UnwindResume,

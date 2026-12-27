@@ -55,6 +55,7 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
     let level = crate::driver::level();
     // Each function on its own, on every core.
     let lower_all = |waits: Option<&Waits>, recovering: bool, held: crate::verify::Holders| -> Vec<Body> {
+        let asked = |index: usize| waits.is_some_and(|waits| waits.functions[index] != Stops::Never);
         let restart = |index: usize, f: &hir::Function| (live && !f.test).then_some(hir::FnId(index as u32));
         let indices: Vec<usize> = (0..program.functions.len()).collect();
         crate::parallel::map(&indices, 1, |&i| {
@@ -67,6 +68,7 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
                 functions,
                 debug,
                 waits,
+                asked(i),
                 live,
                 restart(i, f),
                 recovering,
@@ -382,6 +384,7 @@ pub(crate) fn may_panic(types: &Types, place_ty: &dyn Fn(&Place) -> Ty, statemen
                             | hir::StdFn::RecoverEnd
                             | hir::StdFn::RecoverLeave
                             | hir::StdFn::RecoverCatch
+                            | hir::StdFn::RecoverUnread
                             | hir::StdFn::UnwindHold
                             | hir::StdFn::PanicHeld
                             | hir::StdFn::UnwindResume
@@ -697,7 +700,10 @@ impl Waits {
 /// Which functions may wait and end early when their task is cancelled
 /// (11.15): those that use such an operation, call a function value, or
 /// call a function that may. One that only gives something out, or lets go of
-/// a task or a process it waits for, stops its caller where that wait was cut.
+/// a task or a process it waits for, stops its caller where that wait was cut,
+/// and so does one with a `recover` that may have tasks, from which a cancel goes on
+/// past their panic (15.9): it or one that it calls starts some, and so may what C
+/// calls.
 /// In a live build, a frame of older code may be within a limit that the new
 /// code no longer enters, and calls the new code: its spawns may wait for a
 /// place as if the new code entered one.
@@ -731,6 +737,8 @@ fn waiting(
         displays: HashMap::new(),
     };
     let mut calls = vec![Vec::new(); bodies.len()];
+    // Those with a `recover`, and those that may start a task of one around them.
+    let (mut catches, mut starts) = (vec![false; bodies.len()], vec![live; bodies.len()]);
     for (index, body) in bodies.iter().enumerate() {
         let place_ty = |place: &Place| body.place_ty(types, place);
         let mut statements = body.blocks.iter().flat_map(|b| &b.stmts);
@@ -742,6 +750,12 @@ fn waiting(
             _ => None,
         });
         for rvalue in rvalues {
+            catches[index] |= matches!(rvalue, Rvalue::Call(hir::Callee::Std(hir::StdFn::RecoverCatch), _));
+            starts[index] |= match rvalue {
+                Rvalue::Spawn(_, _, detached) => !detached,
+                Rvalue::Call(hir::Callee::Extern(_), _) => waits.tasks,
+                _ => false,
+            };
             let stops = match rvalue {
                 Rvalue::Call(hir::Callee::Fn(id), _) => {
                     calls[index].push(id.0 as usize);
@@ -768,7 +782,13 @@ fn waiting(
     loop {
         let mut changed = false;
         for (index, calls) in calls.iter().enumerate() {
-            let of_calls = calls.iter().map(|&c| waits.functions[c]).max().unwrap_or(Stops::Never);
+            let mut of_calls = calls.iter().map(|&c| waits.functions[c]).max().unwrap_or(Stops::Never);
+            if !starts[index] && calls.iter().any(|&c| starts[c]) {
+                (starts[index], changed) = (true, true);
+            }
+            if starts[index] && catches[index] {
+                of_calls = of_calls.max(Stops::WhenCut);
+            }
             if of_calls > waits.functions[index] {
                 waits.functions[index] = of_calls;
                 changed = true;
@@ -911,6 +931,8 @@ struct Builder<'a> {
     /// Which functions may wait, once known; `None` lowers without
     /// cancellation points.
     waits: Option<&'a Waits>,
+    /// Whether its callers ask if a cancel ended it.
+    asked: bool,
     /// The end of the statement being lowered, or of the last one of a block
     /// that ends: where a task waits for what a release lets go of.
     ending: Span,
@@ -999,6 +1021,7 @@ fn lower_function(
     functions: &[hir::Function],
     debug: bool,
     waits: Option<&Waits>,
+    asked: bool,
     live: bool,
     restart: Option<hir::FnId>,
     recovering: bool,
@@ -1035,6 +1058,7 @@ fn lower_function(
         loops: Vec::new(),
         ret: None,
         waits,
+        asked,
         ending: Span::new(function.span.end, function.span.end),
         cleaning: 0,
         waited: 0,
@@ -1832,6 +1856,18 @@ impl Builder<'_> {
         self.std_call(hir::StdFn::UnwindResume, Span::default());
         self.goto(outer);
         self.switch_to(stop);
+        // Nobody reads the panic of a task of the block where a cancel stops the
+        // task that runs it (15.9). Without callers that ask it has none (`waiting`).
+        if matches!(catch_kind, Catch::Recover(_)) && self.asked && self.cleaning == 0 {
+            self.waited += 1;
+            let call = Rvalue::Call(hir::Callee::Std(hir::StdFn::RecoverUnread), Vec::new());
+            let unread = self.temp(Ty::BOOL, call, e.span);
+            let (cancelled, read) = (self.new_block(), self.new_block());
+            self.terminate(Terminator::Branch(unread, cancelled, read));
+            self.switch_to(cancelled);
+            self.cancel_return(e.span);
+            self.switch_to(read);
+        }
         self.in_frame(|b| {
             // Making it waits for nothing, and the block ran: no way goes
             // back from here to run it again.

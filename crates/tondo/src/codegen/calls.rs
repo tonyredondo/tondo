@@ -230,6 +230,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             Callee::Std(StdFn::RecoverEnd) => self.e.call_rt(Rt::RecoverEnd, &[]),
             Callee::Std(StdFn::RecoverLeave) => self.e.call_rt(Rt::RecoverLeave, &[]),
             Callee::Std(StdFn::RecoverCatch) => self.e.call_rt(Rt::RecoverCatch, &[]),
+            Callee::Std(StdFn::RecoverUnread) => self.e.call_rt(Rt::RecoverUnread, &[]),
             Callee::Std(StdFn::WithinEnter) => self.e.call_rt(Rt::WithinEnter, &values),
             Callee::Std(StdFn::SpawnDetached) => self.e.call_rt(Rt::SpawnDetached, &[]),
             Callee::Std(StdFn::WithinLeave) => self.e.call_rt(Rt::WithinLeave, &[]),

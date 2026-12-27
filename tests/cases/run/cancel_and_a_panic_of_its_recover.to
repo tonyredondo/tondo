@@ -1,0 +1,237 @@
+// The panic of a task of a `recover` and a cancel of the task that runs it are both
+// there as a call returns. The panic stops at the `recover` all the same, reported as
+// suppressed, and the cancel goes on from there (language 15.9). Before, the `recover`
+// gave `err` and the task went on to its next wait, or not, by what the call was and
+// gave. A passed limit around the `recover` waits for the next wait, and a panic of the
+// task's own code is its `recover`'s, cancelled or not.
+import std.console
+import std.ffi
+import std.sync
+import std.tasks
+import std.time
+
+/// What `main` waits for before it cancels the task, or not, and whether the `recover`
+/// has the panic of its job.
+type Told = {
+    ready: sync.Barrier
+    there: sync.Atomic[Bool]
+}
+
+fn fails() {
+    panic("the job's")
+}
+
+/// Once somebody has waited for the job, the `recover` has its panic.
+fn watches(job: Join[Unit], told: Told) {
+    _ = recover { job.wait() }
+    told.there.store(true)
+    _ = told.ready.wait()
+}
+
+/// Until the task is told to stop and `there` says that the panic came, in a time of its
+/// own, as a `defer` that calls it has. It looks at a pace, so that one worker does the
+/// rest too.
+fn untilTold(there: sync.Atomic[Bool]) {
+    _ =
+        within time.minutes(5) {
+            for not there.load() or not tasks.cancelled() {
+                time.sleep(time.milliseconds(1))
+            }
+        }
+}
+
+/// Starts the job, and goes on once its panic is there and the task is told to stop; in a
+/// `defer`, which does it whole whenever either comes. Who watches is no task of the
+/// `recover`.
+fn failsPast(told: Told) {
+    defer {
+        let job = spawn fails()
+        spawn detached watches(job, told)
+        untilTold(told.there)
+    }
+}
+
+fn receives[T: Send](told: Told, value: T) {
+    defer console.println("  it ends")
+    let (gives, given) = channel[T](1)
+    gives.send(value)
+    let done =
+        recover {
+            failsPast(told)
+            _ = given.receive()
+            console.println("  not here: the block went on")
+        }
+    console.println("  not here: the recover gave {done.isErr()}")
+}
+
+/// Waits only for less than nothing.
+fn computes(n: Int): String {
+    if n < 0 {
+        time.sleep(time.milliseconds(1))
+    }
+    "it gives {n}"
+}
+
+fn calls(told: Told) {
+    defer console.println("  it ends")
+    let done =
+        recover {
+            failsPast(told)
+            _ = computes(1)
+            time.sleep(time.hours(1))
+            console.println("  not here: the block went on")
+        }
+    console.println("  not here: the recover gave {done.isErr()}")
+}
+
+/// Nothing in its loop asks for a cancel, so it is the panic that takes it out.
+fn neverWaits(told: Told) {
+    defer console.println("  it ends")
+    let done =
+        recover {
+            failsPast(told)
+            var sum = 0
+            for {
+                sum = (sum + (Int.parse("7") ?? 1)) % 1000
+            }
+        }
+    console.println("  not here: the recover gave {done.isErr()}")
+}
+
+extern fn bsearch(
+    key: Pointer[ffi.Void],
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+): Pointer[ffi.Void]?
+
+unsafe fn compares(key: Pointer[ffi.Void], _element: Pointer[ffi.Void]): ffi.CInt {
+    failsPast(ffi.fromContext[Told](key))
+    0
+}
+
+/// Only what C calls starts a task here, which this `recover` has. Its caller must not
+/// go on with what a function that ended gives: no map at all.
+fn asksC(key: Pointer[ffi.Void], element: Pointer[Int]): Map[String, Int] {
+    let done =
+        recover {
+            unsafe {
+                _ = bsearch(key, element, 1u64, 8u64, compares)
+            }
+            ["a": 1]
+        }
+    done ?? ["b": 2]
+}
+
+fn callsC(told: Told) {
+    defer console.println("  it ends")
+    unsafe {
+        let key = ffi.context(told)
+        defer ffi.freeContext[Told](key)
+        let element = ffi.allocate[Int](1)
+        defer ffi.free(element)
+        let given = asksC(key, element)
+        console.println("  not here: a map of {given.length()}")
+    }
+}
+
+/// Goes on once the cancel came; in a `defer`, which does it whole whenever that comes.
+fn waitsPast(told: Told) {
+    told.there.store(true)
+    _ = told.ready.wait()
+    untilTold(told.there)
+}
+
+/// The cancel comes as the panic unwinds, before its `recover` has it.
+fn panics(told: Told) {
+    defer console.println("  it ends")
+    let done =
+        recover {
+            defer waitsPast(told)
+            Int.parse("none") ?? panic("its own")
+        }
+    match done {
+        ok(_) => console.println("  not here: the recover gave no panic")
+        err(stopped) => console.println("  the recover gives {stopped.message}")
+    }
+    time.sleep(time.hours(1))
+    console.println("  not here: the task went on")
+}
+
+/// The cancel ends a wait of the `defer` that runs as the panic unwinds.
+fn panicsAndIsCut(told: Told) {
+    defer console.println("  it ends")
+    let done =
+        recover {
+            defer {
+                _ = told.ready.wait()
+                time.sleep(time.hours(1))
+                console.println("  not here: the defer went on")
+            }
+            Int.parse("none") ?? panic("its own")
+        }
+    match done {
+        ok(_) => console.println("  not here: the recover gave no panic")
+        err(stopped) => console.println("  the recover gives {stopped.message}")
+    }
+    time.sleep(time.hours(1))
+    console.println("  not here: the task went on")
+}
+
+fn hasALimit(told: Told) {
+    let (gives, given) = channel[Int](1)
+    gives.send(7)
+    let limited =
+        within time.milliseconds(1) {
+            let done =
+                recover {
+                    failsPast(told)
+                    _ = given.receive()
+                    console.println("  not here: the block went on")
+                }
+            console.println("  the recover gives {done.isErr()}")
+            time.sleep(time.hours(1))
+            console.println("  not here: the within went on")
+        }
+    console.println("  the within gives {limited.isErr()}")
+}
+
+fn both(what: String, runs: fn(Told), cancels: Bool) {
+    console.println(what)
+    let ready = sync.Barrier(2)
+    let task = spawn runs(Told { ready, there: sync.Atomic(false) })
+    _ = ready.wait()
+    if cancels { task.cancel() } else { task.wait() }
+}
+
+fn main() {
+    both("a call that gives an Int", told => receives(told, 7), true)
+    both("a call that gives a String", told => receives(told, "seven"), true)
+    both("a call of the program's", calls, true)
+    both("a loop that never waits", neverWaits, true)
+    both("a call that C makes", callsC, true)
+    both("a panic of its own", panics, true)
+    both("a panic of its own, whose defer is cut", panicsAndIsCut, true)
+    both("a limit that passed", hasALimit, false)
+}
+
+// expect-stdout: a call that gives an Int
+// expect-stdout:   it ends
+// expect-stdout: a call that gives a String
+// expect-stdout:   it ends
+// expect-stdout: a call of the program's
+// expect-stdout:   it ends
+// expect-stdout: a loop that never waits
+// expect-stdout:   it ends
+// expect-stdout: a call that C makes
+// expect-stdout:   it ends
+// expect-stdout: a panic of its own
+// expect-stdout:   the recover gives its own
+// expect-stdout:   it ends
+// expect-stdout: a panic of its own, whose defer is cut
+// expect-stdout:   the recover gives its own
+// expect-stdout:   it ends
+// expect-stdout: a limit that passed
+// expect-stdout:   the recover gives true
+// expect-stdout:   the within gives true

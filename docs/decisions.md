@@ -22716,7 +22716,7 @@ others went on without it.
 - **The rule is written twice.** `tasks/stops/table.rs` has it from the
   specification, apart from the runtime, and compares the two over every stack of up
   to four blocks, with up to three reasons, there before or come during the wait, at
-  ten places: 92,135 cases, a second. What the runtime does another way has a name
+  ten places: 117,112 cases, a second. What the runtime does another way has a name
   there, and a mend takes it out.
 
 Of the answers to one question, one changed with this. In a cleanup of an
@@ -22731,22 +22731,30 @@ What a task does next changed where a cancel comes beside another reason.
   lets go of its job, ends there: it is a cancel and no `TimedOut` (11.17). The
   mark of the limit was still there after the cancel's return, so the `within`
   gave `err(TimedOut)` and the task went on after it to its next wait.
-- A cancel that comes beside the panic of a task of a `recover`, where a `defer`
-  inside of it waits, ends that wait, and the panic then goes to its `recover`,
-  which gives `err`. The task goes on from there to its next wait, where the cancel
-  stops it. It ended with the `recover`, and the panic was reported as one
-  suppressed.
+- A cancel that comes beside the panic of a task of a `recover` goes on from that
+  `recover`, whichever of the two a check finds first. A check after a call of the
+  runtime's asks for a panic first, unless the call gave something to release, and one
+  after a call of the program's own function is only of what that function unwinds
+  from. So with both there, `receive()` of an `Int` had the `recover` give `err`, and
+  the task went on to its next wait; that of a `String` ended it; and a call of a
+  function did one or the other, as a release build made it part of its caller or not.
+  The panic now goes up to its `recover` as before, and stops there; if the cancel stops
+  the task there, as it would after a call, the panic is reported as suppressed and the
+  task ends (15.9).
 
-The first is as the language says. On the second its sections pull apart. In a `defer`
-that panic does what a cancel does, and goes on when the `defer` ends (11.15), which is
-what the runtime does now; and nobody reads the `err` of a `recover` whose task is
-cancelled (15.9), which is what it did. Outside of a cleanup it was already so after a call of
-the runtime's that gives nothing to release: compiled code asks there for a panic
-first, and for a cancel if there was none, so the panic goes first and the cancel
-stops the task later. After one that gives something to release, and after a call of
-the program's own function, that check starts no panic of another task, and the
-cancel goes first. The table has it by its name among what the runtime does another
-way than the rule.
+  A passed limit is no cancel there: the `err` is read, and the block of a `within`
+  around the `recover` ends at its next wait. A panic of the task's own code is read
+  too, even where the cancel ended a wait of a `defer` that ran as it unwound: a server
+  tells of its handler's panic so, though the client left. The compiler asks after the
+  `recover` stopped a panic, on that way alone, and what it asks decides by itself, so
+  where the compiler does not ask, as in a cleanup, the `err` is read. The callers of a
+  function whose `recover` may have tasks ask whether a cancel went on from it, one
+  instruction for each call that ends well. It may have some where it, a function that
+  it calls or C, which may call the program's, starts them. Those of any other ask
+  nothing more. Refused: to hold the panic
+  back at the check, for the cancel. A loop that calls and never waits asks for no
+  cancel, and never ended.
+  `cancel_and_a_panic_of_its_recover.to` holds them, and the table asks the `recover`.
 
 A third is a mend beside them. In a `defer`, `tasks.checkpoint()` stopped a task
 whose limit was over, and not one that was cancelled. The language has a passed

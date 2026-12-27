@@ -1700,9 +1700,9 @@ impl Way {
 
 /// Where each block starts, by `Way`; none for a block no way reaches. The
 /// way a check takes when it finds a panic, or a cancellation, the way a
-/// spawn takes when it gave no join, and the way a `recover`'s end takes
-/// when a task of it panicked, are cleanups, up to the `recover` or
-/// `within` that stops it.
+/// spawn takes when it gave no join, the way a `recover`'s end takes when a
+/// task of it panicked, and the way a cancel takes from its catch, are
+/// cleanups, up to the `recover` or `within` that stops it.
 fn cleanups(body: &Body) -> Vec<Option<Way>> {
     let count = body.blocks.len();
     let mut entry: Vec<Option<Way>> = vec![None; count];
@@ -1740,7 +1740,10 @@ fn cleanups(body: &Body) -> Vec<Option<Way>> {
                         && (cancelled.contains(&read.local)
                             || restarts.contains(&read.local) && matches!(constant, Const::Int(1, _)))
                 }
-                Rvalue::Call(crate::hir::Callee::Std(crate::hir::StdFn::RecoverEnd), _) => true,
+                Rvalue::Call(
+                    crate::hir::Callee::Std(crate::hir::StdFn::RecoverEnd | crate::hir::StdFn::RecoverUnread),
+                    _,
+                ) => true,
                 _ => false,
             };
             (asks && tested == condition).then_some(*unwind)

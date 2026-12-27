@@ -135,7 +135,7 @@ const NOTHING: &[(&str, &str)] = &[
          contexts_capture defer_end defer_pop defer_push defers_ran diagnostics_stack error_number \
          labels_push labels_restore panic panic_bool panic_code panic_float panic_int panic_name \
          panic_report panic_restage panic_text panic_unwind panic_values panic_values_unwind recover_catch \
-         recover_end recover_enter recover_leave spawn_detached sync_value tasks_checkpoint \
+         recover_end recover_enter recover_leave recover_unread spawn_detached sync_value tasks_checkpoint \
          unwind_hold unwind_pass unwind_resume unwind_return unwinding_own view_left within_catch \
          within_leave",
     ),

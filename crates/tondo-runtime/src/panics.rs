@@ -1439,6 +1439,7 @@ pub extern "C" fn tondo_rt_recover_catch() -> u8 {
         pauses(task, held);
     } else {
         task.caught = goes_again(task).flatten();
+        let read = read && !unread(task);
         if let Some(unheard) = task.caught.as_ref().and_then(|panic| panic.unheard.as_ref()) {
             match read {
                 true => unheard.heard(),
@@ -1459,6 +1460,26 @@ pub extern "C" fn tondo_rt_recover_catch() -> u8 {
         end_with(panic.expect("a panic that passes").goes_on())
     }
     u8::from(!passes)
+}
+
+/// Whether nobody reads the panic that a `recover` of the task has stopped: that of
+/// a task of the block, where a cancel of the one that runs it goes on (15.9). One of
+/// the task's own code is read, cancelled or not.
+fn unread(task: &Task) -> bool {
+    task.caught.as_ref().is_some_and(|panic| panic.owner.is_some()) && task.cancel_goes_on()
+}
+
+/// Asked after a `recover` stopped a panic, before its `err` is made: 1 where nobody
+/// reads it, which is then reported as suppressed, and the cancel goes on from here.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_recover_unread() -> u8 {
+    let Some(task) = task().filter(|task| unread(task)) else { return 0 };
+    task.is_cut_short();
+    // A copy was told where its panic went.
+    if let Some(panic) = task.caught.take().filter(|panic| !panic.copy) {
+        panic.stops_unread();
+    }
+    1
 }
 
 /// Where a `within` stops what unwinds to it: 1 for its own deadline; 0
@@ -2082,10 +2103,14 @@ pub(crate) mod table {
 
     /// It starts to unwind a frame, whose cleanups run.
     pub(crate) fn unwinds_frame() {
-        let task = task().expect("a task runs");
-        task.unwinding = Some(told());
-        crate::tasks::attend(true);
+        panics_itself();
         tondo_rt_unwind_hold();
+    }
+
+    /// Its own code panics.
+    pub(crate) fn panics_itself() {
+        task().expect("a task runs").unwinding = Some(told());
+        crate::tasks::attend(true);
     }
 
     /// A task of the `recover` of `owner` ends with a panic, as `deliver` says.
