@@ -1293,6 +1293,12 @@ fn closed() -> std::io::Error {
     ErrorKind::NotConnected.into()
 }
 
+/// Whether an operation was not made, rather than failed: it would have to
+/// wait, or a cancel or a deadline cut its wait.
+fn unmade(error: &std::io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
+}
+
 /// `file.lock()`, which may wait for another process for good: the end of the
 /// program does not take it for a write to a disk meanwhile.
 pub(crate) fn lock_file(stream: *mut StreamObject, shared: bool) -> std::io::Result<bool> {
@@ -1374,20 +1380,22 @@ impl StreamState {
 
     /// Keeps the failure of a console write for the next `flush`. One that would
     /// have waited, as for a pipe that is full, is made again once the pipe takes
-    /// more (`ready`): nothing failed.
+    /// more (`ready`): nothing failed. Nor did it where a cancel or a deadline
+    /// cut that wait (`cut`): the task stops, and the output is as it was.
     fn fails(&mut self, done: std::io::Result<()>) {
         if let Err(error) = done
-            && error.kind() != ErrorKind::WouldBlock
+            && !unmade(&error)
         {
             self.failed.get_or_insert(error.kind());
         }
     }
 
     /// Delivers what a console stream holds, and gives the first failure since
-    /// the last time, which stays for the flush that is made again after a wait.
+    /// the last time, which stays for the flush that is made again after a wait,
+    /// and for the next one where this one's wait was cut.
     fn delivered(&mut self) -> std::io::Result<()> {
         let flushed = self.flush();
-        if flushed.as_ref().is_err_and(|error| error.kind() == ErrorKind::WouldBlock) {
+        if flushed.as_ref().is_err_and(unmade) {
             return flushed;
         }
         self.failed.take().map_or(flushed, |kind| Err(kind.into()))

@@ -18187,6 +18187,12 @@ its deadline has passed: a deadline counts as a wait expires. A task
 cancelled before it calls a read whose bytes are already there still takes
 them and stops as it returns, which 11.15 allows of any call that may wait.
 
+A `print` cut so is no failure of the console's output (`StreamState::fails`).
+A `print` gives nobody its failure, which waits for `console.flush()` or for the
+end of the program, whose status is then 1. The output is as it was, and the task
+that would have printed stops there. A `flush` that is cut leaves the failure
+that waits to the next one, as nobody would hear it from a task that stops.
+
 - A look at the deadline before each host reads was not taken: each host
   would have to do it, and the lines another task read ahead would still go.
 - Giving the bytes back to the stream after the read was not taken: they may

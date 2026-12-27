@@ -1,0 +1,66 @@
+// What a task did not print, as a cancel or a deadline cut its wait for room
+// in the console's output (11.15), is no failure of that output: neither
+// `console.flush()` nor the program's end says so. One that the output gave,
+// as a pipe whose reader closed, is still said, also after a print cut short.
+import std.console
+import std.io
+import std.sync
+import std.time
+
+/// The pipe takes the first, and has no room for the second.
+fn prints(done: sync.Atomic[Int]) {
+    console.print("one ")
+    _ = done.add(1)
+    console.print("two ")
+    _ = done.add(1)
+}
+
+/// Cancels a task that prints once the pipe is full, and says how many of its
+/// prints were made.
+fn cut(): Int {
+    let done = sync.Atomic(0)
+    let job = spawn prints(done)
+    for done.load() == 0 {
+        time.sleep(time.milliseconds(1))
+    }
+    job.cancel()
+    done.load()
+}
+
+fn flushed(): String {
+    match console.flush() {
+        ok(_) => "ok"
+        err(why) => "{why}"
+    }
+}
+
+fn main(): !io.IoError {
+    let own = console.stdout()
+    let (writer, reader) = io.pipe(4)
+    console.setOutput(writer)
+
+    own.writeLine("cancelled: {cut()} printed, flush {flushed()}")?
+    let passed = within time.milliseconds(5) { console.print("late") }
+    own.writeLine("a deadline: {passed.isErr()}, flush {flushed()}")?
+    let text = String.fromBytes(reader.read(16)? ?? []) ?? "?"
+    own.writeLine("the pipe has '{text}'")?
+
+    console.print("full")
+    let again = within time.milliseconds(5) { console.print("late") }
+    reader.close()?
+    console.print("lost")
+    own.writeLine(
+        "cut {again.isErr()}, then its reader closed: flush {flushed()}, then {flushed()}",
+    )?
+
+    // The program ends with a print cut short that no flush was asked about.
+    let (last, _open) = io.pipe(4)
+    console.setOutput(last)
+    own.writeLine("at the end: {cut()} printed")?
+}
+
+// expect-stdout: cancelled: 1 printed, flush ok
+// expect-stdout: a deadline: true, flush ok
+// expect-stdout: the pipe has 'one '
+// expect-stdout: cut true, then its reader closed: flush closed, then ok
+// expect-stdout: at the end: 1 printed
