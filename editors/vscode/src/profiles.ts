@@ -8,6 +8,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { temporaryFile } from './binary';
 import { exec, programFor, settings } from './cli';
 import { execution } from './process';
 import { hotLines, share } from './report';
@@ -154,7 +155,7 @@ export function registerProfiles(context: vscode.ExtensionContext, output: vscod
       }
       await vscode.workspace.saveAll(false);
       const { program, cwd } = await programFor(file);
-      const profile = path.join(os.tmpdir(), `tondo-profile-${process.pid}-${Date.now()}.pprof`);
+      const profile = await temporaryFile('program.pprof');
       const run = settings('run', file);
       const kind = vscode.workspace.getConfiguration('tondo').get<string>('profile.kind', 'cpu');
       const profiled = execution(['profile', `--${kind}`, '--output', profile, '--', program, ...run.args], { cwd, env: run.env });

@@ -3,6 +3,7 @@
 
 import * as vscode from 'vscode';
 import { Executable, LanguageClient, LanguageClientOptions } from 'vscode-languageclient/node';
+import { removeTemporaryFiles } from './binary';
 import { exec } from './cli';
 import { registerDebugging } from './debugging';
 import { registerLive } from './live';
@@ -110,7 +111,7 @@ function range(of: Place['range']): vscode.Range {
 }
 
 export async function deactivate(): Promise<void> {
-  await client?.stop();
+  await Promise.allSettled([client?.stop(), removeTemporaryFiles()]);
 }
 
 /** Says so when the `tondo` found is older than this extension. */

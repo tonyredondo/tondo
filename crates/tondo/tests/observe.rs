@@ -7898,7 +7898,11 @@ fn lldb_stops_at_a_line_and_shows_the_bindings() {
     assert!(status.unwrap().success());
     let plugin = common::command(tondo).args(["dump", "plugin", "lldb"]).env("XDG_CACHE_HOME", &dir).output().unwrap();
     let load = String::from_utf8_lossy(&plugin.stdout).trim().to_string();
+    // Nothing of the program's values stays in the temporary directory.
+    let temporary = dir.join("temporary");
+    std::fs::create_dir(&temporary).unwrap();
     let ran = common::command("lldb")
+        .env("TMPDIR", &temporary)
         .args(["--batch", "-o", &load, "-o", "breakpoint set --file app.to --line 2", "-o", "run", "-o", "bt"])
         .args(["-o", "tondo locals", "-o", "up", "-o", "tondo print 3 * 2", "-o", "tondo task 1", "--", "./app"])
         .current_dir(&dir)
@@ -7919,6 +7923,9 @@ fn lldb_stops_at_a_line_and_shows_the_bindings() {
     assert!(shown.contains("3 * 2 = 6"), "{shown}");
     // The frame above is at its call, and not at the line after it.
     assert!(shown.contains("task 1 (main) runs at app.to:7 in main"), "{shown}");
+    let left = std::fs::read_dir(&temporary).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let left: Vec<_> = left.filter(|name| name.contains("lldb-")).collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// A program that watches files and profiles itself, whose watch and

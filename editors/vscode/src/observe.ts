@@ -7,6 +7,7 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { temporaryFile } from './binary';
 import { exec, via } from './cli';
 import { start } from './process';
 import { ApiChange, Failure, apiMarks, apiSummary, counterRows, dumpPage, failureMarks, logpointArgs, running, traced } from './report';
@@ -479,7 +480,7 @@ async function trace(): Promise<void> {
   if (!seconds) {
     return;
   }
-  const output = path.join(os.tmpdir(), `tondo-trace-${pid}-${Date.now()}.json`);
+  const output = await temporaryFile(`trace-${pid}.json`);
   const ran = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: `Tracing process ${pid} for ${seconds} s` },
     () => exec(['trace', pid, ...via(), '--duration', seconds, '--output', output, '--json'], os.tmpdir()),
@@ -534,7 +535,7 @@ async function dump(): Promise<void> {
   if (!pid) {
     return;
   }
-  const file = path.join(os.tmpdir(), `tondo-${pid}-${Date.now()}.dump.json`);
+  const file = await temporaryFile(`${pid}.dump.json`);
   const ran = await exec(['dump', pid, ...via(), '--output', file, '--json'], os.tmpdir());
   let summary: string;
   try {

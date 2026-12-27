@@ -7,7 +7,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { isProject } from './binary';
+import { isProject, temporaryFile } from './binary';
 import { Ran, exec, settings } from './cli';
 import { Documents, RUNS_HERE } from './docs';
 import { ShowProfile } from './profiles';
@@ -480,13 +480,13 @@ export function registerTesting(
         const time = vscode.workspace.getConfiguration('tondo', vscode.Uri.file(dir)).get<number>('fuzz.time', 0);
         args.push('--fuzz', ...(time > 0 ? ['--fuzz-time', String(time)] : []));
       }
-      const report = path.join(os.tmpdir(), `tondo-coverage-${process.pid}-${Date.now()}.json`);
       const coverage = request.profile?.kind === vscode.TestRunProfileKind.Coverage;
+      const report = coverage ? await temporaryFile('coverage.json') : '';
       if (coverage) {
         args.push('--report', `coverage=${report}`);
       }
       // What the benchmarks measured, as a page beside the code.
-      const measured = path.join(os.tmpdir(), `tondo-benchmarks-${path.basename(dir)}.md`);
+      const measured = benchmarking ? await temporaryFile(`${path.basename(dir)}.md`) : '';
       if (benchmarking) {
         args.push('--report', `markdown=${measured}`);
       }

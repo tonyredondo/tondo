@@ -23,7 +23,15 @@ def tondo(debugger, command, result, _internal):
     if not process.IsValid() or process.GetState() != lldb.eStateStopped:
         result.SetError("stop a Tondo program first")
         return
-    path = os.path.join(tempfile.gettempdir(), "tondo-lldb-%d.dump.json" % process.GetProcessID())
+    # A new file of this user's alone, as it has the program's values, which is gone
+    # once it is read. The program writes it, whoever's that is.
+    with tempfile.NamedTemporaryFile(prefix="tondo-lldb-", suffix=".dump.json") as file:
+        if os.geteuid() == 0 and process.GetProcessInfo().UserIDIsValid():
+            os.chown(file.name, process.GetProcessInfo().GetUserID(), -1)
+        answer(process, command, result, file.name)
+
+
+def answer(process, command, result, path):
     frame = process.GetSelectedThread().GetSelectedFrame()
     options = lldb.SBExpressionOptions()
     options.SetTimeoutInMicroSeconds(10 * 1000 * 1000)

@@ -50,7 +50,14 @@ class Tondo(gdb.Command):
         inferior = gdb.selected_inferior()
         if inferior.pid == 0:
             raise gdb.GdbError("start a Tondo program first")
-        path = os.path.join(tempfile.gettempdir(), "tondo-gdb-%d.dump.json" % inferior.pid)
+        # A new file of this user's alone, as it has the program's values, which is
+        # gone once it is read. The program writes it, whoever's that is.
+        with tempfile.NamedTemporaryFile(prefix="tondo-gdb-", suffix=".dump.json") as file:
+            if os.geteuid() == 0 and os.path.exists("/proc/%d" % inferior.pid):
+                os.chown(file.name, os.stat("/proc/%d" % inferior.pid).st_uid, -1)
+            self.answer(argument, file.name)
+
+    def answer(self, argument, path):
         # Where the stopped task is: the call's own frames are not its.
         frame = gdb.selected_frame()
         register = "x29" if "aarch64" in frame.architecture().name() else "rbp"

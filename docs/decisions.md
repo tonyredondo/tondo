@@ -23120,7 +23120,7 @@ takes an empty directory that is there, whoever made it.
   put a pipe there meanwhile, which would wait for ever.
 - **A server looks at its own each time**, as `tondo mcp` runs for days and what cleans
   the temporary directory may take it: gone, or no longer the user's alone, it makes
-  another.
+  another. So does the editor.
 - **A temporary directory that is not there is made**, mode 700, as before: only the
   cache is not made there.
 - **Where none can be made** it is said, with `TMPDIR` as what to set, and the command
@@ -23129,6 +23129,12 @@ takes an empty directory that is there, whoever made it.
   another way.
 - What a command of `tondo mcp` leaves for the agent to read, as a profile, is there
   while its server runs.
+- **The commands for gdb and lldb ask for the program's values in a new file** of mode
+  600 and a name of chance, gone once it is read. Under a debugger of root the file is
+  the program's user's, who writes it.
+- **The editor has a directory for each window**, which goes as the window closes: its
+  coverage goes once read, and its traces, dumps, profiles and pages of benchmarks
+  stay until then, as it tells where they are.
 
 Refused: the directory of the tools' sockets, `tondo-<uid>`. The tools and the program
 find it by its name, so there is one name, and another user who has it takes the

@@ -1,5 +1,5 @@
-// Where `tondo` is, and whether a directory is a project. Nothing here
-// needs VS Code, so its tests run with Node alone.
+// Where `tondo` is, whether a directory is a project, and where a file goes
+// for a while. Nothing here needs VS Code, so its tests run with Node alone.
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -56,4 +56,36 @@ function isExecutable(file: string): boolean {
  *  or `main.to`. */
 export function isProject(dir: string): boolean {
   return ['tondo.toml', path.join('src', 'main.to'), 'main.to'].some((file) => fs.existsSync(path.join(dir, file)));
+}
+
+let made: Promise<string> | undefined;
+let files = 0;
+
+/** Where a file goes for a while: in a directory that this window made for
+ *  itself, as in the temporary one another user may have a file of its name
+ *  first, or read what a dump or a trace says of a program. */
+export async function temporaryFile(name: string): Promise<string> {
+  made ??= fs.promises.mkdtemp(path.join(os.tmpdir(), 'tondo-window-'));
+  const dir = await made.catch((error: Error) => {
+    made = undefined;
+    throw error;
+  });
+  // A window is open for days, and what cleans the temporary directory may
+  // take it: another user may have its name then.
+  const there = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (!there?.isDirectory() || there.uid !== (process.getuid?.() ?? there.uid)) {
+    made = undefined;
+    return temporaryFile(name);
+  }
+  files += 1;
+  return path.join(dir, `${files}-${name}`);
+}
+
+/** Takes away what `temporaryFile` gave, as the window closes. */
+export async function removeTemporaryFiles(): Promise<void> {
+  const dir = await made?.catch(() => undefined);
+  made = undefined;
+  if (dir) {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
 }

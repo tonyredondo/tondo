@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { findTondo, misconfigured } from '../binary';
+import { findTondo, misconfigured, removeTemporaryFiles, temporaryFile } from '../binary';
 
 function scratch(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tondo-vscode-'));
@@ -66,4 +66,21 @@ test('a relative path, in the setting or on PATH, is never tondo', () => {
   } finally {
     process.chdir(before);
   }
+});
+
+test('a file for a while is in a directory of the window alone, which goes with it', async () => {
+  const [one, two] = [await temporaryFile('dump.json'), await temporaryFile('dump.json')];
+  const dir = path.dirname(one);
+  assert.notEqual(one, two);
+  assert.equal(path.dirname(two), dir);
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  fs.writeFileSync(one, '');
+  // Taken away meanwhile, it is another.
+  fs.rmSync(dir, { recursive: true });
+  const again = path.dirname(await temporaryFile('dump.json'));
+  assert.ok(again !== dir && fs.existsSync(again));
+  await removeTemporaryFiles();
+  assert.equal(fs.existsSync(again), false);
+  assert.notEqual(path.dirname(await temporaryFile('dump.json')), dir);
+  await removeTemporaryFiles();
 });
