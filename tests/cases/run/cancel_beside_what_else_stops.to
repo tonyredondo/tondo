@@ -1,0 +1,110 @@
+// A cancel that comes beside another reason to stop. With a passed limit, at
+// `tasks.checkpoint()` and as a block lets go of its job, it is a cancel and no
+// `TimedOut` (language 11.17): the task ends there. Before, the `within` gave
+// `err` and the task went on after it. With the panic of a task of a `recover`,
+// in a `defer` inside of it, the cancel ends the wait of the `defer`, and the
+// panic goes to its `recover`, which gives `err` (11.15): the task goes on from
+// there to its next wait. Before, it ended with the `recover`, which gave nothing.
+import std.console
+import std.tasks
+import std.time
+
+/// Until the task was cancelled, without a wait that a cancel would end.
+fn untilCancelled() {
+    for not tasks.cancelled() {}
+}
+
+/// Until its limit of a millisecond is over.
+fn untilPast() {
+    let from = time.now()
+    for from.elapsed() < time.milliseconds(2) {}
+}
+
+fn asks() {
+    defer console.println("  it ends, with its cleanup")
+    untilCancelled()
+    let done =
+        within time.milliseconds(1) {
+            untilPast()
+            tasks.checkpoint()
+        }
+    console.println("  not here: the within gave {done.isErr()}")
+}
+
+fn long() {
+    time.sleep(time.hours(1))
+}
+
+fn letsGo() {
+    defer console.println("  it ends, with its cleanup")
+    untilCancelled()
+    let done =
+        within time.milliseconds(1) {
+            let _job = spawn long()
+            untilPast()
+        }
+    console.println("  not here: the within gave {done.isErr()}")
+}
+
+fn noop() {}
+
+fn fails(go: Receiver[Unit]) {
+    _ = go.receive()
+    panic("the job's")
+}
+
+/// Fails, and ends its panic in a `recover` of its own. The job holds the only place
+/// of `limit`, so who takes it next goes on after the job's panic came.
+fn failsToo(limit: tasks.Limit, go: Sender[Unit], ready: Sender[Unit]) {
+    _ =
+        recover {
+            defer {
+                ready.send(())
+                untilCancelled()
+                go.send(())
+                _ = within time.seconds(60), limit { (spawn noop()).wait() }
+                time.sleep(time.hours(1))
+                console.println("  not here: the wait went on")
+            }
+            panic("its own")
+        }
+}
+
+fn recovers(ready: Sender[Unit]) {
+    defer console.println("  it ends, with its cleanup")
+    let (go, told) = channel[Unit](1)
+    let done =
+        recover {
+            let limit = tasks.limit(1)
+            let _job = within limit { spawn fails(told) }
+            failsToo(limit, go, ready)
+        }
+    match done {
+        ok(_) => console.println("  not here: the recover gave no panic")
+        err(stopped) => console.println("  the recover gives {stopped.message}")
+    }
+    time.sleep(time.hours(1))
+    console.println("  not here: the task went on")
+}
+
+fn main() {
+    console.println("at a checkpoint")
+    (spawn asks()).cancel()
+    console.println("as it lets go of a job")
+    (spawn letsGo()).cancel()
+    console.println("with a panic of its recover's")
+    let (ready, waits) = channel[Unit](1)
+    let job = spawn recovers(ready)
+    _ = waits.receive()
+    job.cancel()
+}
+
+// expect-no-schedule: an order has one worker, which the computation keeps from the task that cancels it
+// expect-no-replay: a recorded run has one worker, which the computation keeps from the task that cancels it
+// expect-stdout: at a checkpoint
+// expect-stdout:   it ends, with its cleanup
+// expect-stdout: as it lets go of a job
+// expect-stdout:   it ends, with its cleanup
+// expect-stdout: with a panic of its recover's
+// expect-stdout:   the recover gives the job's
+// expect-stdout:   it ends, with its cleanup

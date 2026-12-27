@@ -22689,10 +22689,36 @@ others went on without it.
   ten places: 92,135 cases, a second. What the runtime does another way has a name
   there, and a mend takes it out.
 
-One answer changed with this. In a cleanup of an unwinding, in a function that C
-called, a deadline that had passed ended a wait before the panic of a task of a
-`recover` around, which the check after the wait then dropped. The panic goes
-first, as everywhere else.
+Of the answers to one question, one changed with this. In a cleanup of an
+unwinding, in a function that C called, a deadline that had passed ended a wait
+before the panic of a task of a `recover` around, which the check after the wait
+then dropped. The panic goes first, as everywhere else.
+
+What a task does next changed where a cancel comes beside another reason.
+`cancel_beside_what_else_stops.to` holds both:
+
+- A task cancelled whose limit is over too, at `tasks.checkpoint()` or as a block
+  lets go of its job, ends there: it is a cancel and no `TimedOut` (11.17). The
+  mark of the limit was still there after the cancel's return, so the `within`
+  gave `err(TimedOut)` and the task went on after it to its next wait.
+- A cancel that comes beside the panic of a task of a `recover`, where a `defer`
+  inside of it waits, ends that wait, and the panic then goes to its `recover`,
+  which gives `err`. The task goes on from there to its next wait, where the cancel
+  stops it. It ended with the `recover`, and the panic was reported as one
+  suppressed.
+
+The first is as the language says. On the second its sections pull apart. In a `defer`
+that panic does what a cancel does, and goes on when the `defer` ends (11.15), which is
+what the runtime does now; and nobody reads the `err` of a `recover` whose task is
+cancelled (15.9), which is what it did. Outside of a cleanup it was already so: after
+a call compiled code asks for a panic first, and for a cancel if there was none, so
+of the two the panic goes first and the cancel stops the task later. Only where the
+call gave something to release does the panic wait for the next check, and the cancel
+goes first. The table has it by its name among what the runtime does another way than
+the rule.
+
+The table asks each task once more for this, as the caller of the function that
+asked does, which is where such a mark shows.
 
 The list is a `Vec` of a byte for each block, which a task that enters none never
 allocates. A task asks at each wait, and with no reason to stop reads none of it.
