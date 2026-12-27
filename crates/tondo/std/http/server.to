@@ -89,7 +89,6 @@ pub fn App.start(
     let (finished, ended) = channel[Unit](1)
     spawn detached serveThenSignal(listening, self.pipeline(), self.requestLog, finished)
     tasksNative.needsDetached()
-    tasksNative.checkpoint()
     given.store(true)
     Server { native: listening, secure: tls.isSome(), ended }
 }

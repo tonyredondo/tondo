@@ -1660,7 +1660,7 @@ impl Native {
     pub fn stops(&self) -> Stops {
         if STOP_AT_EACH_CALL.contains(&self.symbol) {
             Stops::AtEachCall
-        } else if STOP_WHEN_CUT.contains(&self.symbol) {
+        } else if STOP_WHEN_CUT.contains(&self.symbol) || self.symbol == ENDS_ITS_TASK {
             Stops::WhenCut
         } else {
             Stops::Never
@@ -1760,6 +1760,11 @@ pub const STOP_WHEN_CUT: &[&str] = &[
     "tondo_rt_terminal_release",
     "tondo_rt_terminal_take",
 ];
+
+/// The native that ends its task itself, as one whose wait a cancel cut, though it
+/// waits for nothing: what the task needs next was left out of the end of the
+/// program.
+const ENDS_ITS_TASK: &str = "tondo_rt_tasks_needs_detached";
 
 /// The natives that open a reader or a writer of a format over a stream. In a
 /// program that calls none, what reads or writes by events waits for nothing

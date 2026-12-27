@@ -318,6 +318,11 @@ pub(crate) fn stop_for(
     })
 }
 
+/// The check after a call at which a cancelled task that came to no wait stops. Few
+/// calls come between one that opens something and the `defer` that closes it, and
+/// whoever waits for a loop that never waits has to wait for these turns of it.
+const PASSES: u8 = 20;
+
 impl Task {
     /// Whether it stops where `place` asks. `late` is the level of the `within` whose
     /// deadline passed, the nearest of those that may stop it.
@@ -360,10 +365,27 @@ impl Task {
         stop_for(&self.blocks.0, panics(self), place, ending::begun()).map(|stop| stop.reason)
     }
 
-    /// Whether its cancel stops it after a call that brings something.
+    /// Whether its cancel stops it as a call returns: where a wait of it was cut, or
+    /// a call that brings something was not made. What a call that ended gave stays
+    /// with the task, so that the `defer` that closes it is registered: the task goes
+    /// on to its next wait, or for `PASSES` of these checks, as one that computes may
+    /// come to none. Not while the program ends, whose cleanups have a time (11.15).
     #[inline]
-    pub(super) fn cancel_stops(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire) && self.cancel_ends(Place::Brought)
+    pub(super) fn cancel_stops(&mut self) -> bool {
+        self.cancelled.load(Ordering::Acquire) && self.cancel_stops_now()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn cancel_stops_now(&mut self) -> bool {
+        let over = ending::begun();
+        if !self.is_cut() && stop_for(&self.blocks.0, [Reason::Cancel], Place::Brought, over).is_some() {
+            self.passed = self.passed.saturating_add(1);
+            if self.passed >= PASSES || over {
+                self.is_cut_short();
+            }
+        }
+        self.is_cut()
     }
 
     #[cold]
@@ -440,11 +462,9 @@ impl Task {
     /// the call finds why.
     pub(super) fn is_told_to(&mut self, stop: Stop) {
         if stop.reason == Reason::Cancel {
-            // The task itself has its cancel: in a cleanup, that this ended there
+            // The task itself has its cancel, and here that this ended there
             // (`tondo_rt_cancelled`).
-            if stop.cleanup.is_some() {
-                self.blocks.cuts(true);
-            }
+            self.is_cut_short();
         } else if self.told.replace(stop.reason).is_none() {
             attend(true);
         }

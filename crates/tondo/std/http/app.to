@@ -601,7 +601,6 @@ fn compressed(reply: Reply, accepted: String, minimum: Int): Reply {
                 if encoding == "zstd" { __zstd.writer(writer) } else { __gzip.writer(writer) },
             )
             tasksNative.needsDetached()
-            tasksNative.checkpoint()
             Payload.Stream(reader)
         }
         _ => return reply
@@ -655,7 +654,6 @@ pub fn App.client(self): Client {
     }
     spawn detached serveClient(listening, self.pipeline(), self.requestLog)
     tasksNative.needsDetached()
-    tasksNative.checkpoint()
     Client(baseUrl: "http://app", socket: socket)
 }
 

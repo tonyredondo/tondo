@@ -1304,7 +1304,6 @@ fn keysOf(reader: fsNative.Native): Receiver[Key] {
     let (sender, receiver) = channel[Key](discardWhenAbandoned: true)
     spawn detached forwardKeys(reader, sender)
     tasksNative.needsDetached()
-    tasksNative.checkpoint()
     receiver
 }
 

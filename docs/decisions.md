@@ -17602,6 +17602,10 @@ does, as a cleanup may wait for it.
   to stop, and one stopped another way would still leave its own. The others that
   ask there give nothing that has to be stopped: a watch and the keys of a
   terminal end with their channel.
+  Since decision 555 it asks only for the last round after all: what a finished
+  call gave stays with who called, past a deadline or a cancel too, so the block
+  has the server and its next line stops it. One stopped before it gives its
+  server, as by the panic of a `recover`'s task, still stops that itself.
 - A job of the last round may have begun when it is detached, and it starts the
   next as well. It is cancelled and waited for, and from there on nothing starts,
   a job neither. Nobody can wait for a task that was detached, as its `Join`
@@ -22801,3 +22805,47 @@ block of 50 ms may take a second more, because its cleanup asked for it.
   no limit but the cleanup's own.
 
 `cleanup_keeps_its_own_time.to` holds it.
+
+## A cancelled task keeps what a finished call gave it
+
+A cancel stopped a task as a call that brings something returned, and what the call
+gave went with it. Where that is let go of by itself nothing was lost. Where its end
+is a call, as a server's `stop`, a database's `close` or the `close` of a driver's
+connection, nobody could make it: the `defer` that does was on the next line. A task
+cancelled while a function opened a server and worked 20 ms more left it listening,
+20 times of 20.
+
+Decision 555: a cancelled task goes on with what a finished call gave it, to its next
+wait or its next call that brings something, which it does not make. There it stops,
+with the `defer` registered.
+
+- **The 20th check after a call stops it all the same**, so that a loop or a
+  recursion that never waits ends. The count is a byte of the task, which only goes
+  up. What that call gave is lost. In the programs written for this there were 3
+  checks at most between an opening and its `defer`; and whoever waits for a
+  cancelled loop whose every turn takes 10 ms waits 0.2 s, where 100 checks would be
+  a second.
+- **Not while the program ends.** The first check stops the task there, as before:
+  its cleanups have a time, which a loop with slow turns would use up, and the
+  process takes with it what was open.
+- **A wait that a cancel cut, and a call that it did not let begin, mark the task**
+  wherever they are, and not only in a `defer`: after either there is nothing to go
+  on with.
+- **`needsDetached()` stops its caller itself.** `App.start`, `cli.Terminal.keys` and
+  five more asked `tasks.checkpoint()` after it, for the last round of the program's
+  end alone. A deadline and a cancel answered that too, and took the server.
+  `App.start` past a deadline gives its server now, which stopping it on the next
+  line closes: of 2,000 turns none left a server or its socket.
+- What this undoes: a cancelled task stopped as a function that may wait returned,
+  though it had waited for nothing, because its caller could not tell. Now it can.
+- Refused: to run the opening in a `defer`, which makes a cleanup of it and mends one
+  member; no stop between a `let` and the `defer` after it, as what wraps a library
+  returns the value through functions that have none; ends that the language runs for
+  any type, which 16.8 says that there are none of; and a time in place of the number,
+  as a cancelled task would read the clock at each check, and a replay would part from
+  its recording.
+
+What still loses a value: 20 checks or more before its `defer`; a function that lets go
+of a task of its own before it returns, whose wait the cancel cuts; and a value given to
+a `Join` that nobody reads any more. The panic of another task of a `recover` is decision
+556, which is not built.

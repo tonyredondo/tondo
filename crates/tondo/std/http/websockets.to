@@ -293,7 +293,6 @@ pub fn App.websocket(mut self, path: String, handler: fn(Request, WebSocket): !H
             let (talks, upgraded) = channel[WebSocket](1)
             spawn detached talk(request, upgraded, handler)
             tasksNative.needsDetached()
-            tasksNative.checkpoint()
             let handoff = __sync.Mutex(Handoff { talks })
             Reply { code: 101, headerList: [], payload: Payload.Socket(handoff) }
         },

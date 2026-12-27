@@ -1,0 +1,30 @@
+// A cancelled task that never waits goes on for a bounded number of calls and
+// then stops as one of them returns, and its `defer`s run (language 11.15).
+import std.console
+import std.sync
+import std.tasks
+
+fn one(n: Int): Int { n + 1 }
+
+fn turns(by: fn(Int): Int, ready: Sender[Unit], after: sync.Atomic[Int]) {
+    defer console.println("the loop cleaned")
+    var n = 0
+    ready.send(())
+    for n >= 0 {
+        if tasks.cancelled() { _ = after.add(1) }
+        n = by(n)
+    }
+}
+
+fn main() {
+    let after = sync.Atomic(0)
+    let (ready, started) = channel[Unit](1)
+    let job = spawn turns(one, ready, after)
+    _ = started.receive()
+    job.cancel()
+    let made = after.load()
+    console.println("some turns more: {made > 1 and made <= 20}")
+}
+
+// expect-stdout: the loop cleaned
+// expect-stdout: some turns more: true

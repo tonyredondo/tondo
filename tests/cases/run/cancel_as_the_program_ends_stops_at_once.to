@@ -1,0 +1,33 @@
+// While the program ends, a task that never waits stops as the first call returns
+// after its cancel, and not some calls later: its cleanups have a time, which
+// those calls would use up (language 11.15).
+import std.console
+import std.sync
+import std.tasks
+
+fn one(n: Int): Int {
+    n + 1
+}
+
+fn turns(by: fn(Int): Int, ready: Sender[Unit]) {
+    let after = sync.Atomic(0)
+    defer {
+        console.println("one call at most: {after.load() <= 1}")
+    }
+    var n = 0
+    ready.send(())
+    for n >= 0 {
+        if tasks.cancelled() {
+            _ = after.add(1)
+        }
+        n = by(n)
+    }
+}
+
+fn main() {
+    let (ready, started) = channel[Unit](1)
+    spawn detached turns(one, ready)
+    _ = started.receive()
+}
+
+// expect-stdout: one call at most: true

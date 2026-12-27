@@ -1,0 +1,45 @@
+// A server that `App.start` gave a task that is cancelled then is stopped: the task
+// goes on to its next wait, so the `defer` that stops it is registered (language
+// 11.15). Before, the task ended as the call that gave it returned, and the server
+// went on until the program ended.
+import std.console
+import std.fs
+import std.http
+import std.sync
+import std.tasks
+import std.time
+
+/// Starts a server and goes back once its task is cancelled.
+fn opens(app: http.App, path: String, works: sync.Atomic[Bool]): http.Server ! http.HttpError {
+    let server = app.start(socket: path)?
+    works.store(true)
+    for not tasks.cancelled() {}
+    server
+}
+
+fn serves(path: String, works: sync.Atomic[Bool]): !http.HttpError {
+    var app = http.App()
+    app.get("/", _ => http.Reply.text("here"))
+    let server = opens(app, path, works)?
+    defer server.stop()
+    time.sleep(time.hours(1))
+    console.println("not here")
+}
+
+fn main() {
+    let dir = fs.createTemporaryDirectory() ?? panic("no directory")
+    defer { _ = fs.remove(dir, recursive: true) }
+    let path = "{dir}/s"
+    let works = sync.Atomic(false)
+    let job = spawn serves(path, works)
+    for not works.load() { time.sleep(time.milliseconds(1)) }
+    job.cancel()
+    match http.Client(baseUrl: "http://app", socket: path).get("/") {
+        ok(_) => console.println("still served")
+        err(_) => console.println("nobody serves")
+    }
+}
+
+// expect-no-schedule: a seeded order runs the tasks on one worker, which the computation would keep from main
+// expect-no-replay: a recording runs under a seed, on one worker, which the computation would keep from main
+// expect-stdout: nobody serves

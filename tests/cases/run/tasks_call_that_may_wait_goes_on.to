@@ -1,11 +1,9 @@
-// A cancelled task stops as a call of a function that may wait returns,
-// even when that call waited for nothing (11.15). `launch` may wait, as it
-// starts a task that a caller's limit would make wait for a place; here its
-// spawn takes none, as a limit is not inherited, and gives a join at once,
-// and `parent` stops after the call, before its next statement. The same
-// spawn written in `parent` goes on (tasks_spawn_without_a_place_goes_on.to).
-// `parent` computes, waiting for nothing, until it sees its cancellation,
-// so it reaches the call cancelled whichever task runs first.
+// A cancelled task goes on after a call that ended, with what it gave, though the
+// function called may wait (11.15). `launch` starts a task that takes no place, as
+// a limit is not inherited, so it waits for nothing and gives a join: `parent` goes
+// on, and stops at its wait for it. Before, it stopped as the call returned, and
+// the join was lost. `parent` computes, waiting for nothing, until it sees its
+// cancellation, so it reaches the call cancelled whichever task runs first.
 import std.console
 import std.sync
 import std.tasks
@@ -21,6 +19,7 @@ fn parent(wrote: sync.Atomic[Int]) {
     let job = launch()
     wrote.store(1)
     job.wait()
+    wrote.store(2)
 }
 
 fn main() {
@@ -32,4 +31,4 @@ fn main() {
 
 // expect-no-schedule: a seeded order runs the tasks on one worker, which the computation would keep from main
 // expect-no-replay: a recording runs under a seed, on one worker, which the computation would keep from main
-// expect-stdout: wrote 0
+// expect-stdout: wrote 1

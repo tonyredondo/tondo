@@ -1,8 +1,8 @@
-// A server that nobody was given is stopped: `App.start` whose deadline passed
-// before it began, and `App.listen`, which starts one, end as `TimedOut`, and
-// leave neither a server nor its socket (language 11.17). It asks whether it is
-// to stop once its server has started, and left that one listening until the
-// program ended, with nobody to stop it.
+// Nobody is left with a server that they cannot stop. `App.start` past a deadline
+// gives it all the same, and the next line stops it, which may end the block with
+// `TimedOut` if it has to wait for that; `App.listen`, which starts one and waits,
+// ends so, and leaves neither a server nor its socket (language 11.15, 11.17). The
+// first listened until the program ended, with nobody to stop it.
 import std.console
 import std.fs
 import std.http
@@ -30,7 +30,7 @@ fn main(): !fs.FsError {
     app.get("/", _ => http.Reply.text("here"))
 
     let first = path.join(directory, "first")
-    let started =
+    _ =
         within time.milliseconds(1) {
             late()
             match app.start(socket: first) {
@@ -38,7 +38,7 @@ fn main(): !fs.FsError {
                 err(error) => console.println("{error}")
             }
         }
-    console.println("start: {started.isErr()}, {left(first)}")
+    console.println("start: {left(first)}")
 
     let second = path.join(directory, "second")
     let listened =
@@ -60,7 +60,7 @@ fn main(): !fs.FsError {
     }
 }
 
-// expect-stdout: start: true, a socket: false, a server: false
+// expect-stdout: start: a socket: false, a server: false
 // expect-stdout: listen: true, a socket: false, a server: false
 // expect-stdout: given: a socket: true, a server: true
 // expect-stdout: stopped: a socket: false, a server: false

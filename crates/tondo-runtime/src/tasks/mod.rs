@@ -270,6 +270,8 @@ pub(crate) struct Task {
     /// The deadline that ended a wait of it, or the panic of a task of one of its
     /// `recover`s: it unwinds to the block of it from its next check.
     pub(crate) told: Option<Reason>,
+    /// The checks after a call that it passed since its cancel (`cancel_stops`).
+    passed: u8,
     /// Detached since, or the program ends in it: it belongs to no `recover`
     /// but its own.
     pub(crate) free: AtomicBool,
@@ -1019,6 +1021,7 @@ fn new_task(
         withins: Vec::new(),
         limits: std::ptr::null_mut(),
         told: None,
+        passed: 0,
         inherited: AtomicU64::new(inherited),
         recovers: Vec::new(),
         lets_go: false,

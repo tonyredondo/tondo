@@ -315,6 +315,7 @@ pub unsafe extern "C" fn tondo_rt_group_settle(group: *mut GroupObject, on_error
         loop {
             if stopped {
                 unlock(&g.lock);
+                crate::panics::start_noted();
                 return -2;
             }
             if g.panics > 0 || (on_error != 0 && g.errors > 0) {

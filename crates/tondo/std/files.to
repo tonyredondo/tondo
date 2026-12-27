@@ -334,7 +334,6 @@ pub fn watch(
     let (sender, receiver) = channel[Array[Change]](discardWhenAbandoned: true)
     spawn detached forward(watching, sender)
     tasksNative.needsDetached()
-    tasksNative.checkpoint()
     receiver
 }
 

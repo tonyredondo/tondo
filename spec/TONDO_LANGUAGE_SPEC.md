@@ -4349,16 +4349,22 @@ mismo dueño afín en dos brazos produce `E1615`.
 `job.cancel()`, `group.cancel()`, un `wait(timeout:)` vencido y el primer error
 de `group.wait()` cancelan tareas. La cancelación es cooperativa: la tarea se
 detiene en su siguiente espera, o al instante si ya está esperando. También se
-detiene al volver de una llamada que trae algo, toma un turno o inicia una tarea
-bajo un límite, aunque esa vez no haya esperado: una lectura, un `receive`, un
+detiene ante una llamada que trae algo, toma un turno o inicia una tarea bajo un
+límite, aunque esa vez no tuviera que esperar: una lectura, un `receive`, un
 `send` a un canal, un `accept`, un lock. Una tarea ya cancelada no llega a
-hacer esa llamada: ni envía, ni recibe, ni lee, ni toma el lock, ni inicia la
-tarea. Una que solo escribe hacia fuera, como `print`, `log`, o
-`write`, `flush` y `close` de un `io.Writer` o de una conexión, la detiene solo
-si tuvo que esperar y la cancelación cortó esa espera: así un cálculo que
-pregunta si está cancelado guarda entero lo que tiene. Una función detiene a
-quien la llama como las llamadas que hace; tras llamar a un valor de función, la
-tarea puede detenerse aunque ese valor no espere. La operación que esperaba no
+hacerla: ni envía, ni recibe, ni lee, ni toma el lock, ni inicia la tarea. Lo
+que dio una llamada que terminó no se pierde: la tarea sigue con ello hasta su
+siguiente espera o su siguiente llamada de esas, así que el `defer` que lo
+cierra, escrito a continuación, se registra. Si no llega a ninguna, se detiene
+al volver de alguna de las llamadas siguientes, tras un número acotado de ellas,
+para que acabe también un cálculo que nunca espera; lo que dio esa llamada sí se
+pierde. Mientras el programa termina no sigue: se detiene al volver de la
+primera llamada, y lo que esta dio se pierde. Una que solo escribe hacia fuera,
+como `print`, `log`, o `write`, `flush` y `close` de un `io.Writer` o de una
+conexión, la detiene solo si tuvo que esperar y la cancelación cortó esa espera:
+así un cálculo que pregunta si está cancelado guarda entero lo que tiene. Una
+función detiene a quien la llama si se detuvo ella, o por esos dos límites. La
+operación que esperaba no
 devuelve nada; la tarea termina ejecutando sus `defer` y liberando sus valores,
 y sus propios `Join` y grupos pendientes se cancelan también. Un cálculo que no
 espera no se interrumpe, salvo que lo pregunte: `tasks.checkpoint()` es un punto

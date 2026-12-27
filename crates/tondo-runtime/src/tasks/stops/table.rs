@@ -41,13 +41,15 @@ enum Why {
 use Why::{Cancel, Deadline, End, Panic};
 
 /// Where the task is asked: before a call that brings something, after one that
-/// did not wait, by what it does, at `checkpoint()`, in a wait that is not ready,
+/// did not wait, by what it does, and after the last of those that a cancelled
+/// task goes on from (`PASSES`), at `checkpoint()`, in a wait that is not ready,
 /// letting go of a job, at a wait for a task that ended with no value, and after a
 /// call that the next `defer` undoes.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum At {
     Before,
     Brought,
+    BroughtLast,
     Gave,
     Other,
     Checkpoint,
@@ -58,9 +60,10 @@ enum At {
     Undone,
 }
 
-const PLACES: [At; 10] = [
+const PLACES: [At; 11] = [
     At::Before,
     At::Brought,
+    At::BroughtLast,
     At::Gave,
     At::Other,
     At::Checkpoint,
@@ -221,7 +224,9 @@ fn lands(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
             || cleanup.is_none()
                 && match place {
                     At::Before => !(way(0) && deadline),
-                    At::Brought => !deadline,
+                    // What the call gave stays with a cancelled task, until the program ends.
+                    At::Brought => panic || reason == End,
+                    At::BroughtLast => !deadline,
                     At::Checkpoint => true,
                     _ => panic,
                 };
@@ -467,6 +472,10 @@ fn today(case: &Case) -> (Goes, Goes, Option<Goes>) {
         // As `stops` says, where nothing is done.
         At::Before => refused() && brought(),
         At::Brought => brought(),
+        At::BroughtLast => {
+            me().passed = super::PASSES - 1;
+            brought()
+        }
         At::Gave => gave(),
         At::Other => {
             unwinds();
@@ -565,7 +574,7 @@ fn leaves() {
     table::over();
     let task = me();
     task.withins.clear();
-    (task.blocks, task.cut) = (Blocks::NONE, false);
+    (task.blocks, task.cut, task.passed) = (Blocks::NONE, false, 0);
     task.take_told();
     if task.cancelled.swap(false, Ordering::SeqCst) {
         attend(false);

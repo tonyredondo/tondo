@@ -1,0 +1,87 @@
+// A cancel that comes as a call works stops the task at its next wait, and not
+// as the call returns: what it gave gets its `defer`, written on the next line,
+// which closes it (language 11.15). Each of these opens, and goes back only
+// once it sees the cancel. Before, the task stopped at the return, and what was
+// open stayed so until the program ended.
+import std.console
+import std.sql
+import std.sync
+import std.tasks
+import std.time
+
+/// How many are open, and whether one opened and works on.
+type Counts = { open: sync.Atomic[Int], works: sync.Atomic[Bool] }
+
+/// Opens one, and goes back once its task is cancelled, which this does not
+/// stop at.
+fn Counts.opens(self): Opened {
+    _ = self.open.add(1)
+    self.works.store(true)
+    for not tasks.cancelled() {}
+    Opened { counts: self }
+}
+
+type Opened = { counts: Counts }
+
+fn Opened.close(self) {
+    _ = self.counts.open.add(-1)
+}
+
+/// Opened through more calls, as by who wraps a library.
+fn wraps(opens: fn(): Opened): Opened {
+    let opened = opens()
+    opened
+}
+
+fn cancelled(name: String, counts: Counts, uses: fn()) {
+    let job = spawn uses()
+    for not counts.works.load() { time.sleep(time.milliseconds(1)) }
+    job.cancel()
+    console.println("{name}: {counts.open.load()} left open")
+}
+
+fn driver(counts: Counts): sql.Driver {
+    sql.Driver {
+        system: "counting"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("counting", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            let opened = counts.opens()
+            sql.Connection {
+                run: (_): sql.Outcome ! sql.SqlError {
+                    sql.Outcome { columns: ["n"], rows: [[sql.Value.Int(7)]], affected: 0, lastId: none }
+                }
+                close: () { opened.close() }
+            }
+        }
+    }
+}
+
+fn newCounts(): Counts { Counts { open: sync.Atomic(0), works: sync.Atomic(false) } }
+
+fn main() {
+    let own = newCounts()
+    cancelled("a function", own, () {
+        let opened = wraps(() => own.opens())
+        defer opened.close()
+        time.sleep(time.hours(1))
+        console.println("not here")
+    })
+    let all = newCounts()
+    cancelled("a database", all, () {
+        match sql.open("counting:", driver: driver(all)) {
+            ok(db) => {
+                defer db.close()
+                time.sleep(time.hours(1))
+                console.println("not here")
+            }
+            err(_) => {}
+        }
+    })
+}
+
+// expect-no-schedule: a seeded order runs the tasks on one worker, which the computation would keep from main
+// expect-no-replay: a recording runs under a seed, on one worker, which the computation would keep from main
+// expect-stdout: a function: 0 left open
+// expect-stdout: a database: 0 left open

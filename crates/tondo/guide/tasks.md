@@ -68,10 +68,12 @@ fn main() {
   still do what needs no wait, as taking a free lock or sending to a channel
   with room, so shared state stays right. A wait a `defer` needs ends at
   once, and ends that `defer`. A call that brings something or takes a turn,
-  as a read, a receive, a send to a channel, an accept or a lock, stops the
-  task as it returns, also when it had nothing to wait for. A task cancelled
-  before such a call does not make it: what a read or a receive would bring
-  stays for the next one. One that only writes outward, as a print, a log
+  as a read, a receive, a send to a channel, an accept or a lock, stops a
+  cancelled task too, which does not make it: what a read or a receive would
+  bring stays for the next one. What a call that ended gave stays with the
+  task until then, so `let server = app.start()?` gets the
+  `defer server.stop()` of the next line: write it there, as after some twenty
+  calls more the task stops even so. One that only writes outward, as a print, a log
   line, a write, a `flush` or a `close`, stops it only when it had to wait
   and the cancel cut that wait, so a loop that only writes needs a
   `tasks.checkpoint()`.

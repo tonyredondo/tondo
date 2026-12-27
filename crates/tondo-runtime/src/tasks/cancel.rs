@@ -217,9 +217,10 @@ pub(crate) fn given_nothing() {
 
 /// The standard library has detached a task that what the caller does next
 /// depends on, as the one that serves a server's connections. In the last round
-/// of the end, which leaves it out (11.11), the caller ends at its next
-/// checkpoint as a wait cut short does, rather than wait for what nobody does
-/// or take what did not happen for done.
+/// of the end, which leaves it out (11.11), the caller ends here as a wait cut
+/// short does (`hir::ENDS_ITS_TASK`), rather than wait for what nobody does or
+/// take what did not happen for done. For no other reason: what it gives next,
+/// as a server, would be lost.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_tasks_needs_detached() {
     if ending::leaves_out() {
@@ -236,7 +237,7 @@ pub extern "C" fn tondo_rt_cancelled() -> u8 {
     if exploring().is_some() {
         gives_way_there(crate::race::on());
     }
-    let Some(task) = (unsafe { current().as_ref() }) else { return 0 };
+    let Some(task) = (unsafe { current().as_mut() }) else { return 0 };
     // In a `defer`, only after a wait that ended at once.
     if task.cancel_stops() {
         return 1;

@@ -420,7 +420,6 @@ fn serve(
     with Incoming { call: incoming, headers: headers, trailers: trailers }
     spawn detached run(server, handler, layers, timeout, trailers, done)
     tasksNative.needsDetached()
-    tasksNative.checkpoint()
     if wire == Wire.Connect {
         let body = reader.readBytes() ?? []
         let status =
