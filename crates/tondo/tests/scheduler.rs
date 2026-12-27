@@ -2612,12 +2612,21 @@ fn ends_built(dir: &Path) {
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
 }
 
-/// Asks `run` for a dump, which it writes in `here`.
-fn quits_with_a_dump(run: &std::process::Child, here: &Path) {
+/// Asks `run` for a dump, which it writes in `here`. One that ends without it
+/// says how.
+fn quits_with_a_dump(run: &mut std::process::Child, here: &Path) {
     unsafe { libc::kill(run.id() as i32, libc::SIGQUIT) };
     let dumped = |name: &std::ffi::OsStr| name.to_string_lossy().ends_with("-quit-1.dump.json.gz");
     common::until("the dump", || {
-        std::fs::read_dir(here).unwrap().any(|file| dumped(&file.unwrap().file_name())).then_some(())
+        // Before the look, as it may write the dump and end between the two.
+        let ended = run.try_wait().unwrap();
+        let there = std::fs::read_dir(here).unwrap().any(|file| dumped(&file.unwrap().file_name()));
+        if let Some(status) = ended.filter(|_| !there) {
+            let mut told = Vec::new();
+            std::io::Read::read_to_end(run.stderr.as_mut().unwrap(), &mut told).unwrap();
+            panic!("the program ended without its dump, with {status}: {}", String::from_utf8_lossy(&told));
+        }
+        there.then_some(())
     });
 }
 
@@ -2638,10 +2647,10 @@ fn no_cleanup_goes_on_once_its_time_is_over() {
         command.env("TONDO_RT_STALLS_NOTE", &notes);
         command.env("TONDO_DUMP", if dumps { here.as_os_str() } else { "off".as_ref() });
         command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
-        let run = command.spawn().unwrap();
+        let mut run = command.spawn().unwrap();
         common::until("the end of the time", || held.exists().then_some(()));
         if dumps {
-            quits_with_a_dump(&run, &here);
+            quits_with_a_dump(&mut run, &here);
         }
         // Time is what is under test: longer than any cleanup has left.
         std::thread::sleep(std::time::Duration::from_secs(4));
@@ -2705,10 +2714,10 @@ fn no_task_tells_of_the_children_that_the_end_ends() {
         command.env("TONDO_RT_STALLS_NOTE", &notes);
         command.env("TONDO_DUMP", if dumps { here.as_os_str() } else { "off".as_ref() });
         command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
-        let run = command.spawn().unwrap();
+        let mut run = command.spawn().unwrap();
         common::until("the end of the children", || held.exists().then_some(()));
         if dumps {
-            quits_with_a_dump(&run, &here);
+            quits_with_a_dump(&mut run, &here);
         }
         // Time is what is under test: longer than one that goes on takes to tell.
         std::thread::sleep(std::time::Duration::from_secs(2));
