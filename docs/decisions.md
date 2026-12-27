@@ -23194,8 +23194,10 @@ wrong in another way.
   a block on its way out: it does now ("A panic in development is a question").
 - **A body with very many ways is judged in part, or not at all, and that is told.**
   States are told apart where ways join, up to a bound; past it they are told apart by
-  pairs of what they hold, then by each part, and past 3,000 the check gives up. The
-  work is counted and not timed, so the answer is the same on every machine. Such a body
+  pairs of what they hold, then by each part. Past 3,000, or past the work that a body
+  may take, it is walked once more with each part told apart from the first, and if that
+  passes a bound too, the check gives up. The work is counted and not timed, so the
+  answer is the same on every machine. Such a body
   is never taken for right: its name is in the list of `tests/snapshots/owns-cuts.txt`,
   to which nothing is added.
 - **What was judged is kept** in `tondo-owns` of the directory cargo builds in, by a

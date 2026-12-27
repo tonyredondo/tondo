@@ -187,6 +187,9 @@ struct Walk<'a> {
     /// How it tells the states of a crowded block apart: 0 whole, 1 by pairs
     /// of their parts, 2 by parts.
     level: u8,
+    /// Whether it tells them so from the first, and not only once there are
+    /// many.
+    sparing: bool,
     decides: Vec<bool>,
     endless: Vec<Option<FastSet<usize>>>,
     rewrites: Vec<Vec<u64>>,
@@ -262,13 +265,16 @@ impl Why {
 /// The states told apart where ways join. Past `WIDEN` of them, numbers are no
 /// longer told apart by their value. Past `MANY`, a state goes on only if two
 /// of its parts were not met together there, and past `PAIRS`, if one was not
-/// met. At `END` the check gives up.
+/// met. At `END` the walk ends, as it does past `WORK`: it is made once more
+/// with the parts alone told apart from the first, and if that ends so too, the
+/// check gives up.
 const WIDEN: usize = 16;
 const MANY: usize = 96;
 const PAIRS: usize = 400;
 const END: usize = 3000;
-/// How much a body may take. It is counted and not timed, so that the answer
-/// is the same on every machine and in every build of the compiler.
+/// How much a body may take, and three times as much by its parts. It is
+/// counted and not timed, so that the answer is the same on every machine and
+/// in every build of the compiler.
 const WORK: u64 = 20_000_000;
 
 pub fn signatures(bodies: &[Body]) -> Signatures {
@@ -295,12 +301,18 @@ pub fn check(body: &Body, types: &Types, signatures: &Signatures) -> Outcome {
             .map(from_one)
             .collect(),
         level: 0,
+        sparing: false,
         decides: before::decides(body),
         endless: before::endless(body),
         rewrites: before::rewrites(body),
         asked: before::asked(body, types, signatures),
     };
-    let outcome = walk.run();
+    let mut outcome = walk.run();
+    // A long body is judged in part rather than not at all.
+    if let Outcome::Cut(Why::Steps | Why::Ways) = outcome {
+        (walk.sparing, walk.level) = (true, 2);
+        outcome = walk.run();
+    }
     match outcome {
         Outcome::Right if walk.level == 1 => Outcome::Cut(Why::ByPairs),
         Outcome::Right if walk.level > 1 => Outcome::Cut(Why::ByParts),
@@ -1777,7 +1789,7 @@ impl Walk<'_> {
                 }
                 states = after;
             }
-            if work > WORK {
+            if work > if self.sparing { 3 * WORK } else { WORK } {
                 return Outcome::Cut(Why::Steps);
             }
             for mut state in states {
@@ -1829,13 +1841,14 @@ impl Walk<'_> {
             return Ok(false);
         }
         let count = seen.len();
-        if count > MANY {
-            self.level = self.level.max(1 + u8::from(count > PAIRS));
+        let pairs = count <= PAIRS && !self.sparing;
+        if count > MANY || self.sparing {
+            self.level = self.level.max(1 + u8::from(!pairs));
             let parts = self.parts_met(state);
             let mut new = false;
             for (index, &a) in parts.iter().enumerate() {
                 new |= met.insert((a, a));
-                if count <= PAIRS {
+                if pairs {
                     for &b in &parts[index + 1..] {
                         new |= met.insert((a.min(b), a.max(b)));
                     }
