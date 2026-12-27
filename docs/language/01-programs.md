@@ -119,6 +119,10 @@ task runs its `defer`s, and then the program exits. A second signal ends it
 at once. [Tasks](13-tasks.md) explains cancellation, and how long a cleanup
 has.
 
+`process.exit(code)` runs no `defer` and waits for no task. The processes that
+the program started and that still run end with it, at once, as they do with a
+panic, a deadlock or a signal; `child.detach()` lets one go on.
+
 ## A script
 
 A file needs no `main`. When its top level has statements, they are the
