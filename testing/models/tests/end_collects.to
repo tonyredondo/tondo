@@ -1,0 +1,254 @@
+// How the end stops the tasks for good beside a collection
+// (crates/tondo-runtime/src/tasks/stop.rs: stop_for_good, stands, enters,
+// take_turn, resume_world; cycles.rs: collect_then, without_collections). A
+// task's thread collects, goes back into Tondo code with the lock of the
+// collections held and lets go of it there; the end stops every task for good
+// at any moment; a dump takes that lock and then stops the world, and a tool
+// stops it without that lock. The dump must come, and nothing may run while
+// either is inside.
+//
+// What it assumes of the code, read against it on 2026-12-27:
+// - The end and each end of a stop change `STOPPING` with the lock of the turns
+//   held, and so does who takes a turn: none of them comes between the steps of
+//   another. The loads and stores of `STOPPING`, `OVER` and `STOPPED_BY` are
+//   sequentially consistent, each a step of its own here.
+// - A thread that stands looks once more with the lock of the resume held, and
+//   sleeps without letting anybody in between; who notifies takes that lock.
+// - A thread that let go of the lock comes to `go_on_here` before it runs
+//   anything of its task (`safe_point`, `cycles::collect_here`).
+// - The end lasts: that it lets the tasks go on when it is late
+//   (`goes_on_if_late`) is left out, as the dump must not need it.
+// - One collection, one dump and one stop of a tool's: a program that collects
+//   without end may keep the lock from a dump, which no order here says.
+import std.model
+
+/// Where the thread is. It is in Tondo code, for who stops the world, from
+/// `Looks` to `LooksOwner` and in `Runs`.
+enum At {
+    /// It collects, out of Tondo code.
+    Marks
+    Out
+    /// `enters`: it says that it is in, and reads the three words.
+    Looks
+    LooksOver
+    LooksOwner
+    Runs
+    /// It said that it is out, and waits for the lock of the resume.
+    Stands
+    /// With it, it reads the three words again.
+    Checks
+    ChecksOver
+    ChecksOwner
+    Sleeps
+}
+
+enum Holder {
+    Nobody
+    Thread
+    Dump
+}
+
+/// Where who stops the world is: the turn is its own from `Owns` to `Clears`,
+/// and the lock of the turns in `Owns`, `Resumes` and `Clears`.
+enum Stop {
+    Idle
+    /// It has what it needs before its turn, the dump the collections' lock.
+    Ready
+    Owns
+    Stopping
+    Inside
+    Resumes
+    /// One of the two is left, the owner's word or the notification.
+    Clears
+    Done
+}
+
+/// What a thread that finds a stop does.
+type Rule = {
+    /// The one that collects goes on once the program's time is over.
+    goes: Bool
+    /// But not in the stop of another.
+    asks: Bool
+    /// Who ends a stop takes its name away before it notifies.
+    clearsFirst: Bool
+}
+
+type World = {
+    at: At
+    lock: Holder
+    stopping: Bool
+    over: Bool
+    owner: Int?
+    /// The dump, 0, and the tool, 1.
+    stops: Array[Stop]
+}
+
+fn now(): Rule { Rule { goes: true, asks: true, clearsFirst: true } }
+
+fn runs(world: World): Bool {
+    [At.Looks, At.LooksOver, At.LooksOwner, At.Runs].contains(world.at)
+}
+
+fn resumeHeld(world: World): Bool {
+    [At.Checks, At.ChecksOver, At.ChecksOwner].contains(world.at)
+}
+
+fn turnsHeld(world: World): Bool {
+    world.stops.any(stop => [Stop.Owns, Stop.Resumes, Stop.Clears].contains(stop))
+}
+
+fn turnTaken(world: World): Bool {
+    world.stops.any(stop => not [Stop.Idle, Stop.Ready, Stop.Done].contains(stop))
+}
+
+fn thread(world: World, rule: Rule): Array[model.Step[World]] {
+    let collects = rule.goes and world.lock == Holder.Thread
+    let to = (name: String, at: At) { [model.step("thread {name}", world with { at })] }
+    match world.at {
+        At.Marks => to("comes back", At.Looks)
+        At.Out => to("comes in", At.Looks)
+        At.Looks => to("looks", if world.stopping { At.LooksOver } else { At.Runs })
+        At.LooksOver => to(
+            "looks at the end",
+            if collects and world.over { At.LooksOwner } else { At.Stands },
+        )
+        At.LooksOwner => to(
+            "looks at the owner",
+            if world.owner.isNone() or not rule.asks { At.Runs } else { At.Stands },
+        )
+        At.Runs if world.lock == Holder.Thread => [
+            model.step("thread lets go", world with { at: At.Looks, lock: Holder.Nobody }),
+        ]
+        At.Runs => to("leaves", At.Out)
+        At.Stands => to("stands", At.Checks)
+        At.Checks => to("checks", if world.stopping { At.ChecksOver } else { At.Looks })
+        At.ChecksOver => to(
+            "checks the end",
+            if collects and world.over { At.ChecksOwner } else { At.Sleeps },
+        )
+        At.ChecksOwner => to(
+            "checks the owner",
+            if world.owner.isNone() or not rule.asks { At.Looks } else { At.Sleeps },
+        )
+        At.Sleeps => []
+    }
+}
+
+fn stopper(world: World, rule: Rule, me: Int): Array[model.Step[World]] {
+    let who = if me == 0 { "dump" } else { "tool" }
+    let to = (name: String, stop: Stop, after: World) {
+        [model.step("{who} {name}", after with { stops: world.stops.replaced(me, stop) })]
+    }
+    let notified = world with { at: if world.at == At.Sleeps { At.Stands } else { world.at } }
+    let unnamed = world with { owner: none }
+    match world.stops[me] {
+        Stop.Idle if me == 1 => to("comes", Stop.Ready, world)
+        Stop.Idle if world.lock == Holder.Nobody => to(
+            "takes the lock",
+            Stop.Ready,
+            world with { lock: Holder.Dump },
+        )
+        // `take_turn`, whose two stores are under the lock of the turns.
+        Stop.Ready if not turnTaken(world) => to(
+            "says who",
+            Stop.Owns,
+            world with { owner: me },
+        )
+        Stop.Owns => to("stops", Stop.Stopping, world with { stopping: true })
+        // `hold_still`, which may give up.
+        Stop.Stopping => {
+            let whole = if runs(world) { [] } else { to("is inside", Stop.Inside, world) }
+            if turnsHeld(world) { whole } else {
+                whole.concat(to("gives up", Stop.Resumes, world with { stopping: world.over }))
+            }
+        }
+        // `resume_world`.
+        Stop.Inside if not turnsHeld(world) => to(
+            "resumes",
+            Stop.Resumes,
+            world with { stopping: world.over },
+        )
+        Stop.Resumes if rule.clearsFirst => to("clears", Stop.Clears, unnamed)
+        Stop.Resumes if not resumeHeld(world) => to("notifies", Stop.Clears, notified)
+        Stop.Clears if rule.clearsFirst => {
+            if resumeHeld(world) { [] } else { to("notifies", Stop.Done, freed(notified, me)) }
+        }
+        Stop.Clears => to("clears", Stop.Done, freed(unnamed, me))
+        _ => []
+    }
+}
+
+fn freed(world: World, me: Int): World {
+    if me == 0 { world with { lock: Holder.Nobody } } else { world }
+}
+
+fn steps(world: World, rule: Rule): Array[model.Step[World]] {
+    var next = thread(world, rule).concat(stopper(world, rule, 0)).concat(stopper(world, rule, 1))
+    // `stop_for_good`, under the lock of the turns.
+    if not world.over and not turnsHeld(world) {
+        next.push(model.step("end", world with { over: true, stopping: true }))
+    }
+    next
+}
+
+fn check(rule: Rule): model.Checked ! model.Violation {
+    let start = World {
+        at: At.Marks
+        lock: Holder.Thread
+        stopping: false
+        over: false
+        owner: none
+        stops: [Stop.Idle, Stop.Idle]
+    }
+    let quiet = model.always(
+        (world: World) { not world.stops.contains(Stop.Inside) or world.at != At.Runs },
+        name: "nothing runs in a stop",
+    )
+    let dumped = model.eventually(
+        (world: World) { world.stops[0] == Stop.Done },
+        name: "the dump comes",
+    )
+    // Its task stands for good, and nobody is left to stop the world.
+    let stood = (world: World) {
+        world.over and world.at == At.Sleeps and world.stops.all(stop => stop == Stop.Done)
+    }
+    model.check(
+        start,
+        world => steps(world, rule),
+        holds: [quiet, dumped],
+        fair: ["thread", "dump", "tool"].map(who => model.weak(who, each: true)),
+        ends: some(stood),
+    )
+}
+
+test theDumpComesThoughTheEndFoundACollection {
+    let checked = model.expect(check(now()))
+    assert(checked.vacuous.isEmpty())
+    assert(checked.states == 672, "{checked.states} states")
+}
+
+// The rule before: the thread stood with the lock, once the end had waited for
+// a while.
+test aThreadThatStandsWithTheLockKeepsTheDump {
+    match check(now() with { goes: false }) {
+        ok(_) => panic("a dump that never comes went unseen")
+        err(broken) => assert(broken.property.isNone(), "{broken}")
+    }
+}
+
+// A tool stops the world without that lock.
+test aThreadThatDoesNotAskWhoseStopItIsRunsInIt {
+    match check(now() with { asks: false }) {
+        ok(_) => panic("a thread that runs in a stop went unseen")
+        err(broken) => assert(broken.property == "nothing runs in a stop", "{broken}")
+    }
+}
+
+// The order of `resume_world` before: the thread that it wakes finds the name
+// still there, and sleeps for good.
+test aNameTakenAwayAfterTheNotificationKeepsTheDump {
+    match check(now() with { clearsFirst: false }) {
+        ok(_) => panic("a dump that never comes went unseen")
+        err(broken) => assert(broken.property.isNone(), "{broken}")
+    }
+}

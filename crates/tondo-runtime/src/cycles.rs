@@ -364,6 +364,11 @@ impl Drop for Collects {
     }
 }
 
+/// Whether this thread has that lock.
+pub(crate) fn collects_here() -> bool {
+    COLLECTS.load(Ordering::Relaxed) == super::tasks::this_thread()
+}
+
 /// A library's runtime ends, and nothing collects any more.
 static ENDED: AtomicBool = AtomicBool::new(false);
 
@@ -382,7 +387,7 @@ const STOP_TIMEOUT: Duration = Duration::from_millis(2);
 /// Runs `f` while no collection does, as a dump that stops the workers
 /// itself.
 pub(crate) fn without_collections<R>(f: impl FnOnce() -> R) -> R {
-    if COLLECTS.load(Ordering::Relaxed) == super::tasks::this_thread() {
+    if collects_here() {
         return f();
     }
     let _one = COLLECTING.lock().unwrap_or_else(|e| e.into_inner());
@@ -394,7 +399,7 @@ pub(crate) fn without_collections<R>(f: impl FnOnce() -> R) -> R {
 /// not over by `until`, as one that waits for a lock of the thread that
 /// faulted, and is told whether one may run beside it.
 pub(crate) fn without_collections_at_fault<R>(until: std::time::Instant, f: impl FnOnce(bool) -> R) -> R {
-    if COLLECTS.load(Ordering::Relaxed) == super::tasks::this_thread() {
+    if collects_here() {
         return f(false);
     }
     let one = super::tasks::soon_until(&COLLECTING, until);
@@ -873,6 +878,43 @@ mod tests {
         apart(true, || {});
         crate::tasks::THREADS_REFUSE_NEXT.store(1, Ordering::SeqCst);
         collect();
+    }
+
+    /// The program's time ends as the task of `main` collects: its thread stands
+    /// only once it has let go of the lock, which a dump waits for. It stood with
+    /// it as it went back into Tondo code.
+    #[test]
+    fn the_end_leaves_no_thread_with_the_lock_of_a_collection() {
+        use crate::tasks;
+        let path = "cycles::tests::the_end_leaves_no_thread_with_the_lock_of_a_collection";
+        if !crate::alone_in_process(path, |status, out, err| assert!(status.success(), "{out}\n{err}")) {
+            return;
+        }
+        // The collection waits for it with its own lock taken.
+        let cells = registry();
+        let (says, done) = std::sync::mpsc::channel();
+        let collects = std::thread::spawn(move || {
+            tasks::kept();
+            tasks::enter_tondo();
+            collect_here(false);
+            says.send(()).unwrap();
+            tasks::leave_tondo();
+        });
+        while COLLECTING.try_lock().is_ok() {
+            std::thread::yield_now();
+        }
+        tasks::stop_for_good();
+        drop(cells);
+        // The caps of a hang.
+        let cap = Duration::from_secs(20);
+        let lets_go = tasks::soon_until(&COLLECTING, std::time::Instant::now() + cap).is_some();
+        let still = tasks::hold_still(cap);
+        let stands = still.whole() && done.try_recv().is_err();
+        drop(still);
+        tasks::goes_on_again(tasks::this_thread());
+        done.recv().unwrap();
+        collects.join().unwrap();
+        assert_eq!((lets_go, stands), (true, true));
     }
 
     /// What a patch converts in place may be what a collection is freeing: it

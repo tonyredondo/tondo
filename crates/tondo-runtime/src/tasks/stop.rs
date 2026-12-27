@@ -172,12 +172,23 @@ pub(crate) fn enter_tondo() {
     enters(running_here());
 }
 
+/// Whether this thread stands rather than run Tondo code, as a stop goes on. The
+/// stop for good lets the one that collects go on until its collection is over,
+/// after which its task stands (`safe_point`, `cycles::collect_here`): a dump
+/// waits for the lock that it holds. But not in the stop of another thread, which
+/// found this one out.
+#[inline]
+fn stands() -> bool {
+    let collects = || over() && STOPPED_BY.load(Ordering::SeqCst) == 0 && cycles::collects_here();
+    STOPPING.load(Ordering::SeqCst) && !collects()
+}
+
 /// `enter_tondo`, given this thread's state.
 fn enters(runner: &'static Runner) {
     let mut said = false;
     loop {
         runner.running.store(Runner::IN, Ordering::SeqCst);
-        if !STOPPING.load(Ordering::SeqCst) {
+        if !stands() {
             // Only now, as the next stop waits for this thread: taken back
             // before, a stop that began between found it out of Tondo code
             // in the middle of a task, at no place.
@@ -197,7 +208,7 @@ fn enters(runner: &'static Runner) {
         said = true;
         runner.running.store(Runner::OUT, Ordering::SeqCst);
         let mut resumed = RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        while STOPPING.load(Ordering::SeqCst) {
+        while stands() {
             if over() {
                 // What it runs for a tool never ends.
                 crate::diagnostics::none_comes();
@@ -371,21 +382,16 @@ pub(crate) fn over() -> bool {
 
 /// The program's time is over: its tasks stop at their next safe point, for
 /// good, or until `goes_on_if_late`. It takes no turn (`take_turn`), so that a
-/// dump that began before still has its own, and stops the world as ever. While
-/// no collection runs, if the one that does is soon over: a task that stood with
-/// its lock would hold up that dump.
-fn stop_for_good() {
-    let stops = || {
+/// dump that began before still has its own, and stops the world as ever. One that
+/// collects stops once its collection is over (`stands`).
+pub(crate) fn stop_for_good() {
+    {
         // Under the lock with which a stop ends, or that one would let them go.
-        let turns = STOPPER.lock().unwrap_or_else(|e| e.into_inner());
+        let _turns = STOPPER.lock().unwrap_or_else(|e| e.into_inner());
         if OVER.swap(this_thread(), Ordering::SeqCst) == 0 {
             attend(true);
         }
         STOPPING.store(true, Ordering::SeqCst);
-        drop(turns);
-    };
-    if cycles::without_collections_until(Instant::now() + Duration::from_millis(100), stops).is_none() {
-        stops();
     }
     #[cfg(any(debug_assertions, feature = "heap-checks"))]
     {
@@ -415,7 +421,7 @@ fn goes_on_if_late() {
 }
 
 /// Takes back the `stop_for_good` of the thread `of`, if no other came after.
-fn goes_on_again(of: usize) {
+pub(crate) fn goes_on_again(of: usize) {
     // Under the lock of the turns, as whoever has one keeps the world stopped.
     let turns = STOPPER.lock().unwrap_or_else(|e| e.into_inner());
     if OVER.compare_exchange(of, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
@@ -845,11 +851,12 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
 pub(crate) fn resume_world() {
     let mut turns = STOPPER.lock().unwrap_or_else(|e| e.into_inner());
     STOPPING.store(over(), Ordering::SeqCst);
+    // Before those that wait look, as one that collects asks whose stop it is.
+    STOPPED_BY.store(0, Ordering::SeqCst);
     attend(false);
     let resumed = RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     RESUMED.notify_all();
     drop(resumed);
-    STOPPED_BY.store(0, Ordering::SeqCst);
     turns.taken = false;
     for waiter in &turns.waiting {
         waiter.ready.notify_one();
