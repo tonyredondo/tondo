@@ -3,6 +3,7 @@
 //! were met in the compiler.
 
 mod faults;
+mod two_names;
 
 use super::*;
 use crate::ast::BinOp;
