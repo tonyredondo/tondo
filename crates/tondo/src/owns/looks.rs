@@ -6,7 +6,7 @@
 //! what was said of it, is kept in the directory cargo builds in, under a key
 //! of what the check is made of (`SOURCES`).
 
-use super::{Outcome, check, signatures};
+use super::{Outcome, Why, check, signatures};
 use crate::mir::*;
 use crate::source::SourceMap;
 use crate::types::{Ty, Types};
@@ -18,9 +18,6 @@ use std::sync::Mutex;
 /// The stages it looks after: the lowering, the last pass before the regions,
 /// where a value that a pass lost may end and be hidden, and the last of all.
 const LOOKS: [&str; 3] = ["lower", "hoist", "regions"];
-
-/// What is said of a body that is not refused, by the number that is kept.
-const SAID: [&str; 6] = ["right", "ways", "steps", "by parts", "by pairs", "C array"];
 
 /// Whether it looks after every pass, which gives the name of the one at
 /// fault, and at each program as a live build too.
@@ -61,8 +58,9 @@ const SOURCES: [&str; 6] = [
     include_str!("../mir_text.rs"),
 ];
 
-/// What was judged, each body with what was said of it: nine bytes for each in
-/// a file that every program adds to, and reads on as it goes.
+/// What was judged, each body with what was said of it, zero that it is right
+/// and else why it is not judged whole, from one: nine bytes for each in a
+/// file that every program adds to, and reads on as it goes.
 struct Kept {
     said: HashMap<u64, u8>,
     file: Option<(std::fs::File, std::fs::File)>,
@@ -101,7 +99,7 @@ impl Kept {
             let _ = reads.read_to_end(&mut bytes);
             let (records, _) = bytes.as_chunks::<9>();
             let read = records.iter().map(|record| (u64::from_le_bytes(*record.first_chunk().unwrap()), record[8]));
-            self.said.extend(read.filter(|&(_, said)| usize::from(said) < SAID.len()));
+            self.said.extend(read.filter(|&(_, said)| usize::from(said) <= Why::ALL.len()));
         }
         self.said.get(&key).copied()
     }
@@ -136,23 +134,22 @@ pub fn look<'a>(stage: &str, bodies: &'a [Body], types: &Types, sources: &Source
             Some(said) => said,
             None => {
                 let said = match check(body, types, &signatures) {
-                    Outcome::Right => SAID[0],
-                    Outcome::Cut(why) => why,
+                    Outcome::Right => 0,
+                    Outcome::Cut(why) => 1 + why as u8,
                     Outcome::Refused(why) => {
                         refused = Some((body, why));
                         break;
                     }
                 };
-                let said = SAID.iter().position(|&known| known == said).expect("a reason of `SAID`") as u8;
                 if let Some((key, kept)) = known {
                     kept.keep(key, said);
                 }
                 said
             }
         };
-        if said != 0 {
+        if let Some(why) = usize::from(said).checked_sub(1) {
             let file = sources.position(body.span.start).0;
-            cuts += &format!("{file}\t{}\t{}\t{stage}\n", body.name, SAID[said as usize]);
+            cuts += &format!("{file}\t{}\t{}\t{stage}\n", body.name, Why::ALL[why].text());
         }
     }
     if let Some(path) = std::env::var_os("TONDO_OWNS_CUTS").filter(|_| !cuts.is_empty())
