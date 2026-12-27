@@ -14524,14 +14524,18 @@ fn a_signal_before_main_starts_cancels_it() {
     }
 
     for signal in [libc::SIGTERM, libc::SIGINT] {
-        let child = Started::new(
-            common::command(dir.join("early"))
-                .env("TONDO_TRACE", "1")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
+        let mut traced = common::command(dir.join("early"));
+        traced.env("TONDO_TRACE", "1").stdout(Stdio::piped()).stderr(Stdio::piped());
+        // A shell with no job control has what it starts with `&` ignore
+        // SIGINT, these tests too, and a program ignores what its parent did
+        // until it catches it: the signal would do nothing, and `main` run whole.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut traced, move || {
+                libc::signal(signal, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+        let child = Started::new(traced.spawn().unwrap());
         let socket = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() }));
         let socket = socket.join(child.id().to_string());
         let _tool = until("the program's socket", || std::os::unix::net::UnixStream::connect(&socket).ok());
