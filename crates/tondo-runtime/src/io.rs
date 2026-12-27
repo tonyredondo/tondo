@@ -2474,6 +2474,14 @@ pub unsafe extern "C" fn tondo_rt_io_discard(region: *mut crate::regions::Region
     unsafe { stream_in(region, Box::new(Discard), Mode::Inline, false) }
 }
 
+/// A stream that is closed from the start. Not by `run`, whose code waits for
+/// the host in other modes: who asks for one waits for nothing.
+pub(crate) fn closed_stream() -> *mut StreamObject {
+    let made = stream(Box::new(Discard), Mode::Inline, false);
+    Shared(made).state().host = None;
+    made
+}
+
 /// `Buffer`: bytes in memory that writers append to.
 #[repr(C)]
 pub struct BufferObject {
