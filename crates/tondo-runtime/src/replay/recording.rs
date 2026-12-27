@@ -15,12 +15,21 @@ pub(super) fn directory_of(calls: &Path) {
 }
 
 /// A file of the recording, made or written again, which only its user reads:
-/// it holds what the program read, and its directory may be open to others.
+/// it holds what the program read, and its directory may be open to others. It takes no
+/// number of a standard stream that the program was started without: what the program
+/// prints there would go in it.
 pub(super) fn made(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    Ok(file)
+    if file.as_raw_fd() > 2 {
+        return Ok(file);
+    }
+    match unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) } {
+        -1 => Err(std::io::Error::last_os_error()),
+        higher => Ok(unsafe { std::fs::File::from_raw_fd(higher) }),
+    }
 }
 
 /// Where a child of the program records its run, when it is a debug build

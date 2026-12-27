@@ -9,6 +9,7 @@ use super::*;
 use apart::makes_numbered;
 use apart::{left_acts, left_makes, makes, unshared};
 use libc::{c_char, c_int, c_long, c_uint, c_ulong, c_void, size_t, ssize_t};
+use std::sync::atomic::AtomicI8;
 
 #[derive(PartialEq)]
 enum Here {
@@ -592,6 +593,7 @@ fn record(id: u32, result: i64, outs: &[(*mut u8, usize)]) {
     // What runs meanwhile, as an allocation the profiler watches, is
     // the recording's own.
     let _outside = Outside::enter();
+    gave(id, result, outs);
     let mut log = log();
     if log.cut {
         return;
@@ -670,7 +672,9 @@ fn replay_first(
     }
     *at = next;
     log.turns = 0;
-    let printing = prints(name, first).then(|| log.prints(first, true));
+    gave(id, result, &destinations);
+    let to = if matches!(name, "write" | "writev") { output(first as c_int) } else { None };
+    let printing = to.map(|to| log.prints(to.into(), true));
     let ends = end_comes(&log);
     drop(log);
     if ends {
@@ -1019,14 +1023,93 @@ fn room(iov: *const libc::iovec, count: c_int) -> usize {
     (0..count.max(0) as usize).map(|index| unsafe { (*iov.add(index)).iov_len }).sum()
 }
 
-/// What a write to the standard output or error wrote in the run, `parts` of
-/// what the program gave it, shows in a replay too: all of it, whatever this
+/// What each number is that the program got or changed: a copy of its output, 1, or of its
+/// error, 2, or something else, `NO_OUTPUT`. 1 and 2 are those to begin with, and of any
+/// other that is 0 here nothing is known, as of one that the program was started with. A
+/// run notes it as its replay does, which may begin from a copy of it (`--last`): with no
+/// lock, which that copy could have taken for good, or a handler find taken by its thread.
+static OUTPUTS: [AtomicI8; 1 << 16] = [const { AtomicI8::new(0) }; 1 << 16];
+const NO_OUTPUT: i8 = -1;
+
+fn known(number: c_int) -> Option<i8> {
+    match OUTPUTS.get(number as usize)?.load(Ordering::Relaxed) {
+        0 => (1..=2).contains(&number).then_some(number as i8),
+        what => Some(what),
+    }
+}
+
+/// Which it is, 1 or 2, if what the program writes to `number` is its output or its error.
+fn output(number: c_int) -> Option<c_int> {
+    known(number).filter(|&what| what != NO_OUTPUT).map(c_int::from)
+}
+
+/// 1 or 2 in the place of one that nothing is known of is the output still, as where the
+/// program puts its terminal there.
+fn is_now(number: c_int, what: Option<i8>) {
+    if let Some(at) = OUTPUTS.get(number as usize) {
+        at.store(what.unwrap_or(0), Ordering::Relaxed);
+    }
+}
+
+/// What `open` of `path` gives.
+fn opened(path: *const c_char, number: i64) {
+    if number >= 0 {
+        let what = match unsafe { std::ffi::CStr::from_ptr(path) }.to_bytes() {
+            b"/dev/stdout" => known(1),
+            b"/dev/stderr" => known(2),
+            path if path.starts_with(b"/dev/tty") || path.starts_with(b"/dev/pts/") => None,
+            _ => Some(NO_OUTPUT),
+        };
+        is_now(number as c_int, what);
+    }
+}
+
+/// The calls that give the program a number for something new, besides `open`, and those
+/// that give two.
+const GIVE_ONE: &[u32] = &[
+    id("accept"),
+    id("accept4"),
+    id("creat"),
+    id("dirfd"),
+    id("epoll_create1"),
+    id("eventfd"),
+    id("inotify_init1"),
+    id("kqueue"),
+    id("mkostemp"),
+    id("mkostemps"),
+    id("mkstemp"),
+    id("mkstemps"),
+    id("pidfd_getfd"),
+    id("pidfd_open"),
+    id("socket"),
+    id("tmpfile"),
+];
+const GIVE_TWO: &[u32] = &[id("pipe"), id("pipe2"), id("socketpair")];
+
+/// A number that a call gives was closed until then, from the run's start or by whatever
+/// closed it, so it is no output any more. A copy of one is (`duplicated`).
+fn gave(id: u32, result: i64, outs: &[(*mut u8, usize)]) {
+    if result < 0 {
+    } else if GIVE_ONE.contains(&id) {
+        is_now(result as c_int, Some(NO_OUTPUT));
+    } else if GIVE_TWO.contains(&id)
+        && let Some(&(two, _)) = outs.first()
+    {
+        for number in unsafe { two.cast::<[c_int; 2]>().read_unaligned() } {
+            is_now(number, Some(NO_OUTPUT));
+        }
+    }
+}
+
+/// What a write to the standard output or error, or to a copy of one, wrote in the run,
+/// `parts` of what the program gave it, shows in a replay too: all of it, whatever this
 /// output takes at once, and nothing of a write that failed. `errno` stays the
 /// recording's.
 fn shown(fd: c_int, parts: impl IntoIterator<Item = (*mut u8, usize)>) {
-    if (fd != 1 && fd != 2) || !shows() {
+    if !shows() {
         return;
     }
+    let Some(fd) = output(fd) else { return };
     let error = unsafe { *errno() };
     inside(|| {
         for (at, length) in parts {
@@ -1195,12 +1278,24 @@ wrap!(
     setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, length: libc::socklen_t) -> c_int,
     |r| none(r)
 );
-wrap_variadic!("x2", open(path: *const c_char, flags: c_int; mode: c_uint) -> c_int, |r| none(r));
+wrap_variadic!("x2", open(path: *const c_char, flags: c_int; mode: c_uint) -> c_int, |r| {
+    opened(path, r);
+    none(r)
+});
 #[cfg(target_os = "linux")]
-wrap_variadic!("x2", open64(path: *const c_char, flags: c_int; mode: c_uint) -> c_int, |r| none(r));
-wrap_variadic!("x3", openat(dir: c_int, path: *const c_char, flags: c_int; mode: c_uint) -> c_int, |r| none(r));
+wrap_variadic!("x2", open64(path: *const c_char, flags: c_int; mode: c_uint) -> c_int, |r| {
+    opened(path, r);
+    none(r)
+});
+wrap_variadic!("x3", openat(dir: c_int, path: *const c_char, flags: c_int; mode: c_uint) -> c_int, |r| {
+    opened(path, r);
+    none(r)
+});
 #[cfg(target_os = "linux")]
-wrap_variadic!("x3", openat64(dir: c_int, path: *const c_char, flags: c_int; mode: c_uint) -> c_int, |r| none(r));
+wrap_variadic!("x3", openat64(dir: c_int, path: *const c_char, flags: c_int; mode: c_uint) -> c_int, |r| {
+    opened(path, r);
+    none(r)
+});
 wrap!(close(fd: c_int) -> c_int, |r| none(r));
 wrap!(stat(path: *const c_char, out: *mut libc::stat) -> c_int, |r| [of(out)]);
 #[cfg(target_os = "linux")]
@@ -3241,8 +3336,11 @@ impl Registry {
 
 static REGISTRY: std::sync::Mutex<Option<Registry>> = std::sync::Mutex::new(None);
 
-/// `copy` is a copy of `fd`, which may be an epoll.
+/// `copy` is a copy of `fd`, which may be an output or an epoll.
 fn duplicated(fd: c_int, copy: i64) {
+    if copy >= 0 {
+        is_now(copy as c_int, known(fd));
+    }
     let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
     let Some(registry) = registry.as_mut() else { return };
     let copy = copy as c_int;

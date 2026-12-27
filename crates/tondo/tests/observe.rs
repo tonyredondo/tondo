@@ -9585,6 +9585,99 @@ void calls(void) {
     }
 }
 
+/// A replay shows what the run printed, by whatever number: what C writes to a copy of the
+/// standard output or error is printed, and what it writes to 1 or 2 is not once that number
+/// is a file's or a pipe's, by a copy or as it was closed and used again.
+#[test]
+fn a_replay_shows_what_goes_to_the_output_by_any_number() {
+    const CODE: &str = r#"#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+static void says(int fd, const char *text) { write(fd, text, strlen(text)); }
+
+static int file(void) { return open("written", O_CREAT | O_APPEND | O_WRONLY, 0600); }
+
+static void copies(void) {
+    int by_dup = dup(1), by_fcntl = fcntl(1, F_DUPFD, 20);
+    says(by_dup, "dup\n");
+    says(by_fcntl, "fcntl\n");
+    // Another file, and the output put back.
+    int other = file();
+    dup2(other, 1);
+    says(1, "file 1\n");
+    says(by_dup, "copy meanwhile\n");
+    says(dup(1), "file 2\n");
+    dup2(by_dup, 1);
+    struct iovec back = {"back\n", 5};
+    writev(1, &back, 1);
+    // The error where the output goes, and back.
+    int error = dup(2);
+    dup2(1, 2);
+    says(2, "error as output\n");
+    dup2(error, 2);
+    says(2, "error\n");
+    // Numbers closed and used again: a copy's by a file, the output's by a pipe.
+    close(by_dup);
+    int again = file();
+    says(again, again == by_dup ? "file 3\n" : "another number\n");
+    int ends[2], input = dup(0);
+    char text[8] = {0};
+    close(0);
+    close(1);
+    pipe(ends);
+    says(ends[1], ends[1] == 1 ? "piped\n" : "another\n");
+    read(ends[0], text, 6);
+    says(by_fcntl, text);
+    dup2(input, 0);
+    dup2(by_fcntl, 1);
+    // A copy that fails changes nothing.
+    dup2(99, 1);
+    says(open("/dev/stdout", O_WRONLY), "by its path\n");
+    says(1, "last\n");
+}
+
+void prints(void) {
+    const char *from = getenv("FROM");
+    if (!from) return copies();
+    // One that the shell gave it, of which nothing is known.
+    if (strstr(from, "3>&1")) {
+        dup2(3, 1);
+        return says(1, "given\n");
+    }
+    says(1, "out\n");
+    says(2, "err\n");
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "extern fn prints()\n\nfn main() {\n    unsafe { prints() }\n}\n";
+    let Some(dir) = built_with_c("replay-copies-of-output", CODE, program, &["--debug"]) else { return };
+    let printed = "dup\nfcntl\ncopy meanwhile\nback\nerror as output\npiped\nby its path\nlast\n";
+    let run = ran_in(&dir, "TONDO_RT_RECORD", &dir, &[]);
+    assert_eq!(run, (Some(0), printed.into(), "error\n".into()));
+    assert_eq!(std::fs::read_to_string(dir.join("written")).unwrap(), "file 1\nfile 2\nfile 3\n");
+    assert_eq!(ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[]), run);
+    // What the run had as its output and error, whatever they were. With none, what it
+    // prints does not go in the recording, whose file would take the number.
+    for (how, output, replayed, error) in [
+        ("exec ./app >&-", "err\n", "", "err\n"),
+        ("exec ./app 2>&1", "out\nerr\n", "out\n", "err\n"),
+        ("exec ./app 3>&1 >&2", "given\n", "given\n", ""),
+    ] {
+        let mut app = common::command("sh");
+        app.args(["-c", how]).env("TONDO_RT_RECORD", dir.join("calls")).env("TONDO_DUMP", "off");
+        let ran = app.env("FROM", how).current_dir(&dir).stdin(Stdio::null()).output().unwrap();
+        let both = [ran.stdout, ran.stderr].concat();
+        assert_eq!((ran.status.code(), String::from_utf8_lossy(&both).as_ref()), (Some(0), output), "{how}");
+        let replay = ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[("FROM", how)]);
+        assert_eq!(replay, (Some(0), replayed.into(), error.into()), "{how}");
+    }
+}
+
 /// A signal that C sends to its own program for a handler of C's: the handler runs before
 /// the call is over, in the run and in the replay, which has what it read. One that others
 /// get too, or that the thread holds back, may run anywhere: the replay ends there.
@@ -18025,6 +18118,51 @@ fn going_back_in_the_end_of_a_run_starts_no_program() {
     let stops = format!("stopped at fails.to:{line} in main (breakpoint 1)");
     assert_eq!(told.matches(&stops).count(), 2, "{told}");
     assert!(!dir.join("ran").exists(), "a copy started the program: {told}");
+}
+
+/// The end of a run that `--last` keeps knows what the program did with its output before
+/// it: what goes to a copy of it shows in the replay, and what goes to 1, by then a file,
+/// does not.
+#[test]
+fn a_replay_of_the_end_of_a_run_knows_where_the_output_went() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-last-output");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let until_told =
+        UNTIL_TOLD.replace("import std.time\n", "import std.os\nimport std.os.unix\nimport std.time\n").replace(
+            "fn main() {",
+            "fn main(): !os.Errno {\n    let kept = unsafe { unix.dup(1)? }\n    \
+             let file = unix.open(\"written\", unix.O_WRONLY | unix.O_CREAT)?\n    \
+             let _ = unsafe { unix.dup2(file.number(), 1)? }",
+        );
+    let source = format!(
+        "{until_told}    console.println(\"to the file\")\n    \
+         let _ = unsafe {{ unix.dup2(kept, 1)? }}\n    console.println(\"put back\")\n    panic(\"the end\")\n}}\n"
+    );
+    std::fs::write(dir.join("moves.to"), source).unwrap();
+    let ran = record_its_end(&dir, "moves", "moves.to");
+    assert_eq!(ran.printed, "put back\n", "{}", ran.said);
+    // What moved the output is only in what the copies know.
+    assert!(!dir.join("moves/calls").exists());
+    let written = std::fs::read_to_string(dir.join("written")).unwrap();
+    assert!(written.ends_with("to the file\n"), "{written}");
+    let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--replay", "moves"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut debugger.stdin.take().unwrap(), b"continue\nquit\n").unwrap();
+    let replayed = common::ended(debugger, "the replay of the end");
+    let said = String::from_utf8_lossy(&replayed.stdout).into_owned() + &String::from_utf8_lossy(&replayed.stderr);
+    assert!(said.lines().any(|line| line == "put back") && said.contains("the end"), "{said}");
+    assert!(!said.contains("to the file"), "{said}");
+    assert_eq!(std::fs::read_to_string(dir.join("written")).unwrap(), written);
 }
 
 /// The end of a run that `--last` keeps is in copies of the program, which would

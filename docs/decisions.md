@@ -12561,6 +12561,23 @@ the program gave: C that wrote the rest after a pipe took a part had it twice in
 its replay. The replay's own output may take them in parts, so it writes until
 all of them are out.
 
+A replay took the numbers 1 and 2 for the output and the error, and no other. C that
+sends its output to a file for a while, by `dup(1)`, `dup2(file, 1)` and `dup2(copy, 1)`,
+replayed without what it wrote to the copy, and printed what the run had written to the
+file. The numbers are now followed: a copy of an output is one, and a number that a call
+gives for something new is none. No system gives a number that is open, so that also
+tells of a 1 that was closed, from the start of the run or by whatever closed it, and
+`close` needs nothing. Of a number that the program was started with, or of `/dev/tty`,
+nothing is known: what is written to it does not show, as before, and with `dup2` in the
+place of 1 it does, as a program that finds its terminal prints there. The run follows
+them as its replay does, as that of `--last` begins from a copy of the run at its
+middle, and in a table of atomics: such a copy, or a handler of a signal, may come while
+another thread is in the middle of a change. The recording's format did not change.
+
+The recording itself took the number 1 in a program started without its output, by
+`>&-`, and what the program printed went in it. Its files now take none of the three
+standard numbers.
+
 ## A recording has a checked call by its plain name
 
 With `_FORTIFY_SOURCE`, which Ubuntu's compiler sets by itself, glibc's
