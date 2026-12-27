@@ -1022,8 +1022,8 @@ impl Pumped {
         // over or the editor ended it.
         if !told && current.load(std::sync::atomic::Ordering::SeqCst) == id {
             drain();
-            if let Some((command, pid)) = &via {
-                let output = format!("{}\n", observe::why_lost(command, *pid));
+            if let Some(why) = via.as_ref().and_then(|(command, pid)| observe::why_lost(command, *pid)) {
+                let output = format!("{why}\n");
                 events.event("output", json!({ "category": "console", "output": output }));
             }
             events.event("terminated", json!({}));
@@ -1313,10 +1313,10 @@ fn begin(debuggee: &mut Debuggee, arguments: &Value) -> Result<(), String> {
     writeln!(debuggee.writer, "debug").map_err(|e| e.to_string())?;
     let attached = debuggee.answers.recv_timeout(ANSWER_WAIT).map_err(|error| match error {
         mpsc::RecvTimeoutError::Timeout => "the program does not answer the debugger".to_string(),
-        mpsc::RecvTimeoutError::Disconnected => match &debuggee.pumped.via {
-            Some((command, pid)) => observe::why_lost(command, *pid).to_string(),
-            None => ENDED.to_string(),
-        },
+        mpsc::RecvTimeoutError::Disconnected => {
+            let via = debuggee.pumped.via.as_ref();
+            via.and_then(|(command, pid)| observe::why_lost(command, *pid)).unwrap_or(ENDED).to_string()
+        }
     })?;
     if let Some(error) = attached["error"].as_str() {
         return Err(format!("{error}: a program is debugged in a build with --debug"));

@@ -2568,8 +2568,15 @@ impl Session {
         if self.events.iter().any(|value| value.get("exited").is_some()) {
             return None;
         }
-        self.ended = true;
-        Some(*self.lost.get_or_insert_with(|| observe::why_lost(command, *pid)))
+        if self.lost.is_none() {
+            self.lost = observe::why_lost(command, *pid);
+        }
+        match self.lost {
+            Some(_) => self.ended = true,
+            // The program is what ended, as one here.
+            None => self.via = None,
+        }
+        self.lost
     }
 
     /// What the session shows as nothing more comes from the program: that it ended

@@ -961,18 +961,18 @@ fn a_session_whose_connection_ended_says_so() {
     let tondo = env!("CARGO_BIN_EXE_tondo");
     // It says its process ID, and is then the connection's.
     let relay = format!("cd \"$(dirname \"$0\")\"\necho $$ > new\nmv new relay\nshift\nexec '{tondo}' \"$@\"\n");
-    let dir = project("mcp-connection-ended", &[("turns.to", turns), ("relay.sh", &relay)]);
-    let built = common::command(tondo).args(["build", "--debug", "turns.to"]).current_dir(&dir).output().unwrap();
+    let dir = project("mcp-connection-ended", &[("spins.to", turns), ("relay.sh", &relay)]);
+    let built = common::command(tondo).args(["build", "--debug", "spins.to"]).current_dir(&dir).output().unwrap();
     assert!(built.status.success(), "{built:?}");
-    let mut command = common::command(dir.join("turns"));
+    let mut command = common::command(dir.join("spins"));
     let mut program = common::Group::start(command.env("TONDO_DIAGNOSTICS", "1").stdout(std::process::Stdio::piped()));
     BufReader::new(program.child.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
     let mut agent = Agent::start(&dir);
     let via = format!("sh {}", dir.join("relay.sh").display());
-    for next in ["continue", "tasks"] {
+    // By its name too, which a file here has.
+    for (next, target) in [("continue", program.child.id().to_string()), ("tasks", "spins".to_string())] {
         let _ = std::fs::remove_file(dir.join("relay"));
-        let target = json!({ "target": program.child.id().to_string(), "via": via });
-        let (started, _) = agent.call("debug_start", target);
+        let (started, _) = agent.call("debug_start", json!({ "target": target, "via": via }));
         let relay = std::fs::read_to_string(dir.join("relay")).unwrap();
         assert_eq!(unsafe { libc::kill(relay.trim().parse().unwrap(), libc::SIGKILL) }, 0);
         // The debugger may have ended by now or not; and nothing more is asked of it.

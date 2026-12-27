@@ -589,8 +589,9 @@ impl Server {
             }
         });
         let errors = drain(child.stderr.take().expect("piped"));
-        // A program it starts waits before main; one it attaches to answers.
-        let started = Path::new(&target).exists();
+        // A program it starts waits before main; one it attaches to answers, as every
+        // one that a command reaches, also where a file here has its name.
+        let started = args.text("via").is_none() && Path::new(&target).exists();
         let attached = !started;
         let mut session =
             Session { child, lines, errors: Some(errors), attached, running: false, ended: false, lost: None };

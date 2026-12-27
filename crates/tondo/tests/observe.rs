@@ -12133,7 +12133,7 @@ fn a_tool_whose_connection_ended_does_not_say_that_the_program_did() {
     let again = [
         ("on", true, ":"),
         ("off", true, "exit 1"),
-        ("hung", true, "sleep 60 && : > hung.outlived"),
+        ("hung", true, ": > hung.again; sleep 60 && : > hung.outlived"),
         ("standing", false, ":"),
     ];
     for (name, probes, again) in again {
@@ -12173,6 +12173,18 @@ done
     // tool's error output, which who started the tool may read to its end.
     let said = ran("hung", &["counters"]);
     assert!(said.contains(silent) && !dir.join("hung.outlived").exists(), "{said}");
+    // Nor does it outlive a tool that a Ctrl-C ends meanwhile.
+    for file in ["hung.lost", "hung.again"] {
+        std::fs::remove_file(dir.join(file)).unwrap();
+    }
+    let mut tool = common::command(env!("CARGO_BIN_EXE_tondo"));
+    tool.args(["counters", "--via", "sh hung.sh", "7"]).current_dir(&dir);
+    let tool = tool.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    common::until("the second command", || dir.join("hung.again").exists().then_some(()));
+    unsafe { libc::kill(tool.id() as i32, libc::SIGINT) };
+    let ended = common::ended(tool, "a tool that a Ctrl-C ends");
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&ended.status), Some(libc::SIGINT));
+    assert!(!dir.join("hung.outlived").exists());
     let said = ran("standing", &["debug"]);
     assert!(said.contains(runs_on) && !said.contains("the program ended"), "{said}");
     // The editor too.
@@ -12274,17 +12286,20 @@ fn a_debugger_says_that_its_connection_ended_whenever_it_does() {
         }
     }
     // The counters, once some were shown.
-    let _ = std::fs::remove_file(dir.join("relay"));
-    let mut counters = tondo(&["counters", "--via", &none, &pid, "--interval", "0.1", "--json"]);
-    let mut counters = counters.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let mut shown = BufReader::new(counters.stdout.take().unwrap());
-    shown.read_line(&mut line).unwrap();
-    // It reads on, as one that nobody reads ends by that.
-    let rest = std::thread::spawn(move || std::io::read_to_string(shown).unwrap());
-    cut();
-    let ended = common::ended(counters, "counters whose connection ended");
-    let said = rest.join().unwrap() + &String::from_utf8_lossy(&ended.stderr);
-    assert!(said.contains(runs_on) && ended.status.code() == Some(3), "{}: {said}", ended.status);
+    let counted = |end: &dyn Fn()| {
+        let _ = std::fs::remove_file(dir.join("relay"));
+        let mut counters = tondo(&["counters", "--via", &none, &pid, "--interval", "0.1", "--json"]);
+        let mut counters = counters.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut shown = BufReader::new(counters.stdout.take().unwrap());
+        shown.read_line(&mut String::new()).unwrap();
+        // It reads on, as one that nobody reads ends by that.
+        let rest = std::thread::spawn(move || std::io::read_to_string(shown).unwrap());
+        end();
+        let ended = common::ended(counters, "counters whose connection ended");
+        (ended.status.code(), rest.join().unwrap() + &String::from_utf8_lossy(&ended.stderr))
+    };
+    let (code, said) = counted(&cut);
+    assert!(said.contains(runs_on) && code == Some(3), "{code:?}: {said}");
     // The editor's, which hears of it with nothing asked.
     let attached = |via: &str| {
         let _ = std::fs::remove_file(dir.join("relay"));
@@ -12320,6 +12335,9 @@ fn a_debugger_says_that_its_connection_ended_whenever_it_does() {
     let said = String::from_utf8_lossy(&[reload.stdout, reload.stderr].concat()).into_owned();
     assert!(said.contains("reloaded: 1 changed (step)"), "{said}");
     assert!(program.try_wait().unwrap().is_none());
+    // Where the program is what ends, its counters say so and end well, as here.
+    let (code, said) = counted(&|| assert_eq!(unsafe { libc::kill(program.id() as i32, libc::SIGKILL) }, 0));
+    assert!(said.contains(&format!("the program {pid} ended")) && code == Some(0), "{code:?}: {said}");
 }
 
 /// In a build without probes each breakpoint has a connection of its own: where that is
@@ -12381,6 +12399,26 @@ fn a_breakpoint_whose_connection_ended_keeps_nobody_waiting() {
         assert_eq!(debugger.wait().unwrap().code(), Some(3), "{stopped}");
     }
     assert!(program.try_wait().unwrap().is_none());
+    // Where the program is what ends, the session says so.
+    let mut debugger = tondo(&["debug", "--via", &via, &program.id().to_string()]);
+    let debugger = debugger.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut debugger = debugger.spawn().unwrap();
+    std::io::Write::write_all(debugger.stdin.as_mut().unwrap(), b"break steps.to:5\ncontinue\n").unwrap();
+    let input = debugger.stdin.take();
+    let mut said = BufReader::new(debugger.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("stopped at") {
+        line.clear();
+        assert!(said.read_line(&mut line).unwrap() > 0, "it never stopped");
+    }
+    let rest = std::thread::spawn(move || std::io::read_to_string(said).unwrap());
+    program.kill().unwrap();
+    program.wait().unwrap();
+    let ended = common::ended(debugger, "a debugger whose program ended");
+    drop(input);
+    let said = rest.join().unwrap() + &String::from_utf8_lossy(&ended.stderr);
+    assert!(said.contains("the program ended") && !said.contains("connection"), "{said}");
+    assert_eq!(ended.status.code(), Some(0), "{said}");
 }
 
 /// `tondo ps` removes a socket only where nobody listens and no process has its

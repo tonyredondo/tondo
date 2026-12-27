@@ -23289,3 +23289,24 @@ Refused:
   cached run is the commonest, and is over in less.
 - **A process of its own** that outlives the command. It would end in one go, and be a
   `tondo` that nobody started, which a container or a job of CI ends or waits for.
+
+## Through `--via`, a tool says whether the program ended or its connection did
+
+A tool hears the same of both: its connection ends. It said that the program ended, also
+where an `ssh` had lost its network and the program ran on.
+
+- **It asks the command once more**, which has five seconds. The program answers, and runs
+  on; or `tondo relay` there says on its first line that no process has that ID,
+  `{"gone":<pid>}`, and the program is what ended; or neither, and all that is known is that
+  it has not answered since.
+- **A program that ended ends the tool as one here does**: `tondo counters` and `tondo
+  debug` with 0. A connection that ended is an error, 3, also when it is not known which
+  it was, as behind a `tondo` from before, which does not say that line: whoever waits for
+  the end of a program should not take a network for it.
+- **The second command is in a process group of its own**, and is ended with what it
+  started when its time is over or a signal ends the tool. In the terminal's group it would
+  ask for a password at the end of a session, and leave the terminal without its echo when
+  it was ended. So an `ssh` that asks for one does not connect the second time.
+
+Refused: to tell them apart by the exit code of the command that ended. `ssh` and `docker`
+give the program's own code or one of theirs, and a script around them any.

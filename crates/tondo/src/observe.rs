@@ -87,6 +87,8 @@ pub(crate) const ENDED: &str = " ended";
 pub(crate) const LOST: &str = "the program's connection ended";
 const LOST_RUNS_ON: &str = "the program's connection ended, and the program runs on";
 const LOST_SILENT: &str = "the program's connection ended, and it has not answered since";
+/// Of a connection that `tondo relay` did not make, as no process has that ID there.
+const GONE: &str = "no program there has the process ID ";
 /// Of a patch that was given up.
 pub(crate) const MAY_GO_IN: &str = "the change may still go in";
 
@@ -134,9 +136,10 @@ impl Program {
     /// Why its connection ended.
     fn why_ended(&self) -> String {
         match &self.via {
-            Some(command) => why_lost(command, self.pid).to_string(),
-            None => format!("the program {}{ENDED}", self.pid),
+            Some(command) => why_lost(command, self.pid).map(String::from),
+            None => None,
         }
+        .unwrap_or_else(|| format!("the program {}{ENDED}", self.pid))
     }
 
     /// Whether the program runs, after a look at it as long as `LISTENS`, for
@@ -179,29 +182,37 @@ impl Program {
 }
 
 /// Why a connection through `command` to the program `pid` ended with no word of
-/// the program's end: whether it answers another, which `command` has `ANSWERS` to
-/// make, as an `ssh` whose network went away may take minutes. It is ended then, with
-/// what it started: it would keep this process's error output open.
-pub(crate) fn why_lost(command: &str, pid: u32) -> &'static str {
+/// the program's end, or none where the program is what ended: whether it answers
+/// another, which `command` has `ANSWERS` to make, as an `ssh` whose network went away
+/// may take minutes. It is ended then, with what it started, and by the signal that ends
+/// this process: it would keep this one's error output open.
+pub(crate) fn why_lost(command: &str, pid: u32) -> Option<&'static str> {
     use std::os::unix::process::CommandExt;
     let name = pid.to_string();
-    let Some(child) = reaching(command, &name).ok().and_then(|mut relay| relay.process_group(0).spawn().ok()) else {
-        return LOST_SILENT;
-    };
+    crate::debug::end_owned_on_signals();
+    let child = crate::debug::starting(|| {
+        let child = reaching(command, &name).ok()?.process_group(0).spawn().ok()?;
+        crate::debug::own(-(child.id() as i32));
+        Some(child)
+    });
+    let Some(child) = child else { return Some(LOST_SILENT) };
     let (group, command) = (child.id() as i32, command.to_string());
-    let (answered, answer) = std::sync::mpsc::channel();
+    let (says, said) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         // Nobody waits longer than this for it, which needs no word.
         let mut wait = Wait { says: Some(String::new()), ..Wait::default() };
-        let again = through(child, &command, &name);
-        let _ = answered.send(again.is_ok_and(|mut program| program.answer("info", &mut wait).is_some()));
+        let _ = says.send(match through(child, &command, &name).map(|mut program| program.answer("info", &mut wait)) {
+            Ok(Some(_)) => Some(LOST_RUNS_ON),
+            Err(why) if why.starts_with(GONE) => None,
+            _ => Some(LOST_SILENT),
+        });
     });
-    match answer.recv_timeout(ANSWERS) {
-        Ok(true) => return LOST_RUNS_ON,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => _ = unsafe { libc::kill(-group, libc::SIGKILL) },
-        _ => {}
-    }
-    LOST_SILENT
+    let why = said.recv_timeout(ANSWERS).unwrap_or_else(|_| {
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+        Some(LOST_SILENT)
+    });
+    crate::debug::disown(-group);
+    why
 }
 
 /// A connection to the socket at `path`, or `WouldBlock` where its queue of
@@ -513,7 +524,12 @@ fn through(mut child: std::process::Child, command: &str, name: &str) -> Result<
     let mut output = BufReader::new(output);
     let mut first = String::new();
     let _ = output.read_line(&mut first);
-    let Some(pid) = serde_json::from_str::<Value>(&first).ok().and_then(|v| v["relay"].as_u64()) else {
+    let answer = serde_json::from_str::<Value>(&first).unwrap_or_default();
+    if let Some(gone) = answer["gone"].as_u64() {
+        let _ = child.wait();
+        return Err(format!("{GONE}{gone}"));
+    }
+    let Some(pid) = answer["relay"].as_u64() else {
         // What the command said instead, which may come on its output, as
         // `docker exec -i` gives its own errors.
         let mut said = first;
@@ -584,11 +600,21 @@ pub(crate) fn feed(mut input: std::process::ChildStdin, text: &str) -> std::io::
 /// `tondo relay <pid|name>`: joins its standard input and output to a
 /// running program's connection, for a debugger on another machine that
 /// reaches this one with `--via`; its first line is the program's process
-/// ID.
+/// ID, or says that no process has it any more, which tells a program that
+/// ended from a connection that did.
 pub fn relay(name: &str) -> Result<(), String> {
     // A side that closes fails the copy toward it, which ends the relay.
     crate::serving();
-    let program = connect(name)?;
+    let program = connect(name).inspect_err(|_| {
+        let Ok(pid) = name.parse::<u32>() else { return };
+        // A process that ends closes its connections a moment before it is gone.
+        for _ in 0..20 {
+            if !alive(pid) {
+                return println!("{}", json!({ "gone": pid }));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    })?;
     let mut stdout = std::io::stdout();
     writeln!(stdout, "{}", json!({ "relay": program.pid })).map_err(|e| e.to_string())?;
     stdout.flush().map_err(|e| e.to_string())?;
