@@ -378,8 +378,12 @@ struct Started {
 static STARTED: Mutex<Started> = Mutex::new(Started { watches: false, catches: false });
 
 /// Catches `SIGINT` and `SIGTERM` from now on, once in a library's life:
-/// what they cancel is the program's tasks, so until `main` is about to
-/// start they end the process at once, as nothing of the program has run.
+/// what they cancel is the program's tasks, so before it they end the process
+/// at once, as nothing of the program has run. An executable calls it before
+/// it opens its socket, whose sight may bring one, and which a debugger holds
+/// before `main`: the task of `main` then starts cancelled. One that waits for
+/// the tool that traces it calls it only after that wait, which a signal ends
+/// with the process (`diagnostics::start`).
 pub(crate) fn start() {
     if !watch() {
         return;

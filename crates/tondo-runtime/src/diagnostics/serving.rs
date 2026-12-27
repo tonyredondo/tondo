@@ -63,6 +63,13 @@ pub(crate) fn start() {
         };
         hook_for(WATCHED, why, "");
     }
+    // Who sees a dump on disk or the socket may signal the program at once,
+    // which cancels it as at any other time. Not one that waits below for the
+    // tool that traces it, which a signal ends there and then, nor a
+    // library, whose signals are the host's.
+    if !traced && !crate::library() {
+        crate::signals::start();
+    }
     if !crate::replay::on() {
         schedule_dumps();
     }
@@ -82,6 +89,7 @@ pub(crate) fn start() {
         }
         return;
     }
+    crate::tasks::stalls::listened();
     // `tondo trace -- program` traces from the start: the program waits
     // for it, a while, before `main`. Its own programs are not traced.
     if traced {

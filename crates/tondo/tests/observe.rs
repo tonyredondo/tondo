@@ -14387,7 +14387,10 @@ fn blocked_says_what_each_kind_of_wait_is_for() {
 
 /// A signal that comes before `main`'s task exists cancels it as it starts:
 /// its first wait ends, and its `defer`s run. The program stands still there
-/// for a debugger, which holds it until the signal was sent.
+/// for a debugger, which holds it until the signal was sent. So does one that
+/// comes as soon as the program's socket is open, where the program is held
+/// (`TONDO_RT_STALLS_HOLD`). But one that waits for the tool that traces it,
+/// up to five seconds, ends at once, by the signal.
 #[test]
 fn a_signal_before_main_starts_cancels_it() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -14428,6 +14431,47 @@ fn a_signal_before_main_starts_cancels_it() {
     let run = common::ended(child.take(), "a program told to end before it starts");
     let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
     assert_eq!((run.status.code(), &*stdout), (Some(143), "main runs\ncleaned up\n"), "{stderr}");
+
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    for (signal, status) in [(libc::SIGTERM, 143), (libc::SIGINT, 130)] {
+        let child = Started::new(
+            common::command(dir.join("early"))
+                .env("TONDO_DIAGNOSTICS", "1")
+                .env("TONDO_RT_STALLS_HOLD", "listened 1")
+                .env("TONDO_RT_STALLS_NOTE", &notes)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let hold = notes.join("listened");
+        until("the hold at the program's socket", || hold.exists().then_some(()));
+        assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+        std::fs::remove_file(&hold).unwrap();
+        let run = common::ended(child.take(), "a program told to end as its socket opened");
+        let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert_eq!((run.status.code(), &*stdout), (Some(status), "main runs\ncleaned up\n"), "{stderr}");
+    }
+
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let child = Started::new(
+            common::command(dir.join("early"))
+                .env("TONDO_TRACE", "1")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let socket = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() }));
+        let socket = socket.join(child.id().to_string());
+        let _tool = until("the program's socket", || std::os::unix::net::UnixStream::connect(&socket).ok());
+        assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+        let run = common::ended(child.take(), "a program told to end as it waits for its tool");
+        let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        let ended = std::os::unix::process::ExitStatusExt::signal(&run.status);
+        assert_eq!((ended, &*stdout), (Some(signal), ""), "{stderr}");
+    }
 }
 
 /// A tool that looks at a program before it registered its contexts, which

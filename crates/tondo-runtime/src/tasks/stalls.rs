@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Twenty-three places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Twenty-seven places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -26,8 +26,12 @@
 //! the job that copies a body of HTTP over a file, before its first byte, a
 //! collection that let go of the last join of a task, before it gives it to
 //! that task, a reload that found the values it converts in place, before
-//! it converts the first, and the thread that serves the tools, with a dump made
-//! or a patch in, before it answers.
+//! it converts the first, the thread that serves the tools, with a dump made
+//! or a patch in, before it answers, a task that writes out what its file
+//! gathered, before the write, the thread that ends the program, before it
+//! deletes the socket of the tools, a task that starts a process, before the
+//! list of them has it, and the main thread, once the program's socket is
+//! open, before anything of the program runs.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -162,10 +166,14 @@ pub(crate) enum Point {
     /// A task that starts a process, once it runs and before the list of them has
     /// it: the program may end meanwhile (`process::end_live`).
     Child,
+    /// The main thread, once the tools' socket is open, before the program
+    /// starts: who saw it may signal the program meanwhile (`listened`). Before
+    /// a seed is read, it has only its hold.
+    Listened,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 26] = [
+const POINTS: [Point; 27] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -192,6 +200,7 @@ const POINTS: [Point; 26] = [
     Point::Write,
     Point::Socket,
     Point::Child,
+    Point::Listened,
 ];
 
 impl Point {
@@ -210,8 +219,8 @@ impl Point {
     /// registers a few contexts once, a stop ends seldom, a body is copied over
     /// a file seldom, a collection finds a join seldom, a reload converts
     /// values seldom, a tool asks for a dump or brings a patch seldom, a file writes
-    /// out what it gathered or a process starts now and then, and a program ends
-    /// once.
+    /// out what it gathered or a process starts now and then, and a program opens its
+    /// socket and ends once.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -240,6 +249,7 @@ impl Point {
             Point::Write => 8,
             Point::Socket => 4,
             Point::Child => 8,
+            Point::Listened => 4,
         }
     }
 
@@ -272,6 +282,7 @@ impl Point {
             Point::Write => "write",
             Point::Socket => "socket",
             Point::Child => "child",
+            Point::Listened => "listened",
         }
     }
 }
@@ -327,6 +338,17 @@ pub(crate) fn start_hold() {
         let _ = HOLD.set(held);
         ON.store(true, Ordering::Relaxed);
     }
+}
+
+/// The program's socket is open. The hold of this point is turned on here, as
+/// the others are only later, with the checker or a recorded run: their passes
+/// count from there.
+pub(crate) fn listened() {
+    let hold = crate::config::config().stalls_hold.as_deref();
+    if hold.and_then(|hold| held(hold.to_str()?)).is_some_and(|(point, _)| point == Point::Listened) {
+        start_hold();
+    }
+    here(Point::Listened);
 }
 
 /// The point and the pass that `TONDO_RT_STALLS_HOLD` names, as `place 3`.

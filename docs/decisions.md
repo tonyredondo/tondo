@@ -16718,8 +16718,16 @@ cancelled when the end is already marked: its first wait ends, and its
 `defer`s run. The signal marks the end before it lists the tasks, and `main`
 is listed before it reads the mark, so one of the two always sees the other.
 
+A program opened its socket for the tools before it caught the two signals,
+so one sent at the sight of the socket still ended it by the signal's own
+action. It catches them now before it opens the socket or starts its scheduled
+dumps. One that waits for the tool that traces it, up to five seconds
+before `main`, does not: nothing of it has run, and a Ctrl-C there ends it at
+once, where caught it would wait for the tool all the same.
+
 `a_signal_before_main_starts_cancels_it` sends the signal while a debugger
-holds the program before `main`.
+holds the program before `main`, as its socket opens, and as it waits to be
+traced.
 
 ## A writer takes those who wait for its change before it lets go
 
