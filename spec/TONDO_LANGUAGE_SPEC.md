@@ -4393,7 +4393,9 @@ ambos como la cancelación de su bloque: `checkpoint()` sale hasta el `within`, 
 da `err(TimedOut)`, y `cancelled()` da `true` dentro del bloque y `false` después.
 Una tarea cuyo `recover` tiene un pánico que transmitir (15.9) lo transmite en su
 `checkpoint()`, como en una espera; en un `defer` al que ese `recover` rodea,
-aguarda a que el `defer` termine. `cancelled()` da `false` entonces: cancelada es
+aguarda a que el `defer` termine. Dentro de una función que C llamó, una
+cancelación o un plazo vencido de fuera de ella aguardan a que C regrese: la
+función sigue, y también sus esperas. `cancelled()` da `false` entonces: cancelada es
 una cancelación o un plazo vencido, nada más. Con `--schedules`, cada `checkpoint()`
 es un punto donde puede caer una cancelación y donde la tarea puede ceder el
 paso; un orden no la deja seguir más de mil pasos seguidos mientras otra tarea

@@ -1,0 +1,92 @@
+// A cancel, or a deadline that passed, of outside a function that C called waits
+// until C has returned (language 11.15): the function goes on, and its waits too,
+// so C has the answer that it asked for. The task stops at its next wait then.
+import std.console
+import std.ffi
+import std.sync
+import std.tasks
+import std.time
+
+extern fn bsearch(
+    key: Pointer[ffi.Void],
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+): Pointer[ffi.Void]?
+
+/// A wait that is never ready at once.
+fn waits() {
+    time.sleep(time.milliseconds(1))
+}
+
+fn seven(): Int {
+    waits()
+    7
+}
+
+fn tells(what: String) {
+    waits()
+    console.println(what)
+}
+
+/// C gives it the key first.
+unsafe fn called(key: Pointer[ffi.Void], _element: Pointer[ffi.Void]): ffi.CInt {
+    let started = ffi.fromContext[sync.Barrier](key)
+    defer tells("  its cleanup waited")
+    _ = started.wait()
+    for not tasks.cancelled() {
+        waits()
+    }
+    tasks.checkpoint()
+    let (gives, takes) = channel[Int](1)
+    gives.send(seven())
+    let job = spawn seven()
+    console.println("  it goes on: {takes.receive() ?? 0} and {job.wait()}")
+    if true {
+        let _job = spawn tells("  the job that it let go of came to its end")
+    }
+    // What is its own ends its waits as ever.
+    let own = within time.milliseconds(1) { time.sleep(time.hours(1)) }
+    let more = within time.hours(1) { waits() }
+    console.println("  its own limits: {own.isErr()}, {more.isErr()}")
+    0
+}
+
+fn asks(started: sync.Barrier) {
+    unsafe {
+        let key = ffi.context(started)
+        defer ffi.freeContext[sync.Barrier](key)
+        let element = ffi.allocate[Int](1)
+        defer ffi.free(element)
+        let found = bsearch(key, element, 1u64, 8u64, called)
+        console.println("C has its answer: {found.isSome()}")
+    }
+    time.sleep(time.hours(1))
+    console.println("not here: the task goes on")
+}
+
+fn main() {
+    console.println("a cancel")
+    let started = sync.Barrier(2)
+    let job = spawn asks(started)
+    _ = started.wait()
+    job.cancel()
+    console.println("a limit")
+    let done = within time.milliseconds(1) { asks(sync.Barrier(1)) }
+    console.println("over: {done.isErr()}")
+}
+
+// expect-stdout: a cancel
+// expect-stdout:   it goes on: 7 and 7
+// expect-stdout:   the job that it let go of came to its end
+// expect-stdout:   its own limits: true, false
+// expect-stdout:   its cleanup waited
+// expect-stdout: C has its answer: true
+// expect-stdout: a limit
+// expect-stdout:   it goes on: 7 and 7
+// expect-stdout:   the job that it let go of came to its end
+// expect-stdout:   its own limits: true, false
+// expect-stdout:   its cleanup waited
+// expect-stdout: C has its answer: true
+// expect-stdout: over: true

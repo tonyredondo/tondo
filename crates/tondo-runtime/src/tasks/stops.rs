@@ -15,7 +15,7 @@ pub(crate) enum Block {
     /// A `within` with a deadline.
     Within,
     Recover,
-    /// A `defer` that runs, and whether something ended a wait of it: its code
+    /// A `defer` that runs, and whether the cancel ended a wait of it: its code
     /// unwinds to it.
     Defer(bool),
     /// The cleanups of a frame that something unwinds, which waits in `paused`.
@@ -213,10 +213,11 @@ pub(crate) fn stop_for(blocks: &[Block], reasons: impl IntoIterator<Item = Reaso
         let first = from.map_or(0, |at| at + 1);
         let inside = &blocks[first..];
         let panic = matches!(reason, Reason::Panic(_));
-        // Nothing unwinds through C: a function that C called goes on until C has
-        // it back, and a panic ends only a wait of its own, which has nothing to
-        // give it.
-        if panic && inside.contains(&Block::C) && !matches!(place, Place::Wait | Place::Checkpoint) {
+        // Nothing unwinds through C: a function that C called goes on, and its waits,
+        // until C has it back (11.15). Only the panic of another task ends a wait of
+        // its own, which has nothing to give it (15.9).
+        let ends = panic && matches!(place, Place::Wait | Place::Checkpoint);
+        if inside.contains(&Block::C) && !ends {
             return None;
         }
         // In a cleanup only a wait stops.
@@ -290,7 +291,8 @@ impl Task {
     /// The same, of those whose deadline may stop it here: one that something holds
     /// waits for that to end (`stop_for`).
     pub(super) fn nearest_to_stop(&self) -> Option<usize> {
-        self.nearest(self.blocks.own_time().unwrap_or(0))
+        let below_c = self.blocks.0.iter().rposition(|&block| block == Block::C);
+        self.nearest(self.blocks.own_time().max(below_c).unwrap_or(0))
     }
 
     /// Whether it was told to stop and has not left yet what that ends: its waits
@@ -302,11 +304,13 @@ impl Task {
     /// A wait of it, or what may wait, ends with nothing to give: the check after
     /// the call finds why.
     pub(super) fn is_told_to(&mut self, stop: Stop) {
-        if stop.cleanup.is_some() {
-            self.blocks.cuts(true);
-        }
-        // The task itself has its cancel (`tondo_rt_cancelled`).
-        if stop.reason != Reason::Cancel && self.told.replace(stop.reason).is_none() {
+        if stop.reason == Reason::Cancel {
+            // The task itself has its cancel: in a cleanup, that this ended there
+            // (`tondo_rt_cancelled`).
+            if stop.cleanup.is_some() {
+                self.blocks.cuts(true);
+            }
+        } else if self.told.replace(stop.reason).is_none() {
             attend(true);
         }
     }

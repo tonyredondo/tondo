@@ -18,7 +18,9 @@ fn main() {
 - `extern type Point = { x: ffi.CInt, y: ffi.CInt }` is a C struct by value.
 - A Tondo function can be a C callback; C can call it from any thread. A
   panic in it ends the program, as it cannot go through C's frames: a
-  callback that may panic has its own `recover`, and gives C an answer.
+  callback that may panic has its own `recover`, and gives C an answer. A
+  cancel of its task, or a `within` around the call of C whose time is over,
+  waits until C returns: the callback goes on, and its waits too.
 - `[native] libraries = ["sqlite3"]` in `tondo.toml`, or `--link`, links a
   library. `tondo bind header.h` writes the `extern` declarations of a
   header for you.

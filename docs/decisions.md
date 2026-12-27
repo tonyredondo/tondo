@@ -20264,18 +20264,20 @@ or a `Group`, go on to their end. One question answers for all of these
 job that the function let go of was cancelled in silence, and C got what half of
 it had counted. A cancel ends the wait of such a letting go, and so did a panic
 held by C: that wait goes on, whether the panic came before it or comes in it,
-and what else ends it still does: a cancel, a deadline, the panic of a `recover`
-that the function itself entered.
+and what is the function's own still ends it: a deadline, or the panic of a
+`recover` that it entered.
 
 Two things are waits here though the task does not park, as the language has
 them: a `swap` or a `compareExchange` that changes nothing (15.9), and
 `tasks.checkpoint()` (11.15), which the library calls too, as once it has read
 JSON from a stream. The panic ends the program there.
 
-Open, for the language to say:
+A cancel, or a deadline that passed, of outside the function waits until C has
+returned too, and the function goes on with its waits (11.15), as the maintainer
+decided. Before, its next wait ended with nothing, and C got an answer that
+nobody gave. A wait for a task that ended with no value still ends the task
+there: there is nothing to go on with. Two cases wait for long, and stay so:
 
-- Whether a wait below C should go on as well, and what a deadline and a cancel
-  do there.
 - A loop that only reads what the task that panicked would have changed.
   Without C on the stack the panic ends it, at the check after the read. Below C
   a read is no wait, so the panic waits for C, C for the loop, and the program

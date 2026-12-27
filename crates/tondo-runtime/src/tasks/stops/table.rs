@@ -81,12 +81,11 @@ enum Goes {
 }
 
 /// What the runtime does another way than the rule.
-const WAYS: [&str; 5] = [
+const WAYS: [&str; 4] = [
     "a passed deadline does not keep a call that needs no wait from beginning",
     "`checkpoint()` leaves a cleanup at a passed deadline",
     "a cleanup that an unwinding runs cancels its jobs at once, whatever its own time",
     "in a cleanup a call that would bring something begins whatever happened",
-    "a function that C called does not hold a cancel nor a deadline",
 ];
 const TODAY: u32 = (1 << WAYS.len()) - 1;
 
@@ -156,7 +155,7 @@ fn rule(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
             continue;
         }
         let cleanup = last_cleanup(inside);
-        if stack[inside..].contains(&C) && (panic || !way(4)) {
+        if stack[inside..].contains(&C) {
             // The function goes on until C has it back, but for a wait that the
             // panic of another task ends, which gives it nothing to go on with.
             let asks = place == At::Checkpoint && cleanup.is_none();

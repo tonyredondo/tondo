@@ -211,7 +211,8 @@ pub(crate) fn given_nothing() {
     if !task.cancelled.load(Ordering::Acquire) {
         unsafe { cancel_always(task) };
     }
-    task.blocks.cuts(true);
+    // Also in a function that C called, which holds a cancel.
+    task.is_cut_short();
 }
 
 /// The standard library has detached a task that what the caller does next
