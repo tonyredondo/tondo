@@ -105,6 +105,8 @@ struct Given {
     flags: u32,
     region: &'static [(u32, u32)],
     called: &'static [(u32, u32)],
+    /// Whether `node` is lent to it, to be written.
+    lent: bool,
 }
 
 /// What the check says of a body of `blocks`.
@@ -151,6 +153,9 @@ fn said_with(given: Given, blocks: impl FnOnce(&Names) -> Vec<BlockData>) -> Res
     body.region_calls = given.called.iter().map(|&at| (at, Some(0))).collect();
     body.takes = given.takes.to_vec();
     body.takes.resize(body.params.len(), false);
+    if given.lent {
+        body.loans = body.params.iter().map(|&param| param == node).collect();
+    }
     body.blocks = blocks(&names);
     said(&body, types)
 }
@@ -632,6 +637,32 @@ fn a_value_of_a_region_in_another_is_not_met_again_as_any_other() {
         told(said(true, flags), "still holding");
         let good = said(false, flags);
         assert!(good.is_ok() || good.as_ref().is_err_and(|why| why == "no answer: by pairs"), "{flags}: {good:?}");
+    }
+}
+
+/// Rule 5: what leaves the function holds nothing of a region that ends with
+/// it, however deep: an array of one is put so many nodes down, and the first
+/// is returned.
+#[test]
+fn a_value_of_a_region_does_not_leave_inside_another() {
+    let body = |deep: usize, leaves: bool| {
+        move |l: &Names| {
+            let array = (0..deep).fold(at(l.node), |node, _| node.field(1).in_bounds(l.i)).field(1);
+            let new = set(array.clone(), Rvalue::Call(Callee::Fn(FnId(9)), vec![]));
+            let mut stmts = vec![copy(at(l.parts), array), new, release(at(l.parts))];
+            stmts.extend((!leaves).then(|| release(at(l.node))));
+            vec![block(stmts, if leaves { Terminator::Return(Operand::local(l.node)) } else { end() })]
+        }
+    };
+    let given = Given { takes: [false, false, false, true], called: &[(0, 1)], ..Given::default() };
+    for deep in 0..=3 {
+        told(said_with(given, body(deep, true)), "whose region ends here");
+        assert_eq!(said_with(given, body(deep, false)), Ok(()), "{deep}");
+        assert_eq!(said_with(Given { called: &[], ..given }, body(deep, true)), Ok(()), "{deep}");
+        // A parameter lent to the function leaves it too.
+        let kept = |l: &Names| vec![BlockData { terminator: end(), ..body(deep, true)(l).remove(0) }];
+        told(said_with(Given { takes: NONE, lent: true, ..given }, kept), "gives back");
+        assert_eq!(said_with(Given { takes: NONE, lent: true, called: &[], ..given }, kept), Ok(()), "{deep}");
     }
 }
 
