@@ -9154,7 +9154,7 @@ fn a_replay_runs_the_handler_of_a_signal_that_c_sends_itself() {
 
 static int ends[2];
 static volatile char came = '-';
-static volatile int value, from_here;
+static volatile int value, from_here, in_place;
 
 static void takes(int number, siginfo_t *info, void *context) {
     int error = errno;
@@ -9163,7 +9163,8 @@ static void takes(int number, siginfo_t *info, void *context) {
     // Its own is in place meanwhile.
     struct sigaction now;
     sigaction(number, 0, &now);
-    from_here = info->si_pid == getpid() && now.sa_sigaction == takes;
+    in_place = now.sa_sigaction == takes;
+    from_here = info->si_pid == getpid();
 #ifdef __linux__
     value = info->si_value.sival_int;
 #endif
@@ -9172,10 +9173,10 @@ static void takes(int number, siginfo_t *info, void *context) {
 
 static void says(const char *what, int gave) {
     char line[80];
-    int length = snprintf(line, sizeof line, "%s %d %c %d %d\n", what, gave, came, from_here, value);
+    int length = snprintf(line, sizeof line, "%s %d %c %d %d %d\n", what, gave, came, in_place, from_here, value);
     write(1, line, length);
     came = '-';
-    from_here = value = 0;
+    in_place = from_here = value = 0;
 }
 
 void sends(void) {
@@ -9211,11 +9212,12 @@ void sends(void) {
     says("sigqueue", sigqueue(getpid(), SIGUSR1, sent));
 #endif
 #ifdef __APPLE__
-    // One for a single signal, which macOS leaves in place for this one.
+    // One for a single signal, which macOS leaves in place for this one, of which it names
+    // no sender.
     action.sa_flags |= SA_RESETHAND;
-    sigaction(SIGTRAP, &action, 0);
-    says("trap", kill(getpid(), SIGTRAP));
-    says("trap", kill(getpid(), SIGTRAP));
+    sigaction(SIGILL, &action, 0);
+    says("illegal", kill(getpid(), SIGILL));
+    says("illegal", kill(getpid(), SIGILL));
 #endif
     // Nobody takes it, or it is only asked for.
     says("window", kill(getpid(), SIGWINCH));
@@ -9237,8 +9239,9 @@ void sends(void) {
         (ended.status.code(), text(&ended.stdout), text(&ended.stderr))
     };
     let run = ran("TONDO_RT_RECORD", "abcdef", None);
-    let own = if cfg!(target_os = "linux") { "sigqueue 0 c 1 42\n" } else { "trap 0 c 1 0\ntrap 0 d 1 0\n" };
-    let said = format!("kill 0 a 1 0\nraise 0 b 0 0\n{own}window 0 - 0 0\nthere 0 - 0 0\n");
+    let own =
+        if cfg!(target_os = "linux") { "sigqueue 0 c 1 1 42\n" } else { "illegal 0 c 1 0 0\nillegal 0 d 1 0 0\n" };
+    let said = format!("kill 0 a 1 1 0\nraise 0 b 1 0 0\n{own}window 0 - 0 0 0\nthere 0 - 0 0 0\n");
     assert_eq!(run, (Some(0), said, String::new()));
     assert_eq!(ran("TONDO_RT_REPLAY", "", None), run);
     for (sends, name) in [("held", "kill"), ("group", "killpg")] {

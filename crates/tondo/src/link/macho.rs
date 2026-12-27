@@ -1071,7 +1071,8 @@ impl<'a> Linker<'a> {
             };
             (sect.addr as i64 + reloc.offset as i64 + 4 + after + content) as u64
         } else {
-            // In a difference too: the subtrahend is a symbol, and not in the content.
+            // In a difference too, less how far the subtrahend's label is from its symbol,
+            // whose address is what is taken away.
             content as u64
         };
         self.target(input, false, reloc.symbol, Some((section as u32, address)))

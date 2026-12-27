@@ -2276,7 +2276,10 @@ extern "C" fn relays(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_
     if now.sa_sigaction == relays as *const () as usize {
         unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) };
     }
-    unsafe { (*info).si_pid = pid };
+    // The system names no sender of a signal that a fault may make, as `SIGILL`.
+    if unsafe { (*info).si_pid } != 0 {
+        unsafe { (*info).si_pid = pid };
+    }
     unsafe { crate::handlers::call(action.sa_sigaction, signal, info, context) };
 }
 

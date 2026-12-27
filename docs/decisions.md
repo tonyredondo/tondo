@@ -12665,7 +12665,8 @@ the replay makes it again; only the `si_pid` that its handler finds is of the re
 macOS has no call that sends a signal with a `siginfo_t`: `raise` gives the handler the
 number of the process, right in the run and another's in the replay, where `getpid` gives
 that of the run. The replay puts a handler of its own there for that one signal, which
-gives C its own back and calls it with the number of the run.
+gives C its own back and calls it with the number of the run. Of a signal that a fault
+may make, as `SIGILL`, macOS names no sender, and neither does the replay.
 
 ## What C waits for is recorded where it is of the world
 
