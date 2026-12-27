@@ -1090,7 +1090,7 @@ fn fails_alone(what: &'static str) -> bool {
 /// without it. A `defer` was marked as its wait ended (`is_told_to`).
 pub(crate) fn start_noted() {
     let Some(task) = task() else { return };
-    if task.told.is_none() && task.stops_at(Place::Before, false).is_some_and(|stop| stop.reason == Reason::Cancel) {
+    if task.told.is_none() && task.stops_at(Place::Before, None).is_some_and(|stop| stop.reason == Reason::Cancel) {
         task.is_cut_short();
         return;
     }

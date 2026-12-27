@@ -1,0 +1,108 @@
+// The `within` that a cleanup enters has all of its time, whatever other limit
+// passed around the cleanup, before or meanwhile (language 11.17). A limit of
+// the cleanup's own is as any other: of two, the nearer one holds.
+import std.console
+import std.tasks
+import std.time
+
+/// A wait that is never ready at once.
+fn waits() {
+    time.sleep(time.milliseconds(1))
+}
+
+/// A wait that only what stops the task ends.
+fn forever() {
+    time.sleep(time.hours(1))
+}
+
+/// What is left of the limit where it is called.
+fn left(): String {
+    match time.remaining() {
+        some(rest) => if rest > time.minutes(30) { "an hour" } else { "no more than the limit" }
+        none => "no limit"
+    }
+}
+
+/// The limit is over as the cleanup begins.
+fn before() {
+    let done =
+        within time.milliseconds(1) {
+            defer {
+                let saved =
+                    within time.hours(1) {
+                        waits()
+                        let seen = spawn left()
+                        "saved, with {left()}, and its job with {seen.wait()}"
+                    }
+                console.println(saved ?? "not saved")
+                forever()
+                console.println("not here: a wait outside of its own time")
+            }
+            forever()
+        }
+    console.println("before: over {done.isErr()}")
+}
+
+/// The limit comes while the cleanup waits, on a way where nothing stopped.
+fn meanwhile() {
+    let done =
+        within time.milliseconds(20) {
+            if true {
+                defer {
+                    let saved =
+                        within time.hours(1) {
+                            // It says that the limit around it passed.
+                            for not tasks.cancelled() {
+                                waits()
+                            }
+                            waits()
+                            "saved"
+                        }
+                    console.println(saved ?? "not saved")
+                }
+            }
+            forever()
+            console.println("not here: the block goes on")
+        }
+    console.println("meanwhile: over {done.isErr()}")
+}
+
+/// Two of the cleanup's own.
+fn nested() {
+    let done =
+        within time.milliseconds(1) {
+            defer {
+                let inner =
+                    within time.hours(1) {
+                        let short = within time.milliseconds(1) { forever() }
+                        waits()
+                        short.isErr()
+                    }
+                console.println("the inner one ends alone {inner ?? false}")
+                let outer =
+                    within time.milliseconds(1) {
+                        let long = within time.hours(1) { forever() }
+                        console.println(
+                            "not here: the inner one has more time than the outer {long.isErr()}",
+                        )
+                    }
+                console.println("the outer one ends both {outer.isErr()}")
+            }
+            forever()
+        }
+    console.println("nested: over {done.isErr()}")
+}
+
+fn main() {
+    before()
+    meanwhile()
+    nested()
+}
+
+// expect-stdout: saved, with an hour, and its job with an hour
+// expect-stdout: before: over true
+// expect-stdout: saved
+// expect-stdout: meanwhile: over true
+// expect-stdout: the inner one ends alone true
+// expect-stdout: the outer one ends both true
+// expect-stdout: nested: over true

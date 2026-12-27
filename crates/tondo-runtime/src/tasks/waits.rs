@@ -199,11 +199,12 @@ impl Wait {
         // One that passed already does too, unless whoever ends the wait came
         // first: what it handed over is the task's, as when the timer comes
         // second.
-        let (mut timed, mut late) = (false, false);
-        if let Some(&Within { at, .. }) = task.withins.last() {
+        let nearest = task.nearest_to_stop();
+        let (mut timed, mut late) = (false, None);
+        if let Some(level) = nearest {
             takes_time();
             let now = deadline_now(task.clock);
-            match at.checked_duration_since(now).filter(|left| !left.is_zero()) {
+            match task.withins[level].at.checked_duration_since(now).filter(|left| !left.is_zero()) {
                 Some(left) => {
                     // Every wait is made in an `Arc` by `Wait::new`.
                     let wait = unsafe {
@@ -212,11 +213,11 @@ impl Wait {
                     };
                     timed = add_timer(left, wait, DEADLINE);
                 }
-                None => late = true,
+                None => late = nearest,
             }
         }
         #[cfg(test)]
-        if late {
+        if late.is_some() {
             tests::past_the_deadline(self);
         }
         // Whoever brings a reason from now on ends the wait; what came before is
@@ -243,7 +244,7 @@ impl Wait {
         // reason comes from, or to the `defer` that runs inside of that. A reload
         // ends a wait with no reason, and the statement starts again.
         if !stops {
-            stop = task.stops_at(place, late || fired == DEADLINE);
+            stop = task.stops_at(place, if fired == DEADLINE { nearest } else { late });
         }
         if let Some(stop) = stop {
             task.is_told_to(stop);
@@ -473,7 +474,7 @@ pub extern "C" fn tondo_rt_sleep(nanos: i64) {
     }
     // A sleep always waits: in a `defer` too, it ends at once.
     if let Some(task) = unsafe { current().as_mut() } {
-        let stop = task.stops_at(Place::Wait, false).filter(|_| !task.is_told());
+        let stop = task.stops_at(Place::Wait, None).filter(|_| !task.is_told());
         if let Some(stop) = stop {
             task.is_told_to(stop);
         }

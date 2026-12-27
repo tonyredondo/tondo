@@ -249,9 +249,9 @@ fn refused(waited: bool) -> bool {
         return false;
     }
     let Some(task) = (unsafe { current().as_mut() }) else { return false };
-    let late = task.withins.last().is_some_and(|within| deadline_now(task.clock) >= within.at);
+    let late = task.nearest_to_stop().filter(|&level| deadline_now(task.clock) >= task.withins[level].at);
     // As after a wait that the deadline ended (`Wait::parked`).
-    if let Some(stop) = task.deadline(late).and_then(|reason| task.wait_stops(reason)) {
+    if let Some(stop) = late.and_then(|level| task.wait_stops(task.deadline(level))) {
         task.is_told_to(stop);
     }
     task.told.is_some()

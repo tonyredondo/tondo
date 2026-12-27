@@ -2,8 +2,9 @@
 // once, and only a panic is (language 15.9). In a cleanup that runs with
 // another panic kept, the panic of a `defer` of the block is told as it
 // comes, and not again as it stops there. The deadline of a `within` around
-// the block, that ends a wait of its cleanup, is no panic, and nothing is
-// told of it. The program runs itself again to read its reports.
+// the block, that passes as its cleanup waits, or of the cleanup's own, that
+// ends the wait, is no panic, and nothing is told of it. The program runs
+// itself again to read its reports.
 import std.console
 import std.env
 import std.process
@@ -36,7 +37,7 @@ fn outOfTime(ready: Sender[Unit]) {
             _ =
                 recover {
                     defer {
-                        _ = within time.minutes(1) { never.receive() }
+                        _ = within time.milliseconds(400) { never.receive() }
                     }
                     ready.send(())
                     _ = never.receive()

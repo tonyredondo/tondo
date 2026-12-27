@@ -7,7 +7,7 @@ use super::*;
 /// Whether the current task has to stop: it is cancelled, past a deadline or
 /// alarmed by a `recover`, whose panic nothing holds.
 pub(crate) fn cancelled() -> bool {
-    unsafe { current().as_ref() }.is_some_and(|task| task.is_told() || task.stops_at(Place::Release, false).is_some())
+    unsafe { current().as_ref() }.is_some_and(|task| task.is_told() || task.stops_at(Place::Release, None).is_some())
 }
 
 /// Whether the current task itself is cancelled, not only past a deadline
@@ -18,20 +18,18 @@ pub(crate) fn cancelled_itself() -> bool {
 
 /// A `within` that a task runs (11.17).
 pub(crate) struct Within {
-    /// The deadline that holds, the nearest, and the index among the task's
-    /// of the block that set it.
+    /// Its own deadline, whatever others there are around it (`Task::nearest`).
     pub(crate) at: Instant,
-    pub(crate) setter: usize,
-    /// That deadline in the system's clock, once asked (`past_deadline`).
-    pub(crate) system: u64,
+    /// That deadline in the system's clock, once asked (`past`).
+    system: u64,
     /// How many cleanups the task had registered as it entered it: those
     /// are outside it, and later ones inside.
     cleanups: usize,
 }
 
 impl Within {
-    pub(crate) fn new(at: Instant, setter: usize, system: u64) -> Within {
-        Within { at, setter, system, cleanups: 0 }
+    pub(crate) fn new(at: Instant) -> Within {
+        Within { at, system: 0, cleanups: 0 }
     }
 }
 
@@ -52,7 +50,7 @@ pub(crate) fn within_starts(task: &mut Task) {
 /// entered, whose deadline would say how long the cleanup may take: work that
 /// a cancel could stop is then done whole.
 pub(crate) fn cleans_whole() -> bool {
-    unsafe { current().as_ref() }.is_some_and(|task| task.blocks.defers() > 0 && !task.blocks.have_time())
+    unsafe { current().as_ref() }.is_some_and(|task| task.blocks.defers() > 0 && task.blocks.own_time().is_none())
 }
 
 /// The innermost `within` of the task ended, and with it the time that it gave to
@@ -125,7 +123,7 @@ fn stops_apart(task: *mut Task) -> bool {
 
 fn stops_as_it_is(task: *mut Task) -> bool {
     unsafe { task.as_ref() }.is_some_and(|task| {
-        task.stops_at(Place::Before, false).is_some() || (task.blocks.defers() == 0 && task.is_told())
+        task.stops_at(Place::Before, None).is_some() || (task.blocks.defers() == 0 && task.is_told())
     })
 }
 
@@ -326,15 +324,15 @@ pub(crate) fn deadline_now(clock: u32) -> Instant {
     crate::clock::instant(clock).unwrap_or_else(clock_now)
 }
 
-/// Whether a deadline of the block the task runs has passed. The first
-/// time a `within` is asked, its deadline is read in the system's clock,
+/// Whether the deadline of the `within` at `level` has passed. The first
+/// time that it is asked, its deadline is read in the system's clock,
 /// whose coarse reading answers after that: a deadline is seen at most a
 /// tick of that clock late, never early, a tick being 1 to 10 ms on Linux
 /// by how its kernel was built, and a few at most on macOS. A run given its
 /// choices moves its clock itself, which only the exact reading follows, and
 /// so does a test's virtual clock.
-fn past_deadline(task: &mut Task) -> bool {
-    let Some(entry) = task.withins.last_mut() else { return false };
+fn past(task: &mut Task, level: usize) -> bool {
+    let entry = &mut task.withins[level];
     if task.clock != 0 || ahead() != 0 {
         return deadline_now(task.clock) >= entry.at;
     }
@@ -377,7 +375,7 @@ pub extern "C" fn tondo_rt_tasks_checkpoint() {
         give_way_to_waiting(task);
     }
     let task = unsafe { &mut *task };
-    let late = past_deadline(task);
+    let late = task.nearest_to_stop().filter(|&level| past(task, level));
     if !task.is_told()
         && let Some(stop) = task.stops_at(Place::Checkpoint, late)
     {
@@ -406,7 +404,8 @@ pub extern "C" fn tondo_rt_tasks_cancelled() -> u8 {
     }
     asks();
     let Some(task) = (unsafe { current().as_mut() }) else { return 0 };
-    u8::from(task.cancelled.load(Ordering::Acquire) || past_deadline(task))
+    let over = |task: &mut Task| task.nearest(0).is_some_and(|level| past(task, level));
+    u8::from(task.cancelled.load(Ordering::Acquire) || over(task))
 }
 
 /// Cancels the task numbered `id` if it is still alive, as a client that

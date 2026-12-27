@@ -1,25 +1,25 @@
 // A `within` whose block a cancellation leaves holds a `defer` with a `within`
-// of its own, whose waits end with the deadline of the one around it, the
-// nearer. That deadline goes no further than its block: the cancellation goes
-// on as one, not as a `TimedOut` (language 11.17), for whoever waits for the
-// task, inside a `recover` and a `within` of its own, and for a detached task
-// as `main` ends. Before, it left the task as a panic with no code or text: it
-// ended the program with 101, or gave `err(TimedOut)` to a `within` of the task
-// that cancelled whose time had not passed. A slow machine that passes the
-// deadline before the cancellation prints the same.
+// of its own, whose time runs out, and that of the one around it before. Neither
+// deadline goes further than its block: the cleanup goes on, and then the
+// cancellation goes on as one, not as a `TimedOut` (language 11.17), for whoever
+// waits for the task, inside a `recover` and a `within` of its own, and for a
+// detached task as `main` ends. Before, it left the task as a panic with no code
+// or text: it ended the program with 101, or gave `err(TimedOut)` to a `within`
+// of the task that cancelled whose time had not passed. A slow machine that
+// passes the deadline before the cancellation prints the same.
 import std.console
 import std.time
 
-fn cleans() {
-    _ = within time.minutes(1) { time.sleep(time.hours(1)) }
-    console.println("not here: the cleanup went on")
+fn cleans(name: String) {
+    let slept = within time.milliseconds(400) { time.sleep(time.hours(1)) }
+    console.println("{name}: out of its own time {slept.isErr()}")
 }
 
 fn work(name: String, ready: Sender[Unit]) {
     defer console.println("{name}: cleaned up")
     _ =
         within time.milliseconds(300) {
-            defer cleans()
+            defer cleans(name)
             ready.send(())
             time.sleep(time.hours(1))
         }
@@ -47,8 +47,11 @@ fn main() {
     _ = started.receive()
 }
 
+// expect-stdout: waited for: out of its own time true
 // expect-stdout: waited for: cleaned up
+// expect-stdout: in a recover: out of its own time true
 // expect-stdout: in a recover: cleaned up
 // expect-stdout: in a within: a panic false
 // expect-stdout: main ends
+// expect-stdout: detached: out of its own time true
 // expect-stdout: detached: cleaned up

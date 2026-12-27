@@ -684,11 +684,12 @@ pub(crate) fn base() -> Instant {
     *BASE.get_or_init(Instant::now)
 }
 
-/// The deadline of `task`, the running one: its innermost `within`'s, or the one
-/// of the block that spawned it (11.17).
+/// The deadline of `task`, the running one: the nearest of its `within`s', but in
+/// the time that a cleanup gives itself of those from there on, or the one of the
+/// block that spawned it (11.17).
 fn deadline(task: &crate::tasks::Task) -> Option<Instant> {
-    if let Some(within) = task.withins.last() {
-        return Some(within.at);
+    if let Some(level) = task.nearest(task.blocks.own_time().unwrap_or(0)) {
+        return Some(task.withins[level].at);
     }
     match task.inherited.load(Ordering::Acquire) {
         u64::MAX => None,
@@ -702,35 +703,15 @@ pub(crate) fn deadline_nanos() -> u64 {
     at.map_or(u64::MAX, |at| at.saturating_duration_since(base()).as_nanos() as u64)
 }
 
-/// `within limit { ... }` starts: its deadline is the nearer of `limit`
-/// from now and the one that holds.
+/// `within limit { ... }` starts, and has its own deadline, `limit` from now.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_within_enter(limit: i64) {
     let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
     crate::tasks::deadline_entered();
     crate::tasks::asks_time();
     let at = crate::tasks::deadline_now(task.clock) + Duration::from_nanos(limit.max(0) as u64);
-    let level = task.withins.len();
-    let held = match task.withins.last() {
-        Some(outer) if outer.at <= at => Within::new(outer.at, outer.setter, outer.system),
-        _ => Within::new(at, level, 0),
-    };
-    task.withins.push(held);
+    task.withins.push(Within::new(at));
     task.blocks.enter(Block::Within);
-    crate::tasks::within_starts(task);
-}
-
-/// The first instruction of the private `within` in the SQL rollback
-/// defer. Give just this block its own budget even if its caller's
-/// deadline caused the unwind. Leaving or catching the block restores
-/// the outer deadline as usual. The time of the cleanup starts again.
-#[unsafe(no_mangle)]
-pub extern "C" fn tondo_rt_sql_cleanup_deadline(limit: i64) {
-    let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
-    let Some(level) = task.withins.len().checked_sub(1) else { return };
-    crate::tasks::asks_time();
-    let at = crate::tasks::deadline_now(task.clock) + Duration::from_nanos(limit.max(0) as u64);
-    task.withins[level] = Within::new(at, level, 0);
     crate::tasks::within_starts(task);
 }
 

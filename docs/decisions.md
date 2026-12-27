@@ -15379,16 +15379,14 @@ this one. Of several, the one that ends last counts.
 
 Each task says until when in a word of its slot in the registry: the latest
 deadline of the `within`s its cleanups are in, and five seconds; when one
-ends, the same from what is left, or from now. One entered past the
-deadline of another around it has no time of its own, and still leaves the
-five seconds, from then. The thread that ends the program reads the words
-with no lock, as a thread that stopped might hold it, and at a pace, as the
-time may shorten. The words are made when a cleanup first enters a
-`within`: a program that never does has none and runs the same code. Two
-others were weighed. A deadline kept in the task itself takes a lock to
-read from another thread, or a rule for when the task may be freed. One
-word for the whole program cannot shorten when one of several `within`s
-ends.
+ends, the same from what is left, or from now. The thread that ends the
+program reads the words with no lock, as a thread that stopped might hold
+it, and at a pace, as the time may shorten. The words are made when a
+cleanup first enters a `within`: a program that never does has none and
+runs the same code. Two others were weighed. A deadline kept in the task
+itself takes a lock to read from another thread, or a rule for when the
+task may be freed. One word for the whole program cannot shorten when one
+of several `within`s ends.
 
 Two limits stay. A task that never waits and calls in a loop a function
 with a `within` in a `defer` puts the end off each time, as it did before:
@@ -15621,7 +15619,8 @@ long the `grace` that it names.
 as any cleanup that says how long it needs. The server closes what is left
 when `grace` is over, and `stop` still waits for that end after it, so that
 outside a `defer` it returns when it did, with the port free. Inside a
-`within` of the caller's, the nearer of the two deadlines holds.
+`within` of the caller's, the nearer of the two deadlines holds, but in a
+`defer` inside that one, where `stop` has all of its `grace`.
 
 After a signal it has nothing to wait for: the end of the program cancels
 every task, the handlers too. Handlers that outlive that would be a design
@@ -17364,16 +17363,14 @@ between two runs of the same compiler. A statement goes to a thread of the
 host and back, and both sides switch the same number of times, 4.04 for an
 empty transaction and 2.02 for an `INSERT`: the change adds no wake.
 
-In a `defer` a statement runs whole, whether the cancel came before it or
-comes as it runs, and so does a `transaction`: what either writes must not
-depend on which was first. That says nothing of what else the `defer` does,
-whose waits follow the rules of any cleanup. Only the deadline of a `within`
-entered in a `defer` stops a statement, so one with no end needs one there. A
-cancel does not, nor does a deadline around a `defer` that has no `within`. In
-one that has it, the deadline is as always the nearer of its own and those
-around it, so the function's stops the statement if it comes first. The grace
-that such a `within` gives its task says which is which (11.11); a statement
-gives none of its own, so what it did leaves a program that ends no time.
+In a `defer` a statement runs whole, whether the cancel came before it or comes
+as it runs, and so does a `transaction`: what either writes must not depend on
+which was first. That says nothing of what else the `defer` does, whose waits
+follow the rules of any cleanup. Only the deadline of a `within` entered in a
+`defer` stops a statement, so one with no end needs one there. A cancel does
+not, nor does a deadline around the `defer`. The grace that such a `within`
+gives its task says which is which (11.11); a statement gives none of its own,
+so what it did leaves a program that ends no time.
 
 In an order of the tasks, as `--schedules` explores, a statement runs whole
 too. The clock of such a run is not the system's, and it went on to the
@@ -22700,3 +22697,30 @@ allocates. A task asks at each wait, and with no reason to stop reads none of it
 Refused: to keep with each block what it holds, as blocks come and go. It would
 make the question cheaper where there is a reason, and be a second place that
 knows the rule.
+
+## A cleanup has the time that it asks for, though a limit around it is over
+
+A `within` kept, from where it was entered, the nearer of its own deadline and
+those around it. For work that is right: once the outer one is over nobody waits
+for the answer. A cleanup is not that work, and has to happen all the same, and
+one that a limit ran had no time at all: `within time.seconds(1) { save() }` in a
+`defer` saved nothing where the function was in a `within` of 50 ms that passed,
+saved where its task was cancelled, and nothing said which. Whoever writes the
+`defer` cannot see which of the two ended the block.
+
+The maintainer decided that such a `within` has its whole time (11.17), as 11.11
+says of the end of the program with no exception. It undoes what the decision on
+that end said of one entered past the deadline of another. The price is that a
+block of 50 ms may take a second more, because its cleanup asked for it.
+
+- Each `within` keeps its own deadline, and who needs the one that counts looks for
+  the nearest among those that nothing holds (`Task::nearest`). It is looked for at
+  a wait, at `tasks.checkpoint()`, by `time.remaining()` and as a task is spawned.
+- `tasks.cancelled()` in a cleanup says `true` once a limit around it passed, as it
+  does once the task was cancelled: it says what happened, and not what stops.
+- `std.sql` had a native of its own to give a rollback five seconds past a limit. A
+  `within` does that, and the native is gone.
+- The `grace` of `Server.stop` in a `defer`, and a statement of SQLite in one, have
+  no limit but the cleanup's own.
+
+`cleanup_keeps_its_own_time.to` holds it.

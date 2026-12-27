@@ -117,8 +117,7 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   several statements, those that ended stay, unless a transaction holds
   them: one that the text began is rolled back, and so is all of the one
   around a write that is stopped. In a `defer`, only a `within` inside it
-  stops a statement, at its own deadline or at one around the `defer` that
-  comes first. The wait for another connection's lock, of up to five
+  stops a statement. The wait for another connection's lock, of up to five
   seconds, stops too, and the transaction goes on. A write cut there may
   have been done, as any that ends as its deadline comes.
 - In PostgreSQL and MySQL a cancel or a deadline stops the wait, also between

@@ -4638,9 +4638,10 @@ fn profile(id: Int): Profile ! (HttpError | time.TimedOut) {
   cualquiera de los dos (15.3).
 - El plazo forma parte del contexto (11.16): lo ven el código del bloque y las
   tareas que lanza sin `detached`. Un `within` dentro de otro conserva el plazo
-  que vence antes. `time.deadline()` y `time.remaining()` lo leen, y las
-  operaciones de la librería estándar que cruzan la red lo envían al otro
-  lado. Una tarea `detached` no hereda el plazo, porque por definición puede
+  que vence antes, salvo el que abre un `defer`: ese tiene su plazo entero,
+  aunque venza, o haya vencido ya, el de un `within` que rodea a ese `defer`.
+  `time.deadline()` y `time.remaining()` lo leen, y las operaciones de la
+  librería estándar que cruzan la red lo envían al otro lado. Una tarea `detached` no hereda el plazo, porque por definición puede
   durar más que el bloque, pero sí los demás contextos.
 - Una espera con su propio timeout, como `receive(timeout:)`, lo conserva: vale
   el que vence antes.

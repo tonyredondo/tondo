@@ -323,15 +323,15 @@ fn main() {
 
 `within limit { ... }` gives a block a deadline: when it passes, the
 block's next wait ends, its `defer`s run and its tasks are cancelled, and
-the result is `err(time.TimedOut)`. In the `defer`s of a cancelled task,
-as on SIGTERM, a wait ends at once, but one inside a `within` goes on until
-its deadline, also when the cancel comes while it waits. The panic of
-another task of the block does the same in any `defer`: it lets the `defer`
-end first. A library's `stop()` that sends what it has left wraps the
-send in `within time.seconds(5) { ... }`, and `defer tracer.stop()` is all
-its caller writes. A lock that another task holds is such a wait, and an
-`Atomic` takes one too unless it holds an integer of up to 64 bits, a `Bool`
-or a `Char`: `W1017` says where.
+the result is `err(time.TimedOut)`. In the `defer`s of a cancelled task, as
+on SIGTERM, a wait ends at once, but one inside a `within` goes on until
+its deadline, also when the cancel comes while it waits, or when a limit
+around the `defer` is over. The panic of another task of the block does the
+same in any `defer`: it lets the `defer` end first. A library's `stop()`
+that sends what it has left wraps the send in `within time.seconds(5) { ...
+}`, and `defer tracer.stop()` is all its caller writes. A lock that another
+task holds is such a wait, and an `Atomic` takes one too unless it holds an
+integer of up to 64 bits, a `Bool` or a `Char`: `W1017` says where.
 
 A program ended by a panic or a signal gives its cleanups five seconds in
 all, counted from there, also those of the task that panicked, and not while

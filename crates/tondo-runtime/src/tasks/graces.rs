@@ -113,11 +113,9 @@ fn gives_none(task: &Task) -> bool {
     task.late.load(Ordering::Relaxed) & ending::NO_TIME != 0
 }
 
-/// A `within` of a cleanup of the task started or ended. One entered past
-/// the deadline of another around it has that one, which is over: the time
-/// after it counts from now, and so never takes back what was given before.
-/// The last one that ends leaves time to the cleanups of a task that unwinds
-/// for good.
+/// A `within` of a cleanup of the task started or ended. The time after one that
+/// is over counts from now, and so never takes back what was given before. The
+/// last one that ends leaves time to the cleanups of a task that unwinds for good.
 pub(super) fn say(task: &Task) {
     if gives_none(task) {
         return;

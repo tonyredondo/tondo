@@ -1,6 +1,5 @@
-// A cleanup that runs because a deadline passed enters two `within`s, which
-// can go no further than that deadline: neither gives its waits any time, but
-// each leaves the cleanup five seconds from its end as the program ends
+// A cleanup that runs because a deadline passed enters two `within`s, and each
+// leaves the cleanup five seconds from its end as the program ends
 // (language 11.11). Entering the second took back what the first had left, and
 // the program ended there.
 import std.console

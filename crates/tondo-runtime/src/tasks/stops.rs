@@ -85,9 +85,11 @@ impl Blocks {
         self.0.iter().filter(|block| matches!(block, Block::Defer(_))).count()
     }
 
-    /// Whether a cleanup has time of its own.
-    pub(super) fn have_time(&self) -> bool {
-        own_time(&self.0).is_some()
+    /// The time that a cleanup gives itself: the place of the outermost `within` of
+    /// the innermost cleanup that has one. What comes from outside it waits for it
+    /// to end (11.15).
+    pub(crate) fn own_time(&self) -> Option<usize> {
+        own_time(&self.0)
     }
 
     /// Of each `within`, whether a `defer` entered it and so has its time, which
@@ -181,8 +183,6 @@ pub(crate) struct Stop {
     pub(crate) cleanup: Option<usize>,
 }
 
-/// The time that a cleanup gives itself: the outermost `within` of the innermost
-/// cleanup that has one. What comes from outside it waits for it to end (11.15).
 fn own_time(blocks: &[Block]) -> Option<usize> {
     let mut found = None;
     let mut fresh = false;
@@ -206,8 +206,8 @@ pub(crate) fn stop_for(blocks: &[Block], reasons: impl IntoIterator<Item = Reaso
             Reason::Panic(at) => (Some(at as usize), false),
             Reason::Deadline(at) => (Some(at as usize), true),
         };
-        // The time of a cleanup holds what comes from outside it, but a deadline.
-        if from < own_time(blocks) && !deadline {
+        // The time that a cleanup gives itself holds what comes from outside it.
+        if from < own_time(blocks) {
             return None;
         }
         let first = from.map_or(0, |at| at + 1);
@@ -233,11 +233,12 @@ pub(crate) fn stop_for(blocks: &[Block], reasons: impl IntoIterator<Item = Reaso
 }
 
 impl Task {
-    /// Whether it stops where `place` asks, `late` when the nearest of its deadlines
-    /// has passed.
-    pub(crate) fn stops_at(&self, place: Place, late: bool) -> Option<Stop> {
+    /// Whether it stops where `place` asks. `late` is the level of the `within` whose
+    /// deadline passed, the nearest of those that may stop it.
+    pub(crate) fn stops_at(&self, place: Place, late: Option<usize>) -> Option<Stop> {
         let cancel = self.cancelled.load(Ordering::Acquire).then_some(Reason::Cancel);
-        stop_for(&self.blocks.0, cancel.into_iter().chain(panics(self)).chain(self.deadline(late)), place)
+        let late = late.map(|level| self.deadline(level));
+        stop_for(&self.blocks.0, cancel.into_iter().chain(panics(self)).chain(late), place)
     }
 
     /// Whether one reason alone ends its wait. Another thread that brings one asks
@@ -269,10 +270,27 @@ impl Task {
         if self.lets_go { Place::Release } else { Place::Wait }
     }
 
-    /// The nearest deadline of its `within`s, once it has passed.
-    pub(super) fn deadline(&self, late: bool) -> Option<Reason> {
-        let nearest = self.withins.last().filter(|_| late)?;
-        Some(Reason::Deadline(self.blocks.place(Block::Within, nearest.setter)))
+    /// The reason that the deadline of the `within` at `level` is.
+    pub(super) fn deadline(&self, level: usize) -> Reason {
+        Reason::Deadline(self.blocks.place(Block::Within, level))
+    }
+
+    /// The level of the `within` with the nearest deadline, of those whose place among
+    /// the blocks is `first` or further in; of two at once, the outer.
+    pub(crate) fn nearest(&self, first: usize) -> Option<usize> {
+        if self.withins.is_empty() {
+            return None;
+        }
+        let blocks = self.blocks.0.iter().enumerate();
+        let places = blocks.filter(|&(_, &block)| block == Block::Within).map(|(at, _)| at);
+        let withins = places.zip(&self.withins).enumerate().filter(|&(_, (at, _))| at >= first);
+        withins.min_by_key(|(_, (_, within))| within.at).map(|(level, _)| level)
+    }
+
+    /// The same, of those whose deadline may stop it here: one that something holds
+    /// waits for that to end (`stop_for`).
+    pub(super) fn nearest_to_stop(&self) -> Option<usize> {
+        self.nearest(self.blocks.own_time().unwrap_or(0))
     }
 
     /// Whether it was told to stop and has not left yet what that ends: its waits

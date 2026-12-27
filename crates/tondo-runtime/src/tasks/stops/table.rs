@@ -81,10 +81,9 @@ enum Goes {
 }
 
 /// What the runtime does another way than the rule.
-const WAYS: [&str; 6] = [
+const WAYS: [&str; 5] = [
     "a passed deadline does not keep a call that needs no wait from beginning",
     "`checkpoint()` leaves a cleanup at a passed deadline",
-    "a cleanup's own time does not hold a passed deadline",
     "a cleanup that an unwinding runs cancels its jobs at once, whatever its own time",
     "in a cleanup a call that would bring something begins whatever happened",
     "a function that C called does not hold a cancel nor a deadline",
@@ -121,7 +120,7 @@ fn rule(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
         // Whatever comes waits for the next check, once that `defer` is there.
         return Goes::On;
     }
-    if way(4) && place == At::Before && stack.iter().any(cleanup) {
+    if way(3) && place == At::Before && stack.iter().any(cleanup) {
         return Goes::On;
     }
     let own_time = own_time(stack);
@@ -129,7 +128,7 @@ fn rule(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
     // the cleanup has time of its own.
     if place == At::Release
         && let Some(at) = stack.iter().rposition(|block| *block == Unwinding)
-        && (way(3) || own_time.is_none_or(|within| within < at))
+        && (way(2) || own_time.is_none_or(|within| within < at))
     {
         return Goes::Cuts;
     }
@@ -153,12 +152,11 @@ fn rule(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
         let inside = from.map_or(0, |at| at + 1);
         // A deadline that `checkpoint()` reads by the clock, and leaves with.
         let read = way(1) && deadline && place == At::Checkpoint;
-        let unheld = read || way(2) && deadline && waits;
-        if !unheld && own_time.is_some_and(|within| from.is_none_or(|at| at < within)) {
+        if own_time.is_some_and(|within| from.is_none_or(|at| at < within)) {
             continue;
         }
         let cleanup = last_cleanup(inside);
-        if stack[inside..].contains(&C) && (panic || !way(5)) {
+        if stack[inside..].contains(&C) && (panic || !way(4)) {
             // The function goes on until C has it back, but for a wait that the
             // panic of another task ends, which gives it nothing to go on with.
             let asks = place == At::Checkpoint && cleanup.is_none();
@@ -238,7 +236,7 @@ fn waits(task: &Task) -> bool {
 /// The time of the `within` at `level` came, and so that of those it holds.
 fn passes(task: &mut Task, level: usize) {
     let past = Instant::now() - Duration::from_secs(1);
-    task.withins.iter_mut().filter(|within| within.setter == level).for_each(|within| within.at = past);
+    task.withins.iter_mut().skip(level).take(1).for_each(|within| within.at = past);
 }
 
 impl Brings {
@@ -251,7 +249,7 @@ impl Brings {
             Some(Deadline(at)) => {
                 passes(task, self.levels.iter().position(|&place| place == at).unwrap());
                 // Its timer comes, as its time has.
-                if task.withins.last().is_some_and(|within| within.at <= Instant::now()) {
+                if task.nearest_to_stop().is_some_and(|level| task.withins[level].at <= Instant::now()) {
                     ends_wait(task, DEADLINE);
                 }
             }
