@@ -12591,6 +12591,22 @@ standard numbers. Such a program has `/dev/null` there since
 ([below](#a-program-started-without-a-standard-stream-has-devnull-there)), and its replay
 shows what it printed, as that of one started with `>/dev/null` does.
 
+A program may close every number from 3 on, as a daemon does, and with them the file of
+its recording. The next file that it opened took the number, and had the recording
+written in it, with what the program read: 673 bytes after its own 9. The recorder now
+looks, before each write, at whether its number is still of its file, by the device and
+the inode, and otherwise opens that again by its path and leaves the number to the
+program. That holds however the number went: `close`, `dup2`, a call by `syscall`, a
+thread of C. Where the file does not open again, as after a `chroot` or once it was
+moved, or cannot be written, the recording ends there and says so on the standard error.
+
+Refused: to keep the recorder's numbers from the program's calls, which answer as if they
+were not open. It is a rule in each of `close`, `close_range`, `dup2` and `dup3`, none
+for `syscall`, so the look before each write is owed all the same; and with it nothing is
+left to keep but a recording after a `chroot`. Between the look and the write a thread of
+C could still close the number and open a file there; that is the same few instructions
+in either.
+
 ## A recording has a checked call by its plain name
 
 With `_FORTIFY_SOURCE`, which Ubuntu's compiler sets by itself, glibc's

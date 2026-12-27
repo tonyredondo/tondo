@@ -3,6 +3,7 @@
 //! keep, and the copies of the program a debugger goes back to.
 
 use super::*;
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 
 /// The directory of the recording a run makes or replays.
 pub(super) static RECORDING: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -18,17 +19,74 @@ pub(super) fn directory_of(calls: &Path) {
 /// it holds what the program read, and its directory may be open to others. It takes no
 /// number of a standard stream that the program was started without: what the program
 /// prints there would go in it.
-pub(super) fn made(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::fd::{AsRawFd, FromRawFd};
+fn made(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    past_the_standard(file)
+}
+
+fn past_the_standard(file: std::fs::File) -> std::io::Result<std::fs::File> {
     if file.as_raw_fd() > 2 {
         return Ok(file);
     }
     match unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) } {
         -1 => Err(std::io::Error::last_os_error()),
         higher => Ok(unsafe { std::fs::File::from_raw_fd(higher) }),
+    }
+}
+
+/// A file of the recording that stays open, as the end of a run that crashed allocates
+/// nothing. The program may close its number, as a daemon closes all that it did not open,
+/// and then has it for a file of its own: each write first looks at what is there.
+pub(super) struct Kept {
+    number: AtomicI32,
+    is: Option<(libc::dev_t, libc::ino_t)>,
+    path: std::ffi::CString,
+}
+
+/// Which file the system has at `number`.
+fn which(number: i32) -> Option<(libc::dev_t, libc::ino_t)> {
+    let mut found: libc::stat = unsafe { std::mem::zeroed() };
+    (unsafe { libc::fstat(number, &mut found) } == 0).then_some((found.st_dev, found.st_ino))
+}
+
+impl Kept {
+    pub(super) fn made(path: &Path) -> std::io::Result<Kept> {
+        // The program may go to another directory.
+        let path = std::path::absolute(path)?;
+        let number = made(&path)?.into_raw_fd();
+        let path = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))?;
+        Ok(Kept { number: AtomicI32::new(number), is: which(number), path })
+    }
+
+    /// The file, to write at its end: opened again by its path where the program has its
+    /// number, which stays as the program left it.
+    pub(super) fn open(&self) -> std::io::Result<std::mem::ManuallyDrop<std::fs::File>> {
+        let mut number = self.number.load(Ordering::Relaxed);
+        if which(number) != self.is {
+            number = unsafe { libc::open(self.path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC) };
+            if number == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let again = past_the_standard(unsafe { std::fs::File::from_raw_fd(number) })?;
+            if which(again.as_raw_fd()) != self.is {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            number = again.into_raw_fd();
+            unsafe { libc::lseek(number, 0, libc::SEEK_END) };
+            self.number.store(number, Ordering::Relaxed);
+        }
+        Ok(std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(number) }))
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let number = *self.number.get_mut();
+        if which(number) == self.is {
+            unsafe { libc::close(number) };
+        }
     }
 }
 
@@ -121,7 +179,7 @@ pub(super) struct Copied {
 /// the recording starts, and at its end: what lies between is what a replay does
 /// again, which `tondo run` asks before it makes a report. Open since the start, as
 /// the end of a run that crashed allocates nothing.
-pub(super) static BUSY: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+pub(super) static BUSY: std::sync::OnceLock<Kept> = std::sync::OnceLock::new();
 
 /// The nanoseconds of processor that the process has taken.
 fn busy() -> u64 {
@@ -131,21 +189,22 @@ fn busy() -> u64 {
     time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
 }
 
+fn busy_is(busy: u64, at: u64) {
+    if let Some(kept) = BUSY.get() {
+        let _outside = Outside::enter();
+        let _ = kept.open().map(|file| std::os::unix::fs::FileExt::write_all_at(&*file, &busy.to_le_bytes(), at));
+    }
+}
+
 /// The recorded run ends here.
 pub(super) fn busy_to_the_end() {
-    if let Some(file) = BUSY.get() {
-        let _outside = Outside::enter();
-        let _ = std::os::unix::fs::FileExt::write_all_at(file, &busy().to_le_bytes(), 8);
-    }
+    busy_is(busy(), 8);
 }
 
 /// The run goes on after an end that was written, as an `exec` that failed gave it, and
 /// one killed later has none.
 pub(super) fn busy_goes_on() {
-    if let Some(file) = BUSY.get() {
-        let _outside = Outside::enter();
-        let _ = std::os::unix::fs::FileExt::write_all_at(file, &[0; 8], 8);
-    }
+    busy_is(0, 8);
 }
 
 pub(super) static COPIES: Mutex<Vec<Copied>> = Mutex::new(Vec::new());
@@ -213,8 +272,8 @@ pub(crate) fn copy(copied: impl FnOnce(u32)) {
     if log.cut {
         return;
     }
-    let Ok(mut file) = made(&segment_path(&calls, segment)) else { return };
-    if std::io::Write::write_all(&mut file, MAGIC).is_err() {
+    let Ok(file) = Kept::made(&segment_path(&calls, segment)) else { return };
+    if file.open().and_then(|mut file| std::io::Write::write_all(&mut *file, MAGIC)).is_err() {
         return;
     }
     let baton = baton();
@@ -252,9 +311,7 @@ pub(crate) fn copy(copied: impl FnOnce(u32)) {
         }
     }
     prune_children(&calls, window);
-    if let Some(file) = BUSY.get() {
-        let _ = std::os::unix::fs::FileExt::write_all_at(file, &held[0].busy.to_le_bytes(), 0);
-    }
+    busy_is(held[0].busy, 0);
     let text: String = held.iter().map(|h| format!("{} {}\n", h.tick, h.pid)).collect();
     let (list, written) = (calls.with_file_name("held"), calls.with_file_name("held.new"));
     if std::fs::write(&written, text).is_ok() {
@@ -305,20 +362,36 @@ pub(super) fn store(compressed: bool) {
 pub(super) fn store_in(log: &mut Log, compressed: bool) {
     use std::io::Write;
     let Log { file, buffer, .. } = log;
-    if let Some(file) = file.as_mut().filter(|_| !buffer.is_empty()) {
-        let _outside = Outside::enter();
-        STORES.store(crate::tasks::nanos(), Ordering::SeqCst);
-        let packed = compressed.then(|| packed(buffer)).flatten().filter(|packed| packed.len() < buffer.len());
-        let stored = packed.as_ref().unwrap_or(buffer);
-        let _ = file.write_all(&(buffer.len() as u32).to_le_bytes());
-        let _ = file.write_all(&(stored.len() as u32).to_le_bytes());
-        let _ = file.write_all(stored);
-        STORES.store(u64::MAX, Ordering::SeqCst);
+    let Some(kept) = file else {
+        // The recording ended below, or this is a replay.
         buffer.clear();
-        // The bytes of a large map are not kept for the rest of the run. The end
-        // of one that crashed frees nothing.
-        if compressed {
-            buffer.shrink_to(1 << 21);
+        return;
+    };
+    if buffer.is_empty() {
+        return;
+    }
+    let _outside = Outside::enter();
+    STORES.store(crate::tasks::nanos(), Ordering::SeqCst);
+    let packed = compressed.then(|| packed(buffer)).flatten().filter(|packed| packed.len() < buffer.len());
+    let stored = packed.as_ref().unwrap_or(buffer);
+    let wrote = kept.open().and_then(|mut file| {
+        file.write_all(&(buffer.len() as u32).to_le_bytes())?;
+        file.write_all(&(stored.len() as u32).to_le_bytes())?;
+        file.write_all(stored)
+    });
+    STORES.store(u64::MAX, Ordering::SeqCst);
+    buffer.clear();
+    // The bytes of a large map are not kept for the rest of the run. The end
+    // of one that crashed frees nothing.
+    if compressed {
+        buffer.shrink_to(1 << 21);
+    }
+    if wrote.is_err() {
+        // What followed would be the calls of a run with others missing.
+        *file = None;
+        const SAID: &[u8] = b"tondo: the recording ends here, and its replay will: its file cannot be written\n";
+        if crate::console::polled(2) == libc::POLLOUT {
+            unsafe { libc::write(2, SAID.as_ptr().cast(), SAID.len()) };
         }
     }
 }

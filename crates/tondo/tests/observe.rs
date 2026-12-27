@@ -9784,6 +9784,81 @@ void prints(void) {
     }
 }
 
+/// A program that closes every number, as a daemon does, or puts files of its own there,
+/// has none of the recording in its files, and its recording whole. One whose file is not
+/// at its path by then ends there, and says so.
+#[test]
+fn a_recording_goes_in_no_file_of_the_program() {
+    const CODE: &str = r#"#define _GNU_SOURCE
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+static int file(int which) {
+    char name[] = "own-0";
+    name[4] += which;
+    return open(name, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+}
+
+static void *closes(void *unused) {
+    for (int each = 3; each < 64; each++) close(each);
+    return 0;
+}
+
+void opens(void) {
+    const char *how = getenv("HOW");
+    pthread_t thread;
+    if (!strcmp(how, "over")) {
+        int one = file(9);
+        for (int each = 3; each < 12; each++) dup2(one, each);
+    } else if (!strcmp(how, "thread")) {
+        pthread_create(&thread, 0, closes, 0);
+        pthread_join(thread, 0);
+#ifdef __linux__
+    } else if (!strcmp(how, "number")) {
+        for (int each = 3; each < 64; each++) syscall(SYS_close, each);
+#endif
+    } else {
+        if (!strcmp(how, "moved")) rename("calls", "elsewhere");
+        closes(0);
+    }
+    for (int which = 0; which < 9; which++) write(file(which), "log line\n", 9);
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "import std.console\n\nextern fn opens()\n\nfn main() {\n    unsafe { opens() }\n    \
+                   console.println(\"after\")\n}\n";
+    let Some(dir) = built_with_c("record-closed-numbers", CODE, program, &["--debug"]) else { return };
+    let own = || (0..9).map(|which| std::fs::read_to_string(dir.join(format!("own-{which}"))).unwrap());
+    // With `--last` another file stays open, of what the run took of the processor.
+    let last = ("TONDO_RT_RECORD_LAST", "60000");
+    for (how, more) in
+        [("closes", None), ("closes", Some(last)), ("over", None), ("thread", None), ("number", None), ("moved", None)]
+    {
+        if how == "number" && !cfg!(target_os = "linux") {
+            continue;
+        }
+        let variables: Vec<_> = std::iter::once(("HOW", how)).chain(more).collect();
+        let (status, printed, said) = ran_in(&dir, "TONDO_RT_RECORD", &dir, &variables);
+        assert_eq!((status, &*printed), (Some(0), "after\n"), "{how}: {said}");
+        assert!(own().all(|text| text == "log line\n"), "{how}: {:?}", own().collect::<Vec<_>>());
+        let ends = if how == "moved" { "the recording ends here" } else { "" };
+        assert!(said.contains(ends) && said.is_empty() == ends.is_empty(), "{how}: {said}");
+        // A thread of C's is in no recording: its replay closes what the replay has.
+        if !matches!(how, "moved" | "thread") {
+            let replay = ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[("HOW", how)]);
+            assert_eq!(replay, (Some(0), "after\n".into(), String::new()), "{how}");
+            assert!(own().all(|text| text == "log line\n"), "{how}, replayed");
+        }
+    }
+}
+
 /// A signal that C sends to its own program for a handler of C's: the handler runs before
 /// the call is over, in the run and in the replay, which has what it read. One that others
 /// get too, or that the thread holds back, may run anywhere: the replay ends there.

@@ -82,7 +82,7 @@ const MAGIC: &[u8; 8] = b"TONDORR4";
 /// how long it is and how long it is stored, compressed unless these are
 /// the same.
 struct Log {
-    file: Option<std::fs::File>,
+    file: Option<Kept>,
     buffer: Vec<u8>,
     /// Its end is in it (`cut`), after which it holds nothing.
     cut: bool,
@@ -1059,8 +1059,8 @@ pub(crate) fn start() -> bool {
         let cannot = |e: std::io::Error| -> ! {
             super::runtime_fault(&format!("cannot record to {}: {e}", std::path::Path::new(&path).display()))
         };
-        let mut file = made(&path).unwrap_or_else(|e| cannot(e));
-        std::io::Write::write_all(&mut file, MAGIC).unwrap_or_else(|e| cannot(e));
+        let file = Kept::made(&path).unwrap_or_else(|e| cannot(e));
+        file.open().and_then(|mut file| std::io::Write::write_all(&mut *file, MAGIC)).unwrap_or_else(|e| cannot(e));
         let mut log = log();
         log.file = Some(file);
         MODE.store(RECORD, Ordering::Relaxed);
@@ -1070,7 +1070,7 @@ pub(crate) fn start() -> bool {
         unsafe { std::env::remove_var("TONDO_RT_RECORD_LAST") };
         LAST.store(last, Ordering::Relaxed);
         if last > 0 {
-            let _ = made(&path.with_file_name("busy")).map(|file| BUSY.set(file));
+            let _ = Kept::made(&path.with_file_name("busy")).map(|file| BUSY.set(file));
         }
         let hold = config.record_hold.as_deref().and_then(|ms| ms.parse().ok());
         unsafe { std::env::remove_var("TONDO_RT_RECORD_HOLD") };
