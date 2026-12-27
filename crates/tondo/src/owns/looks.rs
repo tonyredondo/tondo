@@ -20,22 +20,23 @@ use std::sync::Mutex;
 const LOOKS: [&str; 3] = ["lower", "hoist", "regions"];
 
 /// What is said of a body that is not refused, by the number that is kept.
-const SAID: [&str; 7] = ["right", "ways", "steps", "by parts", "by pairs", "C array", "live"];
+const SAID: [&str; 6] = ["right", "ways", "steps", "by parts", "by pairs", "C array"];
 
-/// Whether it looks after `stage`. `TONDO_OWNS=passes` has it look after every
-/// pass, which gives the name of the one at fault, and `TONDO_OWNS=off` after
-/// none.
+/// Whether it looks after every pass, which gives the name of the one at
+/// fault, and at each program as a live build too.
+pub fn every_pass() -> bool {
+    std::env::var("TONDO_OWNS").as_deref() == Ok("passes")
+}
+
+/// Whether it looks after `stage`: after none with `TONDO_OWNS=off`.
 fn looks(stage: &str) -> bool {
-    match std::env::var("TONDO_OWNS").as_deref() {
-        Ok("off") => false,
-        Ok("passes") => true,
-        _ => LOOKS.contains(&stage),
-    }
+    let off = || std::env::var("TONDO_OWNS").as_deref() == Ok("off");
+    every_pass() || LOOKS.contains(&stage) && !off()
 }
 
 /// What a refusal says after itself: how to have the pass named.
 pub fn hint(stage: &str) -> &'static str {
-    match stage != "lower" && std::env::var("TONDO_OWNS").as_deref() != Ok("passes") {
+    match stage != "lower" && !every_pass() {
         true => " (TONDO_OWNS=passes in the environment looks after every pass, and names the one at fault)",
         false => "",
     }
@@ -113,15 +114,9 @@ impl Kept {
 /// judged in part, or not at all, are added to the file that
 /// `TONDO_OWNS_CUTS` names: the file each is of, its name, why and the stage
 /// (`tests/common`).
-pub fn look<'a>(
-    stage: &str,
-    bodies: &'a [Body],
-    types: &Types,
-    sources: &SourceMap,
-    live: bool,
-) -> Option<(&'a Body, String)> {
+pub fn look<'a>(stage: &str, bodies: &'a [Body], types: &Types, sources: &SourceMap) -> Option<(&'a Body, String)> {
     static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
-    if live || !looks(stage) {
+    if !looks(stage) {
         return None;
     }
     let signatures = signatures(bodies);
@@ -177,10 +172,11 @@ fn key(
         unnumbered(line).hash(&mut hasher);
     }
     (&body.takes, &body.loans, &body.region, &body.region_calls, &body.given).hash(&mut hasher);
+    body.osr.map(|live| live.0).hash(&mut hasher);
     for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
         let Statement::Assign(_, value, _) = statement else { continue };
         crate::verify::may_give_unwinding(value).hash(&mut hasher);
-        if let Rvalue::Call(crate::hir::Callee::Fn(id), _) = &**value {
+        if let Rvalue::Call(crate::hir::Callee::Fn(id), _) | Rvalue::CallOsr(id, ..) = &**value {
             (signatures.takes.get(id.0 as usize), signatures.loans.get(id.0 as usize)).hash(&mut hasher);
         }
     }

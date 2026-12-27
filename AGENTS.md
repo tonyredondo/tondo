@@ -359,8 +359,9 @@ Ask the toolchain before guessing why code is slow or allocates:
   away. The message names the function, the statement and where the value was
   made. It looks after the lowering, `hoist` and the regions;
   `TONDO_OWNS=passes` in the environment of the build looks after every
-  pass, which names the one at fault: a change to a pass that decides who
-  holds a count runs the cases so before it lands. `TONDO_OWNS=off` leaves
+  pass, which names the one at fault, and at each program as a live build
+  too: a change to `lower.rs` or to a pass that decides who holds a count
+  runs the cases so before it lands. `TONDO_OWNS=off` leaves
   it out, to see what a program at fault does. An operation added to the MIR
   says in `owns/table.rs` or in `Walk::assigned` what it does with its
   operands. A function with very many ways is judged in part, and is in
