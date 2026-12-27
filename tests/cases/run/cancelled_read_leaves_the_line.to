@@ -1,0 +1,59 @@
+// A read that its line woke, and whose task is cancelled before it goes on,
+// leaves the line to the next read, as nobody would have it: the code after it
+// does not run (11.15). It used to take the line with it. One worker, which the
+// task that cancels keeps from its write to the cancel, so that the read finds
+// both as it goes on. Nothing else holds the case: a reader that goes on in
+// between has taken the line when the cancel comes, stops as the read returns,
+// which gives nothing, and the line goes with it, as 11.15 has it. A seeded
+// order puts it there, and so may a second worker.
+import std.console
+import std.io
+import std.net
+import std.sync
+import std.time
+
+fn reads(reader: io.Reader, got: sync.Atomic[Int]) {
+    if reader.readLine().isOk() {
+        got.store(1)
+    }
+}
+
+/// Whether a line whose reader is cancelled as soon as it is written came to
+/// that read or to the next one.
+fn cancelled(reader: io.Reader, writer: io.Writer): Bool ! io.IoError {
+    let got = sync.Atomic(0)
+    let task = spawn reads(reader, got)
+    // The one worker runs the reader up to its wait before this goes on.
+    time.sleep(time.milliseconds(1))
+    writer.writeLine("line")?
+    task.cancel()
+    writer.close()?
+    got.load() == 1 or reader.readLine()? == "line"
+}
+
+fn pipedAndCancelled(): Bool ! io.IoError {
+    let (writer, reader) = io.pipe()
+    cancelled(reader, writer)
+}
+
+fn connectedAndCancelled(): Bool ! (net.NetError | io.IoError) {
+    let listener = net.listen("127.0.0.1", 0)?
+    let stream = net.connect("127.0.0.1", listener.address().port)?
+    let peer = listener.accept()?
+    cancelled(stream.reader(), peer.writer())?
+}
+
+fn main() {
+    var lost = [0, 0]
+    for _ in 0..20 {
+        let rounds = [pipedAndCancelled() ?? false, connectedAndCancelled() ?? false]
+        for (kind, found) in rounds.enumerate() {
+            lost[kind] += if found { 0 } else { 1 }
+        }
+    }
+    console.println("cancelled: {lost[0]} of a pipe, {lost[1]} of a connection")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-no-schedule: an order may cancel the reader once it has taken the line, and a task cancelled there stops as the read returns, with the line (11.15)
+// expect-stdout: cancelled: 0 of a pipe, 0 of a connection
