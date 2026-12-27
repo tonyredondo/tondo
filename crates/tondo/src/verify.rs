@@ -44,7 +44,7 @@ pub fn verify(stage: &str, bodies: &[Body], types: &Types, sources: &SourceMap, 
     let given = || bodies.iter().find_map(|body| Some((body, given_read(body)?))).filter(|_| stage == "lower" && !live);
     let left = || left_without_a_way(bodies, types);
     let owned = || {
-        let (body, problem) = crate::owns::looks::look(stage, bodies, types, sources, live)?;
+        let (body, problem) = crate::owns::looks::look(stage, bodies, types, sources)?;
         Some((body, format!("does not hold who owns each value: {problem}{}", crate::owns::looks::hint(stage))))
     };
     if let Some((body, problem)) = problem(bodies, types, sources, live).or_else(given).or_else(left).or_else(owned) {

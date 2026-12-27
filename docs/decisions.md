@@ -24367,10 +24367,17 @@ wrong in another way.
   downloaded.** It looks after the lowering, after the last pass before the regions and
   after the regions. The second look is there because a value that a pass lost may be
   put in a region, which hides it. `TONDO_OWNS=passes` has it look after every pass,
-  which names the one at fault: the Nightly does so.
+  which names the one at fault, and at each program as a live build too: the Nightly
+  does so.
 - **It stands beside the five checks that it is to replace**: `moved_read`,
   `given_read`, `released_read`, `taken_once` and `delivered_in_hand`. They go when it
-  refuses all that they refuse, live builds included, which docs/pending.md has.
+  refuses all that they refuse, which docs/pending.md has.
+- **A live build is judged from the start of each function.** Where a statement starts,
+  a frame may start again, and lets go of all but what it was called with, or go on in
+  new code, which has all that it held. What a frame of the old code brings to the new
+  is not judged yet (docs/pending.md). Every case judged so showed two values that a
+  statement which starts again did not let go of, a binding it had made and the value of
+  a block on its way out: it does now ("A panic in development is a question").
 - **A body with very many ways is judged in part, or not at all, and that is told.**
   States are told apart where ways join, up to a bound; past it they are told apart by
   pairs of what they hold, then by each part, and past 3,000 the check gives up. The

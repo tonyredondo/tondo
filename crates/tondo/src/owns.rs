@@ -93,6 +93,9 @@ struct Contents {
     elements: Vec<(Node, Node)>,
     /// The indices that were in bounds since its length may have changed.
     within: Vec<Node>,
+    /// The number past which a loop gave elements away one by one, at numbers
+    /// that nothing says any more.
+    gone: Option<i128>,
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +112,8 @@ enum Fact {
     Cancelled(Last),
     /// Whether the task of a `Join` started: one that did not is zeros.
     Started(Id),
+    /// Whether what a `recover` holds failed: if not, it is left there.
+    Failed,
 }
 
 /// What a check for a panic or a cancel asks of the statement before it.
@@ -122,9 +127,12 @@ struct Last {
     /// did nothing. And whether nothing else of it may.
     before: Option<std::rc::Rc<State>>,
     quiet: bool,
+    /// Whether it is a call, which may give what it has when a reload ends its
+    /// wait. Any other operation then gave nothing.
+    calls: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct State {
     env: Vec<Node>,
     ids: BTreeMap<Id, Info>,
@@ -135,9 +143,12 @@ struct State {
     next: Id,
     lost: Option<String>,
     last: Option<Last>,
-    /// Whether the task is known to end what it runs: 1 cancelled, 3 as a
-    /// panic unwinds, which the next check of a caller put in place asks.
+    /// Whether the task is known to end what it runs, which the next check of
+    /// a caller put in place asks: 1 cancelled, 3 as a panic unwinds, 4 as a
+    /// deadline's does, whose wait gave a value.
     ending: i64,
+    /// The `recover`s and the `within`s the function is in.
+    inside: u32,
     /// Whether the statement at hand asks an index not known to be in bounds.
     misses: bool,
 }
@@ -203,9 +214,6 @@ pub fn check(body: &Body, types: &Types, signatures: &Signatures) -> Outcome {
     if body.blocks.is_empty() {
         return Outcome::Right;
     }
-    if body.osr.is_some() {
-        return Outcome::Cut("live");
-    }
     let regional = body.region.iter().map(|&(at, _)| at);
     let calls = body.region_calls.iter().map(|&(at, _)| at);
     let mut walk = Walk {
@@ -238,21 +246,26 @@ fn from_one((block, at): (u32, u32)) -> (u32, u32) {
 
 impl State {
     fn alive(&self, id: Id) -> bool {
+        self.alive_beside(id, &mut Vec::new())
+    }
+
+    /// Whether it lives by a holder that is not one of `asked`: two that hold
+    /// each other keep neither alive.
+    fn alive_beside(&self, id: Id, asked: &mut Vec<Id>) -> bool {
         let Some(info) = self.ids.get(&id) else { return false };
         // Let go of where a holder's count was, until another takes the place.
         let owed = -info.count;
-        info.loose
-            || owed < 0
-            || info
-                .homes
-                .iter()
-                .filter(|home| match home {
-                    Home::Caller => true,
-                    Home::In(holder) => *holder != id && self.alive(*holder),
-                })
-                .take(owed as usize + 1)
-                .count()
-                > owed as usize
+        if info.loose || owed < 0 {
+            return true;
+        }
+        asked.push(id);
+        let lives = |home: &&Home| match home {
+            Home::Caller => true,
+            Home::In(holder) => !asked.contains(holder) && self.alive_beside(*holder, asked),
+        };
+        let lives = info.homes.iter().filter(lives).take(owed as usize + 1).count() > owed as usize;
+        asked.pop();
+        lives
     }
 
     fn add(&mut self, id: Id, by: i32) {
@@ -608,8 +621,17 @@ impl Walk<'_> {
 
     /// Goes into the value `id` holds.
     fn enter(&self, state: &mut State, id: Id, key: Option<Node>, ty: Ty, loc: &mut Loc) {
+        let past = |state: &State, at: &Node| match at {
+            Node::Const(at) => {
+                state.contents.get(&id).and_then(|contents| contents.gone).is_some_and(|gone| *at > gone)
+            }
+            _ => false,
+        };
+        let taken = key.as_ref().is_some_and(|at| past(state, at));
         let root = Root::In(id, key);
-        if state.base(&root).is_none() {
+        if taken && state.base(&root).is_none() {
+            *state.base_mut(&root) = Node::Zero(true);
+        } else if state.base(&root).is_none() {
             let node = self.fresh(state, ty, 0, vec![Home::In(id)]);
             self.taint(state, id, &node);
             for id in objects(&node) {
@@ -929,8 +951,8 @@ impl Walk<'_> {
             Rvalue::Aggregate(operands) => self.built(&mut state, ty, None, operands)?,
             Rvalue::Variant(variant, operands) => self.built(&mut state, ty, Some(*variant), operands)?,
             Rvalue::FnValue(_) => Node::Static,
-            Rvalue::Unwinding(_) if state.ending == 3 => Node::Const(1),
-            Rvalue::Cancelled(_) if state.ending != 0 => Node::Const(state.ending as i128),
+            Rvalue::Unwinding(_) if state.ending >= 3 => Node::Const(1),
+            Rvalue::Cancelled(_) if state.ending != 0 => Node::Const(state.ending.min(3) as i128),
             Rvalue::Unwinding(_) => {
                 let last = state.last.clone().unwrap_or_default();
                 let new = state.new_id();
@@ -1027,12 +1049,23 @@ impl Walk<'_> {
                         !table::kept_by_task(*op).contains(&index) || counted.get(index).copied().unwrap_or(false);
                     self.give(&mut state, operand, counted)?;
                 }
-                if let Some(Operand::Copy(seen)) = out.and_then(|out| operands.get(out)) {
-                    let node = self.fresh(&mut state, self.body.place_ty(types, seen), 1, Vec::new());
-                    let loc = self.resolve(&mut state, seen, true)?;
-                    self.assign(&mut state, &loc, node);
-                }
-                self.fresh(&mut state, ty, 1, Vec::new())
+                let seen = match out.and_then(|out| operands.get(out)) {
+                    Some(Operand::Copy(seen)) => seen,
+                    _ => {
+                        let node = self.fresh(&mut state, ty, 1, Vec::new());
+                        return self.written(state, place, rvalue, node);
+                    }
+                };
+                // What it saw there comes beside the result, and neither does
+                // once it panicked.
+                let node = self.fresh(&mut state, self.body.place_ty(types, seen), 1, Vec::new());
+                let loc = self.resolve(&mut state, seen, true)?;
+                self.assign(&mut state, &loc, node);
+                let node = self.fresh(&mut state, ty, 1, Vec::new());
+                let mut states = self.written(state, place, rvalue, node)?;
+                let lasts = states.iter_mut().filter_map(|state| state.last.as_mut());
+                lasts.for_each(|last| last.written.push(seen.local));
+                return Ok(states);
             }
             Rvalue::Select(cases, blocking, _) => return self.selected(state, place, cases, *blocking),
             Rvalue::Concat(pieces) => {
@@ -1108,8 +1141,22 @@ impl Walk<'_> {
                     _ => {}
                 }
                 match callee {
+                    Callee::Std(StdFn::RecoverEnter | StdFn::WithinEnter) => state.inside += 1,
+                    Callee::Std(
+                        StdFn::RecoverLeave | StdFn::WithinLeave | StdFn::RecoverCatch | StdFn::WithinCatch,
+                    ) => state.inside = state.inside.saturating_sub(1),
+                    _ => {}
+                }
+                match callee {
                     Callee::Std(StdFn::ContextField(..) | StdFn::ContextGet(_)) => {
                         self.fresh(&mut state, ty, 0, vec![Home::Caller])
+                    }
+                    // A deadline is no panic that new code may mend.
+                    Callee::Std(StdFn::PanicHeld) if state.ending == 4 => Node::Const(0),
+                    Callee::Std(StdFn::RecoverEnd) => {
+                        let failed = state.new_id();
+                        state.facts.insert(failed, Fact::Failed);
+                        Node::Plain(failed)
                     }
                     _ => self.fresh(&mut state, ty, 1, Vec::new()),
                 }
@@ -1141,8 +1188,40 @@ impl Walk<'_> {
                 }
                 self.fresh(&mut state, ty, 1, Vec::new())
             }
-            Rvalue::CallOsr(..) | Rvalue::Restart(_) | Rvalue::Transfer(_) | Rvalue::OsrPoint => {
-                return Err(Stop::Unknown("live"));
+            // What the debugger answers where a statement of a live build
+            // starts. It starts no frame again that has not all that it was
+            // called with, which nobody can pass a second time.
+            Rvalue::Restart(_) => {
+                let asked = state.new_id();
+                let whole = |&param: &Local| {
+                    let node = &state.env[param.0 as usize];
+                    !self.lacks(&state, node, &mut Vec::new()) && self.alive(&state, node, "").is_ok()
+                };
+                if !self.body.params.iter().all(whole) {
+                    state.not.insert(asked, vec![1]);
+                }
+                Node::Plain(asked)
+            }
+            Rvalue::Transfer(_) | Rvalue::OsrPoint => state.plain(),
+            // The new code of a frame that moves has all that this one held
+            // from there on, and lets go of it. It goes only where nothing
+            // reads what the frame gave away of what it was called with.
+            Rvalue::CallOsr(_, operands, _) => {
+                for operand in operands {
+                    let node = self.operand(&mut state, operand)?;
+                    self.alive(&state, &node, "hands on")?;
+                }
+                for info in state.ids.values_mut() {
+                    (info.count, info.homes, info.loose) = (0, Vec::new(), false);
+                }
+                state.inside = 0;
+                for (index, &param) in self.body.params.iter().enumerate() {
+                    if self.lent_param(index) {
+                        let node = self.fresh(&mut state, self.body.locals[param.0 as usize], 1, Vec::new());
+                        state.env[param.0 as usize] = node;
+                    }
+                }
+                self.fresh(&mut state, ty, 1, Vec::new())
             }
             Rvalue::Increment(_)
             | Rvalue::Exact(..)
@@ -1200,6 +1279,7 @@ impl Walk<'_> {
                 may: crate::verify::may_give_unwinding(rvalue),
                 before: None,
                 quiet: matches!(rvalue, Rvalue::Use(_) | Rvalue::Aggregate(_) | Rvalue::Variant(..)),
+                calls: matches!(rvalue, Rvalue::Call(..) | Rvalue::CallIndirect(..)),
             });
         }
         Ok(vec![state])
@@ -1245,8 +1325,7 @@ impl Walk<'_> {
                     self.rewritten(&mut state, target)?;
                 }
                 if let Some(contents) = state.contents.get_mut(&id) {
-                    contents.elements.clear();
-                    contents.within.clear();
+                    *contents = Contents { whole: contents.whole.take(), ..Contents::default() };
                 }
                 let after = state.get(&loc);
                 let Node::Object(id) = after else { return Err(Stop::Unknown("changed")) };
@@ -1338,7 +1417,19 @@ impl Walk<'_> {
             Statement::Release(place) => {
                 let loc = self.resolve(&mut state, place, false)?;
                 let node = state.get(&loc);
-                for id in objects(&node) {
+                // Its release may give the panic of a task, which is its
+                // caller's to catch, and nothing of the function's.
+                let taken = (self.body.params.iter().zip(&self.body.takes))
+                    .any(|(&own, &taken)| taken && *place == Place::local(own));
+                if taken && state.inside > 0 && !objects(&node).is_empty() {
+                    return Err(Stop::Refused("lets go of a parameter inside a `recover` it was passed into".into()));
+                }
+                let held = objects(&node);
+                if held.is_empty() {
+                    state.last = Some(Last { quiet: true, ..Last::default() });
+                    return Ok(vec![state]);
+                }
+                for id in held {
                     if !state.alive(id) {
                         return Err(Stop::Refused(format!("lets go twice of {}", self.tell(&state, id))));
                     }
@@ -1383,7 +1474,10 @@ impl Walk<'_> {
                 self.borrow(&mut state, operand)?;
             }
             Statement::DeferPop => {}
-            Statement::OsrLoad(_) => return Err(Stop::Unknown("live")),
+            // A frame of the old code goes on from a point that the ways from
+            // the start of the function come to too, and are judged at. What
+            // it brings is not (docs/pending.md).
+            Statement::OsrLoad(_) => return Err(Stop::Never),
         }
         state.last = None;
         Ok(vec![state])
@@ -1406,6 +1500,10 @@ impl Walk<'_> {
             Some(Fact::Not(of)) => {
                 let of = Node::Plain(of);
                 self.way(state, &of, !truth)
+            }
+            Some(Fact::Failed) if !truth => {
+                state.inside = state.inside.saturating_sub(1);
+                Ok(vec![state])
             }
             Some(Fact::Started(join)) if !truth => {
                 state.substitute(&Node::Object(join), &Node::Zero(false));
@@ -1435,6 +1533,10 @@ impl Walk<'_> {
                         state.known.insert(object, value);
                         self.expand(&mut state, object, Some(value as u32))?;
                         Ok(vec![state])
+                    }
+                    // A reload ended the wait: the statement starts again.
+                    Some(Fact::Cancelled(last)) if value == 2 => {
+                        Ok(self.cut_short(state, &Last { before: None, ..last.clone() }, last.calls))
                     }
                     Some(Fact::Cancelled(last)) if value == 1 || value == 3 => {
                         state.ending = value as i64;
@@ -1489,7 +1591,7 @@ impl Walk<'_> {
         }
         let mut states = vec![zeros];
         if may && written.iter().any(|local| !objects(&state.env[local.0 as usize]).is_empty()) {
-            states.push(state);
+            states.push(State { ending: if state.ending == 3 { 4 } else { state.ending }, ..state });
         }
         states
     }
@@ -1531,24 +1633,15 @@ impl Walk<'_> {
     }
 
     fn start(&self) -> State {
-        let mut state = State {
-            env: vec![Node::Zero(false); self.body.locals.len()],
-            ids: BTreeMap::new(),
-            contents: BTreeMap::new(),
-            facts: BTreeMap::new(),
-            known: BTreeMap::new(),
-            not: BTreeMap::new(),
-            next: 0,
-            lost: None,
-            last: None,
-            ending: 0,
-            misses: false,
-        };
+        let mut state = State { env: vec![Node::Zero(false); self.body.locals.len()], ..State::default() };
         for (index, &param) in self.body.params.iter().enumerate() {
             let owned = self.body.takes.get(index) == Some(&true) || self.lent_param(index);
             let (count, homes) = if owned { (1, Vec::new()) } else { (0, vec![Home::Caller]) };
             let node = self.fresh(&mut state, self.body.locals[param.0 as usize], count, homes);
             state.env[param.0 as usize] = node;
+        }
+        if let Some(live) = self.body.osr {
+            state.env[live.0 as usize] = state.plain();
         }
         state
     }
@@ -1698,6 +1791,12 @@ impl Walk<'_> {
                 Node::Const(_) => true,
                 _ => false,
             };
+            // A loop over the elements starts at a number that is known.
+            if contents.elements.iter().any(|(key, node)| !known(key) && given_away(node)) {
+                let away = contents.elements.iter().filter(|(_, node)| given_away(node));
+                let numbers = away.filter_map(|(key, _)| if let Node::Const(at) = key { Some(*at) } else { None });
+                contents.gone = contents.gone.or(numbers.max());
+            }
             contents.elements.retain(|(key, _)| known(key));
             contents.within.retain(known);
         }
@@ -2006,12 +2105,13 @@ impl Walk<'_> {
                 }
                 key.out.push(-92);
                 contents.within.iter().for_each(|at| key.node(at));
+                key.out.extend(contents.gone.iter().flat_map(|&gone| [-93, gone as i64]));
             }
         }
     }
 
     fn tail_of(&self, state: &State) -> Vec<i64> {
-        let mut out = vec![state.lost.is_some() as i64, state.ending];
+        let mut out = vec![state.lost.is_some() as i64, state.ending, state.inside as i64];
         if let Some(last) = &state.last {
             out.extend(last.written.iter().map(|local| local.0 as i64).chain([last.may as i64]));
         }
@@ -2106,6 +2206,7 @@ impl Key<'_> {
                 self.out.push(-87);
                 self.id(*of, true);
             }
+            Some(Fact::Failed) => self.out.push(-88),
             None => {}
         }
     }

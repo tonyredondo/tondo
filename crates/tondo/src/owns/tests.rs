@@ -50,6 +50,11 @@ fn made() -> &'static (Body, Types) {
 
 /// The MIR a program is lowered to.
 fn lowered(name: &str, source: &str) -> (Vec<Body>, Types) {
+    lowered_as(name, source, false)
+}
+
+/// The same, or that of a live build of it.
+fn lowered_as(name: &str, source: &str, live: bool) -> (Vec<Body>, Types) {
     let dir = std::env::temp_dir().join(format!("tondo-owns-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("main.to");
@@ -57,7 +62,7 @@ fn lowered(name: &str, source: &str) -> (Vec<Body>, Types) {
     let analysis = crate::driver::analyze(&path).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let program = analysis.program.unwrap_or_else(|| panic!("the program of `{name}` does not compile"));
-    let bodies = crate::lower::lower(&program, false, false, None);
+    let bodies = crate::lower::lower(&program, live, live, None);
     (bodies, program.types)
 }
 
@@ -508,12 +513,109 @@ fn what_is_judged_in_part_is_told() {
     told(with(3 + 8, body), "no answer: by pairs");
 }
 
-/// What it does not refuse yet, and has to before the checks it stands beside
-/// go (docs/pending.md): an element that a cursor took at a number nothing
-/// says any more, and a parameter let go of inside a `recover` that a panic
-/// may start again.
+/// Two values that hold each other, as a tree put inside itself, live by
+/// what else holds one of them.
 #[test]
-fn what_it_does_not_refuse_yet() {
+fn two_that_hold_each_other_keep_neither_alive() {
+    let held = |by, count| Info {
+        ty: Ty::STRING,
+        count,
+        homes: vec![Home::In(by)],
+        loose: false,
+        region: false,
+        sure: false,
+        holds: false,
+        found: false,
+        made: (0, 0),
+    };
+    let mut state = State { ids: [(1, held(2, 0)), (2, held(1, 0))].into(), ..State::default() };
+    assert!(!state.alive(1) && !state.alive(2));
+    state.add(2, 1);
+    assert!(state.alive(1) && state.alive(2));
+}
+
+/// A live build: where a statement starts, a frame may start again, which
+/// lets go of all but what it was called with, or go on in new code, which has
+/// all that it held from there on.
+#[test]
+fn a_live_build_lets_go_of_what_it_does_not_hand_on() {
+    let source = "\
+fn finish(job: Join[Int], log: var Array[String], n: Int): String {
+    let text = \"a {n}\"
+    log.push(text)
+    let total = job.wait()
+    \"{text} {total}\"
+}
+
+type Work = { name: Array[String], job: Join[Int] }
+
+fn named(of: Work): Array[String] {
+    let Work { name, .. } = of
+    name
+}
+
+fn told(n: Int): String {
+    let text = if n > 0 {
+        let _job = spawn work()
+        \"started {n}\"
+    } else {
+        \"\"
+    }
+    text
+}
+
+fn main() {
+    var log = [\"x\"]
+    let made = finish(spawn work(), var log, 1)
+    log.push(made)
+    log.push(\"{named(Work { name: [told(1)], job: spawn work() }).length()}\")
+}
+
+fn work(): Int { 7 }
+";
+    let (bodies, types) = lowered_as("live", source, true);
+    let signatures = signatures(&bodies);
+    let says = |body: &Body| match check(body, &types, &signatures) {
+        Outcome::Right => "right".to_string(),
+        Outcome::Refused(why) => why,
+        Outcome::Cut(why) => format!("no answer: {why}"),
+    };
+    bodies.iter().for_each(|body| assert_eq!(says(body), "right", "{}", body.name));
+    let finish = bodies.iter().find(|body| body.name.ends_with("finish")).unwrap();
+    let calls = |statement: &Statement, live: bool| {
+        matches!(statement, Statement::Assign(_, value, _) if match &**value {
+            Rvalue::CallOsr(..) => live,
+            Rvalue::Call(Callee::Fn(id), _) => !live && bodies[id.0 as usize].name == finish.name,
+            _ => false,
+        })
+    };
+    let has = |block: &BlockData, live| block.stmts.iter().any(|statement| calls(statement, live));
+    let text = Local(finish.names.iter().position(|name| name.as_deref() == Some("text")).unwrap() as u32);
+
+    // The way that starts the frame again keeps what it has to let go of.
+    let mut kept = finish.clone();
+    let mut taken = 0;
+    for block in kept.blocks.iter_mut().filter(|block| has(block, false)) {
+        let before = block.stmts.len();
+        block.stmts.retain(|statement| !matches!(statement, Statement::Release(place) if place.local == text));
+        taken += before - block.stmts.len();
+    }
+    assert!(taken > 0, "a restart that lets go of `text`");
+    assert!(says(&kept).contains("still holding the `String`"), "{}", says(&kept));
+
+    // What went to the new code is let go of here too.
+    let mut twice = finish.clone();
+    let last = twice.blocks.iter().rposition(|block| has(block, true)).expect("a frame that moves");
+    let at = twice.blocks[last].stmts.iter().position(|statement| calls(statement, true)).unwrap();
+    twice.blocks[last].stmts.insert(at + 1, Statement::Release(Place::local(text)));
+    assert!(says(&twice).contains("lets go twice of the `String`"), "{}", says(&twice));
+}
+
+/// A loop that gives the elements away one by one, from the second on: each
+/// of those is gone after it, also one it took at a number that nothing says
+/// any more.
+#[test]
+fn an_element_that_a_loop_gave_away_is_gone() {
     let cursor = |asked: i128| {
         move |l: &Names| {
             let element = || at(l.values).in_bounds(l.i);
@@ -535,11 +637,26 @@ fn what_it_does_not_refuse_yet() {
     };
     right(VALUES, cursor(0));
     refused(VALUES, "reads what it gave away", cursor(1));
-    right(VALUES, cursor(2));
+    refused(VALUES, "reads what it gave away", cursor(2));
+}
 
-    let recover = |l: &Names| {
-        let runtime = |call| set(at(l.n), Rvalue::Call(Callee::Std(call), vec![]));
-        vec![block(vec![runtime(StdFn::RecoverEnter), release(at(l.values)), runtime(StdFn::RecoverLeave)], end())]
+/// What the release of a parameter gives of a task's panic is its caller's to
+/// catch, and no `recover`'s of the function.
+#[test]
+fn a_parameter_goes_outside_the_recovers_it_was_passed_into() {
+    let ways = |within: bool| {
+        move |l: &Names| {
+            let runtime = |to, call| set(at(to), Rvalue::Call(Callee::Std(call), vec![]));
+            let (mut inside, mut caught, mut ended) =
+                (vec![runtime(l.n, StdFn::RecoverEnter)], vec![runtime(l.n, StdFn::RecoverCatch)], vec![]);
+            match within {
+                true => inside.push(release(at(l.values))),
+                false => [&mut caught, &mut ended].into_iter().for_each(|way| way.push(release(at(l.values)))),
+            }
+            inside.push(runtime(l.flag, StdFn::RecoverEnd));
+            vec![block(inside, branch(l.flag, 1, 2)), block(caught, end()), block(ended, end())]
+        }
     };
-    right(VALUES, recover);
+    right(VALUES, ways(false));
+    refused(VALUES, "inside a `recover` it was passed into", ways(true));
 }

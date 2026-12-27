@@ -256,9 +256,12 @@ jobs:
           save: true
 
   # Who owns each value of the MIR (crates/tondo/src/owns.rs), looked at after
-  # every pass, where the tests look after three: a fault that a later pass
-  # hides shows here, with the name of the pass. By an optimized `tondo` that
-  # checks what it makes, as that is some twenty times the work of the tests'.
+  # every pass, where the tests look after three, and in a live build of each
+  # program: a fault that a later pass hides shows here, with the name of the
+  # pass. By an optimized `tondo` that checks what it makes, as that is some
+  # four times the work of the cases with no such look, and by the tests'
+  # `tondo` the largest program did not end in a case's 20 minutes on a machine
+  # that was busy.
   owners:
     runs-on: ubuntu-latest
     timeout-minutes: 120

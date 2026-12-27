@@ -1974,6 +1974,11 @@ pub fn compile(
     let (types, sources) = (&program.types, &analysis.sources);
     // A live build is checked here alone: it is never optimized.
     crate::verify::verify("lower", &bodies, types, sources, live.is_some());
+    // And as a live build too, whose code few tests make.
+    if cfg!(debug_assertions) && live.is_none() && crate::owns::looks::every_pass() {
+        let bodies = lower::lower(program, true, true, None);
+        crate::verify::verify("lower", &bodies, types, sources, true);
+    }
     crate::mir_text::dump("lower", &bodies, types, sources);
     if !debug && !analysis.meta {
         let _passes = crate::times::part("MIR passes");
