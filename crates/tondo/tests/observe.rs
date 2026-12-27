@@ -13192,7 +13192,8 @@ fn a_faults_dump_shows_the_errors_nobody_read() {
         let ran = common::command(dir.join("deep")).env("TONDO_DUMP", &dir).current_dir(&dir).output().unwrap();
         assert!(String::from_utf8_lossy(&ran.stderr).contains("stack overflow"), "{ran:?}");
         let file = dumps_in(&dir).pop().expect("a dump");
-        let dump: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let dump: Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap_or_else(|e| panic!("{e}: {ran:?}"));
         std::fs::remove_file(&file).unwrap();
         let results: Vec<&Value> = dump["unread"].as_array().unwrap().iter().map(|unread| &unread["result"]).collect();
         // A debug build's overflow may be in the runtime, which each line
