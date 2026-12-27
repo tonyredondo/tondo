@@ -987,11 +987,14 @@ impl Pumped {
                 let editor = events.clone();
                 let current = current.clone();
                 std::thread::spawn(move || {
-                    while !observe::serves(pid as u32) {
+                    for look in 0.. {
+                        if observe::serves(pid as u32) {
+                            break;
+                        }
                         if !observe::alive(pid as u32) || current.load(std::sync::atomic::Ordering::SeqCst) != id {
                             return;
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        std::thread::sleep(until_the_next(look));
                     }
                     editor.request("startDebugging", json!({ "request": "attach", "configuration": configuration }));
                 });
@@ -1015,6 +1018,16 @@ impl Pumped {
             events.event("terminated", json!({}));
         }
     }
+}
+
+/// How long after its look number `look` the adapter looks again whether a child
+/// listens: soon for the first five seconds, when one of Tondo's starts, and then
+/// less and less, up to a second, as one that is not Tondo's never does.
+fn until_the_next(look: u32) -> std::time::Duration {
+    const SOON: std::time::Duration = std::time::Duration::from_millis(20);
+    const SOON_FOR: u32 = 250;
+    let longer = 1 << (look.saturating_sub(SOON_FOR) / 10).min(6);
+    (SOON * longer).min(std::time::Duration::from_secs(1))
 }
 
 /// The program's output, to the editor's console as it comes; each stream
@@ -2418,6 +2431,23 @@ mod tests {
         let said = r#"the debugger could not read what the program said, and stops: {\"exited\":true}{\"tasks\":[]}"#;
         assert!(sent.contains(said), "{sent}");
         assert_eq!(sent.matches(r#""event":"terminated""#).count(), 1, "{sent}");
+    }
+
+    /// A child that never listens is looked for less and less.
+    #[test]
+    fn a_child_that_never_listens_is_looked_for_seldom() {
+        let first: std::time::Duration = (0..250).map(super::until_the_next).sum();
+        assert_eq!(first, std::time::Duration::from_secs(5));
+        // The first minute, and an hour more.
+        let mut spent = std::time::Duration::ZERO;
+        let looks = (0..)
+            .take_while(|&look| {
+                spent += super::until_the_next(look);
+                spent.as_secs() < 60
+            })
+            .count();
+        assert!(looks < 370, "{looks}");
+        assert!((400..4000).chain([u32::MAX]).all(|look| super::until_the_next(look).as_secs() == 1));
     }
 
     /// A program whose connection ends without saying it ended, as one

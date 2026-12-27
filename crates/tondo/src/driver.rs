@@ -3754,7 +3754,7 @@ const PARTS: [&str; 2] = [
 /// versions and those being written.
 const DIRECTORIES: [&str; 15] = [
     "compiler-target",
-    "std-{n}.{n}.{n}{|-dev}",
+    "std-{n}.{n}.{n}-dev",
     "{run|test}/{hash}/{hash}",
     // Before each program had a directory.
     "{run|test}/{hash}-{hash}",
@@ -3772,7 +3772,7 @@ const DIRECTORIES: [&str; 15] = [
 ];
 
 /// The files that it makes, as `DIRECTORIES`.
-const FILES: [&str; 25] = [
+const FILES: [&str; 24] = [
     ".bounded",
     "{run|test|meta|revision|compiler}/.swept",
     "compiler-baseline-{n}.json",
@@ -3795,7 +3795,6 @@ const FILES: [&str; 25] = [
     "live/patch-{n}-{n}.bin",
     "plugins/tondo_{gdb|lldb}.py",
     "series/{sha256}.json",
-    "series/{sha256}.tmp{n}",
     "series/{sha256}.tmp{n}-{n}",
     "series/whole-{n}.json",
 ];
@@ -4552,7 +4551,6 @@ mod tests {
                     format!("live/{h}-12.json"),
                     format!("live/{h}.12.writing"),
                     format!("live/runtime-{h}-static.tmp12"),
-                    format!("series/{sha}.tmp12"),
                 ];
                 let mut all = paths.iter().chain(&seldom);
                 assert!(all.any(|path| super::like(path, shape)), "{shape}");
@@ -4568,6 +4566,8 @@ mod tests {
             "src".into(),
             "std-notes".into(),
             "std-2020-headers".into(),
+            "std-1.2.3".into(),
+            format!("series/{sha}.tmp12"),
             "compiler-baseline-2024-report".into(),
             "run/suite".into(),
             format!("run/{h}-notes"),

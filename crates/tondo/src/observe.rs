@@ -38,7 +38,7 @@ fn socket_elsewhere(pid: u32) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let field = |name: &str| status.lines().find_map(|line| line.strip_prefix(name)).map(str::split_whitespace);
-    let uid = field("Uid:")?.nth(1)?.to_string();
+    let uid = field("Uid:")?.nth(1)?.parse::<u32>().ok()?;
     let own = field("NSpid:").and_then(|mut ids| ids.next_back()).unwrap_or("").to_string();
     let own = if own.is_empty() { pid.to_string() } else { own };
     let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
@@ -47,18 +47,27 @@ fn socket_elsewhere(pid: u32) -> Option<PathBuf> {
         .find_map(|entry| entry.strip_prefix(b"TMPDIR="))
         .map_or(PathBuf::from("/tmp"), |dir| PathBuf::from(std::ffi::OsStr::from_bytes(dir)));
     let tmp = PathBuf::from(format!("/proc/{pid}/root")).join(tmp.strip_prefix("/").unwrap_or(&tmp));
-    let path = tmp.join(format!("tondo-{uid}")).join(&own);
-    if path.exists() {
-        return Some(path);
-    }
     // In a namespace of users of its own, as a container without root
     // has, its user is another there than here.
-    let entries = std::fs::read_dir(&tmp).ok()?;
-    entries
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("tondo-"))
-        .map(|entry| entry.path().join(&own))
-        .find(|path| path.exists())
+    let namespace = |pid: &str| std::fs::read_link(format!("/proc/{pid}/ns/user")).ok();
+    let uid = match namespace(&pid.to_string()) == namespace("self") {
+        true => uid,
+        false => user_there(&std::fs::read_to_string(format!("/proc/{pid}/uid_map")).ok()?, uid)?,
+    };
+    let path = tmp.join(format!("tondo-{uid}")).join(&own);
+    path.exists().then_some(path)
+}
+
+/// The number that the user `uid` of this namespace of users has in another, by the
+/// `uid_map` of a process there: in each line, the first number of a range there,
+/// the first of it here and how many it has.
+fn user_there(map: &str, uid: u32) -> Option<u32> {
+    map.lines().find_map(|line| {
+        let mut numbers = line.split_whitespace().map(|number| number.parse::<u32>().ok());
+        let (there, here, count) = (numbers.next()??, numbers.next()??, numbers.next()??);
+        let at = uid.checked_sub(here).filter(|at| *at < count)?;
+        there.checked_add(at)
+    })
 }
 
 /// Whether a process is in another file system than this one's.
@@ -4794,6 +4803,18 @@ mod tests {
         drop(socket);
         assert!(path.exists() && !super::serves(pid));
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A user of a container without root is another there, by the ranges of its
+    /// namespace.
+    #[test]
+    fn a_user_has_another_number_in_another_namespace() {
+        assert_eq!(super::user_there("         0       1000          1\n", 1000), Some(0));
+        let ranges = "0 1000 1\n1 100000 65536\n";
+        assert_eq!([1000, 100000, 100998].map(|uid| super::user_there(ranges, uid)), [Some(0), Some(1), Some(999)]);
+        assert_eq!([0, 1001, 99999, 165536].map(|uid| super::user_there(ranges, uid)), [None; 4]);
+        assert_eq!(super::user_there("0 0 4294967295", 1000), Some(1000));
+        assert_eq!(super::user_there("0 1000", 1000), None);
     }
 
     /// The import goes after the whole of the documentation that opens a file,

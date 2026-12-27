@@ -240,7 +240,7 @@ pub fn clean(all: bool) -> Result<Cleaned, String> {
 /// by the build that wrote it aside, is gone.
 fn empty(dir: &Path, inside: &[&str], all: bool, cleaned: &mut Cleaned) -> Result<(), String> {
     use crate::driver::Named;
-    use std::io::ErrorKind::{DirectoryNotEmpty, NotFound};
+    use std::io::ErrorKind::{DirectoryNotEmpty, NotFound, ResourceBusy};
     let cannot = |what: &str, path: &Path, e: std::io::Error| format!("cannot {what} {}: {e}", path.display());
     let entries = match std::fs::read_dir(dir) {
         Err(e) if e.kind() == NotFound => return Ok(()),
@@ -258,6 +258,10 @@ fn empty(dir: &Path, inside: &[&str], all: bool, cleaned: &mut Cleaned) -> Resul
             Named::Part => {
                 empty(&path, &place, all, cleaned)?;
                 match std::fs::remove_dir(&path) {
+                    // The rest goes on.
+                    Err(e) if e.kind() == ResourceBusy => {
+                        eprintln!("tondo: {} stays, as a disk is mounted there", path.display());
+                    }
                     // What it left, or a build wrote meanwhile.
                     Err(e) if !matches!(e.kind(), NotFound | DirectoryNotEmpty) => {
                         return Err(cannot("remove", &path, e));
@@ -269,7 +273,8 @@ fn empty(dir: &Path, inside: &[&str], all: bool, cleaned: &mut Cleaned) -> Resul
                 let bytes = size(&path);
                 match if directory { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) } {
                     Ok(()) => cleaned.freed += bytes,
-                    Err(e) if e.kind() == NotFound => {}
+                    // A build writes there now, and has it.
+                    Err(e) if matches!(e.kind(), NotFound | DirectoryNotEmpty) => {}
                     Err(e) => return Err(cannot("remove", &path, e)),
                 }
             }

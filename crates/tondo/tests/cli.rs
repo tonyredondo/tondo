@@ -528,6 +528,40 @@ fn a_part_of_the_cache_that_cannot_be_emptied_is_said() {
     }
 }
 
+/// A part of the cache that is a disk of its own, as a volume of a container, is
+/// emptied and said, and the parts after it go too.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_part_of_the_cache_that_is_mounted_is_emptied() {
+    let dir = scratch("cli-cache-mounted");
+    let cache = dir.join("cache/tondo");
+    let isolated = |command: &str| {
+        let mut unshare = common::command("unshare");
+        unshare.args(["--user", "--map-root-user", "--mount", "sh", "-ec", command]).current_dir(&dir);
+        unshare.env("CACHE", &cache).env("TONDO", env!("CARGO_BIN_EXE_tondo"));
+        unshare.env("XDG_CACHE_HOME", dir.join("cache")).output()
+    };
+    let parts = ["compiler", "meta", "revision", "run", "runtime", "test"];
+    for part in parts {
+        std::fs::create_dir_all(cache.join(part)).unwrap();
+    }
+    if !isolated("mount -t tmpfs none \"$CACHE/run\"").is_ok_and(|output| output.status.success()) {
+        eprintln!("not checked: this machine makes no namespaces for a user");
+        return;
+    }
+    let output = isolated(
+        "mount -t tmpfs none \"$CACHE/run\"\nmkdir -p \"$CACHE/run/00000000000000aa/00000000000000bb\"\n\
+         \"$TONDO\" clean\nls -A \"$CACHE/run\"",
+    )
+    .unwrap();
+    let said = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+    assert!(output.status.success(), "{said}");
+    let told = format!("tondo: {} stays, as a disk is mounted there\n", cache.join("run").display());
+    assert_eq!(said, format!("freed 0.0 MB of the cache\n{told}"));
+    let left: Vec<_> = parts.into_iter().filter(|part| cache.join(part).exists()).collect();
+    assert_eq!(left, ["run"]);
+}
+
 /// `tondo api` shows a module a `.proto` file gives as the Tondo a build
 /// makes of it, which `--search` finds too: its messages, its service's
 /// trait, the function that serves it and its client.
