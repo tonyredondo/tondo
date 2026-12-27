@@ -384,7 +384,7 @@ pub fn listed_text(listed: &serde_json::Value) -> String {
         out.push_str(&format!("{:>11}  {name:<16}{}\n", bytes(&part["bytes"]), said.trim_start_matches(", ")));
     }
     out.push_str(&format!(
-        "the builds hold {} of a limit of {} (TONDO_CACHE_LIMIT): once a day the least used past it go\n",
+        "the builds hold {} of a limit of {} (TONDO_CACHE_LIMIT): once an hour the least used past it go\n",
         bytes(&listed["builds"]),
         bytes(&listed["limit"])
     ));

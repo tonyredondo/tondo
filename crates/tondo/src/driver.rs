@@ -258,7 +258,7 @@ pub fn cache_limit() -> u64 {
 }
 
 /// How long a cache that was tidied stays so.
-const TIDY_EACH: std::time::Duration = DAY;
+const TIDY_EACH: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// The file of the cache that who tidies it locks, and that says how far that is.
 pub const TIDIED: &str = ".tidied";
@@ -279,7 +279,7 @@ impl Tidying {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         static RUNS: AtomicBool = AtomicBool::new(false);
         let (cache, now) = (cache_dir(), std::time::SystemTime::now());
-        if tidied(&cache, now) || RUNS.swap(true, SeqCst) {
+        if tidied(&cache, now, cache_limit()) || RUNS.swap(true, SeqCst) {
             return Tidying(None);
         }
         let over = std::sync::Arc::new(AtomicBool::new(false));
@@ -332,17 +332,19 @@ pub fn tidied_file(cache: &Path, made: bool) -> Option<std::fs::File> {
     })
 }
 
-/// Whether `cache` was tidied to the end within `TIDY_EACH`, as its file says.
-fn tidied(cache: &Path, now: std::time::SystemTime) -> bool {
+/// Whether `cache` was tidied to the end within `TIDY_EACH`, for `limit` or a lower one,
+/// as its file says.
+fn tidied(cache: &Path, now: std::time::SystemTime, limit: u64) -> bool {
     let said = tidied_file(cache, false).and_then(|file| said_of_late(&file, now));
-    said.and_then(|said| to_remove(&said)).is_some_and(|list| list.names.is_empty())
+    said.and_then(|said| to_remove(&said)).is_some_and(|list| list.names.is_empty() && list.limit <= limit)
 }
 
-/// What the file of the cache says, but if it was written `TIDY_EACH` ago.
+/// What the file of the cache says, but if it was written `TIDY_EACH` ago, or is of as
+/// long from now, as a clock that was wrong leaves it.
 fn said_of_late(file: &std::fs::File, now: std::time::SystemTime) -> Option<String> {
     use std::io::{Read, Seek};
     let when = file.metadata().and_then(|meta| meta.modified()).ok()?;
-    let late = now.duration_since(when).unwrap_or_default() < TIDY_EACH;
+    let late = now.duration_since(when).unwrap_or_else(|ahead| ahead.duration()) < TIDY_EACH;
     let (mut file, mut said) = (file, String::new());
     file.seek(std::io::SeekFrom::Start(0)).ok()?;
     (late && file.read_to_string(&mut said).is_ok()).then_some(said)
@@ -394,7 +396,7 @@ fn tidy(cache: &Path, now: std::time::SystemTime, limit: u64, stop: &dyn Fn() ->
     let file = tidied_file(cache, true);
     // On a file system with no locks two may do it at once: each build goes once.
     if file.as_ref().is_some_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
-        || tidied(cache, now)
+        || tidied(cache, now, limit)
     {
         return None;
     }
@@ -4906,7 +4908,7 @@ mod tests {
 
     /// What no one used in 30 days goes, of every kind, with the directories left
     /// empty and the entries of the layout before programs had one; and what has no
-    /// name of the cache's stays. Once a day at most.
+    /// name of the cache's stays. Once an hour at most.
     #[test]
     fn tidies_what_no_one_used_in_30_days() {
         let now = SystemTime::now();
@@ -4935,11 +4937,21 @@ mod tests {
         assert!(kept.iter().chain(&others).all(|name| cache.join(name).exists()));
         let again = cache.join(&kept[1]);
         used(&again, now, 40);
-        assert_eq!(super::tidy(&cache, now, NO_LIMIT, &|| false), None);
-        assert!(again.exists());
-        used(&cache.join(super::TIDIED), now, 2);
-        assert_eq!(super::tidy(&cache, now, NO_LIMIT, &|| false), Some(()));
-        assert!(!again.exists());
+        let tidied = std::fs::File::options().write(true).open(cache.join(super::TIDIED)).unwrap();
+        // Not again within the hour, by a clock a little behind the file's too.
+        for at in [now - super::TIDY_EACH / 2, now + super::TIDY_EACH / 2] {
+            tidied.set_modified(at).unwrap();
+            assert_eq!(super::tidy(&cache, now, NO_LIMIT, &|| false), None);
+            assert!(again.exists());
+        }
+        // Later, and where the file is of a time still far ahead.
+        for at in [now - super::TIDY_EACH, now + 9 * super::DAY] {
+            tidied.set_modified(at).unwrap();
+            std::fs::create_dir_all(&again).unwrap();
+            used(&again, now, 40);
+            assert_eq!(super::tidy(&cache, now, NO_LIMIT, &|| false), Some(()));
+            assert!(!again.exists());
+        }
         std::fs::remove_dir_all(&cache).unwrap();
     }
 
@@ -5261,12 +5273,12 @@ mod tests {
         for (name, spoil) in spoils {
             let cache = cache_of(name, now, &[(&old, 31)]);
             spoil(&cache);
-            assert!(!super::tidied(&cache, now), "{name}");
+            assert!(!super::tidied(&cache, now, NO_LIMIT), "{name}");
             super::tidy(&cache, now, NO_LIMIT, &|| false);
             assert!(!cache.join(&old).exists(), "{name}");
             // What is not a file of its own is taken away for one that is.
             let made = ["tidied-link", "tidied-name", "tidied-pipe"].contains(&name);
-            assert!(!made || super::tidied(&cache, now), "{name}");
+            assert!(!made || super::tidied(&cache, now, NO_LIMIT), "{name}");
             assert_eq!(std::fs::read_to_string(&document).unwrap(), "precious", "{name}");
             assert!(outside.join("kept/built").exists(), "{name}");
             for shut in [cache.clone(), cache.join(super::GONE)].iter().filter(|dir| super::is_directory(dir)) {
@@ -5522,7 +5534,7 @@ mod tests {
     }
 
     /// Over the limit, the builds no one used for longest go first, those
-    /// of every kind together, once a day; the limit is read in bytes or
+    /// of every kind together, once an hour; the limit is read in bytes or
     /// with a unit.
     #[test]
     fn bounds_the_builds_by_size() {
@@ -5534,9 +5546,11 @@ mod tests {
         assert_eq!(super::tidy(&cache, now, 2500, &|| false), Some(()));
         assert_eq!(names.each_ref().map(|name| cache.join(name).exists()), [false, true, false, true]);
         assert!(!cache.join("test").join(hash(2)).exists());
-        // Once a day at most.
-        super::tidy(&cache, now, 0, &|| false);
-        assert!(cache.join(&names[1]).exists());
+        // Within the hour only a lower limit has it looked at again.
+        for (limit, done) in [(2500, None), (9000, None), (1500, Some(())), (1500, None), (2500, None)] {
+            assert_eq!(super::tidy(&cache, now, limit, &|| false), done, "{limit}");
+        }
+        assert_eq!(names.each_ref().map(|name| cache.join(name).exists()), [false, true, false, false]);
         std::fs::remove_dir_all(&cache).unwrap();
         for (given, bytes) in [("40G", 40u64 << 30), ("500M", 500 << 20), ("2048", 2048), ("1 gb", 1 << 30)] {
             unsafe { std::env::set_var("TONDO_CACHE_LIMIT", given) };

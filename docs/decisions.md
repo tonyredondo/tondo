@@ -23222,7 +23222,7 @@ sockets away; a build would stop with them.
 
 ## The cache is tidied beside a build, and goes on where it was cut
 
-The builds that go once a day (30 days unused, or the least used past the limit)
+The builds that went once a day (30 days unused, or the least used past the limit)
 were found and deleted by whichever command came first, which had written the day's
 mark before it began. A test's timeout ended that one, and nobody looked for a day:
 `run/` came to 109 GB under a limit of 10. A `tondo run` that did reach the end
@@ -23240,7 +23240,16 @@ waited minutes for it, with nothing said.
   builds, and once all were seen the list of those that go, the first at the end of
   the file, which gets shorter with each. The next build goes on from there: the
   look at 15,000 took more than three. Each is asked about when it goes: one used
-  since stays. The day counts from when none is left.
+  since stays. The hour counts from when none is left.
+- **It is looked at once an hour**, and no longer once a day: within the day a cache
+  could grow by all that was built in it, tens of GB where a hunt builds programs all
+  day. One look serves the limit and the 30 days, so both go by the hour. A limit lower
+  than the one that the cache was tidied for does not wait for it, and a `.tidied` dated
+  more than an hour ahead counts as old: one of 2031 stopped it until then.
+- **Between two looks the limit may be passed**, by what is built in that hour: 30 s of
+  builds one after another left 647 MB under a limit of 100, and thirty small programs
+  106 MB under one of 20. The next look takes it back under. To hold it at each build,
+  every one would add up the cache, or keep a count that two builds at once agree on.
 - **One at a time**, by a lock on that file, which ends with its process whatever
   ends it. `tondo clean` takes the same one, and waits for it.
 - **A build leaves its place whole**, renamed into `.gone` and deleted there, so that
