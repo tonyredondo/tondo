@@ -939,3 +939,44 @@ fn the_releases_of_an_array_of_constants_are_counted_in_a_program() {
         }
     }
 }
+
+/// What it does not see yet (docs/pending.md): an element that a write lets go
+/// of, or that was given away, read by another index that may be the same.
+/// Each is refused by the same index.
+#[test]
+fn two_indexes_that_may_be_the_same_are_taken_for_two() {
+    let borrowed = |l: &Names, index: Local| {
+        let element = || at(l.values).in_bounds(index);
+        let stmts = vec![
+            copy(at(l.text), at(l.values).in_bounds(l.i)),
+            set(at(l.other), Rvalue::Call(Callee::Fn(FnId(9)), vec![])),
+            release(element()),
+            copy(element(), at(l.other)),
+            read(l, at(l.text)),
+            release(at(l.values)),
+        ];
+        vec![block(stmts, end())]
+    };
+    let given = |l: &Names, index: Local| {
+        let stmts = vec![
+            copy(at(l.text), at(l.values).in_bounds(l.i)),
+            moved(at(l.values).in_bounds(l.i)),
+            release(at(l.text)),
+            read(l, at(l.values).in_bounds(index)),
+        ];
+        vec![block(stmts, Terminator::Panic { code: 1, message: None, span: Span::default() })]
+    };
+    refused(VALUES, "let go of", |l| borrowed(l, l.i));
+    right(VALUES, |l| borrowed(l, l.j));
+    refused(VALUES, "gave away", |l| given(l, l.i));
+    right(VALUES, |l| given(l, l.j));
+}
+
+/// Nor this (docs/pending.md): what is lost at each turn is refused.
+#[test]
+fn a_value_lost_before_an_endless_loop_passes() {
+    let made = |l: &Names| set(at(l.text), Rvalue::Call(Callee::Fn(FnId(9)), vec![]));
+    let turns = |l: &Names| block(vec![read(l, at(l.values))], go(1));
+    right(NONE, |l| vec![block(vec![made(l)], go(1)), turns(l)]);
+    refused(NONE, "loses", |l| vec![block(vec![], go(1)), block(vec![made(l)], go(1))]);
+}
