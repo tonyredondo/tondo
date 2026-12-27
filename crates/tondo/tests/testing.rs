@@ -887,6 +887,188 @@ test after {}
     assert_eq!(told, 4, "once for each, in {stdout}");
 }
 
+/// A panic that nobody reads once a skip ended the test is told as what the test failed
+/// by, and not as suppressed as well: that of a job of the `recover` that the skip
+/// cancels, and those of two. So it is where no end of the test comes to tell it: a
+/// cleanup ends the process, every task waits, or the task that skipped is left running.
+#[test]
+fn a_panic_after_a_skip_is_told_once() {
+    let tests = "\
+import std.process
+import std.testing
+import std.time
+
+fn cleans(text: String) {
+    panic(text)
+}
+
+fn waits(ready: Sender[Bool], text: String) {
+    defer cleans(text)
+    ready.send(true)
+    time.sleep(time.hours(1))
+}
+
+fn skips(go: Receiver[Bool]) {
+    _ = go.receive()
+    testing.skip(\"later\")
+}
+
+test ofAJob {
+    let (go, going) = channel[Bool](1)
+    let _skips = spawn skips(going)
+    _ =
+        recover {
+            let (ready, told) = channel[Bool](1)
+            let _job = spawn waits(ready, \"alone\")
+            _ = told.receive()
+            go.send(true)
+            time.sleep(time.hours(1))
+        }
+}
+
+test ofTwoJobs {
+    let (go, going) = channel[Bool](1)
+    let _skips = spawn skips(going)
+    _ =
+        recover {
+            let (ready, told) = channel[Bool](2)
+            let _one = spawn waits(ready.copy(), \"one of two\")
+            let _two = spawn waits(ready, \"two of two\")
+            _ = told.receive()
+            _ = told.receive()
+            go.send(true)
+            time.sleep(time.hours(1))
+        }
+}
+
+/// The `recover` has a job that panics as it is cancelled.
+fn holds(go: Sender[Bool], text: String) {
+    _ =
+        recover {
+            let (ready, told) = channel[Bool](1)
+            let _job = spawn waits(ready, text)
+            _ = told.receive()
+            go.send(true)
+            time.sleep(time.hours(1))
+        }
+}
+
+fn exits() {
+    process.exit(0)
+}
+
+test beforeAnExit {
+    let (go, going) = channel[Bool](1)
+    let _skips = spawn skips(going)
+    defer exits()
+    holds(go, \"before an exit\")
+}
+
+/// Its cleanup says that it skipped, and ends once it is told.
+fn skipsAndWaits(go: Receiver[Bool], skipped: Sender[Bool], end: Receiver[Bool]) {
+    _ = go.receive()
+    defer {
+        skipped.send(true)
+        _ = end.receive()
+    }
+    testing.skip(\"later\")
+}
+
+test beforeADeadlock {
+    let (go, going) = channel[Bool](1)
+    let (skipped, told) = channel[Bool](1)
+    let (_keep, end) = channel[Bool](1)
+    let _skips = spawn skipsAndWaits(going, skipped, end)
+    let job = spawn holds(go, \"before a deadlock\")
+    _ = told.receive()
+    job.cancel()
+}
+
+test beforeATaskIsLeft {
+    let (go, going) = channel[Bool](1)
+    let (skipped, told) = channel[Bool](1)
+    let (_keep, end) = channel[Bool](1)
+    (spawn skipsAndWaits(going, skipped, end)).detach()
+    let job = spawn holds(go, \"before a task is left\")
+    _ = told.receive()
+    job.cancel()
+}
+";
+    let dir = project("skip-and-once", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("0 passed; 5 failed; 0 skipped"), "{stdout}");
+    let ends = ["before an exit", "before a deadlock", "before a task is left"];
+    for text in ["alone", "one of two", "two of two"].into_iter().chain(ends) {
+        let told = stdout.matches(&format!("panic[P0008]: explicit-panic: {text}\n")).count();
+        assert_eq!(told, 1, "of {text:?}, in {stdout}");
+    }
+}
+
+/// So is the panic of a test of a suite whose setup has a task that skipped and still
+/// cleans up, though another test of it starts next.
+#[test]
+fn a_panic_in_a_suite_that_skipped_is_told_once() {
+    let tests = "\
+import std.sync
+import std.testing
+import std.time
+
+fn cleans(text: String) {
+    panic(text)
+}
+
+fn waits(ready: Sender[Bool], text: String) {
+    defer cleans(text)
+    ready.send(true)
+    time.sleep(time.hours(1))
+}
+
+/// The `recover` has a job that panics as it is cancelled.
+fn holds(ready: Sender[Bool], text: String) {
+    _ =
+        recover {
+            let _job = spawn waits(ready, text)
+            time.sleep(time.hours(1))
+        }
+}
+
+/// Its cleanup says that it skipped, and ends once it is told.
+fn skipsAndWaits(skipped: sync.Barrier, end: sync.Barrier) {
+    defer {
+        _ = skipped.wait()
+        _ = end.wait()
+    }
+    testing.skip(\"later\")
+}
+
+suite whole {
+    let skipped = sync.Barrier(2)
+    let end = sync.Barrier(2)
+    let _skips = spawn skipsAndWaits(skipped, end)
+
+    test first {
+        _ = skipped.wait()
+        let (ready, runs) = channel[Bool](1)
+        let job = spawn holds(ready, \"of a member\")
+        _ = runs.receive()
+        job.cancel()
+    }
+
+    test second {
+        _ = end.wait()
+        time.sleep(time.hours(1))
+    }
+}
+";
+    let dir = project("skip-and-suite", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("app::unit::app::whole::first ... FAILED"), "{stdout}");
+    let told = stdout.matches("panic[P0008]: explicit-panic: of a member\n").count();
+    assert_eq!(told, 1, "{stdout}");
+}
+
 /// A panic of another task is not told for a skip where somebody had it, by a
 /// wait or as its `recover`, also after the skip and with another suppressed
 /// or going on from it; nor is the deadline of a `within`, nor what an earlier

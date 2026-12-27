@@ -96,6 +96,18 @@ impl Runner {
         let _ = std::io::stderr().lock().write_all(&frame);
     }
 
+    /// The entry of `panic` fails with it, unless somebody had it.
+    fn fails_with(&mut self, panic: &Unheard) {
+        if panic.heard.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(data) = &panic.data {
+            self.frame("panic-data", panic.node, data.as_bytes());
+        }
+        self.frame("panic", panic.node, panic.text.as_bytes());
+        panic.told.store(true, Ordering::SeqCst);
+    }
+
     /// Whether `node` is `ancestor` or inside it.
     fn within(&self, mut node: u32, ancestor: u32) -> bool {
         loop {
@@ -676,6 +688,8 @@ pub(crate) struct Unheard {
     data: Option<String>,
     /// A `recover` stopped it, or it was told.
     heard: AtomicBool,
+    /// The test failed with it.
+    told: AtomicBool,
 }
 
 impl Unheard {
@@ -683,13 +697,18 @@ impl Unheard {
         self.heard.store(true, Ordering::SeqCst);
     }
 
-    /// It was told as suppressed, which is enough unless a skip ended the test.
-    pub(crate) fn suppressed(&self) {
+    /// It is dropped and nobody had it. To write it as suppressed is enough, unless a
+    /// skip ended the test, which then fails with it: said at once, as the process may
+    /// end with no `tell_unheard`. Whether the test failed with it, now or before.
+    pub(crate) fn dropped(&self) -> bool {
         with(|r| {
-            if r.skipped.is_none() {
-                self.heard();
+            // `tondo test` hears of no entry that ended.
+            if r.skipped.is_some() && r.running.contains(&self.node) {
+                r.fails_with(self);
             }
+            self.heard();
         });
+        self.told.load(Ordering::SeqCst)
     }
 }
 
@@ -716,7 +735,7 @@ pub(crate) fn ended_in(panic: &crate::panics::Panic, text: impl FnOnce() -> Stri
     }
     let (text, data) = (text(), data_of(panic));
     with(|r| {
-        let unheard = Arc::new(Unheard { node: r.current(), text, data, heard: AtomicBool::new(false) });
+        let unheard = Arc::new(Unheard { node: r.current(), text, data, heard: false.into(), told: false.into() });
         if r.skipped.is_none() {
             makes_room(&mut r.unheard);
         }
@@ -730,12 +749,7 @@ pub(crate) fn ended_in(panic: &crate::panics::Panic, text: impl FnOnce() -> Stri
 pub(crate) fn tell_unheard() {
     with(|r| {
         let left = if r.skipped.is_some() { std::mem::take(&mut r.unheard) } else { Vec::new() };
-        for panic in left.iter().filter(|panic| !panic.heard.load(Ordering::SeqCst)) {
-            if let Some(data) = &panic.data {
-                r.frame("panic-data", panic.node, data.as_bytes());
-            }
-            r.frame("panic", panic.node, panic.text.as_bytes());
-        }
+        left.iter().for_each(|panic| r.fails_with(panic));
     });
 }
 
@@ -763,7 +777,8 @@ mod tests {
         let (mut unheard, mut held) = (Vec::new(), Vec::new());
         for n in 0..10_000 {
             makes_room(&mut unheard);
-            let panic = Arc::new(Unheard { node: 0, text: n.to_string(), data: None, heard: AtomicBool::new(false) });
+            let panic =
+                Arc::new(Unheard { node: 0, text: n.to_string(), data: None, heard: false.into(), told: false.into() });
             unheard.push(panic.clone());
             if n % 1_000 == 0 {
                 held.push(panic);

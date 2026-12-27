@@ -392,9 +392,15 @@ impl Record {
 
     /// It stops where nobody reads it, as in a cancelled task (15.9).
     fn stops_unread(&self) {
-        self.print(false, true);
-        if let Some(unheard) = &self.unheard {
-            unheard.suppressed();
+        self.suppressed(false);
+    }
+
+    /// Written as suppressed, and dropped: who has the one it came after, which `read`
+    /// says of, has heard of it too. Where nobody has, and a skip ended the test, the
+    /// test fails with it, and it is not written here as well (testing 7.4).
+    fn suppressed(&self, read: bool) {
+        if !goes_with(self, read) {
+            self.print(false, true);
         }
     }
 
@@ -921,12 +927,14 @@ pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
     }
     let suppressed = behind(task) || task.unwinding.as_ref().is_some_and(|held| !held.takes());
     if suppressed {
+        if task.unwinding.is_some() || !waited {
+            if !record.copy {
+                record.suppressed(reads(task));
+            }
+            return;
+        }
         if !record.copy {
             record.print(false, true);
-        }
-        if task.unwinding.is_some() || !waited {
-            goes_with(&record, reads(task));
-            return;
         }
     } else if !recoverable(code) {
         // Behind a deadline too: past its `within` nothing would stop it.
@@ -958,15 +966,15 @@ fn reads(task: &Task) -> bool {
     task.blocks.recover_in(around).is_none_or(|outside| outside.iter().any(|block| matches!(block, Block::Defer(_))))
 }
 
-/// A panic that was written as suppressed is dropped: who has the one it came
-/// after, which `read` says of, has heard of it too. A copy says nothing of its
-/// panic, which went elsewhere.
-fn goes_with(panic: &Record, read: bool) {
-    match &panic.unheard {
-        Some(unheard) if read && !panic.copy => unheard.heard(),
-        Some(unheard) if !panic.copy => unheard.suppressed(),
-        _ => {}
+/// A suppressed panic is dropped: who has the one it came after, which `read` says
+/// of, has heard of it too. A copy says nothing of its panic, which went elsewhere.
+/// Whether the test fails with it, as nobody has and a skip ended it.
+fn goes_with(panic: &Record, read: bool) -> bool {
+    let Some(unheard) = panic.unheard.as_ref().filter(|_| !panic.copy) else { return false };
+    if read {
+        unheard.heard();
     }
+    unheard.dropped()
 }
 
 /// The program ends in the running task with a panic that another ended with.
@@ -1254,7 +1262,7 @@ fn settles(task: &mut Task) {
     let (panic, read) = (panic.goes_on(), reads(task));
     match task.paused.last_mut() {
         Some(Some(held)) if held.takes() && panic.deadline.is_none() => held.first = Some(panic),
-        _ => goes_with(&panic, read),
+        _ => _ = goes_with(&panic, read),
     }
 }
 
@@ -1470,7 +1478,7 @@ pub extern "C" fn tondo_rt_recover_catch() -> u8 {
         let mut held = goes_again(task).flatten();
         let first = held.as_mut().and_then(|held| held.first.take_if(|first| !self::passes(task, first)));
         match first {
-            Some(panic) if panic.copy || behind(task) => goes_with(&panic, read),
+            Some(panic) if panic.copy || behind(task) => _ = goes_with(&panic, read),
             Some(panic) => panic.stops_unread(),
             None => {}
         }
@@ -1481,13 +1489,12 @@ pub extern "C" fn tondo_rt_recover_catch() -> u8 {
         if let Some(unheard) = task.caught.as_ref().and_then(|panic| panic.unheard.as_ref()) {
             match read {
                 true => unheard.heard(),
-                false => unheard.suppressed(),
+                false => _ = unheard.dropped(),
             }
         }
     }
     if let Some(other) = stopped.and_then(|owner| owner.close()) {
-        other.print(false, true);
-        goes_with(&other, read);
+        other.suppressed(read);
     }
     calm(task);
     // One that goes on past the function that C called ends the program.
