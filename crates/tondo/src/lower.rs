@@ -1514,13 +1514,17 @@ impl Builder<'_> {
     /// panic of a task of the `recover` waits for the next check (`Hears::Later`).
     /// A swap or an exchange that changed nothing takes that panic itself, as a
     /// loop may wait with one for ever.
+    ///
+    /// Not where something is let go of, the library's too: that may be a task that
+    /// panicked before, whose panic its `recover` has, and only this check stops a
+    /// block that counts on it.
     fn undone_later(&self) -> bool {
-        if self.library {
-            return true;
-        }
         let Some(Statement::Assign(_, rvalue, _)) = self.blocks[self.current.0 as usize].0.last() else {
             return false;
         };
+        if self.library {
+            return true;
+        }
         match &**rvalue {
             Rvalue::TaskOp(hir::TaskOp::Atomic(op), ..) => *op != hir::AtomicOp::Load,
             Rvalue::Call(hir::Callee::Extern(_), _) => true,

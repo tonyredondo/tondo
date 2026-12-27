@@ -1,0 +1,102 @@
+// A task of a block does half of its work and panics before the block lets go of it: what
+// comes after the block counts on both halves, so the panic stops it there (language
+// 15.9). It is over by then, and no wait gives its panic. `jobs.cancel()` of an array is
+// the library's, whose check after the group that it lets go of left the panic for later.
+import std.console
+import std.executor
+import std.sync
+import std.tasks
+
+type Flags = {
+    starts: sync.Atomic[Bool]
+    came: sync.Atomic[Bool]
+    before: sync.Atomic[Bool]
+    after: sync.Atomic[Bool]
+}
+
+/// Not before the block does its half, or what starts the task may be what hears it.
+fn fails(f: Flags) {
+    for not f.starts.load() {
+        tasks.checkpoint()
+    }
+    defer f.came.store(true)
+    panic("the other half could not")
+}
+
+/// Gives its value once the task panicked, which its `defer` waits for. Its `recover` may
+/// have the panic a little later: what lets go of the task waits for it then.
+fn half(f: Flags): Int {
+    defer {
+        f.starts.store(true)
+        for not f.came.load() {
+            tasks.checkpoint()
+        }
+        for _ in 0..50 {
+            tasks.checkpoint()
+        }
+    }
+    return 7
+}
+
+fn aBlock(f: Flags) {
+    {
+        let _other = spawn fails(f)
+        _ = half(f)
+        f.before.store(true)
+    }
+    f.after.store(true)
+}
+
+fn aGroup(f: Flags) {
+    {
+        var group = Group[Unit]()
+        group.add(spawn fails(f))
+        _ = half(f)
+        f.before.store(true)
+    }
+    f.after.store(true)
+}
+
+fn anActor(f: Flags): !executor.ExecutorError {
+    {
+        let actor = executor.actor(0, 1, (_: var Int, _: Int) { fails(f) })?
+        _ = actor.reference().send(1)
+        _ = half(f)
+        f.before.store(true)
+    }
+    f.after.store(true)
+}
+
+fn anArray(f: Flags) {
+    let jobs = [spawn fails(f)]
+    _ = half(f)
+    f.before.store(true)
+    jobs.cancel()
+    f.after.store(true)
+}
+
+fn says(what: String, work: fn(Flags)) {
+    let no = () => sync.Atomic(false)
+    let f = Flags { starts: no(), came: no(), before: no(), after: no() }
+    let ended = recover { work(f) }
+    console.println(
+        "{what}: {ended.isErr()}, came to its end {f.before.load()}, went on {f.after.load()}",
+    )
+}
+
+fn main() {
+    says("a block", aBlock)
+    says("a group", aGroup)
+    says(
+        "an actor",
+        (f) {
+            _ = anActor(f)
+        },
+    )
+    says("jobs.cancel()", anArray)
+}
+
+// expect-stdout: a block: true, came to its end true, went on false
+// expect-stdout: a group: true, came to its end true, went on false
+// expect-stdout: an actor: true, came to its end true, went on false
+// expect-stdout: jobs.cancel(): true, came to its end true, went on false

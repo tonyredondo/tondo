@@ -22878,6 +22878,11 @@ the `defer` written there is registered. None of those programs lost anything th
   one that reads the runtime's outcome, or in a driver's. A list would have to follow
   each of them. The library's code says it by where it is written, and two natives that
   had a list of their own for this went into the rule.
+  Not where it lets go of something, or `jobs.cancel()` of an array of tasks went on
+  past one that had panicked before, 200 times of 200: it lets go of the group it made
+  of them, and nothing else says it. The rest of the library that starts a task of the
+  program's `recover` asks with a wait before it goes on.
+  `recover_ends_a_block_whose_task_panicked.to` holds it.
   One that opens something and then works in a loop would still lose it at the 20th
   turn: `ffi.toWide` did with 9 characters or more, and now writes what it allocates in
   one call.
