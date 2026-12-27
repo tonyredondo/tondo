@@ -6834,7 +6834,9 @@ pub fn checkAs(value: reflect.Value, info: reflect.TypeInfo): !Invalid
   caminos desde el valor (`"end"`, `"tags[1]"`). El `Decode` derivado las
   comprueba después de las de sus campos, junto con ellas, y `check` y
   `checkAs` también, bajo el camino del valor; la reflexión las lleva
-  (`Value.brokenRules()`), sin que el programa haga nada más.
+  (`Value.brokenRules()`), sin que el programa haga nada más. Un tipo que
+  implementa `Rules` y su propio `Reflect` da en él `reflectRules`; si falta,
+  `E1908`.
 - `Request.json[T]()` responde `422` con cada violación en `errors`, como
   extensión de RFC 9457; `cli.parse` termina con 2 y las dice; una
   herramienta de `std.mcp` devuelve el error al modelo, que corrige su

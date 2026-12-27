@@ -507,7 +507,7 @@ pub trait Reflect {
     fn reflectDescription(): TypeDescription { ... }
 
     /// The rules of its own the value breaks, as `validate.Rules` gives
-    /// them: each path and message.
+    /// them: each path and message. A type with `Rules` gives them here.
     fn reflectRules(self): Array[(String, String)] { ... }
 }
 ```

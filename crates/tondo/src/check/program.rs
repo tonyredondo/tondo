@@ -145,6 +145,7 @@ impl<'a> Checker<'a> {
             self.defaults(f, FnId(index as u32));
         }
         self.check_required();
+        self.check_rules_reflected();
         // Every constant is checked, used or not.
         for id in 0..self.consts.len() {
             let span = self.consts[id].decl.span;

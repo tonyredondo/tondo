@@ -1,0 +1,14 @@
+// Types with rules of their own whose own `Reflect`, in another file, leaves out
+// `reflectRules`. The repair writes the method as each file writes the trait: with
+// the import it lacks, or by the alias it gives the module. It calls the trait's
+// method, not another of that name that the type has, and names what it reads as
+// nothing of the program is named.
+import std.console
+import unasked.models
+
+fn main() {
+    console.println("{models.Id { number: 1 }.violations()} {models.Code(models.broken()).value}")
+}
+
+// expect-error: E1908 `impl reflect.Reflect for models.Id` leaves out `reflectRules`, by which `validate.check` asks the rules `models.Id` implements: write in it `fn reflectRules(self): Array[(String, String)] { validate.Rules.violations(self).map(broken2 => (broken2.path, broken2.message)) }`
+// expect-error: E1908 `impl reflect.Reflect for models.Code` leaves out `reflectRules`, by which `validate.check` asks the rules `models.Code` implements: write in it `fn reflectRules(self): Array[(String, String)] { rules.Rules.violations(self).map(broken2 => (broken2.path, broken2.message)) }`

@@ -1,0 +1,7 @@
+import std.reflect
+
+impl reflect.Reflect for Id {
+    fn reflectShow(self, _: Bool): String {
+        "an id"
+    }
+}

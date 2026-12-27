@@ -1,0 +1,29 @@
+import std.validate
+
+pub type Id = {
+    number: Int
+}
+
+/// Its own, of the name of the trait's.
+pub fn Id.violations(self): Int {
+    self.number
+}
+
+impl validate.Rules for Id {
+    fn violations(self): Array[validate.Violation] {
+        []
+    }
+}
+
+/// The name that the repair would give what it reads.
+pub fn broken(): Int {
+    1
+}
+
+pub type Code = Int
+
+impl validate.Rules for Code {
+    fn violations(self): Array[validate.Violation] {
+        []
+    }
+}

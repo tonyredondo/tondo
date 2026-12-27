@@ -239,7 +239,7 @@ pub const CODES: &[(&str, &str, &str)] = &[
     (
         "E1908",
         "invalid-validation-rule",
-        "A rule of `std.validate` is on a field it does not apply to, its `min` is above its `max`, an integer has a fraction as its bound, or its pattern does not compile.",
+        "A rule of `std.validate` is on a field it does not apply to, its `min` is above its `max`, an integer has a fraction as its bound, or its pattern does not compile; or a type that implements `validate.Rules` writes its own `Reflect` without `reflectRules`, by which `validate.check` asks them.",
     ),
     ("E1909", "invalid-pattern", "The literal pattern of `Regex.compile` is not in the dialect of `std.regex`."),
     (

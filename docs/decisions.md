@@ -22300,6 +22300,17 @@ alone, as `Opt[Int]`, which was refused.
   variant, as that a range's ends are in order whichever variant holds them, has no
   other place, and nothing told a record from an enum there.
 
+A type that has them and writes its own `reflect.Reflect` without `reflectRules` is
+refused, `E1908`, with the method to write, which `tondo fix` writes too:
+`validate.check` asks them by that method, so it said that every value was valid while
+`Decode` refused some.
+
+- To ask them past the type's own `Reflect` was not taken: what reflection says of a
+  type is that `impl`'s to say, and a program may give other rules there.
+- Where the rules are of some of a generic type alone and its `Reflect` is for more, the
+  error names the method and gives no body, as none that is written once for every type
+  asks those of some.
+
 ## A held panic ends with the process that started the program
 
 Decision 568. Under `tondo run --watch` and a tool's session, `TONDO_LIVE_HOLD`

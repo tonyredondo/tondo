@@ -1,0 +1,11 @@
+import std.reflect
+import std.validate as rules
+
+/// Uses the module by its alias.
+pub alias Broken = rules.Violation
+
+impl reflect.Reflect for Code {
+    fn reflectShow(self, _: Bool): String {
+        "a code"
+    }
+}

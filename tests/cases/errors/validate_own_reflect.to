@@ -1,0 +1,232 @@
+// A type with rules of its own that writes its own `Reflect` gives them in
+// `reflectRules`, by which `validate.check` asks them: without it nobody would.
+// So does one of a generic type whose `Reflect` is for more types than its rules.
+import std.reflect
+import std.validate
+
+pub type Id = {
+    number: Int
+}
+
+impl validate.Rules for Id {
+    fn violations(self): Array[validate.Violation] {
+        []
+    }
+}
+
+impl reflect.Reflect for Id {
+    fn reflectShow(self, _: Bool): String {
+        "an id"
+    }
+}
+
+pub enum Opt[T] {
+    One(T)
+    Two
+}
+
+impl validate.Rules for Opt[Int] {
+    fn violations(self): Array[validate.Violation] {
+        []
+    }
+}
+
+impl[T: reflect.Reflect] reflect.Reflect for Opt[T] {
+    fn reflectShow(self, _: Bool): String {
+        "an option"
+    }
+}
+
+/// Its rules ask of what it holds more than its `Reflect` does.
+pub type Sent[T] = {
+    value: T
+}
+
+impl[T: Send] validate.Rules for Sent[T] {
+    fn violations(self): Array[validate.Violation] {
+        []
+    }
+}
+
+impl[T: reflect.Reflect] reflect.Reflect for Sent[T] {
+    fn reflectShow(self, _: Bool): String {
+        "sent"
+    }
+}
+
+/// Both are for those of an `Array[Int]`, though not of every array.
+pub type Good[T] = {
+    value: T
+}
+
+pub trait Even {
+    fn even(self): Bool
+}
+
+impl Even for Array[Int] {
+    fn even(self): Bool {
+        true
+    }
+}
+
+impl[T: Even] validate.Rules for Good[T] {
+    fn violations(self): Array[validate.Violation] {
+        []
+    }
+}
+
+impl[T: reflect.Reflect] reflect.Reflect for Good[Array[T]] {
+    fn reflectShow(self, _: Bool): String {
+        "good"
+    }
+}
+
+/// What they ask of the one is of the other, which neither says: with a
+/// `String` they are for the same.
+pub type Made[A, B] = {
+    first: A
+    second: B
+}
+
+pub trait Into[T] {
+    fn into(self): T
+}
+
+impl Into[String] for Int {
+    fn into(self): String {
+        "{self}"
+    }
+}
+
+impl[A: Into[B], B] validate.Rules for Made[A, B] {
+    fn violations(self): Array[validate.Violation] {
+        []
+    }
+}
+
+impl[B: reflect.Reflect] reflect.Reflect for Made[Int, B] {
+    fn reflectShow(self, _: Bool): String {
+        "made"
+    }
+}
+
+/// Of what a function takes, too.
+pub type Asked[F, A] = {
+    ask: F
+    of: A
+}
+
+impl[F: Call[fn(A): Int], A] validate.Rules for Asked[F, A] {
+    fn violations(self): Array[validate.Violation] {
+        []
+    }
+}
+
+impl[A: reflect.Reflect] reflect.Reflect for Asked[fn(Int): Int, A] {
+    fn reflectShow(self, _: Bool): String {
+        "asked"
+    }
+}
+
+/// Its `Reflect` gives them.
+pub type Told = Int
+
+impl validate.Rules for Told {
+    fn violations(self): Array[validate.Violation] {
+        []
+    }
+}
+
+impl reflect.Reflect for Told {
+    fn reflectShow(self, _: Bool): String {
+        "told"
+    }
+
+    fn reflectRules(self): Array[(String, String)] {
+        validate.Rules.violations(self).map(broken => (broken.path, broken.message))
+    }
+}
+
+/// Its `Reflect` is for none of those with rules.
+pub type Box[T] = {
+    value: T
+}
+
+impl[T: Ordered] validate.Rules for Box[T] {
+    fn violations(self): Array[validate.Violation] {
+        []
+    }
+}
+
+impl reflect.Reflect for Box[Id] {
+    fn reflectShow(self, _: Bool): String {
+        "a box"
+    }
+}
+
+pub type Pair[A, B] = {
+    first: A
+    second: B
+}
+
+impl[B: Ordered] validate.Rules for Pair[Int, B] {
+    fn violations(self): Array[validate.Violation] {
+        []
+    }
+}
+
+impl[A: reflect.Reflect] reflect.Reflect for Pair[A, Id] {
+    fn reflectShow(self, _: Bool): String {
+        "a pair"
+    }
+}
+
+pub enum Either[A, B] {
+    Left(A)
+    Right(B)
+}
+
+impl[A: Key, B: Key] validate.Rules for Either[A, B] {
+    fn violations(self): Array[validate.Violation] {
+        []
+    }
+}
+
+impl[A: reflect.Reflect] reflect.Reflect for Either[A, Float] {
+    fn reflectShow(self, _: Bool): String {
+        "either"
+    }
+}
+
+/// `Id` goes into nothing.
+impl[B: reflect.Reflect] reflect.Reflect for Made[Id, B] {
+    fn reflectShow(self, _: Bool): String {
+        "made of an id"
+    }
+}
+
+/// A tuple has no `Reflect`.
+pub type Held[T] = {
+    value: T
+}
+
+impl[A: Ordered] validate.Rules for Held[(A, Int)] {
+    fn violations(self): Array[validate.Violation] {
+        []
+    }
+}
+
+impl[T: reflect.Reflect] reflect.Reflect for Held[T] {
+    fn reflectShow(self, _: Bool): String {
+        "held"
+    }
+}
+
+fn main() {}
+
+// expect-error: E1908 `impl reflect.Reflect for Id` leaves out `reflectRules`, by which `validate.check` asks the rules `Id` implements: write in it `fn reflectRules(self): Array[(String, String)] { validate.Rules.violations(self).map(broken => (broken.path, broken.message)) }`
+// expect-error: E1908 `impl reflect.Reflect for Opt[T]` leaves out `reflectRules`, by which `validate.check` asks the rules `Opt[Int]` implements: write `fn reflectRules(self): Array[(String, String)]` in it, which gives the path and the message of each rule that the value breaks
+// expect-error: E1908 `impl reflect.Reflect for Sent[T]` leaves out `reflectRules`, by which `validate.check` asks the rules `Sent[T]` implements: write `fn reflectRules(self): Array[(String, String)]` in it, which gives the path and the message of each rule that the value breaks
+// expect-error: E1908 `impl reflect.Reflect for Good[Array[T]]` leaves out `reflectRules`, by which `validate.check` asks the rules `Good[T]` implements: write `fn reflectRules(self): Array[(String, String)]` in it, which gives the path and the message of each rule that the value breaks
+// expect-error: E1908 `impl reflect.Reflect for Made[Int, B]` leaves out `reflectRules`, by which `validate.check` asks the rules `Made[A, B]` implements: write `fn reflectRules(self): Array[(String, String)]` in it, which gives the path and the message of each rule that the value breaks
+// expect-error: E1908 `impl reflect.Reflect for Asked[fn(Int): Int, A]` leaves out `reflectRules`, by which `validate.check` asks the rules `Asked[F, A]` implements: write `fn reflectRules(self): Array[(String, String)]` in it, which gives the path and the message of each rule that the value breaks

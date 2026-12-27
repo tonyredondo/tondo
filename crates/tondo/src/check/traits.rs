@@ -602,7 +602,7 @@ impl<'a> Checker<'a> {
             if provided.is_none() && !has_default {
                 let message = format!("`impl {trait_name} for {target_name}` is missing `{name}`");
                 self.diags.error("E1114", decl.span, message);
-                if let Some(mut edits) = self.method_stub(decl.span, name, signature, &map) {
+                if let Some(mut edits) = self.method_stub(decl.span, name, signature, &map, None) {
                     self.diags.fix(format!("write `{name}`"), false, edits.clone());
                     stubs.extend(edits.pop());
                     lacking.extend(edits);
@@ -635,14 +635,15 @@ impl<'a> Checker<'a> {
     }
 
     /// The edit that writes a trait's method into an `impl` before its
-    /// closing brace, with the trait's signature for this type and a body
-    /// that says it is not written yet; after those of the imports it takes.
+    /// closing brace, with the trait's signature for this type and `body`, or
+    /// one that says it is not written yet; after those of the imports it takes.
     pub(super) fn method_stub(
         &mut self,
         within: Span,
         name: &str,
         signature: &Signature,
         map: &HashMap<Ty, Ty>,
+        body: Option<&str>,
     ) -> Option<Vec<(Span, String)>> {
         let whole = |checker: &mut Self, ty: Ty| {
             let ty = checker.types.subst(ty, map);
@@ -695,9 +696,8 @@ impl<'a> Checker<'a> {
         let close = within.end - 1;
         let line = file.text[..(within.start - file.base) as usize].rfind('\n').map_or(0, |at| at + 1);
         let indent: String = file.text[line..].chars().take_while(|c| *c == ' ').collect();
-        let method = format!(
-            "{indent}    fn {head} {{\n{indent}        panic(\"`{name}` is not written yet\")\n{indent}    }}\n"
-        );
+        let body = body.map_or_else(|| format!("panic(\"`{name}` is not written yet\")"), str::to_string);
+        let method = format!("{indent}    fn {head} {{\n{indent}        {body}\n{indent}    }}\n");
         let last = file.text[..(close - file.base) as usize].rfind('\n').map_or(0, |at| at + 1);
         let before = &file.text[last..(close - file.base) as usize];
         // A blank line after the methods the `impl` has.
@@ -790,6 +790,86 @@ impl<'a> Checker<'a> {
                     "`impl {name} for {target}` needs `impl {required_name} for {target}` too: `{name}` requires `{required_name}`"
                 );
                 self.diags.error("E1105", span, message);
+            }
+        }
+    }
+
+    /// A type with rules of its own, `validate.Rules`, whose `Reflect` is the
+    /// program's too and leaves out `reflectRules`: `validate.check` asks them
+    /// by that method, so it would ask none (standard library 14.35).
+    pub(super) fn check_rules_reflected(&mut self) {
+        let of = |module: &str, name: &str| {
+            (0..self.traits.len() as u32).map(TraitId).find(|id| {
+                self.traits[id.0 as usize].name.rsplit('.').next() == Some(name)
+                    && self
+                        .trait_modules
+                        .get(id)
+                        .and_then(|&m| self.module_paths.get(m as usize))
+                        .is_some_and(|path| path == &["std", module])
+            })
+        };
+        let (Some(rules), Some(reflect)) = (of("validate", "Rules"), of("reflect", "Reflect")) else { return };
+        let given = &self.traits[reflect.0 as usize];
+        let asked = given.methods.iter().position(|m| m.name == crate::mono::RULES).expect("a method of `Reflect`");
+        let (signature, self_param) = (given.methods[asked].signature.clone(), given.self_param);
+        let ruled: Vec<(Ty, Vec<Ty>, Span)> =
+            self.impls.iter().filter(|i| i.trait_id == rules).map(|i| (i.target, i.generics.clone(), i.span)).collect();
+        for (target, generics, at) in ruled {
+            for index in self.impl_candidates(reflect, target) {
+                let own = &self.impls[index];
+                let (reflected, others, span) = (own.target, own.generics.clone(), own.span);
+                if own.methods.get(asked).is_none_or(Option::is_some)
+                    || !self.bounds_overlap((target, &generics), (reflected, &others))
+                {
+                    continue;
+                }
+                // One body asks them when it has them of every type, and what
+                // that leaves to be asked of a parameter is not in its bounds.
+                self.ask();
+                let every = self.satisfies(reflected, rules, &[])
+                    && self.asked.is_empty()
+                    && self.relied.take().is_none_or(|relied| relied.is_empty());
+                self.relied = None;
+                let name = self.types.display(reflected);
+                let left = format!(
+                    "`impl reflect.Reflect for {name}` leaves out `reflectRules`, by which `validate.check` asks"
+                );
+                let ruled = self.types.display(target);
+                let written = self.written_at(&self.whole_trait(rules), span);
+                match written.filter(|_| every) {
+                    Some((path, mut lacking)) => {
+                        // A name that the file does not see: the program's
+                        // declarations are by their module, `models.broken`.
+                        let imports = crate::source::imports(&self.sources.file_of(span.start).text);
+                        let taken = |name: &str| {
+                            imports.iter().any(|import| import.name == name)
+                                || self.declared_at.iter().any(|(known, at)| {
+                                    known.rsplit('.').next() == Some(name) && self.sources.file_of(at.start).editable()
+                                })
+                        };
+                        let name = (2..).map(|n| format!("broken{n}"));
+                        let name = std::iter::once("broken".to_string()).chain(name).find(|name| !taken(name)).unwrap();
+                        let body = format!("{path}.violations(self).map({name} => ({name}.path, {name}.message))");
+                        let message = format!(
+                            "{left} the rules `{ruled}` implements: write in it `fn reflectRules(self): Array[(String, String)] {{ {body} }}`"
+                        );
+                        self.diags.error("E1908", span, message);
+                        let map = HashMap::from([(self_param, reflected)]);
+                        if let Some(edits) = self.method_stub(span, crate::mono::RULES, &signature, &map, Some(&body)) {
+                            lacking.sort();
+                            let mut all = self.importing(&lacking, span);
+                            all.extend(edits);
+                            self.diags.fix("write `reflectRules`", true, all);
+                        }
+                    }
+                    None => {
+                        let message = format!(
+                            "{left} the rules `{ruled}` implements: write `fn reflectRules(self): Array[(String, String)]` in it, which gives the path and the message of each rule that the value breaks"
+                        );
+                        self.diags.error("E1908", span, message);
+                    }
+                }
+                self.diags.related(at, "the rules nobody would ask");
             }
         }
     }
@@ -967,6 +1047,59 @@ impl<'a> Checker<'a> {
         let left: Vec<Ty> = a.0.iter().copied().chain([a.1]).collect();
         let right: Vec<Ty> = b.0.iter().copied().chain([b.1]).collect();
         left.iter().zip(&right).all(|(&x, &y)| self.types.unify_both(x, y, &vars, &mut map))
+    }
+
+    /// Whether a type may be of both headers, each with its type parameters,
+    /// and of their bounds. A part of it that both leave open may be any type,
+    /// so a bound that `Never` or some `impl` could meet there is met.
+    fn bounds_overlap(&mut self, a: (Ty, &[Ty]), b: (Ty, &[Ty])) -> bool {
+        let vars: Vec<Ty> = a.1.iter().chain(b.1).copied().collect();
+        let mut map = HashMap::new();
+        if !self.types.unify_both(a.0, b.0, &vars, &mut map) {
+            return false;
+        }
+        // What each is, with those it is made of in turn; one made of itself is
+        // of no type.
+        let mut given = map.clone();
+        for ty in given.values_mut() {
+            for _ in &vars {
+                *ty = self.types.subst(*ty, &map);
+            }
+            let mut left = Vec::new();
+            self.types.params_in(*ty, &mut left);
+            if left.iter().any(|param| map.contains_key(param)) {
+                return false;
+            }
+        }
+        let open: HashMap<Ty, Ty> =
+            vars.iter().filter(|var| !map.contains_key(var)).map(|&var| (var, Ty::NEVER)).collect();
+        self.ask();
+        let met = vars.iter().all(|&var| {
+            let Some(&ty) = given.get(&var) else { return true };
+            let actual = self.types.subst(ty, &open);
+            // What a bound is of may be left open too: `A: Into[B]`.
+            let called = self.call_bounds.get(&var).copied().is_some_and(|(_, signature)| {
+                let signature = self.types.subst(signature, &given);
+                ty != actual || self.types.subst(signature, &open) != signature
+            });
+            if actual == Ty::NEVER || called {
+                return true;
+            }
+            self.bound_missing(var, actual, &given).is_none()
+                && self.trait_bounds(var, &given).into_iter().all(|(id, args)| {
+                    let closed: Vec<Ty> = args.iter().map(|&arg| self.types.subst(arg, &open)).collect();
+                    self.satisfies(actual, id, &closed)
+                        || (ty != actual || args != closed)
+                            && self.impl_candidates(id, ty).into_iter().any(|index| {
+                                let other = &self.impls[index];
+                                let (of, target, generics) =
+                                    (other.trait_args.clone(), other.target, other.generics.clone());
+                                self.headers_overlap((&args, ty, &vars), (&of, target, &generics))
+                            })
+                })
+        });
+        self.relied = None;
+        met
     }
 
     /// Whether `ty` implements `trait_id` with `args` (12.5): by a bound of a
