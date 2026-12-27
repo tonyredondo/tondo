@@ -225,12 +225,14 @@ fn me<'a>() -> &'a mut Task {
     unsafe { &mut *current() }
 }
 
-/// Whether the task waits, parked: it has looked at what came before.
+/// Whether the task waits, parked: it has looked at what came before. All of it
+/// under the lock, without which it may leave this wait and be parked in another.
 fn waits(task: &Task) -> bool {
     lock_unseen(&task.waiting_lock);
     let waits = !task.waiting.is_null() && unsafe { (*task.waiting).index() == NONE };
+    let waits = waits && task.state.load(Ordering::SeqCst) == PARKED;
     unlock(&task.waiting_lock);
-    waits && task.state.load(Ordering::SeqCst) == PARKED
+    waits
 }
 
 /// The time of the `within` at `level` came, and so that of those it holds.
@@ -555,4 +557,16 @@ fn a_task_stops_where_the_rule_says() {
     // first that asks for it, which is below.
     unsafe { std::env::set_var("TONDO_WORKERS", "2") };
     assert_eq!(run_main(compares), 0);
+}
+
+/// After a call that did not wait, each who asks gives only the reasons that may act
+/// there, so no case above tells what the function says of the others.
+#[test]
+fn a_call_that_did_not_wait_is_stopped_by_few() {
+    use super::{Block, Place, Reason, stop_for};
+    let blocks = [Block::Within, Block::Recover];
+    let stops = |reason, place| stop_for(&blocks, [reason], place).is_some();
+    let of = |place| [Reason::Cancel, Reason::Panic(1), Reason::Deadline(0)].map(|reason| stops(reason, place));
+    assert_eq!(of(Place::Brought), [true, true, false]);
+    assert_eq!(of(Place::Other), [false, true, false]);
 }
