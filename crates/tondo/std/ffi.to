@@ -713,10 +713,15 @@ pub alias WideString = Pointer[UInt16]
 /// `free` gives it back. Text with a zero character inside panics.
 pub fn toWide(text: String): WideString {
     let units = wideUnits(text, "toWide")
-    let wide = allocate[UInt16](units.length() + 1)
-    for (at, unit) in units.enumerate() {
-        unsafe { wide.offset(at).write(unit) }
+    var encoded: Array[Byte] = []
+    for unit in units {
+        encoded.push(Byte(UInt8.wrapping(unit)))
+        encoded.push(Byte(UInt8.wrapping(unit >> 8)))
     }
+    // Written in one call, as a loop is where the panic of another task would leave
+    // the memory with nobody to free it (decision 556).
+    let wide = allocate[UInt16](units.length() + 1)
+    unsafe { memory.store(encoded, wide.cast[Byte]()) }
     wide
 }
 

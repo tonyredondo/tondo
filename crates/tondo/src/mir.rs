@@ -476,8 +476,8 @@ pub enum Hears {
     /// the frame's.
     Own,
     /// Neither, as the statement did what a `defer` that the code registers
-    /// next undoes; but the last of some of these checks with no other between
-    /// them hears that panic, so that a loop with no other ends.
+    /// next undoes; but after some of these checks since that panic came, one
+    /// hears it, so that a loop with no other ends (`Task::hears_late`).
     Later,
 }
 

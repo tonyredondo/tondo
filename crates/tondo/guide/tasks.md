@@ -101,7 +101,9 @@ fn main() {
   `tasks.checkpoint()`, sooner after a call the compiler kept as a call.
   Count on the wait and the checkpoint alone. A `defer` written right after a
   function of C, or after one of the library that gives something to close, is
-  registered before it stops there. A function of yours that opens something
+  registered before it stops there, unless the task has made many such calls
+  since that panic: it stops at one of them, so that a loop of them ends. A
+  `recover` inside that ends gives its value alike. A function of yours that opens something
   and goes on working before it returns it makes a `sync.Atomic(false)` first,
   sets it last, and closes in a `defer` what it opened if that is still false.
 

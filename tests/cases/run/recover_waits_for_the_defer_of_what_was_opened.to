@@ -54,7 +54,7 @@ fn driver(opens: sync.Atomic[Bool], closed: sync.Atomic[Int]): sql.Driver {
 
 fn main() {
     let (first, second, third) = (sync.Atomic(false), sync.Atomic(false), sync.Atomic(false))
-    let fourth = sync.Atomic(false)
+    let (fourth, fifth) = (sync.Atomic(false), sync.Atomic(false))
     let closed = sync.Atomic(0)
     let inC =
         recover {
@@ -99,9 +99,23 @@ fn main() {
             time.sleep(time.hours(1))
         }
     console.println("from a `recover`: {within.isErr()}, {closed.load()} closed")
+    let wide =
+        recover {
+            spawn panics(fifth)
+            _ = gives(fifth)
+            // It worked in a loop once it had the memory, whose checks were too many.
+            let text = ffi.toWide("twenty characters...")
+            defer {
+                unsafe { ffi.free(text) }
+                _ = closed.add(10_000)
+            }
+            time.sleep(time.hours(1))
+        }
+    console.println("a wide text: {wide.isErr()}, {closed.load()} closed")
 }
 
 // expect-stdout: from C: true, 1 closed
 // expect-stdout: from a return: true, 8 closed
 // expect-stdout: from the library: true, 108 closed
 // expect-stdout: from a `recover`: true, 7108 closed
+// expect-stdout: a wide text: true, 17108 closed

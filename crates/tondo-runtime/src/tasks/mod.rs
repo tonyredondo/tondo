@@ -273,7 +273,7 @@ pub(crate) struct Task {
     /// The checks after a call that it passed since its cancel (`cancel_stops`).
     passed: u8,
     /// Those that left the panic of a task of its `recover` for a later one
-    /// (`hears_late`).
+    /// (`hears_late`), since the first of the panics that are there came.
     pub(crate) put_off: u8,
     /// Detached since, or the program ends in it: it belongs to no `recover`
     /// but its own.

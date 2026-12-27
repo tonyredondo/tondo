@@ -1,0 +1,118 @@
+// The panic of a task of a `recover` waits for some of the checks after calls of C, and
+// these are counted while it is there (language 15.9): the panic that a `recover`
+// inside takes in each turn of a loop begins no new count, or the one around is never
+// heard; and those of a `recover` that is over are no part of the next one's, whose
+// first call would lose what it opened.
+import std.console
+import std.ffi
+import std.sync
+import std.time
+
+extern fn getpid(): ffi.CInt
+
+type Flags = {
+    opens: sync.Atomic[Bool]
+    came: sync.Atomic[Bool]
+}
+
+fn flags(): Flags {
+    Flags { opens: sync.Atomic(false), came: sync.Atomic(false) }
+}
+
+fn panics(f: Flags) {
+    for not f.opens.load() {}
+    defer f.came.store(true)
+    panic("another task")
+}
+
+/// Gives its value once the panic is there, which its `defer` waits for.
+fn comes(f: Flags): Int {
+    defer {
+        f.opens.store(true)
+        for not f.came.load() {}
+        let from = time.now()
+        for from.elapsed() < time.milliseconds(5) {}
+    }
+    return 7
+}
+
+/// A `recover` that takes the panic of a task of its own, with a call of C before that
+/// panic is there or after.
+fn turn(callsBefore: Bool) {
+    _ =
+        recover {
+            let inner = flags()
+            spawn panics(inner)
+            if callsBefore {
+                _ = unsafe { getpid() }
+            }
+            _ = comes(inner)
+            if not callsBefore {
+                _ = unsafe { getpid() }
+            }
+        }
+}
+
+/// The turns of a loop of these, with the panic of a task of the `recover` around it
+/// there from the start.
+fn turns(callsBefore: Bool): Int {
+    let made = sync.Atomic(0)
+    _ =
+        recover {
+            let outer = flags()
+            spawn panics(outer)
+            _ = comes(outer)
+            for _ in 0..200 {
+                _ = made.add(1)
+                turn(callsBefore)
+            }
+        }
+    made.load()
+}
+
+/// Whether what was opened after `before` `recover`s, each ended by the panic of a
+/// task whose `Join` left it, is closed by the `defer` on the next line.
+fn closes(before: Int): Bool {
+    var kept: Array[Join[Unit]] = []
+    for _ in 0..before {
+        let f = flags()
+        let ended =
+            recover {
+                kept.push(spawn panics(f))
+                _ = comes(f)
+                _ = unsafe { getpid() }
+            }
+        assert(ended.isErr())
+    }
+    let closed = sync.Atomic(false)
+    _ =
+        recover {
+            let f = flags()
+            spawn panics(f)
+            _ = comes(f)
+            let opened = unsafe { getpid() }
+            defer closed.store(opened > 0)
+            time.sleep(time.hours(1))
+        }
+    for job in kept {
+        job.detach()
+    }
+    closed.load()
+}
+
+fn main() {
+    console.println("ends: {turns(true) < 200}, {turns(false) < 200}")
+    var lost: Array[Int] = []
+    for before in 0..22 {
+        // A task of its own, which has counted nothing.
+        if not (spawn closes(before)).wait() {
+            lost.push(before)
+        }
+    }
+    console.println("lost after {lost}")
+}
+
+// expect-stdout: ends: true, true
+// expect-stdout: lost after []
+// expect-no-replay: a recorded run has one worker, which the loop keeps from the task that panics
+// expect-no-schedule: an order has one worker, which the loop keeps from the task that panics

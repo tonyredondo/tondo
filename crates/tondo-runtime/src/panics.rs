@@ -641,6 +641,7 @@ fn calm_down(task: &mut Task) {
     let states: Vec<_> = task.recovers.iter().flatten().map(|owner| owner.state()).collect();
     if states.iter().all(|state| state.panic.is_none()) && task.alarm.swap(false, Ordering::AcqRel) {
         drop(states);
+        task.put_off = 0;
         crate::tasks::attend(false);
         if matches!(task.told, Some(Reason::Panic(_))) {
             task.take_told();
@@ -1038,7 +1039,6 @@ fn starts(task: &mut Task, place: Place) {
     if task.unwinding.is_none()
         && let Some(reason) = told.or_else(|| task.panic_stops_at(place))
     {
-        task.put_off = 0;
         unwinds_for(task, reason);
     }
 }

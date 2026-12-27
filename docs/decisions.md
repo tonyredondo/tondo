@@ -22874,6 +22874,9 @@ the `defer` written there is registered. None of those programs lost anything th
   one that reads the runtime's outcome, or in a driver's. A list would have to follow
   each of them. The library's code says it by where it is written, and two natives that
   had a list of their own for this went into the rule.
+  One that opens something and then works in a loop would still lose it at the 20th
+  turn: `ffi.toWide` did with 9 characters or more, and now writes what it allocates in
+  one call.
 - **After a `defer`, where a value is on its way out.** So a function of the program that
   opens something and works on before it returns can close it in a `defer`, unless an
   atomic that it sets last says that it was given. Without this, the panic could come
@@ -22884,8 +22887,15 @@ the `defer` written there is registered. None of those programs lost anything th
   left every later one refused.
 - **The 20th of these checks hears it all the same**, or a loop that calls only C would
   never end. The count is a byte of its own, apart from a cancel's, and goes back to 0
-  as a panic is taken: a loop with a `recover` whose task panics in each turn would
-  come to 20 otherwise.
+  as the last of these panics is over (`calm_down`). With 0 at each panic taken, as it
+  was built first, a loop with a `recover` whose task panics in each turn never heard
+  the panic of the one around it; and a panic taken as the `recover` ends, that of a
+  task whose `Join` left it, kept the count for the next one, which lost what its first
+  call opened after 9 such turns. `recover_counts_for_the_panic_that_is_there.to`.
+- They are counted from when the panic comes, and not from when something is opened. So
+  the 20th may be the one right after the opening, which then loses its value: with that
+  panic there and 18 calls of C before it, a file of C, a temporary file or directory, a
+  profile and a text of `toCString` are lost every time. A cancel's 20 are alike.
 - A panic that ended a wait of the task is heard at once, there too: it has nothing to
   go on with.
 - What one can notice: a loop that calls nothing but the library, as one that parses, may
