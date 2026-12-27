@@ -412,7 +412,7 @@ fn described(pc: usize) -> Option<usize> {
 #[cfg(target_os = "linux")]
 fn rules_at(pc: usize) -> Option<Rules> {
     let record = described(pc)?;
-    recorded(Reader::at(record)?, |at| Reader::at(at), pc)
+    recorded(Reader::at(record)?, Reader::at, pc)
 }
 
 /// What the image's compact tables say of the code at `pc`: the usual

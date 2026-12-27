@@ -18005,6 +18005,7 @@ fn a_stack_that_ends_in_the_allocator_has_the_program_s_calls() {
     }
 }
 
+#[cfg(target_os = "linux")]
 const EACH_ALLOCATES: &str = r#"import std.console
 import std.env
 
