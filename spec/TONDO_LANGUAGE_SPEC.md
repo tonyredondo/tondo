@@ -7417,7 +7417,8 @@ que un proceso que el sistema detiene no rompe ninguna regla:
   despertar y aún no ha vuelto, como cuando el sistema tarda en dar un núcleo a
   su thread, o si un worker está entre dos tareas, porque acabó una o tomó la
   siguiente y aún no la empezó, pues puede deber esa llamada, o si la tarea espera
-  junto al worker que corre la que la despertó y el monitor llega tarde;
+  junto al worker que corre la que la despertó y el monitor llega tarde, o si es un
+  temporizador y el monitor llega tarde;
 - un worker que lleva quinientas miradas en la misma tarea mientras otras esperan
   y ninguno duerme tiene otro a su lado, o a las cinco mil si el monitor llega
   tarde, salvo que él mismo esté al lado de otro o el programa tenga ya el doble
