@@ -97,11 +97,6 @@ impl Way {
         rest = &rest[(both && past(rest, b'b')) as usize..];
         (both, past(rest, b'x'), false)
     }
-
-    /// Whether it reads and writes as `other` does.
-    fn does(self, other: Way) -> bool {
-        (self.reads, self.writes) == (other.reads, other.writes)
-    }
 }
 
 /// Whether a stream is left to the C library: one that glibc reads as wide characters, for
@@ -225,7 +220,7 @@ mod own {
 
     /// Has a stream do what `way` says from here on: both libraries have in its first
     /// word whether it reads no more, 4, writes no more, 8, or appends.
-    pub fn turns(file: *mut FILE, way: Way) {
+    pub fn turns(file: *mut FILE, way: Way, _: bool) {
         const APPENDS: c_int = if cfg!(target_env = "gnu") { 0x1000 } else { 128 };
         let flags = file.cast::<c_int>();
         let is = |flag, it: bool| if it { flag } else { 0 };
@@ -242,9 +237,6 @@ mod own {
             unsafe { *place += if *place < 0 { 0 } else { written as i64 } };
         }
     }
-
-    /// Each `fseek` of either library asks where such a stream is.
-    pub fn forgets(_: *mut FILE) {}
 }
 
 #[cfg(target_os = "macos")]
@@ -277,20 +269,28 @@ mod own {
         unsafe { moves(cookie, at, whence) }
     }
 
-    pub fn make(cookie: *mut c_void, way: Way) -> *mut FILE {
-        let (reads, writes) = (way.reads.then_some(read as _), way.writes.then_some(write as _));
-        unsafe { funopen(cookie, reads, writes, Some(seek), Some(ends)) }
+    pub fn make(cookie: *mut c_void, _: Way) -> *mut FILE {
+        // Of both, whichever it does now (`turns`).
+        unsafe { funopen(cookie, Some(read), Some(write), Some(seek), Some(ends)) }
     }
 
     /// `fileno_wrapper` gives it there.
     pub fn names(_: *mut FILE, _: c_int) {}
 
-    /// `freopen` leaves to the library a stream that reads or writes as it did not.
-    pub fn turns(_: *mut FILE, _: Way) {}
-
-    /// Has the library ask where a stream is, which is of another file now.
-    pub fn forgets(file: *mut FILE) {
-        unsafe { libc::fseeko(file, 0, libc::SEEK_SET) };
+    /// Has a stream do what `way` says from here on, by its flags, which macOS's `_stdio.h`
+    /// has C read. What is not kept is what it had found of its file, as where it was in
+    /// it. One of a descriptor that does not append by itself goes to the end to write.
+    pub fn turns(file: *mut FILE, way: Way, named: bool) {
+        const FLAGS: usize = 16;
+        const OWNS_ITS_BUFFER: libc::c_short = 0x80;
+        let does = match (way.reads, way.writes) {
+            (true, true) => 0x10,
+            (true, false) => 4,
+            _ => 8,
+        };
+        let goes = if way.appends && !named { 0x100 } else { 0 };
+        let flags = unsafe { file.cast::<u8>().add(FLAGS).cast::<libc::c_short>() };
+        unsafe { *flags = *flags & OWNS_ITS_BUFFER | does | goes };
     }
 }
 
@@ -445,7 +445,7 @@ fn read_again(replayed: bool, way: Way, path: *const c_char) -> Option<CString> 
 /// it opened (`named`), as `ftell` says.
 fn begins(stream: &mut Stream, named: bool) {
     let (file, fd, way) = (stream.file, stream.fd, stream.way);
-    own::turns(file, way);
+    own::turns(file, way, named);
     own::names(file, fd);
     let error = unsafe { *errno() };
     let by_lines = way.writes && unsafe { isatty::wrapper(fd) } == 1;
@@ -513,7 +513,7 @@ pub unsafe extern "C" fn fdopen(fd: c_int, mode: *const c_char) -> *mut FILE {
     if left("fdopen", fd as usize, mode) {
         return unsafe { real(fd, mode) };
     }
-    let Some(way) = Way::of(mode) else { return invalid() };
+    let Some(mut way) = Way::of(mode) else { return invalid() };
     let error = unsafe { *errno() };
     let flags = unsafe { fcntl::wrapper(fd, libc::F_GETFL, 0) };
     // musl asks nothing of the descriptor.
@@ -528,7 +528,10 @@ pub unsafe extern "C" fn fdopen(fd: c_int, mode: *const c_char) -> *mut FILE {
     if asks && (way.reads && access == libc::O_WRONLY || way.writes && access == libc::O_RDONLY) {
         return invalid();
     }
-    if way.appends && flags >= 0 && flags & libc::O_APPEND == 0 {
+    if cfg!(target_os = "macos") {
+        // Its library leaves the descriptor as it is, and goes to the end itself (`turns`).
+        way.appends &= flags & libc::O_APPEND == 0;
+    } else if way.appends && flags >= 0 && flags & libc::O_APPEND == 0 {
         unsafe { fcntl::wrapper(fd, libc::F_SETFL, (flags | libc::O_APPEND) as usize) };
     }
     // glibc takes no `e` here.
@@ -550,8 +553,6 @@ pub unsafe extern "C" fn freopen(path: *const c_char, mode: *const c_char, file:
     let ours = open_ones().get(&(file as usize)).copied();
     let way = Way::of(mode);
     let ours = ours.map(|cookie| unsafe { &mut *(cookie as *mut Stream) });
-    // macOS's own takes one of ours, and makes it the library's.
-    let ours = ours.filter(|stream| cfg!(target_os = "linux") || way.is_none_or(|way| way.does(stream.way)));
     let Some(stream) = ours else {
         match here() {
             Here::Pass => apart("freopen", path as usize, mode),
@@ -587,8 +588,7 @@ pub unsafe extern "C" fn freopen(path: *const c_char, mode: *const c_char, file:
     let again = (same && cfg!(target_env = "gnu")).then(|| format!("/proc/self/fd/{}\0", stream.fd));
     let path = again.as_ref().map_or(path, |path| path.as_ptr().cast());
     if path.is_null() {
-        let keeps = way.flags & !(libc::O_CREAT | libc::O_EXCL | libc::O_TRUNC | libc::O_CLOEXEC);
-        if unsafe { fcntl::wrapper(stream.fd, libc::F_SETFL, keeps as usize) } < 0 {
+        if !keeps_its_file(stream.fd, way) {
             return fails(stream);
         }
         if cfg!(target_env = "musl") {
@@ -599,6 +599,10 @@ pub unsafe extern "C" fn freopen(path: *const c_char, mode: *const c_char, file:
             unsafe { ftruncate::wrapper(stream.fd, 0) };
         }
     } else {
+        if cfg!(target_os = "macos") {
+            // Its library closes the one it had first, whose number the other takes.
+            unsafe { close::wrapper(std::mem::replace(&mut stream.fd, -1)) };
+        }
         let fd = unsafe { open::wrapper(path, way.flags, 0o666) };
         if fd < 0 {
             return fails(stream);
@@ -622,9 +626,37 @@ pub unsafe extern "C" fn freopen(path: *const c_char, mode: *const c_char, file:
         }
     }
     begins(stream, true);
-    own::forgets(file);
     unsafe { libc::clearerr(file) };
     file
+}
+
+/// Has the file that a stream has be one that `way` opens again, as `freopen` with no path
+/// does, if it can be.
+#[cfg(target_os = "linux")]
+fn keeps_its_file(fd: c_int, way: Way) -> bool {
+    let keeps = way.flags & !(libc::O_CREAT | libc::O_EXCL | libc::O_TRUNC | libc::O_CLOEXEC);
+    unsafe { fcntl::wrapper(fd, libc::F_SETFL, keeps as usize) >= 0 }
+}
+
+#[cfg(target_os = "macos")]
+fn keeps_its_file(fd: c_int, way: Way) -> bool {
+    let flags = unsafe { fcntl::wrapper(fd, libc::F_GETFL, 0) };
+    if flags < 0 {
+        return false;
+    }
+    let access = flags & libc::O_ACCMODE;
+    if access != libc::O_RDWR && access != way.flags & libc::O_ACCMODE {
+        unsafe { *errno() = libc::EBADF };
+        return false;
+    }
+    let keeps = flags & !libc::O_APPEND | way.flags & libc::O_APPEND;
+    if keeps != flags && unsafe { fcntl::wrapper(fd, libc::F_SETFL, keeps as usize) } < 0 {
+        return false;
+    }
+    if !way.appends {
+        unsafe { lseek::wrapper(fd, 0, libc::SEEK_SET) };
+    }
+    true
 }
 
 /// A stream of a file with no name. The recording has its descriptor.

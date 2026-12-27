@@ -12715,15 +12715,18 @@ stream was, as it did when the stream was the library's. Of any other, as a pipe
 has nothing to read, and ends with its words.
 
 `freopen` of one of these streams turns it to its new mode in the words that glibc and
-musl keep of a stream: that it reads no more, writes no more, or appends. A stream that
-appended and is opened again to write wrote at the end otherwise, and the recorded run
-left another file than the plain one. glibc moves the place it keeps of a stream past a
-write only for a file of its own, so the write of one of these moves it: a read after a
-write and an `fseek` from there found the byte before. The standard streams stay the
-library's: a program that is recorded finds them made. So `freopen` of one is the
-library's too, with musl's `fopen` inside it left alone, as musl takes the functions of
-the stream that it gives and not what they are of. What C reads by `scanf` or `getchar`
-is read again in a replay, and `freopen` of `stdout` to a file ends it.
+musl keep of a stream: that it reads no more, writes no more, or appends. So it does on
+macOS, in the flags that its public `_stdio.h` gives a stream: its own `freopen` closes
+a stream of `funopen` that it is given no path for, and a replay ended at one that went
+on to write. A stream that appended and is opened again to write wrote at the end
+otherwise, and the recorded run left another file than the plain one. glibc moves the
+place it keeps of a stream past a write only for a file of its own, so the write of one
+of these moves it: a read after a write and an `fseek` from there found the byte
+before. The standard streams stay the library's: a program that is recorded finds them
+made. So `freopen` of one is the library's too, with musl's `fopen` inside it left
+alone, as musl takes the functions of the stream that it gives and not what they are
+of. What C reads by `scanf` or `getchar` is read again in a replay, and `freopen` of
+`stdout` to a file ends it.
 
 glibc ends the program that reads a stream of a program's own as wide characters. The
 linker knows whether a program, or a library of its own, names any function that does;

@@ -1870,9 +1870,11 @@ fn waited_on(
 /// A wait of C's that the replay makes again begins. In a loop until a signal that nothing
 /// sends here, as that of a child's end, none is the last: the replay says so once, after
 /// `STUCK` of them with nothing of the recording used, and goes on, as a loop of so many
-/// turns, or until a thread is done, looks the same.
+/// turns, or until a thread is done, looks the same. What C computes between two, or a
+/// debugger that holds it there, counts for a second at most.
 fn waits_again(name: &str) {
-    static SINCE: Mutex<Option<((usize, u64), std::time::Instant)>> = Mutex::new(None);
+    use std::time::{Duration, Instant};
+    static WAITED: Mutex<Option<((usize, u64), Instant, Duration)>> = Mutex::new(None);
     static SAID: AtomicBool = AtomicBool::new(false);
     if here() != Here::Replay || holds() || SAID.load(Ordering::Relaxed) {
         return;
@@ -1881,12 +1883,15 @@ fn waits_again(name: &str) {
     {
         let _outside = Outside::enter();
         let place = (log().at, TICKS.load(Ordering::Relaxed));
-        let mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner());
-        let from = match *since {
-            Some((at, from)) if at == place => from,
-            _ => since.insert((place, std::time::Instant::now())).1,
+        let mut waited = WAITED.lock().unwrap_or_else(|e| e.into_inner());
+        let so_far = match *waited {
+            Some((at, last, so_far)) if at == place => so_far + last.elapsed().min(Duration::from_secs(1)),
+            _ => Duration::ZERO,
         };
-        if from.elapsed() > STUCK && (1..32).any(crate::signals::by_c) && !SAID.swap(true, Ordering::Relaxed) {
+        *waited = Some((place, Instant::now(), so_far));
+        // The profiler's own is for `SIGPROF`.
+        let handles = || (1..32).any(|signal| signal != libc::SIGPROF && crate::signals::by_c(signal));
+        if so_far >= STUCK && handles() && !SAID.swap(true, Ordering::Relaxed) {
             let said = format!(
                 "tondo: the replay has waited {} s in `{name}` with nothing of the recording used: a signal that came \
                  to the run from outside, as `SIGCHLD` as a child ends, does not come in a replay\n",

@@ -10007,8 +10007,10 @@ void opens(void) {
                 says("%s %s %d:", modes[from], modes[to], how);
                 FILE *file = how == 3 ? fdopen(open("one", O_RDWR), modes[from]) : fopen("one", modes[from]);
                 if (how == 1) setvbuf(file, 0, _IONBF, 0);
+                says(" from %ld", ftell(file));
                 if (from == 0) getc(file);
                 else fputs("abc", file);
+                says(" to %ld", ftell(file));
                 file = freopen(how == 2 ? 0 : "two", modes[to], file);
                 if (!file) {
                     says(" none\n");
