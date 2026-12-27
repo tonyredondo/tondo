@@ -1,0 +1,74 @@
+// A block that ends lets go of its job. In a cleanup that a panic or a passed
+// limit runs, what unwinds cuts the job there, but not in a `within` of the
+// cleanup's own, which has its time for the job too (language 11.15), as in the
+// `defer` of a cancelled task. Before, the job of the first two was cut there.
+import std.console
+import std.time
+
+fn saves(what: String) {
+    defer console.println("  {what} ends")
+    time.sleep(time.milliseconds(1))
+    console.println("  {what} saved")
+}
+
+/// Its jobs belong to the blocks that they are started in.
+fn cleans() {
+    _ =
+        within time.hours(1) {
+            if true {
+                let _job = spawn saves("in time of its own")
+            }
+            console.println("  the block ended")
+        }
+    if true {
+        let _job = spawn waits()
+    }
+    console.println("  the cleanup goes on")
+}
+
+fn waits() {
+    defer console.println("  the other is cut")
+    time.sleep(time.hours(1))
+}
+
+fn panics() {
+    defer cleans()
+    panic("on the way")
+}
+
+fn sleeps() {
+    defer cleans()
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    console.println("a panic")
+    let result = recover { panics() }
+    console.println("recovered: {result.isErr()}")
+    console.println("a limit")
+    let done = within time.milliseconds(1) { sleeps() }
+    console.println("over: {done.isErr()}")
+    console.println("a cancel")
+    let job = spawn sleeps()
+    job.cancel()
+}
+
+// expect-stdout: a panic
+// expect-stdout:   in time of its own saved
+// expect-stdout:   in time of its own ends
+// expect-stdout:   the block ended
+// expect-stdout:   the other is cut
+// expect-stdout:   the cleanup goes on
+// expect-stdout: recovered: true
+// expect-stdout: a limit
+// expect-stdout:   in time of its own saved
+// expect-stdout:   in time of its own ends
+// expect-stdout:   the block ended
+// expect-stdout:   the other is cut
+// expect-stdout:   the cleanup goes on
+// expect-stdout: over: true
+// expect-stdout: a cancel
+// expect-stdout:   in time of its own saved
+// expect-stdout:   in time of its own ends
+// expect-stdout:   the block ended
+// expect-stdout:   the other is cut

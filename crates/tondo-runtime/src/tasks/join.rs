@@ -818,17 +818,18 @@ pub(super) unsafe fn cancel_join(join: *mut JoinObject) {
 
 /// Waits until the task of a join that its owner lets go of is done. A
 /// cancelled task cancels the tasks it still owns (11.15), and so does one
-/// that unwinds from a panic (language 15.9), also when it already waits
+/// that unwinds from a panic (language 15.9), also in a cleanup of that but
+/// for the time that the cleanup gives itself, and also when it already waits
 /// here: what ends the wait cancels the task, and the owner stops there, as
 /// after a write whose wait was cut. A panic that waits until C has returned
 /// stops neither (`Place::Release`): the owner waits on, until the task is done or
 /// something else ends the wait.
 pub(super) unsafe fn finish_owned(join: *mut JoinObject) {
     unsafe {
-        if crate::panics::cleaning() || crate::panics::unwinds() {
+        let task = current();
+        if crate::panics::unwinds() || task.as_ref().is_some_and(Task::drops) {
             return cancel_join(join);
         }
-        let task = current();
         let lets_go = |on| {
             if let Some(task) = task.as_mut() {
                 task.lets_go = on;

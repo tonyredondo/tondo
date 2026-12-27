@@ -92,6 +92,12 @@ impl Blocks {
         own_time(&self.0)
     }
 
+    /// The innermost block that holds what comes from outside it: the time of a
+    /// cleanup, or a function that C called.
+    fn holds(&self) -> Option<usize> {
+        self.own_time().max(self.0.iter().rposition(|&block| block == Block::C))
+    }
+
     /// Of each `within`, whether a `defer` entered it and so has its time, which
     /// one inside it does not give again.
     pub(super) fn of_cleanups(&self) -> impl Iterator<Item = bool> {
@@ -225,7 +231,7 @@ pub(crate) fn stop_for(blocks: &[Block], reasons: impl IntoIterator<Item = Reaso
         let stops = match place {
             Place::Wait | Place::Release => true,
             Place::Checkpoint => cleanup.is_none() || deadline,
-            Place::Before => !blocks.iter().any(|block| matches!(block, Block::Defer(_))),
+            Place::Before => cleanup.is_none(),
             Place::Brought => cleanup.is_none() && !deadline,
             Place::Other => cleanup.is_none() && panic,
         };
@@ -291,8 +297,14 @@ impl Task {
     /// The same, of those whose deadline may stop it here: one that something holds
     /// waits for that to end (`stop_for`).
     pub(super) fn nearest_to_stop(&self) -> Option<usize> {
-        let below_c = self.blocks.0.iter().rposition(|&block| block == Block::C);
-        self.nearest(self.blocks.own_time().max(below_c).unwrap_or(0))
+        self.nearest(self.blocks.holds().unwrap_or(0))
+    }
+
+    /// Whether what it lets go of here goes with what it unwinds from: in a cleanup
+    /// that a panic or a deadline runs, unless something inside of that holds it.
+    pub(super) fn drops(&self) -> bool {
+        let unwinds = self.blocks.0.iter().rposition(|&block| block == Block::Unwinding);
+        unwinds.is_some() && self.blocks.holds() < unwinds
     }
 
     /// Whether it was told to stop and has not left yet what that ends: its waits

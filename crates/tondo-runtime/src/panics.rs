@@ -985,11 +985,6 @@ pub(crate) fn nobodys(record: Box<Record>) {
     crate::tasks::abandon_from_any(crate::PANIC_EXIT_CODE);
 }
 
-/// Whether the running task runs the cleanups of a frame a panic unwinds.
-pub(crate) fn cleaning() -> bool {
-    task().is_some_and(|task| !task.paused.is_empty())
-}
-
 /// The `within` at `level` ended: the task no longer unwinds to it, nor
 /// will once the `defer`s that a cancellation runs have.
 pub(crate) fn deadline_gone(task: &mut Task, level: usize) {

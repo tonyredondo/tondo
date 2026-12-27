@@ -81,11 +81,9 @@ enum Goes {
 }
 
 /// What the runtime does another way than the rule.
-const WAYS: [&str; 4] = [
+const WAYS: [&str; 2] = [
     "a passed deadline does not keep a call that needs no wait from beginning",
     "`checkpoint()` leaves a cleanup at a passed deadline",
-    "a cleanup that an unwinding runs cancels its jobs at once, whatever its own time",
-    "in a cleanup a call that would bring something begins whatever happened",
 ];
 const TODAY: u32 = (1 << WAYS.len()) - 1;
 
@@ -119,15 +117,13 @@ fn rule(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
         // Whatever comes waits for the next check, once that `defer` is there.
         return Goes::On;
     }
-    if way(3) && place == At::Before && stack.iter().any(cleanup) {
-        return Goes::On;
-    }
     let own_time = own_time(stack);
     // What a cleanup lets go of as something unwinds is let go of by that, unless
-    // the cleanup has time of its own.
+    // the cleanup has time of its own, or C called what lets go of it.
     if place == At::Release
         && let Some(at) = stack.iter().rposition(|block| *block == Unwinding)
-        && (way(2) || own_time.is_none_or(|within| within < at))
+        && own_time.is_none_or(|within| within < at)
+        && !stack[at..].contains(&C)
     {
         return Goes::Cuts;
     }

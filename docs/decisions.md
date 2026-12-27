@@ -22722,6 +22722,10 @@ block of 50 ms may take a second more, because its cleanup asked for it.
   does once the task was cancelled: it says what happened, and not what stops.
 - `std.sql` had a native of its own to give a rollback five seconds past a limit. A
   `within` does that, and the native is gone.
+- A job that the cleanup lets go of in that time has it too, whatever runs the
+  `defer`. A block that ended in the `defer` of a panic cut its job at once, where
+  in the `defer` of a cancel it waited for it. Outside of such a `within` what
+  unwinds cuts it, as before.
 - The `grace` of `Server.stop` in a `defer`, and a statement of SQLite in one, have
   no limit but the cleanup's own.
 
