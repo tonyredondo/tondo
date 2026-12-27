@@ -141,9 +141,10 @@ jobs:
       # while the tests build: Pebble checks names on port 5001 of the host.
       - if: matrix.target == 'x86_64-linux-gnu' && contains(matrix.run, 'workspace')
         run: |
-          docker run -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=secret -e POSTGRES_DB=tondo postgres:18
-          docker run -d -p 127.0.0.1:3306:3306 -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=tondo mysql:8.4
-          docker run -d --name pebble --network host -e PEBBLE_VA_NOSLEEP=1 ghcr.io/letsencrypt/pebble
+          .github/scripts/image.sh postgres:18 mysql:8.4 ghcr.io/letsencrypt/pebble
+          docker run -d --pull never -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=secret -e POSTGRES_DB=tondo postgres:18
+          docker run -d --pull never -p 127.0.0.1:3306:3306 -e MYSQL_ROOT_PASSWORD=secret -e MYSQL_DATABASE=tondo mysql:8.4
+          docker run -d --pull never --name pebble --network host -e PEBBLE_VA_NOSLEEP=1 ghcr.io/letsencrypt/pebble
           docker cp pebble:/test/certs/pebble.minica.pem "$RUNNER_TEMP/pebble.pem"
           echo "TONDO_TEST_POSTGRES=postgres://postgres:secret@localhost:5432/tondo" >> "$GITHUB_ENV"
           echo "TONDO_TEST_MYSQL=mysql://root:secret@localhost:3306/tondo" >> "$GITHUB_ENV"
@@ -192,7 +193,8 @@ jobs:
       - if: contains(matrix.run, 'no-cc')
         run: |
           cases=$(cargo test --workspace --test cases --no-run 2>&1 | grep -o 'target/debug/deps/cases-[0-9a-f]*')
-          run="docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $PWD:$PWD -w $PWD -e TONDO_CI_DUMPS -v $TONDO_CI_DUMPS:$TONDO_CI_DUMPS"
+          .github/scripts/image.sh debian:stable-slim
+          run="docker run --rm --pull never -u $(id -u):$(id -g) -e HOME=/tmp -v $PWD:$PWD -w $PWD -e TONDO_CI_DUMPS -v $TONDO_CI_DUMPS:$TONDO_CI_DUMPS"
           $run debian:stable-slim sh -c "! command -v cc && $cases cases projects"
           $run -e TONDO_CASES_STATIC=1 debian:stable-slim sh -c "! command -v cc && $cases cases"
       # What hung says so by Tondo's own tools: the failures in the summary of
@@ -360,7 +362,8 @@ jobs:
           cargo build -p tondo --target ${{ matrix.arch }}-unknown-linux-gnu
       - name: Build for ${{ matrix.arch }} with its pack
         run: |
-          docker run --rm --platform ${{ matrix.platform }} -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" \
+          .github/scripts/image.sh --platform ${{ matrix.platform }} debian:stable-slim
+          docker run --rm --pull never --platform ${{ matrix.platform }} -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD" -w "$PWD" \
             debian:stable-slim target/${{ matrix.arch }}-unknown-linux-gnu/debug/tondo target pack target/packs
           TONDO_TARGETS=$PWD/target/packs cargo test -p tondo --test targets
       - if: ${{ !cancelled() }}
@@ -410,8 +413,9 @@ jobs:
       # run as root left there owned by the runner's user, and a program then
       # finds the tests' dumps directory not its own.
       - run: >
+          .github/scripts/image.sh rust:alpine &&
           mkdir -p ~/.cargo/registry ~/.cargo/git &&
-          docker run --rm -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0 -e TONDO_CI_DUMPS=/work/target/ci-dumps
+          docker run --rm --pull never -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0 -e TONDO_CI_DUMPS=/work/target/ci-dumps
           -v "$HOME/.cargo/registry:/usr/local/cargo/registry" -v "$HOME/.cargo/git:/usr/local/cargo/git"
           rust:alpine sh -c
           "rm -rf target/tmp &&
@@ -424,7 +428,8 @@ jobs:
       # static.
       - if: contains(matrix.run, 'no-cc')
         run: |
-          run="docker run --rm -v $PWD:/work -w /work -e TONDO_CI_DUMPS=/work/target/ci-dumps"
+          .github/scripts/image.sh alpine
+          run="docker run --rm --pull never -v $PWD:/work -w /work -e TONDO_CI_DUMPS=/work/target/ci-dumps"
           $run alpine sh -c "! command -v cc && $(cat target/cases) cases projects"
           $run -e TONDO_CASES_STATIC=1 alpine sh -c "! command -v cc && $(cat target/cases) cases"
       # What the containers wrote as root, for the cache to clean and keep.
@@ -435,7 +440,8 @@ jobs:
       - if: failure()
         run: >
           touch "$GITHUB_STEP_SUMMARY" &&
-          docker run --rm -v "$PWD:/work" -w /work -v "$GITHUB_STEP_SUMMARY:/summary" -e GITHUB_STEP_SUMMARY=/summary
+          .github/scripts/image.sh alpine &&
+          docker run --rm --pull never -v "$PWD:/work" -w /work -v "$GITHUB_STEP_SUMMARY:/summary" -e GITHUB_STEP_SUMMARY=/summary
           alpine sh .github/scripts/diagnose.sh target/ci-dumps
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -469,8 +475,9 @@ jobs:
         with:
           label: alpine-${{ matrix.target }}
       - run: >
+          .github/scripts/image.sh rust:alpine &&
           mkdir -p ~/.cargo/registry ~/.cargo/git &&
-          docker run --rm -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0
+          docker run --rm --pull never -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0
           -v "$HOME/.cargo/registry:/usr/local/cargo/registry" -v "$HOME/.cargo/git:/usr/local/cargo/git"
           rust:alpine sh -c
           "apk add --no-cache musl-dev zlib-dev zlib-static git curl tar &&

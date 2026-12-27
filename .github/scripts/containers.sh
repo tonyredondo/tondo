@@ -38,7 +38,8 @@ if [ "$1" = --across ]; then
     *P0001*crash.to:6*order*42*) pass "8. a dump of $(cat "$there/arch") reads on $(cat "$here/arch")" ;;
     *) fail "8. a dump of $(cat "$there/arch") read on $(cat "$here/arch") lacks the panic, its line or the bindings" "$read" ;;
   esac
-  read=$(docker run --rm --platform "$(platform "$there")" -v "$here:/here:ro" -v "$there:/there:ro" alpine \
+  "$(dirname "$0")/image.sh" --platform "$(platform "$there")" alpine
+  read=$(docker run --rm --pull never --platform "$(platform "$there")" -v "$here:/here:ro" -v "$there:/there:ro" alpine \
     sh -c '/there/tondo dump read /here/crash.dump.json; /there/tondo dump read /here/crash.dump.json locals' 2>&1)
   case $read in
     *P0001*crash.to:6*order*42*) pass "8. a dump of $(cat "$here/arch") reads on $(cat "$there/arch")" ;;

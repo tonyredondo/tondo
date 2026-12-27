@@ -219,7 +219,9 @@ merge or a second attempt of that run, every job runs again.
 The workflows run another repository's action by its 40-digit commit, with
 its version in a comment beside it, as a tag may be moved to other code:
 `cargo test -p tondo --test workflows` holds `.github` to it and says how to
-read the commit of a version.
+read the commit of a version. `.github/scripts/image.sh` gets each image
+before a `docker run --pull never` uses it, as a registry refuses now and
+then: the same test holds them to it.
 The same test keeps the keys that sign `tondo` to the step that runs
 `dist/sign-macos.sh`, apart from every build, and holds each workflow to
 `permissions:` that only read; a job that needs more asks for it itself.

@@ -653,6 +653,105 @@ fn the_caches_of_the_jobs_left_out_are_built_without_them() {
     assert_eq!(build("vscode"), (false, String::new()), "a cache nobody keeps");
 }
 
+/// What runs an image from a registry, in the workflows and what they call,
+/// takes it from this machine, where image.sh put it: `docker run` would ask
+/// for it once, and a registry that refuses then fails the job.
+#[test]
+fn no_container_asks_a_registry_by_itself() {
+    let github = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github");
+    let mut runs = 0;
+    let mut files = std::fs::read_dir(github.join("scripts")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    self::files(&github, &mut files);
+    // local.sh runs by hand, on a machine that keeps its images.
+    for file in files.iter().filter(|file| !file.ends_with("local.sh")) {
+        let text = std::fs::read_to_string(file).unwrap();
+        for (at, line) in text.lines().enumerate() {
+            let own = line.contains("tondo-scenario");
+            if line.trim_start().starts_with('#') || !line.contains("docker run ") || own {
+                continue;
+            }
+            runs += 1;
+            let place = format!("{}:{}", file.display(), at + 1);
+            assert!(
+                line.contains(" --pull never "),
+                "{place}: get the image with image.sh and run it with --pull never"
+            );
+            assert!(text.contains("image.sh"), "{place}: nothing gets the image");
+        }
+    }
+    assert!(runs > 10, "{runs} containers were found");
+}
+
+/// image.sh against a docker that gives an image only where it is told to: it
+/// asks again and then a mirror too, for a time with a bound.
+#[test]
+fn an_image_is_asked_for_again_and_elsewhere() {
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("image");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // `GIVES` is what it gives, and after how many refusals.
+    let docker = "#!/bin/sh\ncase \"$1 $2\" in\n\
+        'version --format') echo linux/amd64 ;;\n\
+        'image inspect') [ -z \"$HERE\" ] || echo \"$HERE\" ;;\n\
+        'pull --quiet')\n    echo \"$4 $5\" >> \"$RAN\"\n    \
+        [ \"$5 $(grep -c \"^$4 $5\\$\" \"$RAN\")\" = \"$GIVES\" ] || { echo 'unauthorized: authentication required' >&2; exit 1; } ;;\n\
+        *) echo \"$*\" >> \"$RAN\" ;;\nesac\n";
+    common::script(&dir.join("docker"), docker);
+    common::script(&dir.join("sleep"), "#!/bin/sh\necho \"sleep $1\" >> \"$RAN\"\n");
+    // A Mac has none.
+    common::script(&dir.join("timeout"), "#!/bin/sh\nshift\nexec \"$@\"\n");
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let get = |args: &[&str], here: &str, gives: &str| {
+        let ran = dir.join("ran");
+        std::fs::write(&ran, "").unwrap();
+        let output = common::command("sh")
+            .arg(scripts.join("image.sh"))
+            .args(args)
+            .env("PATH", &path)
+            .env("RAN", &ran)
+            .env("HERE", here)
+            .env("GIVES", gives)
+            .output()
+            .unwrap();
+        let ran = std::fs::read_to_string(&ran).unwrap();
+        let ran = ran.lines().filter(|line| *line != "sleep 0").map(String::from).collect::<Vec<_>>();
+        (output.status.success(), ran, String::from_utf8(output.stderr).unwrap())
+    };
+
+    let (got, ran, _) = get(&["rust:alpine"], "linux/amd64", "");
+    assert!(got && ran.is_empty(), "one that is here: {ran:?}");
+    let (got, ran, _) = get(&["--platform", "linux/arm64", "alpine"], "linux/amd64", "alpine 1");
+    assert_eq!((got, ran), (true, vec!["linux/arm64 alpine".into()]), "one that is here for another platform");
+
+    // Refused once: the mirror is asked only after the registry refused again.
+    let (got, ran, _) = get(&["alpine"], "", "alpine 2");
+    assert_eq!((got, ran), (true, ["linux/amd64 alpine", "sleep 10", "linux/amd64 alpine"].map(String::from).into()));
+    let (got, ran, _) = get(&["debian:stable-slim"], "", "mirror.gcr.io/library/debian:stable-slim 1");
+    let asked = [
+        "linux/amd64 debian:stable-slim",
+        "sleep 10",
+        "linux/amd64 debian:stable-slim",
+        "linux/amd64 mirror.gcr.io/library/debian:stable-slim",
+        "tag mirror.gcr.io/library/debian:stable-slim debian:stable-slim",
+    ];
+    assert_eq!((got, ran), (true, asked.map(String::from).into()));
+
+    // Refused every time, each of its own registry only, and what comes after
+    // it is not asked for.
+    for (image, mirrored) in [("postgres:18", true), ("ghcr.io/letsencrypt/pebble", false)] {
+        let (got, ran, said) = get(&[image, "alpine"], "", "");
+        let waited = ran.iter().filter_map(|line| line.strip_prefix("sleep ")?.parse::<u32>().ok()).sum::<u32>();
+        assert_eq!((got, waited), (false, 120), "{ran:?}");
+        assert_eq!(ran.iter().filter(|line| **line == format!("linux/amd64 {image}")).count(), 5, "{ran:?}");
+        assert_eq!(ran.iter().filter(|line| line.contains("mirror.gcr.io")).count(), if mirrored { 4 } else { 0 });
+        assert!(!ran.contains(&"linux/amd64 alpine".to_string()), "{ran:?}");
+        let last = said.lines().last().unwrap();
+        assert!(last.starts_with(&format!("image.sh: no image {image} for linux/amd64: ")), "{said}");
+        assert_eq!(last.contains("mirror.gcr.io"), mirrored, "{said}");
+    }
+}
+
 /// `tested.sh` against a `gh` that gives what the API would: a job is left
 /// out only when the last run of the commit on its branch passed whole at its
 /// first attempt, and then the caches main lacks are named.

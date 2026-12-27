@@ -22,7 +22,8 @@ test-*)
     ;;
 musl-*)
     mkdir -p ~/.cargo/registry ~/.cargo/git
-    docker run --rm -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0 \
+    "$(dirname "$0")/image.sh" rust:alpine
+    docker run --rm --pull never -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0 \
         -v "$HOME/.cargo/registry:/usr/local/cargo/registry" -v "$HOME/.cargo/git:/usr/local/cargo/git" \
         rust:alpine sh -c "apk add --no-cache musl-dev zlib-dev zlib-static git curl tar &&
             (rustup show active-toolchain || rustup toolchain install) && cargo test --workspace --no-run"

@@ -9,7 +9,8 @@ tar -xzf "$dir/tondo-$arch-linux-gnu.tar.gz" -C "$dir"
 tar -xzf "$dir/tondo-$arch-linux-musl.tar.gz" -C "$dir"
 check() {
   echo "== $2 on $1"
-  docker run --rm -e HOME=/tmp -v "$dir:/built" -w /tmp "$1" sh -c "
+  "$(dirname "$0")/image.sh" "$1"
+  docker run --rm --pull never -e HOME=/tmp -v "$dir:/built" -w /tmp "$1" sh -c "
     set -e
     tondo=/built/tondo-$arch-linux-$2/bin/tondo
     \$tondo version
