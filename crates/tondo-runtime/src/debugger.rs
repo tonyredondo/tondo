@@ -1275,11 +1275,17 @@ fn bindings_at(all: &[Function], at: BTreeSet<usize>) -> Vec<(String, String)> {
     out
 }
 
+/// The conditions that a patch brings for the code that runs already: each
+/// breakpoint, and what `Breakpoint::compiled` takes.
+pub(crate) type Older = Vec<(u32, (u64, Vec<String>, Vec<usize>))>;
+
 /// Adds a patch's table: its functions after the program's, its sites
 /// after those it numbers from; the breakpoints of its lines mark it too,
-/// with the conditions the patch brings for them.
-pub(crate) fn add_table(added: Added, given: Vec<Given>) {
-    let Some(lock) = TABLE.get() else { return };
+/// with the conditions the patch brings for them. Those of the same lines in the
+/// code that runs already are for `add_older`.
+pub(crate) fn add_table(added: Added, given: Vec<Given>) -> Older {
+    let mut older = Vec::new();
+    let Some(lock) = TABLE.get() else { return older };
     let mut table = lock.write().unwrap_or_else(|e| e.into_inner());
     let mut state = state();
     let (offset, first) = (table.functions.len(), table.sites.len());
@@ -1288,8 +1294,8 @@ pub(crate) fn add_table(added: Added, given: Vec<Given>) {
         let given = given.iter().find(|given| given.breakpoint == breakpoint.id && given.code.is_some());
         if let Some((code, names)) = given.and_then(|given| given.code.clone()).filter(|_| !sites.is_empty()) {
             let types = bindings_at(&added.functions, sites.iter().map(|&s| added.sites[s].function).collect());
-            let older = table.unasked(breakpoint, &names, &types);
-            let sites = older.into_iter().chain(sites.iter().map(|&site| first + site)).collect();
+            older.push((breakpoint.id, (code, names.clone(), table.unasked(breakpoint, &names, &types))));
+            let sites = sites.iter().map(|&site| first + site).collect();
             breakpoint.compiled.push((code, names, sites));
             breakpoint.failed = false;
         }
@@ -1313,6 +1319,19 @@ pub(crate) fn add_table(added: Added, given: Vec<Given>) {
         table.marked.push(AtomicBool::new(false));
     }
     remark(&table, &state);
+    older
+}
+
+/// Gives the breakpoints the conditions that `add_table` left, once every function
+/// that they may call is in: tasks pass their lines meanwhile.
+pub(crate) fn add_older(older: Older) {
+    let mut state = state();
+    for (id, compiled) in older {
+        if let Some(breakpoint) = state.breakpoints.iter_mut().find(|b| b.id == id) {
+            breakpoint.compiled.push(compiled);
+            breakpoint.failed = false;
+        }
+    }
 }
 
 /// The sites where a frame may be that gave a parameter away before it moved

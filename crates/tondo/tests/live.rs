@@ -3385,6 +3385,128 @@ fn lets_go_beside(name: &str, keeps: &str) {
     server.stop();
 }
 
+const PASSES: &str = r#"import std.console
+import std.fs
+import std.sync
+import std.time
+
+type Kept = { count: Int }
+
+fn rare(n: Int): Bool {
+    _ = fs.writeText("asked", "")
+    n < 0
+}
+
+fn work(n: Int): Int {
+    let more = n + 1
+    more
+}
+
+fn works(passed: sync.Atomic[Int]) {
+    for {
+        _ = passed.add(work(1) - 1)
+        time.sleep(time.microseconds(50))
+    }
+}
+
+fn main() {
+    let passed = sync.Atomic(0)
+    let kept = Ref(Kept { count: 300 })
+    let task = spawn works(passed)
+    for {
+        match console.readLine() {
+            some(_) => console.println("{passed.load()}")
+            none => break
+        }
+    }
+    task.cancel()
+    console.println("{kept.value.count}")
+}
+"#;
+
+/// The program runs on as a patch goes in, and is led to nothing that is not there
+/// yet: held before the patch's first function (`stalls::Point::Slot`), its tasks do
+/// not ask the condition that it brings, which calls a new one, and before each of
+/// the others, the function that it changed does not call the one that it added. A
+/// condition whose patch is refused, as a value does not convert, is asked nowhere.
+#[test]
+fn a_patch_leads_to_no_function_before_it_is_there() {
+    std::thread::scope(|all| {
+        for what in ["condition", "reload-2", "reload-3", "refused"] {
+            all.spawn(move || passes_as_a_patch_goes_in(what));
+        }
+    });
+}
+
+fn passes_as_a_patch_goes_in(what: &str) {
+    let dir = dir(&format!("live_passes_{what}"));
+    let file = dir.join("passes.to");
+    std::fs::write(&file, PASSES).unwrap();
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let hold = match what {
+        "condition" => "slot 1",
+        "reload-2" => "slot 2",
+        "reload-3" => "slot 3",
+        _ => "",
+    };
+    let environment = [
+        ("TONDO_CHECK_SCHEDULER", "1"),
+        ("TONDO_RT_STALLS_HOLD", hold),
+        ("TONDO_RT_STALLS_NOTE", notes.to_str().unwrap()),
+        ("TONDO_WORKERS", "2"),
+    ];
+    let mut program = Running::with(&dir, &["run", "passes.to", "--live"], &environment);
+    let pid = program.pid();
+    let mut goes_on = || {
+        let mut passed = || program.answer("").parse::<u32>().unwrap();
+        let before = passed();
+        common::until(&format!("the passes of the task, {what}"), || (passed() > before + 100).then_some(()));
+    };
+    goes_on();
+    let held = notes.join("slot");
+    let mut release = || {
+        common::until("the hold", || held.exists().then_some(()));
+        goes_on();
+        assert!(!dir.join("asked").exists(), "{what}");
+        std::fs::remove_file(&held).unwrap();
+    };
+    if what.starts_with("reload") {
+        edit(&file, "    let more = n + 1\n", "    let more = next(n)\n");
+        edit(&file, "fn works(", "fn next(n: Int): Int {\n    n + 1\n}\n\nfn works(");
+        let (done, said) = std::thread::scope(|both| {
+            let reloads = both.spawn(|| reload(&dir, &pid));
+            release();
+            reloads.join().unwrap()
+        });
+        assert!(done && said.contains("2 changed (work, works), 1 added (next)"), "{said}");
+    } else {
+        if what == "refused" {
+            edit(&file, "{ count: Int }", "{ count: UInt8 }");
+            edit(&file, "{ count: 300 }", "{ count: 3 }");
+        }
+        let line = PASSES.lines().position(|line| line == "    more").unwrap() + 1;
+        let mut debugger = Running::start(&dir, &["debug", "--json", &pid]);
+        writeln!(debugger.input, "break passes.to:{line} if rare(n)").unwrap();
+        debugger.input.flush().unwrap();
+        if what == "condition" {
+            release();
+        }
+        let answer = common::until("the answer to `break`", || {
+            let line = debugger.lines.recv_timeout(BUILDING).unwrap();
+            (line.contains("\"compiled\"") || line.contains("the condition: ")).then_some(line)
+        });
+        assert_eq!(answer.contains("may not fit"), what == "refused", "{answer}");
+        if what == "condition" {
+            common::until("the condition's start", || dir.join("asked").exists().then_some(()));
+        }
+        debugger.stop();
+    }
+    goes_on();
+    assert_eq!(dir.join("asked").exists(), what == "condition", "{what}");
+    program.stop();
+}
+
 const GROWS: &str = r#"import std.console
 
 type State = { count: Int }

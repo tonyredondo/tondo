@@ -451,13 +451,14 @@ fn apply(bytes: &[u8], conditions: &[&str], stays: bool) -> Result<String, Strin
 
     // The code of the breakpoints' conditions, which the patch sets a slot to,
     // or which is the same as the one there.
-    let set = |slot: u64| (0..slots).find(|&index| read(5 + index * 2) == slot).map(|index| read(6 + index * 2));
+    let mut set: Vec<(u64, u64)> = (0..slots).map(|index| (read(5 + index * 2), read(6 + index * 2))).collect();
+    let set_to = |slot: u64| set.iter().find(|(other, _)| *other == slot).map(|&(_, address)| address);
     let given = |condition: &&str| -> Option<super::debugger::Given> {
         let mut words = condition.trim_start_matches('?').split(' ');
         let breakpoint = words.next()?.parse().ok()?;
         let bindings = words.next().and_then(|hash| hash.parse().ok());
         let slot: Option<u64> = words.next().and_then(|slot| slot.parse().ok());
-        let code = slot.and_then(|slot| set(slot).or_else(|| slot_code(slot))).filter(|&code| code != 0);
+        let code = slot.and_then(|slot| set_to(slot).or_else(|| slot_code(slot))).filter(|&code| code != 0);
         Some(super::debugger::Given {
             breakpoint,
             bindings,
@@ -473,6 +474,9 @@ fn apply(bytes: &[u8], conditions: &[&str], stays: bool) -> Result<String, Strin
         return Ok(format!("{{\"asks\":[{}]}}", asks.join(",")));
     }
 
+    if set.iter().any(|&(slot, _)| slot >= info.capacity) {
+        return Err("the program has no room for more functions: start it again".into());
+    }
     for index in 0..identities {
         let (slot, address) = (read(5 + slots * 2 + index * 2), read(6 + slots * 2 + index * 2));
         if slot >= info.data_capacity {
@@ -488,18 +492,17 @@ fn apply(bytes: &[u8], conditions: &[&str], stays: bool) -> Result<String, Strin
     }
     FIRST_SITES.lock().unwrap_or_else(|e| e.into_inner()).push(sites as usize);
     // The conditions with it, before any slot leads to the new code: no task
-    // passes its lines without them.
-    if let Some(added) = added {
-        super::debugger::add_table(added, given);
-    }
+    // passes its lines without them. Those for the code that runs already come
+    // once the patch is in, as they may call any function of it.
+    let older = added.map(|added| super::debugger::add_table(added, given)).unwrap_or_default();
     let slot_at =
         |slot: u64| unsafe { (info.slots.add(slot as usize) as *const AtomicU64).as_ref() }.expect("the image's slots");
+    // The program may run meanwhile: the functions that it does not have yet go
+    // first, as nothing calls them before one that it has changes.
+    set.sort_by_key(|&(slot, _)| slot_at(slot).load(Ordering::Acquire) != 0);
     let mut before = Vec::new();
-    for index in 0..slots {
-        let (slot, address) = (read(5 + index * 2), read(6 + index * 2));
-        if slot >= info.capacity {
-            return Err("the program has no room for more functions: start it again".into());
-        }
+    for (slot, address) in set {
+        super::tasks::stalls::here(super::tasks::stalls::Point::Slot);
         before.push((slot, slot_at(slot).swap(address, Ordering::AcqRel)));
         USED.fetch_max(slot + 1, Ordering::AcqRel);
     }
@@ -555,6 +558,7 @@ fn apply(bytes: &[u8], conditions: &[&str], stays: bool) -> Result<String, Strin
             .load(Ordering::Acquire);
     }
     super::debugger::gave(&gone);
+    super::debugger::add_older(older);
     let moving = moves.len();
     TOLD.lock().unwrap_or_else(|e| e.into_inner()).clear();
     *MOVES.write().unwrap_or_else(|e| e.into_inner()) = moves;

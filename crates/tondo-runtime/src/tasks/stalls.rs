@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Twenty-nine places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Thirty places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -32,8 +32,9 @@
 //! deletes the socket of the tools, a task that starts a process, before the
 //! list of them has it, the main thread, once the program's socket is open,
 //! before anything of the program runs, a task whose read or write found
-//! that it has to wait, before it asks what it waits for, and the first that
-//! needs the runtime of the host's futures, before it builds it.
+//! that it has to wait, before it asks what it waits for, the first that
+//! needs the runtime of the host's futures, before it builds it, and a patch,
+//! before each function that it leads the program to.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -180,10 +181,13 @@ pub(crate) enum Point {
     /// it, which takes time: a cancel may come meanwhile, which a task must see
     /// before it takes a connection or a datagram (`io::bring`).
     Build,
+    /// A patch, before each slot that it sets: the program's tasks run meanwhile, some
+    /// of them the functions that it set already (`live::apply`).
+    Slot,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 29] = [
+const POINTS: [Point; 30] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -213,6 +217,7 @@ const POINTS: [Point; 29] = [
     Point::Listened,
     Point::Tried,
     Point::Build,
+    Point::Slot,
 ];
 
 impl Point {
@@ -232,8 +237,8 @@ impl Point {
     /// a file seldom, a collection finds a join seldom, a reload converts
     /// values seldom, a tool asks for a dump or brings a patch seldom, a file writes
     /// out what it gathered or a process starts now and then, a program opens its
-    /// socket, builds the runtime of the host's futures and ends once, and a
-    /// read or a write waits now and then.
+    /// socket, builds the runtime of the host's futures and ends once, a
+    /// read or a write waits now and then, and a patch sets a few functions.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -265,6 +270,7 @@ impl Point {
             Point::Listened => 4,
             Point::Tried => 8,
             Point::Build => 4,
+            Point::Slot => 8,
         }
     }
 
@@ -300,6 +306,7 @@ impl Point {
             Point::Listened => "listened",
             Point::Tried => "tried",
             Point::Build => "build",
+            Point::Slot => "slot",
         }
     }
 }
