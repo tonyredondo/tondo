@@ -47,6 +47,9 @@ fn main() -> ExitCode {
         const SIGPIPE: i32 = 13;
         const SIG_DFL: usize = 0;
         unsafe { signal(SIGPIPE, SIG_DFL) };
+        // Ignored by whoever started `tondo`, it would leave it with no status
+        // of the programs it runs.
+        unsafe { signal(libc::SIGCHLD, SIG_DFL) };
     }
     let _temporaries = driver::Temporaries;
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();

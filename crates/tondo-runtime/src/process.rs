@@ -1135,6 +1135,20 @@ fn unreaped(pid: u32, options: i32) -> std::io::Result<Option<ExitStatus>> {
     Ok((which != 0).then(|| ExitStatus::from_raw(status)))
 }
 
+/// A program started with `SIGCHLD` ignored, which goes through `exec`, has the
+/// system reap its children with no status for it: the signal does what it does
+/// by default from here on, as in what the program starts. An executable's own,
+/// as the signals of a library's host are the host's.
+#[cfg(tondo_staticlib)]
+pub(crate) fn children_are_waited_for() {
+    unsafe {
+        let mut now: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut now) == 0 && now.sa_sigaction == libc::SIG_IGN {
+            libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+        }
+    }
+}
+
 /// A descriptor that becomes readable when the child `pid` ends, where a
 /// run is recorded: a pidfd, or a kqueue that has only that event; none
 /// when the child ended already.

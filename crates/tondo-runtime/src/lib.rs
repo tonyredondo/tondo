@@ -266,6 +266,7 @@ pub unsafe extern "C" fn tondo_rt_main(
     unsafe { env::keep_arguments(argc, argv) };
     tasks::EXPORTS.store(exports, Ordering::Relaxed);
     config::config();
+    process::children_are_waited_for();
     tasks::started_with();
     regions::checked::start();
     heap::checked::start();

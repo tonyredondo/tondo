@@ -6954,6 +6954,55 @@ test starts {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
 }
 
+/// Whoever starts `tondo`, or a program of Tondo's, may ignore `SIGCHLD`, which
+/// goes through `exec` and has the system give no status of a child: both hear
+/// how theirs ended, and what they start does not ignore it.
+#[cfg(unix)]
+#[test]
+fn a_program_started_with_sigchld_ignored_hears_how_its_children_ended() {
+    let ignoring = |program: &mut std::process::Command| unsafe {
+        std::os::unix::process::CommandExt::pre_exec(program, || {
+            libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            Ok(())
+        });
+    };
+    let dir = project("test-sigchld", "test oneIsOne {\n    assert(1 == 1)\n}\n");
+    let program = "import std.console
+import std.fs
+import std.process
+
+fn main(): !process.ProcessError {
+    let both = (process.command(\"echo\", \"hello\") | process.command(\"cat\")).output()?
+    console.println(\"{both.text()?.trim()} {both.statuses.all(stage => stage.success)}\")
+    if fs.exists(\"/proc/self/status\") {
+        console.println(process.shell(\"grep SigIgn /proc/self/status\").text()?)
+    }
+}
+";
+    std::fs::write(dir.join("children.to"), program).unwrap();
+    let mut tests = common::command(env!("CARGO_BIN_EXE_tondo"));
+    tests.arg("test").current_dir(&dir);
+    ignoring(&mut tests);
+    let tests = tests.output().unwrap();
+    let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let build = build.args(["build", "children.to", "-o", "children"]).current_dir(&dir).output().unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let mut children = common::command(dir.join("children"));
+    ignoring(&mut children);
+    let children = children.output().unwrap();
+    let said = String::from_utf8_lossy(&children.stdout);
+    let mut lines = said.lines();
+    let heard = lines.next() == Some("hello true");
+    let ignored = lines.next().map(|line| u64::from_str_radix(line.trim_start_matches("SigIgn:").trim(), 16).unwrap());
+    let passed_on = ignored.is_some_and(|ignored| ignored & (1 << (libc::SIGCHLD - 1)) != 0);
+    let tested = String::from_utf8_lossy(&tests.stdout);
+    assert!(
+        tests.status.success() && heard && !passed_on,
+        "tondo test:\n{tested}\nthe program:\n{said}{}",
+        String::from_utf8_lossy(&children.stderr)
+    );
+}
+
 /// A program that a test leaves running, and that has its output, does not
 /// hold the run: not one that says nothing, nor one that writes for ever. The
 /// test keeps its result, and what the program writes goes to no other.
