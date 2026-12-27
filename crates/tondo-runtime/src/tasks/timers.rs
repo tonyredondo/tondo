@@ -116,13 +116,14 @@ pub(super) fn no_timers(queue: &mut Queue) {
     STALE.store(0, Ordering::Relaxed);
 }
 
-/// A timer of a virtual clock that ended, `left` before its time: the host's
-/// clock has it from here on, if its wait goes on. That wait was told that its
-/// timer is no queue's, so it notes none if it ends another way, and the count
-/// of the stale ones is short by one, which only delays a look at them.
+/// A timer that the host's clock has from here on, if its wait goes on, whatever the
+/// clock of the task that runs: one of a virtual clock that ended, `left` before its
+/// time, or of a limit that C held as the program ends (`free_from_c`). That wait was
+/// told that its timer is no queue's, so it notes none if it ends another way, and the
+/// count of the stale ones is short by one, which only delays a look at them.
 pub(crate) fn goes_on(left: Duration, wait: Arc<Wait>, index: usize) {
     if wait.index() == NONE {
-        let _ = add_timer(left, wait, index);
+        set_timer(left, wait, index);
     }
 }
 
@@ -138,6 +139,12 @@ pub(super) fn add_timer(delay: Duration, wait: Arc<Wait>, index: usize) -> bool 
     if crate::clock::add_timer(delay.as_nanos() as u64, &wait, index) {
         return false;
     }
+    set_timer(delay, wait, index);
+    true
+}
+
+/// The same on the host's clock, in the queue.
+fn set_timer(delay: Duration, wait: Arc<Wait>, index: usize) {
     takes_time();
     let mut queue = queue();
     queue.sequence += 1;
@@ -145,5 +152,30 @@ pub(super) fn add_timer(delay: Duration, wait: Arc<Wait>, index: usize) -> bool 
     queue.timers.push(Timer { at: clock_now() + delay, sequence, wait, index });
     // An idle worker recomputes how long to sleep.
     wake_one(queue);
-    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A task under a virtual clock ends the program, and the limit that C held in
+    /// another is of the host's: its timer goes in the queue and not on that clock,
+    /// which jumps to it as soon as its own tasks wait.
+    unsafe extern "C" fn sets_one_beside_a_virtual_clock() -> i32 {
+        let clock = crate::clock::tondo_rt_clock_begin(std::ptr::null());
+        let (wait, hour) = (Wait::new(), Duration::from_secs(3600));
+        goes_on(hour, wait.clone(), DEADLINE);
+        let queued = queue().timers.iter().any(|timer| Arc::ptr_eq(&timer.wait, &wait));
+        assert!(!add_timer(hour, Wait::new(), DEADLINE), "the task has no virtual clock");
+        crate::clock::tondo_rt_clock_end();
+        unsafe { crate::clock::tondo_rt_clock_release(clock) };
+        i32::from(!queued)
+    }
+
+    #[test]
+    fn a_timer_that_goes_on_is_the_hosts() {
+        if crate::passes_alone("tasks::timers::tests::a_timer_that_goes_on_is_the_hosts", None) {
+            assert_eq!(run_main(sets_one_beside_a_virtual_clock), 0, "it went to the virtual clock");
+        }
+    }
 }
