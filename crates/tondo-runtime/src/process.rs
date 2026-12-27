@@ -14,8 +14,8 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::process::{Child, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -280,9 +280,15 @@ struct Running {
 /// not for their pipes, which what they started may keep open. The job alone
 /// reaps a stage, and `done` and the waits change under `waiting`'s lock: a
 /// task that finds the stages not reaped is in the list before the job takes it.
+///
+/// The first stage of a group is not reaped as it ends, but when the last that
+/// may signal the group lets go of this: the group's number is its, and no other
+/// program's while it is not reaped, whether or not a member lives.
 #[derive(Default)]
 struct Reaped {
     stages: AtomicUsize,
+    /// The first stage of a group, once it ended; 0 before, and without a group.
+    leader: AtomicU32,
     done: AtomicBool,
     waiting: Mutex<Vec<Arc<Wait>>>,
 }
@@ -319,6 +325,19 @@ impl Reaped {
             waiting.push(wait.clone());
         }
         wait.block_fully();
+    }
+}
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let leader = *self.leader.get_mut() as i32;
+        if leader != 0 {
+            // It ended, unless C reaped it, as a handler of `SIGCHLD` that reaps
+            // every child does, and the number is another child's by now: that one
+            // is not waited for. If it ended too, it is reaped here, as nothing the
+            // system says tells it from the first.
+            unsafe { libc::waitpid(leader, std::ptr::null_mut(), libc::WNOHANG) };
+        }
     }
 }
 
@@ -868,7 +887,7 @@ fn started_by_path_cstr(nul_path: &[u8]) -> Option<PathBuf> {
 
 /// The children of processes that started and were not reaped, which the end of
 /// the program ends, each with its group; and the first of a group until what
-/// waits for it all is done, as its number is no other's while a member lives.
+/// waits for it all is done, as it is not reaped before.
 pub(crate) static LIVE: Mutex<Vec<(u32, Option<u32>)>> = Mutex::new(Vec::new());
 
 /// How many processes the program started are running, unless their lock does
@@ -879,8 +898,8 @@ pub(crate) fn running(until: Option<std::time::Instant>) -> Option<usize> {
 
 /// Ends the processes: at once, or with `grace`, `SIGTERM` first and then
 /// `SIGKILL` when it passes, as `docker stop` does. The group gets them
-/// whenever there is one, as its id names no other while a member lives, and
-/// each stage only while it is not reaped.
+/// whenever there is one, as `reaped` keeps its number, and each stage only
+/// while it is not reaped.
 fn stop_all(all: &[u32], group: Option<u32>, grace: Option<std::time::Duration>, reaped: &Arc<Reaped>) {
     let pids = reaped.left(all);
     let Some(grace) = grace else { return kill_all(pids, group) };
@@ -1036,11 +1055,14 @@ fn finish(running: &mut Running) -> Vec<(i64, bool)> {
         .children
         .iter_mut()
         .map(|child| {
-            let status = exited(child, &stop);
+            let (pid, leads) = (child.id(), running.group == Some(child.id()));
+            let status = exited(child, leads, &stop);
+            if leads && status.is_ok() {
+                running.reaped.leader.store(pid, Ordering::Relaxed);
+            }
             running.reaped.stages.fetch_add(1, Ordering::Release);
             // At once: its number may be another process's from here on, and the
             // output of the stages may take long to end.
-            let (pid, leads) = (child.id(), running.group == Some(child.id()));
             LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|&(live, _)| live != pid || leads);
             match status {
                 Ok(status) => match (status.code(), status.signal()) {
@@ -1068,9 +1090,15 @@ fn finish(running: &mut Running) -> Vec<(i64, bool)> {
 /// runtime meanwhile, which polls the child's pidfd: what drains the
 /// child's pipes runs there. A task cancelled meanwhile `stop`s the child,
 /// as `host_cancellable` does elsewhere, and the worker goes on driving
-/// what ends it after its grace.
-fn exited(child: &mut Child, stop: &dyn Fn()) -> std::io::Result<std::process::ExitStatus> {
-    let (Some(runtime), Some(fd)) = (recorded(), pidfd(child.id())) else { return child.wait() };
+/// what ends it after its grace. The one that `leads` a group is left for
+/// `Reaped` to reap.
+fn exited(child: &mut Child, leads: bool, stop: &dyn Fn()) -> std::io::Result<ExitStatus> {
+    let pid = child.id();
+    let mut wait = || match leads {
+        true => unreaped(pid, 0).map(|status| status.expect("it waited")),
+        false => child.wait(),
+    };
+    let (Some(runtime), Some(fd)) = (recorded(), pidfd(pid)) else { return wait() };
     let waited = super::http::wait(async move {
         let interest = tokio::io::Interest::READABLE;
         // The pidfd, open until the wait ends.
@@ -1079,16 +1107,32 @@ fn exited(child: &mut Child, stop: &dyn Fn()) -> std::io::Result<std::process::E
         }
     });
     if waited.is_some() {
-        return child.wait();
+        return wait();
     }
     stop();
     loop {
-        if let Some(status) = child.try_wait()? {
+        if let Some(status) = if leads { unreaped(pid, libc::WNOHANG)? } else { child.try_wait()? } {
             return Ok(status);
         }
         super::http::drive(runtime, false, None);
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+}
+
+/// The status of the child `pid` once it ended, which stays to be reaped; none
+/// with `WNOHANG` while it runs.
+fn unreaped(pid: u32, options: i32) -> std::io::Result<Option<ExitStatus>> {
+    let mut ended: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    while unsafe { libc::waitid(libc::P_PID, pid, &mut ended, libc::WEXITED | libc::WNOWAIT | options) } < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() != ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    let (which, status) = unsafe { (ended.si_pid(), ended.si_status()) };
+    // As `wait` gives it: a code in the second byte, or a signal in the first.
+    let status = if ended.si_code == libc::CLD_EXITED { (status & 0xff) << 8 } else { status };
+    Ok((which != 0).then(|| ExitStatus::from_raw(status)))
 }
 
 /// A descriptor that becomes readable when the child `pid` ends, where a
@@ -2193,6 +2237,59 @@ mod tests {
         assert_eq!(waits.join().unwrap(), [(0, true), (137, false)]);
         assert_eq!(named, ends.pids[1..]);
         assert!(ends.reaped.left(&ends.pids).is_empty());
+    }
+
+    /// A group's number stays its own, though no member lives, while what stops
+    /// it may still signal it, and no longer.
+    #[test]
+    fn a_groups_number_is_kept_while_it_may_be_signalled() {
+        let stage = Stage {
+            program: "sleep".into(),
+            arguments: vec!["1000".into()],
+            directory: None,
+            clear_env: false,
+            env: Vec::new(),
+            stdin: None,
+            stdout: None,
+            stderr: None,
+            merge: false,
+            group: true,
+            grace: Some(std::time::Duration::from_millis(20)),
+            invoked: None,
+        };
+        let plan = plan(vec![stage]);
+        let mut running = spawn(plan_ref(plan), Defaults::Quiet).unwrap();
+        unsafe { tondo_rt_process_plan_release(plan) };
+        let ends = Stop::of(&running);
+        let group = ends.group.unwrap() as i32;
+        // macOS says it may not signal a group whose members all ended.
+        let free = || {
+            let sent = unsafe { kill(-group, 0) };
+            sent < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        };
+        ends.now();
+        assert_eq!(finish(&mut running), [(143, false)]);
+        drop(running);
+        assert!(!free(), "the group's number is another's to take");
+        drop(ends);
+        // The kill at the end of the grace is the last that may signal it.
+        while !free() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// C may reap the first stage of a group itself, and its number be another
+    /// child's before the run lets go of it: that child is not waited for.
+    #[test]
+    fn a_groups_end_waits_for_no_other_child() {
+        let mut other = std::process::Command::new("sleep").arg("20").spawn().unwrap();
+        let group = Reaped::default();
+        group.leader.store(other.id(), Ordering::Relaxed);
+        drop(group);
+        let runs = other.try_wait();
+        let _ = other.kill();
+        let _ = other.wait();
+        assert!(matches!(runs, Ok(None)), "{runs:?}");
     }
 
     const ENVIRONMENT_TEST: &[&str] = &[
