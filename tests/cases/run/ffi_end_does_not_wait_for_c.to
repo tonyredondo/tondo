@@ -94,7 +94,7 @@ fn ends(way: String): !process.ProcessError {
         "returns" | "limited" => job.detach()
         "panics" => panic("main's")
         _ => {
-            _ = process.command("kill", "-TERM", "{env.processId()}").output()?
+            process.signal(env.processId(), process.Signal.Terminate)?
             time.sleep(time.hours(1))
         }
     }
