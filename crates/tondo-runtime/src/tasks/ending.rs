@@ -116,7 +116,10 @@ pub(super) fn begun() -> bool {
 }
 
 /// The end began: what C held until now ends or has its time. A task that starts to
-/// wait after this sees that it did.
+/// wait after this sees that it did. Never inlined, for the test that leaves it apart by
+/// its name (`shared_state` of the compiler's `thread_locals`).
+#[cold]
+#[inline(never)]
 pub(super) fn frees_from_c(all: &All) {
     for task in all.in_start_order() {
         unsafe { free_from_c(task) };

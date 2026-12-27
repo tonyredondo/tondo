@@ -205,8 +205,10 @@ fn each_function_says_what_tasks_share_in_it() {
 fn says_what_is_shared(target: &str, runtime: &[u8]) {
     let (isa, _, functions, _) = read(runtime).unwrap();
     let mut callees = callees(isa, &functions);
-    // A panic's way out and a wait of its own touch what they need.
-    for apart in ["panics::record", "tasks::ending::end_all", "tasks::orders::task_touched"] {
+    // A panic's way out and a wait of its own touch what they need, and so does the
+    // program's end, which gives what C held its cancel or its time.
+    let ends = ["tasks::ending::end_all", "tasks::ending::frees_from_c"];
+    for apart in ["panics::record", "tasks::orders::task_touched"].into_iter().chain(ends) {
         let apart = format!("tondo_runtime::{apart}");
         assert!(callees.keys().any(|f| shown(f) == apart), "the runtime of {target} has no `{apart}`");
         callees.retain(|f, _| shown(f) != apart);
