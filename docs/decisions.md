@@ -22281,6 +22281,12 @@ for its type, as those of `Decode` are.
   language compares which it is.
 - To give tuples and unions a `Reflect` was not taken: it would change what a program
   sees of them, and 27.10 says that they are carried as they are.
+- `model.Bag` stays as it was, and `docs/pending.md` says what it gets wrong. To order
+  its items by all their parts, and by their texts where those tie, was tried: it
+  mended a tuple and a set, and broke two that only the `Display` of a value inside
+  them tells apart, and two that are equal with a `0.0` and a `-0.0` in a tuple.
+  What a value writes, whole or by parts, may order it and does not say which are
+  the same; `model_bag_told.to` holds what is right today.
 
 ## A held panic ends with the process that started the program
 

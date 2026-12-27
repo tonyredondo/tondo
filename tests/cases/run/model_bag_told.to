@@ -1,0 +1,76 @@
+// The same items make the same `model.Bag` however they came, where what tells
+// two apart is a value inside them that only its own `Display` writes, and
+// where two that are equal write their parts differently.
+import std.console
+import std.model
+
+/// Not `Copy`, as it holds a `Sender`: reflection gives nothing of it.
+pub type Held = {
+    id: Int
+    tx: Sender[Int]
+}
+
+pub type Room = {
+    held: Ref[Held]
+}
+
+impl Display for Room {
+    fn display(self): String {
+        "room [{self.held.value.id}]"
+    }
+}
+
+/// Its text hides the room.
+pub type Guest = {
+    n: Int
+    @secret
+    room: Room
+}
+
+/// Its text leaves the rooms out.
+pub type Floor = {
+    n: Int
+    rooms: Array[Room]
+}
+
+impl Display for Floor {
+    fn display(self): String {
+        "floor {self.n}"
+    }
+}
+
+/// Its text leaves the place out. `0.0` and `-0.0` are equal.
+pub type Point = {
+    n: Int
+    at: (Float, Int)
+}
+
+impl Display for Point {
+    fn display(self): String {
+        "point {self.n}"
+    }
+}
+
+fn room(id: Int): Room {
+    let (tx, _) = channel[Int](1)
+    Room { held: Ref(Held { id, tx }) }
+}
+
+fn main() {
+    let (one, two) = (room(1), room(2))
+    console.println("room {model.Bag([one, two]) == model.Bag([two, one])}")
+    let (guest, other) = (Guest { n: 1, room: one }, Guest { n: 1, room: two })
+    console.println("secret {model.Bag([guest, other]) == model.Bag([other, guest])}")
+    let (low, high) = (Floor { n: 1, rooms: [one] }, Floor { n: 1, rooms: [two] })
+    console.println("inside {model.Bag([low, high]) == model.Bag([high, low])}")
+    let (zero, minus) = (Point { n: 1, at: (0.0, 1) }, Point { n: 1, at: (-0.0, 1) })
+    let below = Point { n: 1, at: (-5.0, 1) }
+    console.println("zero {zero == minus} {model.Bag([zero, below]) == model.Bag([minus, below])}")
+    console.println("apart {model.Bag([guest, guest]) == model.Bag([guest, other])}")
+}
+
+// expect-stdout: room true
+// expect-stdout: secret true
+// expect-stdout: inside true
+// expect-stdout: zero true true
+// expect-stdout: apart false
