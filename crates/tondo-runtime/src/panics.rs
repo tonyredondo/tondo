@@ -2172,9 +2172,9 @@ mod tests {
         let task = tasks::a_task_in_no_place();
         LIVE_OBJECTS.made();
         assert_eq!(left_alive(Duration::ZERO), Some(Left::Unknown(1, "a task")));
-        // Time is what is under test: longer than the second that a task had, and
-        // the one that what is alive had after it.
         let ends = std::thread::spawn(move || {
+            // Time is what is under test: longer than the second that a task had,
+            // and the one that what is alive had after it.
             std::thread::sleep(Duration::from_millis(2500));
             LIVE_OBJECTS.gone();
             tasks::it_ended(task);

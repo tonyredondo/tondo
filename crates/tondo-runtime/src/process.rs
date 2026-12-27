@@ -2220,6 +2220,14 @@ mod tests {
         assert_eq!(sent, [7]);
     }
 
+    fn until(what: &str, came: impl Fn() -> bool) {
+        let since = std::time::Instant::now();
+        while !came() {
+            assert!(since.elapsed() < std::time::Duration::from_secs(60), "{what}");
+            std::thread::yield_now();
+        }
+    }
+
     /// A stop names no stage that was reaped, while a later one goes on: its id
     /// may be another process's by then.
     #[test]
@@ -2244,9 +2252,7 @@ mod tests {
         let ends = Stop::of(&running);
         let waits = std::thread::spawn(move || finish(&mut running));
         // The job takes a stage out of the list once it reaped it.
-        while LIVE.lock().unwrap().iter().any(|&(pid, _)| pid == ends.pids[0]) {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        until("the first stage to be reaped", || !LIVE.lock().unwrap().iter().any(|&(pid, _)| pid == ends.pids[0]));
         let named = ends.reaped.left(&ends.pids).to_vec();
         ends.now();
         assert_eq!(waits.join().unwrap(), [(0, true), (137, false)]);
@@ -2288,9 +2294,7 @@ mod tests {
         assert!(!free(), "the group's number is another's to take");
         drop(ends);
         // The kill at the end of the grace is the last that may signal it.
-        while !free() {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        until("the group to be let go of", free);
     }
 
     /// C may reap the first stage of a group itself, and its number be another
