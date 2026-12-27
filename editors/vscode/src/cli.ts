@@ -2,6 +2,7 @@
 
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { temporaryFile } from './binary';
 import { start } from './process';
 import { Place, place, programOf } from './report';
 
@@ -80,4 +81,14 @@ export async function placeOf(file: string): Promise<Place> {
 /** What to build to run or debug a file: its project, or the file. */
 export async function programFor(file: string): Promise<{ program: string; cwd: string }> {
   return programOf(await placeOf(file), file);
+}
+
+/** As `temporaryFile`, for a command: where there can be none it says why. */
+export async function temporary(name: string): Promise<string | undefined> {
+  try {
+    return await temporaryFile(name);
+  } catch (error) {
+    void vscode.window.showErrorMessage((error as Error).message);
+    return undefined;
+  }
 }

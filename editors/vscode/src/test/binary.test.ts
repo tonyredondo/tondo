@@ -84,3 +84,66 @@ test('a file for a while is in a directory of the window alone, which goes with 
   assert.notEqual(path.dirname(await temporaryFile('dump.json')), dir);
   await removeTemporaryFiles();
 });
+
+test('those who find the directory gone at once have one among them', async () => {
+  const before = path.dirname(await temporaryFile('dump.json'));
+  fs.rmSync(before, { recursive: true });
+  const files = await Promise.all([1, 2, 3, 4, 5].map(() => temporaryFile('dump.json')));
+  assert.equal(new Set(files.map((file) => path.dirname(file))).size, 1);
+  assert.equal(new Set(files).size, 5);
+  // What has its name since is not the window's, and stays.
+  const dir = path.dirname(files[0]);
+  fs.renameSync(dir, `${dir}-old`);
+  fs.mkdirSync(dir);
+  assert.notEqual(path.dirname(await temporaryFile('dump.json')), dir);
+  await removeTemporaryFiles();
+  fs.rmdirSync(dir);
+  fs.rmdirSync(`${dir}-old`);
+});
+
+test('a disk that shows another owner keeps the directory, and one that keeps none private says so', async () => {
+  const lstat = fs.lstatSync;
+  const place = scratch();
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = place;
+  let asked = 0;
+  const shows = (change: (there: fs.Stats) => void) =>
+    ((file: string, options: object) => {
+      asked += 1;
+      assert.ok(asked < 100, 'it asks without end');
+      const there = lstat(file, options) as fs.Stats | undefined;
+      if (there) {
+        change(there);
+      }
+      return there;
+    }) as typeof fs.lstatSync;
+  const stats = require('node:fs') as { lstatSync: typeof fs.lstatSync };
+  try {
+    stats.lstatSync = shows((there) => (there.uid += 1));
+    const [one, two] = [await temporaryFile('a'), await temporaryFile('b')];
+    assert.equal(path.dirname(one), path.dirname(two));
+    await removeTemporaryFiles();
+    stats.lstatSync = shows((there) => (there.mode |= 0o077));
+    await assert.rejects(temporaryFile('a'), (error: Error) => error.message.includes(place) && error.message.includes('does not keep'));
+    let inode = 0;
+    stats.lstatSync = shows((there) => (there.ino = inode += 1));
+    await assert.rejects(temporaryFile('a'), (error: Error) => error.message.includes(place) && error.message.includes('does not stay'));
+  } finally {
+    stats.lstatSync = lstat;
+    process.env.TMPDIR = before;
+    if (before === undefined) {
+      delete process.env.TMPDIR;
+    }
+  }
+  // A place that is not there.
+  process.env.TMPDIR = path.join(place, 'nowhere');
+  try {
+    await assert.rejects(temporaryFile('a'), /ENOENT.*TMPDIR/s);
+  } finally {
+    process.env.TMPDIR = before;
+    if (before === undefined) {
+      delete process.env.TMPDIR;
+    }
+  }
+  fs.rmSync(place, { recursive: true });
+});

@@ -58,34 +58,58 @@ export function isProject(dir: string): boolean {
   return ['tondo.toml', path.join('src', 'main.to'), 'main.to'].some((file) => fs.existsSync(path.join(dir, file)));
 }
 
-let made: Promise<string> | undefined;
+let made: Promise<{ dir: string; looks: string }> | undefined;
 let files = 0;
+
+/** What tells a directory from another that has its name since: no owner by
+ *  itself, as the disk of a container or of the network may show another. */
+function looks(dir: string): string | undefined {
+  const there = fs.lstatSync(dir, { throwIfNoEntry: false });
+  return there?.isDirectory() ? [there.dev, there.ino, there.uid, there.mode].join(':') : undefined;
+}
+
+async function make(place: string): Promise<{ dir: string; looks: string }> {
+  const dir = await fs.promises.mkdtemp(path.join(place, 'tondo-window-'));
+  if ((fs.lstatSync(dir).mode & 0o077) !== 0) {
+    await fs.promises.rmdir(dir);
+    throw new Error('its disk does not keep a directory to its user');
+  }
+  return { dir, looks: looks(dir) ?? '' };
+}
 
 /** Where a file goes for a while: in a directory that this window made for
  *  itself, as in the temporary one another user may have a file of its name
  *  first, or read what a dump or a trace says of a program. */
 export async function temporaryFile(name: string): Promise<string> {
-  made ??= fs.promises.mkdtemp(path.join(os.tmpdir(), 'tondo-window-'));
-  const dir = await made.catch((error: Error) => {
-    made = undefined;
-    throw error;
-  });
+  const place = os.tmpdir();
+  let why = 'a directory made there does not stay';
   // A window is open for days, and what cleans the temporary directory may
-  // take it: another user may have its name then.
-  const there = fs.lstatSync(dir, { throwIfNoEntry: false });
-  if (!there?.isDirectory() || there.uid !== (process.getuid?.() ?? there.uid)) {
-    made = undefined;
-    return temporaryFile(name);
+  // take it: another user may have its name then. Those who find it so at once
+  // have one new directory among them.
+  for (let tries = 0; tries < 3; tries += 1) {
+    const asked = (made ??= make(place));
+    try {
+      const own = await asked;
+      if (looks(own.dir) === own.looks) {
+        files += 1;
+        return path.join(own.dir, `${files}-${name}`);
+      }
+    } catch (error) {
+      why = (error as Error).message;
+      tries = 3;
+    }
+    if (made === asked) {
+      made = undefined;
+    }
   }
-  files += 1;
-  return path.join(dir, `${files}-${name}`);
+  throw new Error(`Tondo has nowhere for its temporary files in ${place}: ${why}. Start the editor with TMPDIR set to a directory of yours.`);
 }
 
 /** Takes away what `temporaryFile` gave, as the window closes. */
 export async function removeTemporaryFiles(): Promise<void> {
-  const dir = await made?.catch(() => undefined);
+  const own = await made?.catch(() => undefined);
   made = undefined;
-  if (dir) {
-    await fs.promises.rm(dir, { recursive: true, force: true });
+  if (own && looks(own.dir) === own.looks) {
+    await fs.promises.rm(own.dir, { recursive: true, force: true });
   }
 }

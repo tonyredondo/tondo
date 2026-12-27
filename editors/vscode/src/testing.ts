@@ -481,12 +481,20 @@ export function registerTesting(
         args.push('--fuzz', ...(time > 0 ? ['--fuzz-time', String(time)] : []));
       }
       const coverage = request.profile?.kind === vscode.TestRunProfileKind.Coverage;
-      const report = coverage ? await temporaryFile('coverage.json') : '';
+      // The report of the coverage, and what the benchmarks measured, as a page
+      // beside the code.
+      let [report, measured] = ['', ''];
+      try {
+        report = coverage ? await temporaryFile('coverage.json') : '';
+        measured = benchmarking ? await temporaryFile(`${path.basename(dir)}.md`) : '';
+      } catch (error) {
+        const message = new vscode.TestMessage((error as Error).message);
+        started.forEach((item) => testRun.errored(item, message));
+        continue;
+      }
       if (coverage) {
         args.push('--report', `coverage=${report}`);
       }
-      // What the benchmarks measured, as a page beside the code.
-      const measured = benchmarking ? await temporaryFile(`${path.basename(dir)}.md`) : '';
       if (benchmarking) {
         args.push('--report', `markdown=${measured}`);
       }
