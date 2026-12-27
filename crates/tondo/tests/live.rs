@@ -3582,6 +3582,7 @@ fn a_watched_program_takes_what_is_saved_beside_another_tool() {
     let before = asked();
     common::until("the next time it is asked", || (asked() > before || !cfg!(target_os = "linux")).then_some(()));
     signal(libc::SIGKILL);
+    server.built_again();
     assert_eq!(server.answer("d"), "d v5 1");
     let told = server.errors.try_iter().collect::<Vec<_>>().join("\n");
     assert!(told.contains("running it again with what changed") && !told.contains("not reloaded"), "{told}");
