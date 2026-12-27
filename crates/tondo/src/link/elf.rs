@@ -514,6 +514,7 @@ const IN_GLIBC: &[(&str, &str)] = &[
     ("__fstat64", "fstat64"),
     ("__getpid", "getpid"),
     ("__gettimeofday", "gettimeofday"),
+    ("__libc_fcntl64", "fcntl64"),
     ("__libc_fork", "fork"),
     ("__libc_msgrcv", "msgrcv"),
     ("__libc_msgsnd", "msgsnd"),
