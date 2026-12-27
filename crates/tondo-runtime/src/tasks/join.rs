@@ -1159,7 +1159,8 @@ mod tests {
         let body = crate::tondo_rt_fn_new(fails as *const u8, 0, None, None);
         unsafe {
             let join = tondo_rt_spawn(body.cast(), 1, 8, 8, Some(release), None, 0, None);
-            while unread() == 0 {
+            // The error is on the list before the result is given.
+            while unread() == 0 || !(*join).done {
                 waits::tondo_rt_sleep(1_000_000);
             }
             let taken = clear_join(join.cast()).expect("a result");
