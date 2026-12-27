@@ -913,14 +913,14 @@ fn Run.evaluate(self, scope: Scope, code: Code): __reflect.Value ! TemplateError
             }
             Op.Coalesce(skip) => {
                 let value = popped(var stack)
-                if not value.typeName().endsWith("?") {
+                if not optional(value) {
                     fail self.error(
                         scope,
                         at,
                         "`??` gives the value of an optional, and this is `{value.typeName()}`",
                     )
                 }
-                match value.elements().first() {
+                match itemsOf(value).first() {
                     some(inner) => {
                         stack.push(inner)
                         index += skip
@@ -1037,8 +1037,8 @@ fn Run.index(
         }
     }
     if kind.startsWith("Map[") {
-        for (found, value) in target.entries() {
-            if same(found, key) {
+        for (found, value) in entriesOf(target) {
+            if same(found, key) ?? false {
                 return value
             }
         }
@@ -1048,7 +1048,7 @@ fn Run.index(
     let items = if kind == "String" {
         textNative.split(target.to[String]() ?? "", "", 0).map(c => __reflect.valueOf(c))
     } else {
-        target.elements()
+        itemsOf(target)
     }
     match items.get(position) {
         some(item) => item
@@ -1060,14 +1060,141 @@ fn Run.index(
     }
 }
 
-/// Whether two values are equal: numbers by their value, others by their
-/// type and what they hold.
-fn same(left: __reflect.Value, right: __reflect.Value): Bool {
+/// The elements of a sequence, the parts of a tuple or what an optional or a
+/// union holds, also where reflection carries the value whole.
+fn itemsOf(value: __reflect.Value): Array[__reflect.Value] {
+    if value.typeInfo().kind() == __reflect.TypeKind.Opaque {
+        value.unseen().parts.map(part => part.1)
+    } else {
+        value.elements()
+    }
+}
+
+/// The entries of a map, also where reflection carries it whole.
+fn entriesOf(value: __reflect.Value): Array[(__reflect.Value, __reflect.Value)] {
+    if value.typeInfo().kind() == __reflect.TypeKind.Opaque {
+        let unseen = value.unseen()
+        unseen.keys.zip(unseen.parts.map(part => part.1))
+    } else {
+        value.entries()
+    }
+}
+
+/// Whether a value is an optional. The name of a function, a result or a union
+/// may end as one's.
+fn optional(value: __reflect.Value): Bool {
+    if not value.typeName().endsWith("?") {
+        return false
+    }
+    match value.typeInfo().kind() {
+        __reflect.TypeKind.Applied(kind) => kind == __reflect.AppliedKind.Option
+        __reflect.TypeKind.Opaque => value.unseen().name in ["some", "none"]
+        _ => false
+    }
+}
+
+/// How many optionals and unions the type of a value is, one in another.
+fn layers(value: __reflect.Value): Int {
+    let kind = value.typeName()
+    if kind.endsWith("?") or kind.contains(" | ") { value.unseen().layers } else { 0 }
+}
+
+/// Whether two values are equal, as `==` is in the language: by their type's
+/// own, a number also with one of another type, and an optional or a union also
+/// with what it holds. Or why nothing says it, of a type that has no `==`.
+fn same(left: __reflect.Value, right: __reflect.Value): Bool ! String {
+    match left.same(right) {
+        some(equal) => return equal
+        none => {}
+    }
     match (number(left), number(right)) {
-        (some(a), some(b)) => a == b
-        _ =>
-            left.typeName() == right.typeName() and
-                __shapes.identity(left) == __shapes.identity(right)
+        (some(a), some(b)) => return a == b
+        _ => {}
+    }
+    let kinds = [left.typeName(), right.typeName()]
+    let alike = left.typeInfo().id() == right.typeInfo().id()
+    // An array or a map that a template writes has values of any type.
+    let written = kinds.any(kind => kind.contains("reflect.Value"))
+    if alike and not written {
+        fail notEquatable(kinds[0])
+    }
+    // The one with more layers holds what the other is to be compared with:
+    // `none` of an `(Int?)?` is not equal to an `Int?` that is `none`.
+    let (outer, inner) = (layers(left), layers(right))
+    if outer > 0 or inner > 0 {
+        let held = if outer >= inner { itemsOf(left) } else { [left] }
+        return allSame(held, if inner >= outer { itemsOf(right) } else { [right] })?
+    }
+    if written {
+        if kinds.all(kind => kind.startsWith("Array[")) {
+            return allSame(itemsOf(left), itemsOf(right))?
+        }
+        if kinds.all(kind => kind.startsWith("Map[")) {
+            return sameEntries(entriesOf(left), entriesOf(right))?
+        }
+    }
+    if alike {
+        fail notEquatable(kinds[0])
+    }
+    false
+}
+
+fn notEquatable(kind: String): String {
+    "a `{kind}` is not `Equatable`, as it holds a function or a handle: compare its parts"
+}
+
+fn allSame(left: Array[__reflect.Value], right: Array[__reflect.Value]): Bool ! String {
+    if left.length() != right.length() {
+        return false
+    }
+    var unknown: String? = none
+    for (a, b) in left.zip(right) {
+        match same(a, b) {
+            ok(true) => {}
+            ok(false) => return false
+            err(why) => unknown = why
+        }
+    }
+    match unknown {
+        some(why) => fail why
+        none => true
+    }
+}
+
+fn sameEntries(
+    left: Array[(__reflect.Value, __reflect.Value)],
+    right: Array[(__reflect.Value, __reflect.Value)],
+): Bool ! String {
+    if left.length() != right.length() {
+        return false
+    }
+    var given: Array[__reflect.Value] = []
+    var found: Array[__reflect.Value] = []
+    for (key, value) in left {
+        match right.find(entry => same(entry.0, key) ?? false) {
+            some(entry) => {
+                given.push(value)
+                found.push(entry.1)
+            }
+            none => return false
+        }
+    }
+    allSame(given, found)?
+}
+
+/// Whether one of the values is equal to `wanted`.
+fn holds(items: Array[__reflect.Value], wanted: __reflect.Value): Bool ! String {
+    var unknown: String? = none
+    for item in items {
+        match same(item, wanted) {
+            ok(true) => return true
+            ok(false) => {}
+            err(why) => unknown = why
+        }
+    }
+    match unknown {
+        some(why) => fail why
+        none => false
     }
 }
 
@@ -1128,7 +1255,7 @@ fn Run.truth(
     }
     let hint = if kind.startsWith("Array[") or kind.startsWith("Map[") or kind == "String" {
         ": ask `not value.isEmpty()`"
-    } else if kind.endsWith("?") {
+    } else if optional(value) {
         ": open it with `{{{{ with name = value }}}}`, or ask `value.isSome()`"
     } else {
         ""
@@ -1143,14 +1270,14 @@ fn Run.condition(self, scope: Scope, code: Code): Bool ! TemplateError {
 
 /// The value an optional holds, if any.
 fn Run.opened(self, scope: Scope, value: __reflect.Value, at: Int): __reflect.Value? ! TemplateError {
-    if not value.typeName().endsWith("?") {
+    if not optional(value) {
         fail self.error(
             scope,
             at,
             "`with` opens an optional, and this is `{value.typeName()}`: write `{{{{ let name = value }}}}`",
         )
     }
-    value.elements().first()
+    itemsOf(value).first()
 }
 
 /// What each round of a `for` binds.
@@ -1166,7 +1293,7 @@ fn Run.rounds(
     // A value of JSON, YAML or TOML goes over what it holds.
     let dynamic = kind in ["json.Value", "yaml.Value", "toml.Value"]
     var rounds: Array[Array[__reflect.Value]] = []
-    if kind.startsWith("Map[") or (dynamic and not source.entries().isEmpty()) {
+    if kind.startsWith("Map[") or (dynamic and not entriesOf(source).isEmpty()) {
         if names.length() != 2 {
             fail self.error(
                 scope,
@@ -1174,7 +1301,7 @@ fn Run.rounds(
                 "a map gives its keys and values: write `{{{{ for (key, value) in map }}}}`",
             )
         }
-        for (key, value) in source.entries() {
+        for (key, value) in entriesOf(source) {
             rounds.push([key, value])
         }
         return rounds
@@ -1189,11 +1316,11 @@ fn Run.rounds(
             "a `for` goes over an array, a set, a deque, a map or a range, and this is `{kind}`",
         )
     }
-    for item in source.elements() {
+    for item in itemsOf(source) {
         if names.length() == 1 {
             rounds.push([item])
         } else {
-            let parts = item.elements()
+            let parts = itemsOf(item)
             if parts.length() != names.length() {
                 fail self.error(
                     scope,
@@ -1215,21 +1342,21 @@ fn Run.binary(
     right: __reflect.Value,
     at: Int,
 ): __reflect.Value ! TemplateError {
-    if operator == "==" {
-        return __reflect.valueOf(same(left, right))
-    }
-    if operator == "!=" {
-        return __reflect.valueOf(not same(left, right))
-    }
-    if operator == "in" {
+    if operator in ["==", "!=", "in"] {
         let kind = right.typeName()
-        if kind == "String" {
-            return __reflect.valueOf((right.to[String]() ?? "").contains(__shapes.keyText(left)))
+        let found = if operator != "in" {
+            same(left, right)
+        } else if kind == "String" {
+            ok((right.to[String]() ?? "").contains(__shapes.keyText(left)))
+        } else if kind.startsWith("Map[") {
+            holds(entriesOf(right).map(entry => entry.0), left)
+        } else {
+            holds(itemsOf(right), left)
         }
-        if kind.startsWith("Map[") {
-            return __reflect.valueOf(right.entries().any(entry => same(entry.0, left)))
+        return match found {
+            ok(equal) => __reflect.valueOf(equal != (operator == "!="))
+            err(why) => fail self.error(scope, at, why)
         }
-        return __reflect.valueOf(right.elements().any(item => same(item, left)))
     }
     let both = left.typeName() == "String" and right.typeName() == "String"
     if both and operator in ["<", "<=", ">", ">="] {
@@ -1353,11 +1480,14 @@ fn Run.method(
     let some = if kind == "String" {
         textMethod(target.to[String]() ?? "", name, args)
     } else if kind.startsWith("Array[") {
-        arrayMethod(target.elements(), name, args)
+        match arrayMethod(itemsOf(target), name, args) {
+            ok(value) => value
+            err(why) => fail self.error(scope, at, why)
+        }
     } else if kind.startsWith("Map[") {
-        mapMethod(target.entries(), name, args)
-    } else if kind.endsWith("?") {
-        optionMethod(target.elements().first(), name, args)
+        mapMethod(entriesOf(target), name, args)
+    } else if optional(target) {
+        optionMethod(itemsOf(target).first(), name, args)
     } else {
         return match target.call(name, ...args) {
             ok(value) => self.outcome(scope, value, at)?
@@ -1418,12 +1548,12 @@ fn arrayMethod(
     items: Array[__reflect.Value],
     name: String,
     args: Array[__reflect.Value],
-): __reflect.Value? {
+): __reflect.Value? ! String {
     let count = Int.parse(argument(args, 0)) ?? 0
     let result = match (name, args.length()) {
         ("length", 0) => __reflect.valueOf(items.length())
         ("isEmpty", 0) => __reflect.valueOf(items.isEmpty())
-        ("contains", 1) => __reflect.valueOf(items.any(item => same(item, args[0])))
+        ("contains", 1) => __reflect.valueOf(holds(items, args[0])?)
         ("first", 0) => __reflect.valueOf(items.first())
         ("last", 0) => __reflect.valueOf(items.last())
         ("get", 1) => __reflect.valueOf(items.get(count))
@@ -1431,7 +1561,7 @@ fn arrayMethod(
         ("drop", 1) => __reflect.valueOf(items.drop(count))
         ("reversed", 0) => __reflect.valueOf(items.reversed())
         ("join", 1) => __reflect.valueOf(items.map(item => "{item}").join(argument(args, 0)))
-        ("concat", 1) => __reflect.valueOf(items.concat(args[0].elements()))
+        ("concat", 1) => __reflect.valueOf(items.concat(itemsOf(args[0])))
         ("enumerate", 0) => {
             var pairs: Array[Array[__reflect.Value]] = []
             for index in 0..items.length() {
@@ -1452,11 +1582,11 @@ fn mapMethod(
     let result = match (name, args.length()) {
         ("length", 0) => __reflect.valueOf(entries.length())
         ("isEmpty", 0) => __reflect.valueOf(entries.isEmpty())
-        ("contains", 1) => __reflect.valueOf(entries.any(entry => same(entry.0, args[0])))
+        ("contains", 1) => __reflect.valueOf(entries.any(entry => same(entry.0, args[0]) ?? false))
         ("get", 1) => {
             var found: __reflect.Value? = none
             for (key, value) in entries {
-                if same(key, args[0]) {
+                if same(key, args[0]) ?? false {
                     found = value
                 }
             }
@@ -1518,7 +1648,7 @@ fn Run.shown(
     at: Int,
 ): String ! TemplateError {
     let kind = value.typeName()
-    if kind.endsWith("?") {
+    if optional(value) {
         fail self.error(
             scope,
             at,

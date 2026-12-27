@@ -1,0 +1,43 @@
+// A `template.Set` reads an array, a map or an optional of tuples or unions as
+// any other: reflection carries them whole.
+import std.console
+import std.template
+
+pub type Page = {
+    pairs: Array[(String, Int)]
+    mixed: Map[String, Int | String]
+    maybe: (Int, Int)?
+    missing: (Int, Int)?
+}
+
+fn main() {
+    let page = Page { pairs: [("a", 1), ("b", 2)], mixed: ["k": 1], maybe: (1, 2), missing: none }
+    var set = template.Set.text()
+    for source in [
+        r"{{ pairs.length() }} {{ pairs.isEmpty() }}",
+        r"{{ for pair in pairs }}x{{ else }}none{{ end }}",
+        r"{{ for (name, count) in pairs }}{{ name }}={{ count }};{{ end }}",
+        r"{{ pairs[1] == pairs.last() }} {{ pairs[0] == pairs[1] }}",
+        r"{{ mixed.length() }} {{ mixed.contains(key) }}",
+        r"{{ for (name, value) in mixed }}{{ name }} {{ value == 1 }}{{ end }}",
+        r"{{ mixed[key] == 1 }}",
+        r"{{ maybe.isSome() }} {{ missing.isSome() }}",
+        r"{{ with pair = maybe }}held{{ else }}none{{ end }} {{ with pair = missing }}held{{ else }}none{{ end }}",
+    ] {
+        set.add("page", "{{{{ let key = \"k\" }}}}{source}").expect("a template")
+        match set.render("page", page) {
+            ok(text) => console.println(text)
+            err(error) => console.println("{error.message}")
+        }
+    }
+}
+
+// expect-stdout: 2 false
+// expect-stdout: xx
+// expect-stdout: a=1;b=2;
+// expect-stdout: true false
+// expect-stdout: 1 true
+// expect-stdout: k true
+// expect-stdout: true
+// expect-stdout: true false
+// expect-stdout: held none

@@ -108,6 +108,8 @@ fn main(): !template.TemplateError {
 - `{{ include "summary/{kind}.html" self }}` and
   `{{ extends "{section}/baseof.html" }}` compute the name as they write. A `Set` does not know the program's types, so `Card { ... }` is
   not written in it: name the values, or build the `Card` in a function.
+- `==`, `!=`, `in` and `contains` compare as the language does, and one of a
+  type that is not `Equatable`, as one with a function, is an error.
 - A `json.Value`, `yaml.Value` or `toml.Value` reads as what it holds:
   `{{ data.title }}` is a `String`, `{{ data.count + 1 }}` an `Int`, and
   `{{ for item in data.items }}` goes over its items. A `url.Url` reads its

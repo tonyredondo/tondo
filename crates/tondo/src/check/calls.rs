@@ -2839,6 +2839,12 @@ impl<'a> Checker<'a> {
                     };
                     return Self::mk(hir::ExprKind::ArrayOp(op, vec![values]), ty, span);
                 }
+                if module == StdModule::InternalReflect && *member == "same" {
+                    let [left, right] = args else { return self.arity_error(span, 2, args.len()) };
+                    let values = vec![self.expr(cx, &left.value, None), self.expr(cx, &right.value, None)];
+                    let result = self.types.intern(TyKind::Option(Ty::BOOL));
+                    return Self::mk(hir::ExprKind::Reflect(hir::ReflectOp::Same, values[0].ty, values), result, span);
+                }
                 if module == StdModule::InternalReflect
                     && matches!(*member, "box" | "describe" | "unseen" | "part" | "broken")
                 {

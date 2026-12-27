@@ -1268,8 +1268,12 @@ pub enum ReflectOp {
     /// The first value, a call of a trait's method, or the second when the
     /// type given does not implement the trait. Only before monomorphization.
     Implemented,
+    /// Whether two values are equal by the language's `==`, or `none` when
+    /// their type is not `Equatable`. Only before monomorphization, as the
+    /// next three.
+    Same,
     /// The `reflect.Unseen` of a value: what it holds that its reflection
-    /// does not give. Only before monomorphization, as the next two.
+    /// does not give.
     Unseen,
     /// A value as a `reflect.Value`: with its type's `Reflect` if it has one,
     /// and as it is if not.

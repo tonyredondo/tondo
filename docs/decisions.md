@@ -22257,6 +22257,19 @@ parts and gave a wrong answer in silence where those hold something: `==` of a
 apart, an array of tuples was empty for it, `validate.check` passed the rules broken
 within one, and `model.Bag` made two bags of the same items in another order.
 
+`==`, `!=`, `in` and `contains` of a loaded template are now the language's, as its
+expressions are Tondo's (14.31): a `Value` asks the code of its type for its own
+`==`. What the language accepts beside that is done in the template: an optional or a
+union with what it holds, and the arrays and the maps that the template writes,
+whose values are of any type. A type that is not `Equatable`, as one with a function,
+has no `==` in the language nor in a compiled template, and is an error in a loaded
+one.
+
+Whether a type is an optional, and how many are one in another, is the compiler's to
+say. Its name does not: that of a function that gives an optional ends as one, and
+that of a result whose error is optional. Two functions were equal by it, and an
+`(Int?)?` that is `none` was equal to an `Int?` that is.
+
 A `Value` now answers what it holds that its reflection does not give, each part
 with the step a path takes to it. The compiler writes that answer for each type that
 is reflected. Only the modules of the library ask it: the public functions of

@@ -10,7 +10,7 @@ use crate::hir::{
     Program, Protocol, ReflectOp, Segment, Stmt, TraitId, TraitInfo,
 };
 use crate::source::Span;
-use crate::types::{AdtKind, CursorKind, Handle, Payload, SOME, Ty, TyKind, Types};
+use crate::types::{AdtKind, CursorKind, Handle, NONE, Payload, SOME, Ty, TyKind, Types};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The instances waiting to be made past which the last one goes first. A
@@ -254,7 +254,7 @@ fn widths(types: &mut Types) -> ([HashMap<Ty, Ty>; 2], bool) {
 
 /// The functions of `std.reflect` that `ReflectOp::Unseen` and
 /// `ReflectOp::Part` call.
-pub(crate) const UNSEEN: [&str; 10] = [
+pub(crate) const UNSEEN: [&str; 11] = [
     "reflect.kept",
     "reflect.asItIs",
     "reflect.unseenArray",
@@ -264,6 +264,7 @@ pub(crate) const UNSEEN: [&str; 10] = [
     "reflect.unseenOption",
     "reflect.unseenResult",
     "reflect.unseenRef",
+    "reflect.unseenLayers",
     "reflect.unseenParts",
 ];
 
@@ -748,8 +749,11 @@ impl<'a> Mono<'a> {
             *e = if self.implements(trait_id, ty, &[], &mut HashSet::new()) { call } else { other };
             return self.expr(e, map);
         }
-        if let ExprKind::Reflect(op @ (ReflectOp::Unseen | ReflectOp::Part | ReflectOp::Broken), ty, values) =
-            &mut e.kind
+        if let ExprKind::Reflect(
+            op @ (ReflectOp::Same | ReflectOp::Unseen | ReflectOp::Part | ReflectOp::Broken),
+            ty,
+            values,
+        ) = &mut e.kind
         {
             let (op, ty) = (*op, self.ty(*ty, map));
             let mut values = std::mem::take(values);
@@ -757,6 +761,13 @@ impl<'a> Mono<'a> {
             self.at(e.span);
             let last = values.pop().expect("a value");
             *e = match op {
+                ReflectOp::Same if self.types.is_equatable(ty) => {
+                    let left = values.pop().expect("two values");
+                    let equal = ExprKind::Binary(crate::ast::BinOp::Eq, Box::new(left), Box::new(last));
+                    let equal = Expr { kind: equal, ty: Ty::BOOL, span: e.span };
+                    Expr { kind: ExprKind::Variant(SOME, vec![(0, equal)]), ty: e.ty, span: e.span }
+                }
+                ReflectOp::Same => Expr { kind: ExprKind::Variant(NONE, Vec::new()), ty: e.ty, span: e.span },
                 ReflectOp::Part => self.part(last, ty, e.ty),
                 ReflectOp::Broken => self.broken(last, ty, e.ty),
                 _ => self.unseen(last, ty, e.ty),
@@ -1082,6 +1093,15 @@ impl<'a> Mono<'a> {
         TraitId(self.traits.iter().position(|t| t.name == "reflect.Reflect").expect("a trait of the library") as u32)
     }
 
+    /// How many optionals and unions a type is, one in another.
+    fn layers(&self, ty: Ty) -> i128 {
+        match self.types.kind(ty) {
+            TyKind::Option(held) => 1 + self.layers(*held),
+            TyKind::Union(members) => 1 + members.iter().map(|&m| self.layers(m)).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
     /// The `reflect.Unseen` of `value`, the type `result`: the parts of what
     /// has no `Reflect`, and of what has it, those it does not give. The
     /// methods its `Reflect` writes, as those derived for the program's types,
@@ -1116,7 +1136,8 @@ impl<'a> Mono<'a> {
             (TyKind::Set(t), _) => return self.helper("reflect.unseenSet", vec![*t], vec![value], result),
             (TyKind::Map(k, v), _) => return self.helper("reflect.unseenMap", vec![*k, *v], vec![value], result),
             (TyKind::Option(t), _) => {
-                return self.helper("reflect.unseenOption", vec![*t], vec![value], result);
+                let values = vec![value, mk(ExprKind::Int(self.layers(ty)), Ty::INT)];
+                return self.helper("reflect.unseenOption", vec![*t], values, result);
             }
             (TyKind::Result(t, e), _) => return self.helper("reflect.unseenResult", vec![*t, *e], vec![value], result),
             (TyKind::Tuple(types), _) => {
@@ -1152,13 +1173,18 @@ impl<'a> Mono<'a> {
         let [text, texts, parts] = types[..] else { unreachable!("`unseenParts` takes a name, steps and parts") };
         let TyKind::Array(part) = *self.types.kind(parts) else { unreachable!("the parts are an array") };
         let of = |this: &mut Self, name: String, steps: Vec<String>, held: Vec<Expr>| {
+            let layers = this.layers(ty);
             let steps = steps.into_iter().map(|step| mk(ExprKind::Str(step), text)).collect();
-            let given = vec![
+            let mut given = vec![
                 mk(ExprKind::Str(name), text),
                 mk(ExprKind::Array(steps), texts),
                 mk(ExprKind::Array(held), parts),
             ];
-            this.helper("reflect.unseenParts", Vec::new(), given, result)
+            let function = if layers == 0 { "reflect.unseenParts" } else { "reflect.unseenLayers" };
+            if layers != 0 {
+                given.push(mk(ExprKind::Int(layers), Ty::INT));
+            }
+            this.helper(function, Vec::new(), given, result)
         };
         if fields.is_empty() && variants.is_empty() {
             return of(self, String::new(), Vec::new(), Vec::new());

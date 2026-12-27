@@ -1,7 +1,6 @@
-// `==` and `in` of a `template.Set` compare what values hold. A type's own
-// text is part of it, as it may say what its other parts do not, whatever that
-// text begins with; the text that reflection writes is not, as it has the
-// elements of a set in the order they came in.
+// `==` and `in` of a `template.Set` compare all that values are made of, also a
+// `priv` field. Their text has no say: it has the elements of a set in the order
+// they came in.
 import std.console
 import std.template
 

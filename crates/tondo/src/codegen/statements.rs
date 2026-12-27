@@ -693,6 +693,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     | ReflectOp::Uncallable
                     | ReflectOp::Displayed
                     | ReflectOp::Implemented
+                    | ReflectOp::Same
                     | ReflectOp::Unseen
                     | ReflectOp::Part
                     | ReflectOp::Broken => {

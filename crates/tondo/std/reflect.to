@@ -132,6 +132,7 @@ enum Op {
     Show(Bool)
     Info
     Rules
+    Same(Value)
     Unseen
 }
 
@@ -156,6 +157,9 @@ enum Reply {
 type Unseen = {
     /// The variant, or the member of a union, by its name.
     name: String
+    /// How many optionals and unions its type is, one in another, which the
+    /// language compares with what they hold: 1 of `Int?`, 2 of `(Int?)?`.
+    layers: Int
     /// Each part, with the step a path takes to it: `[0]`, or a field.
     parts: Array[(String, Value)]
     /// The key of each part of a map.
@@ -280,8 +284,23 @@ fn dispatch[T: Reflect](box: reflectNative.Box, op: Op): Reply ! ReflectError {
         Op.Show(nested) => Reply.Text(some(value.reflectShow(nested)))
         Op.Info => Reply.Info(typeInfo[T]())
         Op.Rules => Reply.Broken(value.reflectRules())
+        Op.Same(other) => Reply.Text(equal(value, other.box))
         Op.Unseen => Reply.One(asItIs(reflectNative.unseen(value)))
     }
+}
+
+/// The answer of `equal` for two values that are.
+const Equal = "="
+
+/// `Equal` when the value of a box is a `T` equal to `value`, and an empty text
+/// when it is not; `none` for one of another type, or of one that is not
+/// `Equatable`.
+fn equal[T](value: T, other: reflectNative.Box): String? {
+    if not reflectNative.is[T](other) {
+        return none
+    }
+    let same: Bool = reflectNative.same(value, reflectNative.unbox[T](other))?
+    some(if same { Equal } else { "" })
 }
 
 /// A value of any type that implements `Reflect`, with its operations.
@@ -348,6 +367,7 @@ fn carried[T](box: reflectNative.Box, op: Op): Reply ! ReflectError {
         Op.Variant => Reply.Text(none)
         Op.Underlying => Reply.Values(none)
         Op.Rules => Reply.Broken(reflectNative.broken(reflectNative.unbox[T](box)))
+        Op.Same(other) => Reply.Text(equal(reflectNative.unbox[T](box), other.box))
         Op.Unseen => Reply.One(asItIs(reflectNative.unseen(reflectNative.unbox[T](box))))
         Op.Get(part) => fail ReflectError.noField(name, part, [])
         Op.Set(part, _) => fail ReflectError.noField(name, part, [])
@@ -366,7 +386,11 @@ fn asItIs[T](value: T): Value {
 // of another.
 
 fn unseenParts(name: String, steps: Array[String], parts: Array[Value]): Unseen {
-    Unseen { name, parts: steps.zip(parts), keys: [] }
+    Unseen { name, layers: 0, parts: steps.zip(parts), keys: [] }
+}
+
+fn unseenLayers(name: String, steps: Array[String], parts: Array[Value], layers: Int): Unseen {
+    unseenParts(name, steps, parts) with { layers }
 }
 
 fn unseenItems(items: Array[Value]): Unseen {
@@ -401,13 +425,13 @@ fn unseenMap[K: Key, V](entries: Map[K, V]): Unseen {
         keys.push(part)
         parts.push(("[{part}]", reflectNative.part(value)))
     }
-    Unseen { name: "", parts, keys }
+    Unseen { name: "", layers: 0, parts, keys }
 }
 
-fn unseenOption[T](held: T?): Unseen {
+fn unseenOption[T](held: T?, layers: Int): Unseen {
     match held {
-        some(value) => unseenParts("some", [""], [reflectNative.part(value)])
-        none => unseenParts("none", [], [])
+        some(value) => unseenLayers("some", [""], [reflectNative.part(value)], layers)
+        none => unseenLayers("none", [], [], layers)
     }
 }
 
@@ -653,6 +677,15 @@ pub fn Value.variant(self): String? {
 pub fn Value.underlying(self): Value? {
     match self.run(Op.Underlying) {
         ok(Reply.Values(some(held))) => held.first()
+        _ => none
+    }
+}
+
+/// Whether another value is equal to this one, as the language's `==` says of
+/// their type; `none` for one of another type, or of one that has no `==`.
+fn Value.same(self, other: Value): Bool? {
+    match self.run(Op.Same(other)) {
+        ok(Reply.Text(some(answer))) => answer == Equal
         _ => none
     }
 }

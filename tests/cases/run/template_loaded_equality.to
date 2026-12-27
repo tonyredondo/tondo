@@ -1,0 +1,218 @@
+// `==`, `!=`, `in` and `contains` of a `template.Set` are the language's, as in
+// a compiled template: over what reflection carries whole, as a tuple or a
+// union, over a `priv` field and a `Ref`, between an optional or a union and what
+// it holds, and with the arrays and maps that the template writes. A type that
+// is not `Equatable` has none of them, also when its name ends as an optional's.
+import std.console
+import std.template
+
+pub type Tuple = {
+    pair: (Int, String)
+    tags: Set[Int]
+}
+
+pub type Hidden = {
+    name: String
+    priv build: Int
+    priv pair: (Int, Int) = (0, 0)
+}
+
+pub type Held = {
+    count: Ref[Int]
+}
+
+pub type Number = {
+    value: Float
+}
+
+pub enum Either {
+    One((Int, Int))
+    Other { part: Int | String }
+}
+
+pub type Runs = {
+    n: Int
+    f: fn(Int): Int
+}
+
+pub type Page = {
+    tuple: Tuple
+    sameTuple: Tuple
+    otherTuple: Tuple
+    hidden: Hidden
+    sameHidden: Hidden
+    otherHidden: Hidden
+    hides: Hidden
+    held: Held
+    sameHeld: Held
+    otherHeld: Held
+    zero: Number
+    negative: Number
+    nan: Number
+    pair: (Int, String)
+    otherPair: (Int, String)
+    whole: Int | String
+    text: Int | String
+    some1: Int?
+    missing: Int?
+    outerNone: (Int?)?
+    innerNone: (Int?)?
+    list: Array[(Int, String)]
+    names: Array[String]
+    empty: Array[String]
+    ages: Map[String, Int]
+    one: Either
+    other: Either
+    big: Int
+}
+
+pub type Three = {
+    a: Runs
+    b: Runs
+    c: Runs
+    all: Array[Runs]
+}
+
+pub type Gives = {
+    f: fn(): Int?
+    g: fn(): Int?
+    all: Array[fn(): Int?]
+    held: (fn(): Int)?
+    outcome: Int ! String?
+    inner: Int?
+}
+
+fn main() {
+    let count = Ref(1)
+    let page = Page {
+        tuple: Tuple { pair: (1, "x"), tags: Set[1, 2] }
+        sameTuple: Tuple { pair: (1, "x"), tags: Set[2, 1] }
+        otherTuple: Tuple { pair: (2, "x"), tags: Set[1, 2] }
+        hidden: Hidden { name: "x", build: 1 }
+        sameHidden: Hidden { name: "x", build: 1 }
+        otherHidden: Hidden { name: "x", build: 2 }
+        hides: Hidden { name: "x", build: 1, pair: (0, 1) }
+        held: Held { count }
+        sameHeld: Held { count }
+        otherHeld: Held { count: Ref(1) }
+        zero: Number { value: 0.0 }
+        negative: Number { value: -0.0 }
+        nan: Number { value: Float.NaN }
+        pair: (1, "x")
+        otherPair: (2, "x")
+        whole: 1
+        text: "1"
+        some1: 1
+        missing: none
+        outerNone: none
+        innerNone: some(none)
+        list: [(1, "x")]
+        names: ["a"]
+        empty: []
+        ages: ["k": 1]
+        one: Either.One((1, 2))
+        other: Either.Other { part: 1 }
+        big: 9007199254740993
+    }
+    let compiled = template.text[Page](
+        r"""records {{ tuple == sameTuple }} {{ tuple == otherTuple }} {{ tuple != otherTuple }}
+priv {{ hidden == sameHidden }} {{ hidden == otherHidden }} {{ hidden == hides }}
+reference {{ held == sameHeld }} {{ held == otherHeld }}
+floats {{ zero == negative }} {{ nan == nan }}
+parts {{ pair == pair }} {{ pair == otherPair }} {{ whole == whole }} {{ whole == text }}
+held {{ whole == 1 }} {{ text == "1" }} {{ text == 1 }} {{ some1 == 1 }} {{ missing == 1 }} {{ some1 == missing }}
+nested {{ outerNone == missing }} {{ outerNone != missing }} {{ innerNone == missing }}
+written {{ names == ["a"] }} {{ names != ["b"] }} {{ empty == [] }} {{ ages == ["k": 1] }} {{ ages == ["k": 2] }}
+in {{ pair in list }} {{ otherPair in list }} {{ list.contains(pair) }} {{ hidden in [otherHidden] }} {{ "k" in ages }}
+variants {{ one == one }} {{ one == other }}
+big {{ big == 9007199254740992 }}""",
+    )
+    console.println(compiled.render(page))
+    var set = template.Set.text()
+    set
+        .add(
+            "page",
+            r"""records {{ tuple == sameTuple }} {{ tuple == otherTuple }} {{ tuple != otherTuple }}
+priv {{ hidden == sameHidden }} {{ hidden == otherHidden }} {{ hidden == hides }}
+reference {{ held == sameHeld }} {{ held == otherHeld }}
+floats {{ zero == negative }} {{ nan == nan }}
+parts {{ pair == pair }} {{ pair == otherPair }} {{ whole == whole }} {{ whole == text }}
+held {{ whole == 1 }} {{ text == "1" }} {{ text == 1 }} {{ some1 == 1 }} {{ missing == 1 }} {{ some1 == missing }}
+nested {{ outerNone == missing }} {{ outerNone != missing }} {{ innerNone == missing }}
+written {{ names == ["a"] }} {{ names != ["b"] }} {{ empty == [] }} {{ ages == ["k": 1] }} {{ ages == ["k": 2] }}
+in {{ pair in list }} {{ otherPair in list }} {{ list.contains(pair) }} {{ hidden in [otherHidden] }} {{ "k" in ages }}
+variants {{ one == one }} {{ one == other }}
+big {{ big == 9007199254740992 }}""",
+        )
+        .expect("a template")
+    match set.render("page", page) {
+        ok(text) => console.println("the loaded one says the same: {text == compiled.render(page)}")
+        err(error) => console.println("{error}")
+    }
+
+    let runs = Runs { n: 1, f: x => x }
+    let three = Three { a: runs, b: runs, c: runs with { n: 2 }, all: [runs] }
+    for source in [
+        r"{{ a == b }}",
+        r"{{ a != c }}",
+        r"{{ a in all }}",
+        r"{{ all.contains(c) }}",
+        r"{{ [a] == all }}",
+    ] {
+        set.add("three", source).expect("a template")
+        match set.render("three", three) {
+            ok(text) => console.println("{source} {text}")
+            err(error) => console.println("{source} {error.message}")
+        }
+    }
+
+    let seven = 7
+    let gives = Gives {
+        f: () => 1
+        g: () => seven
+        all: [() => 7]
+        held: () => 1
+        outcome: ok(1)
+        inner: 2
+    }
+    for source in [
+        r"{{ f == g }}",
+        r"{{ f in all }}",
+        r"{{ held == held }}",
+        r"{{ outcome == 1 }}",
+        r"{{ outcome ?? 1 }}",
+        r"{{ inner ?? 1 }}",
+        r"{{ f }}",
+    ] {
+        set.add("gives", source).expect("a template")
+        match set.render("gives", gives) {
+            ok(text) => console.println("{source} {text}")
+            err(error) => console.println("{source} {error.message}")
+        }
+    }
+}
+
+// expect-stdout: records true false true
+// expect-stdout: priv true false false
+// expect-stdout: reference true false
+// expect-stdout: floats true false
+// expect-stdout: parts true false true false
+// expect-stdout: held true true false true false false
+// expect-stdout: nested false true true
+// expect-stdout: written true true true true false
+// expect-stdout: in true false true false true
+// expect-stdout: variants true false
+// expect-stdout: big false
+// expect-stdout: the loaded one says the same: true
+// expect-stdout: {{ a == b }} a `Runs` is not `Equatable`, as it holds a function or a handle: compare its parts
+// expect-stdout: {{ a != c }} a `Runs` is not `Equatable`, as it holds a function or a handle: compare its parts
+// expect-stdout: {{ a in all }} a `Runs` is not `Equatable`, as it holds a function or a handle: compare its parts
+// expect-stdout: {{ all.contains(c) }} a `Runs` is not `Equatable`, as it holds a function or a handle: compare its parts
+// expect-stdout: {{ [a] == all }} a `Runs` is not `Equatable`, as it holds a function or a handle: compare its parts
+// expect-stdout: {{ f == g }} a `fn(): Int?` is not `Equatable`, as it holds a function or a handle: compare its parts
+// expect-stdout: {{ f in all }} a `fn(): Int?` is not `Equatable`, as it holds a function or a handle: compare its parts
+// expect-stdout: {{ held == held }} a `fn(): Int?` is not `Equatable`, as it holds a function or a handle: compare its parts
+// expect-stdout: {{ outcome == 1 }} false
+// expect-stdout: {{ outcome ?? 1 }} `??` gives the value of an optional, and this is `Int ! String?`
+// expect-stdout: {{ inner ?? 1 }} 2
+// expect-stdout: {{ f }} <fn(): Int?>
