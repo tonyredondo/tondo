@@ -283,6 +283,12 @@ fn rests() {
     }
 }
 
+/// Whether this thread is one of C's in its call's first stretch, which runs
+/// beside the one that has the turn.
+pub(crate) fn is_beside() -> bool {
+    kept().beside.get()
+}
+
 /// A thread of C calls the program, whose task runs here until it first waits.
 pub(super) fn call_begins() {
     me();

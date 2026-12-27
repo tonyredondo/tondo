@@ -23,8 +23,10 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq)]
 struct Handle(*mut ffi::sqlite3);
 
-// SAFETY: it is used under the lock of `HERE`, which it leaves before the
-// connection closes, by the one thread that runs the program and all of these.
+// SAFETY: only the thread that has the turn uses it, and only that one runs what
+// is in `HERE`, so nothing changes the connection meanwhile. It leaves `HERE`,
+// under its lock, before the connection closes or a thread that runs beside the
+// turn uses it (`beside`).
 unsafe impl Send for Handle {}
 
 /// The connections whose statements run in place.
@@ -94,6 +96,7 @@ impl Handle {
 pub(super) fn opens_here(path: &str) -> bool {
     crate::tasks::deterministic()
         && !crate::tasks::current().is_null()
+        && !beside()
         && !(path.starts_with("file:") && path.contains("cache"))
 }
 
@@ -117,6 +120,24 @@ pub(super) fn runs<R>(runs: &Runs, run: impl FnOnce() -> R) -> R {
     }
     lets_go();
     out
+}
+
+/// Whether this thread runs beside the one that has the turn, as one of C's does
+/// in its call's first stretch. Recording or replaying, one thread at a time runs
+/// the program there too, and off the turn its wait would hold the others.
+fn beside() -> bool {
+    crate::tasks::is_beside() && !crate::replay::on()
+}
+
+/// Whether this thread has the turn. A connection used beside it, which the one
+/// that has it may look at, runs on the host's threads from there on.
+pub(super) fn has_the_turn(runs: &Runs) -> bool {
+    let has = !beside();
+    if !has {
+        leaves(runs);
+        lets_go();
+    }
+    has
 }
 
 /// The connection is about to close, or to run elsewhere.
@@ -149,15 +170,18 @@ pub(super) fn waits(runs: &Runs, tries: usize) -> bool {
     // The text that runs attached such a cache, whose lock it may hold: nobody
     // else has the turn meanwhile.
     let shares = db.shares();
+    // It waits before it looks, as a thread of C's may let go between the two.
+    let wait = Wait::new();
+    locked(&WAITING).push(wait.clone());
     if !shares && locked(&HERE).iter().any(|&other| other != db && other.holds_one_of(db)) {
-        let wait = Wait::new();
-        locked(&WAITING).push(wait.clone());
         // Only `tasks/patience.rs` says that the limit came, and not a look at the
         // clock here. One more try is left.
         if !crate::tasks::blocks_until(&wait, until) {
             locked(&runs.patience_here).until = None;
         }
     } else {
+        locked(&WAITING).retain(|each| !Arc::ptr_eq(each, &wait));
+        wait.leave();
         let pause = runs.pause(pauses).min(until.saturating_duration_since(Instant::now()));
         if pause.is_zero() {
             return false;

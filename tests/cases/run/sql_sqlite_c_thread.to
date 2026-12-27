@@ -1,0 +1,146 @@
+// A thread of C writes to a file while a task of the program reads it in a
+// transaction, so the write waits for that task. In the order of a seed the
+// thread runs beside the one that has the turn until its call first waits, and
+// so its connection leaves the turn; in a recording it keeps it, as its wait
+// would hold the task that lets go of the file. The callback is below a second
+// call of C, where a call that may wait does not give way first and end that
+// stretch before SQLite is reached.
+import std.console
+import std.ffi
+import std.fs
+import std.sql
+import std.sync
+import std.tasks
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_join(thread: UInt64, result: Pointer[Pointer[ffi.Void]?]?): ffi.CInt
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+enum Way {
+    /// The write is the first that the thread does.
+    First
+    /// It reads first, and writes after a wait.
+    Later
+    /// It writes with a connection that it opens.
+    Opens
+}
+
+type Its = {
+    path: String
+    way: Way
+    db: sql.Database
+    /// One once the thread read, and two for it to write.
+    step: sync.Mutex[Int]
+    /// How often `qsort` compares is its own.
+    called: sync.Atomic[Bool]
+}
+
+fn open(path: String): sql.Database ! sql.SqlError {
+    let db = sql.open("sqlite:{path}", connections: 1)?
+    // The locks are what is tested, not what outlives a crash of the system.
+    _ = db.execute("PRAGMA synchronous = OFF")?
+    // Only a hang is that long.
+    _ = db.execute("PRAGMA busy_timeout = 600000")?
+    _ = db.execute("CREATE TABLE IF NOT EXISTS t (v INTEGER)")?
+    db
+}
+
+fn writes(its: Its): !sql.SqlError {
+    let db = if its.way == Way.Opens { open(its.path)? } else { its.db }
+    if its.way == Way.Later {
+        _ = db.queryOne[Int]("SELECT count(*) FROM t")?
+        its.step.set(1)
+        its.step.updateWhen(now => now == 2, (_) {})
+    }
+    _ = db.execute("INSERT INTO t VALUES (1)")?
+}
+
+unsafe fn compares(one: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    let its = ffi.fromContext[Its](one.cast[Pointer[ffi.Void]?]().read() ?? panic("no context"))
+    if not its.called.load() {
+        its.called.store(true)
+        match writes(its) {
+            ok(_) => {}
+            err(error) => panic("the thread's write: {error.message}")
+        }
+    }
+    0
+}
+
+unsafe fn sorts(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let two = ffi.allocate[Pointer[ffi.Void]?](2)
+    two.write(argument)
+    two.offset(1).write(argument)
+    qsort(two.cast[ffi.Void](), 2u64, 8u64, compares)
+    ffi.free(two)
+    none
+}
+
+/// Reads in a transaction until it is told to go on.
+fn reads(db: sql.Database, held: Sender[Unit], release: Receiver[Unit]): !sql.SqlError {
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.queryOne[Int]("SELECT count(*) FROM t")?
+            _ = held.send(())
+            _ = release.receive()
+        },
+    )?
+}
+
+fn round(path: String, way: Way): !sql.SqlError {
+    let (one, other) = (open(path)?, open(path)?)
+    let probe = open(path)?
+    _ = probe.execute("PRAGMA busy_timeout = 0")?
+    let step = sync.Mutex(0)
+    let (held, isHeld) = channel[Unit](1)
+    let (release, released) = channel[Unit](1)
+    unsafe {
+        let context = ffi.context(Its { path, way, db: other, step, called: sync.Atomic(false) })
+        let thread = ffi.allocate[UInt64](1)
+        if way == Way.Later {
+            _ = pthread_create(thread, none, sorts, context)
+            step.updateWhen(now => now == 1, (_) {})
+        }
+        let holder = spawn reads(one, held, released)
+        _ = isHeld.receive()
+        if way == Way.Later {
+            step.set(2)
+        } else {
+            _ = pthread_create(thread, none, sorts, context)
+        }
+        // A write that waits for its readers refuses new ones.
+        for probe.queryOne[Int]("SELECT count(*) FROM t").isOk() {
+            tasks.checkpoint()
+        }
+        _ = release.send(())
+        holder.wait()?
+        _ = pthread_join(thread.read(), none)
+        ffi.freeContext[Its](context)
+        ffi.free(thread)
+    }
+}
+
+fn main(): !(fs.FsError | sql.SqlError) {
+    let dir = fs.createTemporaryDirectory()?
+    defer {
+        _ = fs.remove(dir, recursive: true)
+    }
+    let path = "{dir}/test.db"
+    for way in [Way.First, Way.Later, Way.Opens] {
+        round(path, way)?
+    }
+    // expect-stdout: 3
+    console.println("{open(path)?.queryOne[Int]("SELECT count(*) FROM t")?}")
+}

@@ -23062,10 +23062,11 @@ and their commands fail again. A plain run looks once at whether this applies.
   tells of each connection which files it has open, attached ones too, and in which of
   them a transaction or a read is open. If none of the others has one in a file of
   this connection, the lock is another process's and the wait is in real time, on a
-  thread of the host, while the other tasks go on, with the same limit. If both have it,
-  the statement may end as busy too soon. A hard link counts as another file. A
-  connection with `PRAGMA locking_mode = EXCLUSIVE` keeps the lock with no transaction,
-  so the wait for it is real, as before.
+  thread of the host, while the other tasks go on, with the same limit. If a task has the
+  file open in a transaction or a read too, the statement may wait up to its whole limit
+  for a lock that the other process has freed already ([pending](pending.md)). A hard link
+  counts as another file. A connection with `PRAGMA locking_mode = EXCLUSIVE` keeps the
+  lock with no transaction, so the wait for it is real, as before.
 - **A connection whose cache others share stays on the host's threads**, as before,
   and its orders are not the same twice. SQLite holds the lock of the cache while it
   waits, and a task that took the turn could wait for that lock with the only thread
@@ -23073,6 +23074,10 @@ and their commands fail again. A plain run looks once at whether this applies.
   is moved from the next run on. A text that attaches it and then waits holds the turn
   for the whole time and ends as busy. SQLite does not say it of a database in memory
   that is attached, so that counts as shared.
+- **So does one that a thread of C uses** before its call first waits, as such a thread
+  runs beside the one that has the turn. The connections are opened without SQLite's own
+  lock, so what is looked at from another thread may be moved meanwhile. Not so in a
+  recording, where one thread at a time runs the program and that wait would hold it.
 - **The blocks of a query's rows** depend on no clock in an order, as in a replay.
 
 `PRAGMA busy_timeout` followed by a wait in the same text, and a cancel that comes during

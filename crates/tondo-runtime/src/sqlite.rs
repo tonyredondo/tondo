@@ -106,7 +106,7 @@ impl Runs {
 
     /// Whether the statements of the connection run in place.
     fn is_here(&self) -> bool {
-        !self.here.load(Ordering::Relaxed).is_null() && !crate::tasks::current().is_null()
+        !self.here.load(Ordering::Relaxed).is_null() && !crate::tasks::current().is_null() && orders::has_the_turn(self)
     }
 
     /// How long to wait after `tries` pauses, nothing once they were all.
