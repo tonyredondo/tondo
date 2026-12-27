@@ -1875,7 +1875,7 @@ fn waited_on(
 fn waits_again(name: &str) {
     use std::time::{Duration, Instant};
     static WAITED: Mutex<Option<((usize, u64), Instant, Duration)>> = Mutex::new(None);
-    static SAID: AtomicBool = AtomicBool::new(false);
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if here() != Here::Replay || holds() || SAID.load(Ordering::Relaxed) {
         return;
     }
