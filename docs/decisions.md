@@ -20004,12 +20004,19 @@ such posts to servers replaced one after another, 21 were served twice while a
 never opened and for one that a `GOAWAY` leaves out, and h2 does not give the
 last stream it names, so none of them goes again.
 
-gRPC's channel still takes a `GOAWAY` for a refusal. Its call has a message, and
-hyper drops the body of a request that it fails so, so the server begins the call
-and never has its message. Once the message is out, h2 fails the call with a
-`GOAWAY` only when that leaves its stream out, which is the server's word that it
-did not process it. So a call may be begun twice and not done twice, and most of
-those that go again would fail otherwise: docs/pending.md has the figures.
+gRPC's channel does take a `GOAWAY` for a refusal, as there it is one. The task
+that opens the streams of a connection and the one that reads it take turns, so
+that none is read between the opening of a stream and hyper's look after it. A
+call whose stream is open then fails with a `GOAWAY` only when that leaves its
+stream out, which is the server's word that it did not process it, and one whose
+stream did not open comes back unsent, but for the one call of a connection that
+waits for a place at its server's limit of streams, which is lost and not made
+again: docs/pending.md. Without the turns, a call that the server had begun was
+made again: never done twice, as hyper dropped the message of the first, but what
+runs before the message ran twice, and the first lost its answer. It takes no
+copy of hyper, which would have to be kept, nor a client over h2. One task for
+both would do too, and cost 3% more instructions for each message of a call that
+sends and receives by turns.
 
 Go does the same, but goes on for as long as it meets kept connections, and
 repeats a stream only when the program gives a way to read it again. Its HTTP/2

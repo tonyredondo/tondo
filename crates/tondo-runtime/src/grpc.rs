@@ -13,9 +13,9 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, StreamBody};
 use hyper::body::Frame;
 use hyper::client::conn::http2::SendRequest;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::TokioIo;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -181,19 +181,57 @@ async fn connect(
     }
 }
 
+/// The turn that the task that opens the streams of a connection and the one
+/// that reads it take to be polled. hyper looks at the connection again once
+/// it has opened a call's stream: a `GOAWAY` read in between failed a call that
+/// the server had taken as if it had refused it. The lock is held for one poll,
+/// which waits for nothing of the other task: what it wakes is queued, and no
+/// waker takes the lock.
+#[derive(Default)]
+struct Turn {
+    lock: Mutex<()>,
+    /// Set once hyper has given the task that reads, the first it does.
+    reads: OnceLock<()>,
+}
+
+/// `future`, which has the turn while it is polled.
+async fn in_turn(turn: Arc<Turn>, future: impl Future<Output = ()>) {
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|cx| {
+        let _turn = lock(&turn.lock);
+        future.as_mut().poll(cx)
+    })
+    .await
+}
+
+/// Runs what hyper has to run for a connection. What it gives after the task
+/// that reads is of the calls, and waits for no turn.
+#[derive(Clone, Default)]
+struct Runs(Arc<Turn>);
+
+impl<F: Future<Output = ()> + Send + 'static> hyper::rt::Executor<F> for Runs {
+    fn execute(&self, future: F) {
+        match self.0.reads.set(()) {
+            Ok(()) => drop(tokio::spawn(in_turn(self.0.clone(), future))),
+            Err(()) => drop(tokio::spawn(future)),
+        }
+    }
+}
+
 async fn handshake<S>(stream: S, authority: &str) -> Result<Sender, String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let (sender, connection) = hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+    let runs = Runs::default();
+    let (sender, connection) = hyper::client::conn::http2::handshake(runs.clone(), TokioIo::new(stream))
         .await
         .map_err(|error| format!("HTTP/2 with {authority} failed: {error}"))?;
     let (ends, ended) = tokio::sync::watch::channel(());
-    tokio::spawn(async move {
+    tokio::spawn(in_turn(runs.0, async move {
         // Goes after the connection, with what that held.
         let _ends = ends;
         let _ = connection.await;
-    });
+    }));
     Ok(Sender { half: sender, ended })
 }
 
@@ -1430,7 +1468,11 @@ mod tests {
 
     /// The status a call to `address` ends with.
     async fn called(address: SocketAddr, one: Option<Bytes>, stream: Option<Body>) -> i64 {
-        let channel = channel(address, Balancing::PickFirst);
+        called_on(channel(address, Balancing::PickFirst), one, stream).await
+    }
+
+    /// The status a call of `channel` ends with.
+    async fn called_on(channel: Arc<Channel>, one: Option<Bytes>, stream: Option<Body>) -> i64 {
         let prepared = Prepared { path: "/demo.Greeter/Hello".into(), headers: hyper::HeaderMap::new(), one, stream };
         let (sender, mut incoming) = mpsc::unbounded_channel();
         exchange(channel, prepared, Events { sender, ended: Arc::new(Ended::default()) }).await;
@@ -1539,6 +1581,130 @@ mod tests {
             }
         });
         assert_eq!(code, 0);
+    }
+
+    /// A call whose request waits for room that its server does not give holds
+    /// no other call of its connection.
+    #[test]
+    fn a_call_that_waits_for_room_holds_no_other() {
+        let codes = crate::http::runtime().block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+            let address = listener.local_addr().expect("an address");
+            let (took, taken) = tokio::sync::oneshot::channel();
+            let (read, reads) = tokio::sync::oneshot::channel::<()>();
+            tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.expect("a client");
+                // Each stream has room for 1 KiB, and the connection for more.
+                let mut server = h2::server::Builder::new();
+                server.initial_window_size(1 << 10).initial_connection_window_size(1 << 20);
+                let mut connection = server.handshake::<_, Bytes>(socket).await.expect("HTTP/2");
+                let mut first = Some((took, reads));
+                while let Some(Ok((request, mut respond))) = connection.accept().await {
+                    let first = first.take();
+                    tokio::spawn(async move {
+                        let mut body = request.into_body();
+                        if let Some((took, reads)) = first {
+                            took.send(()).expect("the test waits");
+                            reads.await.expect("the test tells");
+                        }
+                        while let Some(data) = body.data().await {
+                            let size = data.expect("the request's bytes").len();
+                            body.flow_control().release_capacity(size).expect("room again");
+                        }
+                        let head = hyper::Response::builder().header("grpc-status", "0").body(());
+                        respond.send_response(head.expect("a head"), true).expect("a reply");
+                    });
+                }
+            });
+            let channel = channel(address, Balancing::PickFirst);
+            let waits = tokio::spawn(called_on(channel.clone(), Some(framed(&[0; 100_000], false)), None));
+            taken.await.expect("the server takes the call");
+            let others = async {
+                let mut codes = Vec::new();
+                for _ in 0..20 {
+                    codes.push(called_on(channel.clone(), Some(framed(b"hello", false)), None).await);
+                }
+                codes
+            };
+            let mut codes = tokio::time::timeout(Duration::from_secs(60), others).await.expect("the others end");
+            assert!(!waits.is_finished(), "the first call waits for room");
+            read.send(()).expect("the server waits");
+            codes.push(waits.await.expect("no panic"));
+            codes
+        });
+        assert_eq!(codes, [0; 21]);
+    }
+
+    /// A request's empty body. hyper asks it whether it is over between its look
+    /// at the connection and its opening of the stream: there the server goes
+    /// away, and the client has a second to read that.
+    struct Held {
+        opening: std::cell::Cell<Option<tokio::sync::oneshot::Sender<()>>>,
+        read: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl hyper::body::Body for Held {
+        type Data = Bytes;
+        type Error = std::io::Error;
+
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+            std::task::Poll::Ready(None)
+        }
+
+        fn is_end_stream(&self) -> bool {
+            if let Some(opening) = self.opening.take() {
+                opening.send(()).expect("the server waits");
+                // Another thread turns the runtime meanwhile.
+                let _ = tokio::task::block_in_place(|| self.read.recv_timeout(Duration::from_secs(1)));
+            }
+            true
+        }
+    }
+
+    /// A GOAWAY that takes every stream, the first of a server that stops, may
+    /// come as a call opens its own: the call has its answer, and is not taken
+    /// for one that the server refused.
+    #[test]
+    fn a_goaway_that_comes_as_a_call_opens_its_stream_does_not_fail_it() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const SETTINGS: [u8; 9] = [0, 0, 0, 4, 0, 0, 0, 0, 0];
+        const GOAWAY: [u8; 17] = [0, 0, 8, 7, 0, 0, 0, 0, 0, 0x7f, 0xff, 0xff, 0xff, 0, 0, 0, 0];
+        const PING: [u8; 17] = [0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+        // `:status: 200`, whole, which ends the first stream.
+        const ANSWER: [u8; 10] = [0, 0, 1, 1, 5, 0, 0, 0, 1, 0x88];
+        let answer = crate::http::runtime().block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+            let address = listener.local_addr().expect("an address");
+            let (opening, opens) = tokio::sync::oneshot::channel();
+            let (reads, read) = std::sync::mpsc::channel();
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.expect("a client");
+                socket.write_all(&SETTINGS).await.expect("the client reads");
+                socket.read_exact(&mut [0; 24]).await.expect("the preface");
+                opens.await.expect("a call opens its stream");
+                socket.write_all(&[&GOAWAY[..], &PING].concat()).await.expect("the client reads");
+                let mut head = [0; 9];
+                while socket.read_exact(&mut head).await.is_ok() {
+                    let size = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+                    socket.read_exact(&mut vec![0; size as usize]).await.expect("a frame");
+                    match (head[3], head[4]) {
+                        // It has read the GOAWAY when it answers the PING.
+                        (6, 1) => drop(reads.send(())),
+                        (1, _) => socket.write_all(&ANSWER).await.expect("the client reads"),
+                        _ => {}
+                    }
+                }
+            });
+            let stream = tokio::net::TcpStream::connect(address).await.expect("a server");
+            let mut sender = handshake(stream, "the server").await.expect("HTTP/2");
+            let body = BodyExt::boxed_unsync(Held { opening: std::cell::Cell::new(Some(opening)), read });
+            let request = hyper::Request::post(format!("http://{address}/")).body(body).expect("a request");
+            sender.half.try_send_request(request).await
+        });
+        assert_eq!(answer.expect("the call's answer").status(), 200);
     }
 
     #[test]
