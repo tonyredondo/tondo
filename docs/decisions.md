@@ -23194,12 +23194,15 @@ wrong in another way.
   a block on its way out: it does now ("A panic in development is a question").
 - **A body with very many ways is judged in part, or not at all, and that is told.**
   States are told apart where ways join, up to a bound; past it they are told apart by
-  pairs of what they hold, then by each part. Past 3,000, or past the work that a body
-  may take, it is walked once more with each part told apart from the first, and if that
-  passes a bound too, the check gives up. The work is counted and not timed, so the
-  answer is the same on every machine. Such a body
-  is never taken for right: its name is in the list of `tests/snapshots/owns-cuts.txt`,
-  to which nothing is added.
+  pairs of what they hold, then by each part. Past 3,000, or 256 values in one, or the
+  work that a body may take, it is walked once more with each part told apart from the
+  first, and if that passes a bound too, the check gives up. The work is counted and not
+  timed, so the answer is the same on every machine. Such a body is never taken for
+  right: its name is in the list of `tests/snapshots/owns-cuts.txt`, to which nothing is
+  added. With many states it also forgets what one value alone holds, which is met again
+  when it is read. What two names lead to it never forgets: each would meet it as another
+  value, and what is let go of by one name would be alive by the other. So a loop that
+  moves values from one array to another, as the sort of the library, may have no answer.
 - **What was judged is kept** in `tondo-owns` of the directory cargo builds in, by a
   hash of the body, of what its callees take and of what its types are made of, under a
   hash of the check's own sources. The numbers of functions and the places in the source
