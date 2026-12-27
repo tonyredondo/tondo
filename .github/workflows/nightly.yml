@@ -210,6 +210,9 @@ jobs:
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-latest-x86_64-linux-gnu
+      - uses: ./.github/actions/judged
+        with:
+          label: x86_64-linux-gnu
       - run: cargo test -p tondo --test lsp --test observe --test cli --no-run
       - if: ${{ !cancelled() }}
         uses: ./.github/actions/runtime
@@ -244,6 +247,33 @@ jobs:
       - run: cargo test -p tondo --test cases cases
         env:
           TONDO_CASES_CHECKS: 1
+      # On main, for every branch to read: a push to it runs no test that its
+      # branch ran.
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/judged
+        with:
+          label: x86_64-linux-gnu
+          save: true
+
+  # Who owns each value of the MIR (crates/tondo/src/owns.rs), looked at after
+  # every pass, where the tests look after three: a fault that a later pass
+  # hides shows here, with the name of the pass. By an optimized `tondo` that
+  # checks what it makes, as that is some twenty times the work of the tests'.
+  owners:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: ./.github/actions/runtime
+        with:
+          label: ubuntu-latest-x86_64-linux-gnu
+      - run: >
+          cargo test --release --locked -p tondo --config profile.release.debug-assertions=true
+          --test cases --test examples -- cases projects the_examples
+        env:
+          TONDO_OWNS: passes
 
   # The models of the runtime, in every order of their steps, with TLC as
   # `std.model` checks them, and random formulas both must judge the same.
@@ -401,7 +431,8 @@ jobs:
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-latest-x86_64-linux-gnu
-      - run: cargo build --release --locked -p tondo
+      # One that checks the MIR it makes, as a debug one does.
+      - run: cargo build --release --locked -p tondo --config profile.release.debug-assertions=true
       - if: ${{ !cancelled() }}
         uses: ./.github/actions/runtime
         with:

@@ -63,6 +63,7 @@ pub mod moves;
 pub mod numbers;
 pub mod observe;
 pub mod ownership;
+pub mod owns;
 pub mod pairs;
 pub mod parallel;
 pub mod parser;

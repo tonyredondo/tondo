@@ -98,6 +98,9 @@ fn main() {
         }
     }
     let root = runtime_root(&out_dir);
+    // Where a debug build of `tondo` keeps what it judged of the MIR
+    // (`owns::looks`), beside the runtime, for every build of this directory.
+    println!("cargo:rustc-env=TONDO_OWNS_KEPT={}", root.with_file_name("tondo-owns").display());
 
     let kept = build_runtime(&runtime, &root, &target, inputs);
     std::fs::copy(kept.join(LINK_ARGS), out_dir.join("runtime-link-args.txt")).unwrap();

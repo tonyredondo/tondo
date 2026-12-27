@@ -1,0 +1,545 @@
+//! Bodies written by hand, each with a fault and beside it the same without
+//! it: a check that refused both would show nothing. `faults` has those that
+//! were met in the compiler.
+
+mod faults;
+
+use super::*;
+use crate::ast::BinOp;
+use crate::hir::FnId;
+use crate::source::Span;
+
+const SHAPES: &str = "\
+type In = { a: String, b: String }
+type Out = { part: In, c: String, n: Int }
+type Chain = { text: String, rest: Chain? }
+type Node = { name: String, parts: Array[Node] }
+
+fn given(
+    p: Out,
+    values: Array[String],
+    chain: Chain?,
+    node: Node,
+    maybe: String?,
+    link: Chain,
+    i: Int,
+    j: Int,
+    flag: Bool,
+): Int {
+    let part = p.part
+    let more = node.parts.length() + (maybe ?? (chain ?? link).text).length()
+    if flag { values.length() + part.a.length() + i + j + more } else { 0 }
+}
+
+fn main() {
+    let o = Out { part: In { a: \"a\", b: \"b\" }, c: \"c\", n: 7 }
+    let link = Chain { text: \"t\", rest: none }
+    let node = Node { name: \"n\", parts: [] }
+    let _ = given(o, [\"x\"], some(link), node, none, link, 0, 1, true)
+}
+";
+
+/// `given` of a program, whose types the bodies here use.
+fn made() -> &'static (Body, Types) {
+    static MADE: std::sync::OnceLock<(Body, Types)> = std::sync::OnceLock::new();
+    MADE.get_or_init(|| {
+        let (bodies, types) = lowered("shapes", SHAPES);
+        (bodies.into_iter().find(|body| body.name.ends_with("given")).unwrap(), types)
+    })
+}
+
+/// The MIR a program is lowered to.
+fn lowered(name: &str, source: &str) -> (Vec<Body>, Types) {
+    let dir = std::env::temp_dir().join(format!("tondo-owns-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("main.to");
+    std::fs::write(&path, source).unwrap();
+    let analysis = crate::driver::analyze(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let program = analysis.program.unwrap_or_else(|| panic!("the program of `{name}` does not compile"));
+    let bodies = crate::lower::lower(&program, false, false, None);
+    (bodies, program.types)
+}
+
+/// The names a body here has: parameters, and a local for each type.
+#[derive(Clone)]
+struct Names {
+    /// Parameters, of the type `Out` and so on.
+    p: Local,
+    values: Local,
+    chain: Local,
+    node: Local,
+    i: Local,
+    j: Local,
+    flag: Local,
+    whole: Local,
+    text: Local,
+    other: Local,
+    n: Local,
+    b: Local,
+    array: Local,
+    maybe: Local,
+    link: Local,
+    copied: Local,
+    flags: Vec<Local>,
+}
+
+/// What a body is besides its blocks: whether it owns `p`, `values`, `chain`
+/// and `node`, how many more `Bool`s it has, the statements that make a value
+/// in its region, and the calls whose result comes in it.
+#[derive(Clone, Copy, Default)]
+struct Given {
+    takes: [bool; 4],
+    flags: u32,
+    region: &'static [(u32, u32)],
+    called: &'static [(u32, u32)],
+}
+
+/// What the check says of a body of `blocks`.
+fn said_with(given: Given, blocks: impl FnOnce(&Names) -> Vec<BlockData>) -> Result<(), String> {
+    let (body, types) = made();
+    let mut body = body.clone();
+    let [p, values, chain, node, maybe, link, i, j, flag] = body.params[..] else { panic!("nine parameters") };
+    let first = body.locals.len() as u32;
+    let of = |param: Local| body.locals[param.0 as usize];
+    let (string, int) = (Ty::STRING, Ty::INT);
+    let mut locals = vec![of(p), string, string, int, Ty::BOOL, of(values), of(maybe), of(link), of(node)];
+    let flags = first + locals.len() as u32;
+    locals.resize(locals.len() + given.flags as usize, Ty::BOOL);
+    body.locals.extend(locals);
+    body.names.resize(body.locals.len(), None);
+    let mut new = (first..).map(Local);
+    let mut new = || new.next().unwrap();
+    let names = Names {
+        p,
+        values,
+        chain,
+        node,
+        i,
+        j,
+        flag,
+        whole: new(),
+        text: new(),
+        other: new(),
+        n: new(),
+        b: new(),
+        array: new(),
+        maybe: new(),
+        link: new(),
+        copied: new(),
+        flags: (flags..flags + given.flags).map(Local).collect(),
+    };
+    body.region = given.region.iter().map(|&at| (at, 0)).collect();
+    body.region_calls = given.called.iter().map(|&at| (at, Some(0))).collect();
+    body.takes = given.takes.to_vec();
+    body.takes.resize(body.params.len(), false);
+    body.blocks = blocks(&names);
+    said(&body, types)
+}
+
+fn said(body: &Body, types: &Types) -> Result<(), String> {
+    match check(body, types, &signatures(std::slice::from_ref(body))) {
+        Outcome::Right => Ok(()),
+        Outcome::Refused(why) => Err(why),
+        Outcome::Cut(why) => Err(format!("no answer: {why}")),
+    }
+}
+
+/// What it owns of what it is called with: nothing, `p`, or `values`.
+const NONE: [bool; 4] = [false; 4];
+const P: [bool; 4] = [true, false, false, false];
+const VALUES: [bool; 4] = [false, true, false, false];
+
+#[track_caller]
+fn right(takes: [bool; 4], blocks: impl FnOnce(&Names) -> Vec<BlockData>) {
+    assert_eq!(said_with(Given { takes, ..Given::default() }, blocks), Ok(()));
+}
+
+fn with(flags: u32, blocks: impl FnOnce(&Names) -> Vec<BlockData>) -> Result<(), String> {
+    said_with(Given { flags, ..Given::default() }, blocks)
+}
+
+#[track_caller]
+fn refused(takes: [bool; 4], why: &str, blocks: impl FnOnce(&Names) -> Vec<BlockData>) {
+    told(said_with(Given { takes, ..Given::default() }, blocks), why);
+}
+
+#[track_caller]
+fn told(said: Result<(), String>, why: &str) {
+    match said {
+        Err(said) if said.contains(why) => {}
+        said => panic!("it says {said:?} and not `{why}`"),
+    }
+}
+
+fn at(local: Local) -> Place {
+    Place::local(local)
+}
+fn set(to: Place, value: Rvalue) -> Statement {
+    Statement::Assign(to, Box::new(value), Span::default())
+}
+fn copy(to: Place, from: Place) -> Statement {
+    set(to, Rvalue::Use(Operand::Copy(from)))
+}
+fn release(place: Place) -> Statement {
+    Statement::Release(place)
+}
+fn retain(place: Place) -> Statement {
+    Statement::Retain(place)
+}
+fn moved(place: Place) -> Statement {
+    Statement::Moved(place)
+}
+fn read(names: &Names, place: Place) -> Statement {
+    set(at(names.n), Rvalue::Length(Operand::Copy(place)))
+}
+fn number(to: Local, value: i128) -> Statement {
+    set(at(to), Rvalue::Use(Operand::Const(Const::Int(value, Ty::INT))))
+}
+fn truth(to: Local, value: bool) -> Statement {
+    set(at(to), Rvalue::Use(Operand::Const(Const::Bool(value))))
+}
+fn unknown(names: &Names, to: Local) -> Statement {
+    set(at(to), Rvalue::Binary(BinOp::Lt, Operand::local(names.i), Operand::local(names.j)))
+}
+fn call(names: &Names, given: Place) -> Statement {
+    set(at(names.n), Rvalue::Call(Callee::Fn(FnId(9)), vec![Operand::Copy(given)]))
+}
+fn block(stmts: Vec<Statement>, terminator: Terminator) -> BlockData {
+    BlockData { stmts, terminator }
+}
+fn end() -> Terminator {
+    Terminator::Return(Operand::Const(Const::Int(0, Ty::INT)))
+}
+fn go(to: usize) -> Terminator {
+    Terminator::Goto(BlockId(to as u32))
+}
+fn branch(on: Local, yes: usize, no: usize) -> Terminator {
+    Terminator::Branch(Operand::local(on), BlockId(yes as u32), BlockId(no as u32))
+}
+/// `stmts`, then two ways that meet, then `last`.
+fn joined(names: &Names, stmts: Vec<Statement>, last: Vec<Statement>) -> Vec<BlockData> {
+    vec![block(stmts, branch(names.flag, 1, 2)), block(vec![], go(3)), block(vec![], go(3)), block(last, end())]
+}
+/// Goes on from the last of `blocks` with a flag for each of `names.flags`,
+/// which nothing said before, and all of them asked after `middle`.
+fn among_flags(names: &Names, blocks: &mut Vec<BlockData>, middle: impl FnOnce(usize) -> Vec<BlockData>) {
+    for &flag in &names.flags {
+        let at = blocks.len();
+        blocks.push(block(vec![unknown(names, names.b)], branch(names.b, at + 1, at + 2)));
+        blocks.push(block(vec![truth(flag, true)], go(at + 3)));
+        blocks.push(block(vec![truth(flag, false)], go(at + 3)));
+    }
+    blocks.extend(middle(blocks.len()));
+    for &flag in &names.flags {
+        let at = blocks.len();
+        blocks.push(block(vec![], branch(flag, at + 1, at + 2)));
+        blocks.push(block(vec![unknown(names, names.b)], go(at + 2)));
+    }
+    blocks.push(block(vec![], end()));
+}
+
+/// Rule 1: what the frame has no count of is not let go of, and that is told
+/// where it happens or where ways meet, never joined away.
+#[test]
+fn what_the_frame_does_not_hold_is_not_let_go_of() {
+    refused(NONE, "lets go of", |l| vec![block(vec![release(at(l.values))], end())]);
+    refused(NONE, "lets go of", |l| joined(l, vec![release(at(l.values))], vec![]));
+    right(VALUES, |l| joined(l, vec![release(at(l.values))], vec![]));
+
+    let field = |l: &Names| copy(at(l.text), at(l.p).field(1));
+    refused(NONE, "lets go of", |l| joined(l, vec![field(l), release(at(l.text))], vec![]));
+    right(NONE, |l| joined(l, vec![field(l), retain(at(l.text)), release(at(l.text))], vec![]));
+
+    let element = |l: &Names| copy(at(l.text), at(l.values).in_bounds(l.i));
+    refused(NONE, "does not own", |l| vec![block(vec![element(l), release(at(l.text))], end())]);
+    refused(NONE, "does not own", |l| joined(l, vec![element(l), release(at(l.text))], vec![]));
+    right(NONE, |l| joined(l, vec![element(l), retain(at(l.text)), release(at(l.text))], vec![]));
+}
+
+#[test]
+fn what_is_let_go_of_at_each_turn_of_a_loop_is_told() {
+    let turn = |counted: bool| {
+        move |l: &Names| {
+            let mut stmts = vec![copy(at(l.text), at(l.values).in_bounds(l.i))];
+            stmts.extend(counted.then(|| retain(at(l.text))));
+            stmts.extend([release(at(l.text)), set(at(l.i), Rvalue::Increment(Operand::local(l.i)))]);
+            vec![block(vec![], go(1)), block(stmts, branch(l.flag, 1, 2)), block(vec![], end())]
+        }
+    };
+    refused(NONE, "does not own", turn(false));
+    right(NONE, turn(true));
+}
+
+/// Rule 2: what is copied and not counted lives while what holds it does.
+#[test]
+fn nothing_is_counted_or_read_once_its_holder_is_gone() {
+    let element = |l: &Names| copy(at(l.text), at(l.values).in_bounds(l.i));
+    let late = |l: &Names| vec![retain(at(l.text)), read(l, at(l.text)), release(at(l.text))];
+    refused(VALUES, "once let go of", |l| joined(l, vec![element(l), release(at(l.values))], late(l)));
+    right(VALUES, |l| {
+        let first = vec![element(l), retain(at(l.text)), release(at(l.values))];
+        joined(l, first, vec![read(l, at(l.text)), release(at(l.text))])
+    });
+    refused(P, "once let go of", |l| {
+        let first = vec![copy(at(l.text), at(l.p).field(1)), release(at(l.p))];
+        vec![block([first, late(l)].concat(), end())]
+    });
+    refused(VALUES, "once let go of", |l| {
+        vec![block(vec![copy(at(l.array), at(l.values)), release(at(l.values)), read(l, at(l.array))], end())]
+    });
+    refused(VALUES, "lets go twice", |l| {
+        vec![block(vec![copy(at(l.array), at(l.values)), release(at(l.array)), release(at(l.values))], end())]
+    });
+}
+
+/// Rule 2: what was given away is not used, whole or in part, for a build, a
+/// call, a store, an index, a branch or a return.
+#[test]
+fn what_was_given_away_is_not_used() {
+    refused(VALUES, "returns what it gave away", |l| {
+        let stmts = vec![copy(at(l.array), at(l.values)), moved(at(l.values)), release(at(l.array))];
+        vec![block(stmts, Terminator::Return(Operand::local(l.values)))]
+    });
+    // `p.c` taken out of `p`, and let go of.
+    let taken = |l: &Names| {
+        let c = || at(l.p).field(1);
+        vec![copy(at(l.text), c()), moved(c()), release(at(l.text))]
+    };
+    let after = |last: fn(&Names) -> Vec<Statement>| {
+        move |l: &Names| vec![block([taken(l), last(l), vec![release(at(l.p))]].concat(), end())]
+    };
+    right(P, after(|_| vec![]));
+    right(P, after(|l| vec![read(l, at(l.p).field(0).field(0))]));
+    refused(P, "gave away", after(|l| vec![call(l, at(l.p))]));
+    refused(P, "gave away", after(|l| vec![call(l, at(l.p).field(1))]));
+    refused(P, "builds a value of what it gave away", |l| {
+        let parts = [0, 1, 2].map(|part| Operand::Copy(at(l.p).field(part)));
+        let last = vec![set(at(l.whole), Rvalue::Aggregate(parts.to_vec())), moved(at(l.p)), release(at(l.whole))];
+        vec![block([taken(l), last].concat(), end())]
+    });
+    refused(P, "returns what it gave away", |l| vec![block(taken(l), Terminator::Return(Operand::local(l.p)))]);
+    refused([true, true, false, false], "stores what it gave away", |l| {
+        let element = || at(l.values).in_bounds(l.i);
+        let last = vec![release(element()), copy(element(), at(l.p).field(1)), release(at(l.p)), release(at(l.values))];
+        vec![block([taken(l), last].concat(), end())]
+    });
+    refused(VALUES, "gives what it gave away", |l| {
+        let element = || at(l.values).in_bounds(l.i);
+        let stmts = vec![copy(at(l.text), element()), moved(element()), release(at(l.text)), call(l, at(l.values))];
+        vec![block([stmts, vec![release(at(l.values))]].concat(), end())]
+    });
+    refused(NONE, "decides by what it gave away", |l| {
+        vec![block(vec![moved(at(l.flag))], branch(l.flag, 1, 2)), block(vec![], end()), block(vec![], end())]
+    });
+}
+
+/// Nor is a part of it that nothing counts, as a number: it is zeros now.
+#[test]
+fn a_number_of_what_was_given_away_is_not_used() {
+    let given = |given: fn(&Names) -> Statement, last: fn(&Names) -> Vec<Statement>| {
+        move |l: &Names| {
+            let first = vec![copy(at(l.whole), at(l.p)), given(l)];
+            vec![block([first, last(l), vec![release(at(l.whole))]].concat(), end())]
+        }
+    };
+    let number = |l: &Names| copy(at(l.n), at(l.p).field(2));
+    right(P, given(|l| moved(at(l.p)), |_| vec![]));
+    refused(
+        P,
+        "gave away",
+        given(
+            |l| moved(at(l.p)),
+            |l| vec![copy(at(l.n), at(l.p).field(2)), set(at(l.j), Rvalue::Increment(Operand::local(l.n)))],
+        ),
+    );
+    refused(
+        P,
+        "gave away",
+        given(
+            |l| Statement::Clear(l.p),
+            |l| vec![set(at(l.b), Rvalue::Binary(BinOp::Lt, Operand::Copy(at(l.p).field(2)), Operand::local(l.j)))],
+        ),
+    );
+    refused(P, "finds an element by what it gave away", |l| {
+        let stmts = vec![copy(at(l.whole), at(l.p)), moved(at(l.p)), number(l), read(l, at(l.values).in_bounds(l.n))];
+        vec![block([stmts, vec![release(at(l.whole))]].concat(), end())]
+    });
+}
+
+/// `values[2]` is given away, and read by the same index under another name,
+/// with many ways between.
+#[test]
+fn an_element_given_away_is_told_by_its_index() {
+    let body = |asked: i128| {
+        move |l: &Names| {
+            let given = || at(l.values).in_bounds(l.n);
+            let first = vec![number(l.n, 2), copy(at(l.text), given()), moved(given()), release(at(l.text))];
+            let mut blocks = vec![block(first, go(1))];
+            among_flags(l, &mut blocks, |at_| {
+                let last = vec![number(l.j, asked), read(l, at(l.values).in_bounds(l.j)), release(at(l.values))];
+                vec![block(last, go(at_ + 1))]
+            });
+            blocks
+        }
+    };
+    for flags in [0, 3, 6] {
+        told(said_with(Given { takes: VALUES, flags, ..Given::default() }, body(2)), "reads what it gave away");
+    }
+    right(VALUES, body(1));
+}
+
+/// Rule 3: a way out holds nothing, and neither does a loop that nothing
+/// leaves, whose turns would each lose a value.
+#[test]
+fn nothing_is_lost() {
+    let lost = |l: &Names| vec![copy(at(l.text), at(l.values).in_bounds(l.i)), retain(at(l.text))];
+    refused(NONE, "returns still holding", |l| {
+        vec![block(vec![], go(1)), block(lost(l), branch(l.flag, 1, 2)), block(vec![], end())]
+    });
+    let array = |released: bool| {
+        move |l: &Names| {
+            let mut stmts = vec![set(at(l.array), Rvalue::Array(vec![Operand::Copy(at(l.p).field(1))], vec![true]))];
+            stmts.extend(released.then(|| release(at(l.array))));
+            vec![block(vec![], go(1)), block(stmts, go(1))]
+        }
+    };
+    refused(NONE, "at each turn", array(false));
+    right(NONE, array(true));
+    // One that is counted at each turn has no number of states: no answer,
+    // which is told as that and never as right.
+    refused(NONE, "no answer: ways", |l| vec![block(vec![], go(1)), block(lost(l), go(1))]);
+    refused(NONE, "no answer: ways", |l| {
+        vec![block(vec![], branch(l.flag, 1, 2)), block(lost(l), branch(l.flag, 1, 2)), block(vec![], end())]
+    });
+}
+
+/// Rule 4: a value written over while the frame holds it is lost.
+#[test]
+fn what_is_held_is_not_written_over() {
+    let body = |released: bool| {
+        move |l: &Names| {
+            let made = || set(at(l.array), Rvalue::Array(vec![Operand::Copy(at(l.p).field(1))], vec![true]));
+            let mut stmts = vec![made()];
+            stmts.extend(released.then(|| release(at(l.array))));
+            stmts.extend([made(), release(at(l.array))]);
+            vec![block(stmts, end())]
+        }
+    };
+    refused(NONE, "still holding", body(false));
+    right(NONE, body(true));
+}
+
+/// Rule 5: a region lets go of nothing that its values hold.
+#[test]
+fn what_is_put_in_a_value_of_a_region_is_not_counted() {
+    let store = |l: &Names| {
+        let element = || at(l.array).in_bounds(l.i);
+        let c = || at(l.p).field(1);
+        let made = set(at(l.array), Rvalue::Array(vec![Operand::Copy(c())], vec![true]));
+        let stored = [copy(at(l.text), c()), retain(at(l.text)), release(element()), copy(element(), at(l.text))];
+        vec![block([vec![made], stored.to_vec(), vec![release(at(l.array))]].concat(), end())]
+    };
+    right(NONE, store);
+    told(said_with(Given { region: &[(0, 0)], ..Given::default() }, store), "returns still holding");
+}
+
+/// A flag that says on one way what is not so, met after ways that say
+/// nothing of it, however many.
+#[test]
+fn a_flag_that_says_wrong_on_one_way_is_told() {
+    let body = |right: bool| {
+        move |l: &Names| {
+            let (held, rare) = (l.flags[0], l.flags[1]);
+            let take = |says: bool| vec![copy(at(l.text), at(l.p).field(1)), retain(at(l.text)), truth(held, says)];
+            let mut blocks = vec![
+                block(vec![unknown(l, rare)], branch(rare, 1, 2)),
+                block(take(right), go(5)),
+                block(vec![unknown(l, l.b)], branch(l.b, 3, 4)),
+                block(take(true), go(5)),
+                block(vec![truth(held, false)], go(5)),
+            ];
+            let rest = Names { flags: l.flags[2..].to_vec(), ..l.clone() };
+            among_flags(&rest, &mut blocks, |at_| {
+                vec![block(vec![], branch(held, at_ + 1, at_ + 2)), block(vec![release(at(l.text))], go(at_ + 2))]
+            });
+            blocks
+        }
+    };
+    for flags in [2, 6, 11] {
+        told(with(2 + flags, body(false)), "returns still holding");
+    }
+    assert_eq!(with(4, body(true)), Ok(()));
+}
+
+/// Held where one of two flags says so. A body judged by pairs of what it
+/// holds is told as that, whether it is right or not.
+#[test]
+fn what_is_judged_in_part_is_told() {
+    let body = |l: &Names| {
+        let [f, g, rare] = l.flags[..3] else { panic!("three flags") };
+        let way = |held: bool, a: bool, b: bool| {
+            let mut stmts = vec![truth(f, a), truth(g, b)];
+            stmts.extend(held.then(|| [copy(at(l.text), at(l.p).field(1)), retain(at(l.text))]).into_iter().flatten());
+            block(stmts, go(7))
+        };
+        // The rare way is walked last, when the others have been met.
+        let mut blocks = vec![
+            block(vec![unknown(l, rare)], branch(rare, 1, 2)),
+            way(true, false, false),
+            block(vec![unknown(l, l.b)], branch(l.b, 3, 4)),
+            way(true, true, false),
+            block(vec![unknown(l, l.b)], branch(l.b, 5, 6)),
+            way(true, false, true),
+            way(false, false, false),
+        ];
+        let rest = Names { flags: l.flags[3..].to_vec(), ..l.clone() };
+        among_flags(&rest, &mut blocks, |at_| {
+            vec![
+                block(vec![], branch(f, at_ + 2, at_ + 1)),
+                block(vec![], branch(g, at_ + 2, at_ + 3)),
+                block(vec![release(at(l.text))], go(at_ + 3)),
+            ]
+        });
+        blocks
+    };
+    told(with(3 + 2, body), "returns still holding");
+    told(with(3 + 6, body), "returns still holding");
+    told(with(3 + 8, body), "no answer: by pairs");
+}
+
+/// What it does not refuse yet, and has to before the checks it stands beside
+/// go (docs/pending.md): an element that a cursor took at a number nothing
+/// says any more, and a parameter let go of inside a `recover` that a panic
+/// may start again.
+#[test]
+fn what_it_does_not_refuse_yet() {
+    let cursor = |asked: i128| {
+        move |l: &Names| {
+            let element = || at(l.values).in_bounds(l.i);
+            let turn = vec![
+                copy(at(l.text), element()),
+                moved(element()),
+                release(at(l.text)),
+                set(at(l.i), Rvalue::Increment(Operand::local(l.i))),
+                unknown(l, l.flag),
+            ];
+            let last = vec![number(l.j, asked), read(l, at(l.values).in_bounds(l.j)), release(at(l.values))];
+            vec![
+                block(vec![number(l.i, 1)], go(1)),
+                block(vec![], branch(l.flag, 2, 3)),
+                block(turn, go(1)),
+                block(last, end()),
+            ]
+        }
+    };
+    right(VALUES, cursor(0));
+    refused(VALUES, "reads what it gave away", cursor(1));
+    right(VALUES, cursor(2));
+
+    let recover = |l: &Names| {
+        let runtime = |call| set(at(l.n), Rvalue::Call(Callee::Std(call), vec![]));
+        vec![block(vec![runtime(StdFn::RecoverEnter), release(at(l.values)), runtime(StdFn::RecoverLeave)], end())]
+    };
+    right(VALUES, recover);
+}

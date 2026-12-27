@@ -1,0 +1,27 @@
+name: What the check of owners judged
+description: >
+  Restores, or keeps for the next run, target/tondo-owns: the bodies that
+  crates/tondo/src/owns.rs judged, by a key of each, under a key of what the
+  check is made of. Without it the tests judge every function again.
+inputs:
+  label:
+    description: What the programs are of, as the target.
+    required: true
+  save:
+    description: "'true' after the tests, to keep what they judged."
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    # The most recent of this label: a body whose key is not there is judged.
+    - if: inputs.save != 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: target/tondo-owns
+        key: judged-${{ inputs.label }}-
+        restore-keys: judged-${{ inputs.label }}-
+    - if: inputs.save == 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: target/tondo-owns
+        key: judged-${{ inputs.label }}-${{ github.run_id }}-${{ github.run_attempt }}

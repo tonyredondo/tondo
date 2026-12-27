@@ -24338,3 +24338,56 @@ program ends as it did.
 A recorded run has no monitor. The one thread it starts in this way takes the turn of a
 call from a thread of C, outside of what is recorded. Refused, it ends the run with
 nothing collected: its replay, which has the memory, would not know of the collection.
+
+## One check says who owns each value of the MIR
+
+Decision 561. Faults of one kind kept coming back: the MIR let go of a
+value twice, or never, or used one that was gone. Each time a check of the shape that
+failed was added to `verify.rs`, and the next fault had another. Of 17 faults put back,
+those checks refuse six.
+
+`owns.rs` walks each way through a function as the program would, and keeps on it how
+many counts the frame has of each value and what else holds it: the caller, another
+value or a region. It refuses a body that
+
+1. lets go of a value the frame has no count of, told where it happens and never joined
+   away with a way that has one too many;
+2. copies, reads, counts or gives a value whose last holder is gone, or uses what it
+   gave away;
+3. returns, or leaves by a panic or a cancel, and still holds a value, or loses one at
+   each turn of a loop that nothing leaves;
+4. writes over a value that it holds;
+5. leaves a value in a region that ends before it, or gives a count to a value of a
+   region, which lets go of nothing.
+
+It refuses 14 of the 17. The other three hold and let go of everything once, and are
+wrong in another way.
+
+- **It runs in a debug build of `tondo`, which is the tests', and never in one that is
+  downloaded.** It looks after the lowering, after the last pass before the regions and
+  after the regions. The second look is there because a value that a pass lost may be
+  put in a region, which hides it. `TONDO_OWNS=passes` has it look after every pass,
+  which names the one at fault: the Nightly does so.
+- **It stands beside the five checks that it is to replace**: `moved_read`,
+  `given_read`, `released_read`, `taken_once` and `delivered_in_hand`. They go when it
+  refuses all that they refuse, live builds included, which docs/pending.md has.
+- **A body with very many ways is judged in part, or not at all, and that is told.**
+  States are told apart where ways join, up to a bound; past it they are told apart by
+  pairs of what they hold, then by each part, and past 3,000 the check gives up. The
+  work is counted and not timed, so the answer is the same on every machine. Such a body
+  is never taken for right: its name is in the list of `tests/snapshots/owns-cuts.txt`,
+  to which nothing is added.
+- **What was judged is kept** in `tondo-owns` of the directory cargo builds in, by a
+  hash of the body, of what its callees take and of what its types are made of, under a
+  hash of the check's own sources. The numbers of functions and the places in the source
+  are no part of it, as they are others in each program: a function of the library is
+  judged once for all of them.
+- **Its table of operations has no arm for the rest.** An operation that is added says
+  there what it does with its operands, or `tondo` does not compile.
+
+Refused:
+
+- **To have it in the `tondo` that people download.** It refused no program that the
+  tests had passed, and each first build would take from 3 to 5 times as long.
+- **A rule for each shape**, as before: five of the six faults that those checks refuse
+  are the ones that taught them.

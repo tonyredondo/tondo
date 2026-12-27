@@ -138,6 +138,9 @@ jobs:
       - uses: ./.github/actions/runtime
         with:
           label: ${{ matrix.os }}-${{ matrix.target }}
+      - uses: ./.github/actions/judged
+        with:
+          label: ${{ matrix.target }}
       # Where a test or a case that hangs leaves its dump, for every step,
       # which a failure uploads.
       - run: |
@@ -169,6 +172,11 @@ jobs:
       # What `cargo test --workspace` runs, two test binaries at a time.
       - if: contains(matrix.run, 'workspace')
         run: .github/scripts/tests.sh 2 ${{ matrix.part }}
+      - if: ${{ !cancelled() && contains(matrix.run, 'workspace') && matrix.part != '1/2' }}
+        uses: ./.github/actions/judged
+        with:
+          label: ${{ matrix.target }}
+          save: true
       # Linking with the system's C compiler, as `TONDO_CC` asks.
       - if: contains(matrix.run, 'system-cc')
         run: cargo test --workspace --test cases cases

@@ -1,0 +1,242 @@
+cases	<derived>	decode[cbor.Reader]	part
+cases	<derived>	decode[http.Fields]	part
+cases	<derived>	decode[json.Reader]	part
+cases	<derived>	decode[messagepack.Reader]	part
+cases	<derived>	decode[sql.Row]	part
+cases	<derived>	decode[toml.Reader]	part
+cases	<derived>	decode[xml.Reader]	part
+cases	<derived>	decode[yaml.Reader]	part
+cases	<derived>	readFrom	none
+cases	<derived>	readJson	part
+cases	<derived>	reflectDescription	none
+cases	<derived>	reflectFields	none
+cases	<derived>	reflectFrom	none
+cases	<derived>	reflectShow	part
+cases	<std>/archive.to	archive.readTar	part
+cases	<std>/archive.to	archive.readZip	part
+cases	<std>/cli.to	cli.beside	part
+cases	<std>/cli.to	cli.calendar	part
+cases	<std>/cli.to	cli.json[Array[Mode]]	part
+cases	<std>/cli.to	cli.json[Service]	part
+cases	<std>/cli.to	cli.maskedRecord	part
+cases	<std>/cli.to	cli.members	none
+cases	<std>/cli.to	cli.selected	part
+cases	<std>/cli.to	cli.tableOfArrays[Account]	part
+cases	<std>/cli.to	cli.tableOfArrays[Array[Int]]	part
+cases	<std>/cli.to	cli.tableOfArrays[Array[String]]	part
+cases	<std>/cli.to	cli.tableOfArrays[Login]	part
+cases	<std>/cli.to	cli.tableOfArrays[User]	part
+cases	<std>/cli.to	cli.table[Account]	part
+cases	<std>/cli.to	cli.table[Array[Int]]	part
+cases	<std>/cli.to	cli.table[Array[String]]	part
+cases	<std>/cli.to	cli.table[Login]	part
+cases	<std>/cli.to	cli.table[User]	part
+cases	<std>/cli.to	closure in cli.bordered	part
+cases	<std>/crypto.to	crypto.alternativeNames	part
+cases	<std>/crypto.to	crypto.nameOf	part
+cases	<std>/crypto.to	crypto.timeOf	part
+cases	<std>/environment.to	environment.build	part
+cases	<std>/figlet.to	cli.lettered	part
+cases	<std>/format.to	format.currency[Float]	part
+cases	<std>/format.to	format.currency[Int]	part
+cases	<std>/format.to	format.number[Float]	part
+cases	<std>/format.to	format.number[Int]	part
+cases	<std>/format.to	format.percent[Float]	part
+cases	<std>/format.to	format.specOf	part
+cases	<std>/format.to	format.symbolsOf	part
+cases	<std>/graphql.to	graphql.tokens	part
+cases	<std>/grpc/server.to	grpc.serve	part
+cases	<std>/http/app.to	http.listingPage	part
+cases	<std>/http/server.to	closure in http.proxy	part
+cases	<std>/math.to	math.BigInt.modPow	part
+cases	<std>/math.to	math.BigInt.pow	part
+cases	<std>/math.to	math.divideMagnitude	part
+cases	<std>/mcp.to	mcp.matched	part
+cases	<std>/mcp.to	mcp.served[Bank]	part
+cases	<std>/mcp.to	mcp.served[Desk]	part
+cases	<std>/mcp.to	mcp.served[Door]	part
+cases	<std>/mcp.to	mcp.served[Notes]	part
+cases	<std>/mcp.to	mcp.served[Service]	part
+cases	<std>/mcp.to	mcp.served[Tools]	part
+cases	<std>/mcp.to	mcp.served[Weather]	part
+cases	<std>/model.to	model.components	part
+cases	<std>/model.to	model.exploreOnDisk[Bool]	part
+cases	<std>/model.to	model.exploreOnDisk[Held]	part
+cases	<std>/model.to	model.exploreOnDisk[Int]	part
+cases	<std>/model.to	model.exploreOnDisk[Login]	part
+cases	<std>/model.to	model.exploreOnDisk[Office]	part
+cases	<std>/model.to	model.exploreOnDisk[Turns]	part
+cases	<std>/model.to	model.exploreOnDisk[Waiter]	part
+cases	<std>/model.to	model.exploreOnDisk[World]	part
+cases	<std>/model.to	model.fairLoop	part
+cases	<std>/model.to	model.later[Bool]	none
+cases	<std>/model.to	model.later[Held]	none
+cases	<std>/model.to	model.later[Int]	part
+cases	<std>/model.to	model.later[Login]	none
+cases	<std>/model.to	model.later[Office]	part
+cases	<std>/model.to	model.later[Turns]	part
+cases	<std>/model.to	model.later[Waiter]	part
+cases	<std>/model.to	model.later[World]	part
+cases	<std>/prelude.to	prelude.mergeSort[(Int, (Int, json.Value))]	part
+cases	<std>/prelude.to	prelude.mergeSort[(Int, Int)]	part
+cases	<std>/prelude.to	prelude.mergeSort[(Int, String)]	part
+cases	<std>/prelude.to	prelude.mergeSort[(Int, Version)]	part
+cases	<std>/prelude.to	prelude.mergeSort[(String, (Int, Int))]	part
+cases	<std>/prelude.to	prelude.mergeSort[(String, (Int, Named))]	part
+cases	<std>/prelude.to	prelude.mergeSort[(String, (Int, Token))]	part
+cases	<std>/prelude.to	prelude.mergeSort[(String, (String, Int32))]	part
+cases	<std>/prelude.to	prelude.mergeSort[(String, Cell)]	part
+cases	<std>/prelude.to	prelude.mergeSort[(String, Int)]	part
+cases	<std>/prelude.to	prelude.mergeSort[(String, Named)]	part
+cases	<std>/prelude.to	prelude.mergeSort[(String, Person)]	part
+cases	<std>/prelude.to	prelude.mergeSort[(String, Token)]	part
+cases	<std>/prelude.to	prelude.mergeSort[Cell]	part
+cases	<std>/prelude.to	prelude.mergeSort[Float]	part
+cases	<std>/prelude.to	prelude.mergeSort[Int]	part
+cases	<std>/prelude.to	prelude.mergeSort[String]	part
+cases	<std>/prelude.to	prelude.mergeSort[UInt128]	part
+cases	<std>/prelude.to	prelude.mergeSort[Version]	part
+cases	<std>/prelude.to	prelude.mergeSort[uuid.Uuid]	part
+cases	<std>/processes.to	processes.commandPieces	part
+cases	<std>/processes.to	processes.commandStage	part
+cases	<std>/reflect.to	reflect.dispatch[Args]	part
+cases	<std>/reflect.to	reflect.dispatch[Everything]	part
+cases	<std>/reflect.to	reflect.dispatch[Page]	part
+cases	<std>/reflect.to	reflect.dispatch[Signup]	part
+cases	<std>/shapes.to	shapes.fromJson	part
+cases	<std>/sql/mysql.to	sql.rsaSealed	part
+cases	<std>/sql/postgres.to	sql.Postgres.simple	part
+cases	<std>/sql/postgres.to	sql.postgresFailure	part
+cases	<std>/sql/sqlite.to	sql.outcomeOf	part
+cases	<std>/sql/wire.to	sql.settingsOf	part
+cases	<std>/template.to	template.Run.evaluate	none
+cases	<std>/template.to	template.Run.shown	part
+cases	<std>/template.to	template.formatOf	part
+cases	<std>/template.to	template.nodeOf	part
+cases	<std>/template.to	template.opOf	part
+cases	<std>/template.to	template.parsedOf	part
+cases	<std>/texts.to	texts.script	part
+cases	<std>/timetext.to	timetext.iso	part
+cases	<std>/timetext.to	timetext.strptime	none
+cases	<std>/timetext.to	timetext.write	part
+cases	<std>/url.to	url.Url.display	part
+cases	<std>/url.to	url.parse	part
+cases	<std>/validate.to	validate.rulesOf	part
+cases	<std>/yaml.to	yaml.Document.find	part
+cases	<std>/yaml.to	yaml.Document.remove	part
+cases	affine_parts.to	main	part
+cases	archive_damaged_numbers.to	main	part
+cases	decimal_coarse_round.to	main	part
+cases	decimal_compact.to	main	none
+cases	detached_helpers_of_the_library_left_out.to	worker	none
+cases	divisible_by_constant.to	main	part
+cases	ends_with_its_owner.to	main	part
+cases	enums_and_match.to	main	part
+cases	ffi_structs.to	main	none
+cases	ffi_unions.to	main	none
+cases	for_value.to	main	part
+cases	graphql.to	main	part
+cases	image.to	main	part
+cases	indexed_operand_turn.to	main	part
+cases	json_navigation.to	main	part
+cases	json_texts.to	main	part
+cases	loan_bounds_order.to	main	part
+cases	loan_patterns.to	main	part
+cases	map_entries.to	main	part
+cases	math_big.to	main	part
+cases	model_formulas.to	mirror	part
+cases	model_formulas.to	steps	part
+cases	multiply_by_constants.to	main	none
+cases	natives_codec.to	main	part
+cases	natives_system.to	counted	part
+cases	place_before_values.to	main	part
+cases	prelude_collections.to	main	part
+cases	prove_unsettled.to	main	part
+cases	recover_assert_in_a_loop.to	main	part
+cases	recover_half_taken.to	main	part
+cases	recursive_option.to	main	part
+cases	rules_of_arguments.to	main	part
+cases	rules_of_forms.to	answers	part
+cases	secrets_by_reflection.to	wrapped	part
+cases	select.to	main	part
+cases	set_operations.to	main	part
+cases	short_texts.to	main	part
+cases	sql_malformed.to	fromMysql	none
+cases	sql_malformed.to	mysql	part
+cases	sql_malformed.to	postgres	part
+cases	sql_malformed.to	sealing	part
+cases	sql_tx_mysql.to	serve	none
+cases	tensor_definitions.to	broadcast	part
+cases	tensor_definitions.to	main	none
+cases	tool_errors_without_values.to	main	part
+examples	<derived>	decode[json.Reader]	part
+examples	<derived>	reflectFields	part
+examples	<std>/cli.to	cli.members	none
+examples	<std>/cli.to	cli.recordHelp	part
+examples	<std>/cli.to	cli.tableOfArrays[Row]	part
+examples	<std>/cli.to	cli.tableOfArrays[SlowRow]	part
+examples	<std>/cli.to	cli.tableOfArrays[report.RouteRow]	part
+examples	<std>/cli.to	cli.table[Row]	part
+examples	<std>/cli.to	cli.table[SlowRow]	part
+examples	<std>/cli.to	cli.table[report.RouteRow]	part
+examples	<std>/cli.to	closure in cli.bordered	part
+examples	<std>/grpc/server.to	grpc.serve	part
+examples	<std>/http/app.to	http.listingPage	part
+examples	<std>/math.to	math.BigInt.modPow	part
+examples	<std>/math.to	math.divideMagnitude	part
+examples	<std>/mcp.to	mcp.matched	part
+examples	<std>/mcp.to	mcp.served[tools.Notes]	part
+examples	<std>/model.to	model.components	part
+examples	<std>/model.to	model.exploreOnDisk[store.Store]	part
+examples	<std>/model.to	model.fairLoop	part
+examples	<std>/model.to	model.later[store.Store]	none
+examples	<std>/prelude.to	prelude.mergeSort[(Int, (String, Int))]	part
+examples	<std>/prelude.to	prelude.mergeSort[(Int, entries.Entry)]	part
+examples	<std>/prelude.to	prelude.mergeSort[(Int, library.Match)]	part
+examples	<std>/prelude.to	prelude.mergeSort[(Int, report.RouteRow)]	part
+examples	<std>/prelude.to	prelude.mergeSort[(String, Row)]	part
+examples	<std>/prelude.to	prelude.mergeSort[(String, content.Page)]	part
+examples	<std>/prelude.to	prelude.mergeSort[(String, crawl.Checked)]	part
+examples	<std>/prelude.to	prelude.mergeSort[Int]	part
+examples	<std>/prelude.to	prelude.mergeSort[String]	part
+examples	<std>/prelude.to	prelude.mergeSort[UInt]	part
+examples	<std>/reflect.to	reflect.dispatch[Linkcheck]	part
+examples	<std>/shapes.to	shapes.fromJson	part
+examples	<std>/sql/mysql.to	sql.rsaSealed	part
+examples	<std>/sql/postgres.to	sql.Postgres.simple	part
+examples	<std>/sql/postgres.to	sql.postgresFailure	part
+examples	<std>/sql/sqlite.to	sql.outcomeOf	part
+examples	<std>/sql/wire.to	sql.settingsOf	part
+examples	<std>/template.to	template.Run.evaluate	part
+examples	<std>/template.to	template.Run.shown	part
+examples	<std>/template.to	template.formatOf	part
+examples	<std>/template.to	template.nodeOf	part
+examples	<std>/template.to	template.opOf	part
+examples	<std>/template.to	template.parsedOf	part
+examples	<std>/url.to	url.Url.display	part
+examples	<std>/url.to	url.parse	part
+examples	<std>/validate.to	validate.rulesOf	part
+examples	src/content/content.to	content.html	part
+examples	src/text/text.to	distance	part
+examples	tests/crawl.to	test checksEveryLinkOfTheSiteOnce	none
+examples	tests/crawl.to	test saysWhereABrokenLinkIs	none
+projects	<derived>	decode[json.Reader]	part
+projects	<derived>	readFrom	none
+projects	<derived>	readJson	none
+projects	<std>/cli.to	cli.members	none
+projects	<std>/environment.to	environment.build	part
+projects	<std>/grpc/server.to	grpc.serve	part
+projects	<std>/prelude.to	prelude.mergeSort[(Bool, (Bool, Int))]	part
+projects	<std>/prelude.to	prelude.mergeSort[(Int32, (Int32, String))]	part
+projects	<std>/prelude.to	prelude.mergeSort[(String, (String, Int32))]	part
+projects	<std>/prelude.to	prelude.mergeSort[(String, (String, api.every.Inner))]	part
+projects	<std>/prelude.to	prelude.mergeSort[String]	part
+projects	<std>/template.to	template.Run.evaluate	part
+projects	<std>/template.to	template.Run.shown	part
+projects	<std>/template.to	template.formatOf	part
+projects	<std>/template.to	template.nodeOf	part
+projects	<std>/template.to	template.opOf	part
+projects	<std>/template.to	template.parsedOf	part
+projects	<std>/timetext.to	timetext.iso	part
+projects	<std>/timetext.to	timetext.strptime	none
+projects	<std>/validate.to	validate.rulesOf	part

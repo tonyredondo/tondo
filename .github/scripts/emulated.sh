@@ -12,6 +12,9 @@
 # the same list puts each in the same share. A line of the list may say
 # `k/n` after its binary, for that part alone of the binary's tests.
 export DEBIAN_FRONTEND=noninteractive
+# Who owns each value (`owns.rs`) is judged where the tests run natively: the
+# MIR is the same here, and judging it under qemu takes many times as long.
+export TONDO_OWNS=off
 apt-get update -qq && apt-get install -y -qq gcc git curl procps > /dev/null || exit 1
 awk -v share="$TONDO_CASES_SHARD" '
   BEGIN { of = split(share, part, "/") == 2 ? part[2] : 1 }
