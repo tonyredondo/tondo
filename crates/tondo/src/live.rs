@@ -1693,6 +1693,13 @@ fn patch(
     }
     let answer = ask(&request.join("\t"));
     let _ = std::fs::remove_file(&patch_file);
+    let answer = match answer {
+        // Sent, and nobody is left to tell it to go on.
+        Err(why) if why.starts_with(crate::observe::LOST) => {
+            return Err(Refused::Failed(format!("{}: {why}", crate::observe::MAY_GO_IN)));
+        }
+        answer => answer,
+    };
     if held_now {
         let _ = ask("release");
     }

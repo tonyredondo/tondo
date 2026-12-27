@@ -952,6 +952,44 @@ fn what_a_logpoint_says_is_no_answer_to_a_command() {
     agent.stop();
 }
 
+/// Where the command of `via` is what ended, a session says that its connection did, as
+/// the debugger's word and not the program's, and does not say that the program ended.
+#[test]
+fn a_session_whose_connection_ended_says_so() {
+    let turns = "import std.console\nimport std.time\n\nfn main() {\n    console.println(\"ready\")\n    var turns = 0\n    for {\n        turns += 1\n        \
+                 time.sleep(time.milliseconds(5))\n    }\n}\n";
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    // It says its process ID, and is then the connection's.
+    let relay = format!("cd \"$(dirname \"$0\")\"\necho $$ > new\nmv new relay\nshift\nexec '{tondo}' \"$@\"\n");
+    let dir = project("mcp-connection-ended", &[("turns.to", turns), ("relay.sh", &relay)]);
+    let built = common::command(tondo).args(["build", "--debug", "turns.to"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{built:?}");
+    let mut command = common::command(dir.join("turns"));
+    let mut program = common::Group::start(command.env("TONDO_DIAGNOSTICS", "1").stdout(std::process::Stdio::piped()));
+    BufReader::new(program.child.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
+    let mut agent = Agent::start(&dir);
+    let via = format!("sh {}", dir.join("relay.sh").display());
+    for next in ["continue", "tasks"] {
+        let _ = std::fs::remove_file(dir.join("relay"));
+        let target = json!({ "target": program.child.id().to_string(), "via": via });
+        let (started, _) = agent.call("debug_start", target);
+        let relay = std::fs::read_to_string(dir.join("relay")).unwrap();
+        assert_eq!(unsafe { libc::kill(relay.trim().parse().unwrap(), libc::SIGKILL) }, 0);
+        // The debugger may have ended by now or not; and nothing more is asked of it.
+        for command in [next, "tasks"] {
+            let arguments = json!({ "session": started["session"], "command": command });
+            let said = agent.request("tools/call", json!({ "name": "debug", "arguments": arguments }));
+            let text = said["content"][0]["text"].as_str().unwrap();
+            let lost = "is over, as the program's connection ended, and the program runs on: `debug_start` with `via`";
+            assert!(text.contains(lost), "{command}: {text}");
+            assert!(!text.contains("the program ended") && !text.contains("the program printed"), "{command}: {text}");
+            assert!(said["isError"] == true || said["structuredContent"]["lost"].is_string(), "{said}");
+        }
+    }
+    assert!(program.child.try_wait().unwrap().is_none());
+    agent.stop();
+}
+
 #[test]
 fn tests_by_what_changed_and_by_commit() {
     let main = "pub fn twice(n: Int): Int {\n    n * 2\n}\n\npub fn alone(n: Int): Int {\n    n\n}\n\nfn main() {}\n";

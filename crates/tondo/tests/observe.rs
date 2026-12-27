@@ -12119,6 +12119,270 @@ fn a_trace_that_ends_with_no_word_asks_whether_the_program_runs() {
     std::fs::remove_dir_all(&temporary).unwrap();
 }
 
+/// Where the command of `--via` is what ended, as an `ssh` whose network went
+/// away, every tool says that the connection did, and whether the program answers
+/// another; and not that the program ended.
+#[test]
+fn a_tool_whose_connection_ended_does_not_say_that_the_program_did() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("connection-ended");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // It answers `info` and ends at anything else, or after it with no probes, as a
+    // debugger looks at such a program by a connection that it asks nothing more.
+    // With `once`, a second connection reaches nothing; with `hung`, it never says so.
+    let again = [
+        ("on", true, ":"),
+        ("off", true, "exit 1"),
+        ("hung", true, "sleep 60 && : > hung.outlived"),
+        ("standing", false, ":"),
+    ];
+    for (name, probes, again) in again {
+        let script = format!(
+            r#"cd "$(dirname "$0")"
+[ -e {name}.lost ] && {{ {again}; }}
+echo '{{"relay":7}}'
+while read -r asked; do
+    [ "$asked" = info ] || {{ : > {name}.lost; exit; }}
+    echo '{{"pid":7,"program":"/far","arguments":[],"probes":{probes}}}'
+    {probes} || {{ : > {name}.lost; exit; }}
+done
+"#
+        );
+        std::fs::write(dir.join(format!("{name}.sh")), script).unwrap();
+    }
+    let runs_on = "the program's connection ended, and the program runs on";
+    let silent = "the program's connection ended, and it has not answered since";
+    let ran = |name: &str, command: &[&str]| {
+        let _ = std::fs::remove_file(dir.join(format!("{name}.lost")));
+        let mut tool = common::command(env!("CARGO_BIN_EXE_tondo"));
+        tool.args(command).args(["--via", &format!("sh {name}.sh"), "7"]).current_dir(&dir);
+        let tool = tool.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut tool = tool.spawn().unwrap();
+        // A debugger asked nothing leaves the program. It may have ended by now.
+        let _ = std::io::Write::write_all(tool.stdin.as_mut().unwrap(), b"continue\n");
+        let ran = common::ended(tool, "a tool whose connection ended");
+        [ran.stdout, ran.stderr].map(|said| String::from_utf8_lossy(&said).into_owned()).concat()
+    };
+    for (name, why) in [("on", runs_on), ("off", silent)] {
+        for command in [&["counters"][..], &["debug"], &["reload"]] {
+            let said = ran(name, command);
+            assert!(said.contains(why) && !said.contains("program 7 ended"), "{command:?} {name}: {said}");
+        }
+    }
+    // A command that does not connect again is ended with what it started: it has the
+    // tool's error output, which who started the tool may read to its end.
+    let said = ran("hung", &["counters"]);
+    assert!(said.contains(silent) && !dir.join("hung.outlived").exists(), "{said}");
+    let said = ran("standing", &["debug"]);
+    assert!(said.contains(runs_on) && !said.contains("the program ended"), "{said}");
+    // The editor too.
+    let _ = std::fs::remove_file(dir.join("on.lost"));
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({}));
+    let via = format!("sh {}", dir.join("on.sh").display());
+    assert_eq!(adapter.refused("attach", json!({ "processId": 7, "via": via })), runs_on);
+}
+
+/// Relays a tool's requests to a program, until it is killed or, with a word, until
+/// a request that begins with it.
+const RELAY: &str = r#"here=$(dirname "$0")
+word=$1
+shift 2
+if [ "$word" = none ]; then
+    echo $$ > "$here/new"
+    mv "$here/new" "$here/relay"
+    exec "$TONDO" "$@"
+fi
+while IFS= read -r line; do
+    case "$line" in "$word"*) exit ;; esac
+    printf '%s\n' "$line"
+done | "$TONDO" "$@"
+"#;
+
+/// The connection of a debugger may end at any moment, by a command to the program
+/// or by none: whenever it does, the session says that the connection ended, and that
+/// the program runs on. So does the editor's, and a reload cut on its way.
+#[test]
+fn a_debugger_says_that_its_connection_ended_whenever_it_does() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("connection-ended-debugger");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console\nimport std.time\n\nfn step(n: Int): Int {\n    n + 1\n}\n\nfn main() {\n    \
+                  console.println(\"ready\")\n    let _ = console.flush()\n    var n = 0\n    for {\n        \
+                  n = step(n)\n        time.sleep(time.milliseconds(5))\n    }\n}\n";
+    std::fs::write(dir.join("steps.to"), source).unwrap();
+    std::fs::write(dir.join("relay.sh"), RELAY).unwrap();
+    let tondo = |args: &[&str]| {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.args(args).current_dir(&dir).env("TONDO", env!("CARGO_BIN_EXE_tondo"));
+        command
+    };
+    assert!(tondo(&["build", "steps.to", "--live", "--output", "steps"]).status().unwrap().success());
+    let mut program = Started::new(
+        common::command(dir.join("steps")).env("TONDO_DIAGNOSTICS", "1").stdout(Stdio::piped()).spawn().unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(program.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let pid = program.id().to_string();
+    let via = |word: &str| format!("sh {} {word}", dir.join("relay.sh").display());
+    let cut = || {
+        let relay = common::until("the relay's process ID", || std::fs::read_to_string(dir.join("relay")).ok());
+        std::fs::remove_file(dir.join("relay")).unwrap();
+        assert_eq!(unsafe { libc::kill(relay.trim().parse().unwrap(), libc::SIGKILL) }, 0);
+    };
+    let runs_on = "the program's connection ended, and the program runs on";
+    let none = via("none");
+    for json in [false, true] {
+        for (before, after) in [("", ""), ("continue\n", ""), ("", "tasks\n"), ("pause\n", "locals\n")] {
+            let _ = std::fs::remove_file(dir.join("relay"));
+            let mut debugger = tondo(&["debug", "--via", &none, &pid]);
+            debugger.args(json.then_some("--json")).stdin(Stdio::piped()).stdout(Stdio::piped());
+            let mut debugger = debugger.stderr(Stdio::piped()).spawn().unwrap();
+            // Open to the end, as at a terminal: a debugger whose input ends leaves.
+            let mut input = debugger.stdin.take().unwrap();
+            std::io::Write::write_all(&mut input, format!("locals\n{before}").as_bytes()).unwrap();
+            let (tells, told) = std::sync::mpsc::channel();
+            let lines = |from: Box<dyn std::io::Read + Send>| {
+                let tells = tells.clone();
+                std::thread::spawn(move || {
+                    BufReader::new(from).lines().map_while(Result::ok).try_for_each(|line| tells.send(line))
+                });
+            };
+            lines(Box::new(debugger.stdout.take().unwrap()));
+            lines(Box::new(debugger.stderr.take().unwrap()));
+            drop(tells);
+            let mut debugger = Started::new(debugger);
+            // It is attached once it answers, here that the program is not stopped.
+            let mut said = String::new();
+            while !said.contains("`pause` stops it") {
+                said += &told.recv_timeout(common::CAP).unwrap_or_else(|e| panic!("no answer, {e}: {said}"));
+            }
+            cut();
+            // Or it has ended by now, for the connection's end.
+            let _ = std::io::Write::write_all(&mut input, after.as_bytes());
+            loop {
+                match told.recv_timeout(common::CAP) {
+                    Ok(line) => said += &line,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(_) => panic!("it neither says more nor ends: {said}"),
+                }
+            }
+            let ended = debugger.wait().unwrap();
+            assert!(said.contains(runs_on), "{json} {before:?} {after:?}: {said}");
+            assert!(!said.contains("the program ended") && !said.contains("exited"), "{json} {before:?}: {said}");
+            assert_eq!(ended.code(), Some(3), "{json} {before:?} {after:?}: {said}");
+        }
+    }
+    // The counters, once some were shown.
+    let _ = std::fs::remove_file(dir.join("relay"));
+    let mut counters = tondo(&["counters", "--via", &none, &pid, "--interval", "0.1", "--json"]);
+    let mut counters = counters.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut shown = BufReader::new(counters.stdout.take().unwrap());
+    shown.read_line(&mut line).unwrap();
+    // It reads on, as one that nobody reads ends by that.
+    let rest = std::thread::spawn(move || std::io::read_to_string(shown).unwrap());
+    cut();
+    let ended = common::ended(counters, "counters whose connection ended");
+    let said = rest.join().unwrap() + &String::from_utf8_lossy(&ended.stderr);
+    assert!(said.contains(runs_on) && ended.status.code() == Some(3), "{}: {said}", ended.status);
+    // The editor's, which hears of it with nothing asked.
+    let attached = |via: &str| {
+        let _ = std::fs::remove_file(dir.join("relay"));
+        let mut adapter = Adapter::with(&[("TONDO", std::ffi::OsStr::new(env!("CARGO_BIN_EXE_tondo")))]);
+        adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+        adapter.ask("attach", json!({ "processId": program.id(), "cwd": dir, "via": via }));
+        adapter.ask("configurationDone", json!({}));
+        adapter
+    };
+    let told = |mut adapter: Adapter| {
+        common::until("the editor told", || {
+            adapter.until("output")["output"].as_str()?.contains(runs_on).then_some(())
+        });
+        adapter.until("terminated");
+    };
+    let adapter = attached(&none);
+    cut();
+    told(adapter);
+    // A reload whose patch may have reached the program or not says so, and one cut
+    // before it does not.
+    std::fs::write(dir.join("steps.to"), source.replace("n + 1", "n + 2")).unwrap();
+    for (word, may) in [("live", false), ("patch", true)] {
+        let reload = tondo(&["reload", "--via", &via(word), &pid]).output().unwrap();
+        let said = String::from_utf8_lossy(&[reload.stdout, reload.stderr].concat()).into_owned();
+        assert!(said.contains(runs_on) && said.contains("the change may still go in") == may, "{word}: {said}");
+    }
+    let mut adapter = attached(&via("patch"));
+    let refused = adapter.refused("reload", json!({}));
+    assert!(refused.contains("the change may still go in: the program's connection ended"), "{refused}");
+    told(adapter);
+    // None of them did, and the program takes the next.
+    let reload = tondo(&["reload", &pid]).output().unwrap();
+    let said = String::from_utf8_lossy(&[reload.stdout, reload.stderr].concat()).into_owned();
+    assert!(said.contains("reloaded: 1 changed (step)"), "{said}");
+    assert!(program.try_wait().unwrap().is_none());
+}
+
+/// In a build without probes each breakpoint has a connection of its own: where that is
+/// the one that ends, nothing would stop at it any more, and the session says it.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_breakpoint_whose_connection_ended_keeps_nobody_waiting() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("connection-ended-breakpoint");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console\nimport std.time\n\nfn step(n: Int): Int {\n    n + 1\n}\n\nfn main() {\n    \
+                  console.println(\"ready\")\n    let _ = console.flush()\n    var n = 0\n    for {\n        \
+                  n = step(n)\n        time.sleep(time.milliseconds(5))\n    }\n}\n";
+    std::fs::write(dir.join("steps.to"), source).unwrap();
+    std::fs::write(dir.join("relay.sh"), RELAY).unwrap();
+    let tondo = |args: &[&str]| {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.args(args).current_dir(&dir).env("TONDO", env!("CARGO_BIN_EXE_tondo"));
+        command
+    };
+    assert!(tondo(&["build", "steps.to", "--output", "steps"]).status().unwrap().success());
+    let mut program = Started::new(
+        common::command(dir.join("steps")).env("TONDO_DIAGNOSTICS", "1").stdout(Stdio::piped()).spawn().unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(program.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let via = format!("sh {} none", dir.join("relay.sh").display());
+    for stopped in [false, true] {
+        let mut debugger = tondo(&["debug", "--json", "--via", &via, &program.id().to_string()]);
+        let debugger = debugger.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut debugger = Started::new(debugger.spawn().unwrap());
+        // Open to the end: a debugger whose input ends leaves.
+        let mut input = debugger.stdin.take().unwrap();
+        let said = BufReader::new(debugger.stdout.take().unwrap());
+        let (tells, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || said.lines().map_while(Result::ok).try_for_each(|line| tells.send(line)));
+        let until = |what: &str| loop {
+            let line = told.recv_timeout(common::CAP).unwrap_or_else(|e| panic!("no {what}: {e}"));
+            if line.contains(what) {
+                break serde_json::from_str::<Value>(&line).unwrap();
+            }
+        };
+        let mut ask = |command: &str| std::io::Write::write_all(&mut input, format!("{command}\n").as_bytes()).unwrap();
+        // One deleted takes its connection with it, and the session goes on.
+        ask("break steps.to:5");
+        let deleted = until("breakpoint")["breakpoint"]["id"].clone();
+        ask(&format!("delete {deleted}"));
+        until("deleted");
+        // The last connection made is the breakpoint's.
+        ask("break steps.to:5");
+        until("breakpoint");
+        if stopped {
+            ask("continue");
+            until("stopped");
+        }
+        let relay = std::fs::read_to_string(dir.join("relay")).unwrap();
+        assert_eq!(unsafe { libc::kill(relay.trim().parse().unwrap(), libc::SIGKILL) }, 0);
+        until("the program's connection ended, and the program runs on");
+        assert_eq!(debugger.wait().unwrap().code(), Some(3), "{stopped}");
+    }
+    assert!(program.try_wait().unwrap().is_none());
+}
+
 /// `tondo ps` removes a socket only where nobody listens and no process has its
 /// number: one that does not answer may be of another container, whose number is
 /// nobody's here, and is told as such, there and where a program is named.

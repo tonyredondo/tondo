@@ -18,6 +18,8 @@ pub(crate) struct Program {
     pub(crate) pid: u32,
     pub(crate) reader: BufReader<UnixStream>,
     pub(crate) writer: UnixStream,
+    /// The command that reaches it (`--via`), where it is not here.
+    pub(crate) via: Option<String>,
     /// Whether `pid` was that of a process here when it was connected to. One
     /// in another namespace of processes, whose sockets this one shares, has a
     /// number that is nobody's here, or another's.
@@ -79,8 +81,12 @@ fn elsewhere(pid: u32) -> bool {
 /// Ends the message of a program that is there and does not answer.
 pub(crate) const BUSY: &str = ": it is busy or stuck";
 /// What ends the message of an answer that never comes: the program closed the
-/// connection, or was not there to take it.
+/// connection, or was not there to take it. Through `--via` it is `LOST`.
 pub(crate) const ENDED: &str = " ended";
+/// Of a connection through the command of `--via`, which ends by itself too.
+pub(crate) const LOST: &str = "the program's connection ended";
+const LOST_RUNS_ON: &str = "the program's connection ended, and the program runs on";
+const LOST_SILENT: &str = "the program's connection ended, and it has not answered since";
 /// Of a patch that was given up.
 pub(crate) const MAY_GO_IN: &str = "the change may still go in";
 
@@ -94,7 +100,7 @@ impl Program {
         let stream = connected(&path.unwrap_or_else(|| directory().join(pid.to_string())), wait)?;
         stream.set_read_timeout(Some(ANSWERS))?;
         let reader = BufReader::new(stream.try_clone()?);
-        Ok(Program { pid, reader, writer: stream, here: alive(pid), ended: false, patience: None })
+        Ok(Program { pid, reader, writer: stream, via: None, here: alive(pid), ended: false, patience: None })
     }
 
     /// The program's answer to `request`, as long as it takes, unless `wait` or
@@ -125,6 +131,14 @@ impl Program {
         before
     }
 
+    /// Why its connection ended.
+    fn why_ended(&self) -> String {
+        match &self.via {
+            Some(command) => why_lost(command, self.pid).to_string(),
+            None => format!("the program {}{ENDED}", self.pid),
+        }
+    }
+
     /// Whether the program runs, after a look at it as long as `LISTENS`, for
     /// one that was asked nothing.
     fn runs(&mut self) -> bool {
@@ -151,22 +165,43 @@ impl Program {
                 Some(patience) => {
                     format!("the program {pid} has not answered in {} s: {MAY_GO_IN}", patience.as_secs())
                 }
-                None => format!("the program {pid}{ENDED}"),
+                None => self.why_ended(),
             });
         }
-        let ended = |e: std::io::Error| match e.kind() {
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
-                format!("the program {pid} did not answer `{word}` in time{BUSY}")
-            }
-            _ => format!("the program {pid}{ENDED}"),
-        };
-        writeln!(self.writer, "{request}").map_err(ended)?;
         let mut line = String::new();
-        if self.reader.read_line(&mut line).map_err(ended)? == 0 {
-            return Err(format!("the program {pid}{ENDED}"));
+        match writeln!(self.writer, "{request}").and_then(|()| self.reader.read_line(&mut line)) {
+            Err(e) if silent(&e) => return Err(format!("the program {pid} did not answer `{word}` in time{BUSY}")),
+            Ok(0) | Err(_) => return Err(self.why_ended()),
+            Ok(_) => {}
         }
         serde_json::from_str(&line).map_err(|e| format!("the program {} answered `{}`: {e}", self.pid, line.trim()))
     }
+}
+
+/// Why a connection through `command` to the program `pid` ended with no word of
+/// the program's end: whether it answers another, which `command` has `ANSWERS` to
+/// make, as an `ssh` whose network went away may take minutes. It is ended then, with
+/// what it started: it would keep this process's error output open.
+pub(crate) fn why_lost(command: &str, pid: u32) -> &'static str {
+    use std::os::unix::process::CommandExt;
+    let name = pid.to_string();
+    let Some(child) = reaching(command, &name).ok().and_then(|mut relay| relay.process_group(0).spawn().ok()) else {
+        return LOST_SILENT;
+    };
+    let (group, command) = (child.id() as i32, command.to_string());
+    let (answered, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // Nobody waits longer than this for it, which needs no word.
+        let mut wait = Wait { says: Some(String::new()), ..Wait::default() };
+        let again = through(child, &command, &name);
+        let _ = answered.send(again.is_ok_and(|mut program| program.answer("info", &mut wait).is_some()));
+    });
+    match answer.recv_timeout(ANSWERS) {
+        Ok(true) => return LOST_RUNS_ON,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => _ = unsafe { libc::kill(-group, libc::SIGKILL) },
+        _ => {}
+    }
+    LOST_SILENT
 }
 
 /// A connection to the socket at `path`, or `WouldBlock` where its queue of
@@ -456,17 +491,24 @@ pub(crate) fn connect_via(name: &str, via: Option<&str>) -> Result<Program, Stri
 /// `docker exec -i box`: what the relay reads and writes is the program's
 /// connection, after a first line with its process ID.
 pub(crate) fn via(command: &str, name: &str) -> Result<Program, String> {
+    let child = reaching(command, name)?.spawn().map_err(|e| format!("cannot run `{command}`: {e}"))?;
+    through(child, command, name)
+}
+
+/// `command` with `tondo relay <name>`, to be started.
+fn reaching(command: &str, name: &str) -> Result<std::process::Command, String> {
     let words: Vec<&str> = command.split_whitespace().collect();
     let Some((program, arguments)) = words.split_first() else {
         return Err("--via takes the command that reaches the program's machine, as `ssh host`".into());
     };
-    let mut child = std::process::Command::new(program)
-        .args(arguments)
-        .args(["tondo", "relay", name])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot run `{command}`: {e}"))?;
+    let mut relay = std::process::Command::new(program);
+    relay.args(arguments).args(["tondo", "relay", name]);
+    relay.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+    Ok(relay)
+}
+
+/// The connection that `child`, as `reaching` gives it, makes.
+fn through(mut child: std::process::Child, command: &str, name: &str) -> Result<Program, String> {
     let (mut input, output) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
     let mut output = BufReader::new(output);
     let mut first = String::new();
@@ -503,7 +545,8 @@ pub(crate) fn via(command: &str, name: &str) -> Result<Program, String> {
         let _ = child.wait();
     });
     let reader = BufReader::new(ours.try_clone().map_err(|e| e.to_string())?);
-    Ok(Program { pid: pid as u32, reader, writer: ours, here: false, ended: false, patience: None })
+    let via = Some(command.to_string());
+    Ok(Program { pid: pid as u32, reader, writer: ours, via, here: false, ended: false, patience: None })
 }
 
 /// From now on, a write of this thread's to `pipe` once nobody reads it fails,
@@ -589,7 +632,7 @@ pub fn counters(name: &str, interval: Duration, count: Option<u64>, json: bool) 
         std::thread::sleep(interval);
         let now = match program.ask("counters") {
             Ok(now) => now,
-            Err(ended) if shown > 0 => {
+            Err(ended) if shown > 0 && !ended.starts_with(LOST) => {
                 eprintln!("tondo: {ended}");
                 return Ok(());
             }
@@ -810,7 +853,7 @@ pub(crate) fn say(text: &str) {
 fn let_go(program: &Program, told: bool, wait: &mut Wait) -> (&'static str, Option<Program>) {
     use std::io::ErrorKind::{ConnectionRefused, ConnectionReset, InvalidInput};
     let &Program { pid, here, .. } = program;
-    let (connected, ended) = match VIA.get() {
+    let (connected, ended) = match &program.via {
         Some(command) => (via(command, &pid.to_string()).ok(), false),
         None => match Program::connect(pid, ANSWERS) {
             // It may have ended since.
@@ -823,20 +866,20 @@ fn let_go(program: &Program, told: bool, wait: &mut Wait) -> (&'static str, Opti
             }
         },
     };
-    if let Some(mut program) = connected
-        && program.answer("info", wait).is_some()
+    if let Some(mut other) = connected
+        && other.answer("info", wait).is_some()
     {
-        let why = if told || VIA.get().is_none() {
+        let why = if told || program.via.is_none() {
             "the program let the trace go, as nobody read it for a second"
         } else {
-            "the program's connection ended, and the program runs on"
+            LOST_RUNS_ON
         };
-        return (why, Some(program));
+        return (why, Some(other));
     }
     if ended && !wait.over() {
         return ("the program ended before it said all of it", None);
     }
-    ("the program's connection ended, and it has not answered since", None)
+    (LOST_SILENT, None)
 }
 
 /// Has a program record what it does for this trace: its `info`, and its
@@ -4887,8 +4930,15 @@ mod tests {
         let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         ours.set_read_timeout(Some(super::LISTENS)).unwrap();
         let reader = BufReader::new(ours.try_clone().unwrap());
-        let mut program =
-            super::Program { pid: child.id(), reader, writer: ours, here: true, ended: false, patience: None };
+        let mut program = super::Program {
+            pid: child.id(),
+            reader,
+            writer: ours,
+            via: None,
+            here: true,
+            ended: false,
+            patience: None,
+        };
         let read = |program: &mut super::Program| {
             let mut line = String::new();
             program.reader.read_line(&mut line).map(|_| line)
@@ -4952,8 +5002,15 @@ mod tests {
         let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         let reader = std::io::BufReader::new(ours.try_clone().unwrap());
         let patience = Some(std::time::Duration::from_secs(1));
-        let mut program =
-            super::Program { pid: std::process::id(), reader, writer: ours, here: true, ended: false, patience };
+        let mut program = super::Program {
+            pid: std::process::id(),
+            reader,
+            writer: ours,
+            via: None,
+            here: true,
+            ended: false,
+            patience,
+        };
         let said = program.ask("patch nothing").unwrap_err();
         assert!(said.ends_with("has not answered in 1 s: the change may still go in"), "{said}");
     }

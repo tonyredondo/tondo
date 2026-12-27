@@ -35,7 +35,7 @@ pub(crate) fn connect(name: &str, via: Option<&str>) -> Result<Program, String> 
     if program.ask("info")?["probes"] != false {
         return Ok(program);
     }
-    let pid = program.pid;
+    let (pid, through) = (program.pid, program.via.clone());
     let (here, there) = observe::pair().map_err(|e| e.to_string())?;
     let (said, heard) = mpsc::channel();
     let reader = BufReader::new(there.try_clone().map_err(|e| e.to_string())?);
@@ -73,7 +73,7 @@ pub(crate) fn connect(name: &str, via: Option<&str>) -> Result<Program, String> 
     };
     std::thread::spawn(move || standing.serve(heard));
     let reader = BufReader::new(here.try_clone().map_err(|e| e.to_string())?);
-    Ok(Program { pid, reader, writer: here, here: false, ended: false, patience: None })
+    Ok(Program { pid, reader, writer: here, via: through, here: false, ended: false, patience: None })
 }
 
 enum Said {
@@ -81,6 +81,8 @@ enum Said {
     Asked(String),
     /// A line of the program, of a breakpoint's connection.
     Reached(Value),
+    /// A breakpoint's connection ended.
+    Cut(u64),
     Ended,
     Left,
 }
@@ -150,7 +152,16 @@ impl Standing {
                     }
                 }
                 Said::Reached(value) => self.reached(value),
-                Said::Ended => self.tell(&json!({ "exited": true })),
+                // Of a breakpoint deleted; or here, where the program ended, which its
+                // own connection says.
+                Said::Cut(id) if self.via.is_none() || !self.points.contains_key(&id) => {}
+                // Its connection did, or that of a breakpoint, which nothing would stop
+                // at any more, and the program may run on: who debugs says so.
+                Said::Cut(_) | Said::Ended if self.via.is_some() => {
+                    let _ = self.out.shutdown(Shutdown::Both);
+                    return;
+                }
+                Said::Cut(_) | Said::Ended => self.tell(&json!({ "exited": true })),
                 Said::Left => return,
             }
         }
@@ -323,6 +334,7 @@ impl Standing {
                     return;
                 }
             }
+            let _ = said.send(Said::Cut(id));
         });
         self.points.insert(id, Point { writer, text, deleted: false });
         let line = line.parse::<u64>().unwrap_or(0);

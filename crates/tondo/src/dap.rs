@@ -366,6 +366,11 @@ impl Debuggee {
         Ok(answer)
     }
 
+    /// What a command to the program fails with once its connection ended.
+    fn ended(&self) -> &'static str {
+        if self.pumped.via.is_some() { observe::LOST } else { ENDED }
+    }
+
     fn timeout(&self) -> String {
         format!(
             "the program has not answered for {} seconds; the session goes on, and ends when the program does",
@@ -387,7 +392,7 @@ impl Debuggee {
                 self.timeout()
             } else {
                 failed_write("the program", &error);
-                ENDED.to_string()
+                self.ended().to_string()
             }
         })
     }
@@ -396,7 +401,7 @@ impl Debuggee {
         let left = self.remaining(deadline)?;
         self.answers.recv_timeout(left.min(self.wait)).map_err(|error| match error {
             mpsc::RecvTimeoutError::Timeout => self.timeout(),
-            mpsc::RecvTimeoutError::Disconnected => ENDED.to_string(),
+            mpsc::RecvTimeoutError::Disconnected => self.ended().to_string(),
         })
     }
 
@@ -890,6 +895,8 @@ struct Pumped {
     current: Arc<std::sync::atomic::AtomicU64>,
     /// Whether the program said that it waits before `main`.
     waits: Arc<std::sync::atomic::AtomicBool>,
+    /// The command that reaches the program, and its process ID there.
+    via: Option<(String, u32)>,
 }
 
 impl Pumped {
@@ -898,7 +905,7 @@ impl Pumped {
     /// killed, ends the session all the same, as does a line it cannot
     /// read, which the editor is shown.
     fn pump(self, id: u64, values: impl Iterator<Item = Result<Value, String>>, answer: mpsc::Sender<Value>) {
-        let Pumped { events, entry, drained: read_out, streams, checkpointed, current, waits } = self;
+        let Pumped { events, entry, drained: read_out, streams, checkpointed, current, waits, via } = self;
         let drain = || {
             let (count, ended) = &*read_out;
             let count = count.lock().unwrap_or_else(|e| e.into_inner());
@@ -1015,6 +1022,10 @@ impl Pumped {
         // over or the editor ended it.
         if !told && current.load(std::sync::atomic::Ordering::SeqCst) == id {
             drain();
+            if let Some((command, pid)) = &via {
+                let output = format!("{}\n", observe::why_lost(command, *pid));
+                events.event("output", json!({ "category": "console", "output": output }));
+            }
             events.event("terminated", json!({}));
         }
     }
@@ -1218,8 +1229,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
         // reaches it, as `ssh host`.
         (crate::standing::connect(&name, arguments["via"].as_str())?, None, None)
     };
-    let pid = program.pid;
-    let observe::Program { writer, reader, .. } = program;
+    let observe::Program { pid, writer, reader, via, .. } = program;
     let _ = reader.get_ref().set_read_timeout(None);
     let (answer, answers) = mpsc::channel();
     let (events, editor_events) = (editor.clone(), editor.clone());
@@ -1238,7 +1248,8 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
     let streams = Arc::new(std::sync::atomic::AtomicUsize::new(streams));
     let current = Arc::new(std::sync::atomic::AtomicU64::new(1));
     let waits = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let pumped = Pumped { events, entry, drained: read_out, streams, checkpointed, current, waits };
+    let via = via.map(|command| (command, pid));
+    let pumped = Pumped { events, entry, drained: read_out, streams, checkpointed, current, waits, via };
     let values =
         reader.lines().map_while(Result::ok).map(|line| serde_json::from_str::<Value>(&line).map_err(|_| line));
     let pumping = pumped.clone();
@@ -1302,7 +1313,10 @@ fn begin(debuggee: &mut Debuggee, arguments: &Value) -> Result<(), String> {
     writeln!(debuggee.writer, "debug").map_err(|e| e.to_string())?;
     let attached = debuggee.answers.recv_timeout(ANSWER_WAIT).map_err(|error| match error {
         mpsc::RecvTimeoutError::Timeout => "the program does not answer the debugger".to_string(),
-        mpsc::RecvTimeoutError::Disconnected => ENDED.to_string(),
+        mpsc::RecvTimeoutError::Disconnected => match &debuggee.pumped.via {
+            Some((command, pid)) => observe::why_lost(command, *pid).to_string(),
+            None => ENDED.to_string(),
+        },
     })?;
     if let Some(error) = attached["error"].as_str() {
         return Err(format!("{error}: a program is debugged in a build with --debug"));
@@ -2004,7 +2018,7 @@ fn handle(
             // A program that ended has no task left; the editor hears of its
             // end from what reads the program.
             let tasks = match program.ask("tasks") {
-                Err(error) if error == ENDED => return Ok(json!({ "threads": [] })),
+                Err(error) if error == program.ended() => return Ok(json!({ "threads": [] })),
                 asked => asked?,
             };
             let mut threads: Vec<Value> = tasks["tasks"]
@@ -2421,6 +2435,7 @@ mod tests {
             checkpointed: Arc::new(Mutex::new(Vec::new())),
             current: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             waits: Default::default(),
+            via: None,
         };
         let glued = r#"{"exited":true}{"tasks":[]}"#.to_string();
         let said =
@@ -2455,7 +2470,7 @@ mod tests {
     /// that the editor ended, does not end it again.
     #[test]
     fn the_end_of_the_connection_ends_the_session_once() {
-        for (current, ends) in [(1, true), (2, false), (0, false)] {
+        for (current, ends, via) in [(1, true, None), (2, false, None), (0, false, None), (1, true, Some("false"))] {
             let kept = Kept::default();
             let editor = super::Editor { out: Arc::new(Mutex::new((Box::new(kept.clone()), 0))) };
             let pumped = super::Pumped {
@@ -2466,11 +2481,15 @@ mod tests {
                 checkpointed: Arc::new(Mutex::new(Vec::new())),
                 current: Arc::new(std::sync::atomic::AtomicU64::new(current)),
                 waits: Default::default(),
+                via: via.map(|command| (command.to_string(), 7)),
             };
             let (answer, _answers) = std::sync::mpsc::channel();
             pumped.pump(1, std::iter::empty(), answer);
             let sent = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
             assert_eq!(sent.contains(r#""event":"terminated""#), ends, "{current}: {sent}");
+            // Through a command it says so, as the program may run on.
+            let lost = sent.contains("the program's connection ended, and it has not answered since");
+            assert_eq!(lost, via.is_some(), "{sent}");
         }
     }
 
@@ -2486,6 +2505,7 @@ mod tests {
             checkpointed: Arc::new(Mutex::new(Vec::new())),
             current: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             waits: Default::default(),
+            via: None,
         };
         let (writer, program) = std::os::unix::net::UnixStream::pair().unwrap();
         let (answer, answers) = std::sync::mpsc::channel();

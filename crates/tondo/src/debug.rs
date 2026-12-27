@@ -559,9 +559,11 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
         Debugged::Running(name) => (crate::standing::connect(&name, None)?, None),
         Debugged::Remote(via, name) => (crate::standing::connect(&name, Some(&via))?, None),
     };
-    let pid = program.pid;
+    let (pid, via) = (program.pid, program.via.clone());
     let (writer, said) = attach(program)?;
     let mut session = Session {
+        via: via.map(|command| (command, pid)),
+        lost: None,
         said,
         writer,
         json,
@@ -892,6 +894,8 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
         replaying.gather(&mut session);
     }
     let _ = session.writer.shutdown(std::net::Shutdown::Both);
+    // As any command that lost its connection ends.
+    let left = if session.lost.is_some() { 3 } else { 0 };
     drop(session);
     // Its process ends too at `quit`, or goes on to its end.
     if let Some(replaying) = replaying {
@@ -913,7 +917,7 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
             None => {}
         }
     }
-    let Some(mut child) = child else { return Ok(0) };
+    let Some(mut child) = child else { return Ok(left) };
     if quit {
         let _ = child.kill();
     }
@@ -1267,8 +1271,18 @@ impl Replaying {
                 return Err(message);
             }
         };
-        let mut session =
-            Session { said, writer, json, events: Vec::new(), ended: false, task: 0, checkpointed: Vec::new(), report };
+        let mut session = Session {
+            via: None,
+            lost: None,
+            said,
+            writer,
+            json,
+            events: Vec::new(),
+            ended: false,
+            task: 0,
+            checkpointed: Vec::new(),
+            report,
+        };
         session.answer()?;
         // A replay from the start waits there; a checkpoint's stopped where
         // it was taken.
@@ -2518,6 +2532,10 @@ pub(crate) struct Session {
     checkpointed: Vec<(u64, u32)>,
     /// Where a replay that only looks says why it ended.
     report: Option<PathBuf>,
+    /// The command that reaches the program (`--via`), and its process ID there.
+    via: Option<(String, u32)>,
+    /// Why its connection ended, once it did with no word of the program's end.
+    lost: Option<&'static str>,
 }
 
 impl Session {
@@ -2529,7 +2547,7 @@ impl Session {
     /// The next stop or end, which it does not show.
     /// The program ended with nothing said: why, of a replay that only
     /// looks, whose crash shows nowhere else.
-    fn ended_error(&self) -> String {
+    fn ended_error(&mut self) -> String {
         let said = self.report.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
         match said.filter(|said| !said.trim().is_empty()) {
             Some(said) => {
@@ -2537,7 +2555,30 @@ impl Session {
                 let tail: Vec<&str> = lines.into_iter().rev().collect();
                 format!("the replay that searches the run ended early, which is a bug of tondo:\n{}", tail.join("\n"))
             }
-            None => "the program ended".to_string(),
+            None => self.why_lost().unwrap_or("the program ended").to_string(),
+        }
+    }
+
+    /// Why nothing more comes, where the program did not say that it ended and a
+    /// command reaches it: the session is over then.
+    fn why_lost(&mut self) -> Option<&'static str> {
+        let (command, pid) = self.via.as_ref()?;
+        // What it said before, up to the end of the connection.
+        self.events.extend(self.said.iter().filter(|value| value.get("exited").is_some()));
+        if self.events.iter().any(|value| value.get("exited").is_some()) {
+            return None;
+        }
+        self.ended = true;
+        Some(*self.lost.get_or_insert_with(|| observe::why_lost(command, *pid)))
+    }
+
+    /// What the session shows as nothing more comes from the program: that it ended
+    /// or, where a command reaches it, that its connection did.
+    fn over(&mut self) -> Value {
+        self.ended = true;
+        match self.why_lost() {
+            Some(why) => serde_json::json!({ "error": why }),
+            None => serde_json::json!({ "exited": true }),
         }
     }
 
@@ -2580,7 +2621,7 @@ impl Session {
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
                         if !said.iter().any(|value| value.get("exited").is_some()) {
-                            said.push(serde_json::json!({ "exited": true }));
+                            said.push(self.over());
                         }
                         break;
                     }
@@ -2657,7 +2698,8 @@ impl Session {
                 Ok(_) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    self.events.push(serde_json::json!({ "exited": true }));
+                    let over = self.over();
+                    self.events.push(over);
                 }
             }
         }
@@ -2970,6 +3012,35 @@ mod tests {
     use std::io::{BufRead, Write};
     use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::process::ExitStatusExt;
+
+    /// A program that a command reaches may say that it ended as another request goes
+    /// out: then its connection is not what ended.
+    #[test]
+    fn a_program_that_said_that_it_ended_is_not_lost() {
+        for (last, why, over) in [
+            (Some(serde_json::json!({ "exited": true })), "the program ended", false),
+            (None, "the program's connection ended, and it has not answered since", true),
+        ] {
+            let (writer, program) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (says, said) = mpsc::channel();
+            last.into_iter().for_each(|value| says.send(value).unwrap());
+            drop((program, says));
+            let mut session = Session {
+                via: Some(("false".to_string(), 7)),
+                lost: None,
+                said,
+                writer,
+                json: true,
+                events: Vec::new(),
+                ended: false,
+                task: 0,
+                checkpointed: Vec::new(),
+                report: None,
+            };
+            assert_eq!(session.send("tasks"), Err(why.to_string()));
+            assert_eq!((session.ended, session.lost.is_some()), (over, over));
+        }
+    }
 
     /// The names of a line are its code's: no word of a text or of a comment,
     /// whose origins a report would look for in replays of the whole run.

@@ -592,7 +592,8 @@ impl Server {
         // A program it starts waits before main; one it attaches to answers.
         let started = Path::new(&target).exists();
         let attached = !started;
-        let mut session = Session { child, lines, errors: Some(errors), attached, running: false, ended: false };
+        let mut session =
+            Session { child, lines, errors: Some(errors), attached, running: false, ended: false, lost: None };
         let heard = session.hear(
             |value| {
                 value.get("stopped").is_some()
@@ -629,8 +630,9 @@ impl Server {
         let wait = Duration::from_secs_f64(args.number("wait").unwrap_or(10.0).clamp(0.0, 3600.0));
         let session = self.sessions.get_mut(&id).ok_or_else(|| unknown(&id))?;
         if session.ended {
+            let over = session.over(&id);
             self.sessions.remove(&id).map(Session::stop);
-            return Err(format!("the program of {id} ended: `debug_start` debugs it again"));
+            return Err(over);
         }
         let word = command.split_whitespace().next().unwrap_or_default();
         let event = |value: &Value| value.get("stopped").is_some() || value.get("exited").is_some();
@@ -659,8 +661,10 @@ impl Server {
             (false, _) => {
                 let stdin = session.child.stdin.as_mut().expect("piped");
                 if writeln!(stdin, "{command}").and_then(|()| stdin.flush()).is_err() {
+                    // What it said as it ended, with nobody listening.
+                    session.hear(|_| false, Duration::from_secs(10));
                     session.ended = true;
-                    return Err(format!("the program of {id} ended: `debug_start` debugs it again"));
+                    return Err(session.over(&id));
                 }
                 // The first message answers: a value, `running` for a
                 // command that runs the program, or the stop itself, as a
@@ -2217,6 +2221,8 @@ struct Session {
     /// The program runs, and the debugger waits for it to stop.
     running: bool,
     ended: bool,
+    /// Why, where its connection to the program ended (`via`) and not the program.
+    lost: Option<String>,
 }
 
 /// What a session said: the debugger's answers and events, and what the
@@ -2235,17 +2241,29 @@ impl Heard {
             text.push_str(&format!("the program printed:\n{}", self.output));
         }
         match (session.ended, session.running) {
+            _ if session.lost.is_some() => text.push_str(&format!("{}\n", session.over(id))),
             (true, _) => text.push_str("the program ended\n"),
             (false, true) => text.push_str("the program runs: `pause` stops it, and `wait` waits for it to stop\n"),
             _ => {}
         }
-        let structured = json!({ "session": id, "said": self.said, "output": self.output,
+        let mut structured = json!({ "session": id, "said": self.said, "output": self.output,
             "running": session.running, "ended": session.ended });
+        if let Some(why) = &session.lost {
+            structured["lost"] = json!(why);
+        }
         Reply::new(text, structured)
     }
 }
 
 impl Session {
+    /// Why the session `id` takes no more commands.
+    fn over(&self, id: &str) -> String {
+        match &self.lost {
+            Some(why) => format!("{id} is over, as {why}: `debug_start` with `via` debugs it again"),
+            None => format!("the program of {id} ended: `debug_start` debugs it again"),
+        }
+    }
+
     /// Collects what the session says until a value `until` accepts, the
     /// program ends, or `wait` passes.
     fn hear(&mut self, until: impl Fn(&Value) -> bool, wait: Duration) -> Heard {
@@ -2253,9 +2271,13 @@ impl Session {
         let mut heard = Heard { said: Vec::new(), output: String::new(), met: false };
         loop {
             match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(line) => match serde_json::from_str::<Value>(&line).ok().filter(debugger) {
-                    Some(value) => {
-                        self.ended |= value.get("exited").is_some();
+                Ok(line) => match self.said(&line) {
+                    Some((value, last)) => {
+                        let error = value["error"].as_str().unwrap_or_default();
+                        if error.starts_with(crate::observe::LOST) {
+                            self.lost = Some(error.to_string());
+                        }
+                        self.ended |= last || value.get("exited").is_some() || self.lost.is_some();
                         heard.met = until(&value);
                         heard.said.push(value);
                         if heard.met || self.ended {
@@ -2277,6 +2299,17 @@ impl Session {
                     return heard;
                 }
             }
+        }
+    }
+
+    /// What the debugger says in `line`, unless it is the program's, and whether it says
+    /// no more: one attached to a program, whose output is elsewhere, ends with its
+    /// error as every command with `--json` does.
+    fn said(&self, line: &str) -> Option<(Value, bool)> {
+        let value = serde_json::from_str::<Value>(line).ok()?;
+        match value["message"].as_str().filter(|_| self.attached && value["format"] == "tondo-error-0.1/1") {
+            Some(why) => Some((json!({ "error": why }), true)),
+            None => Some((value, false)).filter(|(value, _)| debugger(value)),
         }
     }
 
