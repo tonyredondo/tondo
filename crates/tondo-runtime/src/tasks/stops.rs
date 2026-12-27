@@ -402,13 +402,20 @@ impl Task {
 
     /// Whether the panic of a task of its `recover` that came stops it after what a
     /// `defer` that comes next may undo, as a call of C: the `PASSES`th of these
-    /// checks hears it, as a loop may ask nowhere else (15.9). One that ended a wait
-    /// below that call, which has nothing to go on with, is heard at once.
-    pub(crate) fn hears_late(&mut self) -> bool {
-        if self.told.is_none() && self.panic_stops_at(Place::Other).is_some() {
-            self.put_off = self.put_off.saturating_add(1);
-        }
-        self.told.is_some() || self.put_off >= PASSES
+    /// checks hears it, as a loop may ask nowhere else (15.9), and each panic has its
+    /// own count. One that ended a wait below that call, which has nothing to go on
+    /// with, is heard at once.
+    #[inline]
+    pub(crate) fn hears_late(&self) -> bool {
+        self.told.is_some() || (self.alarm.load(Ordering::Acquire) && self.puts_off())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn puts_off(&self) -> bool {
+        let over = ending::begun();
+        let stops = |reason| stop_for(&self.blocks.0, [reason], Place::Other, over).is_some();
+        crate::panics::put_off(self, stops) >= PASSES
     }
 
     /// Whether its cancel takes it out of the block that it leaves: its cleanup has

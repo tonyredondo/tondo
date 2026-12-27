@@ -1,9 +1,9 @@
 // The panic of a task of a `recover` waits for some of the checks after calls of C, and
-// these are counted while it is there (language 15.9): the panic that a `recover`
-// inside takes in each turn of a loop begins no new count, or the one around is never
-// heard; and those of a `recover` that is over are no part of the next one's, whose
-// first call would lose what it opened, also in a cleanup that holds the panic of one
-// around it.
+// each panic has its own count of them (language 15.9): the one that a `recover` inside
+// takes in each turn of a loop begins no new count for the one around, nor does a
+// `recover` in a cleanup, or that one is never heard; and those of a `recover` that is
+// over are no part of another's, whose first call would lose what it opened, also in a
+// cleanup that holds the panic of one around it.
 import std.console
 import std.ffi
 import std.sync
@@ -21,9 +21,16 @@ fn flags(): Flags {
 }
 
 fn panics(f: Flags) {
-    for not f.opens.load() {}
-    defer f.came.store(true)
+    for not f.opens.load() {
+        time.sleep(time.milliseconds(1))
+    }
     panic("another task")
+}
+
+/// Says that the panic came as the wait for its task ends, by when its `recover` has it.
+fn watches(job: Join[Unit], f: Flags) {
+    defer f.came.store(true)
+    job.wait()
 }
 
 /// Gives its value once the panic is there, which its `defer` waits for.
@@ -31,8 +38,6 @@ fn comes(f: Flags): Int {
     defer {
         f.opens.store(true)
         for not f.came.load() {}
-        let from = time.now()
-        for from.elapsed() < time.milliseconds(5) {}
     }
     return 7
 }
@@ -43,7 +48,7 @@ fn turn(callsBefore: Bool) {
     _ =
         recover {
             let inner = flags()
-            spawn panics(inner)
+            spawn watches(spawn panics(inner), inner)
             if callsBefore {
                 _ = unsafe { getpid() }
             }
@@ -61,7 +66,7 @@ fn turns(callsBefore: Bool): Int {
     _ =
         recover {
             let outer = flags()
-            spawn panics(outer)
+            spawn watches(spawn panics(outer), outer)
             _ = comes(outer)
             for _ in 0..200 {
                 _ = made.add(1)
@@ -79,7 +84,7 @@ fn closes(before: Int): Bool {
         let f = flags()
         let ended =
             recover {
-                kept.push(spawn panics(f))
+                kept.push(spawn watches(spawn panics(f), f))
                 _ = comes(f)
                 _ = unsafe { getpid() }
             }
@@ -89,7 +94,7 @@ fn closes(before: Int): Bool {
     _ =
         recover {
             let f = flags()
-            spawn panics(f)
+            spawn watches(spawn panics(f), f)
             _ = comes(f)
             let opened = unsafe { getpid() }
             defer closed.store(opened > 0)
@@ -107,7 +112,7 @@ fn closesInCleanup(before: Int): Bool {
     _ =
         recover {
             let outer = flags()
-            spawn panics(outer)
+            spawn watches(spawn panics(outer), outer)
             defer {
                 _ = comes(outer)
                 closed.store(closes(before))
@@ -117,8 +122,74 @@ fn closesInCleanup(before: Int): Bool {
     closed.load()
 }
 
+/// A cleanup with a `recover` that nothing stops.
+fn cleans() {
+    _ = recover { unsafe { getpid() } }
+}
+
+fn givesPastCleanup(): Int {
+    defer cleans()
+    return 7
+}
+
+/// The turns of a loop that only calls C, or whose calls have a `recover` in their
+/// cleanups, or both, with the panic there from the start.
+fn turnsOf(calls: Bool, cleansUp: Bool): Int {
+    let made = sync.Atomic(0)
+    _ =
+        recover {
+            let f = flags()
+            spawn watches(spawn panics(f), f)
+            _ = comes(f)
+            for _ in 0..200 {
+                _ = made.add(1)
+                if calls {
+                    _ = unsafe { getpid() }
+                }
+                if cleansUp {
+                    _ = givesPastCleanup()
+                }
+            }
+        }
+    made.load()
+}
+
+/// The panic of a task of a `recover` is there, and four calls later that of a task of
+/// the one around it: the calls made in each until its own is heard.
+fn both(): (Int, Int) {
+    let (inside, after) = (sync.Atomic(0), sync.Atomic(0))
+    _ =
+        recover {
+            let outer = flags()
+            spawn watches(spawn panics(outer), outer)
+            _ =
+                recover {
+                    let inner = flags()
+                    spawn watches(spawn panics(inner), inner)
+                    _ = comes(inner)
+                    for call in 0..100 {
+                        if call == 4 {
+                            _ = comes(outer)
+                        }
+                        _ = inside.add(1)
+                        _ = unsafe { getpid() }
+                    }
+                }
+            outer.opens.store(true)
+            for _ in 0..100 {
+                _ = after.add(1)
+                _ = unsafe { getpid() }
+            }
+        }
+    (inside.load(), after.load())
+}
+
 fn main() {
     console.println("ends: {turns(true) < 200}, {turns(false) < 200}")
+    let (calls, cleanups, all) = (turnsOf(true, false), turnsOf(false, true), turnsOf(true, true))
+    console.println("a loop's: {calls <= 20}, {cleanups <= 20}, {all <= 20}")
+    let (inside, after) = both()
+    console.println("two at once: {inside > 4}, {after > 2}")
     var (lost, inCleanup): (Array[Int], Array[Int]) = ([], [])
     for before in 0..22 {
         // A task of its own, which has counted nothing.
@@ -133,6 +204,8 @@ fn main() {
 }
 
 // expect-stdout: ends: true, true
+// expect-stdout: a loop's: true, true, true
+// expect-stdout: two at once: true, true
 // expect-stdout: lost after [], in a cleanup []
 // expect-no-replay: a recorded run has one worker, which the loop keeps from the task that panics
 // expect-no-schedule: an order has one worker, which the loop keeps from the task that panics

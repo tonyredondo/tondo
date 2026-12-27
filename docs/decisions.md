@@ -22886,15 +22886,16 @@ the `defer` written there is registered. None of those programs lost anything th
   of its block in hand: `match recover { profile.startCpu() }` lost the profile, which
   left every later one refused.
 - **The 20th of these checks hears it all the same**, or a loop that calls only C would
-  never end. The count is a byte of its own, apart from a cancel's, and goes back to 0
-  as a `recover` ends and none of these panics is left that stops the task there
-  (`calm_down`), which one that a cleanup holds until it ends does not. With 0 at each
-  panic taken, as it was built first, a loop with a `recover` whose task panics in each
-  turn never heard the panic of the one around it; and a panic taken as the `recover`
-  ends, that of a task whose `Join` left it, kept the count for the next one, which lost
-  what its first call opened after 9 such turns. With 0 only once no panic was left,
-  those in a cleanup did, below a `recover` whose task had panicked.
-  `recover_counts_for_the_panic_that_is_there.to` holds the three.
+  never end. Each panic has its own count, beside it in its `recover`, and a check
+  raises that of every panic that would stop the task there, so an inner one hides none
+  around it. It begins with the panic and nothing sets it back. One count of the task's
+  own, as it was built first, needs a place that does, and each of the three tried was
+  wrong. At each panic taken: a loop with a `recover` whose task panics in each turn
+  never heard the panic of the one around it. Once no panic is left: what `recover`s in
+  a cleanup had counted, below one whose task had panicked, made the next one lose what
+  its first call opened. Once none is left that stops the task there: a loop whose turns
+  run a `defer` with a `recover` in it went on for good.
+  `recover_counts_for_the_panic_that_is_there.to` holds the three, and two panics at once.
 - They are counted from when the panic comes, and not from when something is opened. So
   the 20th may be the one right after the opening, which then loses its value: with that
   panic there and 18 calls of C before it, a file of C, a temporary file or directory, a

@@ -460,6 +460,8 @@ struct Stop {
     /// The task that runs the `recover`, `None` once it ended.
     task: Option<usize>,
     panic: Option<Box<Record>>,
+    /// The checks that left that panic for a later one (`Task::hears_late`).
+    put_off: u8,
     /// How many `recover`s of that task are around this one.
     level: usize,
     /// The `recover` around it, when that one has tasks, until this one ends:
@@ -518,7 +520,7 @@ pub(crate) fn owner_of_new() -> Option<Arc<Owner>> {
     let level = around.len();
     let make = || {
         let outer = around.iter().rev().find_map(Option::clone).or_else(own);
-        Arc::new(Owner(Mutex::new(Stop { task: Some(at), panic: None, level, outer, left: false })))
+        Arc::new(Owner(Mutex::new(Stop { task: Some(at), panic: None, put_off: 0, level, outer, left: false })))
     };
     Some(innermost.get_or_insert_with(make).clone())
 }
@@ -544,7 +546,7 @@ pub(crate) fn deliver(task: &Task, mut panic: Box<Record>) -> (Box<Record>, bool
     }
     panic.copy = false;
     let copy = Box::new(Record { copy: true, ..(*panic).clone() });
-    state.panic = Some(panic);
+    (state.panic, state.put_off) = (Some(panic), 0);
     // Under the lock: the task cannot leave the `recover` meanwhile.
     unsafe { crate::tasks::alarm(at as *mut Task, state.level) };
     (copy, true)
@@ -559,6 +561,22 @@ pub(crate) fn panics(task: &Task) -> impl Iterator<Item = Reason> {
     recovers
         .filter(move |(_, owner)| has(owner))
         .map(|(level, _)| Reason::Panic(task.blocks.place(Block::Recover, level)))
+}
+
+/// Counts a check that leaves for a later one each panic of `panics` that `stops` the
+/// task there, and gives the most that one of them was left. One that waits for a
+/// cleanup to end counts none.
+pub(crate) fn put_off(task: &Task, stops: impl Fn(Reason) -> bool) -> u8 {
+    let mut most = 0;
+    for (level, owner) in task.recovers.iter().enumerate() {
+        let Some(owner) = owner else { continue };
+        let mut state = owner.state();
+        if state.panic.is_some() && stops(Reason::Panic(task.blocks.place(Block::Recover, level))) {
+            state.put_off = state.put_off.saturating_add(1);
+            most = most.max(state.put_off);
+        }
+    }
+    most
 }
 
 /// The running task unwinds from here, for `reason`: to its `recover` or its
@@ -639,14 +657,8 @@ fn calm(task: &mut Task) {
 #[inline(never)]
 fn calm_down(task: &mut Task) {
     let states: Vec<_> = task.recovers.iter().flatten().map(|owner| owner.state()).collect();
-    let over = states.iter().all(|state| state.panic.is_none()) && task.alarm.swap(false, Ordering::AcqRel);
-    drop(states);
-    // The checks counted were for a panic that stops the task here, as one that waits
-    // for a cleanup to end does not.
-    if task.panic_stops_at(Place::Other).is_none() {
-        task.put_off = 0;
-    }
-    if over {
+    if states.iter().all(|state| state.panic.is_none()) && task.alarm.swap(false, Ordering::AcqRel) {
+        drop(states);
         crate::tasks::attend(false);
         if matches!(task.told, Some(Reason::Panic(_))) {
             task.take_told();
@@ -2083,7 +2095,7 @@ mod tests {
     use super::*;
 
     fn owner(outer: Option<Arc<Owner>>) -> Arc<Owner> {
-        Arc::new(Owner(Mutex::new(Stop { task: None, panic: None, level: 0, outer, left: false })))
+        Arc::new(Owner(Mutex::new(Stop { task: None, panic: None, put_off: 0, level: 0, outer, left: false })))
     }
 
     /// A `Join` keeps the copy of a panic, and with it the `recover` that has
@@ -2145,6 +2157,13 @@ pub(crate) mod table {
         let at = state.task.expect("a task runs the `recover`");
         state.panic = Some(Box::new(Record { owner: Some(owner.clone()), ..*told() }));
         unsafe { crate::tasks::alarm(at as *mut Task, state.level) };
+    }
+
+    /// Each of those panics was left for a later check `checks` times.
+    pub(crate) fn were_put_off(checks: u8) {
+        for owner in task().expect("a task runs").recovers.iter().flatten() {
+            owner.state().put_off = checks;
+        }
     }
 
     /// Where it unwinds to: the `within` of a level, or a `recover`.

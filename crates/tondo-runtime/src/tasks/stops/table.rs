@@ -511,7 +511,7 @@ fn today(case: &Case) -> (Goes, Goes, Option<Goes>) {
             brought()
         }
         At::Undone | At::UndoneLast => {
-            me().put_off = if place == At::Undone { 0 } else { super::PASSES - 1 };
+            table::were_put_off(if place == At::Undone { 0 } else { super::PASSES - 1 });
             goes = (crate::panics::tondo_rt_unwinding_later() == 0).then_some(Goes::On);
             false
         }
@@ -578,7 +578,7 @@ fn leaves() {
     table::over();
     let task = me();
     task.withins.clear();
-    (task.blocks, task.cut, task.passed, task.put_off) = (Blocks::NONE, false, 0, 0);
+    (task.blocks, task.cut, task.passed) = (Blocks::NONE, false, 0);
     task.take_told();
     if task.cancelled.swap(false, Ordering::SeqCst) {
         attend(false);
