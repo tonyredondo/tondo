@@ -8,16 +8,14 @@
 // run. The wakes for those go to the domain they are made in, the first,
 // and take both workers that had the end, while the two of the second have
 // none. Before, nobody fired the timer: at 5c6d8618 the checker of the
-// scheduler ended 5 runs of 5 with P0020. Now a worker back from a wait that
-// takes a task while no worker at rest wakes by the first timer's end wakes
-// one to keep it (`keep_timers`).
+// scheduler ended 5 runs of 5 with P0020. Now the monitor sleeps until the
+// timer, whichever workers are at rest (`foreign::waits`).
 //
 // Then as many rounds with a task that waits for long first, so that the
-// workers of the second domain sleep until that later end: an end past the
-// first timer's keeps it no more than none (`timer_unkept`). They come
-// second, as the long wait's timer, ended when it is told, stays among the
-// timers until its time (timers.rs), and the workers of the second domain
-// would sleep until its end in the rounds after it.
+// workers of the second domain slept until that later end, which kept the first
+// timer no more than none: the monitor is told of one before what it waits
+// until. They come second, as the long wait's timer, ended when it is told,
+// stays among the timers until its time (timers.rs).
 //
 // A round holds the shape only if both computations started before the
 // timer fired, which a stop of the process, or a machine slower than the

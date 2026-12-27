@@ -18,9 +18,10 @@
 //
 // What it assumes of the code, read against it on 2026-11-21:
 // - The monitor looks at every step while no worker is idle and a task
-//   waits, a due timer counting as one (`tasks_wait`). The code's monitor
-//   sleeps when nothing waits, and only a wake makes it look again: who wakes
-//   it is next.to's, which has the monitor asleep; here it never sleeps.
+//   waits (`tasks_wait`); it fires a timer that is due before it looks, which
+//   queues its task. The code's monitor sleeps when nothing waits, and only a
+//   wake makes it look again: who wakes it is next.to's, which has the monitor
+//   asleep; here it never sleeps.
 // - A look is a step, and the code's intervals of ten and a hundred
 //   milliseconds are one and two more looks of a count that did not move
 //   (`stayed`, by the clock in the code).

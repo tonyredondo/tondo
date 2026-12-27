@@ -126,7 +126,7 @@ pub(crate) fn stop_runtime() {
     MONITOR_ASLEEP.store(false, Ordering::SeqCst);
     WATCHER_ASLEEP.store(false, Ordering::SeqCst);
     {
-        // What the workers at rest left, `idle`, `polling` and `ends`, is so
+        // What the workers at rest left, `idle` and `polling`, is so
         // already, as each came back from its wait before it left the loop.
         let mut queue = queue();
         queue.surplus = 0;
@@ -140,7 +140,6 @@ pub(crate) fn stop_runtime() {
         (queue.polling, queue.poller_called) = (false, false);
         queue.poller_added = false;
         queue.unheard = false;
-        queue.ends.clear();
         queue.monitor_until = None;
         no_timers(&mut queue);
     }

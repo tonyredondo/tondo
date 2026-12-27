@@ -1,4 +1,5 @@
-//! Timers: the waits that end at a time, which the workers fire when due, and
+//! Timers: the waits that end at a time, which the monitor sleeps until and
+//! fires, as a worker does at its turns where they are due (`foreign::waits`), and
 //! those of waits that ended another way, dropped once they are most of them
 //! (docs/refactor.md, phase 2).
 
@@ -16,15 +17,16 @@ static STALE: AtomicIsize = AtomicIsize::new(0);
 const FEW: usize = 64;
 const LOOKS: usize = 32;
 
-/// Fires the timers that are due; their tasks join `runnable`.
-pub(super) fn fire_timers(queue: &mut Queue) {
+/// Fires the timers that are due, whose tasks join `runnable`: whether one did.
+pub(super) fn fire_timers(queue: &mut Queue) -> bool {
     if queue.timers.is_empty() {
-        return;
+        return false;
     }
-    let now = clock_now();
+    let (now, mut fired) = (clock_now(), false);
     while queue.timers.peek().is_some_and(|t| t.at <= now) {
-        fire(queue, |_| ());
+        fire(queue, |_| fired = true);
     }
+    fired
 }
 
 /// Fires the next timer, and tells whose wait it ends.
@@ -153,17 +155,30 @@ pub(super) fn add_timer(delay: Duration, wait: Arc<Wait>, index: usize) -> bool 
 /// The same on the host's clock, in the queue.
 fn set_timer(delay: Duration, wait: Arc<Wait>, index: usize) {
     takes_time();
+    super::stalls::here(super::stalls::Point::Sets);
     let mut queue = queue();
     queue.sequence += 1;
     let sequence = queue.sequence;
-    queue.timers.push(Timer { at: clock_now() + delay, sequence, wait, index });
-    // An idle worker recomputes how long to sleep.
-    wake_one(queue);
+    let at = clock_now() + delay;
+    queue.timers.push(Timer { at, sequence, wait, index });
+    // Where one thread at a time runs the program there is no monitor: the one
+    // that rests, if any, sleeps until the first, which it reads again.
+    if exploring().is_some() {
+        return wake_one(queue);
+    }
+    // The monitor is told of one before what it waits for, which it says under
+    // this lock (testing/models/tests/timers.to).
+    if queue.monitor_until.is_none_or(|until| at < until) {
+        queue.monitor_until = Some(at);
+        drop(queue);
+        super::foreign::keep_first();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     /// A task under a virtual clock ends the program, and the limit that C held in
     /// another is of the host's: its timer goes in the queue and not on that clock,
@@ -183,6 +198,47 @@ mod tests {
     fn a_timer_that_goes_on_is_the_hosts() {
         if crate::passes_alone("tasks::timers::tests::a_timer_that_goes_on_is_the_hosts", None) {
             assert_eq!(run_main(sets_one_beside_a_virtual_clock), 0, "it went to the virtual clock");
+        }
+    }
+
+    /// A timer that `main` sets after the monitor read the first and before it parks
+    /// with no end, where it is held (`stalls::Point::Parks`). Nothing else tells it to
+    /// look from there on: `main` enters no C, starts no task, and the one worker rests.
+    unsafe extern "C" fn sets_one_as_the_monitor_parks() -> i32 {
+        let parks = Path::new(&std::env::var_os("TONDO_RT_STALLS_NOTE").unwrap()).join("parks");
+        // The checker starts with the workers; and the monitor, which finds nothing to
+        // watch.
+        start_workers();
+        super::super::foreign::watch_busy();
+        while !parks.exists() {
+            std::thread::yield_now();
+        }
+        std::thread::spawn(move || {
+            while queue().timers.is_empty() {
+                std::thread::yield_now();
+            }
+            std::fs::remove_file(parks).unwrap();
+        });
+        tondo_rt_sleep(1_000_000);
+        0
+    }
+
+    /// Who sets it leaves a word that ends that park at once (`foreign::keep_first`,
+    /// testing/models/tests/timers.to). Were it lost, the program would wait for good,
+    /// and the checker would end it.
+    #[test]
+    fn a_timer_set_as_the_monitor_parks_fires() {
+        if crate::passes_alone("tasks::timers::tests::a_timer_set_as_the_monitor_parks_fires", None) {
+            let dir = std::env::temp_dir().join(format!("tondo-parks-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let set = |name: &str, value: &std::ffi::OsStr| unsafe { std::env::set_var(name, value) };
+            set("TONDO_WORKERS", "1".as_ref());
+            set("TONDO_CHECK_SCHEDULER", "1".as_ref());
+            set("TONDO_RT_STALLS_HOLD", "parks 1".as_ref());
+            set("TONDO_RT_STALLS_NOTE", dir.as_os_str());
+            let status = run_main(sets_one_as_the_monitor_parks);
+            std::fs::remove_dir(&dir).unwrap();
+            assert_eq!(status, 0);
         }
     }
 }

@@ -23479,3 +23479,40 @@ Refused:
   to wake the thread, which `unpark` is without a number that the program can close.
 - **The signal's action of before in such a program**: a daemon is who asks for `SIGHUP`,
   and it would end at one, and no `defer` would run.
+
+## One thread watches the clock
+
+Each worker that rested slept until the first timer, so that one of them would
+fire it. Which of them did, and whether any, was a question with four functions
+to answer it: a list of the ends that the workers at rest had, looked at each time
+one came back, a wake for another to keep a timer that nobody kept, and a word to
+the monitor where none was left. Three faults of it had been mended, each with a
+case of its own, and each timer set woke a worker to read its end again.
+
+The monitor alone sleeps until the first timer now, as the maintainer decided. It
+fires those that are due and wakes a worker for the tasks that they made ready. A
+worker still fires what is due at its turns, and sleeps with no end.
+
+- **What the monitor waits until is written under the lock that guards the timers**
+  (`Queue.monitor_until`). Who sets a timer before that writes the new one there and
+  tells the monitor, whose next park then ends at once; who sets a later one tells
+  nobody. testing/models/tests/timers.to has the monitor falling asleep as two
+  timers are set, and loses one to each of three mistakes: to compare with what was
+  read before the lock, to write after it, and to drop the word that came before
+  the park. `a_timer_set_as_the_monitor_parks_fires` holds the monitor there.
+- **It wakes a worker only for a task that a timer of its own made ready.** To wake
+  one for whatever is queued, at each look, cost 2% of a request to a server.
+- **A timer whose wait is over wakes the monitor and no worker**, and is no work to
+  come where the program looks for a deadlock (testing/models/tests/stale.to).
+- **An order explored, a recording and a replay have no monitor.** There one thread
+  at a time runs, and the one that rests sleeps until the first timer by itself;
+  who sets one wakes it.
+
+For the checker a due timer is the monitor's to fire, though a worker sleeps: at
+500 looks if the monitor was not to wake for it, and at 5,000 if it is late.
+
+The price is paid by a program where one task sleeps and nothing else runs: two
+threads change place where one did, and a sleep of 1 ms ends some 5 µs later.
+Refused: to have the last worker to rest keep a timer that its own task has just
+set. It gives most of that back, and with it two who may keep a timer and a mark
+that says whether anybody does, which is what this takes out.

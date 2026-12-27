@@ -404,7 +404,7 @@ pub(super) fn monitor() {
     let mut last: HashMap<usize, usize> = HashMap::new();
     let mut held: Vec<(u64, Instant)> = Vec::new();
     loop {
-        std::thread::sleep(MONITOR_PERIOD);
+        waits(Some(Instant::now() + MONITOR_PERIOD));
         if stopping() {
             return;
         }
@@ -456,18 +456,49 @@ pub(super) fn monitor() {
             let quiet = callers
                 .iter()
                 .all(|state| state.depth.load(Ordering::SeqCst) == 0 || state.native.load(Ordering::SeqCst));
-            if quiet && !stopping() && !tell_of_output() {
-                // Workers all busy with nothing waiting: the next timer may
-                // make something wait.
-                match watch_held(&mut held) {
-                    Watched::Looking => {}
-                    Watched::Until(at) => MONITOR.park_until(at),
-                    Watched::Idle => MONITOR.park(),
-                }
+            if quiet && !stopping() && !tell_of_output() && watch_held(&mut held) != Watched::Looking {
+                waits(None);
             }
             MONITOR_ASLEEP.store(false, Ordering::SeqCst);
         }
     }
+}
+
+/// The monitor's wait, until `end`, or with none until it is told to look
+/// (`watch_busy`). It alone sleeps until the first timer: it fires those that
+/// fall due and wakes a worker for the tasks they made ready. What it waits
+/// until is written under the lock that a timer is set under: whoever sets one
+/// before that tells it, which ends its next park if it comes before it
+/// (testing/models/tests/timers.to). A timer that nobody waits for any more
+/// wakes it, and no worker.
+fn waits(end: Option<Instant>) {
+    loop {
+        let mut queue = queue();
+        let woken = fire_timers(&mut queue).then(|| super::workers::waking_ready(&mut queue));
+        let first = queue.timers.peek().map(|timer| timer.at);
+        let until = first.into_iter().chain(end).min();
+        queue.monitor_until = until;
+        drop(queue);
+        if let Some(woken) = woken {
+            woken.wake();
+        }
+        if end.is_none() {
+            super::stalls::here(super::stalls::Point::Parks);
+        }
+        if stopping()
+            || end.is_some_and(|end| end <= Instant::now())
+            || end.is_none() && !MONITOR_ASLEEP.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        MONITOR.park_until(until);
+    }
+}
+
+/// A timer was set before what the monitor waits until: it reads the first again.
+pub(super) fn keep_first() {
+    MONITOR.start_once(|| spawn_thread(Some(64 * 1024), monitor));
+    MONITOR.unpark();
 }
 
 /// Output waits that a thread of C printed in a call that ended, with every
@@ -485,13 +516,12 @@ fn tell_of_output() -> bool {
     rest
 }
 
-/// Whether tasks wait for a worker: in the queues, as timers due, as events
+/// Whether tasks wait for a worker: in the queues, as events
 /// of the network that nobody took (`watch`), or as the host's futures ready
 /// (`poll_soon`), which a worker held or in C leaves waiting as much as a
 /// task.
 fn tasks_wait(queue: &Queue) -> bool {
-    let due = queue.timers.peek().is_some_and(|timer| timer.at <= clock_now());
-    due || queue.unheard
+    queue.unheard
         || !queue.runnable.is_empty()
         || !waiting_next().is_empty()
         || !waiting_local().is_empty()
@@ -514,12 +544,10 @@ fn add_worker(mut queue: MutexGuard<'static, Queue>, beside: bool) {
 }
 
 /// What the watch of held workers found: workers to look at again in a
-/// moment, every worker busy with nothing waiting until a timer is due, or
-/// a worker idle, which needs no watch.
+/// moment, or nothing that waits, or a worker idle, which need no watch.
 #[derive(PartialEq)]
 enum Watched {
     Looking,
-    Until(Option<Instant>),
     Idle,
 }
 
@@ -532,11 +560,7 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
         held.clear();
         return Watched::Idle;
     }
-    let mut shared = queue();
-    // What it parks until if it parks after this look, for the workers back
-    // from the network's wait (`timer_unwatched`): no end, but in a look
-    // that finds nothing waiting.
-    shared.monitor_until = None;
+    let shared = queue();
     if watches_nexts(shared.idle) {
         held.clear();
         drop(shared);
@@ -544,8 +568,7 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
     }
     if !tasks_wait(&shared) {
         held.clear();
-        shared.monitor_until = shared.timers.peek().map(|timer| timer.at);
-        return Watched::Until(shared.monitor_until);
+        return Watched::Idle;
     }
     // Tasks wait and no worker is idle: the one that waits for the network's
     // events, which nothing else wakes for them, is told to look as a woken

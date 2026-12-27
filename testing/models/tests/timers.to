@@ -1,0 +1,269 @@
+// The monitor keeps the first timer (language 16.14;
+// crates/tondo-runtime/src/tasks: `waits` and `keep_first` in foreign.rs,
+// `add_timer` in timers.rs): it waits until that timer's end, fires what is
+// due and wakes a worker for the tasks it made ready, and no worker at rest
+// keeps an end. Whoever sets a timer compares it with what the monitor waits
+// until, under the lock that the monitor wrote that under, and tells the
+// monitor of an earlier one. Two threads set a timer each, the first ending
+// before the second, in either order; workers that look fire what is due too,
+// until every one of them computes and none looks again.
+//
+// What it assumes of the code, read against it on 2026-12-27:
+// - The lock is the queue's, which guards the timers and `monitor_until`: a
+//   section under it is one step. That of `waits` fires what is due, reads the
+//   first timer and writes what it waits until.
+// - An unpark leaves a token that the next park takes, as `ThreadSlot` does.
+//   The first of them starts the monitor (`start_once`), which is here from the
+//   beginning, about to take the lock.
+// - Told to look (`watch_busy`), the monitor waits a look at a time until it
+//   finds nothing to watch, and says that it sleeps before it waits with no
+//   end but a timer's. A look's end always comes.
+// - What a fired timer does to its task, and the worker it wakes for it, is
+//   stale.to's and wake.to's: here a timer is fired or not.
+// - An order explored, a recording and a replay have no monitor, and are not
+//   here: the thread that rests there sleeps until the first timer itself.
+import std.model
+
+enum Timer {
+    Unset
+    Set
+    Due
+    Fired
+}
+
+enum Until {
+    NoEnd
+    TheLook
+    End(Int)
+}
+
+enum At {
+    /// About to take the lock: it fires what is due and reads the first.
+    Locks
+    /// It let the lock go with what to wait until not yet written, with
+    /// `writesLate`.
+    Writes(Until)
+    /// With what it read, whatever is written since.
+    Parks(Until)
+    Parked(Until)
+}
+
+enum Setter {
+    Idle
+    /// It read what the monitor waits until, with `readsEarly`.
+    Read(Until)
+    /// It owes the monitor an unpark.
+    Owes
+    Done
+}
+
+type State = {
+    timers: Array[Timer]
+    setters: Array[Setter]
+    at: At
+    until: Until
+    token: Bool
+    /// It watches, a look at a time.
+    looks: Bool
+    /// The calls of `watch_busy` that may come yet.
+    calls: Int
+    /// Every worker computes, for ever: none looks again.
+    held: Bool
+}
+
+type Change = {
+    /// A setter compares with what it read before it took the lock.
+    readsEarly: Bool = false
+    /// The monitor writes what it waits until after it let the lock go.
+    writesLate: Bool = false
+    /// Its park drops a token left before it.
+    dropsToken: Bool = false
+}
+
+fn before(timer: Int, until: Until): Bool {
+    match until {
+        Until.NoEnd => true
+        // The look's end may be later or earlier: told, it only looks sooner.
+        Until.TheLook => true
+        Until.End(other) => timer < other
+    }
+}
+
+fn firstOf(state: State): Until {
+    if state.looks {
+        return Until.TheLook
+    }
+    for (at, timer) in state.timers.enumerate() {
+        if timer == Timer.Set {
+            return Until.End(at)
+        }
+    }
+    Until.NoEnd
+}
+
+fn fired(timers: Array[Timer]): Array[Timer] {
+    timers.map(timer => if timer == Timer.Due { Timer.Fired } else { timer })
+}
+
+fn setter(state: State, who: Int, now: Setter): State {
+    state with { setters: state.setters.replaced(who, now) }
+}
+
+fn steps(state: State, change: Change): Array[model.Step[State]] {
+    var next: Array[model.Step[State]] = []
+    for who in 0..2 {
+        // One set once a later one is due would end before now.
+        let late = who == 0 and (state.timers[1] == Timer.Due or state.timers[1] == Timer.Fired)
+        let sets = (until: Until) {
+            let set = state with { timers: state.timers.replaced(who, Timer.Set) }
+            if before(who, until) {
+                setter(set with { until: Until.End(who) }, who, Setter.Owes)
+            } else {
+                setter(set, who, Setter.Done)
+            }
+        }
+        match state.setters[who] {
+            Setter.Idle => if not late {
+                if change.readsEarly {
+                    next.push(
+                        model.step("read {who}", setter(state, who, Setter.Read(state.until))),
+                    )
+                } else {
+                    next.push(model.step("set {who}", sets(state.until)))
+                }
+            }
+            Setter.Read(until) => if not late {
+                next.push(model.step("set {who}", sets(until)))
+            } else {
+                next.push(model.step("set none {who}", setter(state, who, Setter.Done)))
+            }
+            Setter.Owes => {
+                next.push(
+                    model.step("tell {who}", setter(state with { token: true }, who, Setter.Done)),
+                )
+            }
+            Setter.Done => {}
+        }
+    }
+    if state.timers[0] == Timer.Set {
+        next.push(model.step("due 0", state with { timers: state.timers.replaced(0, Timer.Due) }))
+    } else if state.timers[1] == Timer.Set {
+        next.push(model.step("due 1", state with { timers: state.timers.replaced(1, Timer.Due) }))
+    }
+    if not state.held {
+        next.push(model.step("the workers compute", state with { held: true }))
+    }
+    if not state.held and state.timers.contains(Timer.Due) {
+        next.push(model.step("a worker fires", state with { timers: fired(state.timers) }))
+    }
+    if state.calls > 0 {
+        next.push(
+            model.step(
+                "told to look",
+                state with { calls: state.calls - 1, looks: true, token: true },
+            ),
+        )
+    }
+    match state.at {
+        At.Locks => {
+            let kept = state with { timers: fired(state.timers) }
+            let until = firstOf(kept)
+            if change.writesLate {
+                next.push(model.step("the monitor reads", kept with { at: At.Writes(until) }))
+            } else {
+                next.push(model.step("the monitor reads", kept with { at: At.Parks(until), until }))
+            }
+            if state.looks {
+                next.push(model.step("nothing to watch", state with { looks: false }))
+            }
+        }
+        At.Writes(until) => {
+            next.push(model.step("the monitor writes", state with { at: At.Parks(until), until }))
+        }
+        At.Parks(until) => {
+            if state.token and not change.dropsToken {
+                next.push(
+                    model.step(
+                        "the monitor's park ends at once",
+                        state with { at: At.Locks, token: false },
+                    ),
+                )
+            } else {
+                next.push(
+                    model.step(
+                        "the monitor parks",
+                        state with { at: At.Parked(until), token: false },
+                    ),
+                )
+            }
+        }
+        At.Parked(until) => {
+            let comes = match until {
+                Until.NoEnd => false
+                Until.TheLook => true
+                Until.End(at) => state.timers[at] == Timer.Due or state.timers[at] == Timer.Fired
+            }
+            if state.token or comes {
+                next.push(
+                    model.step("the monitor is back", state with { at: At.Locks, token: false }),
+                )
+            }
+        }
+    }
+    next
+}
+
+fn check(change: Change): model.Checked ! model.Violation {
+    let start = State {
+        timers: [Timer.Unset, Timer.Unset]
+        setters: [Setter.Idle, Setter.Idle]
+        at: At.Locks
+        until: Until.NoEnd
+        token: false
+        looks: false
+        calls: 1
+        held: false
+    }
+    let fires = (which: Int) {
+        model.leadsTo(
+            (state: State) { state.timers[which] == Timer.Due },
+            (state: State) { state.timers[which] == Timer.Fired },
+            name: "timer {which} fires",
+        )
+    }
+    let own = [
+        "the monitor reads",
+        "the monitor writes",
+        "the monitor parks",
+        "the monitor's park ends at once",
+        "the monitor is back",
+        "nothing to watch",
+    ]
+    let fair = own.map(name => model.weak(name)).concat([model.weak("tell", each: true)])
+    model.check(start, state => steps(state, change), holds: [fires(0), fires(1)], fair: fair)
+}
+
+test aTimerFiresWhateverTheWorkersDo {
+    let checked = model.expect(check(Change {}))
+    assert(checked.vacuous.isEmpty())
+    assert(checked.states == 3584)
+}
+
+fn breaks(change: Change): String {
+    match check(change) {
+        ok(checked) => "nothing broke in {checked.states} states"
+        err(stopped) => stopped.property ?? stopped.what
+    }
+}
+
+test aSetterThatReadsWithoutTheLockLosesOne {
+    assert(breaks(Change { readsEarly: true }).startsWith("timer"))
+}
+
+test aMonitorThatWritesLateLosesOne {
+    assert(breaks(Change { writesLate: true }).startsWith("timer"))
+}
+
+test aParkThatDropsItsTokenLosesOne {
+    assert(breaks(Change { dropsToken: true }).startsWith("timer"))
+}

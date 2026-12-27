@@ -19,9 +19,9 @@
 //   last look leaves the network to the next look.
 // - It starts with the first socket, or with the first worker that waits for
 //   the events: here either, as `starts` says.
-// - The monitor's steps are timer_monitor.to's: it looks and records nothing
-//   waiting, says it sleeps, looks once more, and parks. `watch_busy` starts
-//   it, or unparks it if it says it sleeps.
+// - The monitor looks and finds nothing waiting, says it sleeps, looks once
+//   more, and parks. `watch_busy` starts it, or unparks it if it says it
+//   sleeps.
 // - Awake with events nobody took, it finds a worker for them within its
 //   intervals, here a step, and that worker waits for the network's events,
 //   as one with nothing else to do does, and so takes them. A task that

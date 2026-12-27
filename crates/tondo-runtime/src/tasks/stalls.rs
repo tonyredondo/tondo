@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Thirty places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Thirty-two places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -33,8 +33,10 @@
 //! list of them has it, the main thread, once the program's socket is open,
 //! before anything of the program runs, a task whose read or write found
 //! that it has to wait, before it asks what it waits for, the first that
-//! needs the runtime of the host's futures, before it builds it, and a patch,
-//! before each function that it leads the program to.
+//! needs the runtime of the host's futures, before it builds it, a patch,
+//! before each function that it leads the program to, whoever sets a timer,
+//! before it takes the lock that the timers are under, and the monitor, once
+//! it said what it waits until, before it does.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -185,10 +187,18 @@ pub(crate) enum Point {
     /// A patch, before each slot that it sets: the program's tasks run meanwhile, some
     /// of them the functions that it set already (`live::apply`).
     Slot,
+    /// Whoever sets a timer, before it takes the queue's lock: the monitor may
+    /// fall asleep meanwhile, and what it waits until is read after
+    /// (`timers::add_timer`).
+    Sets,
+    /// The monitor with nothing to watch, once it said what it waits until and
+    /// let the lock go, before it parks: a timer may be set meanwhile, which
+    /// ends that park at once (`foreign::waits`).
+    Parks,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 30] = [
+const POINTS: [Point; 32] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -219,6 +229,8 @@ const POINTS: [Point; 30] = [
     Point::Tried,
     Point::Build,
     Point::Slot,
+    Point::Sets,
+    Point::Parks,
 ];
 
 impl Point {
@@ -272,6 +284,8 @@ impl Point {
             Point::Tried => 8,
             Point::Build => 4,
             Point::Slot => 8,
+            Point::Sets => 32,
+            Point::Parks => 8,
         }
     }
 
@@ -308,6 +322,8 @@ impl Point {
             Point::Tried => "tried",
             Point::Build => "build",
             Point::Slot => "slot",
+            Point::Sets => "sets",
+            Point::Parks => "parks",
         }
     }
 }

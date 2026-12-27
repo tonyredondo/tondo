@@ -347,7 +347,7 @@ pub(super) enum Woken {
 }
 
 impl Woken {
-    fn wake(self) {
+    pub(super) fn wake(self) {
         match self {
             Woken::Nothing => {}
             Woken::Asleep(asleep) => asleep.notify_one(),
@@ -483,11 +483,18 @@ fn enqueue_owing(task: *mut Task) -> Owed {
     }
     // One worker woken at a time, not one for each task: the one woken
     // wakes the next if it finds more.
-    let woken = match domain_asleep(&queue, super::domains::here()) {
-        Some(domain) => waking_in(&mut queue, domain),
-        None => waking_one(&mut queue),
-    };
-    Owed::Shared(woken)
+    Owed::Shared(waking_ready(&mut queue))
+}
+
+/// The wake for a task in the queue that every worker takes from.
+pub(super) fn waking_ready(queue: &mut Queue) -> Woken {
+    if seeking_anywhere() {
+        return Woken::Nothing;
+    }
+    match domain_asleep(queue, super::domains::here()) {
+        Some(domain) => waking_in(queue, domain),
+        None => waking_one(queue),
+    }
 }
 
 /// The wake that making a task runnable owes once the task is pushed.

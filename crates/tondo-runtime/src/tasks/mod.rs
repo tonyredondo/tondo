@@ -469,16 +469,9 @@ struct Queue {
     /// added, which are the ones that retire: the checker's ninth rule
     /// reads it beside `surplus`.
     resting_added: usize,
-    /// The end each worker at rest, asleep or in the network's wait, waits
-    /// until, if it has one, in no order: a timer is kept while one of them
-    /// is no later than its end (`timer_unkept`). An end stays here from the
-    /// start of its worker's wait until that worker holds the lock again
-    /// after it, and answers then for what it kept (`back_from_wait`).
-    ends: Vec<Instant>,
-    /// The end the monitor parks until if it parks after its last look,
-    /// which read the timers under this lock: none if it parks with no end,
-    /// or has not looked. A worker back from the network's wait reads it to
-    /// tell the monitor of a timer before it (`timer_unwatched`).
+    /// What the monitor waits until, as it said at its last wait: none without
+    /// an end, or before its first. A timer set before it tells the monitor
+    /// (`add_timer`).
     monitor_until: Option<Instant>,
     /// The tasks that wait inside a function C called, each on its thread.
     pinned: Vec<Pinned>,
@@ -523,7 +516,6 @@ impl Queue {
             picks: 0,
             surplus: 0,
             resting_added: 0,
-            ends: Vec::new(),
             monitor_until: None,
             pinned: Vec::new(),
             asks: turn::Asks::new(),

@@ -10,9 +10,9 @@
 // as the worker back from the network's wait took the task and said
 // nothing, and the sleep ended only when main stopped computing: at
 // 8184947e, in an earlier form of this case that computed for 3 s at most,
-// a sleep of 300 ms took 2,952 ms in five runs of five. That worker tells
-// the monitor now, unless the monitor parks until the timer or before
-// (testing/models/tests/timer_monitor.to).
+// a sleep of 300 ms took 2,952 ms in five runs of five. Now who sets a
+// timer before what the monitor waits until tells it
+// (testing/models/tests/timers.to).
 //
 // The case holds an order, not a duration: main and the task compute until
 // the sleep ended, however long it takes, and a round counts if the task

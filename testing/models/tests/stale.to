@@ -1,0 +1,210 @@
+// A deadlock is told though a timer is left whose wait is over (language
+// 16.14; crates/tondo-runtime/src/tasks: `stalled` in work.rs, `timer_awaited`
+// in timers.rs, `waits` in foreign.rs). `limited` waits in a `within`, which
+// sets a timer, and then for good; `sender` ends the first of those waits, or
+// its time does, and waits for good. The last worker to rest looks for a
+// deadlock, and the monitor, not a worker, sleeps until the timer: as its time
+// comes the monitor wakes a worker only for a wait that it ended.
+//
+// What it assumes of the code, read against it on 2026-12-27:
+// - The queue's lock makes one step of each: taking a task, resting with the
+//   look for a deadlock, sending, and what the monitor does with a timer.
+// - A worker rests in one step with its look: one that finds a deadlock ends
+//   the program there.
+// - The monitor fires the timer in the end, which is timers.to's.
+import std.model
+
+enum Task {
+    /// Before its first wait.
+    Begins
+    Waits
+    /// Its first wait is over.
+    GoesOn
+    ForGood
+}
+
+enum Worker {
+    Looks
+    Runs(Int)
+    Rests
+}
+
+enum Timer {
+    Unset
+    /// Somebody waits for it.
+    Live
+    /// Its wait ended another way.
+    Stale
+    Gone
+}
+
+type State = {
+    limited: Task
+    sender: Task
+    sent: Bool
+    ready: Array[Int]
+    workers: Array[Worker]
+    timer: Timer
+    told: Bool
+}
+
+type Change = {
+    /// The look for a deadlock counts every timer.
+    countsAny: Bool = false
+    /// The monitor wakes nobody for a wait that it ended.
+    wakesNobody: Bool = false
+}
+
+fn wakes(workers: Array[Worker]): Array[Worker] {
+    for (who, worker) in workers.enumerate() {
+        if worker == Worker.Rests {
+            return workers.replaced(who, Worker.Looks)
+        }
+    }
+    workers
+}
+
+fn others(state: State, who: Int): Bool {
+    for (other, worker) in state.workers.enumerate() {
+        if other != who and worker != Worker.Rests {
+            return false
+        }
+    }
+    true
+}
+
+fn steps(state: State, change: Change): Array[model.Step[State]] {
+    var next: Array[model.Step[State]] = []
+    if state.told {
+        return next
+    }
+    for (who, worker) in state.workers.enumerate() {
+        let looks = state.workers.replaced(who, Worker.Looks)
+        match worker {
+            Worker.Rests => {}
+            Worker.Looks => match state.ready.first() {
+                some(task) => {
+                    let workers = state.workers.replaced(who, Worker.Runs(task))
+                    next.push(
+                        model.step("take {who}", state with { workers, ready: state.ready.drop(1) }),
+                    )
+                }
+                none => {
+                    let counted =
+                        state.timer == Timer.Live or change.countsAny and state.timer == Timer.Stale
+                    let workers = state.workers.replaced(who, Worker.Rests)
+                    next.push(
+                        model.step(
+                            "rest {who}",
+                            state with { workers, told: others(state, who) and not counted },
+                        ),
+                    )
+                }
+            }
+            Worker.Runs(0) => match state.limited {
+                Task.Begins if not state.sent => {
+                    next.push(
+                        model.step(
+                            "run {who}",
+                            state with { workers: looks, limited: Task.Waits, timer: Timer.Live },
+                        ),
+                    )
+                }
+                Task.Begins => next.push(
+                    model.step("run {who}", state with { limited: Task.GoesOn }),
+                )
+                _ => next.push(
+                    model.step("run {who}", state with { workers: looks, limited: Task.ForGood }),
+                )
+            }
+            Worker.Runs(_) => {
+                // It may send nothing: then the timer alone ends the first wait.
+                next.push(
+                    model.step("run {who}", state with { workers: looks, sender: Task.ForGood }),
+                )
+                let sent = state with { workers: looks, sender: Task.ForGood, sent: true }
+                next.push(
+                    model.step(
+                        "run {who}",
+                        if state.limited == Task.Waits {
+                            sent with {
+                                limited: Task.GoesOn
+                                timer: Timer.Stale
+                                ready: state.ready.concat([0])
+                                workers: wakes(looks)
+                            }
+                        } else {
+                            sent
+                        },
+                    ),
+                )
+            }
+        }
+    }
+    match state.timer {
+        Timer.Live => {
+            let workers = if change.wakesNobody { state.workers } else { wakes(state.workers) }
+            next.push(
+                model.step(
+                    "its time comes",
+                    state with {
+                        timer: Timer.Gone
+                        limited: Task.GoesOn
+                        ready: state.ready.concat([0])
+                        workers
+                    },
+                ),
+            )
+        }
+        Timer.Stale => next.push(model.step("its time comes", state with { timer: Timer.Gone }))
+        _ => {}
+    }
+    next
+}
+
+fn check(workers: Int, change: Change): model.Checked ! model.Violation {
+    let start = State {
+        limited: Task.Begins
+        sender: Task.Begins
+        sent: false
+        ready: [0, 1]
+        workers: (0..workers).map(_ => Worker.Looks).collect()
+        timer: Timer.Unset
+        told: false
+    }
+    let stands = (state: State) { state.limited == Task.ForGood and state.sender == Task.ForGood }
+    let told = model.leadsTo(stands, (state: State) { state.told }, name: "the deadlock is told")
+    let right = model.always(
+        (state: State) { not state.told or stands(state) },
+        name: "none is told that is not",
+    )
+    let ends = model.eventually((state: State) { state.told }, name: "the program ends")
+    let fair = ["take", "rest", "run"]
+        .map(name => model.weak(name, each: true))
+        .concat([model.weak("its time comes")])
+    model.check(start, state => steps(state, change), holds: [told, right, ends], fair: fair)
+}
+
+fn breaks(workers: Int, change: Change): String {
+    match check(workers, change) {
+        ok(checked) => "nothing broke in {checked.states} states"
+        err(stopped) => stopped.property ?? stopped.what
+    }
+}
+
+test aDeadlockIsToldWithAnOldTimerLeft {
+    for workers in 1..4 {
+        let checked = model.expect(check(workers, Change {}))
+        assert(checked.vacuous.isEmpty())
+    }
+}
+
+test aLookThatCountsAnyTimerTellsNone {
+    for workers in 1..4 {
+        assert(not breaks(workers, Change { countsAny: true }).startsWith("nothing"))
+    }
+}
+
+test aMonitorThatWakesNobodyLeavesTheTaskReady {
+    assert(not breaks(2, Change { wakesNobody: true }).startsWith("nothing"))
+}

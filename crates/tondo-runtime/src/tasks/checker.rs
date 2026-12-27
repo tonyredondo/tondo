@@ -72,18 +72,16 @@ pub(super) struct Look {
     pub(super) ready: Vec<(usize, Place)>,
     /// The earliest timer, if it is due.
     pub(super) due: Option<Instant>,
-    /// Whether a worker at rest waits until an end no later than that
-    /// timer's (`Queue::ends`): its end passed, and it is not back.
+    /// Whether the monitor waits until an end no later than that timer's.
     pub(super) kept: bool,
-    /// Whether the end of any worker at rest passed.
-    pub(super) past: bool,
     /// The workers asleep a wake was sent to that are not back, and whether
     /// the one in the network's wait is another such (`called_in`).
     pub(super) called: usize,
     pub(super) poller_called: bool,
     /// Whether one of those is a worker the runtime added.
     pub(super) added_called: bool,
-    /// The workers back from a wait, or started, whose threads have taken no
+    /// The workers back from a wait, started, or at rest for a moment alone,
+    /// after which they look by themselves, whose threads have taken no
     /// task since (`Next::looks`), and those whose thread is not at its slot
     /// yet; and whether one of the first is one the runtime added.
     pub(super) back: usize,
@@ -143,7 +141,7 @@ impl Look {
     }
 
     /// Whether a worker is to look, one of those the runtime `added` or any:
-    /// a wake was sent to it, its end passed, or it is back or starts and its
+    /// a wake was sent to it, or it is back, rests for a moment or starts and its
     /// thread has not taken a task. Not what says that one looks (`told`),
     /// which may be left set with nobody behind it.
     fn coming(&self, added: bool) -> bool {
@@ -151,7 +149,7 @@ impl Look {
             true => self.added_called || self.added_back,
             false => self.called > 0 || self.poller_called || self.poller_told || self.back > 0,
         };
-        called || self.past || self.unstarted > 0
+        called || self.unstarted > 0
     }
 
     /// Whether the monitor is to look by itself: awake, as whoever calls it
@@ -302,9 +300,10 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
     // through the poller ends that wait for a task. A task woken beside a
     // worker may have only the monitor to call one at rest for it; and with
     // none asleep, any that a worker's own tasks started, as only the monitor
-    // then calls the one in the network's wait (`tell_poller`).
+    // then calls the one in the network's wait (`tell_poller`). And it alone
+    // fires a timer that comes due with no worker at a turn.
     let resting = look.idle > 0 || look.polling;
-    let monitors = beside || look.idle == 0;
+    let monitors = beside || look.idle == 0 || watch.due.is_some();
     // A worker between two tasks at two looks, with none started from one to
     // the other, is run late, and the wakes it owes with it. At one look alone
     // it says nothing: a program of short tasks shows one now and then, and
@@ -699,8 +698,7 @@ pub(super) fn looked() -> Look {
         let now = clock_now();
         look.monitor_past = queue.monitor_until.is_some_and(|until| until <= now);
         look.due = queue.timers.peek().map(|timer| timer.at).filter(|&at| at <= now);
-        look.past = queue.ends.iter().any(|&end| end <= now);
-        look.kept = look.due.is_some_and(|at| queue.ends.iter().any(|&end| end <= at));
+        look.kept = look.due.is_some_and(|at| queue.monitor_until.is_some_and(|until| until <= at));
         look.called = queue.called_in.iter().flatten().sum();
         look.poller_called = queue.poller_called;
         look.added_called =
@@ -852,7 +850,7 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         report.push_str(&format!("\nready: {} {}", name(task), shown(place)));
     }
     report.push_str(&format!(
-        "\nworkers: {} started, {} asleep{}{}{}{}{}{}, {} added at rest, {} retirement{} owed, {} standing in, {} beside a held one",
+        "\nworkers: {} started, {} asleep{}{}{}{}{}, {} added at rest, {} retirement{} owed, {} standing in, {} beside a held one",
         look.workers,
         look.idle,
         match (look.polling, look.poller_told) {
@@ -867,13 +865,12 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         },
         match look.back {
             0 => String::new(),
-            back => format!(", {back} back that took no task yet"),
+            back => format!(", {back} back, or about to be, that took no task yet"),
         },
         match look.unstarted {
             0 => String::new(),
             unstarted => format!(", {unstarted} whose thread has not started"),
         },
-        if look.past { ", one past its time to wake" } else { "" },
         look.added_at_rest(),
         look.surplus,
         plural(look.surplus as u64),
@@ -886,8 +883,8 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         report.push_str(&format!("\ndomains sought: {}", domains.join(", ")));
     }
     report.push_str(match (look.due, look.kept) {
-        (Some(_), true) => "\ntimers: one due, which a worker at rest was to wake for",
-        (Some(_), false) => "\ntimers: one due, which no worker at rest wakes for",
+        (Some(_), true) => "\ntimers: one due, which the monitor was to wake for",
+        (Some(_), false) => "\ntimers: one due, which the monitor does not wake for",
         (None, _) => "\ntimers: none due",
     });
     report
@@ -1013,9 +1010,9 @@ mod tests {
         assert_eq!(run(&look, 600, 2).map(|b| b.rule), Some("ready-while-idle"));
     }
 
-    /// A worker called, or whose end passed, may be late, as the system
-    /// runs its thread late: 900 looks break nothing, asleep or in the
-    /// network's wait, and it may be called at any of them. One called for
+    /// A worker called may be late, as the system runs its thread late: 900
+    /// looks break nothing, asleep or in the network's wait, and it may be
+    /// called at any of them. One called for
     /// ever is told, in words of its own, as a wake that reached nobody.
     #[test]
     fn a_worker_called_has_a_limit_of_its_own() {
@@ -1023,8 +1020,8 @@ mod tests {
         let due = Look { due: Some(Instant::now()), ready: Vec::new(), ..ready.clone() };
         for look in [
             Look { called: 1, ..ready.clone() },
-            Look { past: true, ..ready.clone() },
-            Look { past: true, kept: true, ..due.clone() },
+            Look { back: 1, ..ready.clone() },
+            Look { back: 1, kept: true, ..due.clone() },
             Look { idle: 0, polling: true, poller_called: true, ..due.clone() },
             Look { idle: 0, polling: true, poller_told: true, ..ready.clone() },
         ] {
@@ -1060,7 +1057,7 @@ mod tests {
             let broken = run(&look, 5000, 3).expect("no rule broke");
             assert_eq!(broken.rule, "called-while-idle");
             let report = report_text(&broken, &look, &name);
-            let said = [", 1 back that took no task yet, ", ", 1 whose thread has not started, "];
+            let said = [", 1 back, or about to be, that took no task yet, ", ", 1 whose thread has not started, "];
             assert!(report.contains(said[look.unstarted]), "{report}");
         }
         let owed = Look { surplus: 1, workers: 3, idle: 1, resting_added: 1, ..Look::default() };
@@ -1348,6 +1345,12 @@ mod tests {
             let past = Look { monitor_asleep: true, monitor_past: true, ..look };
             assert_eq!(first(&past, &|_| 0), Some((5000, late)));
         }
+        // A timer waits for the monitor though a worker sleeps, as nobody else
+        // sleeps until it: late if that was to wake for it, and lost if not.
+        let timer = Look { due: Some(Instant::now()), idle: 1, workers: 2, monitor_asleep: true, ..Look::default() };
+        assert_eq!(first(&timer, &|_| 0), Some((500, "ready-while-idle")));
+        let kept = Look { kept: true, monitor_past: true, ..timer };
+        assert_eq!(first(&kept, &|_| 0), Some((5000, "late-while-idle")));
         // A task in the queue every worker takes from, or started by a
         // worker's own, waits for no monitor while a worker sleeps: whoever
         // put it there calls that one.
@@ -1381,7 +1384,7 @@ mod tests {
         assert_eq!(run(&Look { idle: 1, ..look.clone() }, 600, 2), None);
         assert_eq!(run(&look, 400, 2), None);
         // One called, or whose time came, may be the one that seeks, late.
-        for look in [Look { called: 1, ..look.clone() }, Look { past: true, ..look.clone() }] {
+        for look in [Look { called: 1, ..look.clone() }, Look { back: 1, ..look.clone() }] {
             assert_eq!(run(&look, 4999, 2), None, "{look:?}");
             let broken = run(&look, 5000, 2).expect("no rule broke");
             assert_eq!(broken.rule, "called-while-sought", "{look:?}");
@@ -1454,7 +1457,9 @@ mod tests {
     #[test]
     fn an_added_worker_called_to_retire_has_a_limit_of_its_own() {
         let look = Look { idle: 2, workers: 3, surplus: 1, resting_added: 1, monitor_looks: 3, ..Look::default() };
-        for look in [Look { called: 1, added_called: true, ..look.clone() }, Look { past: true, ..look.clone() }] {
+        for look in
+            [Look { called: 1, added_called: true, ..look.clone() }, Look { back: 1, added_back: true, ..look.clone() }]
+        {
             assert_eq!(run(&look, 900, 2), None, "{look:?}");
             assert_eq!(run(&look, 4999, 2), None, "{look:?}");
             let broken = run(&look, 5000, 2).expect("no rule broke");
@@ -1551,13 +1556,13 @@ mod tests {
             "worker 1: 3 tasks started",
             "workers: 2 started, 1 asleep, none told to look, none called and not back, 0 added at rest, 0 retirements owed, 0 standing in, 0 beside a held one",
             "monitor: watching",
-            "timers: one due, which no worker at rest wakes for",
+            "timers: one due, which the monitor does not wake for",
         ];
         assert_eq!(report.lines().skip(1).collect::<Vec<_>>(), expected);
-        let called = Look { kept: true, past: true, called: 1, polling: true, poller_called: true, ..look };
+        let called = Look { kept: true, called: 1, polling: true, poller_called: true, ..look };
         let report = report_text(&broken, &called, &name);
-        assert!(report.contains(", 2 called and not back, one past its time to wake,"), "{report}");
-        assert!(report.ends_with("\ntimers: one due, which a worker at rest was to wake for"), "{report}");
+        assert!(report.contains(", 2 called and not back,"), "{report}");
+        assert!(report.ends_with("\ntimers: one due, which the monitor was to wake for"), "{report}");
     }
 
     /// Output that waits while every worker rests has a limit, longer once
@@ -1660,14 +1665,19 @@ mod tests {
         assert_eq!(run(&look, 1, 2), None);
     }
 
-    /// Set as the program is about to end, and whether a report waits for it.
+    /// Set as the program is about to end, whether a test has its report wait for
+    /// that, and whether one does.
     pub(super) static ENDS: AtomicBool = AtomicBool::new(false);
+    static WAITS_FOR_END: AtomicBool = AtomicBool::new(false);
     static HELD: AtomicBool = AtomicBool::new(false);
 
-    /// A report that began, held until the program is about to end.
+    /// A report that began, held until the program is about to end in the test that
+    /// asks for it. In any other it ends a program that would not end.
     pub(super) fn until_the_program_ends() {
-        HELD.store(true, Ordering::SeqCst);
-        until("the program to end", &ENDS);
+        if WAITS_FOR_END.load(Ordering::SeqCst) {
+            HELD.store(true, Ordering::SeqCst);
+            until("the program to end", &ENDS);
+        }
     }
 
     fn until(what: &str, flag: &AtomicBool) {
@@ -1691,6 +1701,7 @@ mod tests {
         if !crate::alone_in_process(path, read) {
             return;
         }
+        WAITS_FOR_END.store(true, Ordering::SeqCst);
         std::thread::spawn(|| {
             let headline = "a rule broken by the test".to_string();
             report(&Broken { rule: "ready-while-idle", headline }, &Look::default())

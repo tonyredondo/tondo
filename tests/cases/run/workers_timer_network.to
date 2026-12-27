@@ -11,10 +11,8 @@
 // end; and two tasks that compute take both, which leaves no worker at rest
 // with an end by the timer's. Before, nobody fired it: at 5c6d8618 the
 // checker of the scheduler ended 5 runs of 5 with P0020, as the watcher of
-// the network wakes nobody while a worker waits there. Now the last of the
-// two to take a task wakes the one asleep to keep it; an end of the worker
-// in the network's wait kept past its return would count as one, and leave
-// it unkept.
+// the network wakes nobody while a worker waits there. Now the monitor
+// sleeps until the timer, whoever waits for the network.
 //
 // A round holds the shape only if both computations started before the
 // timer fired, a worker was seen in the network's wait while the moment's
