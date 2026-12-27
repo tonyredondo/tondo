@@ -156,7 +156,7 @@ struct State {
 enum Stop {
     /// No run goes this way.
     Never,
-    Unknown(&'static str),
+    Unknown(Why),
     Refused(String),
 }
 
@@ -188,7 +188,62 @@ struct Walk<'a> {
 pub enum Outcome {
     Right,
     Refused(String),
-    Cut(&'static str),
+    Cut(Why),
+}
+
+/// Why a body is not judged whole: it has very many ways, and those of a
+/// crowded block were told apart by pairs of their parts, or by each part; it
+/// has more than are walked, or the walk is longer than it may be; or it has
+/// what the check does not know, which is no fault of the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    ByPairs,
+    ByParts,
+    Ways,
+    Steps,
+    CArray,
+    Array,
+    Changed,
+    Condition,
+    Indexed,
+    LookedInto,
+    Shape,
+    Variant,
+}
+
+impl Why {
+    /// Each at its own number, which is what is remembered of it.
+    const ALL: [Why; 12] = [
+        Why::ByPairs,
+        Why::ByParts,
+        Why::Ways,
+        Why::Steps,
+        Why::CArray,
+        Why::Array,
+        Why::Changed,
+        Why::Condition,
+        Why::Indexed,
+        Why::LookedInto,
+        Why::Shape,
+        Why::Variant,
+    ];
+
+    fn text(self) -> &'static str {
+        match self {
+            Why::ByPairs => "by pairs",
+            Why::ByParts => "by parts",
+            Why::Ways => "ways",
+            Why::Steps => "steps",
+            Why::CArray => "C array",
+            Why::Array => "array",
+            Why::Changed => "changed",
+            Why::Condition => "condition",
+            Why::Indexed => "indexed",
+            Why::LookedInto => "looked into",
+            Why::Shape => "shape",
+            Why::Variant => "variant",
+        }
+    }
 }
 
 /// The states told apart where ways join. Past `WIDEN` of them, numbers are no
@@ -233,10 +288,11 @@ pub fn check(body: &Body, types: &Types, signatures: &Signatures) -> Outcome {
         asked: before::asked(body, types, signatures),
     };
     let outcome = walk.run();
-    if walk.level > 0 && matches!(outcome, Outcome::Right) {
-        return Outcome::Cut(["", "by pairs", "by parts"][walk.level as usize]);
+    match outcome {
+        Outcome::Right if walk.level == 1 => Outcome::Cut(Why::ByPairs),
+        Outcome::Right if walk.level > 1 => Outcome::Cut(Why::ByParts),
+        outcome => outcome,
     }
-    outcome
 }
 
 /// `Walk::at` counts the statements of a block from one.
@@ -413,7 +469,7 @@ impl Walk<'_> {
             None => self.types.components(ty),
             Some(variant) => self.types.variants(ty).and_then(|all| all.into_iter().nth(variant as usize)),
         }
-        .ok_or(Stop::Unknown("shape"))
+        .ok_or(Stop::Unknown(Why::Shape))
     }
 
     /// Looks into an object: what holds it holds its parts, each with the
@@ -496,7 +552,7 @@ impl Walk<'_> {
                 state.set(loc, variant.map_or_else(|| Node::Parts(parts.clone()), |v| Node::Variant(v, parts.clone())));
                 Ok(())
             }
-            _ => Err(Stop::Unknown("shape")),
+            _ => Err(Stop::Unknown(Why::Shape)),
         }
     }
 
@@ -569,7 +625,7 @@ impl Walk<'_> {
                 Proj::Variant(variant, index) => self.part(state, &mut loc, Some(variant), index, ty, write)?,
                 Proj::Index(index, _) | Proj::InBounds(index) => {
                     if matches!(self.types.kind(self.types.repr(loc.ty)), TyKind::CArray(..)) {
-                        return Err(Stop::Unknown("C array"));
+                        return Err(Stop::Unknown(Why::CArray));
                     }
                     let id = match state.get(&loc) {
                         Node::Object(id) => id,
@@ -583,7 +639,7 @@ impl Walk<'_> {
                             let Node::Object(id) = node else { unreachable!() };
                             id
                         }
-                        _ => return Err(Stop::Unknown("indexed")),
+                        _ => return Err(Stop::Unknown(Why::Indexed)),
                     };
                     if !state.alive(id) {
                         return Err(Stop::Refused(format!("reads an element of {} let go of", self.tell(state, id))));
@@ -607,7 +663,7 @@ impl Walk<'_> {
                         Node::Object(id) => id,
                         Node::Zero(true) => return Err(Stop::Refused("looks into what it gave away".into())),
                         Node::Zero(false) => return Err(Stop::Never),
-                        _ => return Err(Stop::Unknown("looked into")),
+                        _ => return Err(Stop::Unknown(Why::LookedInto)),
                     };
                     if !state.alive(id) {
                         return Err(Stop::Refused(format!("looks into {} let go of", self.tell(state, id))));
@@ -945,7 +1001,7 @@ impl Walk<'_> {
                             }
                         }
                     }
-                    _ => return Err(Stop::Unknown("variant")),
+                    _ => return Err(Stop::Unknown(Why::Variant)),
                 }
             }
             Rvalue::Aggregate(operands) => self.built(&mut state, ty, None, operands)?,
@@ -978,7 +1034,7 @@ impl Walk<'_> {
             Rvalue::Array(operands, counted) => {
                 let nothing = operands.iter().all(|operand| matches!(operand, Operand::Const(_)));
                 let made = self.fresh(&mut state, ty, 1, Vec::new());
-                let Node::Object(holder) = made else { return Err(Stop::Unknown("array")) };
+                let Node::Object(holder) = made else { return Err(Stop::Unknown(Why::Array)) };
                 if nothing {
                     state.ids.get_mut(&holder).unwrap().loose = true;
                 }
@@ -1301,7 +1357,7 @@ impl Walk<'_> {
 
     fn mutated(&self, mut state: State, place: &Place, ty: Ty, rvalue: &Rvalue) -> Go<Vec<State>> {
         let Rvalue::Mutate(mutation, target, operands, counted, _) = rvalue else {
-            return Err(Stop::Unknown("changed"));
+            return Err(Stop::Unknown(Why::Changed));
         };
         let (kept, removes) = table::kept_by_change(*mutation);
         let mut given = Vec::new();
@@ -1328,7 +1384,7 @@ impl Walk<'_> {
                     *contents = Contents { whole: contents.whole.take(), ..Contents::default() };
                 }
                 let after = state.get(&loc);
-                let Node::Object(id) = after else { return Err(Stop::Unknown("changed")) };
+                let Node::Object(id) = after else { return Err(Stop::Unknown(Why::Changed)) };
                 for (index, node) in given.iter().enumerate() {
                     if kept.contains(&index) {
                         self.keep(&mut state, id, node);
@@ -1336,7 +1392,7 @@ impl Walk<'_> {
                 }
             }
             Node::Zero(_) | Node::Static => self.rewritten(&mut state, target)?,
-            _ => return Err(Stop::Unknown("changed")),
+            _ => return Err(Stop::Unknown(Why::Changed)),
         }
         // The region a change is given is for the room of the collection.
         let node = match self.types.needs_drop(ty) {
@@ -1491,7 +1547,7 @@ impl Walk<'_> {
             Node::Zero(true) => return Err(Stop::Refused("decides by what it gave away".into())),
             Node::Zero(false) => return Ok(if truth { Vec::new() } else { vec![state] }),
             Node::Plain(id) => *id,
-            _ => return Err(Stop::Unknown("condition")),
+            _ => return Err(Stop::Unknown(Why::Condition)),
         };
         let fact = state.facts.get(&id).cloned();
         state.substitute(condition, &Node::Const(truth as i128));
@@ -1684,7 +1740,7 @@ impl Walk<'_> {
                 states = after;
             }
             if work > WORK {
-                return Outcome::Cut("steps");
+                return Outcome::Cut(Why::Steps);
             }
             for mut state in states {
                 state.misses = false;
@@ -1751,7 +1807,7 @@ impl Walk<'_> {
                 return Ok(false);
             }
         }
-        if count > END { Err(Outcome::Cut("ways")) } else { Ok(true) }
+        if count > END { Err(Outcome::Cut(Why::Ways)) } else { Ok(true) }
     }
 
     /// Forgets what no way on names, and notes what the frame still holds of

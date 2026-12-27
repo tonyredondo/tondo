@@ -149,7 +149,7 @@ fn said(body: &Body, types: &Types) -> Result<(), String> {
     let said = match check(body, types, &signatures(std::slice::from_ref(body))) {
         Outcome::Right => Ok(()),
         Outcome::Refused(why) => Err(why),
-        Outcome::Cut(why) => Err(format!("no answer: {why}")),
+        Outcome::Cut(why) => Err(format!("no answer: {}", why.text())),
     };
     let mut known = SAID.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let kind = match &said {
@@ -163,6 +163,14 @@ fn said(body: &Body, types: &Types) -> Result<(), String> {
 
 fn key(body: &Body, types: &Types) -> u64 {
     looks::key(body, &signatures(std::slice::from_ref(body)), types, &mut Default::default())
+}
+
+/// Each reason has its number, by which it is remembered.
+#[test]
+fn a_reason_is_remembered_by_its_number() {
+    for (number, why) in Why::ALL.into_iter().enumerate() {
+        assert_eq!(why as usize, number, "{}", why.text());
+    }
 }
 
 /// What is remembered of a body goes by its key, so all that says who owns a
@@ -691,7 +699,7 @@ fn work(): Int { 7 }
     let says = |body: &Body| match check(body, &types, &signatures) {
         Outcome::Right => "right".to_string(),
         Outcome::Refused(why) => why,
-        Outcome::Cut(why) => format!("no answer: {why}"),
+        Outcome::Cut(why) => format!("no answer: {}", why.text()),
     };
     bodies.iter().for_each(|body| assert_eq!(says(body), "right", "{}", body.name));
     let finish = bodies.iter().find(|body| body.name.ends_with("finish")).unwrap();
