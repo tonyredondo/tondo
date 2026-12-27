@@ -337,7 +337,7 @@ pub(crate) fn deferred() {
 pub(crate) fn end() {
     let left = std::mem::take(&mut *DEFERRED.lock().unwrap_or_else(|e| e.into_inner()));
     if !left.is_empty() {
-        super::io::held(|| drop(left));
+        super::io::close_later(super::io::letting_go(|| drop(left)));
     }
 }
 

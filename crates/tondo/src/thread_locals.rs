@@ -56,7 +56,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "tondo_runtime::io::letting_go",
         "tondo_runtime::io::HELD",
-        "it lets go of what a collection freed, which waits for nothing, as `cycles::none_collecting` holds: no call switches",
+        "it lets go of what a collection freed, which waits for nothing, as `cycles::none_collecting` holds, or of what is left as the program ends, on a thread that runs no task: no call switches",
     ),
 ];
 

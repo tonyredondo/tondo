@@ -1163,7 +1163,8 @@ pub(crate) fn end() {
     // does, without waiting in the middle: the streams they let go of
     // close on the threads of the pool.
     let _context = runtime().enter();
-    super::io::held(|| pending.into_iter().for_each(|turning| turning.abandon()));
+    let let_go = super::io::letting_go(|| pending.into_iter().for_each(|turning| turning.abandon()));
+    super::io::close_later(let_go);
 }
 
 /// A library ends, its tasks ended, while its runtime of HTTP and the

@@ -2155,8 +2155,9 @@ fn closing(let_go: Vec<usize>) {
 }
 
 /// The streams `release` lets go of, as a collection does, which never
-/// waits: to close once it is over. Never inlined, so that the thread-local
-/// check's entry for its use of `HELD` names it alone.
+/// waits, or the end of the program, on a thread with no task: to close once it
+/// is over. Never inlined, so that the thread-local check's entry for its use of
+/// `HELD` names it alone.
 #[inline(never)]
 pub(crate) fn letting_go(release: impl FnOnce()) -> Vec<usize> {
     holding(release).1
