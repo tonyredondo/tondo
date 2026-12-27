@@ -562,7 +562,7 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
     let (pid, via) = (program.pid, program.via.clone());
     let (writer, said) = attach(program)?;
     let mut session = Session {
-        via: via.map(|command| (command, pid)),
+        via,
         lost: None,
         said,
         writer,
@@ -2532,8 +2532,8 @@ pub(crate) struct Session {
     checkpointed: Vec<(u64, u32)>,
     /// Where a replay that only looks says why it ended.
     report: Option<PathBuf>,
-    /// The command that reaches the program (`--via`), and its process ID there.
-    via: Option<(String, u32)>,
+    /// What reaches the program, where it is not here.
+    via: Option<observe::Via>,
     /// Why its connection ended, once it did with no word of the program's end.
     lost: Option<&'static str>,
 }
@@ -2562,14 +2562,14 @@ impl Session {
     /// Why nothing more comes, where the program did not say that it ended and a
     /// command reaches it: the session is over then.
     fn why_lost(&mut self) -> Option<&'static str> {
-        let (command, pid) = self.via.as_ref()?;
+        let via = self.via.as_ref()?;
         // What it said before, up to the end of the connection.
         self.events.extend(self.said.iter().filter(|value| value.get("exited").is_some()));
         if self.events.iter().any(|value| value.get("exited").is_some()) {
             return None;
         }
         if self.lost.is_none() {
-            self.lost = observe::why_lost(command, *pid);
+            self.lost = observe::why_lost(via);
         }
         match self.lost {
             Some(_) => self.ended = true,
@@ -3033,7 +3033,7 @@ mod tests {
             last.into_iter().for_each(|value| says.send(value).unwrap());
             drop((program, says));
             let mut session = Session {
-                via: Some(("false".to_string(), 7)),
+                via: Some(observe::Via { command: "false".to_string(), pid: 7, here: true }),
                 lost: None,
                 said,
                 writer,

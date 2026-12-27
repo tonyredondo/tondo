@@ -895,8 +895,8 @@ struct Pumped {
     current: Arc<std::sync::atomic::AtomicU64>,
     /// Whether the program said that it waits before `main`.
     waits: Arc<std::sync::atomic::AtomicBool>,
-    /// The command that reaches the program, and its process ID there.
-    via: Option<(String, u32)>,
+    /// What reaches the program, where it is not here.
+    via: Option<observe::Via>,
 }
 
 impl Pumped {
@@ -1022,7 +1022,7 @@ impl Pumped {
         // over or the editor ended it.
         if !told && current.load(std::sync::atomic::Ordering::SeqCst) == id {
             drain();
-            if let Some(why) = via.as_ref().and_then(|(command, pid)| observe::why_lost(command, *pid)) {
+            if let Some(why) = via.as_ref().and_then(observe::why_lost) {
                 let output = format!("{why}\n");
                 events.event("output", json!({ "category": "console", "output": output }));
             }
@@ -1248,7 +1248,6 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
     let streams = Arc::new(std::sync::atomic::AtomicUsize::new(streams));
     let current = Arc::new(std::sync::atomic::AtomicU64::new(1));
     let waits = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let via = via.map(|command| (command, pid));
     let pumped = Pumped { events, entry, drained: read_out, streams, checkpointed, current, waits, via };
     let values =
         reader.lines().map_while(Result::ok).map(|line| serde_json::from_str::<Value>(&line).map_err(|_| line));
@@ -1315,7 +1314,7 @@ fn begin(debuggee: &mut Debuggee, arguments: &Value) -> Result<(), String> {
         mpsc::RecvTimeoutError::Timeout => "the program does not answer the debugger".to_string(),
         mpsc::RecvTimeoutError::Disconnected => {
             let via = debuggee.pumped.via.as_ref();
-            via.and_then(|(command, pid)| observe::why_lost(command, *pid)).unwrap_or(ENDED).to_string()
+            via.and_then(observe::why_lost).unwrap_or(ENDED).to_string()
         }
     })?;
     if let Some(error) = attached["error"].as_str() {
@@ -2481,7 +2480,7 @@ mod tests {
                 checkpointed: Arc::new(Mutex::new(Vec::new())),
                 current: Arc::new(std::sync::atomic::AtomicU64::new(current)),
                 waits: Default::default(),
-                via: via.map(|command| (command.to_string(), 7)),
+                via: via.map(|command| crate::observe::Via { command: command.to_string(), pid: 7, here: true }),
             };
             let (answer, _answers) = std::sync::mpsc::channel();
             pumped.pump(1, std::iter::empty(), answer);

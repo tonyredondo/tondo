@@ -23299,6 +23299,9 @@ where an `ssh` had lost its network and the program ran on.
   on; or `tondo relay` there says on its first line that no process has that ID,
   `{"gone":<pid>}`, and the program is what ended; or neither, and all that is known is that
   it has not answered since.
+- **That line counts only where the relay sees the program's process**, as it said when it
+  made the connection (`"here"`): with a `/tmp` shared by two namespaces of processes, the
+  program's number is nobody's where the relay looks.
 - **A program that ended ends the tool as one here does**: `tondo counters` and `tondo
   debug` with 0. A connection that ended is an error, 3, also when it is not known which
   it was, as behind a `tondo` from before, which does not say that line: whoever waits for

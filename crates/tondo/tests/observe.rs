@@ -12352,13 +12352,16 @@ fn a_tool_whose_connection_ended_does_not_say_that_the_program_did() {
         ("on", true, ":"),
         ("off", true, "exit 1"),
         ("hung", true, ": > hung.again; sleep 60 && : > hung.outlived"),
+        ("gone", true, "echo '{\"gone\":7}'; sleep 60 && : > gone.outlived"),
+        ("far", true, "echo '{\"gone\":7}'; exit"),
         ("standing", false, ":"),
     ];
     for (name, probes, again) in again {
+        let here = name != "far";
         let script = format!(
             r#"cd "$(dirname "$0")"
 [ -e {name}.lost ] && {{ {again}; }}
-echo '{{"relay":7}}'
+echo '{{"relay":7,"here":{here}}}'
 while read -r asked; do
     [ "$asked" = info ] || {{ : > {name}.lost; exit; }}
     echo '{{"pid":7,"program":"/far","arguments":[],"probes":{probes}}}'
@@ -12391,6 +12394,12 @@ done
     // tool's error output, which who started the tool may read to its end.
     let said = ran("hung", &["counters"]);
     assert!(said.contains(silent) && !dir.join("hung.outlived").exists(), "{said}");
+    // Nor is one waited for that stays once it said that the program is gone.
+    let said = ran("gone", &["counters"]);
+    assert!(said.contains("the program 7 ended") && !dir.join("gone.outlived").exists(), "{said}");
+    // Of a program in another namespace of processes that says nothing.
+    let said = ran("far", &["counters"]);
+    assert!(said.contains(silent) && !said.contains("program 7 ended"), "{said}");
     // Nor does it outlive a tool that a Ctrl-C ends meanwhile.
     for file in ["hung.lost", "hung.again"] {
         std::fs::remove_file(dir.join(file)).unwrap();
