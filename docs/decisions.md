@@ -22740,12 +22740,13 @@ What a task does next changed where a cancel comes beside another reason.
 The first is as the language says. On the second its sections pull apart. In a `defer`
 that panic does what a cancel does, and goes on when the `defer` ends (11.15), which is
 what the runtime does now; and nobody reads the `err` of a `recover` whose task is
-cancelled (15.9), which is what it did. Outside of a cleanup it was already so: after
-a call compiled code asks for a panic first, and for a cancel if there was none, so
-of the two the panic goes first and the cancel stops the task later. Only where the
-call gave something to release does the panic wait for the next check, and the cancel
-goes first. The table has it by its name among what the runtime does another way than
-the rule.
+cancelled (15.9), which is what it did. Outside of a cleanup it was already so after a call of
+the runtime's that gives nothing to release: compiled code asks there for a panic
+first, and for a cancel if there was none, so the panic goes first and the cancel
+stops the task later. After one that gives something to release, and after a call of
+the program's own function, that check starts no panic of another task, and the
+cancel goes first. The table has it by its name among what the runtime does another
+way than the rule.
 
 A third is a mend beside them. In a `defer`, `tasks.checkpoint()` stopped a task
 whose limit was over, and not one that was cancelled. The language has a passed
