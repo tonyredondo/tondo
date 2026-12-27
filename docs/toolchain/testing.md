@@ -227,6 +227,12 @@ change what is outside. That is the `note` at the end of the first run on
 this page. `--schedules all` tries the orders of such a test too, when the
 test leaves the outside as it found it.
 
+SQLite runs in these orders as the rest of the test does: a statement is a
+step of its task, and one that waits for a lock lets the task that has it go
+on. The time it waits at most, five seconds or what `PRAGMA busy_timeout`
+says, is real time, so two tasks that wait for each other take that long in
+every order. Give them a short one.
+
 The system leaves moments open too, between two steps that another task
 can see, and in a real run they last microseconds. Under `--schedules`,
 some orders make them last. This test calls a service on a Unix socket

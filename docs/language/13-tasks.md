@@ -946,9 +946,13 @@ after the block: false
 - `cancelled()` is `true` for the first two, and only while they hold: once
   the `within` whose deadline passed has ended, the task goes on and it is
   `false` again. A panic is no cancel.
-- In a `defer` a checkpoint does not stop a cancelled task, nor one with a
-  panic to pass on to a `recover` around that `defer`, so a cleanup runs to
-  its end. It still gives its worker to tasks that wait, as below.
+- In a `defer` a checkpoint does not stop a cancelled task, nor one whose
+  deadline around that `defer` passed, nor one with a panic to pass on to a
+  `recover` around it, so a cleanup runs to its end. It still gives its
+  worker to tasks that wait, as below.
+- In a function that C called, neither a cancel nor a deadline from outside
+  it lands before C returns, while `cancelled()` is `true` there too
+  ([Unsafe and C](18-unsafe.md)).
 - A deadline is seen at a checkpoint up to a tick of the system's clock
   late, which is one to ten milliseconds by the system, and never early.
 - Under `tondo test --schedules`, every checkpoint is a place where the

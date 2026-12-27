@@ -353,6 +353,9 @@ timed out after 50ms
   them taking a timeout parameter. A detached task is not under it.
 - Like cancelling, it acts at a wait. A computation that never waits is not
   stopped.
+- The `defer`s of a block that ran out of time are those of a cancelled task:
+  a wait in one ends at once, unless it is inside a `within` of its own,
+  which has all of its time however long ago the outer deadline passed.
 - The libraries know about it: a request made by `std.http` inside a
   `within` has that long, and a gRPC call sends the time it has left to the
   server.

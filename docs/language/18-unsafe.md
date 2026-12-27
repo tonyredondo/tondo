@@ -353,8 +353,15 @@ callback the way C libraries expect, through a `void *`: `ffi.context(value)`
 makes one of any Tondo value, and `ffi.fromContext[T](pointer)` reads it
 back in the callback.
 
-A panic in a callback ends the program, as it cannot go through C's frames.
-A callback that may panic has its own `recover`, and gives C an answer.
+A cancel, or the deadline of a `within` around the call of C, cannot go
+through C's frames either, so it waits until C returns: the callback goes on,
+and so do its waits. Whoever cancels its task waits for it, so a callback that
+may take long asks `tasks.cancelled()`, which is `true` there as well, or gives
+its wait a `within`. Once the program ends, nothing waits for C: the callback's
+waits end, its `defer`s run, and C gets zeros from it.
+
+A panic in a callback ends the program, for the same reason. A callback that
+may panic has its own `recover`, and gives C an answer.
 
 ## Interfaces of C
 
