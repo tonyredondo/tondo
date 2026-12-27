@@ -1,0 +1,19 @@
+import std.console
+
+enum Chain {
+    Empty
+    Item(String, Chain)
+}
+
+fn built(items: Array[String]): Chain {
+    var chain: Chain = Chain.Empty
+    for item in items {
+        chain = Chain.Item(item, chain)
+    }
+    chain
+}
+
+fn main() {
+    let _ = built(["a{1}"])
+    console.println("x")
+}

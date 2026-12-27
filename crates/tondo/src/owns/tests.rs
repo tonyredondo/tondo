@@ -882,6 +882,90 @@ fn a_fault_through_a_loan_is_not_hidden_by_many_states() {
     }
 }
 
+/// A text that two arrays hold is forgotten by both or by neither. One array
+/// takes another in its place, and the second lets go of the text that a loan
+/// of its own points at: a read by that loan before is right. One after, on
+/// one way of many, is refused however many flags there are between, as the
+/// first array holds the text no more.
+#[test]
+fn what_two_arrays_hold_is_not_forgotten_by_one() {
+    let said = |flags: u32, times: usize, late: bool| {
+        let given = Given { takes: VALUES, flags: flags + 1, ..Given::default() };
+        said_with(given, |l| {
+            let (rare, rest) = (l.flags[0], Names { flags: l.flags[1..].to_vec(), ..l.clone() });
+            let called = |to: Local| set(at(to), Rvalue::Call(Callee::Fn(FnId(9)), vec![]));
+            let element = |array: Local| at(array).in_bounds(l.i);
+            let mut first = vec![called(l.array), called(l.text), retain(at(l.text))];
+            for array in [l.values, l.array] {
+                first.extend([release(element(array)), copy(element(array), at(l.text))]);
+            }
+            first.extend([Statement::Lend(l.copied, element(l.array)), unknown(l, l.b)]);
+            let mut blocks = vec![
+                block(first, branch(l.b, 1, 2)),
+                block(vec![truth(rare, true)], go(3)),
+                block(vec![truth(rare, false)], go(3)),
+            ];
+            among_flags(&rest, &mut blocks, |at_| {
+                let all = |times: usize, late: bool| {
+                    let mut all = vec![called(l.other)];
+                    all.extend(vec![release(element(l.values)); times]);
+                    all.extend([copy(element(l.values), at(l.other)), called(l.other)]);
+                    let mut reads = vec![read(l, at(l.copied)), release(element(l.array))];
+                    if late {
+                        reads.reverse();
+                    }
+                    all.extend(reads);
+                    all.push(copy(element(l.array), at(l.other)));
+                    all
+                };
+                vec![
+                    block(vec![], branch(rare, at_ + 1, at_ + 2)),
+                    block(all(times, late), go(at_ + 3)),
+                    block(all(1, false), go(at_ + 3)),
+                    block(vec![], go(at_ + 4)),
+                ]
+            });
+            blocks.last_mut().unwrap().stmts.extend([release(at(l.array)), release(at(l.values))]);
+            blocks
+        })
+    };
+    for flags in 0..=6 {
+        let good = said(flags, 1, false);
+        assert!(good.is_ok() || good.as_ref().is_err_and(|why| why == "no answer: by pairs"), "{flags}: {good:?}");
+        for (times, late) in [(0, false), (2, false), (1, true)] {
+            let bad = said(flags, times, late);
+            assert!(bad.as_ref().is_err_and(|why| !why.starts_with("no answer")), "{flags}, {times}, {late}: {bad:?}");
+        }
+    }
+}
+
+/// A chain that a loop makes, a link more at each turn, is judged whole: only
+/// its last link is told apart. Any retain or release of it taken out or made
+/// twice is refused, also in a live build, where a loop that starts again puts
+/// the first text in one link after another.
+#[test]
+fn a_chain_made_in_a_loop_is_judged_whole() {
+    let source = include_str!("tests/programs/chain_in_a_loop.to");
+    for live in [false, true] {
+        let (bodies, types) = lowered_as("chain_in_a_loop", source, live);
+        let signatures = signatures(&bodies);
+        let body = bodies.iter().find(|body| body.name.ends_with("built")).unwrap();
+        assert!(matches!(check(body, &types, &signatures), Outcome::Right), "live: {live}");
+        for (block, at) in (0..body.blocks.len()).flat_map(|b| (0..body.blocks[b].stmts.len()).map(move |at| (b, at))) {
+            let statement = &body.blocks[block].stmts[at];
+            if !matches!(statement, Statement::Release(_) | Statement::Retain(_)) {
+                continue;
+            }
+            for times in [0, 2] {
+                let mut body = body.clone();
+                body.blocks[block].stmts.splice(at..=at, vec![statement.clone(); times]);
+                let refused = matches!(check(&body, &types, &signatures), Outcome::Refused(_));
+                assert!(refused, "live: {live}, b{block}[{at}] {times} times");
+            }
+        }
+    }
+}
+
 /// An array of constants is the program's data until it is written, which
 /// makes a counted copy of it: that one is let go of once.
 #[test]

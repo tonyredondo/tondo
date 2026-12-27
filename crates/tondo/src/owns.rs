@@ -1774,7 +1774,9 @@ impl Walk<'_> {
         let mut work = 0u64;
         while let Some((block, mut state)) = pending.pop() {
             if into[block] > 1 {
-                work += (state.env.len() + 8 * state.ids.len()) as u64;
+                // Who holds each value is asked of each of those that hold it.
+                let values = state.ids.len();
+                work += (state.env.len() + values * (8 + values / 16)) as u64;
                 match self.joins(&mut state, block, &live[block], &mut seen[block], &mut met[block]) {
                     Ok(true) => {}
                     Ok(false) => continue,
@@ -2008,48 +2010,70 @@ impl Walk<'_> {
     /// it would else go to a value that is no more, and so does what holds
     /// something that is not as it would be met again.
     fn widen(&self, state: &mut State) {
+        // What is in values and only there is met again when it is read, each
+        // time as another: every one of those that hold it has its own count.
         let mut times: FastMap<Id, u32> = FastMap::default();
-        let nodes = state.env.iter().chain(
-            state
-                .contents
-                .values()
-                .flat_map(|contents| contents.whole.iter().chain(contents.elements.iter().map(|(_, node)| node))),
-        );
-        nodes.for_each(|node| objects(node).into_iter().for_each(|id| *times.entry(id).or_default() += 1));
-        // What is in a value and only there is met again when it is read.
-        let ids = &state.ids;
-        let only = |node: &Node| {
-            whole(node)
-                && objects(node)
-                    .iter()
-                    .all(|id| times[id] == 1 && ids.get(id).is_some_and(|info| info.count == 0 || info.loose))
-        };
+        for contents in state.contents.values() {
+            let nodes = contents.whole.iter().chain(contents.elements.iter().map(|(_, node)| node));
+            nodes.flat_map(objects).for_each(|id| *times.entry(id).or_default() += 1);
+        }
+        let named: FastSet<Id> = state.env.iter().flat_map(objects).collect();
+        let mut kept: FastSet<Id> = named.iter().filter(|id| times.contains_key(id)).copied().collect();
+        state.env.iter().flat_map(objects).for_each(|id| *times.entry(id).or_default() += 1);
         let lent: FastSet<Root> = (state.env.iter())
             .filter_map(|node| if let Node::Address(loc) = node { Some(loc.root.clone()) } else { None })
             .collect();
-        let mut kept: FastSet<Id> =
-            lent.iter().filter_map(|root| if let Root::In(id, _) = root { Some(*id) } else { None }).collect();
-        loop {
-            let holds = |contents: &Contents| {
-                let mut nodes = contents.whole.iter().chain(contents.elements.iter().map(|(_, node)| node));
-                contents.gone.is_some()
-                    || nodes.any(|node| !only(node) || objects(node).iter().any(|id| kept.contains(id)))
+        // What stays: what a loan points into, what a local names too, and what
+        // holds something that stays or is held by it.
+        kept.extend(lent.iter().filter_map(|root| if let Root::In(id, _) = root { Some(*id) } else { None }));
+        let ids = &state.ids;
+        let met_again = |kept: &FastSet<Id>, holder: Id, root: Root, node: &Node| {
+            let goes = |id: &Id| {
+                let Some(info) = ids.get(id) else { return false };
+                // What the frame has a count of needs no holder that no local
+                // names, as each link but the last of a chain made in a loop.
+                let held = named.contains(id) && info.count > 0 && !named.contains(&holder);
+                held || (info.count == 0 || info.loose) && !kept.contains(id)
             };
-            let more = state.contents.iter().filter(|(id, contents)| !kept.contains(id) && holds(contents));
-            let more: Vec<Id> = more.map(|(&id, _)| id).collect();
-            if more.is_empty() {
+            whole(node) && !lent.contains(&root) && objects(node).iter().all(goes)
+        };
+        loop {
+            let mut more = Vec::new();
+            for (&id, contents) in &state.contents {
+                let elements = contents.elements.iter().map(|(key, node)| (Root::In(id, Some(key.clone())), node));
+                let whole = contents.whole.iter().map(|node| (Root::In(id, None), node));
+                let mut stays = contents.gone.is_some();
+                for (root, node) in elements.chain(whole) {
+                    if !met_again(&kept, id, root, node) {
+                        stays = true;
+                        more.extend(objects(node).into_iter().filter(|id| times[id] > 1));
+                    }
+                }
+                more.extend(stays.then_some(id));
+            }
+            let before = kept.len();
+            kept.extend(more);
+            if kept.len() == before {
                 break;
             }
-            kept.extend(more);
         }
-        let met_again = |root: Root, node: &Node| {
-            only(node) && !lent.contains(&root) && !objects(node).iter().any(|id| kept.contains(id))
-        };
+        let mut gone = Vec::new();
         for (&id, contents) in &mut state.contents {
-            contents.elements.retain(|(key, node)| !met_again(Root::In(id, Some(key.clone())), node));
+            let mut goes = |root: Root, node: &Node| {
+                let goes = met_again(&kept, id, root, node);
+                gone.extend(objects(node).into_iter().filter(|of| goes && named.contains(of)).map(|of| (id, of)));
+                goes
+            };
+            contents.elements.retain(|(key, node)| !goes(Root::In(id, Some(key.clone())), node));
             let whole = contents.whole.as_ref();
-            if whole.is_some_and(|node| !objects(node).is_empty() && met_again(Root::In(id, None), node)) {
+            if whole.is_some_and(|node| !objects(node).is_empty() && goes(Root::In(id, None), node)) {
                 contents.whole = None;
+            }
+        }
+        for (holder, of) in gone {
+            let homes = &mut state.ids.get_mut(&of).unwrap().homes;
+            if let Some(at) = homes.iter().position(|home| *home == Home::In(holder)) {
+                homes.remove(at);
             }
         }
         for contents in state.contents.values_mut() {
@@ -2059,7 +2083,7 @@ impl Walk<'_> {
         // A number is told from another, and no longer what each is.
         // One that names an element that stays is what it is, as another
         // place may name that element by the same number.
-        let named: FastSet<i128> = (state.contents.values().flat_map(|contents| &contents.elements))
+        let numbered: FastSet<i128> = (state.contents.values().flat_map(|contents| &contents.elements))
             .filter_map(|(key, _)| if let Node::Const(value) = key { Some(*value) } else { None })
             .collect();
         let mut numbers: FastMap<i128, Id> = FastMap::default();
@@ -2082,7 +2106,7 @@ impl Walk<'_> {
             }
             if let Node::Const(value) = state.env[index]
                 && !self.decides[index]
-                && !named.contains(&value)
+                && !numbered.contains(&value)
             {
                 let next = state.next + 1;
                 let id = *numbers.entry(value).or_insert(next);
