@@ -152,6 +152,19 @@ pub(super) fn add_timer(delay: Duration, wait: Arc<Wait>, index: usize) -> bool 
     true
 }
 
+/// How long until the deadline that may stop a wait here, if any: the time that the
+/// wait has of its own, as a `sleep`'s or a `timeout:`'s, sets a timer only if it
+/// ends no later (language 11.17). The monitor, or a worker at its turn, fires what
+/// is due while the task is still on its way to look at the deadline
+/// (`Wait::parked`), so with a timer for each the later one could win.
+pub(super) fn time_to_deadline() -> Duration {
+    let task = unsafe { current().as_ref() };
+    let nearest = task.and_then(|task| Some((task, task.nearest_to_stop()?)));
+    nearest.map_or(Duration::MAX, |(task, level)| {
+        task.withins[level].at.saturating_duration_since(super::cancel::deadline_now(task.clock))
+    })
+}
+
 /// The same on the host's clock, in the queue.
 fn set_timer(delay: Duration, wait: Arc<Wait>, index: usize) {
     takes_time();

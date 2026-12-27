@@ -1053,6 +1053,8 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
             filler,
             cases.iter().enumerate().map(|(index, case)| Waiter::new(Arc::as_ptr(&wait), index, case.value)),
         );
+        // The arms whose time ends by the deadline have a timer (`time_to_deadline`).
+        let mut left = None;
         let mut timed = false;
         for (index, case) in cases.iter().enumerate() {
             let waiter: *mut Waiter = &mut waiters[index];
@@ -1061,7 +1063,11 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
                 SEND => (*(*(case.handle as *mut SenderObject)).channel).sending.push(waiter),
                 WAIT => (*(case.handle as *mut JoinObject)).waiters.push((Arc::as_ptr(&wait), index)),
                 NEXT => (*(case.handle as *mut GroupObject)).waiter = Some((Arc::as_ptr(&wait), index)),
-                _ => timed = add_timer(Duration::from_nanos(case.nanos as u64), wait.clone(), index),
+                _ => {
+                    let delay = Duration::from_nanos(case.nanos as u64);
+                    timed |=
+                        delay <= *left.get_or_insert_with(time_to_deadline) && add_timer(delay, wait.clone(), index);
+                }
             }
         }
         unlock_all(locks);
@@ -1083,7 +1089,10 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
                 _ => {}
             }
         }
-        let sleeps = cases.iter().enumerate().filter(|&(i, c)| timed && c.kind == SLEEP && i != won).count();
+        let set = |case: &Case| {
+            timed && case.kind == SLEEP && left.is_some_and(|left| Duration::from_nanos(case.nanos as u64) <= left)
+        };
+        let sleeps = cases.iter().enumerate().filter(|&(i, c)| i != won && set(c)).count();
         if won == CANCELLED {
             unlock_all(locks);
             timers_ended(sleeps);

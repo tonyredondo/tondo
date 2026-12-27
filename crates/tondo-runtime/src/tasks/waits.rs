@@ -491,7 +491,8 @@ pub extern "C" fn tondo_rt_sleep(nanos: i64) {
         }
     }
     let wait = Wait::new();
-    let timed = add_timer(Duration::from_nanos(nanos as u64), wait.clone(), 0);
+    let delay = Duration::from_nanos(nanos as u64);
+    let timed = delay <= time_to_deadline() && add_timer(delay, wait.clone(), 0);
     if wait.block() == CANCELLED {
         if timed {
             timers_ended(1);
@@ -638,6 +639,50 @@ mod tests {
         if ENDS.swap(false, Ordering::SeqCst) {
             ending::is_over(true);
             unsafe { free_from_c(task) };
+        }
+        if FIRES.load(Ordering::SeqCst) {
+            let soon = clock_now() + Duration::from_secs(60);
+            until("the timers set so far to be fired", || queue().timers.peek().is_none_or(|timer| timer.at > soon));
+        }
+    }
+
+    /// Whether what a wait set before it looked for its deadline is fired there, as
+    /// where the system holds its thread for longer.
+    static FIRES: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn waits_past_its_deadline() -> i32 {
+        const MILLISECOND: i64 = 1_000_000;
+        // What waits for `delay` in a `within` of `limit`, and whether the limit cut it.
+        let cut = |limit: i64, waits: &dyn Fn(i64), delay: i64| {
+            crate::contexts::tondo_rt_within_enter(limit);
+            waits(delay);
+            let cut = crate::panics::unwinds();
+            crate::contexts::tondo_rt_within_leave();
+            cut
+        };
+        let selects = |nanos: i64| {
+            use std::ptr::{null, null_mut};
+            let mut cases = [Case { kind: SLEEP, found: 0, handle: null_mut(), value: null_mut(), nanos }];
+            unsafe { tondo_rt_select(cases.as_mut_ptr(), 1, 1, null()) };
+        };
+        FIRES.store(true, Ordering::SeqCst);
+        let waits: [&dyn Fn(i64); 2] = [&|nanos| tondo_rt_sleep(nanos), &selects];
+        for waits in waits {
+            assert!(cut(0, waits, MILLISECOND), "a wait past its deadline gave its time");
+            assert!(cut(20 * MILLISECOND, waits, 30 * MILLISECOND), "one that ends after its deadline gave its time");
+            assert!(!cut(3_600_000 * MILLISECOND, waits, MILLISECOND), "one that ends before its deadline was cut");
+        }
+        0
+    }
+
+    /// A wait with a time of its own, as a `sleep` or a `timeout:`, whose deadline comes
+    /// first is cut by it, also where the thread is held between the two timers: the
+    /// monitor fires what is due meanwhile.
+    #[test]
+    fn the_first_of_its_deadline_and_its_own_time_ends_a_wait() {
+        let path = "tasks::waits::tests::the_first_of_its_deadline_and_its_own_time_ends_a_wait";
+        if crate::passes_alone(path, None) {
+            assert_eq!(run_main(waits_past_its_deadline), 0);
         }
     }
 

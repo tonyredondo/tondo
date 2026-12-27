@@ -23511,6 +23511,14 @@ worker still fires what is due at its turns, and sleeps with no end.
   asleep. A worker that fires both at its turn leaves the monitor nothing to fire. A
   thread of C that sent twice lost its second wake in the same way before all this
   (workers_timers_together.to, workers_sent_together_from_c.to).
+- **A wait has a timer for its own time only if that ends by its deadline**
+  (`time_to_deadline`). A `sleep` or a `timeout:` in a `within` set two, its own and
+  then the deadline's. Another thread may fire the first before the task looks at the
+  deadline, and then a sleep that began past the deadline of its block, or ended past
+  it, gave the block its value, where 11.17 says that the first counts. It is older
+  than this: with a worker at its turn to fire it, some 3,700 of 48,000 sleeps of
+  1 µs did so, and as many of `select`. With the monitor, a program of one task did
+  so too, on a busy machine.
 - **A timer whose wait is over wakes the monitor and no worker**, and is no work to
   come where the program looks for a deadlock (testing/models/tests/stale.to).
 - **An order explored, a recording and a replay have no monitor.** There one thread
