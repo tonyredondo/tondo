@@ -183,7 +183,9 @@ fn what_another_left_in_the_temporary_directory_is_not_taken() {
             std::fs::create_dir_all(fresh).unwrap();
         }
         // Of one that was killed.
-        std::fs::DirBuilder::new().mode(0o700).create(temporary.join("tondo-work-0123456789abcdef")).unwrap();
+        let left = temporary.join("tondo-work-0123456789abcdef");
+        std::fs::DirBuilder::new().mode(0o700).create(&left).unwrap();
+        std::fs::write(left.join(".tondo-work"), "").unwrap();
         let over = std::sync::Arc::new(AtomicBool::new(false));
         let mut hand = None;
         let mut planted = Vec::new();

@@ -138,15 +138,23 @@ fn open_directory(dir: &Path) -> std::io::Result<std::fs::File> {
     std::fs::File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)
 }
 
+/// How often a directory that another process took away before it was held is made
+/// again: far more than that happens, and not for ever where none stays.
+const MAKES: usize = 100;
+
 /// Makes the directory of a new build, `entry`, and holds it (`hold`).
 pub fn make_entry(entry: &Path) -> Result<(), String> {
+    let mut makes = 1..MAKES;
     loop {
-        std::fs::create_dir_all(entry)
-            .map_err(|e| cache().err().unwrap_or_else(|| format!("cannot create {}: {e}", entry.display())))?;
-        match hold(entry) {
-            // Another removed it before it was held.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            held => return held.map_err(|e| format!("cannot open {}: {e}", entry.display())),
+        let made = std::fs::create_dir_all(entry).map_err(|e| ("create", e));
+        match made.and_then(|()| hold(entry).map_err(|e| ("open", e))) {
+            Ok(()) => return Ok(()),
+            // Another removed it before it was held, or its program's directory as this
+            // one was made there.
+            Err((_, e)) if e.kind() == std::io::ErrorKind::NotFound && makes.next().is_some() => {}
+            Err((what, e)) => {
+                return Err(cache().err().unwrap_or_else(|| format!("cannot {what} {}: {e}", entry.display())));
+            }
         }
     }
 }
@@ -3786,16 +3794,19 @@ const WORK_MARK: &str = ".tondo-work";
 /// and no process holds it, as one that was killed leaves its own.
 fn take_work(left: &Path) {
     let Some(dir) = open_directory(left).ok().filter(|_| crate::user_cache::alone(left)) else { return };
+    let old = || dir.metadata().and_then(|m| m.modified()).is_ok_and(|m| m.elapsed().is_ok_and(|age| age > DAY));
     let gone = match dir.try_lock() {
         Ok(()) => true,
         Err(std::fs::TryLockError::WouldBlock) => false,
         // A file system with no locks: by its age.
-        Err(_) => dir.metadata().and_then(|m| m.modified()).is_ok_and(|m| m.elapsed().is_ok_and(|age| age > DAY)),
+        Err(_) => old(),
     };
-    if gone {
-        // With no mark, only one that is empty, as one killed before it made it.
-        let marked = left.join(WORK_MARK).is_file();
-        let _ = if marked { std::fs::remove_dir_all(left) } else { std::fs::remove_dir(left) };
+    if gone && left.join(WORK_MARK).is_file() {
+        let _ = std::fs::remove_dir_all(left);
+    } else if gone && old() {
+        // With no mark, only one that is empty, as one killed before it made it; and not
+        // a new one, whose process is about to hold it.
+        let _ = std::fs::remove_dir(left);
     }
 }
 
@@ -3809,7 +3820,7 @@ fn make_work(place: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(place);
     let work = |name: &str| like(name, &format!("{WORK_NAME}{{hash}}"));
     directories(place).filter(|(name, _)| work(name)).for_each(|(_, left)| take_work(&left));
-    loop {
+    for _ in 0..MAKES {
         let chance = std::hash::RandomState::new().hash_one(std::process::id());
         let dir = place.join(format!("{WORK_NAME}{chance:016x}"));
         match crate::user_cache::make(&dir) {
@@ -3817,11 +3828,14 @@ fn make_work(place: &Path) -> Result<PathBuf, String> {
             made => made.map_err(|e| format!("{} cannot be made ({e})", dir.display()))?,
         }
         if !crate::user_cache::alone(&dir) {
+            // Gone, as what cleans the temporary directory may take it, it is made again.
+            if std::fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == NotFound) {
+                continue;
+            }
             let _ = std::fs::remove_dir(&dir);
             return Err(format!("the disk of {} does not keep a directory to its user", place.display()));
         }
         match hold(&dir) {
-            // Another took it for one left, before it was held.
             Err(e) if e.kind() == NotFound => {}
             Err(e) => return Err(format!("cannot open {}: {e}", dir.display())),
             Ok(()) => {
@@ -3830,6 +3844,7 @@ fn make_work(place: &Path) -> Result<PathBuf, String> {
             }
         }
     }
+    Err(format!("no directory made in {} stays there", place.display()))
 }
 
 /// Whoever has it takes away what `temporary` gave when it ends, however it does.
@@ -4575,7 +4590,12 @@ mod tests {
             std::fs::write(dir.join("file"), "").unwrap();
             std::fs::write(dir.join(super::WORK_MARK), "").unwrap();
         }
+        // Empty, one that is old is of a process killed before it held it, and a new one of
+        // a process that is about to.
+        let new = place.join(format!("tondo-work-{}", hash(7)));
+        crate::user_cache::make(&new).unwrap();
         crate::user_cache::make(&empty).unwrap();
+        std::fs::File::open(&empty).unwrap().set_modified(SystemTime::now() - 2 * super::DAY).unwrap();
         // One of the user's own that another gave such a name.
         let renamed = place.join(format!("tondo-work-{}", hash(5)));
         crate::user_cache::make(&renamed).unwrap();
@@ -4587,7 +4607,7 @@ mod tests {
         let made = super::make_work(&place).unwrap();
         assert!(crate::user_cache::alone(&made) && std::fs::read_dir(&made).unwrap().count() == 1);
         assert!(!left.exists() && !empty.exists() && held.join("file").exists() && open.join("file").exists());
-        assert!(renamed.join("file").exists());
+        assert!(renamed.join("file").exists() && new.exists());
         assert!(others.iter().all(|dir| dir.join("file").exists()));
         // Its own is held, and another process's look leaves it.
         let next = super::make_work(&place).unwrap();
@@ -4598,6 +4618,52 @@ mod tests {
         std::fs::write(place.join("plain"), "").unwrap();
         assert!(super::make_work(&place.join("plain")).unwrap_err().contains("cannot be made"));
         std::fs::remove_dir_all(&place).unwrap();
+    }
+
+    /// Many that make one at once each have it: what looks for those that are left takes
+    /// none that another has just made.
+    #[test]
+    fn directories_for_a_while_are_made_at_once() {
+        let place = std::env::temp_dir().join(format!("tondo-works-at-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| (0..300).for_each(|_| _ = super::make_work(&place).unwrap()));
+            }
+        });
+        std::fs::remove_dir_all(&place).unwrap();
+    }
+
+    /// The directory of a build is made though another process takes away that of its
+    /// program, as empty, meanwhile; and where it cannot be, that is said.
+    #[test]
+    fn a_build_is_made_while_its_programs_directory_goes() {
+        let program = std::env::temp_dir().join(format!("tondo-entries-at-once-{}", std::process::id()));
+        // Fewer for each build than its tries, as each try that fails takes one.
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        let (over, left) = (AtomicBool::new(false), AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !over.load(SeqCst) {
+                    if left.load(SeqCst) > 0 && std::fs::remove_dir(&program).is_ok() {
+                        left.fetch_sub(1, SeqCst);
+                    }
+                }
+            });
+            let made = (0..3_000).try_for_each(|_| {
+                left.store(super::MAKES / 2, SeqCst);
+                super::make_entry(&program.join("build"))?;
+                std::fs::remove_dir(program.join("build")).map_err(|e| e.to_string())
+            });
+            over.store(true, SeqCst);
+            made.unwrap();
+        });
+        let _ = std::fs::remove_dir(&program);
+        // A link that leads nowhere is never a directory.
+        std::os::unix::fs::symlink(program.join("nowhere/none"), &program).unwrap();
+        let refused = super::make_entry(&program.join("build"));
+        std::fs::remove_file(&program).unwrap();
+        assert!(refused.is_err());
     }
 
     /// What another user puts at the name of one meanwhile keeps nobody waiting.

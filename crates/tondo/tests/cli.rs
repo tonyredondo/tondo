@@ -2471,6 +2471,30 @@ fn timings_say_where_a_build_went() {
     assert!(err.starts_with("the check took ") && !err.contains("link"), "{err}");
 }
 
+/// Commands that run at once each have a directory for a while, whatever the others take
+/// away as left, and none is there once they end.
+#[test]
+fn commands_at_once_each_have_a_temporary_directory() {
+    let dir = scratch("cli-at-once");
+    let temporary = dir.join("temporary");
+    std::fs::create_dir(&temporary).unwrap();
+    std::fs::write(dir.join("main.to"), "fn main() {}\n").unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..4 {
+                    let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+                    command.args(["size", "main.to"]).current_dir(&dir).env("TMPDIR", &temporary);
+                    let output = command.output().unwrap();
+                    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                }
+            });
+        }
+    });
+    let left: Vec<_> = std::fs::read_dir(&temporary).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// `tondo size` says what an executable weighs, by part and by function,
 /// stripped or not, and what changed from a revision's.
 #[test]

@@ -23125,6 +23125,10 @@ takes an empty directory that is there, whoever made it.
   with its process. Where the file system has no locks, it goes a day after it was last
   used. A file in it, `.tondo-work`, says that it is one: where the temporary directory
   has no sticky bit, another user may give that name to a directory of the user's.
+- **One without that file is taken only when it is empty and a day old.** A command makes
+  its directory, then holds it and then writes the file: at once with it, another took
+  the new one for one left. One that is gone before it is held is made again, a hundred
+  times at most.
 - **What is at such a name is opened as a directory or not at all**, as another user may
   put a pipe there meanwhile, which would wait for ever.
 - **A server looks at its own each time**, as `tondo mcp` runs for days and what cleans
