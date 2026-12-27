@@ -338,15 +338,17 @@ impl State {
     /// each other keep neither alive.
     fn alive_beside(&self, id: Id, asked: &mut Vec<Id>) -> bool {
         let Some(info) = self.ids.get(&id) else { return false };
-        if info.loose || info.count > 0 {
+        // Stored and not counted yet: one of its holders has no count of it.
+        let owed = -info.count;
+        if info.loose || owed < 0 {
             return true;
         }
         asked.push(id);
-        let lives = |home: &Home| match home {
+        let lives = |home: &&Home| match home {
             Home::Caller => true,
             Home::In(holder) => !asked.contains(holder) && self.alive_beside(*holder, asked),
         };
-        let lives = info.homes.iter().any(lives);
+        let lives = info.homes.iter().filter(lives).take(owed as usize + 1).count() > owed as usize;
         asked.pop();
         lives
     }
