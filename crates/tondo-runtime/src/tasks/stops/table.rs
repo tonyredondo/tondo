@@ -83,10 +83,9 @@ enum Goes {
 }
 
 /// What the runtime does another way than the rule.
-const WAYS: [&str; 3] = [
+const WAYS: [&str; 2] = [
     "a passed deadline does not keep a call that needs no wait from beginning",
     "after a call the panic of a task of a `recover` goes before a cancel, which stops the task later",
-    "`checkpoint()` leaves a cleanup at a passed deadline",
 ];
 const TODAY: u32 = (1 << WAYS.len()) - 1;
 
@@ -183,8 +182,6 @@ fn lands(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
             Deadline(at) => (Some(at), false, true),
         };
         let inside = from.map_or(0, |at| at + 1);
-        // A deadline that `checkpoint()` reads by the clock, and leaves with.
-        let read = way(2) && deadline && place == At::Checkpoint;
         if own_time.is_some_and(|within| from.is_none_or(|at| at < within)) {
             continue;
         }
@@ -199,7 +196,6 @@ fn lands(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
             continue;
         }
         let stops = waits
-            || read
             || cleanup.is_none()
                 && match place {
                     At::Before => !(way(0) && deadline),

@@ -1,0 +1,33 @@
+// In a `defer`, `tasks.checkpoint()` stops nothing, whether what is around it was
+// cancelled or its limit is over (language 11.15): what the cleanup computes it does
+// whole, and a wait of it ends at once. Before, a limit that was over ended the
+// `defer` at the checkpoint, where a cancel did not.
+import std.console
+import std.tasks
+import std.time
+
+fn work(name: String) {
+    defer {
+        var total = 0
+        for turn in 1..4 {
+            tasks.checkpoint()
+            total += turn
+        }
+        console.println("{name}: the cleanup has its total, {total}")
+        time.sleep(time.hours(1))
+        console.println("{name}: not here, the wait went on")
+    }
+    for not tasks.cancelled() {}
+}
+
+fn main() {
+    (spawn work("a cancel")).cancel()
+    let done = within time.milliseconds(1) { work("a limit") }
+    console.println("a limit: the within gave {done.isErr()}")
+}
+
+// expect-no-schedule: an order has one worker, which the computation keeps from the task that cancels it
+// expect-no-replay: a recorded run has one worker, which the computation keeps from the task that cancels it
+// expect-stdout: a cancel: the cleanup has its total, 6
+// expect-stdout: a limit: the cleanup has its total, 6
+// expect-stdout: a limit: the within gave true

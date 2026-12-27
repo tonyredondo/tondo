@@ -297,8 +297,7 @@ pub(crate) fn stop_for(blocks: &[Block], reasons: impl IntoIterator<Item = Reaso
         let cleanup = inside.iter().rposition(|block| block.cleans()).map(|at| first + at);
         let stops = match place {
             Place::Wait | Place::Release => true,
-            Place::Checkpoint => cleanup.is_none() || deadline,
-            Place::Before => cleanup.is_none(),
+            Place::Before | Place::Checkpoint => cleanup.is_none(),
             Place::Brought => cleanup.is_none() && !deadline,
             Place::Other => cleanup.is_none() && panic,
         };

@@ -22717,6 +22717,12 @@ call gave something to release does the panic wait for the next check, and the c
 goes first. The table has it by its name among what the runtime does another way than
 the rule.
 
+A third is a mend beside them. In a `defer`, `tasks.checkpoint()` stopped a task
+whose limit was over, and not one that was cancelled. The language has a passed
+limit count for it as the cancel of its block (11.15), so neither stops a cleanup
+there now: what it computes it does whole, and only a wait ends it.
+`checkpoint_in_a_cleanup.to` holds it.
+
 The table asks each task once more for this, as the caller of the function that
 asked does, which is where such a mark shows.
 
