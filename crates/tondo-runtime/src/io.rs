@@ -2754,7 +2754,8 @@ pub(crate) fn flushed() -> Option<std::io::ErrorKind> {
 /// as a compressor writes the end of its data then. A failure of the output
 /// nobody observed is the exit status. What other tasks print meanwhile goes
 /// where the program said, and once that stream is let go of, nowhere: never to
-/// the process's own output. The console's own streams stay (`end`), and so an end that comes while another delivers has nothing to do.
+/// the process's own output. The console's own streams stay (`end`). An end
+/// that comes while another delivers has nothing to do.
 pub(crate) fn finish() -> Option<std::io::ErrorKind> {
     let output = {
         let mut console = CONSOLE.lock().unwrap_or_else(|e| e.into_inner());
