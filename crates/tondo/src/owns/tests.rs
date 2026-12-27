@@ -404,16 +404,107 @@ fn what_the_frame_does_not_hold_is_not_let_go_of() {
     refused(NONE, "does not own", |l| vec![block(vec![element(l), release(at(l.text))], end())]);
     refused(NONE, "does not own", |l| joined(l, vec![element(l), release(at(l.text))], vec![]));
     right(NONE, |l| joined(l, vec![element(l), retain(at(l.text)), release(at(l.text))], vec![]));
+}
 
-    // Sent to another task, which lets go of it: a count taken after is of
-    // what may be gone.
-    let sent = |l: &Names| {
-        let operands = vec![Operand::Const(Const::Int(0, Ty::INT)), Operand::local(l.text)];
-        set(at(l.n), Rvalue::TaskOp(TaskOp::Send, operands, vec![false, false], Span::default()))
+/// Rule 1 again: each way there is to use up a count the frame has, of what
+/// another value holds. Counted before it is right. Counted after it is
+/// not, as who got the value may have let go of it.
+#[test]
+fn what_is_used_up_is_not_counted_after() {
+    let one = || Operand::Const(Const::Int(0, Ty::INT));
+    let nowhere = Span::default;
+    let called = |to: Local| set(at(to), Rvalue::Call(Callee::Fn(FnId(9)), vec![]));
+    let text = |l: &Names| (at(l.text), at(l.values).in_bounds(l.i));
+    let node = |l: &Names| (at(l.copied), at(l.node).field(1).in_bounds(l.i));
+    let parts = |l: &Names| (at(l.others), at(l.node).field(1).in_bounds(l.i).field(1));
+    type Held = fn(&Names) -> (Place, Place);
+    let told = |name: &str, held: Held, lent: bool, way: &dyn Fn(&Names) -> Vec<Statement>| {
+        // Counted before, never and after.
+        let said = [(true, false), (false, false), (false, true)].map(|(before, after)| {
+            said_with(Given { takes: [false, true, false, !lent], lent, ..Given::default() }, |l| {
+                let (used, source) = held(l);
+                let count = |counted: bool| counted.then(|| retain(source.clone()));
+                let mut stmts = vec![copy(used, source.clone())];
+                stmts.extend(count(before));
+                let mut way = way(l);
+                // Right after the use, before anything else is let go of.
+                let used = way.iter().rposition(|statement| !matches!(statement, Statement::Release(_)));
+                let used = used.map_or(way.len(), |at| at + 1);
+                way.splice(used..used, count(after));
+                stmts.extend(way);
+                stmts.extend([release(at(l.values))]);
+                stmts.extend((!lent).then(|| release(at(l.node))));
+                vec![block(stmts, end())]
+            })
+        });
+        assert_eq!(said[0], Ok(()), "{name}, counted before");
+        for said in &said[1..] {
+            assert!(matches!(said, Err(why) if why.contains("which it does not own")), "{name}: {said:?}");
+        }
     };
-    right(NONE, |l| vec![block(vec![element(l), retain(at(l.text)), sent(l)], end())]);
-    refused(NONE, "gives", |l| vec![block(vec![element(l), sent(l)], end())]);
-    refused(NONE, "gives", |l| vec![block(vec![element(l), sent(l), retain(at(l.text))], end())]);
+    let gives = |name: &str, value: fn(Operand) -> Rvalue| {
+        told(name, text, false, &|l| vec![set(at(l.n), value(Operand::local(l.text)))]);
+    };
+    told("let go of", text, false, &|l| vec![release(at(l.text))]);
+    gives("sent", |text| {
+        let operands = vec![Operand::Const(Const::Int(0, Ty::INT)), text];
+        Rvalue::TaskOp(TaskOp::Send, operands, vec![false, false], Span::default())
+    });
+    gives("boxed for reflection", |text| Rvalue::Reflect(crate::hir::ReflectOp::Box, Ty::STRING, vec![text], false));
+    gives("captured", |text| Rvalue::Erase(text, FnId(9), false));
+    gives("run by a task", |text| Rvalue::Spawn(text, false, false));
+    gives("a member of a suite", |text| Rvalue::TestMembers(vec![(0, text, false)]));
+    gives("written through a pointer", |text| {
+        Rvalue::Pointer(crate::hir::PointerOp::Write, vec![Operand::Const(Const::Int(0, Ty::INT)), text], false)
+    });
+    gives("copied out of a region", |text| Rvalue::StrOp(crate::hir::StrOp::CopyOut, vec![text], Span::default()));
+    told("appended to in place", text, false, &|l| {
+        vec![set(at(l.n), Rvalue::Concat(vec![Piece::Taken(at(l.text)), Piece::Text("x".into())]))]
+    });
+    told("put in a new array", text, false, &|l| {
+        vec![set(at(l.array), Rvalue::Array(vec![Operand::local(l.text)], vec![false])), release(at(l.array))]
+    });
+    told("put in an array", text, false, &|l| {
+        let push = Rvalue::Mutate(Mutation::Push, at(l.array), vec![Operand::local(l.text)], vec![false], nowhere());
+        vec![called(l.array), set(at(l.n), push), release(at(l.array))]
+    });
+    for stays in [false, true] {
+        told("sent by a `select`", text, false, &|l| {
+            let operands = vec![one(), Operand::local(l.text)];
+            let case = SelectCase { stays, op: Some(TaskOp::Send), operands, out: l.b, retain: false };
+            let mut stmts = vec![set(at(l.n), Rvalue::Select(vec![case], true, nowhere()))];
+            // It is still the frame's when the task was stopped instead.
+            stmts.extend(stays.then(|| release(at(l.text))));
+            stmts
+        });
+    }
+    // This body itself, called.
+    let call = |l: &Names| {
+        let mut operands = vec![one(); 9];
+        operands[3] = Operand::local(l.copied);
+        set(at(l.n), Rvalue::Call(Callee::Fn(FnId(0)), operands))
+    };
+    told("given to a call", node, false, &|l| vec![call(l)]);
+    told("lent to a call, which may write it", node, true, &|l| vec![call(l), release(at(l.copied))]);
+    for change in [Mutation::Pop, Mutation::Clear] {
+        told("changed", parts, false, &|l| {
+            vec![set(at(l.n), Rvalue::Mutate(change, at(l.others), vec![], vec![], nowhere())), release(at(l.others))]
+        });
+    }
+    told("a slice of it assigned", parts, false, &|l| {
+        let slice =
+            Rvalue::AssignSlice(at(l.others), [None, None, None], Operand::Copy(at(l.node).field(1)), nowhere());
+        vec![set(at(l.n), slice), release(at(l.others))]
+    });
+    // Another value holds it too, so a write copies it.
+    told("copied to be written", parts, false, &|l| {
+        let mut stmts = put(at(l.node).field(1).in_bounds(l.j).field(1), l.others, l.parts).to_vec();
+        stmts.insert(0, retain(at(l.others)));
+        stmts.push(called(l.other));
+        stmts.extend(put(at(l.others).in_bounds(l.i).field(0), l.other, l.was));
+        stmts.push(release(at(l.others)));
+        stmts
+    });
 }
 
 #[test]
