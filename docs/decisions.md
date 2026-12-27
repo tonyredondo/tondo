@@ -23175,7 +23175,8 @@ value or a region. It refuses a body that
 3. returns, or leaves by a panic or a cancel, and still holds a value, or loses one at
    each turn of a loop that nothing leaves;
 4. writes over a value that it holds;
-5. leaves a value in a region that ends before it, or gives a count to a value of a
+5. leaves a value in a region that ends before it, however deep in what it returns or in
+   a parameter lent to it, or gives a count to a value of a
    region, which lets go of nothing.
 
 It refuses 14 of the 17. The other three hold and let go of everything once, and are

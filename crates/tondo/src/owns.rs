@@ -891,8 +891,15 @@ impl Walk<'_> {
     /// And what goes in one is in it.
     fn held_in(&self, state: &mut State, holder: Id, node: &Node) {
         let regional = objects(node).iter().any(|id| state.ids.get(id).is_some_and(|info| info.region || info.holds));
-        if regional && let Some(info) = state.ids.get_mut(&holder) {
-            info.holds = true;
+        // And so is it in what holds that one.
+        let mut holders = if regional { vec![holder] } else { vec![] };
+        while let Some(id) = holders.pop() {
+            if let Some(info) = state.ids.get_mut(&id).filter(|info| !info.holds) {
+                info.holds = true;
+                holders.extend(
+                    info.homes.iter().filter_map(|home| if let Home::In(id) = home { Some(*id) } else { None }),
+                );
+            }
         }
     }
 
@@ -1728,21 +1735,27 @@ impl Walk<'_> {
         states
     }
 
+    /// What leaves the function is of no region that ends with it, nor holds
+    /// something that is.
+    fn outlives(&self, state: &State, node: &Node, what: &str) -> Go<()> {
+        let ends = |id: &Id| state.ids.get(id).is_some_and(|info| info.region || info.holds);
+        match objects(node).into_iter().find(ends) {
+            Some(id) => Err(Stop::Refused(format!("{what} {}, whose region ends here", self.tell(state, id)))),
+            None => Ok(()),
+        }
+    }
+
     fn returned(&self, mut state: State, operand: &Operand) -> Go<()> {
         let node = self.operand(&mut state, operand)?;
         self.alive(&state, &node, "returns")?;
         self.full(&state, &node, "returns")?;
-        if let Some(id) = objects(&node).into_iter().find(|id| {
-            let info = &state.ids[id];
-            info.region || info.holds
-        }) {
-            return Err(Stop::Refused(format!("returns {}, whose region ends here", self.tell(&state, id))));
-        }
+        self.outlives(&state, &node, "returns")?;
         objects(&node).into_iter().for_each(|id| state.add(id, -1));
         for (index, &param) in self.body.params.iter().enumerate() {
             if self.lent_param(index) {
                 let node = state.env[param.0 as usize].clone();
                 self.alive(&state, &node, "gives back")?;
+                self.outlives(&state, &node, "gives back")?;
                 objects(&node).into_iter().for_each(|id| state.add(id, -1));
             }
         }
