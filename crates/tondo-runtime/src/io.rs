@@ -218,6 +218,11 @@ pub(crate) fn wait_for<T>(future: impl std::future::Future<Output = T>) -> Optio
 /// nothing begun, in a task that is to stop (`tasks::refused`). What only gives
 /// something out waits without it, as it goes on while there is room.
 pub(crate) fn bring<T>(future: impl std::future::Future<Output = T>) -> Option<T> {
+    // Built before the task is asked, not in the first poll, which takes what
+    // is there: a cancel that came as it was built would not be seen.
+    if super::http::running().is_none() && !current().is_null() {
+        super::http::runtime();
+    }
     if super::tasks::refused() { None } else { wait_for(future) }
 }
 

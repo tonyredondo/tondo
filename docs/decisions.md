@@ -18166,6 +18166,14 @@ ms at times, the monitor put a second worker beside, `main` wrote the line and
 cancelled the reader there, and the read took it from 0.2 to 340 ms later. A
 write that finds room so, once its task is cancelled, is not made either.
 
+A call that brings something is asked before it is made (`io::bring`), and the
+runtime of the host's futures is built before that question. It was built in
+the first poll, after it: a cancel that came meanwhile was not seen, and the
+poll took the connection or the datagram, which nobody had. TCP and UDP build it
+as they listen, so only a socket of Unix met it. With that build made to last
+150 ms, the first `accept` and the first `receive` lost what came after the
+cancel 10 times of 10 each, and the next call now has it.
+
 An operation that finds its bytes as its wait ends by them is not cut, though
 its deadline has passed: a deadline counts as a wait expires. A task
 cancelled before it calls a read whose bytes are already there still takes

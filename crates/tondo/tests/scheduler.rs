@@ -17,6 +17,8 @@
 //! dump one that runs no task yet.
 //! Held before its wait asks what it waits for, a read or a write that is
 //! cancelled as that comes leaves it, but in a cleanup.
+//! Held as it builds the runtime of the host's futures, an `accept` or a
+//! `receive` that is cancelled meanwhile leaves what came.
 //! Held as it puts a task in the queue while the program ends, main's
 //! thread leaves none there that nobody was told of.
 //! What the collector prints as it lets go of a live region comes though every
@@ -3054,34 +3056,125 @@ fn what_comes_with_a_cancel_before_a_wait_asks_is_left() {
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let mut said = Vec::new();
     for mode in ["read", "cleanup", "write"] {
-        let notes = dir.join(mode);
-        std::fs::create_dir_all(&notes).unwrap();
-        let program = common::command(dir.join("tried"))
-            .arg(mode)
-            .arg(&notes)
-            .env("TONDO_CHECK_SCHEDULER", "1")
-            .env("TONDO_RT_STALLS_HOLD", "tried 1")
-            .env("TONDO_RT_STALLS_NOTE", &notes)
-            .env("TONDO_DIAGNOSTICS", "1")
-            .env("TONDO_DUMP", "off")
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let program = common::Started::new(program);
-        let pid = program.id().to_string();
-        // Its cancel waits for the task that is held, which so has its mark.
-        common::until("the cancel of the task held", || {
-            let output = common::command(tondo).args(["blocked", &pid]).current_dir(&dir).output().unwrap();
-            let blocked = String::from_utf8_lossy(&output.stdout).into_owned();
-            let cancels = |line: &str| line.contains(" in stop has waited ") && line.ends_with(" to end");
-            (notes.join("acted").exists() && blocked.lines().any(cancels)).then_some(())
-        });
-        std::fs::remove_file(notes.join("tried")).unwrap();
-        let run = common::ended(program.take(), "a program held before a wait asks");
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert!(run.status.success(), "{stderr}");
-        said.push(format!("{mode}: {}", String::from_utf8_lossy(&run.stdout).trim()));
+        said.push(format!("{mode}: {}", cancelled_while_held(&dir, "tried", mode, "tried")));
     }
     assert_eq!(said, ["read: done 0, then 'line'", "cleanup: done 1, then ''", "write: done 1, then 4 bytes and ''"]);
+}
+
+/// The first `accept` or `receive` of a program that listens at a Unix socket
+/// is held as it builds the runtime of the host's futures (`stalls::Point::Build`),
+/// while what it waits for comes, and a cancel.
+const BUILDS: &str = r#"import std.console
+import std.env
+import std.fs
+import std.net
+import std.sync
+import std.time
+
+fn accepts(listener: net.Listener, done: sync.Atomic[Int]) {
+    if listener.accept().isOk() {
+        done.store(1)
+    }
+}
+
+fn receives(socket: net.Socket, done: sync.Atomic[Int]) {
+    if socket.receive().isOk() {
+        done.store(1)
+    }
+}
+
+fn stop(job: Join[Unit]) {
+    job.cancel()
+}
+
+/// Asks each millisecond whether the file `path` is there.
+fn until(path: String) {
+    for not fs.exists(path) {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+/// Cancels `job` once it is held.
+fn cancels(job: Join[Unit], notes: String): Join[Unit] {
+    until("{notes}/build")
+    spawn stop(job)
+}
+
+fn main(): !(net.NetError | fs.FsError) {
+    let notes = env.args().get(1) ?? ""
+    let done = sync.Atomic(0)
+    let wait = time.seconds(1)
+    var next = false
+    if env.args().get(0) == "accept" {
+        let listener = net.listenUnix("accept.sock")?
+        let stopper = cancels(spawn accepts(listener, done), notes)
+        let client = net.connectUnix("accept.sock")?
+        fs.writeText("{notes}/acted", "")?
+        stopper.wait()
+        next = listener.accept(timeout: wait).isOk()
+        client.close()?
+    } else {
+        let socket = net.bindUnix("receive.sock")?
+        let stopper = cancels(spawn receives(socket, done), notes)
+        net.bindUnix()?.sendTo("here".bytes(), net.unixAddress("receive.sock"))?
+        fs.writeText("{notes}/acted", "")?
+        stopper.wait()
+        next = socket.receive(timeout: wait).isOk()
+    }
+    console.println("done {done.load()}, the next has it: {next}")
+}
+"#;
+
+/// A call that brings something asks whether its task was cancelled once what
+/// it needs is built, not before (language 11.15): the connection and the
+/// datagram that came meanwhile are the next call's.
+#[test]
+fn what_comes_with_a_cancel_as_the_runtime_is_built_is_left() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-builds");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("builds.to"), BUILDS).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "builds.to", "--output", "builds"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut said = Vec::new();
+    for mode in ["accept", "receive"] {
+        said.push(format!("{mode}: {}", cancelled_while_held(&dir, "builds", mode, "build")));
+    }
+    assert_eq!(said, ["accept: done 0, the next has it: true", "receive: done 0, the next has it: true"]);
+}
+
+/// What the program of `dir` prints, run with its task held at the first pass
+/// of `point` until it wrote `acted` and a cancel waits for that task.
+fn cancelled_while_held(dir: &Path, program: &str, mode: &str, point: &str) -> String {
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let notes = dir.join(mode);
+    std::fs::create_dir_all(&notes).unwrap();
+    let program = common::command(dir.join(program))
+        .arg(mode)
+        .arg(&notes)
+        .current_dir(dir)
+        .env("TONDO_CHECK_SCHEDULER", "1")
+        .env("TONDO_RT_STALLS_HOLD", format!("{point} 1"))
+        .env("TONDO_RT_STALLS_NOTE", &notes)
+        .env("TONDO_DIAGNOSTICS", "1")
+        .env("TONDO_DUMP", "off")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let program = common::Started::new(program);
+    let pid = program.id().to_string();
+    // Its cancel waits for the task that is held, which so has its mark.
+    common::until("the cancel of the task held", || {
+        let output = common::command(tondo).args(["blocked", &pid]).current_dir(dir).output().unwrap();
+        let blocked = String::from_utf8_lossy(&output.stdout).into_owned();
+        let cancels = |line: &str| line.contains(" in stop has waited ") && line.ends_with(" to end");
+        (notes.join("acted").exists() && blocked.lines().any(cancels)).then_some(())
+    });
+    std::fs::remove_file(notes.join(point)).unwrap();
+    let run = common::ended(program.take(), "a program whose task was held");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    String::from_utf8_lossy(&run.stdout).trim().to_string()
 }

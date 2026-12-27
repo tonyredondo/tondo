@@ -42,6 +42,7 @@ fn built() -> &'static tokio::runtime::Runtime {
     if let Some(runtime) = unsafe { RUNTIME.load(Ordering::Acquire).as_ref() } {
         return runtime;
     }
+    super::tasks::stalls::here(super::tasks::stalls::Point::Build);
     static STARTING: Mutex<()> = Mutex::new(());
     let _starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(runtime) = unsafe { RUNTIME.load(Ordering::Acquire).as_ref() } {
