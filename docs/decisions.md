@@ -21996,12 +21996,6 @@ asked for. Such a run now has none, and one line says why, and what replays it.
   which wrote no end, `tondo` asks the kernel, whose number has the child processes that
   the program waited for too, and a replay does not run those.
 
-- To compare the texts of the two values was what there was. A text leaves out what
-  is `priv` or in a tuple, and tells a `Ref` from another by what it holds, where the
-  language compares which it is.
-- To give tuples and unions a `Reflect` was not taken: it would change what a program
-  sees of them, and 27.10 says that they are carried as they are.
-
 ## A held panic ends with the process that started the program
 
 Decision 568. Under `tondo run --watch` and a tool's session, `TONDO_LIVE_HOLD`
