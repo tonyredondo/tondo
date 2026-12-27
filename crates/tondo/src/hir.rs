@@ -1263,6 +1263,12 @@ pub enum ReflectOp {
     /// The first value as its `Display` shows it, or the second when the
     /// types given do not have what the `impl` asks.
     Displayed,
+    /// The `reflect.Unseen` of a value: what it holds that its reflection
+    /// does not give. Only before monomorphization, as the next.
+    Unseen,
+    /// A value as a `reflect.Value`: with its type's `Reflect` if it has one,
+    /// and as it is if not.
+    Part,
 }
 
 /// The raw operations of a `Pointer[T]` that touch memory or move it.

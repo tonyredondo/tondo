@@ -689,7 +689,11 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                         let value = self.operand(&operands[0]);
                         Val::Scalar(self.e.describe(*ty, value, true))
                     }
-                    ReflectOp::Callable | ReflectOp::Uncallable | ReflectOp::Displayed => {
+                    ReflectOp::Callable
+                    | ReflectOp::Uncallable
+                    | ReflectOp::Displayed
+                    | ReflectOp::Unseen
+                    | ReflectOp::Part => {
                         unreachable!("only before monomorphization")
                     }
                     ReflectOp::Capabilities => {

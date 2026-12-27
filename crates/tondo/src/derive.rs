@@ -1238,7 +1238,7 @@ impl Generator<'_> {
     /// of a variant, each read as `place` and its name, one element of an array
     /// each, for `__rules.found`; the checker says which rules do not go with
     /// their field (`E1908`), and those are left out here.
-    fn rules(&self, fields: &[ast::FieldDecl], place: &str, indent: &str) -> String {
+    fn rules<'f>(&self, fields: impl IntoIterator<Item = &'f ast::FieldDecl>, place: &str, indent: &str) -> String {
         let Some(validate) = &self.validate else { return String::new() };
         let mut out = String::new();
         for field in fields {
@@ -1526,11 +1526,22 @@ impl Generator<'_> {
         }
         out.push_str(&self.reflect_methods(methods));
         out.push_str(&self.reflect_description(item, methods));
-        // Its own rules, which `validate.check` reads.
-        if self.ruled {
+        // Its own rules, which `validate.check` reads, after those of the
+        // fields it does not see.
+        let hidden = match item {
+            ast::Item::Type(ast::TypeDecl { body: ast::TypeBody::Record(fields), .. }) => {
+                self.rules(fields.iter().filter(|f| f.private), "self.", "            ")
+            }
+            _ => String::new(),
+        };
+        if self.ruled || !hidden.is_empty() {
+            let own = if self.ruled { format!("{}.Rules.violations(self)", self.validating()) } else { "[]".into() };
+            let broken = match hidden.is_empty() {
+                true => own,
+                false => format!("__rules.found([\n{hidden}        ]).concat({own})"),
+            };
             out.push_str(&format!(
-                "    fn reflectRules(self): Array[(String, String)] {{\n        {}.Rules.violations(self).map((__v) {{ (__v.path, __v.message) }})\n    }}\n\n",
-                self.validating()
+                "    fn reflectRules(self): Array[(String, String)] {{\n        {broken}.map((__v) {{ (__v.path, __v.message) }})\n    }}\n\n",
             ));
         }
         out.push_str("}\n\n");

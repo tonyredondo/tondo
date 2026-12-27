@@ -1,0 +1,117 @@
+// `validate.check` holds to their rules all that a value has, as `json.decode`
+// does what it reads: in a tuple, a union, a variant, a set, a deque, a result, a
+// `Ref`, a `priv` field, and in collections of them.
+import std.console
+import std.json
+import std.validate
+
+pub type Point = {
+    @validate.Min(1)
+    x: Int
+}
+
+pub type Bound = {
+    lo: Int
+    hi: Int
+}
+
+impl validate.Rules for Bound {
+    fn violations(self): Array[validate.Violation] {
+        if self.hi < self.lo {
+            return [validate.Violation { path: "hi", message: "is below `lo`" }]
+        }
+        []
+    }
+}
+
+pub enum Shape {
+    At(Point)
+    Of {
+        p: Point
+        @validate.Length(min: 2)
+        name: String
+    }
+    Two(Point, Bound)
+    Pair((Point, Int))
+}
+
+pub type Hides = {
+    @validate.Min(1)
+    priv count: Int = 1
+    priv point: Point = Point { x: 1 }
+}
+
+impl validate.Rules for Hides {
+    fn violations(self): Array[validate.Violation] {
+        if self.count == 5 {
+            return [validate.Violation { path: "count", message: "must not be 5" }]
+        }
+        []
+    }
+}
+
+pub type All = {
+    t: (Point, Int) = (Point { x: 1 }, 0)
+    u: Point | String = "u"
+    many: Array[(String, Bound)] = []
+    maybe: (Point, Int)? = none
+    named: Map[String, Point | Int] = [:]
+    shape: Shape = Shape.At(Point { x: 1 })
+    set: Set[Point] = Set[]
+    deque: Deque[Point]? = none
+    held: Ref[Bound]? = none
+    outcome: Point ! String = err("no")
+    hides: Hides = Hides {}
+}
+
+fn told(what: String, value: All) {
+    match validate.check(value) {
+        ok(_) => console.println("{what}: valid")
+        err(invalid) => console.println("{what}: {invalid}")
+    }
+}
+
+fn main() {
+    let (bad, low) = (Point { x: 0 }, Bound { lo: 2, hi: 1 })
+    told("none", All {})
+    told("tuple", All { t: (bad, 1) })
+    told("union", All { u: bad })
+    told("array of tuples", All { many: [("a", Bound { lo: 1, hi: 2 }), ("b", low)] })
+    told("optional tuple", All { maybe: (bad, 1) })
+    told("map of unions", All { named: ["k": bad] })
+    told("variant", All { shape: Shape.At(bad) })
+    told("variant's fields", All { shape: Shape.Of { p: bad, name: "a" } })
+    told("variant of two", All { shape: Shape.Two(bad, low) })
+    told("variant of a tuple", All { shape: Shape.Pair((bad, 1)) })
+    told("set", All { set: Set[bad] })
+    var deque = Deque[Point]()
+    deque.push(bad)
+    told("deque", All { deque })
+    told("ref", All { held: some(Ref(low)) })
+    told("result", All { outcome: ok(bad) })
+    told("priv", All { hides: Hides { count: 0, point: bad } })
+    told("priv and its own", All { hides: Hides { count: 5 } })
+    let read: Shape ! json.JsonError = json.decode(r"""{"Of": {"p": {"x": 0}, "name": "ab"}}""")
+    match read {
+        ok(_) => console.println("read")
+        err(error) => console.println("{error}")
+    }
+}
+
+// expect-stdout: none: valid
+// expect-stdout: tuple: t[0].x: must be at least 1
+// expect-stdout: union: u.x: must be at least 1
+// expect-stdout: array of tuples: many[1][1].hi: is below `lo`
+// expect-stdout: optional tuple: maybe[0].x: must be at least 1
+// expect-stdout: map of unions: named[k].x: must be at least 1
+// expect-stdout: variant: shape.x: must be at least 1
+// expect-stdout: variant's fields: shape.p.x: must be at least 1; shape.name: must have at least 2 characters
+// expect-stdout: variant of two: shape.x: must be at least 1; shape.hi: is below `lo`
+// expect-stdout: variant of a tuple: shape[0].x: must be at least 1
+// expect-stdout: set: set[0].x: must be at least 1
+// expect-stdout: deque: deque[0].x: must be at least 1
+// expect-stdout: ref: held.hi: is below `lo`
+// expect-stdout: result: outcome.x: must be at least 1
+// expect-stdout: priv: hides.point.x: must be at least 1; hides.count: must be at least 1
+// expect-stdout: priv and its own: hides.count: must not be 5
+// expect-stdout: x: must be at least 1 at $.Of.p (line 1, column 22)

@@ -649,7 +649,8 @@ fn main() {
 - Reading checks the rules, from any format, a form, the command line or the
   arguments of an MCP tool: no value read from outside breaks them, and
   `request.json[T]()` answers `422` with each. `validate.check(value)`
-  checks a value the program made.
+  checks a value the program made, with all that it holds: a `priv` field
+  too, and a tuple's part under `t[0]`.
 - Whether a field is required is its type, `T` or `T?`, and a closed set of
   values is an enum; a rule on a field it does not fit is `E1908`.
 - Rules the fields' annotations cannot say, between fields or on each

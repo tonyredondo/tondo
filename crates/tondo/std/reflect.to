@@ -132,9 +132,12 @@ enum Op {
     Show(Bool)
     Info
     Rules
+    Unseen
 }
 
-/// What the code of a type answers.
+/// What the code of a type answers. Every read makes and releases one, and a
+/// few variants more take that release out of line: a seldom question answers
+/// with what is here.
 enum Reply {
     One(Value)
     Fields(Array[Field]?)
@@ -144,6 +147,19 @@ enum Reply {
     Changed(Value, Value)
     Info(TypeInfo)
     Broken(Array[(String, String)])
+}
+
+/// What a value holds that its reflection does not give: the parts of a tuple,
+/// a union or a collection of them, and what is `priv`. The modules of the
+/// standard library read it that compare values or check their rules, and no
+/// code of the program. The compiler writes what makes it for each type.
+type Unseen = {
+    /// The variant, or the member of a union, by its name.
+    name: String
+    /// Each part, with the step a path takes to it: `[0]`, or a field.
+    parts: Array[(String, Value)]
+    /// The key of each part of a map.
+    keys: Array[Value]
 }
 
 /// The operations reflection has on a type. The compiler implements it for
@@ -264,6 +280,7 @@ fn dispatch[T: Reflect](box: reflectNative.Box, op: Op): Reply ! ReflectError {
         Op.Show(nested) => Reply.Text(some(value.reflectShow(nested)))
         Op.Info => Reply.Info(typeInfo[T]())
         Op.Rules => Reply.Broken(value.reflectRules())
+        Op.Unseen => Reply.One(asItIs(reflectNative.unseen(value)))
     }
 }
 
@@ -320,7 +337,7 @@ fn partOf[T: Reflect](part: T, owner: String, name: String): Value ! ReflectErro
 }
 
 /// The operations of a value reflection carries as it is.
-fn carried[T](_box: reflectNative.Box, op: Op): Reply ! ReflectError {
+fn carried[T](box: reflectNative.Box, op: Op): Reply ! ReflectError {
     let name = reflectNative.typeName[T]()
     match op {
         Op.Show(_) => Reply.Text("<{name}>")
@@ -331,11 +348,78 @@ fn carried[T](_box: reflectNative.Box, op: Op): Reply ! ReflectError {
         Op.Variant => Reply.Text(none)
         Op.Underlying => Reply.Values(none)
         Op.Rules => Reply.Broken([])
+        Op.Unseen => Reply.One(asItIs(reflectNative.unseen(reflectNative.unbox[T](box))))
         Op.Get(part) => fail ReflectError.noField(name, part, [])
         Op.Set(part, _) => fail ReflectError.noField(name, part, [])
         Op.Call(method, _) => fail ReflectError.noMethod(name, method, [])
         Op.CallMut(method, _) => fail ReflectError.noMethod(name, method, [])
     }
+}
+
+/// `opaqueOf` of a value that may not be `Send`, as `kept` is of `valueOf`.
+fn asItIs[T](value: T): Value {
+    Value { box: reflectNative.box(value), ops: carried[T] }
+}
+
+// What the compiler calls for `reflectNative.unseen`, by the type of the
+// value; `reflectNative.part` is `kept` of a type with `Reflect`, and `asItIs`
+// of another.
+
+fn unseenParts(name: String, steps: Array[String], parts: Array[Value]): Unseen {
+    Unseen { name, parts: steps.zip(parts), keys: [] }
+}
+
+fn unseenItems(items: Array[Value]): Unseen {
+    unseenParts("", (0..items.length()).map(index => "[{index}]").collect(), items)
+}
+
+fn unseenArray[T](items: Array[T]): Unseen {
+    unseenItems(items.map(item => reflectNative.part(item)))
+}
+
+fn unseenDeque[T](items: Deque[T]): Unseen {
+    var parts: Array[Value] = []
+    for item in items {
+        parts.push(reflectNative.part(item))
+    }
+    unseenItems(parts)
+}
+
+fn unseenSet[T: Key](items: Set[T]): Unseen {
+    var parts: Array[Value] = []
+    for item in items {
+        parts.push(reflectNative.part(item))
+    }
+    unseenItems(parts)
+}
+
+fn unseenMap[K: Key, V](entries: Map[K, V]): Unseen {
+    var keys: Array[Value] = []
+    var parts: Array[(String, Value)] = []
+    for (key, value) in entries {
+        let part: Value = reflectNative.part(key)
+        keys.push(part)
+        parts.push(("[{part}]", reflectNative.part(value)))
+    }
+    Unseen { name: "", parts, keys }
+}
+
+fn unseenOption[T](held: T?): Unseen {
+    match held {
+        some(value) => unseenParts("some", [""], [reflectNative.part(value)])
+        none => unseenParts("none", [], [])
+    }
+}
+
+fn unseenResult[T, E](outcome: T ! E): Unseen {
+    match outcome {
+        ok(value) => unseenParts("ok", [""], [reflectNative.part(value)])
+        err(error) => unseenParts("err", [""], [reflectNative.part(error)])
+    }
+}
+
+fn unseenRef[T](held: Ref[T]): Unseen {
+    unseenParts("", [""], [reflectNative.part(held.value)])
 }
 
 /// The value at a path of fields, indexes and map keys separated by `.`.
@@ -570,6 +654,14 @@ pub fn Value.underlying(self): Value? {
     match self.run(Op.Underlying) {
         ok(Reply.Values(some(held))) => held.first()
         _ => none
+    }
+}
+
+/// What the value holds that its reflection does not give.
+fn Value.unseen(self): Unseen {
+    match self.run(Op.Unseen) {
+        ok(Reply.One(held)) => reflectNative.unbox[Unseen](held.box)
+        _ => unseenParts("", [], [])
     }
 }
 

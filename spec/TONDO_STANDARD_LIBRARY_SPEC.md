@@ -6823,7 +6823,9 @@ pub fn checkAs(value: reflect.Value, info: reflect.TypeInfo): !Invalid
   y lo que pide: `age: must be at least 18`. `check` comprueba un valor hecho
   en el programa, y también los de sus campos; `checkAs`, un valor de
   reflexión como del tipo que describe `info`, para el código que lee valores
-  por reflexión antes de hacerlos, como `std.mcp`.
+  por reflexión antes de hacerlos, como `std.mcp`. En una tupla, el camino
+  lleva el índice de la parte, `t[0].x`; dentro de una unión o de una
+  variante, sigue desde el valor.
 - Un record o un newtype que implementa `Rules` tiene reglas propias, las que
   las anotaciones de sus campos no dicen: entre campos, sobre cada elemento de
   una lista o cualquier otra. `violations` da las que rompe, con caminos desde

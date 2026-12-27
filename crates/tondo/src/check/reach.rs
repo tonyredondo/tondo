@@ -195,6 +195,14 @@ impl<'a> Checker<'a> {
             hir::ExprKind::Reflect(hir::ReflectOp::Describe | hir::ReflectOp::Displayed, ty, _) => {
                 self.reach_display(*ty, reach)
             }
+            // What monomorphization calls for these, by the value's type.
+            hir::ExprKind::Reflect(hir::ReflectOp::Unseen | hir::ReflectOp::Part, ..) => {
+                for name in crate::mono::UNSEEN {
+                    if let Some(&ModuleName::Fn(id)) = self.names.get(name) {
+                        reach.add(id);
+                    }
+                }
+            }
             hir::ExprKind::ArrayOp(hir::ArrayOp::Join, operands) => self.reach_display(operands[0].ty, reach),
             _ => {}
         }

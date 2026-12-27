@@ -2834,12 +2834,18 @@ impl<'a> Checker<'a> {
                     };
                     return Self::mk(hir::ExprKind::ArrayOp(op, vec![values]), ty, span);
                 }
-                if module == StdModule::InternalReflect && matches!(*member, "box" | "describe") {
+                if module == StdModule::InternalReflect && matches!(*member, "box" | "describe" | "unseen" | "part") {
                     let [arg] = args else {
                         return self.arity_error(span, 1, args.len());
                     };
                     let value = self.expr(cx, &arg.value, None);
+                    let own = |name: &str| match self.type_names.get(name) {
+                        Some(&TypeName::Nominal(ty)) => ty,
+                        _ => unreachable!("`{name}` is `std.reflect`'s, which alone calls this"),
+                    };
                     let (op, result) = match *member {
+                        "unseen" => (hir::ReflectOp::Unseen, own("reflect.Unseen")),
+                        "part" => (hir::ReflectOp::Part, own("reflect.Value")),
                         "box" => (hir::ReflectOp::Box, self.types.handle(Handle::ReflectBox, Ty::UNIT)),
                         _ => (hir::ReflectOp::Describe, Ty::STRING),
                     };

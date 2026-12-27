@@ -88,7 +88,10 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], views: bool, diags: &
         named: functions
             .iter()
             .enumerate()
-            .filter(|(_, f)| crate::simd::FLOAT_FORMS.iter().any(|(n, w, s)| [*n, *w, *s].contains(&f.name.as_str())))
+            .filter(|(_, f)| {
+                crate::simd::FLOAT_FORMS.iter().any(|(n, w, s)| [*n, *w, *s].contains(&f.name.as_str()))
+                    || UNSEEN.contains(&f.name.as_str())
+            })
             .map(|(at, f)| (f.name.as_str(), FnId(at as u32)))
             .collect(),
     };
@@ -248,6 +251,21 @@ fn widths(types: &mut Types) -> ([HashMap<Ty, Ty>; 2], bool) {
     }
     (maps, x64 && !wide)
 }
+
+/// The functions of `std.reflect` that `ReflectOp::Unseen` and
+/// `ReflectOp::Part` call.
+pub(crate) const UNSEEN: [&str; 10] = [
+    "reflect.kept",
+    "reflect.asItIs",
+    "reflect.unseenArray",
+    "reflect.unseenDeque",
+    "reflect.unseenSet",
+    "reflect.unseenMap",
+    "reflect.unseenOption",
+    "reflect.unseenResult",
+    "reflect.unseenRef",
+    "reflect.unseenParts",
+];
 
 /// The trait whose method interpolation uses (see the checker).
 const DISPLAY: TraitId = TraitId(0);
@@ -422,7 +440,7 @@ struct Mono<'a> {
     unions: HashMap<(TraitId, Ty, Vec<Ty>), FnId>,
     /// The functions written here whose calls are still to resolve.
     made: Vec<(Function, FnId)>,
-    /// The functions of `simd::FLOAT_FORMS` by name.
+    /// The functions of `simd::FLOAT_FORMS` and `UNSEEN` by name.
     named: HashMap<&'a str, FnId>,
 }
 
@@ -719,6 +737,18 @@ impl<'a> Mono<'a> {
             }
             *op = ReflectOp::Describe;
         }
+        if let ExprKind::Reflect(op @ (ReflectOp::Unseen | ReflectOp::Part), ty, values) = &mut e.kind {
+            let (op, ty) = (*op, self.ty(*ty, map));
+            let mut values = std::mem::take(values);
+            self.exprs(&mut values, map);
+            self.at(e.span);
+            let last = values.pop().expect("a value");
+            *e = match op {
+                ReflectOp::Part => self.part(last, ty, e.ty),
+                _ => self.unseen(last, ty, e.ty),
+            };
+            return;
+        }
         match &mut e.kind {
             ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -991,6 +1021,151 @@ impl<'a> Mono<'a> {
             return Resolved::Display;
         }
         panic!("no implementation of trait {} for {}", trait_id.0, self.types.display(self_ty));
+    }
+
+    /// A call of a function of `UNSEEN` with `types`, already concrete.
+    fn helper(&mut self, name: &str, types: Vec<Ty>, values: Vec<Expr>, result: Ty) -> Expr {
+        let callee = Callee::Fn(self.direct(self.named[name], types));
+        let span = values[0].span;
+        Expr { kind: ExprKind::Call(callee, Vec::new(), values), ty: result, span }
+    }
+
+    /// `value` as a `reflect.Value`, the type `result`.
+    fn part(&mut self, value: Expr, ty: Ty, result: Ty) -> Expr {
+        let reflect = self.reflect();
+        let name = match self.implements(reflect, ty, &[], &mut HashSet::new()) {
+            true => "reflect.kept",
+            false => "reflect.asItIs",
+        };
+        self.helper(name, vec![ty], vec![value], result)
+    }
+
+    fn reflect(&self) -> TraitId {
+        TraitId(self.traits.iter().position(|t| t.name == "reflect.Reflect").expect("a trait of the library") as u32)
+    }
+
+    /// The `reflect.Unseen` of `value`, the type `result`: the parts of what
+    /// has no `Reflect`, and of what has it, those it does not give. The
+    /// methods its `Reflect` writes, as those derived for the program's types,
+    /// say what it gives.
+    fn unseen(&mut self, value: Expr, ty: Ty, result: Ty) -> Expr {
+        let span = value.span;
+        let mk = |kind: ExprKind, ty: Ty| Expr { kind, ty, span };
+        let reflect = self.reflect();
+        let reflects = self.implements(reflect, ty, &[], &mut HashSet::new());
+        let gives = |this: &mut Self, name: &str| {
+            let method = this.traits[reflect.0 as usize].methods.iter().position(|m| m == name).expect("a method");
+            reflects && this.implementation(reflect, ty, &[]).is_some_and(|(found, _)| found.methods[method].is_some())
+        };
+        let kind = self.types.kind(ty).clone();
+        let adt = match &kind {
+            TyKind::Adt(id) => Some(self.types.adt(*id).kind.clone()),
+            _ => None,
+        };
+        // The parts of one shape, each by the step a path takes to it, or, of
+        // an enum and a union, the parts of each variant.
+        let (mut fields, mut variants) = (Vec::new(), Vec::new());
+        match (&kind, &adt) {
+            // It reads as what it refers to, whose rules and `priv` parts it has.
+            // It is `Copy` whatever that is, and no `Value` holds what is not.
+            (TyKind::Handle(Handle::Ref, t), _) if self.types.is_copy(*t) => {
+                return self.helper("reflect.unseenRef", vec![*t], vec![value], result);
+            }
+            (_, None) if reflects => {}
+            (TyKind::Array(t), _) => return self.helper("reflect.unseenArray", vec![*t], vec![value], result),
+            (TyKind::Deque(t), _) => return self.helper("reflect.unseenDeque", vec![*t], vec![value], result),
+            (TyKind::Set(t), _) => return self.helper("reflect.unseenSet", vec![*t], vec![value], result),
+            (TyKind::Map(k, v), _) => return self.helper("reflect.unseenMap", vec![*k, *v], vec![value], result),
+            (TyKind::Option(t), _) => {
+                return self.helper("reflect.unseenOption", vec![*t], vec![value], result);
+            }
+            (TyKind::Result(t, e), _) => return self.helper("reflect.unseenResult", vec![*t, *e], vec![value], result),
+            (TyKind::Tuple(types), _) => {
+                fields = types.iter().enumerate().map(|(at, &t)| (at as u32, format!("[{at}]"), t)).collect();
+            }
+            (TyKind::Union(members), _) => {
+                variants = members.iter().map(|&m| (self.types.display(m), vec![m])).collect();
+            }
+            // What a type that is not `Equatable` keeps from its own `Reflect`,
+            // as a handle, is nobody's to compare.
+            (_, Some(AdtKind::Record(declared))) => {
+                let given = gives(self, "reflectFields");
+                if given || self.types.is_equatable(ty) {
+                    let left = declared.iter().enumerate().filter(|(_, f)| !given || f.private);
+                    fields = left.map(|(at, f)| (at as u32, f.name.clone(), f.ty)).collect();
+                }
+            }
+            (_, Some(AdtKind::Newtype(inner))) if !gives(self, "reflectUnderlying") && self.types.is_equatable(ty) => {
+                fields = vec![(0, String::new(), *inner)];
+            }
+            (_, Some(AdtKind::Enum(declared))) if !gives(self, "reflectVariant") && self.types.is_equatable(ty) => {
+                variants = declared.iter().map(|v| (v.name.clone(), v.payload.types())).collect();
+            }
+            _ => {}
+        }
+        let made = &self.functions[self.named["reflect.unseenParts"].0 as usize];
+        let types: Vec<Ty> = made.params.iter().map(|p| made.locals[p.0 as usize].ty).collect();
+        let [text, texts, parts] = types[..] else { unreachable!("`unseenParts` takes a name, steps and parts") };
+        let TyKind::Array(part) = *self.types.kind(parts) else { unreachable!("the parts are an array") };
+        let of = |this: &mut Self, name: String, steps: Vec<String>, held: Vec<Expr>| {
+            let steps = steps.into_iter().map(|step| mk(ExprKind::Str(step), text)).collect();
+            let given = vec![
+                mk(ExprKind::Str(name), text),
+                mk(ExprKind::Array(steps), texts),
+                mk(ExprKind::Array(held), parts),
+            ];
+            this.helper("reflect.unseenParts", Vec::new(), given, result)
+        };
+        if fields.is_empty() && variants.is_empty() {
+            return of(self, String::new(), Vec::new(), Vec::new());
+        }
+        // A function of the type's own, which reads the value more than once.
+        let mut locals = vec![Local { name: "self".into(), ty, mutable: false, lent: false, span }];
+        let own = || Box::new(mk(ExprKind::Local(LocalId(0)), ty));
+        let body = if variants.is_empty() {
+            let newtype = matches!(adt, Some(AdtKind::Newtype(_)));
+            let (mut steps, mut held) = (Vec::new(), Vec::new());
+            for (at, step, ty) in fields {
+                let read = if newtype { ExprKind::Retype(own()) } else { ExprKind::Field(own(), at) };
+                steps.push(step);
+                held.push(self.part(mk(read, ty), ty, part));
+            }
+            of(self, String::new(), steps, held)
+        } else {
+            let mut arms = Vec::new();
+            for (at, (name, types)) in variants.into_iter().enumerate() {
+                let (mut patterns, mut steps, mut held) = (Vec::new(), Vec::new(), Vec::new());
+                for ty in types {
+                    let local = LocalId(locals.len() as u32);
+                    locals.push(Local { name: "part".into(), ty, mutable: false, lent: false, span });
+                    patterns.push(Pattern { kind: PatKind::Binding(local), ty, span });
+                    steps.push(String::new());
+                    held.push(self.part(mk(ExprKind::Local(local), ty), ty, part));
+                }
+                arms.push(Arm {
+                    pattern: Pattern { kind: PatKind::Variant(at as u32, patterns), ty, span },
+                    guard: None,
+                    body: of(self, name, steps, held),
+                });
+            }
+            mk(ExprKind::Match(own(), arms), result)
+        };
+        let instance = FnId(self.out.len() as u32);
+        self.out.push(Some(Function {
+            name: format!("what reflection does not see of {}", self.types.display(ty)),
+            generics: Vec::new(),
+            params: vec![LocalId(0)],
+            modes: vec![crate::ast::Mode::Ref],
+            locals,
+            result,
+            fallible: false,
+            body: Block { stmts: Vec::new(), tail: Some(Box::new(body)), ty: result },
+            moves: Default::default(),
+            test: false,
+            needs: 0,
+            span,
+        }));
+        mk(ExprKind::Call(Callee::Fn(instance), Vec::new(), vec![value]), result)
     }
 
     /// A union's `Encode`, which writes the member it holds, or its

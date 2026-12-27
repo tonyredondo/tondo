@@ -22248,6 +22248,27 @@ asked for. Such a run now has none, and one line says why, and what replays it.
   which wrote no end, `tondo` asks the kernel, whose number has the child processes that
   the program waited for too, and a replay does not run those.
 
+## The library asks what reflection does not see
+
+A `reflect.Value` carries a tuple, a union and a collection of them whole, with no
+parts, and leaves a `priv` field out. Four places of the library read a value by its
+parts and gave a wrong answer in silence where those hold something: `==` of a
+`template.Set` said that two records were equal when only such a part told them
+apart, an array of tuples was empty for it, `validate.check` passed the rules broken
+within one, and `model.Bag` made two bags of the same items in another order.
+
+A `Value` now answers what it holds that its reflection does not give, each part
+with the step a path takes to it. The compiler writes that answer for each type that
+is reflected. Only the modules of the library ask it: the public functions of
+`std.reflect` see what they saw. The rules of a `priv` field are in the code derived
+for its type, as those of `Decode` are.
+
+- To compare the texts of the two values was what there was. A text leaves out what
+  is `priv` or in a tuple, and tells a `Ref` from another by what it holds, where the
+  language compares which it is.
+- To give tuples and unions a `Reflect` was not taken: it would change what a program
+  sees of them, and 27.10 says that they are carried as they are.
+
 ## A held panic ends with the process that started the program
 
 Decision 568. Under `tondo run --watch` and a tool's session, `TONDO_LIVE_HOLD`
