@@ -30,6 +30,28 @@ fn run(command: &mut Command) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// A preprocessor that ends before it has read what it is given is told of, and
+/// ends no `tondo`: with what it said where it failed. More than a pipe holds, so
+/// that the write is never over before it ends.
+#[test]
+fn a_preprocessor_that_ends_at_once_is_told_of() {
+    let dir = scratch("bind-ends-at-once");
+    std::fs::write(dir.join("one.h"), "int one(void);\n").unwrap();
+    let cc = dir.join("cc");
+    let include = format!("#include \"{}\"\n", std::fs::canonicalize(dir.join("one.h")).unwrap().display());
+    let headers = vec!["one.h"; (256 << 10) / include.len()];
+    for (script, said) in [
+        ("echo it is not installed >&2\nexit 3\n", "the C preprocessor failed:\nit is not installed\n"),
+        ("exit 0\n", "cannot run the C preprocessor `"),
+    ] {
+        common::script(&cc, &format!("#!/bin/sh\n{script}"));
+        let mut bind = common::command(env!("CARGO_BIN_EXE_tondo"));
+        let ran = bind.arg("bind").args(&headers).env("TONDO_CC", &cc).current_dir(&dir).output().unwrap();
+        let told = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.code().is_some_and(|code| code != 0) && told.contains(said), "{}: {told}", ran.status);
+    }
+}
+
 #[test]
 fn module() {
     let dir = scratch("bind-module");

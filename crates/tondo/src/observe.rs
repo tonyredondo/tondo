@@ -525,6 +525,19 @@ fn fails_unread(pipe: &std::process::ChildStdin) {
     }
 }
 
+/// Gives `text` to a process that this one started, as all of its input: one
+/// that ends before it has read it fails that, and does not end this process. On a
+/// thread of its own, as whose output this one writes to may end it still.
+pub(crate) fn feed(mut input: std::process::ChildStdin, text: &str) -> std::io::Result<()> {
+    std::thread::scope(|scope| {
+        let writes = scope.spawn(move || {
+            fails_unread(&input);
+            input.write_all(text.as_bytes())
+        });
+        writes.join().expect("a write")
+    })
+}
+
 /// `tondo relay <pid|name>`: joins its standard input and output to a
 /// running program's connection, for a debugger on another machine that
 /// reaches this one with `--via`; its first line is the program's process

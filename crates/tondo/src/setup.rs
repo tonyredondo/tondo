@@ -6,7 +6,7 @@
 //! installs the Tondo extension in each editor of the VS Code family it
 //! finds. Running it again updates all of it.
 
-use std::io::{BufRead, Write};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -230,9 +230,8 @@ fn check(tondo: &Path) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("cannot start tondo mcp: {e}"))?;
     let request = r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#;
-    let mut stdin = server.stdin.take().expect("piped");
-    let _ = writeln!(stdin, "{request}");
-    drop(stdin);
+    // One that ended has no answer below.
+    let _ = crate::observe::feed(server.stdin.take().expect("piped"), &format!("{request}\n"));
     let mut answer = String::new();
     let _ = std::io::BufReader::new(server.stdout.take().expect("piped")).read_line(&mut answer);
     let _ = server.wait();

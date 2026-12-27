@@ -107,12 +107,13 @@ pub fn generate(
     ids: &[(String, String)],
 ) -> Result<String, String> {
     let compiler = std::env::var("TONDO_CC").unwrap_or_else(|_| "cc".into());
+    let cannot = |e: std::io::Error| format!("cannot run the C preprocessor `{compiler}`: {e}");
     let mut source = String::new();
     for header in headers {
         let header = std::fs::canonicalize(header).map_err(|e| format!("cannot read {}: {e}", header.display()))?;
         source.push_str(&format!("#include \"{}\"\n", header.display()));
     }
-    let output = Command::new(&compiler)
+    let (fed, output) = Command::new(&compiler)
         .args(["-E", "-dD", "-x", "c", "-"])
         .args(arguments)
         .stdin(std::process::Stdio::piped())
@@ -120,14 +121,14 @@ pub fn generate(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .and_then(|mut child| {
-            use std::io::Write;
-            child.stdin.take().unwrap().write_all(source.as_bytes())?;
-            child.wait_with_output()
+            let fed = crate::observe::feed(child.stdin.take().unwrap(), &source);
+            Ok((fed, child.wait_with_output()?))
         })
-        .map_err(|e| format!("cannot run the C preprocessor `{compiler}`: {e}"))?;
+        .map_err(cannot)?;
     if !output.status.success() {
         return Err(format!("the C preprocessor failed:\n{}", String::from_utf8_lossy(&output.stderr)));
     }
+    fed.map_err(cannot)?;
     let text = String::from_utf8_lossy(&output.stdout);
     let roots: Vec<PathBuf> = headers.iter().filter_map(|h| std::fs::canonicalize(h).ok()).collect();
     let tokens = lex(&text, &roots, included);
