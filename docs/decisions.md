@@ -12566,8 +12566,7 @@ sends its output to a file for a while, by `dup(1)`, `dup2(file, 1)` and `dup2(c
 replayed without what it wrote to the copy, and printed what the run had written to the
 file. The numbers are now followed: a copy of an output is one, and a number that a call
 gives for something new is none. No system gives a number that is open, so that also
-tells of a 1 that was closed, from the start of the run or by whatever closed it, and
-`close` needs nothing. Of a number that the program was started with, or of `/dev/tty`,
+tells of a 1 that was closed, and `close` needs nothing. Of a number that the program was started with, or of `/dev/tty`,
 nothing is known: what is written to it does not show, as before, and with `dup2` in the
 place of 1 it does, as a program that finds its terminal prints there. The run follows
 them as its replay does, as that of `--last` begins from a copy of the run at its
@@ -12576,7 +12575,9 @@ another thread is in the middle of a change. The recording's format did not chan
 
 The recording itself took the number 1 in a program started without its output, by
 `>&-`, and what the program printed went in it. Its files now take none of the three
-standard numbers.
+standard numbers. Such a program has `/dev/null` there since
+([below](#a-program-started-without-a-standard-stream-has-devnull-there)), and its replay
+shows what it printed, as that of one started with `>/dev/null` does.
 
 ## A recording has a checked call by its plain name
 
@@ -23384,3 +23385,29 @@ where an `ssh` had lost its network and the program ran on.
 
 Refused: to tell them apart by the exit code of the command that ended. `ssh` and `docker`
 give the program's own code or one of theirs, and a script around them any.
+
+## A program started without a standard stream has `/dev/null` there
+
+A system gives the lowest number that is free. In a program started without its input,
+its output or its error, as by `>&-`, that was the pipe by which the runtime hears
+signals. With `>&-` nine bytes that begin with `\u{2}` ended the program as Ctrl-C does,
+and after any other text a `SIGTERM` ended it by `SIGPIPE`, with 141; with `<&-` a read
+of the input waited on that pipe.
+
+A program now opens `/dev/null`, to read and to write, in the place of each of the three
+that is closed, before the runtime opens anything: Go does so, and Rust in a program of
+its own. What it prints goes nowhere and fails nothing, its input has ended, and those
+it starts get the same. The first number that an `open` of C gives is 3.
+
+- **A library leaves its host's as they are.** They are the process's.
+- **Where `/dev/null` does not open**, the program goes on as before, without it. Go
+  ends the program there.
+- **What a constructor of C opened** before the runtime starts keeps the number it took.
+
+19.1 of the standard library says that what could not be delivered ends the program with
+1, and does not say of one started without its output that it is such a failure; it was
+none before either, as the pipe took it.
+
+Refused: the runtime's own descriptors from 3 on. The number stays closed for the
+program, but every place that opens one has to hold to it, and what the program opens
+takes the number all the same: its first file would get what it prints.

@@ -263,6 +263,7 @@ pub unsafe extern "C" fn tondo_rt_main(
     argv: *const *const u8,
     exports: bool,
 ) -> i32 {
+    descriptors::open_the_standard();
     unsafe { env::keep_arguments(argc, argv) };
     tasks::EXPORTS.store(exports, Ordering::Relaxed);
     config::config();

@@ -2,7 +2,8 @@
 //! task that waits for the reader holds up neither the tools, nor the
 //! collector, nor the other tasks, and a crash is told all the same. Each
 //! output here is a pipe that is full before the program starts, so that what
-//! it writes waits at once, and until the test reads.
+//! it writes waits at once, and until the test reads. And one that was started
+//! without its output, its input or its error.
 
 #![cfg(unix)]
 
@@ -774,6 +775,67 @@ fn a_socket_let_go_as_garbage_holds_up_nothing() {
                 assert_eq!(errors.recv_timeout(common::CAP).as_deref(), Ok("it made its garbage"), "seed {seed:?}");
                 peer.set_read_timeout(Some(common::CAP)).unwrap();
                 peer.read_to_end(&mut Vec::new()).expect("the socket closed");
+            });
+        }
+    });
+}
+
+/// A program started without its input, its output or its error has `/dev/null` there. The
+/// pipe by which the runtime hears signals took the first number that was free: what the
+/// program printed went in it, and what it read came from it.
+#[test]
+fn a_program_started_without_a_standard_stream_hears_its_signals() {
+    // Nine bytes, as the runtime's own word of a signal has, the first that of Ctrl-C.
+    const SOURCE: &str = r#"import std.console
+import std.fs
+import std.os.unix
+import std.time
+
+const Word: String = "\u{2}1234567\n"
+
+fn main(): !(fs.FsError | time.TimedOut) {
+    // Its end only bounds a hang.
+    let line = within time.minutes(1) { console.readLine() }?
+    console.print(Word)
+    let _ = console.flush()
+    var wrote = ""
+    for to in [unix.Fd.standardOutput(), unix.Fd.standardError()] {
+        wrote = "{wrote} {unix.write(ref to, Word.bytes())}"
+    }
+    // Time is what is under test: that none of it ends the program meanwhile.
+    time.sleep(time.seconds(1))
+    fs.writeText("up", "{line}{wrote}")?
+    time.sleep(time.minutes(20))
+}
+"#;
+    let dir = built("without-a-stream", SOURCE, &[]);
+    let app = dir.join("full");
+    std::thread::scope(|scope| {
+        for (name, closed) in
+            [("input", "<&-"), ("output", ">&-"), ("error", "2>&-"), ("two", ">&- 2>&-"), ("all", "<&- >&- 2>&-")]
+        {
+            let (dir, app) = (dir.join(name), &app);
+            scope.spawn(move || {
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let child = common::command("sh")
+                    .args(["-c", &format!("exec \"$0\" {closed}")])
+                    .arg(app)
+                    .current_dir(&dir)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut child = Started::new(child);
+                until(closed, || (dir.join("up").exists() || child.try_wait().unwrap().is_some()).then_some(()));
+                // The number of one that ended may be another's.
+                if child.try_wait().unwrap().is_none() {
+                    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+                }
+                let ran = common::ended(child.take(), closed);
+                let up = std::fs::read_to_string(dir.join("up")).unwrap_or_default();
+                assert_eq!((ran.status.code(), &*up), (Some(143), "none ok(9) ok(9)"), "{closed}: {ran:?}");
             });
         }
     });

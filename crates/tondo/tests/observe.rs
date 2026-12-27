@@ -9661,10 +9661,10 @@ void prints(void) {
     assert_eq!(run, (Some(0), printed.into(), "error\n".into()));
     assert_eq!(std::fs::read_to_string(dir.join("written")).unwrap(), "file 1\nfile 2\nfile 3\n");
     assert_eq!(ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[]), run);
-    // What the run had as its output and error, whatever they were. With none, what it
-    // prints does not go in the recording, whose file would take the number.
+    // What the run had as its output and error, whatever they were. One started with none
+    // has `/dev/null`, and neither that nor the recording takes what it prints for its own.
     for (how, output, replayed, error) in [
-        ("exec ./app >&-", "err\n", "", "err\n"),
+        ("exec ./app >&-", "err\n", "out\n", "err\n"),
         ("exec ./app 2>&1", "out\nerr\n", "out\n", "err\n"),
         ("exec ./app 3>&1 >&2", "given\n", "given\n", ""),
     ] {

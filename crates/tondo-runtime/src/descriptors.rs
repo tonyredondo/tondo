@@ -24,6 +24,20 @@ impl Drop for Descriptor {
     }
 }
 
+/// `/dev/null` in the place of each of the standard input, output and error that the
+/// program was started without, before anything else is opened: it would take the number,
+/// as the pipe of `signals`, in which the program would then print. The process's own
+/// affair, so not of a library's.
+#[cfg(tondo_staticlib)]
+pub(crate) fn open_the_standard() {
+    for number in 0..=2 {
+        // The lowest that is free is what `open` gives.
+        if unsafe { libc::fcntl(number, libc::F_GETFD) } == -1 {
+            unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDWR) };
+        }
+    }
+}
+
 /// The number of the system's last error on this thread.
 fn errno() -> i64 {
     i64::from(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))

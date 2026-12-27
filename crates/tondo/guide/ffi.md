@@ -42,6 +42,9 @@ fn main() {
   calls on descriptors: `unix.open(path, unix.O_RDONLY)` gives a `unix.Fd`,
   which closes when its value goes; `unix.read(ref fd, mut into)`,
   `unix.write`, `unix.poll`, `unix.pipe()`, terminals and `unix.Mapping`.
+- 0, 1 and 2 are always open in a program: one started without its input,
+  output or error, as by `>&-`, has `/dev/null` there. In a library they are
+  as its host has them.
 
 ## Loading a library as the program runs
 

@@ -1086,8 +1086,8 @@ const GIVE_ONE: &[u32] = &[
 ];
 const GIVE_TWO: &[u32] = &[id("pipe"), id("pipe2"), id("socketpair")];
 
-/// A number that a call gives was closed until then, from the run's start or by whatever
-/// closed it, so it is no output any more. A copy of one is (`duplicated`).
+/// A number that a call gives was closed until then, whatever closed it, so it is no output
+/// any more. A copy of one is (`duplicated`).
 fn gave(id: u32, result: i64, outs: &[(*mut u8, usize)]) {
     if result < 0 {
     } else if GIVE_ONE.contains(&id) {
