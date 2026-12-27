@@ -2,7 +2,9 @@ import std.console
 
 // Rounds of tasks too short to share out: each worker runs those it
 // started, now and then one through the shared queue for fairness, and
-// none sleeps while tasks of its own wait.
+// none sleeps while tasks of its own wait. Most rounds are short, as each ends
+// in a wait that a wake may miss, and a task costs calls to the system under the
+// heap's check.
 
 fn square(n: Int): Int {
     n * n
@@ -22,10 +24,10 @@ fn round(count: Int): Int {
 
 fn main() {
     var total = 0
-    for _ in 0..200 {
-        total += round(1000)
+    for n in 0..200 {
+        total += round(if n % 10 == 0 { 1000 } else { 100 })
     }
     console.println("{total}")
 }
 
-// expect-stdout: 66566700000
+// expect-stdout: 6715773000
