@@ -133,7 +133,8 @@ fn hold(entry: &Path) -> std::io::Result<()> {
 /// Makes the directory of a new build, `entry`, and holds it (`hold`).
 pub fn make_entry(entry: &Path) -> Result<(), String> {
     loop {
-        std::fs::create_dir_all(entry).map_err(|e| format!("cannot create {}: {e}", entry.display()))?;
+        std::fs::create_dir_all(entry)
+            .map_err(|e| cache().err().unwrap_or_else(|| format!("cannot create {}: {e}", entry.display())))?;
         match hold(entry) {
             // Another removed it before it was held.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -3727,14 +3728,19 @@ pub fn pack(dir: &Path) -> Result<PathBuf, String> {
 /// is, the cache would be the directory `tondo` of wherever the command runs,
 /// as a project of that name, and what is old in it would go.
 pub fn cache_dir() -> PathBuf {
-    let said = |name| std::env::var_os(name);
-    let place = crate::user_cache::Place::of(said("XDG_CACHE_HOME"), said("HOME"), std::env::temp_dir());
-    place.cache().unwrap_or_else(|why| {
+    cache().unwrap_or_else(|why| {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| eprintln!("tondo: {why}"));
         // Where nothing can be, and nobody can make it.
         PathBuf::from("/dev/null/tondo")
     })
+}
+
+/// As `cache_dir`, or why there is none.
+pub fn cache() -> Result<PathBuf, String> {
+    let said = |name| std::env::var_os(name);
+    let place = crate::user_cache::Place::of(said("XDG_CACHE_HOME"), said("HOME"), std::env::temp_dir());
+    place.cache().map_err(|why| format!("{why}; set XDG_CACHE_HOME or HOME"))
 }
 
 /// What a path of the cache is, by its names.

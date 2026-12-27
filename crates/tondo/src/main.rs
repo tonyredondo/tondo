@@ -2344,7 +2344,7 @@ fn clean_command(args: &[OsString]) -> Result<ExitCode, String> {
     }
     // What it holds, emptying nothing.
     if list {
-        let listed = tondo::manage::listed();
+        let listed = tondo::manage::listed()?;
         match json {
             true => print_json("clean", true, listed),
             false => print!("{}", tondo::manage::listed_text(&listed)),

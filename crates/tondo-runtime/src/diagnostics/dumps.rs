@@ -765,6 +765,11 @@ fn on_tmpfs(path: &std::path::Path) -> bool {
 /// How many dumps of crashes the cache keeps, the latest.
 pub(super) const KEPT_DUMPS: usize = 20;
 
+/// What to give `TONDO_DUMP` where no cache can be made, first what a container
+/// whose files are read-only has.
+const INSTEAD: &str = "give TONDO_DUMP `stderr`, which writes it into the logs, a directory the program can write, \
+                       as a volume of its container, or `off`";
+
 /// Where a crash leaves its dump: where `TONDO_DUMP` says, or, unless it is
 /// `off`, in the user's cache of Tondo, which only the user can read, as a
 /// dump holds the program's values; and whether it is that cache. Or why
@@ -783,17 +788,14 @@ fn crash_dir() -> Result<Option<(PathBuf, bool)>, String> {
     let dir = config()
         .cache
         .cache()
-        .map_err(|why| format!("tondo runtime: no dump: {why}, or give TONDO_DUMP a directory\n"))?
+        .map_err(|why| format!("tondo runtime: no dump: {why}; {INSTEAD}; or set XDG_CACHE_HOME or HOME\n"))?
         .join("dumps");
     let made = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
     if !crate::user_cache::alone(&dir) {
         // Said, as a dump that is not left otherwise goes unnoticed: as a
         // container's file system that is read-only.
         let why = match made {
-            Err(error) if !dir.is_dir() => format!(
-                "no dump: {} cannot be made ({error}); give TONDO_DUMP `stderr`, which writes it into the logs, a directory the program can write, as a volume of its container, or `off`",
-                dir.display()
-            ),
+            Err(error) if !dir.is_dir() => format!("no dump: {} cannot be made ({error}); {INSTEAD}", dir.display()),
             _ => format!(
                 "no dump: {} is not this user's alone; make it so with `chmod 700`, or give TONDO_DUMP a directory",
                 dir.display()

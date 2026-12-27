@@ -503,7 +503,11 @@ fn a_build_in_a_directory_that_others_write_in_is_never_run() {
     let output = command.env_remove("XDG_CACHE_HOME").output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success() && output.stdout.is_empty(), "{stderr}");
-    assert_eq!(stderr.matches("set XDG_CACHE_HOME or HOME").count(), 1, "{stderr}");
+    assert!(stderr.contains("set XDG_CACHE_HOME or HOME") && !stderr.contains("/dev/null"), "{stderr}");
+    let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+    command.args(["clean", "--list"]).current_dir(&dir).env("TMPDIR", dir.join("nowhere")).env("HOME", "");
+    let output = command.env_remove("XDG_CACHE_HOME").output().unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty(), "{output:?}");
 }
 
 /// In a directory that is the cache's, only what has a name that the cache

@@ -1583,6 +1583,14 @@ fn a_crash_leaves_a_dump_by_itself() {
     command.env("XDG_CACHE_HOME", dir.join("not-a-directory")).env_remove("TONDO_DUMP");
     let said = String::from_utf8_lossy(&command.output().unwrap().stderr).into_owned();
     assert!(said.contains("cannot be made") && said.contains("give TONDO_DUMP `stderr`"), "{said}");
+    // Nor in the temporary directory, where there is no `HOME`: what works in that
+    // container goes first.
+    let mut command = common::command(dir.join("falls"));
+    command.env_remove("XDG_CACHE_HOME").env_remove("TONDO_DUMP").env("HOME", "").env("TMPDIR", dir.join("nowhere"));
+    let said = String::from_utf8_lossy(&command.output().unwrap().stderr).into_owned();
+    let advice = ["cannot be made", "give TONDO_DUMP `stderr`", "a volume", "`off`", "set XDG_CACHE_HOME or HOME"];
+    let places = advice.map(|words| said.find(words));
+    assert!(places.is_sorted() && places[0].is_some(), "{said}");
     // In a container, how the dump leaves it.
     let mut command = common::command(dir.join("falls"));
     command.env("TONDO_DUMP", dir.join("contained")).env("KUBERNETES_SERVICE_HOST", "10.0.0.1");

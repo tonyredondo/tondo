@@ -40,14 +40,15 @@ impl Place {
 
     /// The cache of Tondo there. In the temporary directory it is one of the
     /// user's alone, made here, as what is in it runs: one that another made, or
-    /// may write in, is passed over for the next name. Or why there is none.
+    /// may write in, is passed over for the next name. Or why there is none, to which
+    /// who asks adds what to do.
     pub fn cache(&self) -> Result<PathBuf, String> {
         let temporary = match self {
             Place::Said(place) => return Ok(place.join("tondo")),
             Place::Temporary(temporary) => temporary,
         };
         let name = format!("tondo-cache-{}", unsafe { libc::geteuid() });
-        let none = |why: String| format!("no cache in {}: {why}; set XDG_CACHE_HOME or HOME", temporary.display());
+        let none = |why: String| format!("no cache in {}: {why}", temporary.display());
         for next in 0..NAMES {
             let dir = temporary.join(if next == 0 { name.clone() } else { format!("{name}-{next}") });
             let made = make(&dir);
@@ -109,7 +110,7 @@ fn a_cache_in_the_temporary_directory_is_the_users_alone() {
         open(&place.cache().unwrap());
     }
     let why = place.cache().unwrap_err();
-    assert!(why.contains("the 99 names after it are not this user's alone; set XDG_CACHE_HOME or HOME"), "{why}");
+    assert!(why.contains("the 99 names after it are not this user's alone"), "{why}");
     std::fs::remove_dir_all(&base).unwrap();
     let why = place.cache().unwrap_err();
     assert!(why.contains("cannot be made (") && !base.exists(), "{why}");

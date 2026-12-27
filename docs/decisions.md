@@ -22955,6 +22955,10 @@ Where neither `XDG_CACHE_HOME` nor `HOME` gives a whole path the cache was
 - **One file finds it, for `tondo` and for the runtime's dumps**
   (`tondo-runtime/src/user_cache.rs`), and the check is that of the directory of the
   tools' sockets. A program reads what the environment says as it starts, as before.
+- **A temporary directory that is not there is not made**, as it was: a `TMPDIR` that
+  names none leaves no cache. The runtime says then what to give `TONDO_DUMP`,
+  `stderr` first, as in a container whose files are read-only no variable gives a
+  cache.
 - **The build of the runtime shares nothing there**: with no variable that gives a
   whole path it has no shared directory, as before.
 - What was in `/tmp/tondo` is built again; nothing takes that directory away, as it

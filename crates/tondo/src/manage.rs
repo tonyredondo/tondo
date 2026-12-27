@@ -231,7 +231,7 @@ pub struct Cleaned {
 /// Empties the cache of builds, and with `all` the dependencies fetched too.
 pub fn clean(all: bool) -> Result<Cleaned, String> {
     let mut cleaned = Cleaned::default();
-    empty(&crate::driver::cache_dir(), &[], all, &mut cleaned)?;
+    empty(&crate::driver::cache()?, &[], all, &mut cleaned)?;
     cleaned.left.sort();
     Ok(cleaned)
 }
@@ -303,9 +303,9 @@ pub fn cleaned_text(cleaned: &Cleaned) -> String {
 /// What each part of the cache holds, without emptying it: its name,
 /// bytes, what it is, whether it counts toward the limit on the builds, and
 /// whether `clean` empties it without `--all`; the largest first.
-pub fn listed() -> serde_json::Value {
+pub fn listed() -> Result<serde_json::Value, String> {
     use crate::driver::Named;
-    let cache = crate::driver::cache_dir();
+    let cache = crate::driver::cache()?;
     let what = |name: &str| match name {
         "run" => "builds of programs",
         "test" => "builds of tests",
@@ -349,9 +349,9 @@ pub fn listed() -> serde_json::Value {
             })
         })
         .collect();
-    serde_json::json!({
+    Ok(serde_json::json!({
         "dir": cache, "total": total, "parts": parts, "builds": builds, "limit": crate::driver::cache_limit(),
-    })
+    }))
 }
 
 /// What `listed` says, for a person.
