@@ -205,6 +205,25 @@ fn a_record_stored_inside_itself() {
     };
     refused(NODE, "let go of", body(false));
     right(NODE, body(true));
+
+    // And one that another holds: its array has that holder still, and itself.
+    let within = |counted: fn(&Names) -> [Option<Place>; 2]| {
+        move |l: &Names| {
+            let element = at(l.node).field(1).in_bounds(l.i).field(1).in_bounds(l.j);
+            let [before, after] = counted(l).map(|place| place.map(retain));
+            let mut stmts = vec![copy(at(l.copied), at(l.node).field(1).in_bounds(l.i))];
+            stmts.extend(before);
+            stmts.extend([copy(at(l.piece), element.clone()), copy(element, at(l.copied))]);
+            stmts.extend(after);
+            stmts.extend([release(at(l.piece)), release(at(l.node))]);
+            vec![block(stmts, end())]
+        }
+    };
+    right(NODE, within(|l| [Some(at(l.copied)), None]));
+    refused(NODE, "held once too often", within(|_| [None, None]));
+    refused(NODE, "let go of", within(|l| [None, Some(at(l.copied))]));
+    refused(NODE, "let go of", within(|l| [None, Some(at(l.node).field(1).in_bounds(l.i))]));
+    refused(NODE, "let go of", within(|l| [None, Some(at(l.node).field(1).in_bounds(l.i).field(1).in_bounds(l.j))]));
 }
 
 /// 6609da385: `borrowed` dropped a count that something between needed: the
