@@ -142,12 +142,125 @@ fn said_with(given: Given, blocks: impl FnOnce(&Names) -> Vec<BlockData>) -> Res
     said(&body, types)
 }
 
+/// What the check says of a body, which must be what it said of any other of
+/// the same key: what it remembers would else pass a fault.
 fn said(body: &Body, types: &Types) -> Result<(), String> {
-    match check(body, types, &signatures(std::slice::from_ref(body))) {
+    static SAID: std::sync::Mutex<BTreeMap<u64, u8>> = std::sync::Mutex::new(BTreeMap::new());
+    let said = match check(body, types, &signatures(std::slice::from_ref(body))) {
         Outcome::Right => Ok(()),
         Outcome::Refused(why) => Err(why),
         Outcome::Cut(why) => Err(format!("no answer: {why}")),
+    };
+    let mut known = SAID.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let kind = match &said {
+        Ok(()) => 0,
+        Err(why) => 1 + why.starts_with("no answer") as u8,
+    };
+    let before = *known.entry(key(body, types)).or_insert(kind);
+    assert_eq!(before, kind, "another body of the same key was judged otherwise than this one: {said:?}");
+    said
+}
+
+fn key(body: &Body, types: &Types) -> u64 {
+    looks::key(body, &signatures(std::slice::from_ref(body)), types, &mut Default::default())
+}
+
+/// What is remembered of a body goes by its key, so all that says who owns a
+/// value is in it: a pass that loses the count an operand is given, or takes
+/// another field, does not leave the key of the body without the fault.
+#[test]
+fn a_body_with_another_owner_has_another_key() {
+    let (made, types) = made();
+    let [p, values, ..] = made.params[..] else { panic!("nine parameters") };
+    let of = |value: Rvalue| {
+        let mut body = made.clone();
+        body.blocks = vec![block(vec![set(at(values), value)], end())];
+        key(&body, types)
+    };
+    let (one, two) = (|| Operand::Copy(at(p).field(1)), || Operand::Copy(at(p).field(2)));
+    let nowhere = Span::default;
+    let sent = |stays, retain| {
+        let operands = vec![one(), two()];
+        let case = SelectCase { stays, op: Some(TaskOp::Send), operands, out: p, retain };
+        Rvalue::Select(vec![case], true, nowhere())
+    };
+    let values = at(values);
+    let pairs = [
+        [false, true].map(|counted| Rvalue::Array(vec![one()], vec![counted])),
+        [false, true].map(|counted| Rvalue::Array(vec![one(), one()], vec![counted, !counted])),
+        [false, true].map(|counted| Rvalue::Erase(one(), FnId(3), counted)),
+        [false, true].map(|counted| Rvalue::Spawn(one(), counted, false)),
+        [false, true].map(|counted| Rvalue::Spawn(one(), counted, true)),
+        [false, true].map(|counted| Rvalue::Reflect(crate::hir::ReflectOp::Box, Ty::STRING, vec![one()], counted)),
+        [false, true].map(|counted| Rvalue::Pointer(crate::hir::PointerOp::Write, vec![one(), two()], counted)),
+        [crate::hir::PointerOp::Read, crate::hir::PointerOp::Take].map(|op| Rvalue::Pointer(op, vec![one()], false)),
+        [false, true].map(|counted| Rvalue::TestMembers(vec![(0, one(), counted)])),
+        [false, true].map(|counted| Rvalue::TaskOp(TaskOp::Send, vec![one(), two()], vec![false, counted], nowhere())),
+        [false, true]
+            .map(|counted| Rvalue::Mutate(Mutation::Push, values.clone(), vec![one()], vec![counted], nowhere())),
+        [false, true].map(|stays| sent(stays, false)),
+        [false, true].map(|retain| sent(false, retain)),
+        [false, true].map(|blocking| Rvalue::Select(Vec::new(), blocking, nowhere())),
+        [one(), two()].map(|operand| Rvalue::Fixed(operand, nowhere())),
+        [one(), two()].map(|operand| Rvalue::Slice(operand, [None, None, None], nowhere())),
+        [one(), two()].map(|operand| Rvalue::CallOsr(FnId(3), vec![operand], one())),
+        [Ty::STRING, Ty::INT].map(|ty| {
+            let captured = Place { local: p, path: vec![Proj::Captures(ty)] };
+            Rvalue::Use(Operand::Copy(captured))
+        }),
+    ];
+    for (index, [one, two]) in pairs.into_iter().enumerate() {
+        assert_ne!(of(one), of(two), "the pair {index} differs in who owns a value and not in its key");
     }
+    let with = |change: fn(&mut Body)| {
+        let mut body = made.clone();
+        change(&mut body);
+        key(&body, types)
+    };
+    let same = with(|_| ());
+    assert_eq!(same, with(|_| ()));
+    assert_ne!(same, with(|body| body.takes = vec![true; body.params.len()]));
+    assert_ne!(same, with(|body| body.loans = vec![true; body.params.len()]));
+    assert_ne!(same, with(|body| body.region = [((0, 0), 0)].into_iter().collect()));
+    assert_ne!(same, with(|body| body.region_calls = [((0, 0), Some(0))].into_iter().collect()));
+    assert_ne!(same, with(|body| body.osr = Some(body.params[0])));
+}
+
+/// Two closures read as the inliner writes it, by `.captures` of a function's
+/// value, whose bodies differ only in a type in the middle of that path: an
+/// array of C, which ends the check, and an array. The second without the
+/// release of its text is not passed by what was said of the first.
+#[test]
+fn a_body_with_another_type_on_a_path_has_another_key() {
+    let closure = |name: &str, pack: &str| {
+        let source = format!(
+            "{pack}\nfn reader(p: Pack): fn(Int): Int {{\n    (i: Int): Int {{\n        let s = \"a{{i}}\"\n        \
+             p.parts[i] + s.length()\n    }}\n}}\n\nfn main() {{\n    let _ = reader\n}}\n"
+        );
+        let (bodies, types) = lowered(name, &source);
+        let reader = bodies.iter().find(|body| body.name == "reader").unwrap();
+        let mut body = bodies.iter().find(|body| body.name.starts_with("closure")).unwrap().clone();
+        let captures = std::mem::replace(&mut body.locals[0], reader.locals[1]);
+        for statement in body.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            if let Statement::Assign(_, value, _) = statement
+                && let Rvalue::Use(Operand::Copy(place)) = &mut **value
+                && place.local == Local(0)
+            {
+                place.path.insert(0, Proj::Captures(captures));
+            }
+        }
+        for block in &mut body.blocks {
+            block.stmts.retain(|statement| !matches!(statement, Statement::Release(_)));
+        }
+        (body, types)
+    };
+    let (of_c, its) = closure("captures-c", "extern type Pack = {\n    @count(4)\n    parts: Int\n    n: Int\n}\n");
+    let (own, types) = closure("captures-own", "type Pack = { parts: Array[Int], n: Int }\n");
+    let text = |body: &Body, types| crate::mir_text::text(body, types, None);
+    assert_eq!(text(&of_c, &its), text(&own, &types), "the two differ in more than that type");
+    assert_ne!(key(&of_c, &its), key(&own, &types));
+    told(said(&of_c, &its), "no answer: C array");
+    told(said(&own, &types), "still holding");
 }
 
 /// What it owns of what it is called with: nothing, `p`, or `values`.

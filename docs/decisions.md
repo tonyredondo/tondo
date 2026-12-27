@@ -23202,7 +23202,10 @@ wrong in another way.
   hash of the body, of what its callees take and of what its types are made of, under a
   hash of the check's own sources. The numbers of functions and the places in the source
   are no part of it, as they are others in each program: a function of the library is
-  judged once for all of them.
+  judged once for all of them. The hash is of the MIR's text, which has no arm for the
+  rest and prints every field that says who owns a value: one that it left out would let
+  a body that lost a count pass by what was said of the right one. `TONDO_OWNS=anew`
+  judges every body with no memory, and must say the same.
 - **Its table of operations has no arm for the rest.** An operation that is added says
   there what it does with its operands, or `tondo` does not compile.
 

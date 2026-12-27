@@ -982,8 +982,8 @@ impl Walk<'_> {
                 if nothing {
                     state.ids.get_mut(&holder).unwrap().loose = true;
                 }
-                for (operand, counted) in operands.iter().zip(counted) {
-                    let node = self.give(&mut state, operand, *counted)?;
+                for (index, operand) in operands.iter().enumerate() {
+                    let node = self.give(&mut state, operand, counted.get(index) == Some(&true))?;
                     self.keep(&mut state, holder, &node);
                 }
                 made

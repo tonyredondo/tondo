@@ -48,7 +48,7 @@ pub fn verify(stage: &str, bodies: &[Body], types: &Types, sources: &SourceMap, 
         Some((body, format!("does not hold who owns each value: {problem}{}", crate::owns::looks::hint(stage))))
     };
     if let Some((body, problem)) = problem(bodies, types, sources, live).or_else(given).or_else(left).or_else(owned) {
-        let text = crate::mir_text::text(body, types, sources);
+        let text = crate::mir_text::text(body, types, Some(sources));
         panic!("the MIR of `{}` after {stage} {problem}\n{text}", body.name);
     }
 }
