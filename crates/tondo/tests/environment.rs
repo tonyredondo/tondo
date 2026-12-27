@@ -31,6 +31,11 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "\"TONDO_TEST_ALONE\"",
         "a unit test's mark that it runs alone in a process of its own, as what it tests is the process's",
     ),
+    (
+        "replay/calls/apart.rs",
+        "c\"TONDO_RT_REPLAY\".as_ptr(",
+        "whether the process is to replay a run, for a call that C makes before the runtime read its `Config`",
+    ),
 ];
 
 fn runtime() -> std::path::PathBuf {
