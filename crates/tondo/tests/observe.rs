@@ -1612,8 +1612,14 @@ fn built_with_c(name: &str, code: &str, program: &str, options: &[&str]) -> Opti
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("part.c"), code).unwrap();
-    let compiled =
-        common::command("cc").args(["-c", "-O1", "part.c", "-o", "part.o"]).current_dir(&dir).output().unwrap();
+    let mut compiles = common::command("cc");
+    compiles.args(["-c", "-O1", "part.c", "-o", "part.o"]).current_dir(&dir);
+    if options.contains(&"--static") {
+        // A static program has musl, which lacks the checked names that glibc's headers
+        // give, as Ubuntu's compiler asks by itself.
+        compiles.arg("-U_FORTIFY_SOURCE");
+    }
+    let compiled = compiles.output().unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     let archived = common::command("ar").args(["rcs", "libpart.a", "part.o"]).current_dir(&dir).output().unwrap();
     assert!(archived.status.success(), "{}", String::from_utf8_lossy(&archived.stderr));
