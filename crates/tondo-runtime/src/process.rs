@@ -267,26 +267,33 @@ struct Running {
     captured: Arc<Mutex<Captured>>,
     statuses: Option<Vec<(i64, bool)>>,
     detached: bool,
-    /// The plan's `grace`, and whether every stage was waited for, after
-    /// which a late `SIGKILL` reaches nothing.
+    /// The plan's `grace`, and which stages were waited for, which a late
+    /// `SIGKILL` leaves out.
     grace: Option<std::time::Duration>,
     reaped: Arc<Reaped>,
 }
 
-/// Whether every stage of a run was reaped, which the job that waits for
-/// them does as each ends, before it reads what their pipes still hold, and
-/// the tasks that wait for that: a task that ended the stages at a cancel,
-/// a deadline or an alarm waits until they have ended, not for their pipes,
-/// which what they started may keep open. The job alone reaps a stage, and
-/// `done` and the waits change under `waiting`'s lock: a task that finds
-/// the stages not reaped is in the list before the job takes it.
+/// How many stages of a run were reaped, which the job that waits for them
+/// does from the first to the last; whether all were, before it reads what
+/// their pipes still hold; and the tasks that wait for that: a task that ended
+/// the stages at a cancel, a deadline or an alarm waits until they have ended,
+/// not for their pipes, which what they started may keep open. The job alone
+/// reaps a stage, and `done` and the waits change under `waiting`'s lock: a
+/// task that finds the stages not reaped is in the list before the job takes it.
 #[derive(Default)]
 struct Reaped {
+    stages: AtomicUsize,
     done: AtomicBool,
     waiting: Mutex<Vec<Arc<Wait>>>,
 }
 
 impl Reaped {
+    /// Those of a run's stages that were not reaped: the id of one that was may
+    /// name another process.
+    fn left<'a>(&self, pids: &'a [u32]) -> &'a [u32] {
+        &pids[self.stages.load(Ordering::Acquire)..]
+    }
+
     /// The job's, once it reaped every stage.
     fn set(&self) {
         let waiting = {
@@ -316,7 +323,7 @@ impl Reaped {
 }
 
 /// What ends the processes of a run: their ids, their group, the plan's
-/// grace and whether every stage was reaped. It is fixed once they started,
+/// grace and which stages were reaped. It is fixed once they started,
 /// so a `Process` keeps it beside its lock, which a wait holds.
 #[derive(Clone)]
 struct Stop {
@@ -872,10 +879,10 @@ pub(crate) fn running(until: Option<std::time::Instant>) -> Option<usize> {
 
 /// Ends the processes: at once, or with `grace`, `SIGTERM` first and then
 /// `SIGKILL` when it passes, as `docker stop` does. The group gets them
-/// whenever there is one, and the stages only while they are not reaped: a
-/// reaped stage's id may name another process by then.
-fn stop_all(pids: &[u32], group: Option<u32>, grace: Option<std::time::Duration>, reaped: &Arc<Reaped>) {
-    let pids = if reaped.done.load(Ordering::Acquire) { &[] } else { pids };
+/// whenever there is one, as its id names no other while a member lives, and
+/// each stage only while it is not reaped.
+fn stop_all(all: &[u32], group: Option<u32>, grace: Option<std::time::Duration>, reaped: &Arc<Reaped>) {
+    let pids = reaped.left(all);
     let Some(grace) = grace else { return kill_all(pids, group) };
     match group {
         Some(group) => unsafe {
@@ -885,12 +892,8 @@ fn stop_all(pids: &[u32], group: Option<u32>, grace: Option<std::time::Duration>
             kill(pid as i32, SIGTERM);
         }),
     }
-    let (pids, reaped) = (pids.to_vec(), reaped.clone());
-    // Its id names no other group while a member lives.
-    let late = move || {
-        let pids: &[u32] = if reaped.done.load(Ordering::Acquire) { &[] } else { &pids };
-        kill_all(pids, group);
-    };
+    let (pids, reaped) = (all.to_vec(), reaped.clone());
+    let late = move || kill_all(reaped.left(&pids), group);
     match recorded() {
         Some(runtime) => drop(runtime.spawn(async move {
             tokio::time::sleep(grace).await;
@@ -1034,6 +1037,7 @@ fn finish(running: &mut Running) -> Vec<(i64, bool)> {
         .iter_mut()
         .map(|child| {
             let status = exited(child, &stop);
+            running.reaped.stages.fetch_add(1, Ordering::Release);
             // At once: its number may be another process's from here on, and the
             // output of the stages may take long to end.
             let (pid, leads) = (child.id(), running.group == Some(child.id()));
@@ -2155,6 +2159,40 @@ mod tests {
         sent.clear();
         signal_all(&[7], None, |target| sent.push(target));
         assert_eq!(sent, [7]);
+    }
+
+    /// A stop names no stage that was reaped, while a later one goes on: its id
+    /// may be another process's by then.
+    #[test]
+    fn a_stop_leaves_out_each_stage_that_was_reaped() {
+        let stage = |program: &str, arguments: &[&str]| Stage {
+            program: program.into(),
+            arguments: arguments.iter().map(Into::into).collect(),
+            directory: None,
+            clear_env: false,
+            env: Vec::new(),
+            stdin: None,
+            stdout: None,
+            stderr: None,
+            merge: false,
+            group: false,
+            grace: None,
+            invoked: None,
+        };
+        let plan = plan(vec![stage("true", &[]), stage("sleep", &["1000"])]);
+        let mut running = spawn(plan_ref(plan), Defaults::Quiet).unwrap();
+        unsafe { tondo_rt_process_plan_release(plan) };
+        let ends = Stop::of(&running);
+        let waits = std::thread::spawn(move || finish(&mut running));
+        // The job takes a stage out of the list once it reaped it.
+        while LIVE.lock().unwrap().iter().any(|&(pid, _)| pid == ends.pids[0]) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let named = ends.reaped.left(&ends.pids).to_vec();
+        ends.now();
+        assert_eq!(waits.join().unwrap(), [(0, true), (137, false)]);
+        assert_eq!(named, ends.pids[1..]);
+        assert!(ends.reaped.left(&ends.pids).is_empty());
     }
 
     const ENVIRONMENT_TEST: &[&str] = &[
