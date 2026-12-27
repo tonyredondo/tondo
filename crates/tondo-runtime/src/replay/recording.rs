@@ -268,8 +268,9 @@ pub(crate) fn copy(copied: impl FnOnce(u32)) {
     }
     let segment = held.last().map_or(1, |last| last.segment + 1);
     let mut log = log();
-    // The run ended meanwhile, and its recording with it.
-    if log.cut {
+    // The run ended meanwhile, and its recording with it; or the recording alone
+    // (`store_in`), which a segment more would take up again past what is missing.
+    if log.cut || log.file.is_none() {
         return;
     }
     let Ok(file) = Kept::made(&segment_path(&calls, segment)) else { return };
@@ -388,7 +389,8 @@ pub(super) fn store_in(log: &mut Log, compressed: bool) {
     }
     if wrote.is_err() {
         // What followed would be the calls of a run with others missing.
-        *file = None;
+        // Its memory stays, as the end of a run that crashed frees nothing.
+        std::mem::forget(file.take());
         const SAID: &[u8] = b"tondo: the recording ends here, and its replay will: its file cannot be written\n";
         if crate::console::polled(2) == libc::POLLOUT {
             unsafe { libc::write(2, SAID.as_ptr().cast(), SAID.len()) };

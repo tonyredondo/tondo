@@ -9824,6 +9824,11 @@ void opens(void) {
 #endif
     } else {
         if (!strcmp(how, "moved")) rename("calls", "elsewhere");
+        if (!strcmp(how, "gone")) {
+            char name[] = "calls.0";
+            unlink("calls");
+            for (; name[6] <= '9'; name[6]++) unlink(name);
+        }
         closes(0);
     }
     for (int which = 0; which < 9; which++) write(file(which), "log line\n", 9);
@@ -9832,15 +9837,23 @@ void opens(void) {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return;
     }
+    // It computes long enough for a copy of `--last` to be due.
     let program = "import std.console\n\nextern fn opens()\n\nfn main() {\n    unsafe { opens() }\n    \
-                   console.println(\"after\")\n}\n";
+                   var sum = 0\n    for each in 0..100000 {\n        sum += each\n    }\n    \
+                   if sum > 0 {\n        console.println(\"after\")\n    }\n}\n";
     let Some(dir) = built_with_c("record-closed-numbers", CODE, program, &["--debug"]) else { return };
     let own = || (0..9).map(|which| std::fs::read_to_string(dir.join(format!("own-{which}"))).unwrap());
     // With `--last` another file stays open, of what the run took of the processor.
     let last = ("TONDO_RT_RECORD_LAST", "60000");
-    for (how, more) in
-        [("closes", None), ("closes", Some(last)), ("over", None), ("thread", None), ("number", None), ("moved", None)]
-    {
+    for (how, more) in [
+        ("closes", None),
+        ("closes", Some(last)),
+        ("over", None),
+        ("thread", None),
+        ("number", None),
+        ("moved", None),
+        ("gone", Some(("TONDO_RT_RECORD_LAST", "1"))),
+    ] {
         if how == "number" && !cfg!(target_os = "linux") {
             continue;
         }
@@ -9848,10 +9861,13 @@ void opens(void) {
         let (status, printed, said) = ran_in(&dir, "TONDO_RT_RECORD", &dir, &variables);
         assert_eq!((status, &*printed), (Some(0), "after\n"), "{how}: {said}");
         assert!(own().all(|text| text == "log line\n"), "{how}: {:?}", own().collect::<Vec<_>>());
-        let ends = if how == "moved" { "the recording ends here" } else { "" };
+        let ends = if matches!(how, "moved" | "gone") { "the recording ends here" } else { "" };
         assert!(said.contains(ends) && said.is_empty() == ends.is_empty(), "{how}: {said}");
+        // A copy that is due later begins no segment past what is missing.
+        let segments = || (0..100).filter(|each| dir.join(format!("calls.{each}")).exists()).count();
+        assert!(how != "gone" || segments() == 0, "{how}: {} segments", segments());
         // A thread of C's is in no recording: its replay closes what the replay has.
-        if !matches!(how, "moved" | "thread") {
+        if !matches!(how, "moved" | "gone" | "thread") {
             let replay = ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[("HOW", how)]);
             assert_eq!(replay, (Some(0), "after\n".into(), String::new()), "{how}");
             assert!(own().all(|text| text == "log line\n"), "{how}, replayed");
