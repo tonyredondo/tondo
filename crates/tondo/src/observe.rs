@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub(crate) fn directory() -> PathBuf {
@@ -79,9 +79,10 @@ pub(crate) const MAY_GO_IN: &str = "the change may still go in";
 const ANSWERS: Duration = Duration::from_secs(5);
 
 impl Program {
-    fn connect(pid: u32) -> std::io::Result<Program> {
+    /// A connection to the program, which has `wait` to have room for it.
+    fn connect(pid: u32, wait: Duration) -> std::io::Result<Program> {
         let path = elsewhere(pid).then(|| socket_elsewhere(pid)).flatten();
-        let stream = UnixStream::connect(path.unwrap_or_else(|| directory().join(pid.to_string())))?;
+        let stream = connected(&path.unwrap_or_else(|| directory().join(pid.to_string())), wait)?;
         stream.set_read_timeout(Some(ANSWERS))?;
         let reader = BufReader::new(stream.try_clone()?);
         Ok(Program { pid, reader, writer: stream, here: alive(pid), ended: false, patience: None })
@@ -159,6 +160,40 @@ impl Program {
     }
 }
 
+/// A connection to the socket at `path`, or `WouldBlock` where its queue of
+/// connections has no room within `wait`: a program that is stopped takes none out,
+/// and each look at it leaves one there. macOS refuses one more at once.
+fn connected(path: &Path, wait: Duration) -> std::io::Result<UnixStream> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let name = path.as_os_str().as_bytes();
+    // With a zero after it.
+    if name.len() >= address.sun_path.len() || name.contains(&0) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    for (to, from) in address.sun_path.iter_mut().zip(name) {
+        *to = *from as libc::c_char;
+    }
+    let done = |result: i32| if result < 0 { Err(std::io::Error::last_os_error()) } else { Ok(result) };
+    // SAFETY: the socket is this function's own, and the address lives through the call.
+    unsafe {
+        let stream = UnixStream::from_raw_fd(done(libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0))?);
+        done(libc::fcntl(stream.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC))?;
+        // Linux bounds the wait for room by the time that a write has.
+        stream.set_write_timeout(Some(wait))?;
+        let size = size_of_val(&address) as libc::socklen_t;
+        while let Err(e) = done(libc::connect(stream.as_raw_fd(), (&raw const address).cast(), size)) {
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+        stream.set_write_timeout(None)?;
+        Ok(stream)
+    }
+}
+
 /// Whether a process runs. One that ended and nobody collected still
 /// answers a signal, as an orphan does in a container with no init, which
 /// never collects it. One whose first thread ended has the state of such a
@@ -219,8 +254,12 @@ fn running() -> (Vec<Value>, Vec<u32>) {
 /// The `info` of a program that listens, or nothing where it does not answer
 /// soon, as one that is stopped, which must not hold the list up.
 fn listed(pid: u32) -> std::io::Result<Option<Value>> {
-    let mut program = Program::connect(pid)?;
-    program.reader.get_ref().set_read_timeout(Some(Duration::from_millis(500)))?;
+    const SOON: Duration = Duration::from_millis(500);
+    let mut program = match Program::connect(pid, SOON) {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
+        connected => connected?,
+    };
+    program.reader.get_ref().set_read_timeout(Some(SOON))?;
     match program.ask("info") {
         Ok(info) => Ok(Some(info)),
         Err(_) if program.runs() => Ok(None),
@@ -362,10 +401,11 @@ pub(crate) fn connect_via(name: &str, via: Option<&str>) -> Result<Program, Stri
         return self::via(command, name);
     }
     let pid = target(name)?;
-    Program::connect(pid).map_err(|_| {
-        format!(
+    Program::connect(pid, ANSWERS).map_err(|e| match e.kind() {
+        std::io::ErrorKind::WouldBlock => format!("the program {pid} did not answer in time: {SILENT}"),
+        _ => format!(
             "no Tondo program with process ID {pid} answers: a program serves the tools when it starts with TONDO_DIAGNOSTICS=1, and `tondo ps` lists those that do"
-        )
+        ),
     })
 }
 
@@ -717,7 +757,7 @@ fn let_go(program: &Program, told: bool, wait: &mut Wait) -> (&'static str, Opti
     let &Program { pid, here, .. } = program;
     let (connected, ended) = match VIA.get() {
         Some(command) => (via(command, &pid.to_string()).ok(), false),
-        None => match Program::connect(pid) {
+        None => match Program::connect(pid, ANSWERS) {
             // It may have ended since.
             Ok(program) => (Some(Program { here, ..program }), true),
             // macOS refuses to set the timeout of one that closed meanwhile, as
@@ -1075,7 +1115,7 @@ pub(crate) fn started(executable: &std::path::Path, pid: u32, whose: Whose) -> R
     let cap = Duration::from_secs(if whose == Whose::Built { 60 } else { 10 });
     let deadline = std::time::Instant::now() + cap;
     loop {
-        let error = match Program::connect(pid) {
+        let error = match Program::connect(pid, ANSWERS) {
             Ok(program) => return Ok(program),
             Err(error) => error,
         };

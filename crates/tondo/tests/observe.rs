@@ -11073,6 +11073,15 @@ fn a_program_that_does_not_answer_keeps_its_socket() {
     }
     let (well, _, said) = ran(&["counters", "worker", "--count", "1"]);
     assert!(!well && said.contains(&format!("give its process ID, of {}", process.id())), "{said}");
+    // Nor does one hold them up whose queue of connections has no room, as of a
+    // stopped program that was looked at many times: those before left theirs there.
+    if cfg!(target_os = "linux") {
+        assert_eq!(unsafe { libc::listen(std::os::fd::AsRawFd::as_raw_fd(&listener), 0) }, 0);
+        let (well, _, said) = ran(&["ps"]);
+        assert!(well && said.contains(&unanswered), "{said}");
+        let (well, _, said) = ran(&["counters", &process.id().to_string(), "--count", "1"]);
+        assert!(!well && said.contains(&unanswered), "{said}");
+    }
     // Where one that answers has the name, it is told that the other may too.
     let mut starts = common::command("sleep").arg("1000").spawn().unwrap();
     let well = served.join(starts.id().to_string());
