@@ -8155,14 +8155,15 @@ fn a_recorded_run_that_a_signal_ends_replays_to_that_end() {
         ),
         // One signal: not taken, in a computation and in a query of SQLite,
         // where the program passes no line; and taken, by a cleanup that
-        // never ends.
+        // never ends. The query is a cleanup too: elsewhere a signal that
+        // comes before it ends the program there, and its replay by itself.
         ("untaken", main(&format!("{start}{computes}")), 1),
         (
             "queries",
             main(&format!(
-                "    let db = sql.open(\"sqlite::memory:\")?\n{start}    let counted = db.queryOne[Int](\n        \
-                 \"WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq) SELECT count(*) FROM seq\",\n    \
-                 )?\n    console.println(\"{{counted}}\")\n"
+                "    let db = sql.open(\"sqlite::memory:\")?\n    defer {{\n        _ = db.queryOne[Int](\n            \
+                 \"WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq) SELECT count(*) FROM seq\",\n        \
+                 )\n    }}\n{start}"
             )),
             1,
         ),
