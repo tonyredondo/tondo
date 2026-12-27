@@ -8581,6 +8581,17 @@ fn ran_in(dir: &Path, mode: &str, at: &Path, variables: &[(&str, &str)]) -> (Opt
     (ended.status.code(), text(&ended.stdout), text(&ended.stderr))
 }
 
+/// Whether a replay ended at C's call of `name`, by whichever name the C compiler gave it:
+/// one that checks what it is given, where `_FORTIFY_SOURCE` is on by itself, as in
+/// Ubuntu's, or the one of files with 64-bit offsets.
+fn ends_at_a_call(said: &str, name: &str, from: &str) -> bool {
+    [name.to_string(), format!("__{name}_chk"), format!("__{name}_2"), format!("{name}64")].iter().any(|name| {
+        said.contains(&format!(
+            "the replay ends here: the program calls `{name}`, which a recording does not have{from}"
+        ))
+    })
+}
+
 /// A replay acts on nothing: neither on the files the program's C makes, cuts, moves or
 /// removes, whatever it calls to do so, nor with the programs it starts. It runs beside
 /// files of the same names here, which stay as they are, and gives what the run gave.
@@ -8801,8 +8812,7 @@ fn main() {
         assert_eq!(run, (Some(0), said, String::new()), "{name}");
         assert_eq!(std::fs::read_to_string(real.join(file)).unwrap(), text, "{name}");
         let (status, stdout, stderr) = ran("TONDO_RT_REPLAY", &beside, Some(name));
-        let why = format!("the replay ends here: the program calls `{name}`, which a recording does not have");
-        assert!(stderr.contains(&why), "{name}: {stdout}{stderr}");
+        assert!(ends_at_a_call(&stderr, name, ""), "{name}: {stdout}{stderr}");
         assert_eq!((status, stdout.as_str()), (Some(70), ""), "{name}: {stderr}");
         assert_eq!(there(&beside), before, "{name}");
     }
@@ -9071,8 +9081,7 @@ void calls(void) {
         let is_not_seen = ["prlimit", "sched_setaffinity", "pipe", "lock", "ioctl", "unknown"].contains(&does);
         assert!(run.1 || is_not_seen, "{at} {does}: the run did not act: {run:?}");
         let ((status, _, stderr), acted) = replay;
-        let why = format!("the replay ends here: the program calls `{calls}`, which a recording does not have{from}\n");
-        assert!(stderr.contains(&why), "{at} {does}: {stderr}");
+        assert!(ends_at_a_call(&stderr, calls, &format!("{from}\n")), "{at} {does}: {stderr}");
         assert_eq!((status, acted), (Some(70), false), "{at} {does}: {stderr}");
     };
     let places = [
@@ -9104,7 +9113,7 @@ void calls(void) {
     // A constructor's thread, once the runtime reads the recording and before it is read.
     let (run, ((status, _, stderr), acted)) = both("early", "open");
     assert_eq!((run.0.0, run.1), (Some(0), true), "{run:?}");
-    assert!(stderr.contains("the program calls `open`, which a recording does not have from "), "{stderr}");
+    assert!(ends_at_a_call(&stderr, "open", " from "), "{stderr}");
     assert_eq!((status, acted), (Some(70), false), "{stderr}");
     assert_eq!(goes_on("program", "/dev/null"), "fclose 0\ncalled 1\n");
     assert_eq!(goes_on("program", "setpriority"), "setpriority 0\ncalled 1\n");
