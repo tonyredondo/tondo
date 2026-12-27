@@ -6406,7 +6406,13 @@ test waits {
 }
 ";
     let dir = project("order-unended", tests);
-    let limited = |args: &[&str]| tondo(&dir, &[&["test", "--timeout", "3"], args].concat());
+    // With no dump: an order that ends with no task that can go on writes one
+    // within its 3 s, and where the disk makes the file wait it times out.
+    let limited = |args: &[&str]| {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.args(["test", "--timeout", "3"]).args(args).current_dir(&dir);
+        said(command.env("TONDO_CHECK_LIFETIMES", "1").env("TONDO_DUMP", "off"))
+    };
     // A plain run gives the orders 2 s, and begins none after them: on a busy
     // machine they may end before the order this is about, the third, which
     // the run says and which is no fault of it. It is asked again then.
