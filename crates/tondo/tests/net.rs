@@ -162,7 +162,8 @@ fn main(): !net.NetError {{
 /// A client that has gone before it is accepted, as one that resets its
 /// connection, is a connection whose reads say so, or none at all where the
 /// system keeps no address of it: never a failure to accept, which would end a
-/// server, whether it calls `accept` or iterates.
+/// server, whether it calls `accept` or iterates. Each has the address of its
+/// own client, and one that wrote and closed is heard.
 #[test]
 fn a_client_gone_before_it_is_accepted_ends_no_server() {
     use rcgen::{CertificateParams, KeyPair};
@@ -173,44 +174,49 @@ import std.console
 import std.env
 import std.net
 
-/// What the first connection that says something says, past those that have
-/// gone.
-fn accepts(listener: net.Listener): String ! net.NetError {
+/// What each connection says and where it is from, until one says "hello".
+fn accepts(listener: net.Listener): Array[String] ! net.NetError {
+    var heard: Array[String] = []
     for {
-        match said(listener.accept()?) {
-            some(line) => return line
-            none => {}
+        if said(listener.accept()?, var heard) {
+            return heard
         }
     }
 }
 
-fn iterates(listener: net.Listener): String {
+fn iterates(listener: net.Listener): Array[String] {
+    var heard: Array[String] = []
     for connection in listener {
-        match said(connection) {
-            some(line) => return line
-            none => {}
+        if said(connection, var heard) {
+            return heard
         }
     }
-    "the iteration ended"
+    ["the iteration ended"]
 }
 
-fn said(connection: net.Stream): String? {
-    match connection.readLine() {
-        ok(line) => line
-        err(_) => none
-    }
+fn said(connection: net.Stream, heard: var Array[String]): Bool {
+    let line =
+        match connection.readLine() {
+            ok(line) => line ?? ""
+            err(_) => ""
+        }
+    heard.push("{line}@{connection.remoteAddress()}")
+    line == "hello"
 }
 
-fn says(way: String, address: net.Address): !net.NetError {
+/// Says "hello", and gives what the server hears.
+fn says(way: String, address: net.Address): String ! net.NetError {
     let to =
         match way {
             "tcp" => net.connect("127.0.0.1", address.port)?
             "tls" => net.connectTls("localhost", address.port, trust: "server.pem")?
             _ => net.connectUnix(address.path)?
         }
+    let heard = "hello@{to.localAddress()}"
     to.write("hello\n")?
     // Until the server lets go of it.
     _ = to.readAll()
+    heard
 }
 
 fn serves(way: String, iterating: Bool): !net.NetError {
@@ -223,11 +229,12 @@ fn serves(way: String, iterating: Bool): !net.NetError {
     console.println("{listener.address()}")
     _ = console.readLine()
     let client = spawn says(way, listener.address())
-    let heard: String ! net.NetError = if iterating { ok(iterates(listener)) } else { accepts(listener) }
+    let heard: Array[String] ! net.NetError =
+        if iterating { ok(iterates(listener)) } else { accepts(listener) }
     // The client waits no more, whatever was heard.
     listener.close()
-    console.println(heard?)
-    _ = client.wait()
+    console.println(heard?.join(" "))
+    console.println(client.wait()?)
 }
 
 fn main(): !net.NetError {
@@ -267,35 +274,50 @@ fn main(): !net.NetError {
             output.read_line(&mut line).unwrap();
             line.trim_end().to_string()
         };
-        let mut heard = Vec::new();
-        for _ in ["accept", "iteration"] {
+        let mut wrong = Vec::new();
+        for how in ["accept", "iteration"] {
             let address = line();
+            let mut gone = Vec::new();
             // Several: a reset that has not arrived yet tests nothing.
-            for _ in 0..5 {
+            for turn in 0..6 {
+                // One in the middle that writes and closes, which over TLS is
+                // no handshake, and so says nothing.
+                let writes = turn == 3;
                 if way == "unix" {
-                    drop(std::os::unix::net::UnixStream::connect(dir.join("s")));
-                } else if let Ok(client) = std::net::TcpStream::connect(&address) {
-                    // Closed with no time to linger, it resets.
-                    let now = libc::linger { l_onoff: 1, l_linger: 0 };
-                    let size = std::mem::size_of_val(&now) as libc::socklen_t;
-                    let set = unsafe {
-                        libc::setsockopt(
-                            client.as_raw_fd(),
-                            libc::SOL_SOCKET,
-                            libc::SO_LINGER,
-                            (&raw const now).cast(),
-                            size,
-                        )
-                    };
-                    assert_eq!(set, 0);
+                    let client = std::os::unix::net::UnixStream::connect(dir.join("s"));
+                    if writes {
+                        let _ = client.unwrap().write_all(b"bye\n");
+                    }
+                    continue;
                 }
+                let Ok(mut client) = std::net::TcpStream::connect(&address) else { continue };
+                let from = client.local_addr().unwrap();
+                if writes && way == "tcp" {
+                    let _ = client.write_all(b"bye\n");
+                    gone.push(format!("bye@{from}"));
+                    continue;
+                }
+                gone.push(format!("@{from}"));
+                // Closed with no time to linger, it resets.
+                let now = libc::linger { l_onoff: 1, l_linger: 0 };
+                let size = std::mem::size_of_val(&now) as libc::socklen_t;
+                let (level, option) = (libc::SOL_SOCKET, libc::SO_LINGER);
+                let set = unsafe { libc::setsockopt(client.as_raw_fd(), level, option, (&raw const now).cast(), size) };
+                assert_eq!(set, 0);
             }
             let _ = input.write_all(b"go\n");
-            heard.push(line());
+            let (heard, hello) = (line(), line());
+            let mut heard: Vec<&str> = heard.split(' ').collect();
+            let last = heard.pop();
+            // Over a Unix socket a client has no address.
+            let known = |one: &&str| way == "unix" && ["@", "bye@"].contains(one) || gone.iter().any(|g| g == one);
+            let bye = heard.iter().filter(|one| one.starts_with("bye@")).count();
+            if hello.is_empty() || last != Some(&hello) || !heard.iter().all(known) || bye != (way != "tls") as usize {
+                wrong.push(format!("{way}, {how}: {heard:?} {last:?}, not {hello:?} after some of {gone:?}"));
+            }
         }
         let ended = common::ended(child, "the server");
         let stderr = String::from_utf8_lossy(&ended.stderr);
-        assert_eq!(heard, ["hello", "hello"], "{way}: {stderr}");
-        assert!(ended.status.success(), "{way}: {stderr}");
+        assert!(wrong.is_empty() && ended.status.success(), "{}\n{stderr}", wrong.join("\n"));
     }
 }

@@ -128,7 +128,7 @@ impl Listening {
     fn poll_accept(&self, context: &mut Context<'_>) -> Poll<std::io::Result<Accepted>> {
         match self {
             Listening::Tcp(listener) => {
-                listener.poll_attempt(context, Direction::Read, |listener| listener.accept()).map(|accepted| {
+                listener.poll_attempt(context, Direction::Read, super::net::accept_tcp).map(|accepted| {
                     let (stream, remote) = accepted?;
                     // A reply goes out as it is written, as Go's server
                     // sends it: Nagle's wait, with the client's delayed

@@ -1307,11 +1307,24 @@ enum Accepted {
     Unix(mio::net::UnixStream, std::os::unix::net::SocketAddr),
 }
 
+/// The next TCP connection and who it is from. For a client that has reset it
+/// already, macOS gives a socket and no address, only a length of zero, which
+/// mio does not look at: the address it reads is what its memory held, as that
+/// of a client before. A socket whose other side macOS does not know is so of
+/// one that has gone; a client that wrote and closed is known still.
+pub(super) fn accept_tcp(listener: &mio::net::TcpListener) -> std::io::Result<(mio::net::TcpStream, SocketAddr)> {
+    let (stream, from) = listener.accept()?;
+    if cfg!(target_os = "macos") && stream.peer_addr().is_err() {
+        return Err(ErrorKind::ConnectionAborted.into());
+    }
+    Ok((stream, from))
+}
+
 /// Whether `accept` failed for a client that went before it was accepted, and
-/// not for the listener, whose next connection may wait already. For one that
-/// was reset, macOS gives a socket with no address, which mio, and not the
-/// system, calls an input that is not valid.
-pub(super) fn gone(error: &std::io::Error) -> bool {
+/// not for the listener, whose next connection may wait already. mio, and not
+/// the system, calls an input that is not valid the address that macOS did not
+/// give (`accept_tcp`), where its memory held none.
+fn gone(error: &std::io::Error) -> bool {
     match error.kind() {
         ErrorKind::ConnectionAborted => true,
         ErrorKind::InvalidInput => error.raw_os_error().is_none(),
@@ -1323,7 +1336,7 @@ impl Acceptor {
     fn accept(&self) -> std::io::Result<Accepted> {
         match self {
             Acceptor::Tcp(socket) => {
-                socket.attempt(Direction::Read, |l| l.accept()).map(|(s, from)| Accepted::Tcp(s, from))
+                socket.attempt(Direction::Read, accept_tcp).map(|(s, from)| Accepted::Tcp(s, from))
             }
             Acceptor::Unix(socket) => {
                 socket.attempt(Direction::Read, |l| l.accept()).map(|(s, from)| Accepted::Unix(s, from))
@@ -1457,7 +1470,8 @@ pub unsafe extern "C" fn tondo_rt_net_accept(
                     _ = socket.ready() => {}
                     _ = closing.changed() => {}
                 },
-                Err(error) if gone(&error) => {}
+                // Its turn over, as many of them would hold the deadline.
+                Err(error) if gone(&error) => tokio::task::yield_now().await,
                 Err(error) if keep == 0 => return Err(error.into()),
                 // Out of descriptors: the next one may work.
                 Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
