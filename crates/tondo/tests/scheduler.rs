@@ -2715,7 +2715,7 @@ fn no_task_tells_of_the_children_that_the_end_ends() {
         std::fs::remove_file(&held).unwrap();
         let run = common::ended(run, "ends");
         let told = String::from_utf8_lossy(&run.stderr).into_owned();
-        let dumped = |line: &&str| dumps && line.starts_with("tondo runtime: a dump of the program is in ");
+        let dumped = |line: &&str| dumps && common::says_of_a_dump(line);
         let told: Vec<&str> = told.lines().filter(|line| !dumped(line)).collect();
         assert_eq!((run.status.code(), told), (Some(3), vec![]), "with {workers} workers, a dump: {dumps}");
     };

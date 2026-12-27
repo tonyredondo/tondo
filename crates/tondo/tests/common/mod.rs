@@ -41,6 +41,19 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     command
 }
 
+/// Whether a line of the runtime's says where a dump is, or how it leaves the
+/// container that the program runs in.
+pub fn says_of_a_dump(line: &str) -> bool {
+    line.starts_with("tondo runtime: a dump of the program is in ") || leaves_a_container(line)
+}
+
+/// Whether it says how a dump leaves a container, as some jobs of CI run in one.
+pub fn leaves_a_container(line: &str) -> bool {
+    ["it leaves the container with ", "it is on a tmpfs, "]
+        .iter()
+        .any(|said| line.strip_prefix("tondo runtime: ").is_some_and(|line| line.starts_with(said)))
+}
+
 /// What `test`, of the file `file`, which reads the runtime's machine code,
 /// adds as it fails: that this `tondo` links the runtime that is compiled fast,
 /// which inlines otherwise, and how to run it with the one that ships.
