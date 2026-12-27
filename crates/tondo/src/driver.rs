@@ -86,13 +86,13 @@ pub fn build_entry(kind: &str, owner: &[&[u8]], key: &str) -> PathBuf {
     if hold(&entry).is_err()
         && let Some(builds) = entry.parent()
     {
-        forget_older(builds);
+        forget_older(&cache_dir(), builds);
     }
     entry
 }
 
 /// Lets go of the builds of a program but the last, and but those in use.
-fn forget_older(builds: &Path) {
+fn forget_older(cache: &Path, builds: &Path) {
     const KEPT: usize = 1;
     let program = builds.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     let mut older: Vec<(std::time::SystemTime, PathBuf)> = directories(builds)
@@ -101,7 +101,7 @@ fn forget_older(builds: &Path) {
         .collect();
     older.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     for (_, path) in older.into_iter().skip(KEPT) {
-        remove_unused(&path);
+        remove_unused(cache, &path);
     }
 }
 
@@ -112,10 +112,19 @@ static HELD: std::sync::Mutex<std::collections::BTreeMap<PathBuf, std::fs::File>
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// Holds the build at `entry`, if it is there, until this process ends, runs
-/// another program in its place or holds another build of the same program: a
-/// lock on its directory, which says to every other build that this one is being
-/// written or used, so that none removes it.
+/// another program in its place or holds another build of the same program.
 fn hold(entry: &Path) -> std::io::Result<()> {
+    let dir = locked(entry)?;
+    let program = entry.parent().unwrap_or(entry).to_path_buf();
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).insert(program, dir);
+    Ok(())
+}
+
+/// A lock on the directory of the build at `entry`, if it is there, which says to
+/// every other build that this one is being written or looked at, so that none
+/// removes it. It ends as the process gives itself to the program: the lock would
+/// be a file open there that is not the program's.
+fn locked(entry: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::MetadataExt;
     let which = |m: std::fs::Metadata| (m.dev(), m.ino());
     loop {
@@ -124,9 +133,7 @@ fn hold(entry: &Path) -> std::io::Result<()> {
         let _ = dir.lock_shared();
         // Removed as this waited for the lock, it is gone, or another's.
         if dir.metadata().ok().map(which) == std::fs::metadata(entry).ok().map(which) {
-            let program = entry.parent().unwrap_or(entry).to_path_buf();
-            HELD.lock().unwrap_or_else(|e| e.into_inner()).insert(program, dir);
-            return Ok(());
+            return Ok(dir);
         }
     }
 }
@@ -144,17 +151,25 @@ const MAKES: usize = 100;
 
 /// Makes the directory of a new build, `entry`, and holds it (`hold`).
 pub fn make_entry(entry: &Path) -> Result<(), String> {
-    made(entry, |entry| std::fs::create_dir_all(entry))
+    made(entry, |entry| std::fs::create_dir_all(entry), hold)
 }
 
-/// As `make_entry`, made by `make`.
-fn made(entry: &Path, make: impl Fn(&Path) -> std::io::Result<()>) -> Result<(), String> {
+/// As `make_entry`, for as long as the lock it gives is kept.
+pub fn make_entry_locked(entry: &Path) -> Result<std::fs::File, String> {
+    made(entry, |entry| std::fs::create_dir_all(entry), locked)
+}
+
+fn made<T>(
+    entry: &Path,
+    make: impl Fn(&Path) -> std::io::Result<()>,
+    held: fn(&Path) -> std::io::Result<T>,
+) -> Result<T, String> {
     use std::io::ErrorKind::{AlreadyExists, InvalidInput, NotFound};
     let mut makes = 1..MAKES;
     loop {
         let made = make(entry).map_err(|e| ("create", e));
-        match made.and_then(|()| hold(entry).map_err(|e| ("open", e))) {
-            Ok(()) => return Ok(()),
+        match made.and_then(|()| held(entry).map_err(|e| ("open", e))) {
+            Ok(held) => return Ok(held),
             // Another removed it before it was held, or its program's directory as this
             // one was made there: macOS says then that the argument is invalid, and
             // `create_dir_all` that it exists, where it was there and then was not.
@@ -172,28 +187,48 @@ fn made(entry: &Path, make: impl Fn(&Path) -> std::io::Result<()>) -> Result<(),
     }
 }
 
-/// Removes a build that no process holds: whether it did.
-fn remove_unused(entry: &Path) -> bool {
+/// Where what leaves `cache` goes to be deleted.
+pub const GONE: &str = ".gone";
+
+/// Removes a build of `cache` that no process holds. It leaves its place whole,
+/// as what is cut while it deletes would leave a part of one there; but where it
+/// cannot, it is deleted in its place.
+fn remove_unused(cache: &Path, entry: &Path) {
+    use std::io::ErrorKind::{AlreadyExists, DirectoryNotEmpty, NotFound};
     let dir = std::fs::File::open(entry);
-    let held = dir.as_ref().is_ok_and(|dir| matches!(dir.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+    if dir.as_ref().is_ok_and(|dir| matches!(dir.try_lock(), Err(std::fs::TryLockError::WouldBlock))) {
+        return;
+    }
+    let gone = cache.join(GONE);
+    // Not where a link or a file has that name.
+    let _ = std::fs::create_dir(&gone);
     // The lock stays until it is gone: who takes it meanwhile finds that out.
-    !held && std::fs::remove_dir_all(entry).is_ok()
+    while is_directory(&gone) {
+        let aside = gone.join(aside());
+        match std::fs::rename(entry, &aside) {
+            Ok(()) => _ = std::fs::remove_dir_all(&aside),
+            // Left by another process of this one's number.
+            Err(e) if matches!(e.kind(), AlreadyExists | DirectoryNotEmpty) => continue,
+            Err(e) if e.kind() == NotFound => {}
+            Err(_) => break,
+        }
+        return;
+    }
+    let _ = std::fs::remove_dir_all(entry);
+}
+
+/// Whether `path` is a directory, and not a link to one.
+fn is_directory(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
 /// The cache entry `key` of `kind` (`run`, `test`, `meta`, `revision` or
 /// `compiler`), which holds what a build can make again: using it marks it,
-/// and an entry no one used in 30 days is removed, looking at most once a
-/// day.
+/// and one that no one used goes in time (`tidy`).
 pub fn cache_entry(kind: &str, key: &str) -> PathBuf {
-    let cache = cache_dir();
-    let entry = cache.join(kind).join(key);
-    let now = std::time::SystemTime::now();
+    let entry = cache_dir().join(kind).join(key);
     if let Ok(file) = std::fs::File::open(&entry) {
-        let _ = file.set_modified(now);
-    }
-    sweep(&cache, kind, now);
-    if matches!(kind, "run" | "test" | "meta") {
-        bound(&cache, now, cache_limit());
+        let _ = file.set_modified(std::time::SystemTime::now());
     }
     entry
 }
@@ -222,95 +257,364 @@ pub fn cache_limit() -> u64 {
     parsed.unwrap_or(10 * GB)
 }
 
-/// Once a day, the builds no one used for longest while `run/`, `test/`
-/// and `meta/` hold more than `limit` together. The dependencies fetched
-/// and the runtime do not count: a build makes the rest again.
-fn bound(cache: &Path, now: std::time::SystemTime, limit: u64) {
-    let stamp = cache.join(".bounded");
-    let recent = std::fs::metadata(&stamp)
-        .and_then(|m| m.modified())
-        .is_ok_and(|modified| now.duration_since(modified).unwrap_or_default() < DAY);
-    if recent || std::fs::write(&stamp, b"").is_err() {
-        return;
+/// How long a cache that was tidied stays so.
+const TIDY_EACH: std::time::Duration = DAY;
+
+/// The file of the cache that who tidies it locks, and that says how far that is.
+pub const TIDIED: &str = ".tidied";
+
+/// The free room of a disk under which a build waits for the cache to be tidied.
+const LOW: u64 = 256 << 20;
+
+/// Tidies the cache beside a build (`tidy`), until this is dropped: nothing waits
+/// for it, and what is left, the next build goes on with. A build adds one entry
+/// while this removes many. A command that finds its build in the cache does not
+/// start it: it is over in less than this takes to begin. Only where the disk has
+/// little room does the build wait, as it may need what this gives back.
+pub struct Tidying(Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
+
+impl Tidying {
+    #[must_use]
+    pub fn start() -> Tidying {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        static RUNS: AtomicBool = AtomicBool::new(false);
+        let (cache, now) = (cache_dir(), std::time::SystemTime::now());
+        if tidied(&cache, now) || RUNS.swap(true, SeqCst) {
+            return Tidying(None);
+        }
+        let over = std::sync::Arc::new(AtomicBool::new(false));
+        let (stop, room) = (over.clone(), room(&cache));
+        let started = std::thread::Builder::new().spawn(move || {
+            let _ = tidy(&cache, now, cache_limit(), &|| stop.load(SeqCst));
+            RUNS.store(false, SeqCst);
+        });
+        match started {
+            Ok(thread) if room.is_some_and(|room| room < LOW) => _ = thread.join(),
+            Ok(_) => {}
+            Err(_) => RUNS.store(false, SeqCst),
+        }
+        Tidying(Some(over))
     }
-    fn size(path: &Path) -> u64 {
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.is_dir() => {
-                std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| size(&e.path())).sum()
-            }
-            Ok(meta) => meta.len(),
-            Err(_) => 0,
-        }
-    }
-    // Each build, when it was last used, and its bytes: those of `run/`
-    // and `test/` a level down, in their program's directory.
-    let mut builds: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
-    for kind in ["run", "test", "meta"] {
-        let mut entries: Vec<PathBuf> = Vec::new();
-        for (name, path) in directories(&cache.join(kind)) {
-            match named(&[kind, &name], true) {
-                Named::Part => {
-                    let builds =
-                        directories(&path).filter(|(build, _)| named(&[kind, &name, build], true) == Named::Entry);
-                    entries.extend(builds.map(|(_, path)| path));
-                }
-                Named::Entry => entries.push(path),
-                Named::Other => {}
-            }
-        }
-        for entry in entries {
-            let used = std::fs::metadata(&entry).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-            builds.push((used, size(&entry), entry));
-        }
-    }
-    let mut total: u64 = builds.iter().map(|(_, bytes, _)| bytes).sum();
-    builds.sort_by_key(|(used, _, _)| *used);
-    for (_, bytes, entry) in builds {
-        if total <= limit {
-            break;
-        }
-        if remove_unused(&entry) {
-            total = total.saturating_sub(bytes);
-            // Its program's directory, when it was the last.
-            if let Some(program) = entry.parent() {
-                let _ = std::fs::remove_dir(program);
-            }
+}
+
+impl Drop for Tidying {
+    fn drop(&mut self) {
+        if let Some(over) = &self.0 {
+            over.store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 }
 
-/// Removes the entries of the part `kind` of `cache` no one used in 30 days, at
-/// most once a day; of `run/` and `test/`, those in each program's directory,
-/// the directories left empty, and the entries of the layout before them,
-/// `<program>-<key>`, which nothing looks up any more.
-fn sweep(cache: &Path, kind: &str, now: std::time::SystemTime) {
-    // A time after `now`, as one this sweep just wrote, is no age.
-    let age = |path: &Path| {
-        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
-        Some(now.duration_since(modified).unwrap_or_default())
+/// The bytes that this user may still write in the disk of `dir`.
+// Their types are each system's own.
+#[allow(clippy::unnecessary_cast)]
+fn room(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut said: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(path.as_ptr(), &mut said) } == 0).then(|| said.f_bavail as u64 * said.f_frsize as u64)
+}
+
+/// `TIDIED` in `cache`, a plain file and no other name of one, as a link there may
+/// lead to a document; `made`, if it is not there or is anything else.
+pub fn tidied_file(cache: &Path, made: bool) -> Option<std::fs::File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let path = cache.join(TIDIED);
+    let open = || {
+        let mut options = std::fs::File::options();
+        // A pipe there waits for no one.
+        options.read(true).write(made).create(made).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        options.open(&path).ok().filter(|file| file.metadata().is_ok_and(|meta| meta.is_file() && meta.nlink() == 1))
     };
-    let stamp = cache.join(kind).join(".swept");
-    if age(&stamp).is_some_and(|age| age < DAY) || std::fs::write(&stamp, b"").is_err() {
-        return;
+    open().or_else(|| {
+        // The name is the cache's: what a link leads to stays.
+        (made && std::fs::remove_file(&path).is_ok()).then(open).flatten()
+    })
+}
+
+/// Whether `cache` was tidied to the end within `TIDY_EACH`, as its file says.
+fn tidied(cache: &Path, now: std::time::SystemTime) -> bool {
+    let said = tidied_file(cache, false).and_then(|file| said_of_late(&file, now));
+    said.and_then(|said| to_remove(&said)).is_some_and(|list| list.names.is_empty())
+}
+
+/// What the file of the cache says, but if it was written `TIDY_EACH` ago.
+fn said_of_late(file: &std::fs::File, now: std::time::SystemTime) -> Option<String> {
+    use std::io::{Read, Seek};
+    let when = file.metadata().and_then(|meta| meta.modified()).ok()?;
+    let late = now.duration_since(when).unwrap_or_default() < TIDY_EACH;
+    let (mut file, mut said) = (file, String::new());
+    file.seek(std::io::SeekFrom::Start(0)).ok()?;
+    (late && file.read_to_string(&mut said).is_ok()).then_some(said)
+}
+
+/// What goes from the cache once its entries were looked at (`look`): a line with
+/// the limit and the time from which the builds are kept, and then the entries, one
+/// a line, those that go first at the end.
+struct Going {
+    head: String,
+    limit: u64,
+    since: std::time::SystemTime,
+    names: String,
+}
+
+impl Going {
+    /// The last of the entries, taken from the list.
+    fn take(&mut self) -> Option<String> {
+        let last = self.names.lines().next_back()?.to_string();
+        let left = self.names.strip_suffix('\n').unwrap_or(&self.names);
+        let left = left.rfind('\n').map_or(0, |end| end + 1);
+        self.names.truncate(left);
+        Some(last)
     }
-    let old = |path: &Path| age(path).is_some_and(|age| age > 30 * DAY);
-    for (name, path) in directories(&cache.join(kind)) {
-        match named(&[kind, &name], true) {
-            Named::Part => {
-                for (build, path) in directories(&path) {
-                    if named(&[kind, &name, &build], true) == Named::Entry && old(&path) {
-                        remove_unused(&path);
-                    }
+}
+
+/// The list that `said`, what the file of the cache says, has.
+fn to_remove(said: &str) -> Option<Going> {
+    let (head, names) = said.split_once('\n')?;
+    let (limit, since) = head.split_once(' ')?;
+    Some(Going {
+        head: format!("{head}\n"),
+        limit: limit.parse().ok()?,
+        since: std::time::UNIX_EPOCH + std::time::Duration::from_nanos(since.parse().ok()?),
+        names: names.to_string(),
+    })
+}
+
+/// Removes from `cache` the entries that no one used in 30 days, and the builds of
+/// `run/`, `test/` and `meta/` that no one used for longest, while they hold more
+/// than `limit` together. The dependencies fetched and the runtime do not count: a
+/// build makes the rest again. One process at a time does it, at most each
+/// `TIDY_EACH`. None where it did not reach the end, as with `stop`, which may come
+/// at any moment, as the end of the process: what it had found is in the file, for
+/// the next to go on from there. Where that cannot be written, as on a disk with no
+/// room, it deletes all the same.
+fn tidy(cache: &Path, now: std::time::SystemTime, limit: u64, stop: &dyn Fn() -> bool) -> Option<()> {
+    use std::os::unix::fs::FileExt;
+    let file = tidied_file(cache, true);
+    // On a file system with no locks two may do it at once: each build goes once.
+    if file.as_ref().is_some_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+        || tidied(cache, now)
+    {
+        return None;
+    }
+    // What another left there, or still deletes.
+    for (_, left) in directories(&cache.join(GONE)).filter(|(name, _)| named(&[GONE, name], true) == Named::Entry) {
+        if stop() {
+            return None;
+        }
+        let _ = std::fs::remove_dir_all(left);
+    }
+    let said = file.as_ref().and_then(|file| said_of_late(file, now));
+    let mut going = match said.as_deref().and_then(to_remove).filter(|going| going.limit == limit) {
+        Some(going) => going,
+        None => {
+            let entries = look(cache, file.as_ref(), said, now, stop)?;
+            let since = kept_since(&entries, limit);
+            let names = entries.iter().filter(|(used, _, name)| goes(name, *used, now, since));
+            let names: String = names.map(|(_, _, name)| format!("{name}\n")).collect();
+            let nanos = since.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+            let head = format!("{limit} {nanos}\n");
+            if let Some(file) = &file {
+                // Whole or nothing: without its first line, written last, it says
+                // nothing.
+                let written = file.set_len(0).and_then(|()| file.write_all_at(names.as_bytes(), head.len() as u64));
+                if written.and_then(|()| file.write_all_at(head.as_bytes(), 0)).is_err() {
+                    let _ = file.set_len(0);
                 }
-                // Empty, it goes; one a build just made a place in stays.
-                let _ = std::fs::remove_dir(&path);
             }
-            Named::Entry if old(&path) || matches!(kind, "run" | "test") => {
-                let _ = std::fs::remove_dir_all(&path);
-            }
-            _ => {}
+            Going { head, limit, since, names }
+        }
+    };
+    let written = |file: &std::fs::File| file.metadata().map_or(0, |meta| meta.len());
+    loop {
+        if !going.names.is_empty() && stop() {
+            return None;
+        }
+        let Some(name) = going.take() else { break };
+        // Not one used since; and an entry of the cache's, wherever the line comes
+        // from: a line that is none is passed over.
+        if let Some(entry) = entry_at(cache, &name)
+            && last_used(&name, &entry, now).is_some_and(|used| goes(&name, used, now, going.since))
+        {
+            remove_unused(cache, &entry);
+        }
+        // Its program's directory, when it was the last: also where who took the build
+        // was cut before this.
+        if let [kind, program, _] = *name.split('/').collect::<Vec<_>>()
+            && named(&[kind, program], true) == Named::Part
+            && is_directory(&cache.join(kind))
+        {
+            let _ = std::fs::remove_dir(cache.join(kind).join(program));
+        }
+        let left = (going.head.len() + going.names.len()) as u64;
+        if let Some(file) = file.as_ref().filter(|file| written(file) > left) {
+            let _ = file.set_len(left);
         }
     }
+    // Also where nothing had to go, or where there was no room to say it before.
+    let file = file?;
+    file.write_all_at(going.head.as_bytes(), 0).ok()?;
+    file.set_len(going.head.len() as u64).ok()?;
+    file.set_modified(now).ok()
+}
+
+/// Whether the entry `name`, last used at `used`, goes: unused for 30 days or, of a
+/// build, since before those that the limit keeps.
+fn goes(name: &str, used: std::time::SystemTime, now: std::time::SystemTime, since: std::time::SystemTime) -> bool {
+    now.duration_since(used).unwrap_or_default() > 30 * DAY || used < since && is_build(name)
+}
+
+/// The path of the entry of `cache` that `name` is, one of `KINDS`: none for a name
+/// that the cache does not give, or for one with a link on its way.
+fn entry_at(cache: &Path, name: &str) -> Option<PathBuf> {
+    let names: Vec<&str> = name.split('/').collect();
+    if named(&names, true) != Named::Entry || !KINDS.contains(names.first()?) {
+        return None;
+    }
+    let mut path = cache.to_path_buf();
+    names
+        .iter()
+        .all(|name| {
+            path.push(name);
+            is_directory(&path)
+        })
+        .then_some(path)
+}
+
+/// An entry of the cache: when it was last used, its bytes where it counts toward
+/// the limit, and its path in the cache.
+type Looked = (std::time::SystemTime, u64, String);
+
+/// What the file of the cache says while the entries are looked at: this, and then a
+/// line for each directory of a kind that was, with the last use and the bytes of
+/// what it holds. A small program is built before all of a large cache is seen.
+const LOOK: &str = "look\n";
+
+/// The entries of `cache` that a build can make again, the last used first; it goes
+/// on from what the file `said`.
+fn look(
+    cache: &Path,
+    file: Option<&std::fs::File>,
+    said: Option<String>,
+    now: std::time::SystemTime,
+    stop: &dyn Fn() -> bool,
+) -> Option<Vec<Looked>> {
+    use std::os::unix::fs::FileExt;
+    let mut said = said.filter(|said| said.starts_with(LOOK)).unwrap_or_default();
+    // Not a line cut short.
+    said.truncate(said.rfind('\n').map_or(0, |end| end + 1));
+    // The file while it can be written: with no room on the disk, the entries are
+    // looked at all the same.
+    let mut file = file.filter(|file| file.set_len(said.len() as u64).is_ok());
+    let mut end = said.len() as u64;
+    let mut write = |line: &str| {
+        file = file.filter(|file| file.write_all_at(line.as_bytes(), end).is_ok());
+        end += line.len() as u64;
+    };
+    if said.is_empty() {
+        write(LOOK);
+        said.push_str(LOOK);
+    }
+    let mut new = String::new();
+    let seen: std::collections::HashSet<&str> = said.lines().filter_map(|line| line.split(' ').next()).collect();
+    for kind in KINDS {
+        for (name, path) in directories(&cache.join(kind)) {
+            let what = named(&[kind, &name], true);
+            let name = format!("{kind}/{name}");
+            if what == Named::Other || seen.contains(name.as_str()) {
+                continue;
+            }
+            if stop() {
+                return None;
+            }
+            let mut line = name.clone();
+            let mut add = |path: &Path, inside: &str| {
+                if let Some(used) = last_used(&format!("{name}{inside}"), path, now) {
+                    let nanos = used.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+                    line.push_str(&format!(" {nanos}:{}:{inside}", if is_build(kind) { size(path) } else { 0 }));
+                }
+            };
+            // Those of a program are a level down, in its directory, which goes once
+            // it is empty; one that a build just made a place in stays.
+            if what == Named::Part {
+                for (build, path) in directories(&path) {
+                    add(&path, &format!("/{build}"));
+                }
+                let _ = std::fs::remove_dir(&path);
+            } else {
+                add(&path, "");
+            }
+            line.push('\n');
+            write(&line);
+            new.push_str(&line);
+        }
+    }
+    let mut entries: Vec<Looked> = Vec::new();
+    for line in said.lines().chain(new.lines()) {
+        let mut parts = line.split(' ');
+        let of = parts.next().unwrap_or_default();
+        entries.extend(parts.filter_map(|part| {
+            let (used, rest) = part.split_once(':')?;
+            let (bytes, name) = rest.split_once(':')?;
+            let used = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(used.parse().ok()?);
+            Some((used, bytes.parse().ok()?, format!("{of}{name}")))
+        }));
+    }
+    entries.sort_unstable_by(|a, b| b.cmp(a));
+    Some(entries)
+}
+
+fn size(path: &Path) -> u64 {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| size(&e.path())).sum()
+        }
+        Ok(meta) => meta.len(),
+        Err(_) => 0,
+    }
+}
+
+/// The last use of the oldest build that is kept while the builds of `entries`,
+/// the last used first, hold `limit` at most: each that was used before goes.
+fn kept_since(entries: &[Looked], limit: u64) -> std::time::SystemTime {
+    let mut total = 0u64;
+    for (used, bytes, _) in entries {
+        total = total.saturating_add(*bytes);
+        if total > limit {
+            // It goes too, and those used at that very moment.
+            return *used + std::time::Duration::from_nanos(1);
+        }
+    }
+    std::time::UNIX_EPOCH
+}
+
+/// The directories of the cache whose entries go when no one uses them.
+const KINDS: [&str; 5] = ["run", "test", "meta", "revision", "compiler"];
+
+/// When the entry `name` of the cache, at `path`, was last used: one of the layout
+/// before programs had a directory, `<program>-<key>`, which nothing looks up,
+/// never. A time of 1970, as of an archive that keeps none, says nothing: its 30
+/// days begin now.
+fn last_used(name: &str, path: &Path, now: std::time::SystemTime) -> Option<std::time::SystemTime> {
+    let names: Vec<&str> = name.split('/').collect();
+    if named(&names, true) != Named::Entry {
+        return None;
+    }
+    if matches!(*names, ["run" | "test", _]) {
+        return Some(std::time::UNIX_EPOCH);
+    }
+    let used = std::fs::symlink_metadata(path).and_then(|meta| meta.modified()).ok()?;
+    if used >= std::time::UNIX_EPOCH + DAY {
+        return Some(used);
+    }
+    let _ = std::fs::File::open(path).and_then(|dir| dir.set_modified(now));
+    Some(now)
+}
+
+/// Whether the entry `name`, or those of a kind of that name, count toward the limit.
+fn is_build(name: &str) -> bool {
+    matches!(name.split('/').next(), Some("run" | "test" | "meta"))
 }
 
 pub struct Analysis {
@@ -1698,6 +2002,7 @@ pub fn revision(path: &Path, reference: &str) -> Result<(String, PathBuf), Strin
     let within = given.strip_prefix(root.canonicalize().unwrap_or(root.clone())).unwrap_or(Path::new("")).to_path_buf();
     let tree = cache_entry("revision", &commit);
     if !tree.join(".complete").is_file() {
+        let _tidying = Tidying::start();
         let _ = std::fs::remove_dir_all(&tree);
         std::fs::create_dir_all(&tree).map_err(|e| format!("cannot create {}: {e}", tree.display()))?;
         let mut archive = Command::new("git")
@@ -3909,14 +4214,16 @@ pub enum Named {
 
 /// The directories of the cache that hold entries. What each word in braces is,
 /// `like` says.
-const PARTS: [&str; 2] = [
+const PARTS: [&str; 3] = [
+    GONE,
     "{run|test|meta|revision|compiler|runtime|runtime-builds|deps|git|dumps|live|plugins|sources|series}",
     "{run|test}/{hash}",
 ];
 
 /// The directories that the cache makes and that go whole, with those of older
 /// versions and those being written.
-const DIRECTORIES: [&str; 15] = [
+const DIRECTORIES: [&str; 16] = [
+    ".gone/{n}-{n}",
     "compiler-target",
     "std-{n}.{n}.{n}-dev",
     "{run|test}/{hash}/{hash}",
@@ -3936,7 +4243,8 @@ const DIRECTORIES: [&str; 15] = [
 ];
 
 /// The files that it makes, as `DIRECTORIES`.
-const FILES: [&str; 24] = [
+const FILES: [&str; 25] = [
+    TIDIED,
     ".bounded",
     "{run|test|meta|revision|compiler}/.swept",
     "compiler-baseline-{n}.json",
@@ -4569,40 +4877,69 @@ mod tests {
         format!("{n:016x}")
     }
 
+    /// A cache with these entries, each unused for its days and with a file of 1,000
+    /// bytes.
+    fn cache_of(name: &str, now: SystemTime, entries: &[(&str, u64)]) -> std::path::PathBuf {
+        let cache = std::env::temp_dir().join(format!("tondo-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::create_dir_all(&cache).unwrap();
+        for (name, days) in entries {
+            std::fs::create_dir_all(cache.join(name)).unwrap();
+            std::fs::write(cache.join(name).join("built"), [0u8; 1000]).unwrap();
+            used(&cache.join(name), now, *days);
+        }
+        cache
+    }
+
+    fn used(path: &std::path::Path, now: SystemTime, days: u64) {
+        let file = std::fs::File::open(path).unwrap();
+        file.set_modified(now - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
+    }
+
+    /// The path in the cache of the build `build` of the program `program`.
+    fn build(kind: &str, program: u32, build: u32) -> String {
+        format!("{kind}/{}/{}", hash(program), hash(build))
+    }
+
+    const NO_LIMIT: u64 = u64::MAX;
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// What no one used in 30 days goes, of every kind, with the directories left
+    /// empty and the entries of the layout before programs had one; and what has no
+    /// name of the cache's stays. Once a day at most.
     #[test]
-    fn sweeps_entries_unused_for_30_days() {
-        let cache = std::env::temp_dir().join(format!("tondo-sweep-{}", std::process::id()));
+    fn tidies_what_no_one_used_in_30_days() {
         let now = SystemTime::now();
-        let entry = |name: &str, days: u64| {
-            let path = cache.join(name);
-            std::fs::create_dir_all(&path).unwrap();
-            std::fs::File::open(&path).unwrap().set_modified(now - Duration::from_secs(days * 86400)).unwrap();
-            path
-        };
-        let [old, recent] = [(1, 31), (2, 29)].map(|(n, days)| entry(&format!("meta/{}", hash(n)), days));
-        let notes = entry("meta/notes", 31);
-        super::sweep(&cache, "meta", now);
-        assert!(!old.exists() && recent.exists() && notes.exists());
-        // Once a day at most.
-        std::fs::File::open(&recent).unwrap().set_modified(now - Duration::from_secs(40 * 86400)).unwrap();
-        super::sweep(&cache, "meta", now);
-        assert!(recent.exists());
-        // By programs: their old builds, the directories left empty and the
-        // entries of the layout before them, and nothing of another name.
-        let ours = [(1, 1, 31), (1, 2, 1), (2, 1, 31)];
-        let [old, recent, alone] =
-            ours.map(|(program, key, days)| entry(&format!("run/{}/{}", hash(program), hash(key)), days));
-        let before = entry(&format!("run/{}-{}", hash(3), hash(4)), 1);
-        let others = ["run/a/old", "run/c0-d1", &format!("run/{}/old", hash(1)), &format!("run/{}-old", hash(1))]
-            .map(|name| entry(name, 31));
-        // Nor what a link leads to.
-        let elsewhere = entry(&format!("elsewhere/{}", hash(5)), 31);
-        std::os::unix::fs::symlink(cache.join("elsewhere"), cache.join("run").join(hash(6))).unwrap();
-        std::os::unix::fs::symlink(cache.join("elsewhere"), cache.join("test")).unwrap();
-        super::sweep(&cache, "test", now);
-        super::sweep(&cache, "run", now);
-        assert!(!old.exists() && recent.exists() && !alone.parent().unwrap().exists() && !before.exists());
-        assert!(others.iter().all(|path| path.exists()) && elsewhere.exists());
+        let old = [
+            build("run", 1, 1),
+            build("test", 2, 1),
+            format!("run/{}-{}", hash(3), hash(4)),
+            format!("meta/{}", hash(1)),
+            format!("revision/{COMMIT}"),
+            format!("compiler/{COMMIT}"),
+        ];
+        let kept = [build("run", 1, 2), format!("meta/{}", hash(2))];
+        let others = [
+            "run/suite/old".to_string(),
+            "run/a-b".to_string(),
+            format!("run/{}/old", hash(1)),
+            "meta/notes".to_string(),
+            "revision/r1".to_string(),
+            format!("deps/git-{COMMIT}"),
+        ];
+        let mut entries: Vec<(&str, u64)> = old.iter().chain(&others).map(|name| (name.as_str(), 31)).collect();
+        entries.extend(kept.iter().map(|name| (name.as_str(), 29)));
+        let cache = cache_of("tidy", now, &entries);
+        assert_eq!(super::tidy(&cache, now, NO_LIMIT, &|| false), Some(()));
+        assert!(old.iter().all(|name| !cache.join(name).exists()) && !cache.join("test").join(hash(2)).exists());
+        assert!(kept.iter().chain(&others).all(|name| cache.join(name).exists()));
+        let again = cache.join(&kept[1]);
+        used(&again, now, 40);
+        assert_eq!(super::tidy(&cache, now, NO_LIMIT, &|| false), None);
+        assert!(again.exists());
+        used(&cache.join(super::TIDIED), now, 2);
+        assert_eq!(super::tidy(&cache, now, NO_LIMIT, &|| false), Some(()));
+        assert!(!again.exists());
         std::fs::remove_dir_all(&cache).unwrap();
     }
 
@@ -4735,10 +5072,11 @@ mod tests {
         let tries = std::cell::Cell::new(0);
         let made = |fails: usize, why: std::io::ErrorKind| {
             tries.set(0);
-            super::made(&entry, |entry| {
+            let make = |entry: &std::path::Path| {
                 tries.set(tries.get() + 1);
                 if tries.get() <= fails { Err(why.into()) } else { std::fs::create_dir_all(entry) }
-            })
+            };
+            super::made(&entry, make, super::hold)
         };
         for why in [NotFound, AlreadyExists, InvalidInput] {
             assert_eq!((made(1, why), tries.get()), (Ok(()), 2));
@@ -4750,6 +5088,31 @@ mod tests {
         }
         assert!(made(1, PermissionDenied).is_err() && tries.get() == 1);
         std::fs::remove_dir_all(&program).unwrap();
+    }
+
+    /// A pass that finds a program's directory empty, as a build is about to make its own
+    /// there, takes it; the build makes both again, and goes on.
+    #[test]
+    fn a_build_is_made_though_a_pass_takes_its_programs_directory() {
+        let now = SystemTime::now();
+        let cache = cache_of("filled", now, &[]);
+        let entry = cache.join(build("run", 1, 1));
+        let program = entry.parent().unwrap();
+        let turns = std::cell::Cell::new(0);
+        // As `create_dir_all`, with a whole pass between its two directories.
+        let make = |entry: &std::path::Path| {
+            std::fs::create_dir_all(program)?;
+            turns.set(turns.get() + 1);
+            if turns.get() == 1 {
+                assert_eq!(super::tidy(&cache, now, NO_LIMIT, &|| false), Some(()));
+                assert!(!program.exists());
+            }
+            std::fs::create_dir(entry)
+        };
+        let held = super::made(&entry, make, super::locked).unwrap();
+        assert!(turns.get() == 2 && entry.is_dir());
+        drop(held);
+        std::fs::remove_dir_all(&cache).unwrap();
     }
 
     /// What another user puts at the name of one meanwhile keeps nobody waiting.
@@ -4839,6 +5202,128 @@ mod tests {
         assert_eq!(found, allowed, "write in what `driver::temporary` gives");
     }
 
+    /// A directory of 1970, as an archive with no times leaves, says nothing of when
+    /// it was used: the builds of a program are asked about one by one, and the 30
+    /// days of one begin when it is seen.
+    #[test]
+    fn a_time_of_1970_is_not_known() {
+        let now = SystemTime::now();
+        let [held, unknown, old] = [1, 2, 3].map(|n| build("run", 1, n));
+        let cache = cache_of("epoch", now, &[(&held, 0), (&unknown, 0), (&old, 31)]);
+        let lock = super::make_entry_locked(&cache.join(&held)).unwrap();
+        for dir in [cache.join("run").join(hash(1)), cache.join(&unknown), cache.join(&held)] {
+            std::fs::File::open(dir).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        }
+        assert_eq!(super::tidy(&cache, now, NO_LIMIT, &|| false), Some(()));
+        assert!(cache.join(&held).join("built").exists() && cache.join(&unknown).join("built").exists());
+        assert!(!cache.join(&old).exists());
+        let seen = std::fs::metadata(cache.join(&unknown)).unwrap().modified().unwrap();
+        assert!(seen > now - Duration::from_secs(60));
+        // Past the limit, what is not held goes, and what is held does not.
+        used(&cache.join(super::TIDIED), now, 2);
+        assert_eq!(super::tidy(&cache, now, 0, &|| false), Some(()));
+        assert!(cache.join(&held).join("built").exists() && !cache.join(&unknown).exists());
+        drop(lock);
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    /// Where `.gone` cannot be a directory of the cache's, or the file cannot be
+    /// written, what has to go does all the same.
+    #[test]
+    fn tidies_where_its_own_files_cannot_be() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let now = SystemTime::now();
+        let old = build("run", 1, 1);
+        let outside = cache_of("own-outside", now, &[("kept", 0)]);
+        let document = outside.join("document");
+        std::fs::write(&document, "precious").unwrap();
+        type Spoil<'a> = (&'a str, &'a dyn Fn(&std::path::Path));
+        let spoils: [Spoil; 8] = [
+            ("gone-file", &|cache| std::fs::write(cache.join(super::GONE), "").unwrap()),
+            ("gone-link", &|cache| symlink(&outside, cache.join(super::GONE)).unwrap()),
+            ("gone-shut", &|cache| {
+                std::fs::create_dir(cache.join(super::GONE)).unwrap();
+                std::fs::set_permissions(cache.join(super::GONE), std::fs::Permissions::from_mode(0o500)).unwrap();
+            }),
+            ("tidied-link", &|cache| symlink(&document, cache.join(super::TIDIED)).unwrap()),
+            ("tidied-name", &|cache| std::fs::hard_link(&document, cache.join(super::TIDIED)).unwrap()),
+            ("tidied-dir", &|cache| std::fs::create_dir(cache.join(super::TIDIED)).unwrap()),
+            ("tidied-pipe", &|cache| {
+                let path = std::ffi::CString::new(cache.join(super::TIDIED).to_str().unwrap()).unwrap();
+                assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+            }),
+            // As with no room on the disk: the directory takes no new file.
+            ("tidied-shut", &|cache| {
+                std::fs::create_dir(cache.join(super::GONE)).unwrap();
+                std::fs::set_permissions(cache, std::fs::Permissions::from_mode(0o500)).unwrap();
+            }),
+        ];
+        for (name, spoil) in spoils {
+            let cache = cache_of(name, now, &[(&old, 31)]);
+            spoil(&cache);
+            assert!(!super::tidied(&cache, now), "{name}");
+            super::tidy(&cache, now, NO_LIMIT, &|| false);
+            assert!(!cache.join(&old).exists(), "{name}");
+            // What is not a file of its own is taken away for one that is.
+            let made = ["tidied-link", "tidied-name", "tidied-pipe"].contains(&name);
+            assert!(!made || super::tidied(&cache, now), "{name}");
+            assert_eq!(std::fs::read_to_string(&document).unwrap(), "precious", "{name}");
+            assert!(outside.join("kept/built").exists(), "{name}");
+            for shut in [cache.clone(), cache.join(super::GONE)].iter().filter(|dir| super::is_directory(dir)) {
+                std::fs::set_permissions(shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            std::fs::remove_dir_all(&cache).unwrap();
+        }
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// A list says what goes, but by names of the cache's alone and never through a
+    /// link; a line that is none is passed over, and one cut short is whole.
+    #[test]
+    fn a_list_takes_nothing_that_is_not_the_caches() {
+        use std::os::unix::fs::symlink;
+        let now = SystemTime::now();
+        let [first, last] = [1, 2].map(|n| build("run", n, 1));
+        let outside = cache_of("list-outside", now, &[(&hash(5), 90), ("keep", 90)]);
+        let out = outside.display();
+        let (name, through) = (outside.file_name().unwrap().to_str().unwrap(), format!("run/{}/{}", hash(9), hash(5)));
+        for (lines, rest) in [
+            (vec![through.clone(), "run/link/keep".to_string()], ""),
+            (vec![format!("run/../../{name}/keep"), format!("/{out}/keep"), format!("{out}/keep")], ""),
+            (
+                ["run", "run/", "", "deps/x", "runtime", "a\0b", "run//", "run/\r"].map(str::to_string).to_vec(),
+                "\n\n\n",
+            ),
+            (vec![format!("run/{}", hash(1)), format!("run/{}/", hash(1))], ""),
+        ] {
+            let cache = cache_of("list", now, &[(&first, 40), (&last, 40)]);
+            symlink(&outside, cache.join("run").join(hash(9))).unwrap();
+            symlink(&outside, cache.join("run/link")).unwrap();
+            let nanos = now.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+            // With no end of line after the last.
+            let said = format!("0 {nanos}\n{first}\n{}\n{rest}{last}", lines.join("\n"));
+            std::fs::write(cache.join(super::TIDIED), said).unwrap();
+            assert_eq!(super::tidy(&cache, now, 0, &|| false), Some(()), "{lines:?}");
+            assert!(!cache.join(&first).exists() && !cache.join(&last).exists(), "{lines:?}");
+            assert!(outside.join("keep/built").exists() && outside.join(hash(5)).join("built").exists(), "{lines:?}");
+            assert_eq!(std::fs::read_to_string(cache.join(super::TIDIED)).unwrap(), format!("0 {nanos}\n"));
+            std::fs::remove_dir_all(&cache).unwrap();
+        }
+        // What is no list at all is looked at anew.
+        let huge = format!("{0} {0}\n{first}\n", "9".repeat(30));
+        let look = format!("look\nrun/x 1:1:/../../../{name}/keep\n../{name} 1:1:/keep\nrun/..");
+        // Cut before it said when it was used.
+        let cut = format!("look\nrun/{}", hash(1));
+        for said in [huge.as_bytes(), look.as_bytes(), cut.as_bytes(), b"\xff\xfe\n", b"0", b"\n", b""] {
+            let cache = cache_of("list", now, &[(&first, 40), (&last, 40)]);
+            std::fs::write(cache.join(super::TIDIED), said).unwrap();
+            assert_eq!(super::tidy(&cache, now, 0, &|| false), Some(()));
+            assert!(!cache.join(&first).exists() && !cache.join(&last).exists() && outside.join("keep/built").exists());
+            std::fs::remove_dir_all(&cache).unwrap();
+        }
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
     /// Each part of the cache is in `named`, by the sources that write there,
     /// with the names of what they write, and std.acme's directory is not.
     #[test]
@@ -4882,6 +5367,7 @@ mod tests {
         let sha = format!("{commit}{}", &commit[..24]);
         let directories = [
             "compiler-target".to_string(),
+            ".gone/12-0".into(),
             "std-0.1.0-dev".into(),
             format!("run/{h}/{h}"),
             format!("test/{h}-{h}"),
@@ -4899,7 +5385,8 @@ mod tests {
             "series/measuring-12".into(),
         ];
         let files = [
-            ".bounded".to_string(),
+            super::TIDIED.to_string(),
+            ".bounded".into(),
             "meta/.swept".into(),
             "compiler-baseline-12.json".into(),
             format!("runtime/libtondo_runtime-{h}.a"),
@@ -4953,10 +5440,10 @@ mod tests {
                 assert!(all.any(|path| super::like(path, shape)), "{shape}");
             }
         }
-        assert_eq!(what("run", true), Named::Part);
+        assert!(["run", super::GONE].iter().all(|part| what(part, true) == Named::Part));
         assert_eq!(what(&format!("run/{h}"), true), Named::Part);
         // A link, or a file, of the name of a part.
-        assert_eq!(what("run", false), Named::Other);
+        assert!(["run", super::GONE].iter().all(|part| what(part, false) == Named::Other));
         let upper = h.replace('0', "A");
         let others = [
             "acme".to_string(),
@@ -4966,6 +5453,7 @@ mod tests {
             "std-1.2.3".into(),
             format!("series/{sha}.tmp12"),
             "compiler-baseline-2024-report".into(),
+            ".gone/notes".into(),
             "run/suite".into(),
             format!("run/{h}-notes"),
             format!("run/{h}/drafts"),
@@ -4999,8 +5487,8 @@ mod tests {
     #[test]
     fn keeps_the_builds_in_use() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("tondo-held-{}", std::process::id()));
-        let program = dir.join(hash(0));
+        let cache = std::env::temp_dir().join(format!("tondo-held-{}", std::process::id()));
+        let program = cache.join("run").join(hash(0));
         let [held, old, last] = [1, 2, 3].map(hash);
         let now = SystemTime::now();
         super::make_entry(&program.join(&held)).unwrap();
@@ -5010,7 +5498,7 @@ mod tests {
             file.set_modified(now - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
         }
         let left = || [&held, &old, &last].map(|name| program.join(name).exists());
-        super::forget_older(&program);
+        super::forget_older(&cache, &program);
         assert_eq!(left(), [true, false, true]);
         // Another held in its place, it goes as any other.
         assert!(super::hold(&program.join(&last)).is_ok() && super::hold(&program.join(&old)).is_err());
@@ -5019,7 +5507,7 @@ mod tests {
         // program. The cap only bounds a build that never goes.
         let asked = std::time::Instant::now();
         while left() != [false, false, true] && asked.elapsed() < Duration::from_secs(60) {
-            super::forget_older(&program);
+            super::forget_older(&cache, &program);
             // Time is what is under test: until that child runs its program.
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -5030,7 +5518,7 @@ mod tests {
         let made = super::make_entry(&program.join(&last));
         std::fs::set_permissions(program.join(&last), shut(0o700)).unwrap();
         assert_eq!(made.is_ok(), unsafe { libc::geteuid() } == 0, "{made:?}");
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&cache).unwrap();
     }
 
     /// Over the limit, the builds no one used for longest go first, those
@@ -5038,22 +5526,16 @@ mod tests {
     /// with a unit.
     #[test]
     fn bounds_the_builds_by_size() {
-        let cache = std::env::temp_dir().join(format!("tondo-bound-{}", std::process::id()));
         let now = SystemTime::now();
-        let [p, q] = [1, 2].map(hash);
-        let names = [format!("run/{p}/{p}"), format!("run/{p}/{q}"), format!("test/{q}/{p}"), format!("meta/{p}")];
-        for (name, days) in names.iter().map(String::as_str).zip([3, 0, 2, 1]).chain([("run/suite/old", 9)]) {
-            std::fs::create_dir_all(cache.join(name)).unwrap();
-            std::fs::write(cache.join(name).join("built"), [0u8; 1000]).unwrap();
-            let file = std::fs::File::open(cache.join(name)).unwrap();
-            file.set_modified(now - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
-        }
-        super::bound(&cache, now, 2500);
-        let left = names.each_ref().map(|name| cache.join(name).exists());
-        assert_eq!(left, [false, true, false, true]);
-        assert!(!cache.join("test").join(&q).exists() && cache.join("run/suite/old").exists());
+        let names = [build("run", 1, 1), build("run", 1, 2), build("test", 2, 1), format!("meta/{}", hash(1))];
+        let days = [3, 0, 2, 1];
+        let entries: Vec<(&str, u64)> = names.iter().map(String::as_str).zip(days).collect();
+        let cache = cache_of("bound", now, &entries);
+        assert_eq!(super::tidy(&cache, now, 2500, &|| false), Some(()));
+        assert_eq!(names.each_ref().map(|name| cache.join(name).exists()), [false, true, false, true]);
+        assert!(!cache.join("test").join(hash(2)).exists());
         // Once a day at most.
-        super::bound(&cache, now, 0);
+        super::tidy(&cache, now, 0, &|| false);
         assert!(cache.join(&names[1]).exists());
         std::fs::remove_dir_all(&cache).unwrap();
         for (given, bytes) in [("40G", 40u64 << 30), ("500M", 500 << 20), ("2048", 2048), ("1 gb", 1 << 30)] {
@@ -5063,6 +5545,74 @@ mod tests {
         unsafe { std::env::set_var("TONDO_CACHE_LIMIT", "lots") };
         assert_eq!(super::cache_limit(), 10 << 30);
         unsafe { std::env::remove_var("TONDO_CACHE_LIMIT") };
+    }
+
+    /// Cut at any of its steps, the cache is not said to be tidied, and what comes
+    /// next goes on, in the look at what there is as in what goes.
+    #[test]
+    fn a_tidying_cut_short_goes_on() {
+        let now = SystemTime::now();
+        let names: Vec<String> = (0..20).map(|n| build("run", n, 1)).collect();
+        let builds: Vec<(&str, u64)> = names.iter().zip(1..).map(|(name, days)| (name.as_str(), days)).collect();
+        let cache = cache_of("cut", now, &builds);
+        let left = || names.iter().filter(|name| cache.join(name).exists()).count();
+        let step = |steps: usize, limit| {
+            let asked = std::cell::Cell::new(0);
+            let done = super::tidy(&cache, now, limit, &|| asked.replace(asked.get() + 1) >= steps);
+            (done, asked.get())
+        };
+        assert_eq!(step(5, 3500), (None, 6));
+        assert_eq!(left(), 20);
+        // The rest of the look at them, and the first five of those that go.
+        assert_eq!(step(15 + 5, 3500), (None, 15 + 6));
+        let after = left();
+        assert_eq!(after, 15);
+        // One at a time from there, the oldest first.
+        for less in 1..=after - 3 {
+            assert_eq!(step(1, 3500).0.is_some(), less == after - 3);
+            assert_eq!(left(), after - less);
+            assert!(names[..after - less].iter().all(|name| cache.join(name).exists()));
+        }
+        // Cut once it had taken a build, and not its program's directory. One used since
+        // the list was made stays.
+        std::fs::remove_dir_all(cache.join(&names[2])).unwrap();
+        std::fs::File::open(cache.join(&names[0])).unwrap().set_modified(now + Duration::from_secs(1)).unwrap();
+        let nanos = now.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        std::fs::write(cache.join(super::TIDIED), format!("0 {nanos}\n{}\n{}\n", names[0], names[2])).unwrap();
+        assert_eq!(step(9, 0).0, Some(()));
+        assert!(!cache.join("run").join(hash(2)).exists() && left() == 2);
+        // A list made for another limit says nothing of this one.
+        std::fs::write(cache.join(super::TIDIED), format!("3500 0\n{}\n", names[0])).unwrap();
+        assert_eq!(step(9, 0).0, Some(()));
+        assert_eq!(left(), 0);
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    /// Nothing is done beside another that tidies, nor to a build in use; what one
+    /// that ended left halfway goes, and never what a link there leads to.
+    #[test]
+    fn a_tidying_minds_the_others() {
+        let now = SystemTime::now();
+        let [used, old, provider] = [build("run", 1, 1), build("run", 2, 1), format!("meta/{}", hash(1))];
+        let cache = cache_of("others", now, &[(&used, 9), (&provider, 9), (&old, 9), (".gone/7-0", 0)]);
+        let outside = cache_of("others-outside", now, &[("kept", 0)]);
+        std::os::unix::fs::symlink(&outside, cache.join(".gone/link")).unwrap();
+        let other = std::fs::File::create(cache.join(super::TIDIED)).unwrap();
+        other.lock().unwrap();
+        assert_eq!(super::tidy(&cache, now, 0, &|| false), None);
+        assert!(cache.join(&old).exists() && cache.join(".gone/7-0").exists());
+        // Not only closed: a child that another test starts may have a copy.
+        other.unlock().unwrap();
+        let held = [&used, &provider].map(|name| super::make_entry_locked(&cache.join(name)).unwrap());
+        assert_eq!(super::tidy(&cache, now, 0, &|| false), Some(()));
+        assert!(!cache.join("run").join(hash(2)).exists() && cache.join(&used).join("built").exists());
+        assert!(cache.join(&provider).join("built").exists());
+        // Of what is there, only the link, which is not the cache's.
+        let gone: Vec<_> = std::fs::read_dir(cache.join(".gone")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(gone == ["link"] && outside.join("kept/built").exists(), "{gone:?}");
+        drop(held);
+        std::fs::remove_dir_all(&cache).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
     }
 
     /// Threads that write the same file at once, as two analyses extracting

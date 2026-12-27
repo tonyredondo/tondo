@@ -1299,6 +1299,7 @@ fn build_tests(path: &Path, build: &TestBuild) -> Result<Option<(PathBuf, tondo:
         say_again(&dir, build.diagnostics_json);
         return Ok(Some((executable, tree)));
     }
+    let _tidying = driver::Tidying::start();
     driver::set_debug(build.debug || build.live);
     let analysis = driver::analyze_tests(path, build.library)?;
     if build.diagnostics_json {
@@ -3756,6 +3757,7 @@ fn cached_executable(path: &Path, options: &BuildOptions) -> Result<Option<PathB
         tondo::times::cached();
         say_again(&dir, options.shown == Shown::Json);
     } else {
+        let _tidying = driver::Tidying::start();
         driver::set_debug(options.debug || options.live);
         let Some(analysis) = analyze(path, false, options.shown)? else {
             return Ok(None);

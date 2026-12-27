@@ -231,7 +231,17 @@ pub struct Cleaned {
 /// Empties the cache of builds, and with `all` the dependencies fetched too.
 pub fn clean(all: bool) -> Result<Cleaned, String> {
     let mut cleaned = Cleaned::default();
-    empty(&crate::driver::cache()?, &[], all, &mut cleaned)?;
+    // Not beside another command that takes builds out, and that none starts to: the
+    // file stays, for its lock.
+    let cache = crate::driver::cache()?;
+    let tidied = cache.is_dir().then(|| crate::driver::tidied_file(&cache, true)).flatten();
+    if let Some(file) = &tidied
+        && matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+    {
+        eprintln!("waiting for another tondo, which takes old builds out of the cache");
+        let _ = file.lock();
+    }
+    empty(&cache, &[], all, &mut cleaned)?;
     cleaned.left.sort();
     Ok(cleaned)
 }
@@ -242,6 +252,8 @@ fn empty(dir: &Path, inside: &[&str], all: bool, cleaned: &mut Cleaned) -> Resul
     use crate::driver::Named;
     use std::io::ErrorKind::{DirectoryNotEmpty, NotFound, ResourceBusy};
     let cannot = |what: &str, path: &Path, e: std::io::Error| format!("cannot {what} {}: {e}", path.display());
+    // What stays with the rest gone on.
+    let stays = |path: &Path, why: &str| eprintln!("tondo: {} stays, as {why}", path.display());
     let entries = match std::fs::read_dir(dir) {
         Err(e) if e.kind() == NotFound => return Ok(()),
         entries => entries.map_err(|e| cannot("read", dir, e))?,
@@ -250,18 +262,16 @@ fn empty(dir: &Path, inside: &[&str], all: bool, cleaned: &mut Cleaned) -> Resul
         let entry = entry.map_err(|e| cannot("read", dir, e))?;
         let (name, path) = (entry.file_name().to_string_lossy().into_owned(), entry.path());
         let place: Vec<&str> = inside.iter().copied().chain([name.as_str()]).collect();
-        if !all && matches!(*place, ["deps" | "git"]) {
+        let directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let locked = matches!(*place, [crate::driver::TIDIED]) && !directory;
+        if locked || !all && matches!(*place, ["deps" | "git"]) {
             continue;
         }
-        let directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
         match crate::driver::named(&place, directory) {
             Named::Part => {
                 empty(&path, &place, all, cleaned)?;
                 match std::fs::remove_dir(&path) {
-                    // The rest goes on.
-                    Err(e) if e.kind() == ResourceBusy => {
-                        eprintln!("tondo: {} stays, as a disk is mounted there", path.display());
-                    }
+                    Err(e) if e.kind() == ResourceBusy => stays(&path, "a disk is mounted there"),
                     // What it left, or a build wrote meanwhile.
                     Err(e) if !matches!(e.kind(), NotFound | DirectoryNotEmpty) => {
                         return Err(cannot("remove", &path, e));
@@ -273,8 +283,9 @@ fn empty(dir: &Path, inside: &[&str], all: bool, cleaned: &mut Cleaned) -> Resul
                 let bytes = size(&path);
                 match if directory { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) } {
                     Ok(()) => cleaned.freed += bytes,
-                    // A build writes there now, and has it.
-                    Err(e) if matches!(e.kind(), NotFound | DirectoryNotEmpty) => {}
+                    Err(e) if e.kind() == NotFound => {}
+                    Err(e) if e.kind() == DirectoryNotEmpty => stays(&path, "a build writes there now"),
+                    Err(e) if e.kind() == ResourceBusy => stays(&path, "a disk is mounted in it"),
                     Err(e) => return Err(cannot("remove", &path, e)),
                 }
             }
@@ -320,6 +331,7 @@ pub fn listed() -> Result<serde_json::Value, String> {
         "live" => "live builds",
         "plugins" => "built plugins",
         "sources" => "files of builds, from their repositories",
+        crate::driver::GONE => "old builds on their way out",
         "series" => "measures of a series of commits",
         "acme" => "accounts and certificates of std.acme",
         name if name.starts_with("std-") => "the standard library's sources",
@@ -333,7 +345,7 @@ pub fn listed() -> Result<serde_json::Value, String> {
             let directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
             (entry.file_name().to_string_lossy().into_owned(), size(&entry.path()), directory)
         })
-        .filter(|(name, ..)| !name.starts_with('.'))
+        .filter(|(name, ..)| !name.starts_with('.') || name == crate::driver::GONE)
         .collect();
     parts.sort_by_key(|(name, bytes, _)| (std::cmp::Reverse(*bytes), name.clone()));
     let counted = |name: &str| matches!(name, "run" | "test" | "meta");

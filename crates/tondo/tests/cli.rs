@@ -372,13 +372,28 @@ fn manages_projects() {
     assert_eq!((&run["bytes"], &run["counted"], &run["cleaned"]), (&json!(1000), &json!(true), &json!(true)));
     assert_eq!((&listed["builds"], &listed["limit"]), (&json!(1000), &json!(1 << 20)), "{listed}");
     assert!(cache.join("tondo/run/00000000000000aa/00000000000000bb/program").exists());
+    // Those on their way out too, until they are.
+    std::fs::create_dir_all(cache.join("tondo/.gone/7-0")).unwrap();
+    std::fs::write(cache.join("tondo/.gone/7-0/program"), [0u8; 500]).unwrap();
+    let listed = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["clean", "--list", "--json"])
+        .env("XDG_CACHE_HOME", &cache)
+        .output()
+        .unwrap();
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let gone = listed["parts"].as_array().unwrap().iter().find(|p| p["part"] == ".gone").cloned().unwrap_or_default();
+    assert_eq!(
+        (&gone["bytes"], &gone["cleaned"], &listed["total"]),
+        (&json!(500), &json!(true), &json!(1500)),
+        "{listed}"
+    );
     let output = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["clean", "--json"])
         .env("XDG_CACHE_HOME", &cache)
         .output()
         .unwrap();
     let cleaned: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(cleaned["freed"], 1000);
+    assert_eq!(cleaned["freed"], 1500);
     assert!(
         !cache.join("tondo/run").exists()
             && cache.join("tondo/deps/git-0123456789abcdef0123456789abcdef01234567").exists()
@@ -440,10 +455,12 @@ fn a_cache_that_no_whole_path_names_is_the_users_own() {
                 // The builds of the compiler, and the runtime's dump.
                 assert!(kept.join("run").is_dir(), "`{said}`: {stderr}");
                 assert_eq!(std::fs::read_dir(kept.join("dumps")).unwrap().count(), 1, "`{said}`: {stderr}");
-                assert!(!dir.join("tondo/.bounded").exists() && !dir.join("caches/tondo/.bounded").exists());
+                assert!(!dir.join("tondo/.tidied").exists() && !dir.join("caches/tondo/.tidied").exists());
             } else {
                 // All that is there has a name of the cache's.
-                let left: Vec<_> = std::fs::read_dir(&kept).unwrap().map(|entry| entry.unwrap().path()).collect();
+                let mut left: Vec<_> = std::fs::read_dir(&kept).unwrap().map(|entry| entry.unwrap().path()).collect();
+                // But the file that says who tidies it.
+                left.retain(|path| !path.ends_with(".tidied"));
                 assert!(left.is_empty(), "`{said}`: {left:?}");
             }
         }
@@ -541,10 +558,13 @@ fn only_what_the_cache_names_leaves_it() {
         assert!(gone.is_empty(), "{args:?}: {gone:?} went\n{}", String::from_utf8_lossy(&output.stderr));
         output
     };
-    run(&["run", "main.to"]);
-    // A run looks at the builds of programs; the rest goes with `clean`.
-    let left: Vec<_> = [&ours[0], &ours[2]].into_iter().filter(|name| cache.join(name).exists()).collect();
-    assert!(left.is_empty(), "{left:?}");
+    let mut builds = 0;
+    common::until("the old builds gone", || {
+        builds += 1;
+        std::fs::write(dir.join("main.to"), format!("fn main() {{\n    _ = {builds}\n}}\n")).unwrap();
+        run(&["run", "main.to"]);
+        ours.iter().all(|name| !cache.join(name).exists()).then_some(())
+    });
     let cleaned: Value = serde_json::from_slice(&run(&["clean", "--all", "--json"]).stdout).unwrap();
     let left: Vec<_> = ours.iter().filter(|name| cache.join(name).exists()).collect();
     assert!(left.is_empty(), "{left:?}");
@@ -724,14 +744,90 @@ fn the_cache_keeps_a_programs_last_builds() {
     let programs = dirs(&cache.join("tondo/run"));
     assert_eq!(programs.len(), 1, "{programs:?}");
     assert_eq!(dirs(&programs[0]).len(), 2);
-    // An entry of the layout before, which nothing looks up, goes at the
-    // next sweep, a day after the last.
+    // An entry of the layout before, which nothing looks up, goes a day after the
+    // cache was last tidied. A command waits for none of that: the next goes on.
     std::fs::create_dir_all(cache.join("tondo/run/00000000000000aa-00000000000000bb")).unwrap();
-    let swept = std::fs::File::options().write(true).open(cache.join("tondo/run/.swept")).unwrap();
-    swept.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60)).unwrap();
-    run("five");
-    assert!(!cache.join("tondo/run/00000000000000aa-00000000000000bb").exists());
+    let tidied = std::fs::File::options().write(true).open(cache.join("tondo/.tidied")).unwrap();
+    tidied.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60)).unwrap();
+    common::until("the entry gone", || {
+        run("five");
+        (!cache.join("tondo/run/00000000000000aa-00000000000000bb").exists()).then_some(())
+    });
     assert_eq!(dirs(&cache.join("tondo/run")).len(), 1);
+}
+
+/// A cache far over its limit comes down over the builds that follow, short as they
+/// are, each going on where the one before was cut; the runs of a build that is there
+/// neither help nor undo it. No command says a word of it.
+#[test]
+fn short_builds_bring_the_cache_under_its_limit() {
+    let dir = scratch("cli-tidied");
+    let cache = dir.join("cache");
+    let run = |text: &str| {
+        std::fs::write(dir.join("main.to"), format!("import std.console\n\nconsole.println(\"{text}\")\n")).unwrap();
+        let output = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["run", "main.to"])
+            .current_dir(&dir)
+            .env("XDG_CACHE_HOME", &cache)
+            .env("TONDO_CACHE_LIMIT", "100M")
+            .output()
+            .unwrap();
+        let said = [output.stdout, output.stderr].map(|said| String::from_utf8(said).unwrap());
+        assert_eq!(said, [format!("{text}\n"), String::new()]);
+    };
+    let builds = cache.join("tondo/run");
+    run("0");
+    let own = std::fs::read_dir(&builds).unwrap().next().unwrap().unwrap().path();
+    for n in 0..300u64 {
+        let build = builds.join(format!("{n:016x}/{n:016x}"));
+        std::fs::create_dir_all(&build).unwrap();
+        // It takes no room: what counts is how long the file is.
+        std::fs::File::create(build.join("program")).unwrap().set_len(10 << 20).unwrap();
+        let used = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * (n + 1));
+        std::fs::File::open(&build).unwrap().set_modified(used).unwrap();
+    }
+    // A day after the cache was last tidied.
+    let _ = std::fs::remove_file(cache.join("tondo/.tidied"));
+    let mut built = 0;
+    common::until("the cache under its limit", || {
+        built += 1;
+        (0..3).for_each(|_| run(&built.to_string()));
+        (std::fs::read_dir(&builds).unwrap().count() <= 10).then_some(())
+    });
+    assert!(own.exists() && builds.join(format!("{0:016x}/{0:016x}/program", 0)).exists());
+}
+
+/// Where nothing more can be written, as on a disk with no room, the cache is brought
+/// under its limit all the same: it is what gives that room back.
+#[test]
+fn a_disk_with_no_room_gets_it_from_the_cache() {
+    let dir = scratch("cli-tidied-full");
+    let cache = dir.join("cache");
+    let run = |text: &str, before: &str| {
+        std::fs::write(dir.join("main.to"), format!("import std.console\n\nconsole.println(\"{text}\")\n")).unwrap();
+        // `sh` leaves the limit, and the signal of a write past it, to `tondo`.
+        let mut command = common::command("sh");
+        command.args(["-c", &format!("{before} exec \"$0\" run main.to"), env!("CARGO_BIN_EXE_tondo")]);
+        let command = command.current_dir(&dir).env("XDG_CACHE_HOME", &cache).env("TONDO_CACHE_LIMIT", "1M");
+        command.output().unwrap()
+    };
+    assert_eq!(run("0", "").stdout, b"0\n");
+    let old: Vec<PathBuf> = (0..6).map(|n| cache.join(format!("tondo/run/{n:016x}/{n:016x}"))).collect();
+    for (build, n) in old.iter().zip(1u64..) {
+        std::fs::create_dir_all(build).unwrap();
+        std::fs::write(build.join("program"), vec![0; 1 << 20]).unwrap();
+        let used = std::time::SystemTime::now() - std::time::Duration::from_secs(3600 * n);
+        std::fs::File::open(build).unwrap().set_modified(used).unwrap();
+    }
+    let _ = std::fs::remove_file(cache.join("tondo/.tidied"));
+    let mut builds = 0;
+    common::until("the old builds gone", || {
+        builds += 1;
+        let ran = run(&builds.to_string(), "trap '' XFSZ; ulimit -f 0;");
+        assert!(!ran.status.success(), "it wrote its build: {}", String::from_utf8_lossy(&ran.stdout));
+        old.iter().all(|build| !build.exists()).then_some(())
+    });
+    assert_eq!(run("last", "").stdout, b"last\n");
 }
 
 /// A build taken from the cache says again what its diagnostics said when

@@ -1052,6 +1052,8 @@ fn build(program: &PackageFile, entry: Entry) -> Result<PathBuf, String> {
     if executable.is_file() {
         return Ok(executable);
     }
+    let _tidying = crate::driver::Tidying::start();
+    let _held = crate::driver::make_entry_locked(&dir)?;
     // Each build in a directory of its own, as two analyses of one
     // `tondo check` may build the same program at once, and the executable
     // into place by a rename.

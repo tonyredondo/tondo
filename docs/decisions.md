@@ -23219,3 +23219,64 @@ takes an empty directory that is there, whoever made it.
 Refused: the directory of the tools' sockets, `tondo-<uid>`. The tools and the program
 find it by its name, so there is one name, and another user who has it takes the
 sockets away; a build would stop with them.
+
+## The cache is tidied beside a build, and goes on where it was cut
+
+The builds that go once a day (30 days unused, or the least used past the limit)
+were found and deleted by whichever command came first, which had written the day's
+mark before it began. A test's timeout ended that one, and nobody looked for a day:
+`run/` came to 109 GB under a limit of 10. A `tondo run` that did reach the end
+waited minutes for it, with nothing said.
+
+- **A thread beside a build does it, and nothing waits for it**: it is cut when the
+  program takes the process, when the tests begin, or as the command ends. The cache
+  grows by builds alone, and each adds one entry while the thread removes many: a
+  build of a small program, of some 80 ms, took out from hundreds to two thousand on
+  a RAM disk, and twelve of them brought 15,000 under the limit.
+- **A command that finds its build in the cache does none of it**: it gives its
+  process to the program 0.4 ms after a thread could begin, and 400 of them deleted
+  nothing.
+- **What it sees is written as it sees it**, in `.tidied`: a line for each program's
+  builds, and once all were seen the list of those that go, the first at the end of
+  the file, which gets shorter with each. The next build goes on from there: the
+  look at 15,000 took more than three. Each is asked about when it goes: one used
+  since stays. The day counts from when none is left.
+- **One at a time**, by a lock on that file, which ends with its process whatever
+  ends it. `tondo clean` takes the same one, and waits for it.
+- **A build leaves its place whole**, renamed into `.gone` and deleted there, so that
+  a cut leaves no half of one where a command looks. What is left there goes first
+  the next time, and a link in that place is not followed.
+- **The build of a `derive` or a generator is held while it is written**, as those of
+  programs were: it had no lock, and the limit could take it.
+- **Deleting comes before its records.** Where `.tidied` cannot be written, as on a
+  disk with no room, the list is kept in memory; where `.gone` cannot be a directory,
+  a build is deleted in its place. And a build waits for the pass where the disk has
+  less than 256 MB: it may need what the pass gives back.
+- **What `.tidied` says is believed only as names.** It is opened as a plain file and
+  through no link, and an entry goes only by a name that the cache gives, with no link
+  on its way. Any other line is passed over.
+- **A time of 1970 is not known, and not old**: the 30 days of such a build begin when
+  it is seen. An archive with no times left them so, and each build of a program is
+  asked about, never their directory as one.
+
+Nothing is said of any of this: it is no failure of the command. A `tondo` from before
+keeps marks of its own, which this one does not believe, and neither takes a build that
+another writes or looks up. **The build of a program that runs may go**, as before: the
+lock ends when `tondo` gives its process to the program, as a file open for it would be
+one that the program did not open. The program goes on, and so do the tools on it.
+
+Left as they are: the program of a `derive` or a generator that was in the cache is not
+held between the look and its start, so that a pass in that moment makes the command
+fail, and the next builds it; and two shells with another `TONDO_CACHE_LIMIT` each
+begin the look again, while there is something to delete.
+
+Given up: where only programs that are built already run, a cache over its limit
+stays over it, and what no one used in 30 days stays, until something is built.
+
+Refused:
+
+- **To have a cached command wait for some of it**, ten milliseconds while there is
+  something to delete. It would get there, but no command waits for the deleting: a
+  cached run is the commonest, and is over in less.
+- **A process of its own** that outlives the command. It would end in one go, and be a
+  `tondo` that nobody started, which a container or a job of CI ends or waits for.
