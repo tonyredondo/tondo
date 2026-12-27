@@ -9159,7 +9159,10 @@ static void takes(int number, siginfo_t *info, void *context) {
     int error = errno;
     char byte = '?';
     if (read(ends[0], &byte, 1) == 1) came = byte;
-    from_here = info->si_pid == getpid();
+    // Its own is in place meanwhile.
+    struct sigaction now;
+    sigaction(number, 0, &now);
+    from_here = info->si_pid == getpid() && now.sa_sigaction == takes;
 #ifdef __linux__
     value = info->si_value.sival_int;
 #endif

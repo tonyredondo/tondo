@@ -1921,14 +1921,13 @@ fn outside(real: impl FnOnce() -> c_int) -> c_int {
 /// is here too, and its handler runs now. Of another nothing says which it was: the replay
 /// ends, if C has a handler that it may have run.
 fn interrupted(name: &str, mask: *const libc::sigset_t) {
-    let none = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     #[cfg(target_os = "linux")]
     let came = || {
         unsafe extern "C" {
             #[link_name = "tondo_real_syscall"]
             fn real(number: c_long, ...) -> c_long;
         }
-        let mut none = none;
+        let mut none = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         unsafe {
             real(libc::SYS_ppoll, std::ptr::null::<libc::pollfd>(), 0usize, &raw mut none, mask, OF_SIGNALS) == -1
         }
@@ -1947,9 +1946,12 @@ fn interrupted(name: &str, mask: *const libc::sigset_t) {
             ) -> c_int;
         }
         let no = std::ptr::null_mut();
-        unsafe { real(0, no, no, no, &none, mask) == -1 }
+        // The system looks for no signal in a wait whose time is over as it begins. One
+        // that is there ends this at once, and with none the replay ends.
+        let most = libc::timespec { tv_sec: 1, tv_nsec: 0 };
+        unsafe { real(0, no, no, no, &most, mask) == -1 }
     };
-    if (mask.is_null() || !came()) && inside(|| (1..32).any(crate::signals::by_c)) {
+    if inside(|| (1..32).any(crate::signals::by_c)) && (mask.is_null() || !came()) {
         ended(&format!("a signal ended a wait of the program's by `{name}`, and a recording does not have which"));
     }
     unsafe { *errno() = libc::EINTR };
@@ -2228,10 +2230,45 @@ fn comes(pid: libc::pid_t, signal: c_int, value: Option<*mut c_void>) {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = (pid, value);
+        let _ = value;
+        if here() == Here::Replay {
+            inside(|| relayed(pid, signal));
+        }
         unsafe { libc::raise(signal) };
     }
     unsafe { *errno() = error };
+}
+
+/// What `relays` is to do for each signal: C's own action, and who sent it in the run.
+/// None is let go of, as another thread may take one meanwhile.
+#[cfg(target_os = "macos")]
+static RELAYED: [std::sync::atomic::AtomicPtr<(libc::sigaction, libc::pid_t)>; 32] =
+    [const { std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()) }; 32];
+
+/// Has C's handler of `signal` find `pid` as who sends the next one: macOS says that it
+/// is this process, whose number the program has from the run.
+#[cfg(target_os = "macos")]
+fn relayed(pid: libc::pid_t, signal: c_int) {
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigaction(signal, std::ptr::null(), &mut action) };
+    if action.sa_flags & libc::SA_SIGINFO == 0 {
+        return;
+    }
+    RELAYED[signal as usize].store(Box::into_raw(Box::new((action, pid))), Ordering::SeqCst);
+    action.sa_sigaction = relays as *const () as usize;
+    unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) };
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn relays(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
+    let (action, pid) = unsafe { *RELAYED[signal as usize].load(Ordering::SeqCst) };
+    // In place again before the handler runs, which may ask for it or change it. The
+    // system took out one that is for a single signal.
+    if action.sa_flags & libc::SA_RESETHAND == 0 {
+        unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) };
+    }
+    unsafe { (*info).si_pid = pid };
+    unsafe { crate::handlers::call(action.sa_sigaction, signal, info, context) };
 }
 
 weak!("sigwait");

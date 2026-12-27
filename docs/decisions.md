@@ -12662,6 +12662,11 @@ which C has not. So a signal to the program's whole group, or one that the threa
 back, is sent as C asks, and the replay ends at it, by name. `raise` needs nothing, as
 the replay makes it again; only the `si_pid` that its handler finds is of the replay.
 
+macOS has no call that sends a signal with a `siginfo_t`: `raise` gives the handler the
+number of the process, right in the run and another's in the replay, where `getpid` gives
+that of the run. The replay puts a handler of its own there for that one signal, which
+gives C its own back and calls it with the number of the run.
+
 ## What C waits for is recorded where it is of the world
 
 `select`, `ppoll`, `preadv2`, `sigwait`, `getgroups`, `clock` or `arc4random` were made
@@ -12676,7 +12681,8 @@ run did not have. A replayed `sigwait` takes the signal too where the replay sen
 again, as `raise` and a timer of the program's do, or it would end the program once let
 in. Where a signal ended a wait on descriptors, the replay lets in what the mask of the
 wait let in, and runs its handler there; it ends, with words, where that signal is not
-there and C has a handler that may have run.
+there and C has a handler that may have run. macOS looks for no signal in a wait of no
+time, so the replay gives it a second there, which one that is there ends at once.
 
 A loop of `usleep` until a signal from outside, as `SIGCHLD`, has no end in a replay,
 which starts no child. Nothing tells it from a loop of so many turns, or until a thread
