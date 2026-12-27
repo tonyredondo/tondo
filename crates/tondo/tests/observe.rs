@@ -9583,8 +9583,8 @@ void waits(void) {
     app.env("TONDO_RT_REPLAY", dir.join("calls")).env("TONDO_DUMP", "off").current_dir(&dir);
     app.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(std::fs::File::create(&said).unwrap());
     let app = common::Started::new(app.spawn().unwrap());
-    let line = "tondo: the replay has waited 30 s in `usleep` with nothing of the recording used: a signal that came \
-                to the run from outside, as `SIGCHLD` as a child ends, does not come in a replay\n";
+    let line = "tondo: the replay has waited over 30 s in `usleep` with nothing of the recording used: a signal \
+                that came to the run from outside, as `SIGCHLD` as a child ends, does not come in a replay\n";
     // Time is what is under test: the replay says it after 30 seconds.
     common::until("the replay to say what it waits for", || {
         std::fs::read_to_string(&said).unwrap().ends_with('\n').then_some(())

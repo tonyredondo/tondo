@@ -1893,8 +1893,8 @@ fn waits_again(name: &str) {
         let handles = || (1..32).any(|signal| signal != libc::SIGPROF && crate::signals::by_c(signal));
         if so_far >= STUCK && handles() && !SAID.swap(true, Ordering::Relaxed) {
             let said = format!(
-                "tondo: the replay has waited {} s in `{name}` with nothing of the recording used: a signal that came \
-                 to the run from outside, as `SIGCHLD` as a child ends, does not come in a replay\n",
+                "tondo: the replay has waited over {} s in `{name}` with nothing of the recording used: a signal \
+                 that came to the run from outside, as `SIGCHLD` as a child ends, does not come in a replay\n",
                 STUCK.as_secs()
             );
             unsafe { libc::write(2, said.as_ptr().cast(), said.len()) };
