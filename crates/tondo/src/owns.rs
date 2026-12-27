@@ -631,7 +631,7 @@ impl Walk<'_> {
         let new = state.new_id();
         let mine = match &loc.root {
             Root::Local(_) => {
-                state.add(id, -1);
+                self.spend(state, &Node::Object(id), "copies to write")?;
                 self.info(info.ty, 1, Vec::new(), false)
             }
             Root::In(holder, _) => {
@@ -867,15 +867,24 @@ impl Walk<'_> {
         let node = self.borrow(state, operand)?;
         self.full(state, &node, "gives")?;
         if !counted {
-            for id in objects(&node) {
-                state.add(id, -1);
-                let info = &state.ids[&id];
-                if !info.loose && info.count < 0 {
-                    return Err(Stop::Refused(format!("gives {}, which it does not own", self.tell(state, id))));
-                }
-            }
+            self.spend(state, &node, "gives")?;
         }
         Ok(node)
+    }
+
+    /// Takes a count that the frame has of what it gives, lets go of or writes
+    /// over. All that uses one up does it here, where one that is not there is
+    /// refused: who got it may let go of the value, and a retain after comes
+    /// too late. Only what is stored may be counted after, in `put_in`.
+    fn spend(&self, state: &mut State, node: &Node, what: &str) -> Go<()> {
+        for id in objects(node) {
+            state.add(id, -1);
+            let info = &state.ids[&id];
+            if !info.loose && info.count < 0 {
+                return Err(Stop::Refused(format!("{what} {}, which it does not own", self.tell(state, id))));
+            }
+        }
+        Ok(())
     }
 
     /// What comes out of a value may live where something in it does.
@@ -969,7 +978,7 @@ impl Walk<'_> {
         if let Root::In(holder, _) = &loc.root {
             self.out_of(state, *holder, &old);
         }
-        objects(&old).into_iter().for_each(|id| state.add(id, -1));
+        self.spend(state, &old, "writes over")?;
         let holds = objects(&old).iter().any(|id| state.ids.get(id).is_some_and(|info| info.holds));
         let new = match self.types.needs_drop(loc.ty) {
             true => self.object(state, Info { holds, ..self.info(loc.ty, 1, Vec::new(), false) }),
@@ -1158,7 +1167,7 @@ impl Walk<'_> {
                     self.alive(&state, &node, "returns")?;
                     self.full(&state, &node, "returns")?;
                     let given = objects(&node);
-                    given.iter().for_each(|&id| state.add(id, -1));
+                    self.spend(&mut state, &node, "copies out")?;
                     if given.is_empty() { node } else { self.fresh(&mut state, ty, 1, Vec::new()) }
                 }
             },
@@ -1206,7 +1215,7 @@ impl Walk<'_> {
                             let node = self.borrow(&mut state, &Operand::Copy(taken.clone()))?;
                             let loc = self.resolve(&mut state, taken, false)?;
                             self.assign(&mut state, &loc, Node::Zero(false));
-                            objects(&node).into_iter().for_each(|id| state.add(id, -1));
+                            self.spend(&mut state, &node, "appends to")?;
                         }
                     }
                 }
@@ -1496,7 +1505,7 @@ impl Walk<'_> {
                     let node = self.operand(&mut state, &case.operands[1])?;
                     let loc = self.resolve(&mut state, sent, true)?;
                     self.assign(&mut state, &loc, Node::Zero(false));
-                    objects(&node).into_iter().for_each(|id| state.add(id, -1));
+                    self.spend(&mut state, &node, "gives")?;
                 }
                 let node = self.fresh(&mut state, self.body.locals[case.out.0 as usize], 1, Vec::new());
                 state.env[case.out.0 as usize] = node;
@@ -1572,16 +1581,9 @@ impl Walk<'_> {
                     if !state.alive(id) {
                         return Err(Stop::Refused(format!("lets go twice of {}", self.tell(&state, id))));
                     }
-                    state.add(id, -1);
                     // The count of another value goes with that one, which
                     // may have more holders than this way has met.
-                    let info = &state.ids[&id];
-                    if !info.loose && info.count < 0 {
-                        return Err(Stop::Refused(format!(
-                            "lets go of {}, which it does not own",
-                            self.tell(&state, id)
-                        )));
-                    }
+                    self.spend(&mut state, &Node::Object(id), "lets go of")?;
                 }
             }
             Statement::Clear(local) => state.env[local.0 as usize] = Node::Zero(true),
@@ -1750,13 +1752,13 @@ impl Walk<'_> {
         self.alive(&state, &node, "returns")?;
         self.full(&state, &node, "returns")?;
         self.outlives(&state, &node, "returns")?;
-        objects(&node).into_iter().for_each(|id| state.add(id, -1));
+        self.spend(&mut state, &node, "gives away")?;
         for (index, &param) in self.body.params.iter().enumerate() {
             if self.lent_param(index) {
                 let node = state.env[param.0 as usize].clone();
                 self.alive(&state, &node, "gives back")?;
                 self.outlives(&state, &node, "gives back")?;
-                objects(&node).into_iter().for_each(|id| state.add(id, -1));
+                self.spend(&mut state, &node, "gives back")?;
             }
         }
         if let Some(lost) = state.lost {

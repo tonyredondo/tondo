@@ -24355,7 +24355,10 @@ value or a region. It refuses a body that
    one may have more holders, which would have what is gone. The lowering lets go of what
    was there once something else is, and no body of the 1,169 programs of the cases lets
    go of it in place. A copy that is stored before it is counted, as the sort of the
-   library does, is counted before anything else goes on;
+   library does, is counted before anything else goes on. Only a store may owe a count
+   so. What uses one up, a gift, a release, a write over what was there or the copy that
+   a write makes of a shared collection, takes it in one place, `Walk::spend`, which
+   refuses at once;
 2. copies, reads, counts or gives a value whose last holder is gone, or uses what it
    gave away;
 3. returns, or leaves by a panic or a cancel, and still holds a value, or loses one at
