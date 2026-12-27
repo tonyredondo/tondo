@@ -1038,6 +1038,7 @@ fn starts(task: &mut Task, place: Place) {
     if task.unwinding.is_none()
         && let Some(reason) = told.or_else(|| task.panic_stops_at(place))
     {
+        task.put_off = 0;
         unwinds_for(task, reason);
     }
 }
@@ -1122,6 +1123,21 @@ pub(crate) fn cleaning_up() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_unwinding_own() -> u8 {
     task().map_or(0, |task| u8::from(task.unwinding.is_some()))
+}
+
+/// `tondo_rt_unwinding`, asked after a statement that may have done what a `defer`
+/// registered next undoes, as any of the library: the panic of a task of its
+/// `recover` waits for a later check, but only so long (`Task::hears_late`).
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_unwinding_later() -> u8 {
+    let Some(task) = task() else { return 0 };
+    if !task.recovers.is_empty() {
+        crate::tasks::asks();
+    }
+    if task.unwinding.is_none() && task.hears_late() {
+        starts(task, Place::Other);
+    }
+    u8::from(task.unwinding.is_some())
 }
 
 /// At the start of a frame's cleanups on the way of a panic: the panic
@@ -1356,7 +1372,9 @@ pub extern "C" fn tondo_rt_recover_enter() {
 }
 
 /// The block ends as code does, its tasks done: 1 if one of them ended
-/// with a panic, which waits for the `recover` to stop it.
+/// with a panic, which waits for the `recover` to stop it. That of a task of a
+/// `recover` around it waits for a later check (`Task::hears_late`), as a `defer`
+/// that comes next may close the block's value.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_recover_end() -> u8 {
     let Some(task) = task() else { return 0 };
@@ -1366,7 +1384,9 @@ pub extern "C" fn tondo_rt_recover_end() -> u8 {
             false => unwind_from(task, panic),
         }
     }
-    starts(task, Place::Other);
+    if task.unwinding.is_some() || task.hears_late() {
+        starts(task, Place::Other);
+    }
     match task.unwinding.take() {
         Some(panic) => {
             crate::tasks::attend(false);

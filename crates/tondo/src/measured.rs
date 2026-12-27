@@ -48,7 +48,7 @@ fn measure(statement: &Statement) -> Option<(Local, &Place)> {
 /// the same block, or the one after the check that ends it (15.9).
 fn after(statements: &[Statement], terminator: &Terminator, at: usize) -> Option<Option<BlockId>> {
     let Some(Statement::Assign(asked, rvalue, _)) = statements.get(at + 1) else { return Some(None) };
-    if !matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn) {
+    if !matches!(**rvalue, Rvalue::Unwinding(_)) {
         return Some(None);
     }
     match terminator {

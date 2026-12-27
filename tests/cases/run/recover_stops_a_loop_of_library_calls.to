@@ -1,0 +1,31 @@
+// The panic of a task of a `recover` waits in the library's code, which may be on
+// its way to give what a `defer` of the program closes, but not for ever: a loop
+// that calls nothing but the library hears it after some of its calls (language
+// 15.9).
+import std.console
+import std.json
+import std.time
+
+fn panics() {
+    time.sleep(time.milliseconds(20))
+    panic("another task")
+}
+
+fn main() {
+    let stopped =
+        recover {
+            spawn panics()
+            var good = true
+            for good {
+                good = json.parse("[1]").isOk()
+            }
+        }
+    match stopped {
+        ok(_) => console.println("it ended")
+        err(p) => console.println(p.message)
+    }
+}
+
+// expect-stdout: another task
+// expect-no-replay: a recorded run has one worker, which the loop keeps from the task that panics
+// expect-no-schedule: an order has one worker, which the loop keeps from the task that panics

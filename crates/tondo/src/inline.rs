@@ -566,7 +566,7 @@ fn checked(block: &BlockData) -> Option<BlockId> {
     let [.., Statement::Assign(asked, rvalue, _)] = &block.stmts[..] else { return None };
     match &block.terminator {
         Terminator::Branch(Operand::Copy(condition), unwind, _)
-            if condition == asked && matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn) =>
+            if condition == asked && matches!(**rvalue, Rvalue::Unwinding(_)) =>
         {
             Some(*unwind)
         }
@@ -779,7 +779,7 @@ fn inline_matching<'b>(
                     body.origins.push(Origin::Made(Vec::new(), 0));
                     // The index's own panic, with the parameter's value in hand,
                     // which the call's unwinding does not release.
-                    let own = Box::new(Rvalue::UnwindingOwn);
+                    let own = Box::new(Rvalue::Unwinding(Hears::Own));
                     current.push(Statement::Assign(Place::local(asked), own, Span::default()));
                     checks.push(blocks.len());
                     let next = BlockId(blocks.len() as u32 + 1);
@@ -1400,8 +1400,7 @@ pub(crate) fn visit_rvalue(rvalue: &mut Rvalue, f: &mut impl FnMut(&mut Place)) 
         | Rvalue::Callback(..)
         | Rvalue::Layout(..)
         | Rvalue::Cancelled(_)
-        | Rvalue::Unwinding
-        | Rvalue::UnwindingOwn
+        | Rvalue::Unwinding(_)
         | Rvalue::Restart(_)
         | Rvalue::Transfer(_)
         | Rvalue::OsrPoint => {}
@@ -1413,7 +1412,7 @@ pub(crate) fn visit_rvalue(rvalue: &mut Rvalue, f: &mut impl FnMut(&mut Place)) 
 /// (15.9).
 fn unwinds(block: &BlockData, at: usize) -> Option<BlockId> {
     let Some(Statement::Assign(asked, rvalue, _)) = block.stmts.get(at + 1) else { return None };
-    if !matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn) || at + 2 != block.stmts.len() {
+    if !matches!(**rvalue, Rvalue::Unwinding(_)) || at + 2 != block.stmts.len() {
         return None;
     }
     match &block.terminator {

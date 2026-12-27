@@ -75,6 +75,7 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
                 held,
                 &computed,
                 &program.by_events,
+                program.library.iter().any(|file| (file.start..file.end).contains(&f.span.start)),
                 entries,
                 &level,
             )
@@ -142,7 +143,7 @@ pub fn drop_dead_checks(bodies: &mut [Body], types: &Types) {
                 if matches!(**rvalue, Rvalue::Call(hir::Callee::Std(hir::StdFn::DeferEnd), _)));
             let rethrows = |s: &Statement| crate::verify::rethrower(types, held, s, &place_ty).is_some();
             let mut parts = block.stmts.iter().rev().skip(1).take_while(|s| matches!(s, Statement::Release(_)));
-            if !matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn)
+            if !matches!(**rvalue, Rvalue::Unwinding(_))
                 || condition != asked
                 || may_panic(types, &place_ty, statement)
                 || ends_defer
@@ -350,8 +351,7 @@ pub(crate) fn may_panic(types: &Types, place_ty: &dyn Fn(&Place) -> Ty, statemen
                     | Rvalue::Spawn(..)
                     | Rvalue::Started(_)
                     | Rvalue::Cancelled(_)
-                    | Rvalue::Unwinding
-                    | Rvalue::UnwindingOwn
+                    | Rvalue::Unwinding(_)
                     | Rvalue::Restart(_)
                     | Rvalue::Transfer(_)
                     | Rvalue::OsrPoint => false,
@@ -1004,6 +1004,10 @@ struct Builder<'a> {
     /// go of, as a `return`'s or a branch's value: a panic or a cancellation
     /// that comes meanwhile lets go of them too.
     in_hand: Vec<Local>,
+    /// Whether the function is the standard library's.
+    library: bool,
+    /// Whether the scopes being left give a value.
+    giving: bool,
     /// The `recover` blocks being lowered, innermost last: how many scopes
     /// and frames were open outside it, and where it stops a panic.
     recovers: Vec<(usize, usize, BlockId)>,
@@ -1028,6 +1032,7 @@ fn lower_function(
     held: crate::verify::Holders,
     computed: &[u64],
     by_events: &HashSet<Span>,
+    library: bool,
     entries: Option<&crate::live::Entries>,
     level: &crate::target::Cpu,
 ) -> Body {
@@ -1088,6 +1093,8 @@ fn lower_function(
         copies: HashSet::new(),
         owners: HashSet::new(),
         in_hand: Vec::new(),
+        library,
+        giving: false,
         recovers: Vec::new(),
         unwinds: HashMap::new(),
         remarks: Vec::new(),
@@ -1476,38 +1483,49 @@ impl Builder<'_> {
     /// After a statement that may panic: whether it did, and if so, the
     /// way to the nearest `recover` (15.9).
     fn unwind_check(&mut self) {
-        // Asked before the unwinding's way is made, from the scopes and
-        // frames it releases.
-        let unowned =
-            self.gives_unowned() || self.undone_later() || self.lets_go_of_a_copy() || self.returned_in_a_live_build();
+        let hears = if self.gives_unowned() || self.lets_go_of_a_copy() || self.returned_in_a_live_build() {
+            Hears::Own
+        } else if self.undone_later() {
+            Hears::Later
+        } else {
+            Hears::All
+        };
+        self.unwind_check_that(hears);
+    }
+
+    fn unwind_check_that(&mut self, hears: Hears) {
+        // The unwinding's way is made after it is known what the check hears,
+        // which the scopes and frames it releases say.
         let unwind = self.unwind_target();
         let unwind = self.held_panic(unwind);
         let asked = self.new_local(Ty::BOOL);
-        let check = match unowned {
-            true => Rvalue::UnwindingOwn,
-            false => Rvalue::Unwinding,
-        };
-        let check = Statement::Assign(Place::local(asked), Box::new(check), Span::default());
+        let check = Statement::Assign(Place::local(asked), Box::new(Rvalue::Unwinding(hears)), Span::default());
         self.blocks[self.current.0 as usize].0.push(check);
         let next = self.new_block();
         self.terminate(Terminator::Branch(Operand::local(asked), unwind, next));
         self.switch_to(next);
     }
 
-    /// Whether the statement just made did what only a `defer` that the
-    /// code registers next undoes: an operation of an atomic that writes,
-    /// or one of `hir::UNDONE_LATER`. If it did not panic, it is done: a
-    /// panic of a task of the `recover` waits for the next check
-    /// (`UnwindingOwn`). A swap or an exchange that changed nothing takes
-    /// that panic itself, as a loop may wait with one for ever.
+    /// Whether the statement just made did what only a `defer` that the code
+    /// registers next undoes: an operation of an atomic that writes, or a call of
+    /// C. Any of the library's counts too, as it may be on its way to give what
+    /// needs a call of its own to end, as a server, and the program then waits
+    /// for no more of it than of a call of C. If it did not panic, it is done: a
+    /// panic of a task of the `recover` waits for the next check (`Hears::Later`).
+    /// A swap or an exchange that changed nothing takes that panic itself, as a
+    /// loop may wait with one for ever.
     fn undone_later(&self) -> bool {
+        if self.library {
+            return true;
+        }
         let Some(Statement::Assign(_, rvalue, _)) = self.blocks[self.current.0 as usize].0.last() else {
             return false;
         };
         match &**rvalue {
             Rvalue::TaskOp(hir::TaskOp::Atomic(op), ..) => *op != hir::AtomicOp::Load,
-            Rvalue::Call(hir::Callee::Std(hir::StdFn::Native(index)), _) => {
-                hir::UNDONE_LATER.contains(&hir::NATIVES[*index as usize].symbol)
+            Rvalue::Call(hir::Callee::Extern(_), _) => true,
+            Rvalue::CallIndirect(Operand::Copy(callee), _) => {
+                matches!(self.types.kind(self.place_ty(callee)), TyKind::CFn(..))
             }
             _ => false,
         }
@@ -1531,7 +1549,7 @@ impl Builder<'_> {
     /// that may hold a task, as some closure of the program does. Most often
     /// what it was copied from still holds the value and no task goes with
     /// it; when it does not, the release makes the panic of the one that goes
-    /// the running task's own, which `UnwindingOwn` sees. With a full check,
+    /// the running task's own, which `Hears::Own` sees. With a full check,
     /// what the code did before, for a `defer` registered next to undo, would
     /// be left when a task of the `recover` panics. A loop that starts tasks
     /// and keeps them in function values lets go of a value of its own too,
@@ -1546,7 +1564,7 @@ impl Builder<'_> {
     /// scopes and frames it releases: a callee that panicked leaves it zeros,
     /// but a panic of a task of the `recover`, or a passed deadline, that
     /// the check delivered would drop it whole with its count. The check
-    /// then answers only for the task's own unwinding (`UnwindingOwn`), and
+    /// then answers only for the task's own unwinding (`Hears::Own`), and
     /// leaves the other to the next check, by when the value is the frame's.
     fn gives_unowned(&self) -> bool {
         let Some(Statement::Assign(place, rvalue, _)) = self.blocks[self.current.0 as usize].0.last() else {
@@ -2520,9 +2538,11 @@ impl Builder<'_> {
                 self.deferring -= 1;
                 self.cleaning -= 1;
                 // Run as code goes on, its panic prevails over the way out
-                // that ran it (13.7): it unwinds through the rest.
+                // that ran it (13.7): it unwinds through the rest. The panic
+                // of a task of the `recover` waits if there is a value on its
+                // way out, which it would take.
                 if self.recovering && self.cleaning == 0 {
-                    self.unwind_check();
+                    self.unwind_check_that(if self.giving { Hears::Later } else { Hears::All });
                 }
             }
         }
@@ -3334,7 +3354,9 @@ impl Builder<'_> {
         };
         let returning = self.ret.filter(|&ret| self.needs_drop(self.locals[ret.0 as usize]));
         self.in_hand.extend(returning);
+        let giving = std::mem::replace(&mut self.giving, self.ret.is_some());
         self.cleanup_to(0, 0);
+        self.giving = giving;
         self.in_hand.truncate(self.in_hand.len() - usize::from(returning.is_some()));
         self.terminate(Terminator::Return(operand));
     }
@@ -3397,7 +3419,9 @@ impl Builder<'_> {
             }
             value = Operand::local(copy);
         }
+        let giving = std::mem::replace(&mut self.giving, block.ty != Ty::UNIT);
         self.leave_scope();
+        self.giving = giving;
         // The function's own end, which lets go of its parameters, is where
         // its body ends.
         if !self.path.is_empty() {

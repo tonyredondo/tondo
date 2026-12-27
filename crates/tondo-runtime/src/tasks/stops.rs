@@ -400,6 +400,17 @@ impl Task {
         self.cancelled.load(Ordering::Acquire) && self.cancel_ends(Place::Brought)
     }
 
+    /// Whether the panic of a task of its `recover` that came stops it after what a
+    /// `defer` that comes next may undo, as a call of C: the `PASSES`th of these
+    /// checks hears it, as a loop may ask nowhere else (15.9). One that ended a wait
+    /// below that call, which has nothing to go on with, is heard at once.
+    pub(crate) fn hears_late(&mut self) -> bool {
+        if self.told.is_none() && self.panic_stops_at(Place::Other).is_some() {
+            self.put_off = self.put_off.saturating_add(1);
+        }
+        self.told.is_some() || self.put_off >= PASSES
+    }
+
     /// Whether its cancel takes it out of the block that it leaves: its cleanup has
     /// no time of its own that holds it, or something cut that short.
     pub(crate) fn cancel_leaves(&self) -> bool {

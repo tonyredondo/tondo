@@ -43,8 +43,9 @@ use Why::{Cancel, Deadline, End, Panic};
 /// Where the task is asked: before a call that brings something, after one that
 /// did not wait, by what it does, and after the last of those that a cancelled
 /// task goes on from (`PASSES`), at `checkpoint()`, in a wait that is not ready,
-/// letting go of a job, at a wait for a task that ended with no value, and after a
-/// call that the next `defer` undoes.
+/// letting go of a job, at a wait for a task that ended with no value, after a call
+/// that the next `defer` undoes, and after the last of those that leave a panic for
+/// a later check (`PASSES`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum At {
     Before,
@@ -58,9 +59,10 @@ enum At {
     Release,
     Nothing,
     Undone,
+    UndoneLast,
 }
 
-const PLACES: [At; 11] = [
+const PLACES: [At; 12] = [
     At::Before,
     At::Brought,
     At::BroughtLast,
@@ -72,6 +74,7 @@ const PLACES: [At; 11] = [
     At::Release,
     At::Nothing,
     At::Undone,
+    At::UndoneLast,
 ];
 
 /// Where the task goes: on; up to a `defer` that runs, a `recover` or a `within`,
@@ -507,8 +510,9 @@ fn today(case: &Case) -> (Goes, Goes, Option<Goes>) {
             given_nothing();
             brought()
         }
-        At::Undone => {
-            goes = (crate::panics::tondo_rt_unwinding_own() == 0).then_some(Goes::On);
+        At::Undone | At::UndoneLast => {
+            me().put_off = if place == At::Undone { 0 } else { super::PASSES - 1 };
+            goes = (crate::panics::tondo_rt_unwinding_later() == 0).then_some(Goes::On);
             false
         }
     };
@@ -574,7 +578,7 @@ fn leaves() {
     table::over();
     let task = me();
     task.withins.clear();
-    (task.blocks, task.cut, task.passed) = (Blocks::NONE, false, 0);
+    (task.blocks, task.cut, task.passed, task.put_off) = (Blocks::NONE, false, 0, 0);
     task.take_told();
     if task.cancelled.swap(false, Ordering::SeqCst) {
         attend(false);

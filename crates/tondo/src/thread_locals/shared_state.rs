@@ -12,7 +12,10 @@ use std::collections::BTreeMap;
 /// What the function itself touches, in a step of its own.
 const TOUCHES: &[(&str, &str)] = &[
     ("what the compiler tells it before a call", "goes outside shares"),
-    ("the clock, under a deadline, as it asks whether to stop", "cancelled panic_held tasks_cancelled unwinding"),
+    (
+        "the clock, under a deadline, as it asks whether to stop",
+        "cancelled panic_held tasks_cancelled unwinding unwinding_later",
+    ),
     ("the places of the limits its task is in", "spawn"),
     ("the channel, as its last sender or receiver goes", "receiver_release sender_release"),
     ("the map it makes, with each value it puts there", "shared_map_from"),

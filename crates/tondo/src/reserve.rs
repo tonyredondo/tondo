@@ -221,7 +221,7 @@ fn abnormal(block: &BlockData) -> Option<usize> {
         })
     };
     match defined(condition.local)? {
-        Rvalue::Unwinding | Rvalue::UnwindingOwn => Some(to.0 as usize),
+        Rvalue::Unwinding(_) => Some(to.0 as usize),
         Rvalue::Binary(BinOp::Eq, Operand::Copy(flag), Operand::Const(_))
             if matches!(defined(flag.local), Some(Rvalue::Cancelled(_))) =>
         {

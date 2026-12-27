@@ -296,7 +296,7 @@ fn maybe_assigned(body: &Body) -> Vec<Option<Set>> {
             let unwound = unwound_by_its_own(&body.blocks[block]);
             for to in successors(&body.blocks[block].terminator) {
                 // On the way of a callee's own panic, what it was to give is
-                // zeros (`UnwindingOwn`), unless the runtime's wait ended.
+                // zeros (`Hears::Own`), unless the runtime's wait ended.
                 let mut set = set.clone();
                 if let Some((way, local)) = unwound
                     && way == to
@@ -389,15 +389,15 @@ fn ahead(body: &Body, after_move: bool) -> Vec<Set> {
 }
 
 /// The way a block takes when the callee of its last statement but one
-/// panicked, as `UnwindingOwn` asks, and the local that call was to give:
+/// panicked, as `Hears::Own` asks, and the local that call was to give:
 /// a callee that panicked leaves it zeros.
 fn unwound_by_its_own(block: &BlockData) -> Option<(usize, Local)> {
     let Terminator::Branch(Operand::Copy(asked), unwind, _) = &block.terminator else { return None };
     let [.., Statement::Assign(given, value, _), Statement::Assign(check, own, _)] = &block.stmts[..] else {
         return None;
     };
-    let own = matches!(**own, Rvalue::UnwindingOwn) && check.local == asked.local && check.path.is_empty();
-    (own && given.path.is_empty() && !matches!(**value, Rvalue::UnwindingOwn) && !may_give_unwinding(value))
+    let own = matches!(**own, Rvalue::Unwinding(Hears::Own)) && check.local == asked.local && check.path.is_empty();
+    (own && given.path.is_empty() && !matches!(**value, Rvalue::Unwinding(Hears::Own)) && !may_give_unwinding(value))
         .then_some((unwind.0 as usize, given.local))
 }
 
@@ -957,16 +957,16 @@ fn read_besides_target(statement: &Statement, place: &Place) -> bool {
 }
 
 /// Where a check that may deliver a panic of a task of the `recover`, or a
-/// passed deadline (`Unwinding`), follows a statement that gave a counted
+/// passed deadline, follows a statement that gave a counted
 /// value to a local its unwinding's way does not release: delivered there,
 /// the value would go with its count. Such a check answers only for the
-/// task's own unwinding (`UnwindingOwn`), which the lowering chooses and
+/// task's own unwinding (`Hears::Own`), which the lowering chooses and
 /// every pass after it must keep.
 pub fn delivered_in_hand(body: &Body, types: &Types) -> Option<String> {
     for (block, data) in body.blocks.iter().enumerate() {
         let count = data.stmts.len();
         let Some(Statement::Assign(asked, rvalue, _)) = data.stmts.last() else { continue };
-        if !matches!(**rvalue, Rvalue::Unwinding) || count < 2 {
+        if !matches!(**rvalue, Rvalue::Unwinding(Hears::All | Hears::Later)) || count < 2 {
             continue;
         }
         let Terminator::Branch(Operand::Copy(condition), unwind, _) = &data.terminator else { continue };
@@ -1302,7 +1302,7 @@ fn asks_for_unwinding(body: &Body) -> bool {
 fn unwinding_check(block: &BlockData) -> Option<(BlockId, BlockId)> {
     let Some(Statement::Assign(asked, rvalue, _)) = block.stmts.last() else { return None };
     let Terminator::Branch(Operand::Copy(condition), unwind, next) = &block.terminator else { return None };
-    (matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn) && condition == asked).then_some((*unwind, *next))
+    (matches!(**rvalue, Rvalue::Unwinding(_)) && condition == asked).then_some((*unwind, *next))
 }
 
 /// The function of `RETHROWS` a statement may call.
@@ -2454,7 +2454,7 @@ mod tests {
             let spare = Local(body.locals.len() as u32);
             body.locals.push(Ty::BOOL);
             let made = Statement::Assign(Place::local(other), std(crate::hir::StdFn::UnwindHold), Default::default());
-            let check = if own { Rvalue::UnwindingOwn } else { Rvalue::Unwinding };
+            let check = Rvalue::Unwinding(if own { Hears::Own } else { Hears::All });
             body.blocks = vec![
                 block(
                     vec![made, Statement::Assign(Place::local(asked), Box::new(check), Default::default())],

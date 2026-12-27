@@ -99,7 +99,11 @@ fn main() {
   cancels its other tasks (see `tondo guide errors`). The block's own task
   goes on until it can be stopped: at the latest its next wait or
   `tasks.checkpoint()`, sooner after a call the compiler kept as a call.
-  Count on the wait and the checkpoint alone.
+  Count on the wait and the checkpoint alone. A `defer` written right after a
+  function of C, or after one of the library that gives something to close, is
+  registered before it stops there. A function of yours that opens something
+  and goes on working before it returns it makes a `sync.Atomic(false)` first,
+  sets it last, and closes in a `defer` what it opened if that is still false.
 
 A task that can fail is not dropped where it is made: nothing would read
 its failure. Keep its `Join` and wait for it, `job.wait()?`, or handle the

@@ -1,0 +1,32 @@
+// The panic of a task of a `recover` waits for a later statement after a
+// function of C, but not for ever: a loop that calls nothing else stops at one
+// of the next calls (language 15.9).
+import std.console
+import std.ffi
+import std.time
+
+extern fn usleep(microseconds: UInt32): ffi.CInt
+
+fn panics() {
+    time.sleep(time.milliseconds(20))
+    panic("another task")
+}
+
+fn main() {
+    let stopped =
+        recover {
+            spawn panics()
+            var failed = unsafe { usleep(100) }
+            for failed == 0 {
+                failed = unsafe { usleep(100) }
+            }
+        }
+    match stopped {
+        ok(_) => console.println("it ended")
+        err(p) => console.println(p.message)
+    }
+}
+
+// expect-stdout: another task
+// expect-no-replay: a recorded run has one worker, which the loop keeps from the task that panics
+// expect-no-schedule: an order has one worker, which the loop keeps from the task that panics

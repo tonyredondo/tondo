@@ -22853,4 +22853,48 @@ with the `defer` registered.
 What still loses a value: 20 checks or more before its `defer`; a function that lets go
 of a task of its own before it returns, whose wait the cancel cuts; and a value given to
 a `Join` that nobody reads any more. The panic of another task of a `recover` is decision
-556, which is not built.
+556, below.
+
+## The panic of another task waits for the `defer`
+
+The panic of a task of a `recover` stops the task that runs the block at the first check
+after a call. What a call had just opened went with it, where only another call ends it:
+of 400 turns in each of the programs written for this, `ffi.toCString` lost its memory in
+354 to 396, a function of C as `calloc` in 137 to 176, and `fs.createTemporaryDirectory`
+and `fs.createTemporaryFile` left theirs on the disk in 4 to 38.
+
+Decision 556: at four places that panic waits for the next statement that asks, by when
+the `defer` written there is registered. None of those programs lost anything then, in
+400 turns each, in release and debug.
+
+- **As a function of C returns.** An atomic that writes did so already.
+- **In the library's own code, all of it.** A list of the functions that give something
+  to close was built first, with twelve names, and lost temporary files and databases
+  still: the check that heard the panic was in a function that those call, as the
+  one that reads the runtime's outcome, or in a driver's. A list would have to follow
+  each of them. The library's code says it by where it is written, and two natives that
+  had a list of their own for this went into the rule.
+- **After a `defer`, where a value is on its way out.** So a function of the program that
+  opens something and works on before it returns can close it in a `defer`, unless an
+  atomic that it sets last says that it was given. Without this, the panic could come
+  between that `defer` and the return. Where the block or the function gives no value
+  there is nothing to lose, and the panic goes on as the `defer` ends, as 11.15 says.
+- **As a `recover` inside ends.** It heard the panic of the one around it with the value
+  of its block in hand: `match recover { profile.startCpu() }` lost the profile, which
+  left every later one refused.
+- **The 20th of these checks hears it all the same**, or a loop that calls only C would
+  never end. The count is a byte of its own, apart from a cancel's, and goes back to 0
+  as a panic is taken: a loop with a `recover` whose task panics in each turn would
+  come to 20 otherwise.
+- A panic that ended a wait of the task is heard at once, there too: it has nothing to
+  go on with.
+- What one can notice: a loop that calls nothing but the library, as one that parses, may
+  go on for some of its calls after another task panicked. A wait hears it at once.
+- Everywhere else it is heard at once, as before. A function of the program that opens
+  something and works on with no such `defer` still loses it: 33 to 113 of 400.
+  So does one that waits for a task of its own to give it, as the panic ends that wait.
+- Compiled code asks another function of the runtime at these places, and only once
+  something wants attention. A program with no `recover` has none of these checks. A
+  loop of 200,000 `json.parse` in a `recover` takes 874 million instructions with it and
+  without it, and 993 to 995 million, against 993, while a cancelled task keeps every
+  check asking.

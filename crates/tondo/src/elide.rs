@@ -508,9 +508,9 @@ fn drop_dead_pure_in(body: &mut Body) {
                     && !pinned[place.local.0 as usize]
                     && uses[place.local.0 as usize] == 0
                     && pure_rvalue(rvalue)
-                    && !stmts.get(at + 1).is_some_and(|next| {
-                        matches!(next, Statement::Assign(_, r, _) if matches!(&**r, Rvalue::Unwinding | Rvalue::UnwindingOwn))
-                    })
+                    && !stmts.get(at + 1).is_some_and(
+                        |next| matches!(next, Statement::Assign(_, r, _) if matches!(&**r, Rvalue::Unwinding(_))),
+                    )
                 {
                     drop_any = true;
                     break;
@@ -530,7 +530,7 @@ fn drop_dead_pure_in(body: &mut Body) {
                             && uses[place.local.0 as usize] == 0
                             && pure_rvalue(rvalue)
                             && !old.get(at + 1).is_some_and(|next| {
-                                matches!(next, Statement::Assign(_, r, _) if matches!(&**r, Rvalue::Unwinding | Rvalue::UnwindingOwn))
+                                matches!(next, Statement::Assign(_, r, _) if matches!(&**r, Rvalue::Unwinding(_)))
                             })
                 );
                 if dead {

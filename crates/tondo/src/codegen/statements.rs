@@ -10,7 +10,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             Statement::OsrLoad(point) => self.osr_load(*point),
             Statement::Failing(error, span, called) => self.failing(error, *span, *called),
             Statement::Assign(place, rvalue, span) => {
-                let check = matches!(**rvalue, Rvalue::Cancelled(_) | Rvalue::Unwinding | Rvalue::UnwindingOwn);
+                let check = matches!(**rvalue, Rvalue::Cancelled(_) | Rvalue::Unwinding(_));
                 let span = if check { &crate::mir::check_place(*span) } else { span };
                 // What it allocates: the collection a method changes, or the
                 // value it makes.
@@ -805,13 +805,11 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             }
             // After a statement whose panics jumped to the unwinding
             // themselves, nothing to ask.
-            Rvalue::Unwinding | Rvalue::UnwindingOwn if self.e.cg.live() && !self.quiet_check => {
+            Rvalue::Unwinding(_) if self.e.cg.live() && !self.quiet_check => {
                 Val::Scalar(self.e.call_rt(unwinding_rt(rvalue), &[]).unwrap())
             }
-            Rvalue::Unwinding | Rvalue::UnwindingOwn if self.quiet_check => {
-                Val::Scalar(self.e.fb.ins().iconst(types::I8, 0))
-            }
-            Rvalue::Unwinding | Rvalue::UnwindingOwn => {
+            Rvalue::Unwinding(_) if self.quiet_check => Val::Scalar(self.e.fb.ins().iconst(types::I8, 0)),
+            Rvalue::Unwinding(_) => {
                 let reasons = self.e.attention();
                 let (ask, done) = (self.e.fb.create_block(), self.e.fb.create_block());
                 let answer = self.e.fb.append_block_param(done, types::I8);
@@ -1221,7 +1219,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
 /// already unwinds.
 pub(super) fn unwinding_rt(rvalue: &Rvalue) -> Rt {
     match rvalue {
-        Rvalue::UnwindingOwn => Rt::UnwindingOwn,
+        Rvalue::Unwinding(crate::mir::Hears::Own) => Rt::UnwindingOwn,
+        Rvalue::Unwinding(crate::mir::Hears::Later) => Rt::UnwindingLater,
         _ => Rt::Unwinding,
     }
 }

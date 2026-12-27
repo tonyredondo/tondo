@@ -465,6 +465,22 @@ pub enum Overlap {
     Index(Operand),
 }
 
+/// What the check after a statement hears besides the unwinding that the
+/// statement itself started (15.9).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hears {
+    /// The panic of a task of the `recover`, or a passed deadline.
+    All,
+    /// Neither: the statement gave a counted value that the unwinding's way
+    /// does not release. They wait for the next check, by when the value is
+    /// the frame's.
+    Own,
+    /// Neither, as the statement did what a `defer` that the code registers
+    /// next undoes; but the last of some of these checks with no other between
+    /// them hears that panic, so that a loop with no other ends.
+    Later,
+}
+
 #[derive(Clone)]
 pub enum Rvalue {
     Use(Operand),
@@ -523,13 +539,9 @@ pub enum Rvalue {
     /// call, or only when the cancel ended a wait of its.
     Cancelled(hir::Stops),
     /// Whether the statement before panicked, and the code unwinds to the
-    /// nearest `recover` (15.9).
-    Unwinding,
-    /// The same, after a statement that gave a counted value the unwinding
-    /// way does not release: whether the task already unwinds, leaving a
-    /// panic of a task of its `recover`, or a passed deadline, to the next
-    /// check, by when the value is the frame's.
-    UnwindingOwn,
+    /// nearest `recover` (15.9); or whether it is to unwind for what the
+    /// check hears besides.
+    Unwinding(Hears),
     /// In a live build, what the probe of the line that starts at the
     /// point said: go on (0), restart the frame (1), or move it to the new
     /// code (2) (toolchain 7.10).
@@ -630,7 +642,7 @@ pub fn release_place(stmts: &[Statement], at: usize) -> Option<Span> {
     let mut rest = stmts[at..].iter().skip_while(|s| matches!(s, Statement::Release(_)));
     match rest.next()? {
         Statement::Assign(_, rvalue, span) if matches!(stmts[at], Statement::Release(_)) => {
-            let check = matches!(**rvalue, Rvalue::Cancelled(_) | Rvalue::Unwinding | Rvalue::UnwindingOwn);
+            let check = matches!(**rvalue, Rvalue::Cancelled(_) | Rvalue::Unwinding(_));
             (check && *span != Span::default()).then_some(*span)
         }
         _ => None,
@@ -1237,8 +1249,7 @@ pub(crate) fn rvalue_places(rvalue: &Rvalue, visit: &mut impl FnMut(&Place)) {
         | Rvalue::Callback(..)
         | Rvalue::Layout(..)
         | Rvalue::Cancelled(_)
-        | Rvalue::Unwinding
-        | Rvalue::UnwindingOwn
+        | Rvalue::Unwinding(_)
         | Rvalue::Restart(_)
         | Rvalue::Transfer(_)
         | Rvalue::OsrPoint => {}

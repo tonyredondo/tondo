@@ -235,7 +235,7 @@ pub(crate) fn plain(body: &Body, types: &Types, rvalue: &Rvalue) -> bool {
         Operand::Const(_) => true,
     };
     match rvalue {
-        Rvalue::Use(_) | Rvalue::Length(_) | Rvalue::Discriminant(_) | Rvalue::Unwinding => true,
+        Rvalue::Use(_) | Rvalue::Length(_) | Rvalue::Discriminant(_) | Rvalue::Unwinding(_) => true,
         Rvalue::Unary(_, operand) | Rvalue::Increment(operand) => number(operand),
         Rvalue::Binary(_, left, right) | Rvalue::Exact(_, left, right) => number(left) && number(right),
         // They only note, in the task, that a panic waits for the

@@ -60,7 +60,7 @@ fn kept(body: &mut Body, types: &Types, reasons: &HashMap<Span, String>) {
             // panic after what may raise one: a turn of a benchmark of it
             // pays what a program without one does not.
             if let Statement::Assign(_, rvalue, _) = statement
-                && matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn)
+                && matches!(**rvalue, Rvalue::Unwinding(_))
             {
                 if let (true, Some(span)) = (looping, last) {
                     remarks.push((
@@ -592,7 +592,7 @@ impl Prover<'_> {
                     (Rvalue::Variant(va, xa), Rvalue::Variant(vb, xb)) => va == vb && xa == xb,
                     (Rvalue::Aggregate(xa), Rvalue::Aggregate(xb)) => xa == xb,
                     (Rvalue::Cancelled(x), Rvalue::Cancelled(y)) => x == y,
-                    (Rvalue::Unwinding, Rvalue::Unwinding) | (Rvalue::UnwindingOwn, Rvalue::UnwindingOwn) => true,
+                    (Rvalue::Unwinding(x), Rvalue::Unwinding(y)) => x == y,
                     _ => false,
                 },
                 _ => false,
@@ -1663,7 +1663,7 @@ fn native_named(name: &str) -> u16 {
 
 /// `Exact` in place of the `Binary` it was.
 fn exact(rvalue: &mut Rvalue) {
-    let Rvalue::Binary(op, a, b) = std::mem::replace(rvalue, Rvalue::Unwinding) else { unreachable!() };
+    let Rvalue::Binary(op, a, b) = std::mem::replace(rvalue, Rvalue::Unwinding(Hears::All)) else { unreachable!() };
     *rvalue = Rvalue::Exact(op, a, b);
 }
 
@@ -1754,7 +1754,7 @@ fn order(successors: &[Vec<usize>]) -> (Vec<usize>, Vec<bool>) {
 fn checked_for_panic(block: &BlockData) -> Option<usize> {
     let at = block.stmts.len().checked_sub(2)?;
     let Statement::Assign(asked, rvalue, _) = &block.stmts[at + 1] else { return None };
-    if !matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn) || !asked.path.is_empty() {
+    if !matches!(**rvalue, Rvalue::Unwinding(_)) || !asked.path.is_empty() {
         return None;
     }
     matches!(&block.terminator, Terminator::Branch(Operand::Copy(condition), ..) if condition == asked).then_some(at)

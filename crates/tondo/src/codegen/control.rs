@@ -62,7 +62,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         if !last.path.is_empty() || last.local != condition.local {
             return None;
         }
-        if matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn) {
+        if matches!(**rvalue, Rvalue::Unwinding(_)) {
             let rt = super::statements::unwinding_rt(rvalue);
             let span = crate::mir::check_place(*span);
             return Some(Fused { statements: 1, asked: last, cancelled: None, rt, span, then, otherwise });

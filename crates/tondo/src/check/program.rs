@@ -363,6 +363,7 @@ impl<'a> Checker<'a> {
         Some(hir::Program {
             clones: HashMap::new(),
             by_events: std::mem::take(&mut self.by_events),
+            library: self.sources.library(),
             views: HashMap::new(),
             viewless: false,
             types: std::mem::take(&mut self.types),

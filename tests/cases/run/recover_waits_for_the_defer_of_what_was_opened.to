@@ -1,0 +1,107 @@
+// The panic of a task of a `recover` that comes as a function of C returns, as a
+// `defer` runs on the way of a `return`, as a function of the library goes on with
+// what it opened, or before a `recover` inside gives its value, waits for the next
+// statement that asks: the `defer` written there closes it (language 15.9). Before,
+// it stopped the block in between, and what was open stayed so.
+import std.console
+import std.ffi
+import std.sql
+import std.sync
+import std.time
+
+extern fn usleep(microseconds: UInt32): ffi.CInt
+
+/// Panics while the task of the `recover` opens, which takes it longer.
+fn panics(opens: sync.Atomic[Bool]) {
+    for not opens.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    time.sleep(time.milliseconds(20))
+    panic("another task")
+}
+
+/// Works in a `defer` after it opened, which is when the panic comes.
+fn gives(opens: sync.Atomic[Bool]): Int {
+    defer {
+        let from = time.now()
+        opens.store(true)
+        for from.elapsed() < time.milliseconds(200) {}
+    }
+    return 7
+}
+
+/// A driver whose connection is open as the panic comes, with `sql.open` still to
+/// make the database of it.
+fn driver(opens: sync.Atomic[Bool], closed: sync.Atomic[Int]): sql.Driver {
+    sql.Driver {
+        system: "counting"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("counting", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            _ = gives(opens)
+            sql.Connection {
+                run: (_): sql.Outcome ! sql.SqlError {
+                    sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+                }
+                close: () {
+                    _ = closed.add(100)
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let (first, second, third) = (sync.Atomic(false), sync.Atomic(false), sync.Atomic(false))
+    let fourth = sync.Atomic(false)
+    let closed = sync.Atomic(0)
+    let inC =
+        recover {
+            spawn panics(first)
+            first.store(true)
+            let handle = unsafe { usleep(200_000) }
+            defer {
+                _ = closed.add(1 + Int.wrapping(handle))
+            }
+            time.sleep(time.hours(1))
+        }
+    console.println("from C: {inC.isErr()}, {closed.load()} closed")
+    let returned =
+        recover {
+            spawn panics(second)
+            let handle = gives(second)
+            defer {
+                _ = closed.add(handle)
+            }
+            time.sleep(time.hours(1))
+        }
+    console.println("from a return: {returned.isErr()}, {closed.load()} closed")
+    let opened =
+        recover {
+            spawn panics(third)
+            match sql.open("counting:", driver: driver(third, closed)) {
+                ok(db) => {
+                    defer db.close()
+                    time.sleep(time.hours(1))
+                }
+                err(error) => console.println("{error}")
+            }
+        }
+    console.println("from the library: {opened.isErr()}, {closed.load()} closed")
+    let within =
+        recover {
+            spawn panics(fourth)
+            let handle = recover { gives(fourth) } ?? 0
+            defer {
+                _ = closed.add(handle * 1000)
+            }
+            time.sleep(time.hours(1))
+        }
+    console.println("from a `recover`: {within.isErr()}, {closed.load()} closed")
+}
+
+// expect-stdout: from C: true, 1 closed
+// expect-stdout: from a return: true, 8 closed
+// expect-stdout: from the library: true, 108 closed
+// expect-stdout: from a `recover`: true, 7108 closed

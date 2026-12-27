@@ -1862,8 +1862,7 @@ fn writes<'a>(
         | Rvalue::TestMembers(_)
         | Rvalue::TaskOp(..)
         | Rvalue::Cancelled(_)
-        | Rvalue::Unwinding
-        | Rvalue::UnwindingOwn
+        | Rvalue::Unwinding(_)
         | Rvalue::Restart(_)
         | Rvalue::Transfer(_)
         | Rvalue::CallOsr(..)
@@ -3453,8 +3452,7 @@ fn fate_of(
                     | Rvalue::Layout(..)
                     | Rvalue::Reflect(..)
                     | Rvalue::Cancelled(_)
-                    | Rvalue::Unwinding
-                    | Rvalue::UnwindingOwn
+                    | Rvalue::Unwinding(_)
                     | Rvalue::Restart(_)
                     | Rvalue::Transfer(_)
                     | Rvalue::OsrPoint

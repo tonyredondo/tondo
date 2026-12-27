@@ -6530,14 +6530,19 @@ expresión; en otro sitio es un nombre.
   ellas, pertenece al bloque. Su pánico detiene la tarea que ejecuta el bloque
   en cuanto puede, a más tardar en su siguiente espera o al final del bloque;
   al desenrollarse, cancela las demás tareas del bloque, y el `recover` vale
-  `err` con ese pánico. Si a la vez vence el plazo de un `within`, el pánico va
-  primero, hasta su `recover`. Si ese `within` rodea al `recover`, su bloque se
-  detiene después, en su siguiente espera. Si su `Join` salió del bloque y este
-  ya terminó, el pánico sigue en quien la espera. Una tarea `detached`
-  pertenece solo a los `recover` que ella misma ejecuta. Otra tarea que la
-  espera tampoco recibe un valor: el pánico sigue también en ella. Lo mismo
-  vale para las esperas de un `Group` y para un `select`: no dan un valor por
-  esa tarea, y el pánico sigue en quien espera.
+  `err` con ese pánico. Puede detenerla al volver de una llamada, también de
+  una que solo escribe hacia fuera: lo que el bloque hacía se queda a medias,
+  como con un pánico suyo. No al volver de una función de C, ni de una de la
+  librería que da algo que hay que cerrar, ni tras un `defer` que se ejecuta al
+  salir con `return`: ahí espera a la sentencia siguiente que pregunta. Si a la
+  vez vence el plazo de un `within`, el pánico va primero, hasta su `recover`.
+  Si ese `within` rodea al `recover`, su bloque se detiene después, en su
+  siguiente espera. Si su `Join` salió del bloque y este ya terminó, el pánico
+  sigue en quien la espera. Una tarea `detached` pertenece solo a los `recover`
+  que ella misma ejecuta. Otra tarea que la espera tampoco recibe un valor: el
+  pánico sigue también en ella. Lo mismo vale para las esperas de un `Group` y
+  para un `select`: no dan un valor por esa tarea, y el pánico sigue en quien
+  espera.
 - Con varios `recover` anidados, un pánico del código del bloque se detiene en
   el más interno. El de una tarea se detiene en el del bloque al que pertenece:
   los `recover` que haya dentro de él se desenrollan como el resto del bloque y

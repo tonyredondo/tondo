@@ -272,6 +272,9 @@ pub(crate) struct Task {
     pub(crate) told: Option<Reason>,
     /// The checks after a call that it passed since its cancel (`cancel_stops`).
     passed: u8,
+    /// Those that left the panic of a task of its `recover` for a later one
+    /// (`hears_late`).
+    pub(crate) put_off: u8,
     /// Detached since, or the program ends in it: it belongs to no `recover`
     /// but its own.
     pub(crate) free: AtomicBool,
@@ -1022,6 +1025,7 @@ fn new_task(
         limits: std::ptr::null_mut(),
         told: None,
         passed: 0,
+        put_off: 0,
         inherited: AtomicU64::new(inherited),
         recovers: Vec::new(),
         lets_go: false,

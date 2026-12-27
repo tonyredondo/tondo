@@ -253,6 +253,12 @@ impl SourceMap {
         self.files.iter()
     }
 
+    /// Where the files of the standard library are.
+    pub fn library(&self) -> Vec<Span> {
+        let library = self.files.iter().filter(|file| file.logical.starts_with("<std>/"));
+        library.map(|file| Span::new(file.base, file.base + file.text.len() as u32)).collect()
+    }
+
     /// Marks a file as a dependency's code.
     pub fn set_dependency(&mut self, index: usize) {
         self.files[index].dependency = true;
