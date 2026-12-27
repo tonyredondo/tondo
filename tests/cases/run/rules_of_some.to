@@ -1,0 +1,199 @@
+// The rules of a generic type may be those of some of its types alone, by an
+// `impl` for `Box[Int]`, by one for each of three, by an alias or by a bound: the
+// code the compiler writes, one for every `T`, asks each type those it has,
+// where it is read, checked and reflected, as an argument of a tool of MCP, and
+// in a generic function too. A type that has none is read as it is.
+import std.console
+import std.io
+import std.json
+import std.mcp
+import std.reflect
+import std.serialization
+import std.validate
+
+pub type Box[T] = {
+    value: T
+}
+
+impl validate.Rules for Box[Int] {
+    fn violations(self): Array[validate.Violation] {
+        if self.value < 0 {
+            [validate.Violation { path: "value", message: "must not be negative" }]
+        } else {
+            []
+        }
+    }
+}
+
+impl validate.Rules for Box[String] {
+    fn violations(self): Array[validate.Violation] {
+        if self.value.isEmpty() {
+            [validate.Violation { path: "value", message: "must say something" }]
+        } else {
+            []
+        }
+    }
+}
+
+impl validate.Rules for Box[(Int, Int)] {
+    fn violations(self): Array[validate.Violation] {
+        if self.value.0 > self.value.1 {
+            [validate.Violation { path: "value", message: "must be in order" }]
+        } else {
+            []
+        }
+    }
+}
+
+pub type Range[T] = {
+    @validate.Length(max: 3)
+    name: String
+    start: T
+    end: T
+}
+
+pub alias Days = Range[Int]
+
+impl validate.Rules for Days {
+    fn violations(self): Array[validate.Violation] {
+        if self.end < self.start {
+            [validate.Violation { path: "end", message: "must not be before start" }]
+        } else {
+            []
+        }
+    }
+}
+
+pub type Pair[T] = {
+    left: T
+    right: T
+}
+
+impl[T: Ordered] validate.Rules for Pair[T] {
+    fn violations(self): Array[validate.Violation] {
+        if self.right.compare(self.left) < 0 {
+            [validate.Violation { path: "right", message: "must be in order" }]
+        } else {
+            []
+        }
+    }
+}
+
+/// Of no order, so a pair of them has no rules.
+pub type Point = {
+    x: Int
+}
+
+pub type All = {
+    number: Box[Int]
+    texts: Array[Box[String]]
+    truth: Box[Bool]
+    pair: Box[(Int, Int)]
+    days: Range[Int]
+    words: Range[String]
+    ordered: Pair[Int]
+    points: Pair[Point]
+}
+
+fn told[T: reflect.Reflect](value: T): String {
+    match validate.check(value) {
+        ok(_) => "valid"
+        err(invalid) => "{invalid}"
+    }
+}
+
+fn read[T: serialization.Decode](text: String): String {
+    match json.decode[T](text) {
+        ok(_) => "read"
+        err(error) => "{error}"
+    }
+}
+
+fn readBox[T: serialization.Decode](text: String): String {
+    read[Box[T]](text)
+}
+
+pub type Desk = {}
+
+pub fn Desk.number(self, box: Box[Int]): Int {
+    box.value
+}
+
+pub fn Desk.truth(self, box: Box[Bool]): Bool {
+    box.value
+}
+
+/// The answer of a tool of `Desk` to `arguments`.
+fn answer(tool: String, arguments: String): String ! mcp.McpError {
+    let output = console.stdout()
+    let protocol = io.Buffer()
+    console.setOutput(protocol.writer())
+    console.setInput(
+        io.reader(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"{tool}\",\"arguments\":{arguments}}}}}",
+        ),
+    )
+    mcp.serve(Desk {}, name: "desk")?
+    console.setOutput(output)
+    let reply = json.parse(protocol.text() ?? "") ?? json.Value.Null
+    (reply.find("result.content[0].text") ?? json.Value.Null).asText() ?? "{reply}"
+}
+
+type Loose = {
+    value: Int
+}
+
+fn main(): !mcp.McpError {
+    console.println(told(Box { value: -1 }))
+    console.println(told(Box { value: 1 }))
+    console.println(told(Box { value: "" }))
+    console.println(told(Box { value: false }))
+    console.println(readBox[Int]("{{\"value\":-1}}"))
+    console.println(readBox[String]("{{\"value\":\"\"}}"))
+    console.println(readBox[Bool]("{{\"value\":false}}"))
+    console.println(read[Days]("{{\"name\":\"long\",\"start\":2,\"end\":1}}"))
+    console.println(read[Range[String]]("{{\"name\":\"abc\",\"start\":\"b\",\"end\":\"a\"}}"))
+    console.println(read[Pair[String]]("{{\"left\":\"b\",\"right\":\"a\"}}"))
+    console.println(read[Pair[Point]]("{{\"left\":{{\"x\":2}},\"right\":{{\"x\":1}}}}"))
+    console.println(
+        told(
+            All {
+                number: Box { value: -1 }
+                texts: [Box { value: "a" }, Box { value: "" }]
+                truth: Box { value: true }
+                pair: Box { value: (2, 1) }
+                days: Range { name: "a", start: 2, end: 1 }
+                words: Range { name: "a", start: "b", end: "a" }
+                ordered: Pair { left: 2, right: 1 }
+                points: Pair { left: Point { x: 2 }, right: Point { x: 1 } }
+            },
+        ),
+    )
+    console.println("{reflect.valueOf(Box { value: -1 }).brokenRules()}")
+    console.println("{reflect.valueOf(Box { value: false }).brokenRules()}")
+    // A value of the program's own is made whatever it breaks.
+    let made: Box[Int] ! reflect.ReflectError = reflect.valueOf(Loose { value: -1 }).to()
+    console.println("{made}")
+    console.println(answer("number", "{{\"value\":1}}")?)
+    console.println(answer("number", "{{\"value\":-1}}")?)
+    console.println(answer("truth", "{{\"value\":false}}")?)
+}
+
+// expect-stdout: value: must not be negative
+// expect-stdout: valid
+// expect-stdout: value: must say something
+// expect-stdout: valid
+// expect-stdout: value: must not be negative at $ (line 1, column 13)
+// expect-stdout: value: must say something at $ (line 1, column 13)
+// expect-stdout: read
+// expect-stdout: name: must have at most 3 characters; end: must not be before start at $ (line 1, column 34)
+// expect-stdout: read
+// expect-stdout: right: must be in order at $ (line 1, column 25)
+// expect-stdout: read
+// expect-stdout: number.value: must not be negative; texts[1].value: must say something; pair.value: must be in order; days.end: must not be before start; ordered.right: must be in order
+// expect-stdout: [(value, must not be negative)]
+// expect-stdout: []
+// expect-stdout: ok(Box { value: -1 })
+// expect-stdout: 1
+// expect-stdout: `arguments.value`: must not be negative
+// expect-stdout: false

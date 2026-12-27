@@ -329,3 +329,158 @@ fn main() {}
         assert!(stderr.contains(expected), "missing {expected} in {stderr}");
     }
 }
+
+/// Who the type is that an `impl validate.Rules` is for: how it is declared,
+/// what else is, the subject of each `impl`, and for each type given whether
+/// one of them is for it.
+type Form = (&'static str, &'static str, &'static [&'static str], &'static [(&'static str, bool)]);
+
+/// Every way to write the subject of an `impl` in its type's module: a type, an
+/// alias of it, a generic one for all it may be given, by a bound, for one of
+/// them, by an alias, and one that holds another.
+const FORMS: &[Form] = &[
+    ("Flat", "", &["for Flat"], &[("", true)]),
+    ("Flat", "pub alias Same = Flat", &["for Same"], &[("", true)]),
+    ("Flat", "pub alias Same = Flat\npub alias Again = Same", &["for Again"], &[("", true)]),
+    ("Box", "", &["[T] for Box[T]"], &[(INT, true), (POINT, true), (PAIR, true)]),
+    ("Box", "", &["[T: reflect.Reflect] for Box[T]"], &[(INT, true), (POINT, true), (PAIR, false)]),
+    ("Box", "", &["[T: Ordered] for Box[T]"], &[(INT, true), (POINT, false), (PAIR, false)]),
+    ("Box", GOOD, &["[T: Good] for Box[T]"], &[(INT, true), (POINT, false), (PAIR, false)]),
+    ("Box", "", &["for Box[Int]"], &[(INT, true), (POINT, false), (PAIR, false)]),
+    ("Box", "", &["for Box[(Int, Int)]"], &[(INT, false), (POINT, false), (PAIR, true)]),
+    ("Box", "pub alias Ints = Box[Int]", &["for Ints"], &[(INT, true), (POINT, false), (PAIR, false)]),
+    ("Box", "pub alias Whole = Int", &["for Box[Whole]"], &[(INT, true), (POINT, false)]),
+    ("Box", "", &["for Box[Int]", "for Box[(Int, Int)]"], &[(INT, true), (POINT, false), (PAIR, true)]),
+    ("Box", "", &["[T] for Box[Array[T]]"], &[(LIST, true), (INT, false), (PAIR, false)]),
+    ("Box", "", &["for Box[Box[Int]]"], &[(BOXED, true), (INT, false), (PAIR, false)]),
+];
+const INT: &str = "Int";
+const POINT: &str = "Point";
+/// It has no `Reflect`, so neither has a `Box` of it.
+const PAIR: &str = "(Int, Int)";
+const LIST: &str = "Array[Int]";
+const BOXED: &str = "Box[Int]";
+const GOOD: &str =
+    "pub trait Good {\n    fn good(self): Int\n}\n\nimpl Good for Int {\n    fn good(self): Int { 1 }\n}";
+
+/// A value of `ty`, given to a `Box` or alone, and its JSON.
+fn made(kind: &str, ty: &str) -> (String, String) {
+    let (name, held) = match ty {
+        "Flat" => ("Flat", INT),
+        _ if ty.starts_with("Box[") => ("Box", &ty[4..ty.len() - 1]),
+        INT => return ("1".into(), "1".into()),
+        POINT => return ("Point { x: 1.0 }".into(), r#"{"x":1.0}"#.into()),
+        PAIR => return ("(1, 2)".into(), "[1,2]".into()),
+        LIST => return ("[1]".into(), "[1]".into()),
+        _ => unreachable!("{ty}"),
+    };
+    let (value, json) = made(kind, held);
+    match kind {
+        "record" => (format!("{name} {{ value: {value} }}"), format!(r#"{{"value":{json}}}"#)),
+        "newtype" => (format!("{name}({value})"), json),
+        _ => (format!("{name}.One({value})"), format!(r#"{{"One":{json}}}"#)),
+    }
+}
+
+/// The module of a form: its type, a `kind`, whose rules are always broken, and
+/// `told`, which says who asks them of each value: `validate.check` and
+/// `json.decode`, where another value holds it, and `Value.brokenRules`.
+fn module(kind: &str, (name, more, impls, given): &Form) -> String {
+    let binder = if *name == "Box" { "[T]" } else { "" };
+    let held = if *name == "Box" { "T" } else { "Int" };
+    let body = match kind {
+        "record" => format!("pub type {name}{binder} = {{ value: {held} }}"),
+        "newtype" => format!("pub type {name} = {held}"),
+        _ => format!("pub enum {name}{binder} {{\n    One({held})\n    Two\n}}"),
+    };
+    let mut out = format!(
+        "import std.json\nimport std.reflect\nimport std.validate\n\npub type Point = {{ x: Float }}\n\n{body}\n\n{more}\n\n"
+    );
+    for subject in *impls {
+        let (binders, subject) = subject.split_once("for ").unwrap();
+        out.push_str(&format!(
+            "impl{} validate.Rules for {subject} {{\n    fn violations(self): Array[validate.Violation] {{\n        [validate.Violation {{ path: \"\", message: \"broken\" }}]\n    }}\n}}\n\n",
+            binders.trim_end()
+        ));
+    }
+    let mut told = String::new();
+    for (at, (ty, _)) in given.iter().enumerate() {
+        let whole = if *name == "Box" { format!("Box[{ty}]") } else { name.to_string() };
+        let (value, json) = made(kind, &whole);
+        out.push_str(&format!("pub type Holder{at} = {{ a: {whole} }}\n\n"));
+        let reflected = match *ty {
+            PAIR => String::new(),
+            _ => format!(" {{not reflect.valueOf(value{at}).brokenRules().isEmpty()}}"),
+        };
+        told.push_str(&format!(
+            "    let value{at}: {whole} = {value}\n    let read{at}: Holder{at} ! json.JsonError = json.decode(r\"\"\"{{\"a\":{json}}}\"\"\")\n    said.push(\"{whole}: {{validate.check(Holder{at} {{ a: value{at} }}).isErr()}} {{read{at}.isErr()}}{reflected}\")\n"
+        ));
+    }
+    format!("{out}pub fn told(): Array[String] {{\n    var said: Array[String] = []\n{told}    said\n}}\n")
+}
+
+/// `impl validate.Rules` in each form of its subject, for a record, a newtype
+/// and an enum: its rules are asked of each value it is for and of no other, or
+/// the program does not compile. Nobody asks those of an enum but
+/// `Value.brokenRules`, by the row of `docs/pending.md`, and one for some of a
+/// generic enum alone is refused, E1105.
+#[test]
+fn rules_are_asked_of_whom_their_impl_is_for() {
+    let mut expected = String::new();
+    let (mut accepted, mut refused) = (Vec::new(), Vec::new());
+    for kind in ["record", "newtype", "enum"] {
+        for (at, form @ (name, _, impls, given)) in FORMS.iter().enumerate() {
+            // A newtype with parameters is not implemented yet.
+            if kind == "newtype" && *name == "Box" {
+                continue;
+            }
+            let row = format!("{kind}{at}");
+            let some = !["for", "[T] for Box[T]", "[T: reflect.Reflect] for Box[T]"].contains(&if *name == "Box" {
+                impls[0]
+            } else {
+                "for"
+            });
+            if kind == "enum" && some {
+                refused.push((row, module(kind, form)));
+                continue;
+            }
+            for (ty, for_it) in *given {
+                let whole = if *name == "Box" { format!("Box[{ty}]") } else { name.to_string() };
+                let asked = *for_it && kind != "enum";
+                let reflected = if *ty == PAIR { String::new() } else { format!(" {for_it}") };
+                expected.push_str(&format!("{row} {whole}: {asked} {asked}{reflected}\n"));
+            }
+            accepted.push((row, module(kind, form)));
+        }
+    }
+    let project = |name: &str, modules: &[(String, String)]| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        write(dir.join("tondo.toml"), "[package]\nname = \"app\"\n");
+        let imports: String = modules.iter().map(|(row, _)| format!("import app.{row}\n")).collect();
+        let told: String = modules
+            .iter()
+            .map(|(row, _)| {
+                format!("    for said in {row}.told() {{\n        console.println(\"{row} {{said}}\")\n    }}\n")
+            })
+            .collect();
+        write(dir.join("src/main.to"), &format!("import std.console\n{imports}\nfn main() {{\n{told}}}\n"));
+        for (row, text) in modules {
+            write(dir.join(format!("src/{row}/{row}.to")), text);
+        }
+        dir
+    };
+    let (out, err, code) = tondo(&project("rules-forms", &accepted), &["run"]);
+    assert_eq!((out.as_str(), code), (expected.as_str(), 0), "{err}");
+    let (_, err, code) = tondo(&project("rules-refused", &refused), &["check"]);
+    assert_eq!(code, 1, "{err}");
+    let errors: Vec<&str> = err.split("error[").skip(1).collect();
+    assert!(
+        errors.iter().all(|e| e.starts_with("E1105]") && e.contains("does not implement `validate.Rules`")),
+        "{err}"
+    );
+    for (row, text) in &refused {
+        let at = format!("{row}.reflect.derived.to");
+        assert!(errors.iter().any(|e| e.contains(&at)), "{row} is accepted:\n{text}\n{err}");
+    }
+}

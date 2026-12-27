@@ -1325,7 +1325,7 @@ impl Generator<'_> {
                             self.fields(fields, "            ")
                         ));
                         let own = match self.ruled {
-                            true => format!(".concat({}.Rules.violations(__value))", self.validating()),
+                            true => format!(".concat({})", self.own_rules(item, "__value")),
                             false => String::new(),
                         };
                         out.push_str(&format!("        let __violations = __rules.found([\n{checks}        ]){own}\n"));
