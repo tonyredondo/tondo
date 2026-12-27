@@ -8679,7 +8679,8 @@ void acts(void) {
     says("stat", stat("kept", &found) == 0 ? found.st_size : -1);
     int status = 0;
     struct rusage used;
-    says("system", WEXITSTATUS(system("echo system >> ran; exit 3")));
+    status = system("echo system >> ran; exit 3");
+    says("system", WEXITSTATUS(status));
     says("posix_spawn", started("echo spawned >> ran; exit 4"));
     says("wait", wait(&status) > 0 ? WEXITSTATUS(status) : -1);
     says("posix_spawn", started("exit 5"));
@@ -8982,18 +8983,6 @@ void calls(void) {
         const char *what = getenv("DOES");
         pid_t other = atoi(getenv("OTHER"));
         if (!strcmp(what, "/dev/null")) says("fclose", fclose(fopen("/dev/null", "w")));
-        if (!strcmp(what, "_Fork")) {
-            extern pid_t _Fork(void);
-            char *command[] = {"sh", "-c", "echo child >> ran; exit 3", 0};
-            pid_t child = _Fork();
-            if (child == 0) {
-                execv("/bin/sh", command);
-                _exit(9);
-            }
-            int status = 0;
-            waitpid(child, &status, 0);
-            says(what, WEXITSTATUS(status));
-        }
         if (!strcmp(what, "setpriority"))
             says(what, setpriority(PRIO_PROCESS, getpid(), getpriority(PRIO_PROCESS, 0)));
 #ifdef __linux__
@@ -9007,6 +8996,18 @@ void calls(void) {
         }
 #endif
 #ifdef __GLIBC__
+        if (!strcmp(what, "_Fork")) {
+            extern pid_t _Fork(void);
+            char *command[] = {"sh", "-c", "echo child >> ran; exit 3", 0};
+            pid_t child = _Fork();
+            if (child == 0) {
+                execv("/bin/sh", command);
+                _exit(9);
+            }
+            int status = 0;
+            waitpid(child, &status, 0);
+            says(what, WEXITSTATUS(status));
+        }
         struct rlimit limit;
         cpu_set_t cpus;
         struct sched_param none = {0};
