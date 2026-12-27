@@ -82,12 +82,28 @@ fn mach_thread(command: &[u8], machine: u16, id: u32) -> Option<Thread> {
         match (machine, flavor) {
             (183, 6) => {
                 (0..31).for_each(|number| registers[number] = word(number));
-                return Some(Thread { id, pc: word(32)?, sp: word(31)?, fp: word(29)?, link: word(30), registers });
+                return Some(Thread {
+                    id,
+                    pc: word(32)?,
+                    sp: word(31)?,
+                    fp: word(29)?,
+                    link: word(30),
+                    registers,
+                    left: None,
+                });
             }
             (62, 4) => {
                 let order = [0, 3, 2, 1, 5, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
                 order.iter().enumerate().for_each(|(index, &number)| registers[number] = word(index));
-                return Some(Thread { id, pc: word(16)?, sp: word(7)?, fp: word(6)?, link: None, registers });
+                return Some(Thread {
+                    id,
+                    pc: word(16)?,
+                    sp: word(7)?,
+                    fp: word(6)?,
+                    link: None,
+                    registers,
+                    left: None,
+                });
             }
             _ => {}
         }
@@ -198,6 +214,8 @@ struct Thread {
     link: Option<u64>,
     /// Its registers, by their DWARF numbers.
     registers: [Option<u64>; 32],
+    /// What the tables say of the runtime's code it is in.
+    left: Option<Left>,
 }
 
 /// A file mapped into the process: its addresses, where they are in it,
@@ -246,7 +264,15 @@ fn notes(bytes: &[u8], machine: u16, found: &mut Notes) -> Option<()> {
                     (0..31).for_each(|number| registers[number] = register(number));
                 }
                 found.threads.push(match machine {
-                    62 => Thread { id, pc: register(16)?, sp: register(19)?, fp: register(4)?, link: None, registers },
+                    62 => Thread {
+                        id,
+                        pc: register(16)?,
+                        sp: register(19)?,
+                        fp: register(4)?,
+                        link: None,
+                        registers,
+                        left: None,
+                    },
                     _ => Thread {
                         id,
                         pc: register(32)?,
@@ -254,6 +280,7 @@ fn notes(bytes: &[u8], machine: u16, found: &mut Notes) -> Option<()> {
                         fp: register(29)?,
                         link: register(30),
                         registers,
+                        left: None,
                     },
                 });
             }
@@ -883,6 +910,9 @@ struct Start {
 
 impl Start {
     fn of(thread: &Thread, code: &Code) -> Start {
+        if let Some(Left { returns, fp, registers }) = &thread.left {
+            return Start { fp: *fp, pc: returns.last().copied(), entered: None, exact: false, registers: *registers };
+        }
         let entered = code.entered(thread.pc, thread.link);
         Start { fp: thread.fp, pc: Some(thread.pc), entered, exact: true, registers: thread.registers }
     }
@@ -931,6 +961,53 @@ impl<'a> Unwinder<'a> {
         }
         Some(())
     }
+
+    /// The way out of the runtime's code a thread is in, up to the program's, by
+    /// the tables, as a frame may keep no pointer: the allocator's do not. None
+    /// where they do not say, as in a library's code.
+    fn out_of(&self, thread: &Thread, code: &Code, memory: &Memory, callee: &[usize]) -> Option<Left> {
+        use gimli::UnwindSection;
+        if code.function(thread.pc.wrapping_add(1)).is_some() {
+            return None;
+        }
+        let stack = if self.frame_register == 6 { 7 } else { 31 };
+        let mut registers = thread.registers;
+        registers[stack] = Some(thread.sp);
+        let (mut at, mut returns) = (thread.pc, Vec::new());
+        let mut context = gimli::UnwindContext::new();
+        while returns.len() < 64 {
+            let (place, common) = (at.wrapping_sub(self.bias), gimli::EhFrame::cie_from_offset);
+            let entry = self.frames.fde_for_address(&self.bases, place, common).ok()?;
+            let row = entry.unwind_info_for_address(&self.frames, &self.bases, &mut context, place).ok()?;
+            let gimli::CfaRule::RegisterAndOffset { register, offset } = row.cfa() else { return None };
+            let frame = (*registers.get(register.0 as usize)?)?.wrapping_add_signed(*offset);
+            let mut saved = registers;
+            for (register, rule) in row.registers() {
+                if let (gimli::RegisterRule::Offset(offset), Some(slot)) = (rule, saved.get_mut(register.0 as usize)) {
+                    *slot = memory.word(frame.wrapping_add_signed(*offset));
+                }
+            }
+            let back = saved[entry.cie().return_address_register().0 as usize]?;
+            let pointer = saved[self.frame_register as usize];
+            registers = [None; 32];
+            callee.iter().for_each(|&register| registers[register] = saved[register]);
+            returns.push(back);
+            if code.function(back).is_some() {
+                return Some(Left { returns, fp: pointer?, registers });
+            }
+            (registers[self.frame_register as usize], registers[stack]) = (pointer, Some(frame));
+            at = back.checked_sub(1)?;
+        }
+        None
+    }
+}
+
+/// How a thread leaves the runtime's code it is in: where each frame goes on, the
+/// last in the program's code, whose frame pointer and registers these are.
+struct Left {
+    returns: Vec<u64>,
+    fp: u64,
+    registers: [Option<u64>; 32],
 }
 
 /// What reading values takes.
@@ -1041,6 +1118,11 @@ fn follow(mut frame: u64, mut known: Option<u64>, memory: &Memory, stack: &mut V
 /// address of compiled code above it.
 fn stack(thread: &Thread, memory: &Memory, code: &Code) -> Vec<u64> {
     let mut stack = vec![thread.pc];
+    if let Some(left) = &thread.left {
+        stack.extend(&left.returns);
+        follow(left.fp, None, memory, &mut stack);
+        return stack;
+    }
     let mut known = None;
     if code.function(thread.pc.wrapping_add(1)).is_none() {
         let end = thread.fp.min(thread.sp.saturating_add(0x10000));
@@ -1192,7 +1274,7 @@ pub fn read(path: &Path, executable: Option<&Path>) -> Result<Value, String> {
         file.read_exact_at(&mut bytes, at).ok().map(|()| bytes)
     };
     let macho = header.starts_with(&MACH_O);
-    let (machine, found, mut kept) = match macho {
+    let (machine, mut found, mut kept) = match macho {
         true => mach_core(&header, from_core).ok_or_else(not_core)?,
         false => {
             let machine = u16_at(&header, 0x12).unwrap_or(0);
@@ -1272,6 +1354,9 @@ pub fn read(path: &Path, executable: Option<&Path>) -> Result<Value, String> {
     let (tables, shapes) = bindings(&bytes);
     let frame_register = if machine == 62 { 6 } else { 29 };
     let reading = Reading { tables, shapes, unwinder: Unwinder::of(&bytes, bias, frame_register), callee };
+    for thread in &mut found.threads {
+        thread.left = reading.unwinder.as_ref().and_then(|unwinder| unwinder.out_of(thread, &code, &memory, callee));
+    }
     let of_thread = |task: u64, thread: &Thread| values(task, Start::of(thread, &code), &memory, &code, &reading);
     // What `switch` left on a task's stack: what it saved, in the order of
     // the registers it says, and where the task goes on.
@@ -1483,7 +1568,8 @@ mod tests {
 
     /// A stack that ends in a recursion as `down(1)` takes its frame: at its first
     /// instruction, where only the link says what called it and the frame is that
-    /// caller's, and where it saves the caller's register. Each frame shows its own.
+    /// caller's, and where it saves the caller's register; or in the allocator, which
+    /// `down(1)` called and whose frame only the tables tell. Each frame shows its own.
     #[test]
     fn a_core_has_the_caller_of_the_last_call() {
         // `down`, of 256 bytes, with the line 5 from its start and no calls.
@@ -1502,12 +1588,26 @@ mod tests {
             stack[at(frame) + 8..][..8].copy_from_slice(&back.to_le_bytes());
             stack[at(frame) - 16..][..8].copy_from_slice(&if n == 1 { 99 } else { n + 1 }.to_le_bytes());
         }
-        let file = std::env::temp_dir().join(format!("tondo-cores-{}", std::process::id()));
-        std::fs::write(&file, &stack).unwrap();
-        let core = std::fs::File::open(&file).unwrap();
-        std::fs::remove_file(&file).unwrap();
-        let kept = vec![Segment { address: 0x7f00, offset: 0, size: stack.len() as u64 }];
-        let memory = Memory { core: &core, kept, program: &[], loads: Vec::new(), bias: 0 };
+        // The allocator's, below that of `down(1)`: the register, the pointer and where
+        // it returns to.
+        for (address, value) in [(0x7f18, 1u64), (0x7f20, 0x7f40), (0x7f28, 0x1020)] {
+            stack[at(address)..][..8].copy_from_slice(&value.to_le_bytes());
+        }
+        let stored = |stack: &[u8]| {
+            let file = std::env::temp_dir().join(format!("tondo-cores-{}", std::process::id()));
+            std::fs::write(&file, stack).unwrap();
+            let core = std::fs::File::open(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            core
+        };
+        let core = stored(&stack);
+        // What `down(1)` saved, once it had.
+        stack[at(0x7f30)] = 2;
+        let later = stored(&stack);
+        let memory = |core| {
+            let kept = vec![Segment { address: 0x7f00, offset: 0, size: 0x140 }];
+            Memory { core, kept, program: &[], loads: Vec::new(), bias: 0 }
+        };
         // Its `n` is in a register from the end of the entry on, and what that held
         // is saved from the ninth byte on.
         let n = Bound {
@@ -1523,16 +1623,33 @@ mod tests {
         };
         let down = Bindings { saved: vec![(19, -32, 8)], bound: vec![n], records: Vec::new() };
         let tables = HashMap::from([(0, down)]);
-        let reading = Reading { tables, shapes: vec!["s Int".to_string()], unwinder: None, callee: &[19] };
-        for (pc, fp) in [(0x1000, 0x7f80), (0x1004, 0x7f40)] {
+        // The allocator's code is from 0x2000 on: at its ninth byte its frame is 32
+        // bytes above the stack pointer, with registers 19, 29 and 30 saved in it.
+        let common = [&16u32.to_le_bytes()[..], &[0; 4], &[1, 0, 4, 0x78, 30, 0x0c, 31, 0, 0, 0, 0, 0]].concat();
+        let range = [0x2000u64.to_le_bytes(), 0x100u64.to_le_bytes()].concat();
+        let steps = [0x42, 0x0e, 32, 0x93, 3, 0x9d, 2, 0x9e, 1, 0, 0, 0];
+        let table = [&common[..], &32u32.to_le_bytes(), &24u32.to_le_bytes(), &range, &steps, &[0; 4]].concat();
+        let unwinder = Unwinder {
+            frames: gimli::EhFrame::new(&table, gimli::LittleEndian),
+            bases: gimli::BaseAddresses::default().set_eh_frame(0),
+            bias: 0,
+            frame_register: 29,
+        };
+        let reading = Reading { tables, shapes: vec!["s Int".to_string()], unwinder: Some(unwinder), callee: &[19] };
+        let returns = [0x1020; 4];
+        for (pc, fp, held, core, calls, first) in
+            [(0x1000, 0x7f80, 2, &core, 3, 1), (0x1004, 0x7f40, 2, &core, 3, 1), (0x2008, 0xbad, 77, &later, 4, 0)]
+        {
             let mut registers = [None; 32];
-            registers[19] = Some(2);
-            let thread = Thread { id: 1, pc, sp: 0x7f00, fp, link: Some(0x1020), registers };
-            assert_eq!(super::stack(&thread, &memory, &code), [pc, 0x1020, 0x1020, 0x1020]);
+            registers[19] = Some(held);
+            let memory = memory(core);
+            let mut thread = Thread { id: 1, pc, sp: 0x7f10, fp, link: Some(0x1020), registers, left: None };
+            thread.left = reading.unwinder.as_ref().unwrap().out_of(&thread, &code, &memory, reading.callee);
+            assert_eq!(super::stack(&thread, &memory, &code), [&[pc], &returns[..calls]].concat());
             let shown = values(1, Start::of(&thread, &code), &memory, &code, &reading);
             let shown: Vec<(u64, &str)> =
                 shown.iter().map(|v| (v["frame"].as_u64().unwrap(), v["value"].as_str().unwrap())).collect();
-            assert_eq!(shown, [(1, "2"), (2, "3"), (3, "4")], "{pc:x}");
+            assert_eq!(shown, [(0, "1"), (1, "2"), (2, "3"), (3, "4")][first..], "{pc:x}");
         }
     }
 }
