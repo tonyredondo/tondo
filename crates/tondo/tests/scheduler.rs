@@ -15,6 +15,8 @@
 //! nothing and gives the places to the next task that waits.
 //! Held with a task that it took as a stop was given up, a worker is in a
 //! dump one that runs no task yet.
+//! Held before its wait asks what it waits for, a read or a write that is
+//! cancelled as that comes leaves it, but in a cleanup.
 //! Held as it puts a task in the queue while the program ends, main's
 //! thread leaves none there that nobody was told of.
 //! What the collector prints as it lets go of a live region comes though every
@@ -2951,4 +2953,126 @@ fn what_the_collector_prints_comes_while_the_program_waits() {
     let run = common::ended(program, "a program with a region that was garbage");
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     assert!(says("the last text\ngo on\n"));
+}
+
+/// A read or a write that would wait is held before it asks what it waits for
+/// (`stalls::Point::Tried`), which comes meanwhile, and a cancel with it.
+const TRIED: &str = r#"import std.console
+import std.env
+import std.fs
+import std.io
+import std.sync
+import std.time
+
+fn reads(reader: io.Reader, done: sync.Atomic[Int]) {
+    if reader.readLine().isOk() {
+        done.store(1)
+    }
+}
+
+/// Reads in its cleanup, once it is cancelled.
+fn cleans(reader: io.Reader, done: sync.Atomic[Int], never: Receiver[Unit]) {
+    defer reads(reader, done)
+    _ = never.receive()
+}
+
+/// The pipe takes the first, and has no room for the second.
+fn writes(writer: io.Writer, done: sync.Atomic[Int]) {
+    for text in ["one ", "two "] {
+        if writer.write(text).isOk() {
+            _ = done.add(1)
+        }
+    }
+}
+
+fn stop(job: Join[Unit]) {
+    job.cancel()
+}
+
+/// Asks each millisecond whether the file `path` is there.
+fn until(path: String) {
+    for not fs.exists(path) {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn main(): !(io.IoError | fs.FsError) {
+    let mode = env.args().get(0) ?? ""
+    let notes = env.args().get(1) ?? ""
+    let done = sync.Atomic(0)
+    let (keep, never) = channel[Unit](1)
+    let (writer, reader) = io.pipe(4)
+    let job = match mode {
+        "read" => spawn reads(reader, done)
+        "cleanup" => spawn cleans(reader, done, never)
+        _ => spawn writes(writer, done)
+    }
+    var stopper: Join[Unit]? = none
+    if mode == "cleanup" {
+        stopper = spawn stop(job)
+        until("{notes}/tried")
+    } else {
+        until("{notes}/tried")
+        stopper = spawn stop(job)
+    }
+    var taken = ""
+    if mode == "write" {
+        taken = "{(reader.read(4)? ?? []).length()} bytes and "
+    } else {
+        writer.write("line\n")?
+    }
+    fs.writeText("{notes}/acted", "")?
+    stopper?.wait()
+    keep.close()
+    writer.close()?
+    console.println("done {done.load()}, then {taken}'{reader.readText()?.trim()}'")
+}
+"#;
+
+/// A wait that its first poll ends asks whether the task was cancelled, as one
+/// that slept does (language 11.15): a read leaves the line to the next one,
+/// and a write that then found room makes none, while what the task wrote
+/// before stays, once. In a cleanup, which takes what is there, the read goes on.
+#[test]
+fn what_comes_with_a_cancel_before_a_wait_asks_is_left() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-tried");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("tried.to"), TRIED).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "tried.to", "--output", "tried"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut said = Vec::new();
+    for mode in ["read", "cleanup", "write"] {
+        let notes = dir.join(mode);
+        std::fs::create_dir_all(&notes).unwrap();
+        let program = common::command(dir.join("tried"))
+            .arg(mode)
+            .arg(&notes)
+            .env("TONDO_CHECK_SCHEDULER", "1")
+            .env("TONDO_RT_STALLS_HOLD", "tried 1")
+            .env("TONDO_RT_STALLS_NOTE", &notes)
+            .env("TONDO_DIAGNOSTICS", "1")
+            .env("TONDO_DUMP", "off")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let program = common::Started::new(program);
+        let pid = program.id().to_string();
+        // Its cancel waits for the task that is held, which so has its mark.
+        common::until("the cancel of the task held", || {
+            let output = common::command(tondo).args(["blocked", &pid]).current_dir(&dir).output().unwrap();
+            let blocked = String::from_utf8_lossy(&output.stdout).into_owned();
+            let cancels = |line: &str| line.contains(" in stop has waited ") && line.ends_with(" to end");
+            (notes.join("acted").exists() && blocked.lines().any(cancels)).then_some(())
+        });
+        std::fs::remove_file(notes.join("tried")).unwrap();
+        let run = common::ended(program.take(), "a program held before a wait asks");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        said.push(format!("{mode}: {}", String::from_utf8_lossy(&run.stdout).trim()));
+    }
+    assert_eq!(said, ["read: done 0, then 'line'", "cleanup: done 1, then ''", "write: done 1, then 4 bytes and ''"]);
 }

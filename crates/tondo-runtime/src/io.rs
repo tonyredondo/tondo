@@ -1726,6 +1726,7 @@ fn ready<R: Send + 'static>(
         // A socket's readiness, with no deadline, needs no runtime's
         // context to wait for.
         let context = deadline.is_some() || !matches!(blocked, Ready::Socket(_));
+        super::tasks::stalls::here(super::tasks::stalls::Point::Tried);
         let waited = wait_in(context, async move {
             match deadline {
                 Some(at) => tokio::time::timeout_at(at.into(), blocked).await.is_ok(),
@@ -1735,6 +1736,17 @@ fn ready<R: Send + 'static>(
                 }
             }
         });
+        let waited = match waited {
+            // A wait that its first poll ended never slept, and so asked
+            // nothing (`wait_in`). A cancel may have come by then, as while
+            // that poll built the runtime of the host's futures, and what is
+            // there is left to the next one all the same.
+            Some(true) if super::tasks::stops() => {
+                super::panics::start_noted();
+                None
+            }
+            waited => waited,
+        };
         if waited == Some(true) {
             continue;
         }

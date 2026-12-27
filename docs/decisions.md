@@ -18068,6 +18068,13 @@ task stopped as the read returned. It is the same for a connection that
 is lost now, and with four 8 of 1,500 are: the cancel comes when the read has
 the line already, and the task stops as it returns.
 
+So is one that its first poll ended, which never slept (`io::ready`). It asked
+nothing, and that poll may last: the first of a program builds the runtime of
+the host's futures. On a processor shared with 30 programs that took over 100
+ms at times, the monitor put a second worker beside, `main` wrote the line and
+cancelled the reader there, and the read took it from 0.2 to 340 ms later. A
+write that finds room so, once its task is cancelled, is not made either.
+
 An operation that finds its bytes as its wait ends by them is not cut, though
 its deadline has passed: a deadline counts as a wait expires. A task
 cancelled before it calls a read whose bytes are already there still takes
