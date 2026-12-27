@@ -5343,6 +5343,10 @@ What starts again is the innermost statement that has all it started with. A `?`
 without its bindings, and let go of them twice. So the one around the block does, a whole
 loop for a `break` or a `continue`; with none that is whole, the caller's.
 
+What that statement had done is done again. A `select` whose arm leaves by a `return` has
+taken its value by then: it waits again, and may take another arm. A `for` that gives an
+array starts with the elements it had made, so an element may be there twice.
+
 ## What a line left is read from the next
 
 A binding has its new value after its line, so a line's values are those the next line
