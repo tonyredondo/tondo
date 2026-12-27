@@ -1,0 +1,127 @@
+import std.console
+import std.sync
+
+// Arrays of what owns something, long enough for the prelude's merge sort to
+// merge: up to 16 elements it only puts them in order by insertion. Under the
+// checks of the heap, a count that it drops or keeps shows here.
+
+type Card = {
+    name: String
+    tags: Array[String]
+    turn: Int
+}
+
+/// `length` cards whose names repeat, each with a text and an array made here,
+/// the text too long to be kept in place.
+/// They come out of a mutex, as what goes in one is not in a region, where
+/// counts are not kept.
+fn dealt(length: Int, table: sync.Mutex[Array[Card]]): Array[Card] {
+    var made: Array[Card] = []
+    for turn in 0..length {
+        let name = "a card whose name is long, {(turn * 7) % 10}"
+        made.push(Card { name, tags: ["tag {turn}", name], turn })
+    }
+    table.set(made)
+    table.get()
+}
+
+/// The cards as text, to see that an array stays as it was.
+fn written(cards: Array[Card]): String {
+    cards.map(card => "{card.name}/{card.tags}/{card.turn}").join(" ")
+}
+
+/// Whether `sorted` has every card whole, in order, equal ones as they were.
+fn inOrder(sorted: Array[Card], length: Int): Bool {
+    var seen = 0
+    for (i, card) in sorted.enumerate() {
+        seen += card.turn
+        if card.tags != ["tag {card.turn}", card.name] {
+            return false
+        }
+        if i > 0 {
+            let before = sorted[i - 1]
+            let order = before.name.compare(card.name)
+            if order > 0 or order == 0 and before.turn > card.turn {
+                return false
+            }
+        }
+    }
+    sorted.length() == length and seen == length * (length - 1) / 2
+}
+
+/// The cards sorted, stopped by a panic at the comparison `last`, and how many
+/// were made.
+fn stoppedAt(cards: Array[Card], last: Int): (Array[Card]?, Int) {
+    let count = sync.Atomic(0)
+    let sorted =
+        recover {
+            cards.sortedWith(
+                (a, b) {
+                    if count.load() == last {
+                        panic("comparison {last}")
+                    }
+                    count.add(1)
+                    a.name.compare(b.name)
+                },
+            )
+        }
+    (sorted.ok(), count.load())
+}
+
+fn main() {
+    let table: sync.Mutex[Array[Card]] = sync.Mutex([])
+    for length in [0, 1, 16, 17, 33, 50, 100] {
+        let cards = dealt(length, table)
+        let was = written(cards)
+        let compared = cards.sortedWith((a, b) => a.name.compare(b.name))
+        let keyed = cards.sortedBy(card => card.name)
+        console.println(
+            "{length}: {inOrder(compared, length)} {inOrder(keyed, length)} {written(cards) == was}",
+        )
+    }
+
+    // What the sort gives, changed after, leaves the array sorted as it was.
+    let cards = dealt(40, table)
+    let was = written(cards)
+    var changed = cards.sortedWith((a, b) => a.name.compare(b.name))
+    for i in 0..changed.length() {
+        changed[i].tags.push("more")
+        changed[i].name = "none {i}"
+    }
+    console.println("{changed[39].name} {changed[39].tags} {written(cards) == was}")
+
+    // An order that keeps what it compares, beyond the sort.
+    let kept: sync.Mutex[Array[Card]] = sync.Mutex([])
+    let sorted = cards.sortedWith(
+        (a, b) {
+            kept.update(all => all.push(a))
+            a.name.compare(b.name)
+        },
+    )
+    let all = kept.get()
+    let (_, comparisons) = stoppedAt(cards, -1)
+    console.println("{inOrder(sorted, 40)} {all.length() == comparisons}")
+    console.println("{all.all((card) { cards[card.turn] == card })}")
+
+    // An order that panics, at each comparison, by insertion and as it merges.
+    var whole = 0
+    for last in 0..comparisons {
+        let (given, made) = stoppedAt(cards, last)
+        if given == none and made == last and written(cards) == was {
+            whole += 1
+        }
+    }
+    console.println("{whole == comparisons}")
+}
+
+// expect-stdout: 0: true true true
+// expect-stdout: 1: true true true
+// expect-stdout: 16: true true true
+// expect-stdout: 17: true true true
+// expect-stdout: 33: true true true
+// expect-stdout: 50: true true true
+// expect-stdout: 100: true true true
+// expect-stdout: none 39 [tag 37, a card whose name is long, 9, more] true
+// expect-stdout: true true
+// expect-stdout: true
+// expect-stdout: true
