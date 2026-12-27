@@ -169,8 +169,9 @@ pub(super) fn asked(body: &Body, types: &Types, signatures: &Signatures) -> Fast
             unwinds[place.local.0 as usize] = true;
         }
     }
-    // A way that a panic takes says only what was so before: the index may be
-    // what missed.
+    // A way that a panic takes says only what was so before the block: the
+    // index may be what missed. So a statement that may panic and the check
+    // that asks after it are to be in one block, as every pass leaves them.
     let ways = |block: usize| -> Vec<(usize, bool)> {
         let data = &body.blocks[block];
         match &data.terminator {
