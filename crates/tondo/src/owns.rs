@@ -674,10 +674,18 @@ impl Walk<'_> {
                 Proj::Field(index) => self.part(state, &mut loc, None, index, ty, write)?,
                 Proj::Variant(variant, index) => self.part(state, &mut loc, Some(variant), index, ty, write)?,
                 Proj::Index(index, _) | Proj::InBounds(index) => {
-                    if matches!(self.types.kind(self.types.repr(loc.ty)), TyKind::CArray(..)) {
+                    let of_c = matches!(self.types.kind(self.types.repr(loc.ty)), TyKind::CArray(..));
+                    if of_c && self.types.needs_drop(ty) {
                         return Err(Stop::Unknown(Why::CArray));
                     }
                     let id = match state.get(&loc) {
+                        // An array of C holds nothing that is counted: which
+                        // element it is says nothing.
+                        _ if of_c => {
+                            let info = self.info(loc.ty, 1, Vec::new(), true);
+                            let Node::Object(id) = self.object(state, info) else { unreachable!() };
+                            id
+                        }
                         Node::Object(id) => id,
                         Node::Zero(true) => return Err(Stop::Refused("reads an element of what it gave away".into())),
                         Node::Zero(false) => return Err(Stop::Never),
@@ -694,7 +702,7 @@ impl Walk<'_> {
                     if !state.alive(id) {
                         return Err(Stop::Refused(format!("reads an element of {} let go of", self.tell(state, id))));
                     }
-                    let id = if write { self.unique(state, &loc, id)? } else { id };
+                    let id = if write && !of_c { self.unique(state, &loc, id)? } else { id };
                     let key = state.env[index.0 as usize].clone();
                     if given_away(&key) {
                         return Err(Stop::Refused("finds an element by what it gave away".into()));

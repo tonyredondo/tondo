@@ -236,8 +236,7 @@ fn a_body_with_another_owner_has_another_key() {
 
 /// Two closures read as the inliner writes it, by `.captures` of a function's
 /// value, whose bodies differ only in a type in the middle of that path: an
-/// array of C, which ends the check, and an array. The second without the
-/// release of its text is not passed by what was said of the first.
+/// array of C and an array.
 #[test]
 fn a_body_with_another_type_on_a_path_has_another_key() {
     let closure = |name: &str, pack: &str| {
@@ -267,7 +266,8 @@ fn a_body_with_another_type_on_a_path_has_another_key() {
     let text = |body: &Body, types| crate::mir_text::text(body, types, None);
     assert_eq!(text(&of_c, &its), text(&own, &types), "the two differ in more than that type");
     assert_ne!(key(&of_c, &its), key(&own, &types));
-    told(said(&of_c, &its), "no answer: C array");
+    // Neither lets go of its text.
+    told(said(&of_c, &its), "still holding");
     told(said(&own, &types), "still holding");
 }
 
