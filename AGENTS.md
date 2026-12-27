@@ -370,7 +370,11 @@ Ask the toolchain before guessing why code is slow or allocates:
   pass, which names the one at fault, and at each program as a live build
   too: a change to `lower.rs` or to a pass that decides who holds a count
   runs the cases so before it lands. `TONDO_OWNS=off` leaves
-  it out, to see what a program at fault does. An operation added to the MIR
+  it out, to see what a program at fault does. What it judged is remembered
+  by the text of the MIR (`mir_text::text`), which so says all that a
+  statement does; `TONDO_OWNS=anew` judges every body and remembers nothing,
+  and what it says differs from the usual only where that text hides
+  something. An operation added to the MIR
   says in `owns/table.rs` or in `Walk::assigned` what it does with its
   operands. A function with very many ways is judged in part, and is in
   `crates/tondo/tests/snapshots/owns-cuts.txt`, whose lines only go: one that

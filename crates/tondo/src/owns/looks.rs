@@ -28,6 +28,12 @@ pub fn every_pass() -> bool {
     std::env::var("TONDO_OWNS").as_deref() == Ok("passes")
 }
 
+/// Whether it judges every body, and neither asks what it remembers nor keeps
+/// it: what it says then depends on no key.
+fn anew() -> bool {
+    std::env::var("TONDO_OWNS").as_deref() == Ok("anew")
+}
+
 /// Whether it looks after `stage`: after none with `TONDO_OWNS=off`.
 fn looks(stage: &str) -> bool {
     let off = || std::env::var("TONDO_OWNS").as_deref() == Ok("off");
@@ -122,11 +128,11 @@ pub fn look<'a>(stage: &str, bodies: &'a [Body], types: &Types, sources: &Source
     let signatures = signatures(bodies);
     let mut shapes = HashMap::new();
     let (mut cuts, mut refused) = (String::new(), None);
-    let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let kept = kept.get_or_insert_with(Kept::open);
+    let mut kept = (!anew()).then(|| KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    let mut kept = kept.as_mut().map(|kept| kept.get_or_insert_with(Kept::open));
     for body in bodies {
-        let key = key(body, &signatures, types, sources, &mut shapes);
-        let said = match kept.said(key) {
+        let mut known = kept.as_mut().map(|kept| (key(body, &signatures, types, &mut shapes), kept));
+        let said = match known.as_mut().and_then(|(key, kept)| kept.said(*key)) {
             Some(said) => said,
             None => {
                 let said = match check(body, types, &signatures) {
@@ -138,7 +144,9 @@ pub fn look<'a>(stage: &str, bodies: &'a [Body], types: &Types, sources: &Source
                     }
                 };
                 let said = SAID.iter().position(|&known| known == said).expect("a reason of `SAID`") as u8;
-                kept.keep(key, said);
+                if let Some((key, kept)) = known {
+                    kept.keep(key, said);
+                }
                 said
             }
         };
@@ -155,20 +163,16 @@ pub fn look<'a>(stage: &str, bodies: &'a [Body], types: &Types, sources: &Source
     refused
 }
 
-/// What tells a body from every other, as far as the check goes: its MIR, what
-/// the functions it calls take, where its values live, and what its types are
-/// made of, as two programs may each have a type of the same name. Not where
-/// each statement is in the source, nor the numbers of functions and types,
-/// which are others in each program: a function of the library is one body.
-fn key(
-    body: &Body,
-    signatures: &super::Signatures,
-    types: &Types,
-    sources: &SourceMap,
-    shapes: &mut HashMap<Ty, u64>,
-) -> u64 {
+/// What tells a body from every other, as far as the check goes: all that its
+/// MIR does, what the functions it calls take, where its values live, and what
+/// the types of its locals and places are made of, as two programs may each
+/// have a type of the same name. Not where each statement is in the source, nor
+/// the numbers of functions and types, which are others in each program: a
+/// function of the library is one body. What the check would refuse and this
+/// left out would pass by what was said of a body without the fault.
+pub(super) fn key(body: &Body, signatures: &super::Signatures, types: &Types, shapes: &mut HashMap<Ty, u64>) -> u64 {
     let mut hasher = DefaultHasher::new();
-    for line in crate::mir_text::text(body, types, sources).lines() {
+    for line in crate::mir_text::text(body, types, None).lines() {
         unnumbered(line).hash(&mut hasher);
     }
     (&body.takes, &body.loans, &body.region, &body.region_calls, &body.given).hash(&mut hasher);
@@ -183,13 +187,45 @@ fn key(
     for &ty in &body.locals {
         shape(ty, types, shapes).hash(&mut hasher);
     }
+    // What a closure captured, or a pointer or an array of C holds, may be of
+    // a type that no local has, also in the middle of a path.
+    let mut place = |place: &Place| {
+        let mut ty = body.locals[place.local.0 as usize];
+        for &step in &place.path {
+            ty = project(types, ty, step);
+            shape(ty, types, shapes).hash(&mut hasher);
+        }
+    };
+    for block in &body.blocks {
+        for statement in &block.stmts {
+            match statement {
+                Statement::Assign(to, value, _) => {
+                    place(to);
+                    rvalue_places(value, &mut place);
+                }
+                Statement::Retain(at)
+                | Statement::Release(at)
+                | Statement::Moved(at)
+                | Statement::DeferPush(_, at)
+                | Statement::Lend(_, at)
+                | Statement::LendAt(_, Operand::Copy(at))
+                | Statement::Failing(Operand::Copy(at), ..) => place(at),
+                Statement::LendAt(_, Operand::Const(_))
+                | Statement::Failing(Operand::Const(_), ..)
+                | Statement::DeferPop
+                | Statement::Clear(_)
+                | Statement::OsrLoad(_) => {}
+            }
+        }
+        if let Terminator::Return(Operand::Copy(at)) = &block.terminator {
+            place(at);
+        }
+    }
     hasher.finish()
 }
 
-/// A line of MIR without what is said of its source, `  @main.to:3:5`, and
-/// without the numbers of functions and types.
+/// A line of MIR without the numbers of functions and types.
 fn unnumbered(line: &str) -> String {
-    let line = line.rsplit_once("  @").map_or(line, |(line, _)| line);
     let mut text = String::with_capacity(line.len());
     let mut number = false;
     for c in line.chars() {
@@ -204,10 +240,9 @@ fn unnumbered(line: &str) -> String {
 
 #[test]
 fn a_line_is_the_same_in_every_program() {
-    let line =
-        |callee: u32, ty: u32, at: &str| format!("    l12 = call Fn(FnId({callee}))(l3) as Ty({ty})  @{at}:28:6");
-    assert_eq!(unnumbered(&line(7, 31, "/a/main.to")), unnumbered(&line(12, 4, "/b b/other.to")));
-    assert_eq!(unnumbered(&line(7, 31, "main.to")), "    l12 = call Fn(FnId())(l3) as Ty()");
+    let line = |callee: u32, ty: u32| format!("    l12 = call Fn(FnId({callee}))(l3) as Ty({ty})");
+    assert_eq!(unnumbered(&line(7, 31)), unnumbered(&line(12, 4)));
+    assert_eq!(unnumbered(&line(7, 31)), "    l12 = call Fn(FnId())(l3) as Ty()");
     assert_ne!(unnumbered("    l1 = l2"), unnumbered("    l1 = l3"));
 }
 

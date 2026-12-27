@@ -112,7 +112,7 @@ impl Cuts {
     pub fn wrong(&self, whole: bool) -> Vec<String> {
         use std::collections::BTreeMap;
         let here = cfg!(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"));
-        if !here || std::env::var_os("TONDO_OWNS").is_some() {
+        if !here || std::env::var("TONDO_OWNS").is_ok_and(|asked| asked != "anew") {
             return Vec::new();
         }
         let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/owns-cuts.txt");

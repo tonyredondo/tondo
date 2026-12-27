@@ -88,13 +88,15 @@ pub fn dump(stage: &str, bodies: &[Body], types: &Types, sources: &SourceMap) {
         return;
     }
     for body in bodies.iter().filter(|body| body.name.contains(name.as_str())) {
-        eprintln!("== {} after {stage}\n{}", body.name, text(body, types, sources));
+        eprintln!("== {} after {stage}\n{}", body.name, text(body, types, Some(sources)));
     }
 }
 
 /// A function's MIR: its locals, then each block's statements and how it
-/// ends, each assignment with where it is in the source.
-pub fn text(body: &Body, types: &Types, sources: &SourceMap) -> String {
+/// ends, each assignment with where it is in the source, given the sources.
+/// It says all that a statement does, and so has no arm for the rest: what the
+/// check of who owns each value remembers of a body goes by it (`owns/looks.rs`).
+pub fn text(body: &Body, types: &Types, sources: Option<&SourceMap>) -> String {
     let mut out = String::new();
     let local = |local: &Local| format!("l{}", local.0);
     let params: Vec<String> = body
@@ -140,12 +142,12 @@ pub fn text(body: &Body, types: &Types, sources: &SourceMap) -> String {
     out
 }
 
-fn statement_text(statement: &Statement, types: &Types, sources: &SourceMap) -> String {
+fn statement_text(statement: &Statement, types: &Types, sources: Option<&SourceMap>) -> String {
     match statement {
         Statement::Assign(place, rvalue, span) => {
-            let at = match span.start == 0 && span.end == 0 {
-                true => String::new(),
-                false => format!("  @{}", sources.location(*span)),
+            let at = match sources {
+                Some(sources) if span.start != 0 || span.end != 0 => format!("  @{}", sources.location(*span)),
+                _ => String::new(),
             };
             format!("{} = {}{at}", place_text(place), rvalue_text(rvalue, types))
         }
@@ -158,7 +160,7 @@ fn statement_text(statement: &Statement, types: &Types, sources: &SourceMap) -> 
         Statement::Moved(place) => format!("moved {}", place_text(place)),
         Statement::LendAt(local, guard) => format!("l{} = lend the value of {}", local.0, operand_text(guard)),
         Statement::OsrLoad(point) => format!("load the state of point {point}"),
-        Statement::Failing(operand, ..) => format!("failing {}", operand_text(operand)),
+        Statement::Failing(operand, _, _) => format!("failing {}", operand_text(operand)),
     }
 }
 
@@ -211,6 +213,29 @@ fn list(operands: &[Operand]) -> String {
     operands.iter().map(operand_text).collect::<Vec<_>>().join(", ")
 }
 
+/// The operands, each with whether it is retained as it is taken.
+fn counted(operands: &[Operand], retained: &[bool]) -> String {
+    let each = operands.iter().enumerate();
+    each.map(|(index, operand)| with_count(operand, retained.get(index) == Some(&true))).collect::<Vec<_>>().join(", ")
+}
+
+fn with_count(operand: &Operand, retained: bool) -> String {
+    format!("{}{}", operand_text(operand), if retained { " (retained)" } else { "" })
+}
+
+fn range_text(range: &[Option<Operand>; 3]) -> String {
+    let part = |part: &Option<Operand>| part.as_ref().map(operand_text).unwrap_or_default();
+    range.iter().map(part).collect::<Vec<_>>().join(":")
+}
+
+fn case_text(case: &SelectCase) -> String {
+    let SelectCase { stays, op, operands, out, retain } = case;
+    let op = op.map(|op| format!("{op:?}")).unwrap_or_else(|| "sleep".to_string());
+    let retained = if *retain { " (retained)" } else { "" };
+    let stays = if *stays { " (stays)" } else { "" };
+    format!("l{} = {op}({}){retained}{stays}", out.0, list(operands))
+}
+
 fn rvalue_text(rvalue: &Rvalue, types: &Types) -> String {
     match rvalue {
         Rvalue::Use(operand) => operand_text(operand),
@@ -221,20 +246,48 @@ fn rvalue_text(rvalue: &Rvalue, types: &Types) -> String {
             format!("{} {} {}{checked}", operand_text(a), op.as_str(), operand_text(b))
         }
         Rvalue::Exact(op, a, b) => {
-            let unsigned = if matches!(op, BinOp::Ge | BinOp::Lt) { "  (unsigned)" } else { "" };
-            format!("{} {} {}{unsigned}", operand_text(a), op.as_str(), operand_text(b))
+            let exact = if matches!(op, BinOp::Ge | BinOp::Lt) { "unsigned" } else { "exact" };
+            format!("{} {} {}  ({exact})", operand_text(a), op.as_str(), operand_text(b))
         }
         Rvalue::Increment(operand) => format!("{} + 1", operand_text(operand)),
         Rvalue::Call(callee, operands) => format!("call {callee:?}({})", list(operands)),
         Rvalue::CallIndirect(callee, operands) => format!("call {}({})", operand_text(callee), list(operands)),
         Rvalue::FnValue(id) => format!("fn{}", id.0),
-        Rvalue::Erase(env, id, retain) => {
-            format!("closure fn{} of {}{}", id.0, operand_text(env), if *retain { " (retained)" } else { "" })
+        Rvalue::ExternFn(id) => format!("extern fn{id}"),
+        Rvalue::Callback(id, closure) => {
+            format!("{} fn{}", if *closure { "closure callback" } else { "callback" }, id.0)
         }
-        Rvalue::Spawn(body, _, false) => format!("spawn {}", operand_text(body)),
-        Rvalue::Spawn(body, _, true) => format!("spawn detached {}", operand_text(body)),
+        Rvalue::Layout(ty, align) => format!("{} of {}", if *align { "alignment" } else { "size" }, types.display(*ty)),
+        Rvalue::Reflect(op, ty, operands, retained) => {
+            format!("reflect {op:?} {}({})", types.display(*ty), counted(operands, &[*retained]))
+        }
+        Rvalue::Fixed(operand, _) => format!("fixed {}", operand_text(operand)),
+        Rvalue::Erase(env, id, retained) => format!("closure fn{} of {}", id.0, with_count(env, *retained)),
+        Rvalue::Spawn(body, retained, detached) => {
+            format!("spawn {}{}", if *detached { "detached " } else { "" }, with_count(body, *retained))
+        }
         Rvalue::Started(join) => format!("started {}", operand_text(join)),
-        Rvalue::TaskOp(op, operands, ..) => format!("{op:?}({})", list(operands)),
+        Rvalue::TestMembers(members) => {
+            let members =
+                members.iter().map(|(node, body, retained)| format!("{node}: {}", with_count(body, *retained)));
+            format!("test members {}", members.collect::<Vec<_>>().join(", "))
+        }
+        Rvalue::TaskOp(op, operands, retained, _) => format!("{op:?}({})", counted(operands, retained)),
+        Rvalue::Select(cases, blocking, _) => {
+            let cases = cases.iter().map(case_text).collect::<Vec<_>>().join(" | ");
+            format!("select {cases}{}", if *blocking { "" } else { " | else" })
+        }
+        Rvalue::Cancelled(crate::hir::Stops::WhenCut) => "cancelled in its wait".to_string(),
+        Rvalue::Cancelled(_) => "cancelled".to_string(),
+        Rvalue::Unwinding(Hears::All) => "unwinding".to_string(),
+        Rvalue::Unwinding(Hears::Own) => "unwinding of its own".to_string(),
+        Rvalue::Unwinding(Hears::Later) => "unwinding of its own, or late".to_string(),
+        Rvalue::Restart(point) => format!("restart at point {point}"),
+        Rvalue::Transfer(point) => format!("transfer at point {point}"),
+        Rvalue::CallOsr(id, operands, state) => {
+            format!("call fn{} for a live frame({}) with {}", id.0, list(operands), operand_text(state))
+        }
+        Rvalue::OsrPoint => "live point".to_string(),
         Rvalue::Concat(pieces) => {
             let pieces: Vec<String> = pieces
                 .iter()
@@ -250,46 +303,28 @@ fn rvalue_text(rvalue: &Rvalue, types: &Types) -> String {
         Rvalue::Variant(variant, operands) => format!("variant {variant}({})", list(operands)),
         Rvalue::Discriminant(place) => format!("tag of {}", place_text(place)),
         Rvalue::Convert(operand) => format!("convert {}", operand_text(operand)),
-        Rvalue::Array(operands, _) => format!("[{}]", list(operands)),
+        Rvalue::Array(operands, retained) => format!("[{}]", counted(operands, retained)),
         Rvalue::ArrayOp(op, operands, _) => format!("{op:?}({})", list(operands)),
+        Rvalue::Slice(array, range, _) => format!("slice {}[{}]", operand_text(array), range_text(range)),
+        Rvalue::AssignSlice(place, range, values, _) => {
+            format!("assign slice {}[{}] of {}", place_text(place), range_text(range), operand_text(values))
+        }
+        Rvalue::CheckRegion(array, range, beside, _) => {
+            let beside = match beside {
+                Overlap::Region(range) => range_text(range),
+                Overlap::Index(index) => operand_text(index),
+            };
+            format!("check region {}[{}] beside [{beside}]", operand_text(array), range_text(range))
+        }
         Rvalue::Length(operand) => format!("length of {}", operand_text(operand)),
         Rvalue::StrOp(op, operands, _) => format!("{op:?}({})", list(operands)),
-        Rvalue::MapOp(op, operands, _) => format!("{op:?}({})", list(operands)),
-        Rvalue::Mutate(mutation, place, operands, ..) => {
-            format!("{mutation:?} {}({})", place_text(place), list(operands))
+        Rvalue::Pointer(op, operands, retained) => {
+            // Only a write takes a value, its second operand.
+            format!("pointer {op:?}({})", counted(operands, &[false, *retained]))
         }
-        // The rest by name, with the locals they read.
-        other => {
-            let name = match other {
-                Rvalue::ExternFn(_) => "extern fn",
-                Rvalue::Callback(..) => "callback",
-                Rvalue::Layout(..) => "layout",
-                Rvalue::Reflect(..) => "reflect",
-                Rvalue::Fixed(..) => "fixed",
-                Rvalue::TestMembers(_) => "test members",
-                Rvalue::Select(..) => "select",
-                Rvalue::Cancelled(crate::hir::Stops::WhenCut) => "cancelled in its wait",
-                Rvalue::Cancelled(_) => "cancelled",
-                Rvalue::Unwinding(Hears::All) => "unwinding",
-                Rvalue::Unwinding(Hears::Own) => "unwinding of its own",
-                Rvalue::Unwinding(Hears::Later) => "unwinding of its own, or late",
-                Rvalue::Restart(_) => "restart",
-                Rvalue::Transfer(_) => "transfer",
-                Rvalue::CallOsr(..) => "call for a live frame",
-                Rvalue::OsrPoint => "live point",
-                Rvalue::Slice(..) => "slice",
-                Rvalue::AssignSlice(..) => "assign slice",
-                Rvalue::CheckRegion(..) => "check region",
-                Rvalue::Pointer(..) => "pointer",
-                _ => "rvalue",
-            };
-            let mut read = Vec::new();
-            rvalue_uses(other, &mut read);
-            let read: Vec<String> = read.iter().map(|local| format!("l{}", local.0)).collect();
-            match read.is_empty() {
-                true => name.to_string(),
-                false => format!("{name} reading {}", read.join(", ")),
-            }
+        Rvalue::MapOp(op, operands, _) => format!("{op:?}({})", list(operands)),
+        Rvalue::Mutate(mutation, place, operands, retained, _) => {
+            format!("{mutation:?} {}({})", place_text(place), counted(operands, retained))
         }
     }
 }
