@@ -770,7 +770,7 @@ pub(super) const KEPT_DUMPS: usize = 20;
 /// dump holds the program's values; and whether it is that cache. Or why
 /// there is no such place.
 fn crash_dir() -> Result<Option<(PathBuf, bool)>, String> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::os::unix::fs::DirBuilderExt;
     if let Some(dir) = asked_dump().filter(|_| !to_log()) {
         // Made when it is missing, as the cache is, as only its user reads.
         let dir = PathBuf::from(dir);
@@ -780,11 +780,13 @@ fn crash_dir() -> Result<Option<(PathBuf, bool)>, String> {
     if config().dump.is_some() {
         return Ok(None);
     }
-    let dir = config().cache.join("tondo").join("dumps");
+    let dir = config()
+        .cache
+        .cache()
+        .map_err(|why| format!("tondo runtime: no dump: {why}, or give TONDO_DUMP a directory\n"))?
+        .join("dumps");
     let made = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
-    let private = std::fs::symlink_metadata(&dir)
-        .is_ok_and(|m| m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0);
-    if !private {
+    if !crate::user_cache::alone(&dir) {
         // Said, as a dump that is not left otherwise goes unnoticed: as a
         // container's file system that is read-only.
         let why = match made {

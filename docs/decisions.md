@@ -22939,6 +22939,7 @@ the `defer` written there is registered. None of those programs lost anything th
   check asking.
 
 
+
 ## With no `HOME`, the cache is a directory of the user's alone
 
 Where neither `XDG_CACHE_HOME` nor `HOME` gives a whole path the cache was
@@ -23090,3 +23091,4 @@ that spins. No place answers that question whole ([pending](pending.md)). Refuse
 `turn::waits_below`, by which a task below C hands over its turn, as no choice of the order
 gives the turn back then and orders are lost; and to answer as busy at once, which a
 program with one retry would fail on in every order.
+

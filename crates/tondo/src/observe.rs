@@ -1149,16 +1149,13 @@ pub(crate) static LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// Why no program of this machine can listen where the tools look for it, which
 /// `error` said as one tried: such a program goes on without its socket.
 fn no_socket(error: &std::io::Error) -> Option<String> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let directory = directory();
     let shown = directory.display();
     if error.kind() == std::io::ErrorKind::InvalidInput {
         return Some(format!("a socket in {shown} has too long a path; give TMPDIR a shorter one"));
     }
-    let _ = std::fs::DirBuilder::new().mode(0o700).create(&directory);
-    let private = std::fs::symlink_metadata(&directory)
-        .is_ok_and(|m| m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0);
-    (!private).then(|| {
+    let _ = crate::user_cache::make(&directory);
+    (!crate::user_cache::alone(&directory)).then(|| {
         format!("{shown} cannot be made, or is not this user's alone; give TMPDIR a directory where it can be made")
     })
 }

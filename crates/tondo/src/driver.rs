@@ -3721,15 +3721,20 @@ pub fn pack(dir: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-/// The user's cache: `tondo` in what `XDG_CACHE_HOME` says, or `~/.cache`. A
-/// variable that gives no whole path says nothing, as XDG has it: taken as it
+/// The user's cache: `tondo` in what `XDG_CACHE_HOME` says, or `~/.cache`; or, where
+/// neither gives a whole path, a directory of the user's alone in the temporary one.
+/// A variable that gives no whole path says nothing, as XDG has it: taken as it
 /// is, the cache would be the directory `tondo` of wherever the command runs,
 /// as a project of that name, and what is old in it would go.
 pub fn cache_dir() -> PathBuf {
-    let said = |name| std::env::var_os(name).map(PathBuf::from);
-    let places = [said("XDG_CACHE_HOME"), said("HOME").map(|home| home.join(".cache")), Some(std::env::temp_dir())];
-    let base = places.into_iter().flatten().find(|place| place.is_absolute());
-    base.unwrap_or_else(|| PathBuf::from("/tmp")).join("tondo")
+    let said = |name| std::env::var_os(name);
+    let place = crate::user_cache::Place::of(said("XDG_CACHE_HOME"), said("HOME"), std::env::temp_dir());
+    place.cache().unwrap_or_else(|why| {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| eprintln!("tondo: {why}"));
+        // Where nothing can be, and nobody can make it.
+        PathBuf::from("/dev/null/tondo")
+    })
 }
 
 /// What a path of the cache is, by its names.

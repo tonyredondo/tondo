@@ -8,8 +8,8 @@
 //! them; `TZ`, `HOME` and `XDG_CACHE_HOME` are the system's, and mean what
 //! they mean to every program.
 
+use crate::user_cache::Place;
 use std::ffi::OsString;
-use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub(crate) struct Config {
@@ -158,7 +158,7 @@ pub(crate) struct Config {
     /// The user's cache, as `XDG_CACHE_HOME`, `HOME` or else the temporary
     /// directory say, where a crash's dump goes. Read with the rest, as the
     /// thread that faults may hold the lock of the environment.
-    pub(crate) cache: PathBuf,
+    pub(crate) cache: Place,
     /// Whether the program runs in a pod of Kubernetes, by the variable it
     /// gives them, which a dump says how to leave.
     pub(crate) in_pod: bool,
@@ -226,30 +226,9 @@ impl Config {
             meta_memory: text("TONDO_META_MEMORY"),
             meta_request: os("TONDO_META_REQUEST"),
             meta_response: os("TONDO_META_RESPONSE"),
-            cache: cache_home(os("XDG_CACHE_HOME"), os("HOME"), std::env::temp_dir()),
+            cache: Place::of(os("XDG_CACHE_HOME"), os("HOME"), std::env::temp_dir()),
             in_pod: os("KUBERNETES_SERVICE_HOST").is_some(),
         }
-    }
-}
-
-/// Where the user's caches are, as `tondo` finds it (`driver::cache_dir`): by a
-/// variable that gives a whole path, as another names a directory of wherever
-/// the program runs.
-fn cache_home(said: Option<OsString>, home: Option<OsString>, temporary: PathBuf) -> PathBuf {
-    let places = [said.map(PathBuf::from), home.map(|home| PathBuf::from(home).join(".cache")), Some(temporary)];
-    places.into_iter().flatten().find(|place| place.is_absolute()).unwrap_or_else(|| PathBuf::from("/tmp"))
-}
-
-#[test]
-fn the_cache_is_where_a_whole_path_says() {
-    let found = |said: &str, home: &str, temporary: &str| {
-        cache_home(Some(said.into()), Some(home.into()), temporary.into()).display().to_string()
-    };
-    assert_eq!(found("/caches", "/home/ada", "/var/tmp"), "/caches");
-    for said in ["", "caches", "./caches"] {
-        assert_eq!(found(said, "/home/ada", "/var/tmp"), "/home/ada/.cache");
-        assert_eq!(found(said, "", "/var/tmp"), "/var/tmp");
-        assert_eq!(found(said, "home", ""), "/tmp");
     }
 }
 

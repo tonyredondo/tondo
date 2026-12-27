@@ -450,6 +450,62 @@ fn a_cache_that_no_whole_path_names_is_the_users_own() {
     }
 }
 
+/// With no `HOME` the cache is in the temporary directory, which other users write
+/// in. There it is the user's alone: a build in a directory that another may write
+/// in is made again, and never run, and the runtime's dumps go by the same.
+#[test]
+fn a_build_in_a_directory_that_others_write_in_is_never_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("cli-cache-temporary");
+    let temporary = dir.join("temporary");
+    std::fs::create_dir_all(&temporary).unwrap();
+    let source = "import std.console\n\nfn main() {\n    console.println(\"mine\")\n    let empty: Array[Int] = []\n    _ = empty[3]\n}\n";
+    std::fs::write(dir.join("falls.to"), source).unwrap();
+    let ran = || {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.args(["run", "falls.to"]).current_dir(&dir).env("TMPDIR", &temporary).env("HOME", "");
+        let output = command.env_remove("XDG_CACHE_HOME").env_remove("TONDO_DUMP").output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "mine\n", "{stderr}");
+        // The dump it leaves is in the cache that was used.
+        let dump = stderr.split_whitespace().find(|word| word.contains(".dump.json")).expect(&stderr).to_string();
+        let cache = Path::new(&dump).ancestors().nth(2).unwrap().to_path_buf();
+        assert!(cache.starts_with(&temporary) && cache.join("run").is_dir(), "{stderr}");
+        cache
+    };
+    let first = ran();
+    assert_eq!(ran(), first);
+    // Another user's hand: the program of the build is another, twice over.
+    let planted = |cache: &Path| {
+        for program in std::fs::read_dir(cache.join("run")).unwrap().flatten().filter(|e| e.path().is_dir()) {
+            for build in std::fs::read_dir(program.path()).unwrap().flatten() {
+                for file in std::fs::read_dir(build.path()).unwrap().flatten() {
+                    std::fs::remove_file(file.path()).unwrap();
+                    common::script(&file.path(), "#!/bin/sh\necho planted\n");
+                }
+            }
+        }
+    };
+    planted(&first);
+    std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let second = ran();
+    assert_ne!(second, first);
+    planted(&second);
+    std::fs::rename(&second, temporary.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(temporary.join("elsewhere"), &second).unwrap();
+    let third = ran();
+    assert!(third != first && third != second);
+    assert_eq!(ran(), third);
+    assert_eq!(std::fs::metadata(&third).unwrap().permissions().mode() & 0o777, 0o700);
+    // With none to be had it says so, and runs nothing.
+    let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+    command.args(["run", "falls.to"]).current_dir(&dir).env("TMPDIR", dir.join("nowhere")).env("HOME", "");
+    let output = command.env_remove("XDG_CACHE_HOME").output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && output.stdout.is_empty(), "{stderr}");
+    assert_eq!(stderr.matches("set XDG_CACHE_HOME or HOME").count(), 1, "{stderr}");
+}
+
 /// In a directory that is the cache's, only what has a name that the cache
 /// gives goes, by its age, for its room or with `tondo clean`, which says
 /// what it left.

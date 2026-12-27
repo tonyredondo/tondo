@@ -120,12 +120,9 @@ pub(crate) fn start_again() {
 /// Listens on the program's socket, from a thread of its own; or why it
 /// cannot.
 fn listen() -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let directory = directory();
-    let made = std::fs::DirBuilder::new().mode(0o700).create(&directory);
-    let private = std::fs::symlink_metadata(&directory)
-        .is_ok_and(|m| m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0);
-    if !private {
+    let made = crate::user_cache::make(&directory);
+    if !crate::user_cache::alone(&directory) {
         return Err(match made {
             Err(error) if !directory.is_dir() => format!(
                 "{} cannot be made ({error}); give TMPDIR a directory it can write, as a tmpfs of its container",

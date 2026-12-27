@@ -107,6 +107,7 @@ mod toml;
 mod trace;
 mod unloading;
 pub(crate) use unloading::{running, start_library};
+mod user_cache;
 mod yaml;
 mod zones;
 pub(crate) use arrays::*;

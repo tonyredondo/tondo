@@ -113,6 +113,9 @@ pub mod times;
 pub mod toml;
 pub mod types;
 pub mod unroll;
+// Where the cache is, as the runtime finds it for its dumps.
+#[path = "../../tondo-runtime/src/user_cache.rs"]
+pub mod user_cache;
 
 /// A command that serves a peer for long, an editor, an agent, a program or
 /// a relay, ignores SIGPIPE and handles the error of a write to an end that
