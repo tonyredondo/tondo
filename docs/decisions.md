@@ -22431,8 +22431,9 @@ scheduler that began meanwhile; and `exit`, whose handlers finish the dumps and
 the answers to the tools.
 
 - **The children end with `process.exit` and with a deadlock** too, as with a
-  panic, but for those let go of with `detach()`; so does one that a task starts as
-  the program leaves. They end at once, with no `grace`.
+  panic, but for those let go of with `detach()`; so does one that a task was
+  starting as the program leaves, for which the end waits, five seconds at most,
+  and none starts after. They end at once, with no `grace`.
 - **The output goes before the children end**: one of them may be reading it, and
   the program would end with a failure of its console that is not its own. What
   that child has not read yet is lost: who writes to a pager closes its input and

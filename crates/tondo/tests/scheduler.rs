@@ -2462,7 +2462,7 @@ fn the_end_does_not_wait_for_the_lock_of_a_file() {
 /// waits, one that computes and one that prints, each of which leaves a file once
 /// it is past that time; by `process.exit`, with its output compressed into a pipe
 /// that nobody reads, held by another task or by none, or with its errors there;
-/// and with a child that reads the output.
+/// with a child that reads the output; and with one that another task starts.
 const ENDS: &str = r#"import std.console
 import std.env
 import std.fs
@@ -2493,6 +2493,10 @@ fn flushes(output: Bool) {
     _ = stream.flush()
 }
 
+fn startsOne() {
+    _ = process.command("sleep", "3600").stderr(process.Output.Null).start()
+}
+
 fn main(): !(process.ProcessError | io.IoError) {
     let (hold, held) = channel[Unit](8)
     match env.args()[0] {
@@ -2517,6 +2521,15 @@ fn main(): !(process.ProcessError | io.IoError) {
             for _ in 0..40 {
                 console.println("text ".repeat(2_000))
             }
+            process.exit(3)
+        }
+        "starts" => {
+            spawn detached startsOne()
+            for not fs.exists(env.args()[1]) {
+                time.sleep(time.milliseconds(1))
+            }
+            // Written out as the program leaves, before its children end.
+            console.println("leaves")
             process.exit(3)
         }
         "errors" => {
@@ -2603,6 +2616,32 @@ fn no_cleanup_goes_on_once_its_time_is_over() {
             scope.spawn(move || run(workers, dumps));
         }
     });
+}
+
+/// A process that a task is starting as the program leaves ends with it, though
+/// nothing has it in a list yet: it would keep the output of the program open.
+#[test]
+fn a_process_that_starts_as_the_program_leaves_ends_too() {
+    use std::io::{BufRead, Read};
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-ends-starts");
+    ends_built(&dir);
+    let (notes, held) = (dir.join("notes"), dir.join("notes/child"));
+    std::fs::create_dir(&notes).unwrap();
+    let mut command = common::command(dir.join("ends"));
+    command.arg("starts").arg(&held).env("TONDO_CHECK_SCHEDULER", "1").env("TONDO_RT_STALLS_HOLD", "child 1");
+    command.env("TONDO_RT_STALLS_NOTE", &notes).env("TONDO_DUMP", "off");
+    command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut run = command.spawn().unwrap();
+    let mut output = std::io::BufReader::new(run.stdout.take().unwrap());
+    let mut said = String::new();
+    output.read_line(&mut said).unwrap();
+    assert_eq!(said, "leaves\n");
+    std::fs::remove_file(&held).unwrap();
+    let run = common::ended(run, "ends");
+    assert_eq!(run.status.code(), Some(3), "{}", String::from_utf8_lossy(&run.stderr));
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(output.read_to_string(&mut said)));
+    assert!(ended.recv_timeout(std::time::Duration::from_secs(20)).is_ok(), "the process went on");
 }
 
 /// `process.exit` ends a program whose own output waits for one of its tasks,

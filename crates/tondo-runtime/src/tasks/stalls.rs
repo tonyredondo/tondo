@@ -159,10 +159,13 @@ pub(crate) enum Point {
     /// the socket of the tools, for which it waits as long as the disk takes: a
     /// task whose time is over must not go on meanwhile (`stop::leave`).
     Socket,
+    /// A task that starts a process, once it runs and before the list of them has
+    /// it: the program may end meanwhile (`process::end_live`).
+    Child,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 25] = [
+const POINTS: [Point; 26] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -188,6 +191,7 @@ const POINTS: [Point; 25] = [
     Point::Answer,
     Point::Write,
     Point::Socket,
+    Point::Child,
 ];
 
 impl Point {
@@ -206,7 +210,8 @@ impl Point {
     /// registers a few contexts once, a stop ends seldom, a body is copied over
     /// a file seldom, a collection finds a join seldom, a reload converts
     /// values seldom, a tool asks for a dump or brings a patch seldom, a file writes
-    /// out what it gathered now and then, and a program ends once.
+    /// out what it gathered or a process starts now and then, and a program ends
+    /// once.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -234,6 +239,7 @@ impl Point {
             Point::Answer => 4,
             Point::Write => 8,
             Point::Socket => 4,
+            Point::Child => 8,
         }
     }
 
@@ -265,6 +271,7 @@ impl Point {
             Point::Answer => "answer",
             Point::Write => "write",
             Point::Socket => "socket",
+            Point::Child => "child",
         }
     }
 }

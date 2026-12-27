@@ -681,7 +681,13 @@ fn spawn(plan: &PlanObject, defaults: Defaults) -> std::io::Result<Running> {
             if let Some(children) = super::replay::children() {
                 command.env("TONDO_RT_RECORD_CHILDREN", children);
             }
+            let starting = Starting::begins()?;
             let child = command.spawn()?;
+            super::tasks::stalls::here(super::tasks::stalls::Point::Child);
+            if stage.group && running.group.is_none() {
+                running.group = Some(child.id());
+            }
+            starting.started(child.id(), running.group);
             let program = stage.program.to_string_lossy();
             if followed {
                 super::debugger::child_started(child.id(), &program, None);
@@ -692,9 +698,6 @@ fn spawn(plan: &PlanObject, defaults: Defaults) -> std::io::Result<Running> {
             }
             super::diagnostics::PROCESSES_STARTED.add(1);
             running.pids.push(child.id());
-            if stage.group && running.group.is_none() {
-                running.group = Some(child.id());
-            }
             running.children.push(child);
             // `command` drops here, closing this side's copies of the pipes.
         }
@@ -705,13 +708,6 @@ fn spawn(plan: &PlanObject, defaults: Defaults) -> std::io::Result<Running> {
         let _ = finish(&mut running);
         return Err(error);
     }
-    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    if LEFT.load(Ordering::Relaxed) {
-        // Started as the program leaves, past what ended the others.
-        kill_all(&running.pids, running.group);
-    }
-    live.extend(running.pids.iter().map(|&pid| (pid, running.group)));
-    drop(live);
     Ok(running)
 }
 
@@ -863,8 +859,9 @@ fn started_by_path_cstr(nul_path: &[u8]) -> Option<PathBuf> {
     (shebang || binary).then(|| PathBuf::from(OsStr::from_bytes(&nul_path[..nul_path.len() - 1])))
 }
 
-/// The children of processes that started and nobody waited for, which a
-/// panic cancels.
+/// The children of processes that started and were not reaped, which the end of
+/// the program ends, each with its group; and the first of a group until what
+/// waits for it all is done, as its number is no other's while a member lives.
 pub(crate) static LIVE: Mutex<Vec<(u32, Option<u32>)>> = Mutex::new(Vec::new());
 
 /// How many processes the program started are running, unless their lock does
@@ -932,16 +929,63 @@ pub(crate) fn cancel_live() {
     cancel(std::mem::take(&mut *LIVE.lock().unwrap_or_else(|e| e.into_inner())));
 }
 
-/// The program leaves: the processes still running end, and so does one that a
-/// task starts from here on. Those let go of with `detach` are not among them.
+/// The program leaves: the processes still running end, those that a task was
+/// starting too, and none starts from here on. Those let go of with `detach` are
+/// not among them.
 pub(crate) fn end_live() {
     let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     LEFT.store(true, Ordering::Relaxed);
-    cancel(std::mem::take(&mut *live));
+    // The cap of a start that the disk of its program holds.
+    let by = std::time::Instant::now() + super::tasks::PANIC_GRACE;
+    loop {
+        cancel(std::mem::take(&mut *live));
+        let left = by.saturating_duration_since(std::time::Instant::now());
+        if STARTING.load(Ordering::Relaxed) == 0 || left.is_zero() {
+            return;
+        }
+        live = STARTED.wait_timeout(live, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
 }
 
-/// Written and read with `LIVE` held.
+/// Whether the program leaves, and how many processes are being started, which
+/// `LIVE` does not have yet: written and read with it held. `STARTED` tells of
+/// one less.
 static LEFT: AtomicBool = AtomicBool::new(false);
+static STARTING: AtomicUsize = AtomicUsize::new(0);
+static STARTED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// A process being started.
+struct Starting;
+
+impl Starting {
+    /// Refused once the program leaves, as nothing would end it.
+    fn begins() -> std::io::Result<Starting> {
+        let _live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if LEFT.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("the program is ending"));
+        }
+        STARTING.fetch_add(1, Ordering::Relaxed);
+        Ok(Starting)
+    }
+
+    /// It runs.
+    fn started(self, pid: u32, group: Option<u32>) {
+        let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if LEFT.load(Ordering::Relaxed) {
+            // The end may have waited as long as it does.
+            kill_all(&[pid], group);
+        }
+        live.push((pid, group));
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        let _live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        STARTING.fetch_sub(1, Ordering::Relaxed);
+        STARTED.notify_all();
+    }
+}
 
 fn cancel(live: Vec<(u32, Option<u32>)>) {
     for (pid, group) in live {
@@ -968,13 +1012,20 @@ fn finish(running: &mut Running) -> Vec<(i64, bool)> {
     let statuses: Vec<(i64, bool)> = running
         .children
         .iter_mut()
-        .map(|child| match exited(child, &stop) {
-            Ok(status) => match (status.code(), status.signal()) {
-                (Some(code), _) => (code as i64, code == 0),
-                (None, Some(signal)) => (128 + signal as i64, false),
-                _ => (1, false),
-            },
-            Err(_) => (1, false),
+        .map(|child| {
+            let status = exited(child, &stop);
+            // At once: its number may be another process's from here on, and the
+            // output of the stages may take long to end.
+            let (pid, leads) = (child.id(), running.group == Some(child.id()));
+            LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|&(live, _)| live != pid || leads);
+            match status {
+                Ok(status) => match (status.code(), status.signal()) {
+                    (Some(code), _) => (code as i64, code == 0),
+                    (None, Some(signal)) => (128 + signal as i64, false),
+                    _ => (1, false),
+                },
+                Err(_) => (1, false),
+            }
         })
         .collect();
     running.reaped.set();

@@ -367,11 +367,15 @@ pub(crate) fn stop_point() {
     }
 }
 
+/// A thread that is out of Tondo code already, as one of the pool that writes
+/// what is printed before it reads a line, stays out: taken in, it would be one
+/// that every later stop waits for.
 #[cold]
 #[inline(never)]
 fn stops_here(from: usize) {
-    pause_here(from);
-    go_on_here();
+    if pause_here(from) {
+        go_on_here();
+    }
 }
 
 /// Where a running task lets a collection run: between two steps.
@@ -876,6 +880,43 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// A thread out of Tondo code, one that never ran any or one in a pause, does
+    /// what it does past a stop, and stays out: the next stop waits for neither.
+    #[test]
+    fn a_thread_out_of_tondo_stays_out_past_a_stop() {
+        let _one = super::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(super::stop_world(Duration::from_secs(60)));
+        let (says, done) = std::sync::mpsc::channel();
+        let threads = [false, true].map(|pauses| {
+            let says = says.clone();
+            let (ends, waits) = std::sync::mpsc::channel::<()>();
+            let thread = std::thread::spawn(move || {
+                super::super::kept();
+                if pauses {
+                    // In and out at once, as a stop may not wait for it.
+                    super::running_here().running.store(super::Runner::IN, Ordering::SeqCst);
+                    assert!(super::pause_here(0x10));
+                }
+                super::out_of_tondo(|| ());
+                says.send(()).unwrap();
+                let _ = waits.recv();
+            });
+            (thread, ends)
+        });
+        // The cap of one that stands instead, until the end of the stop.
+        let past = [(); 2].map(|()| done.recv_timeout(Duration::from_secs(20)).is_ok());
+        super::resume_world();
+        let stops = super::stop_world(Duration::from_secs(20));
+        if stops {
+            super::resume_world();
+        }
+        for (thread, ends) in threads {
+            drop(ends);
+            thread.join().unwrap();
+        }
+        assert_eq!((past, stops), ([true; 2], true));
     }
 
     /// A thread that ran Tondo code and called C, as a thread of C that

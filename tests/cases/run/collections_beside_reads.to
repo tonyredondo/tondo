@@ -1,0 +1,83 @@
+// Collections go on while the main task reads lines and other tasks leave
+// garbage in cycles. The thread that reads a line writes what is printed first, and
+// stays out of Tondo code past a stop of the world that it meets there: taken for
+// one that runs it, every later stop would wait for it, and none would collect
+// again. The program runs itself again as the one that reads, and gives it a line
+// once it has the answer to the one before, so that each read waits for its line.
+import std.console
+import std.diagnostics
+import std.env
+import std.process
+import std.sync
+import std.time
+
+type Knot = {
+    next: sync.Mutex[Ref[Knot]?]
+}
+
+fn leaves() {
+    for {
+        for _ in 0..200 {
+            let knot = Ref(Knot { next: sync.Mutex(none) })
+            knot.value.next.set(knot)
+        }
+        time.sleep(time.microseconds(200))
+    }
+}
+
+fn collections(): Int {
+    for metric in diagnostics.metrics() {
+        if metric.name == "collector.collections" {
+            return metric.value
+        }
+    }
+    0
+}
+
+fn reads() {
+    for _ in 0..2 {
+        spawn detached leaves()
+    }
+    for {
+        match console.readLine() {
+            some("more") => {
+                // As long as it takes: a hang is the case's to end.
+                let before = collections()
+                for collections() < before + 5 {
+                    time.sleep(time.milliseconds(1))
+                }
+                console.println("more")
+            }
+            some(line) => console.println(line)
+            none => break
+        }
+    }
+}
+
+fn main(): !process.ProcessError {
+    if env.get("PROBE_ROLE") == "reads" {
+        reads()
+        process.exit(0)
+    }
+    let child =
+        process
+            .command(env.executable())
+            .env("PROBE_ROLE", "reads")
+            .stdin(process.Input.Pipe)
+            .stdout(process.Output.Pipe)
+            .start()?
+    let (input, output) = (child.stdin(), child.stdout())
+    for round in 0..20 {
+        for line in 0..100 {
+            _ = input.write("{line}\n")
+            _ = output.readLine()
+        }
+        _ = input.write("more\n")
+        if output.readLine() != ok("more") {
+            panic("round {round}")
+        }
+    }
+    _ = input.close()
+    // expect-stdout: collections went on
+    console.println("collections went on")
+}
