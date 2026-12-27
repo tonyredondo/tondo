@@ -181,6 +181,7 @@ fn connected(path: &Path, wait: Duration) -> std::io::Result<UnixStream> {
     unsafe {
         let stream = UnixStream::from_raw_fd(done(libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0))?);
         done(libc::fcntl(stream.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC))?;
+        raises_nothing(&stream)?;
         // Linux bounds the wait for room by the time that a write has.
         stream.set_write_timeout(Some(wait))?;
         let size = size_of_val(&address) as libc::socklen_t;
@@ -192,6 +193,38 @@ fn connected(path: &Path, wait: Duration) -> std::io::Result<UnixStream> {
         stream.set_write_timeout(None)?;
         Ok(stream)
     }
+}
+
+/// From now on a write to `stream` once nobody reads it fails, and raises no
+/// `SIGPIPE`, which would end a command without a word, though what it asked was
+/// done: a program may end at any time. On Linux each write asks for that
+/// (`MSG_NOSIGNAL`). On macOS the socket has it, set before it is connected or as
+/// its pair is made, and Rust sets it only on a socket that it makes to connect.
+fn raises_nothing(stream: &UnixStream) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let on: libc::c_int = 1;
+        let size = size_of_val(&on) as libc::socklen_t;
+        // SAFETY: the value lives through the call.
+        let set = unsafe {
+            libc::setsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_NOSIGPIPE, (&raw const on).cast(), size)
+        };
+        if set != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = stream;
+    Ok(())
+}
+
+/// The two ends of a conversation, either of which may go before the other.
+pub(crate) fn pair() -> std::io::Result<(UnixStream, UnixStream)> {
+    let (one, other) = UnixStream::pair()?;
+    raises_nothing(&one)?;
+    raises_nothing(&other)?;
+    Ok((one, other))
 }
 
 /// Whether a process runs. One that ended and nobody collected still
@@ -448,7 +481,7 @@ pub(crate) fn via(command: &str, name: &str) -> Result<Program, String> {
     };
     // One end of a pair of sockets is the connection; the other goes to
     // and from the relay.
-    let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
+    let (ours, theirs) = pair().map_err(|e| e.to_string())?;
     let mut to_relay = theirs.try_clone().map_err(|e| e.to_string())?;
     let mut from_relay = theirs;
     std::thread::spawn(move || {
@@ -4839,6 +4872,45 @@ mod tests {
         assert!(program.gone());
         program = super::Program { here: false, ended: false, ..program };
         assert!(!program.gone() && !program.gone());
+    }
+
+    /// What is written to a program that has ended fails, and ends no tool, which
+    /// has yet to say what it did: `tondo` leaves `SIGPIPE` to its default. In a
+    /// process of its own, which that signal ends where one is raised.
+    #[test]
+    fn a_write_to_a_program_that_ended_fails() {
+        use std::io::Write;
+        const ALONE: &str = "TONDO_TEST_WRITES";
+        if std::env::var_os(ALONE).is_none() {
+            let name = "observe::tests::a_write_to_a_program_that_ended_fails";
+            let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
+            let ran = alone.args(["--exact", name, "--nocapture"]).env(ALONE, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{}: {said}", ran.status);
+            return;
+        }
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+        let fails = |what: &str, written: std::io::Result<()>| {
+            println!("{what}: {written:?}");
+            assert_eq!(written.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe, "{what}");
+        };
+        let path = std::env::temp_dir().join(format!("tondo-writes-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let mut program = super::connected(&path, super::ANSWERS).unwrap();
+        drop(listener.accept().unwrap());
+        std::fs::remove_file(&path).unwrap();
+        println!("a request");
+        fails("a request", program.write_all(b"release\n"));
+        for first in [true, false] {
+            let (one, other) = super::pair().unwrap();
+            let (mut left, gone) = if first { (one, other) } else { (other, one) };
+            drop(gone);
+            println!("a pair, the first left: {first}");
+            fails("a pair", left.write_all(b"info\n"));
+            println!("with descriptors");
+            fails("with descriptors", crate::debug::given(&left, "resume 0\n", &[1, 2]));
+        }
     }
 
     /// A tool that nobody could end as it waits, as the MCP server's, gives a

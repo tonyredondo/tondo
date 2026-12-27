@@ -36,7 +36,7 @@ pub(crate) fn connect(name: &str, via: Option<&str>) -> Result<Program, String> 
         return Ok(program);
     }
     let pid = program.pid;
-    let (here, there) = UnixStream::pair().map_err(|e| e.to_string())?;
+    let (here, there) = observe::pair().map_err(|e| e.to_string())?;
     let (said, heard) = mpsc::channel();
     let reader = BufReader::new(there.try_clone().map_err(|e| e.to_string())?);
     let asked = said.clone();

@@ -259,8 +259,9 @@ fn tested(
 }
 
 /// Sends a line to a checkpoint with descriptors along, which the replay it
-/// forks writes its output to.
-fn given(stream: &std::os::unix::net::UnixStream, line: &str, fds: &[i32]) -> std::io::Result<()> {
+/// forks writes its output to. One that is gone fails it, and raises no
+/// `SIGPIPE`: on macOS the socket says so, as `UnixStream::connect` has it.
+pub(crate) fn given(stream: &std::os::unix::net::UnixStream, line: &str, fds: &[i32]) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     let mut data = line.as_bytes().to_vec();
     let mut part = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
@@ -278,7 +279,11 @@ fn given(stream: &std::os::unix::net::UnixStream, line: &str, fds: &[i32]) -> st
         (*header).cmsg_len = libc::CMSG_LEN(size) as _;
         std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(header).cast::<i32>(), fds.len());
     }
-    match unsafe { libc::sendmsg(stream.as_raw_fd(), &message, 0) } {
+    #[cfg(target_os = "macos")]
+    let flags = 0;
+    #[cfg(not(target_os = "macos"))]
+    let flags = libc::MSG_NOSIGNAL;
+    match unsafe { libc::sendmsg(stream.as_raw_fd(), &message, flags) } {
         -1 => Err(std::io::Error::last_os_error()),
         _ => Ok(()),
     }

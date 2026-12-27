@@ -177,6 +177,8 @@ fn reload(dir: &Path, pid: &str) -> (bool, String) {
         let output = command.args(["reload", pid]).current_dir(dir).output().unwrap();
         let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
         let busy = text.contains("did not stop at a statement for the reload: reload again");
+        // One that a signal ends says nothing.
+        let text = if text.is_empty() { format!("`tondo reload` said nothing: {}", output.status) } else { text };
         (!busy).then_some((output.status.success(), text))
     })
 }
