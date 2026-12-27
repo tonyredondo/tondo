@@ -219,9 +219,12 @@ with C of its own replays too. What that C does before `main`, after it or
 on threads of its own is in no recording, and it runs again: reading,
 printing and working in memory go on, and anything else, as writing a
 file or taking a port, ends the replay before it happens, with a line that
-names the call. So does a call that a recording does not have, as `popen`.
-Two things pass unseen: a function that C finds by name with `dlsym`, and
-what a shared library calls.
+names the call. So does a call that a recording does not have, as
+`shm_open`. What C reads of its standard input with `scanf` or `getchar` is
+read again, so give the replay the input that the run had. A signal that C
+sends its own program runs C's handler again, but one that came from another
+process, or for the end of a child, does not come. Two things pass unseen: a
+function that C finds by name with `dlsym`, and what a shared library calls.
 
 `tondo run --record run.rec --last 5m` keeps only the end of a run, for a
 server whose failure comes after hours. Once the program maps a file, or
