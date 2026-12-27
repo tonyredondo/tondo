@@ -55,7 +55,7 @@ struct Way {
 impl Way {
     fn of(mode: *const c_char) -> Option<Way> {
         let mode = unsafe { CStr::from_ptr(mode) }.to_bytes();
-        let both = mode.contains(&b'+');
+        let (both, anew, closes) = Way::asks(mode);
         let first = mode.first().or(cfg!(target_env = "musl").then_some(&0))?;
         let (reads, writes, makes) = match first {
             0 => (false, true, libc::O_CREAT),
@@ -70,13 +70,32 @@ impl Way {
             (true, false) => libc::O_RDONLY,
             _ => libc::O_WRONLY,
         };
-        if mode.contains(&b'x') {
+        if anew {
             flags |= libc::O_EXCL;
         }
-        if mode.contains(&b'e') {
+        if closes {
             flags |= libc::O_CLOEXEC;
         }
         Some(Way { reads, writes, appends: makes & libc::O_APPEND != 0, flags })
+    }
+
+    /// Whether a mode asks to read and write, for a file that is not there, and to close
+    /// it in other programs.
+    #[cfg(not(target_os = "macos"))]
+    fn asks(mode: &[u8]) -> (bool, bool, bool) {
+        (mode.contains(&b'+'), mode.contains(&b'x'), mode.contains(&b'e'))
+    }
+
+    /// macOS's library reads `b`, `+`, `b` and `x`, in this order, and nothing more.
+    #[cfg(target_os = "macos")]
+    fn asks(mode: &[u8]) -> (bool, bool, bool) {
+        let past = |rest: &[u8], sign: u8| rest.first() == Some(&sign);
+        let mut rest = &mode[1.min(mode.len())..];
+        rest = &rest[past(rest, b'b') as usize..];
+        let both = past(rest, b'+');
+        rest = &rest[both as usize..];
+        rest = &rest[(both && past(rest, b'b')) as usize..];
+        (both, past(rest, b'x'), false)
     }
 
     /// Whether it reads and writes as `other` does.
@@ -398,6 +417,7 @@ fn waited(child: libc::pid_t) -> c_int {
 fn stream(fd: c_int, way: Way, path: *const c_char) -> *mut FILE {
     let replayed = here() == Here::Replay;
     let outside = Outside::enter();
+    let named = !path.is_null();
     let path = read_again(replayed, way, path);
     let new = Stream { fd, replayed, way, file: null_mut(), path, at: 0, buffer: Vec::new(), child: 0 };
     let cookie = Box::into_raw(Box::new(new));
@@ -411,7 +431,7 @@ fn stream(fd: c_int, way: Way, path: *const c_char) -> *mut FILE {
     open_ones().insert(file as usize, cookie as usize);
     // What is asked of the descriptor is in the recording.
     drop(outside);
-    begins(unsafe { &mut *cookie });
+    begins(unsafe { &mut *cookie }, named);
     file
 }
 
@@ -421,9 +441,9 @@ fn read_again(replayed: bool, way: Way, path: *const c_char) -> Option<CString> 
 }
 
 /// A stream begins on a file, as the library has it: by lines on a terminal, and at the end
-/// from the start where it only appends in glibc, or appends at all on macOS, as `ftell`
-/// says.
-fn begins(stream: &mut Stream) {
+/// from the start where it only appends in glibc, or appends at all on macOS to a file that
+/// it opened (`named`), as `ftell` says.
+fn begins(stream: &mut Stream, named: bool) {
     let (file, fd, way) = (stream.file, stream.fd, stream.way);
     own::turns(file, way);
     own::names(file, fd);
@@ -434,7 +454,7 @@ fn begins(stream: &mut Stream) {
         let buffer = if stream.buffer.is_empty() { null_mut() } else { stream.buffer.as_mut_ptr().cast() };
         unsafe { libc::setvbuf(file, buffer, kind, stream.buffer.len()) };
     }
-    if way.appends && (cfg!(target_os = "macos") || cfg!(target_env = "gnu") && !way.reads) {
+    if way.appends && (cfg!(target_os = "macos") && named || cfg!(target_env = "gnu") && !way.reads) {
         unsafe { lseek::wrapper(fd, 0, libc::SEEK_END) };
     }
     unsafe { *errno() = error };
@@ -601,7 +621,7 @@ pub unsafe extern "C" fn freopen(path: *const c_char, mode: *const c_char, file:
             stream.buffer = vec![0; 4096];
         }
     }
-    begins(stream);
+    begins(stream, true);
     own::forgets(file);
     unsafe { libc::clearerr(file) };
     file
@@ -652,7 +672,7 @@ pub unsafe extern "C" fn popen(command: *const c_char, mode: *const c_char) -> *
     let asked = unsafe { CStr::from_ptr(mode) }.to_bytes();
     let has = |one: u8| asked.contains(&one);
     // macOS's reads and writes the one stream, by a socket.
-    let both = cfg!(target_os = "macos") && has(b'+');
+    let both = cfg!(target_os = "macos") && asked == b"r+";
     if here() == Here::Pass {
         makes("popen", &mut []);
         return unsafe { real(command, mode) };
@@ -666,6 +686,7 @@ pub unsafe extern "C" fn popen(command: *const c_char, mode: *const c_char) -> *
     let takes = match asked.first() {
         // musl reads no further.
         Some(first) if cfg!(target_env = "musl") => b"rw".contains(first),
+        _ if cfg!(target_os = "macos") => matches!(asked, b"r" | b"w"),
         _ => has(b'r') != has(b'w') && !(cfg!(target_env = "gnu") && asked.iter().any(|one| !b"rwe".contains(one))),
     };
     if !takes {

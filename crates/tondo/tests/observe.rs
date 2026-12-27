@@ -9756,14 +9756,22 @@ static void commands(void) {
     FILE *file = popen("echo from a command; exit 3", "r");
     fgets(line, sizeof line, file);
     says("popen %d %s", fcntl(fileno(file), F_GETFD), line);
-    says("pclose %d", WEXITSTATUS(pclose(file)));
+    int status = pclose(file);
+    says("pclose %d", WEXITSTATUS(status));
     // Each command sees the end of its own, whatever else is open.
     file = popen("cat > taken; exit 4", "w");
+    // macOS's takes no `e`.
+#ifdef __APPLE__
+    says("closed in others %d", popen("true", "we") == 0);
+    FILE *other = popen("cat > other", "w");
+#else
     FILE *other = popen("cat > other", "we");
+#endif
     says("to commands %d", fcntl(fileno(other), F_GETFD));
     fputs("taken\n", file);
     fputs("other\n", other);
-    says("each %d", WEXITSTATUS(pclose(file)));
+    status = pclose(file);
+    says("each %d", WEXITSTATUS(status));
     says("ends %d", pclose(other));
     errno = 0;
     file = popen("true", "x");
