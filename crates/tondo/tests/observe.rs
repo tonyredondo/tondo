@@ -8581,11 +8581,11 @@ fn ran_in(dir: &Path, mode: &str, at: &Path, variables: &[(&str, &str)]) -> (Opt
     (ended.status.code(), text(&ended.stdout), text(&ended.stderr))
 }
 
-/// Whether a replay ended at C's call of `name`, by whichever name the C compiler gave it:
-/// one that checks what it is given, where `_FORTIFY_SOURCE` is on by itself, as in
-/// Ubuntu's, or the one of files with 64-bit offsets.
+/// Whether a replay ended at C's call of `name`, which it names as the program
+/// does where the C compiler writes the one that checks what it is given, or by the one of
+/// files with 64-bit offsets.
 fn ends_at_a_call(said: &str, name: &str, from: &str) -> bool {
-    [name.to_string(), format!("__{name}_chk"), format!("__{name}_2"), format!("{name}64")].iter().any(|name| {
+    [name.to_string(), format!("{name}64")].iter().any(|name| {
         said.contains(&format!(
             "the replay ends here: the program calls `{name}`, which a recording does not have{from}"
         ))

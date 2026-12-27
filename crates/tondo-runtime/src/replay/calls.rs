@@ -3616,6 +3616,13 @@ unsafe extern "C" fn left_noted(id: u32, arguments: *mut usize) {
     }
 }
 
+/// The name that the program's C has of a call, whose checked one the C compiler writes
+/// where `_FORTIFY_SOURCE` is on: `vdprintf` for `__vdprintf_chk`, `open` for `__open_2`.
+fn written(name: &str) -> &str {
+    let checked = name.strip_prefix("__").and_then(|name| name.strip_suffix("_chk").or(name.strip_suffix("_2")));
+    checked.unwrap_or(name)
+}
+
 /// The program makes a call that no recording has: its run notes it, and its replay ends.
 fn leaves(id: u32, name: &str) {
     match here() {
@@ -3630,6 +3637,7 @@ fn leaves(id: u32, name: &str) {
             unsafe { *errno() = error };
         }
         Here::Replay => {
+            let name = written(name);
             replay(id, name, none_vec);
             ended(&format!("the program calls `{name}`, which a recording does not have"));
         }

@@ -72,7 +72,7 @@ pub(super) fn makes(name: &str, arguments: &mut [i64]) {
 }
 
 fn ends(apart: Apart, name: &str) -> ! {
-    ends_as(apart, &format!("calls `{name}`"))
+    ends_as(apart, &format!("calls `{}`", written(name)))
 }
 
 /// The replay ends here, as the program `does` what no recording has.
