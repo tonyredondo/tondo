@@ -1,0 +1,948 @@
+import std.console
+import std.env
+import std.fs
+import std.gzip
+import std.io
+import std.process
+import std.sync
+import std.time
+import std.zstd
+
+fn quiet() {}
+
+fn long(n: Int): String {
+    defer quiet()
+    "a text that is long enough to lie on the heap whatever happens, {n}"
+}
+
+fn told(n: Int): String {
+    defer quiet()
+    let held = Ref("a text that no region of the program makes, number {n}")
+    held.value
+}
+
+fn kept[T](value: T): T {
+    defer quiet()
+    value
+}
+
+fn sent[T: Send](value: T, other: T): T {
+    defer quiet()
+    let (out, inbox) = channel[T](capacity: 1)
+    out.send(value)
+    inbox.receive() ?? other
+}
+
+fn nothing[T](): T? {
+    none
+}
+
+fn queued[T](first: T, second: T): Deque[T] {
+    var all = Deque[T]()
+    all.push(first)
+    all.push(second)
+    all
+}
+
+fn expect(place: String, right: Bool) {
+    if not right {
+        console.println("wrong: {place}")
+    }
+}
+
+/// Whether something has ended, for who does not own it.
+type Seen = {
+    ends: sync.Mutex[Array[fn(): Bool]]
+}
+
+fn Seen.add(self, ended: fn(): Bool) {
+    self.ends.update(all => all.push(ended))
+}
+
+fn Seen.shows(self, place: String): Bool {
+    let ended = self.ends.get()[0]()
+    console.println("{place} {ended}")
+    ended
+}
+
+fn Seen.says(self, place: String, right: Bool) {
+    expect(place, self.shows(place) == right)
+}
+
+type Own[E] = {
+    alive: E
+    n: Int
+}
+
+fn channeled(n: Int, seen: Seen): Own[Sender[Unit]] {
+    let (alive, ends) = channel[Unit](1)
+    seen.add(() => ends.isClosed())
+    Own { alive, n }
+}
+
+fn free(gate: sync.Semaphore): Bool {
+    match gate.tryAcquire() {
+        some(_) => true
+        none => false
+    }
+}
+
+fn permitted(n: Int, seen: Seen): Own[sync.Permit] {
+    let gate = sync.Semaphore(1)
+    seen.add(() => free(gate))
+    Own { alive: gate.acquire(), n }
+}
+
+/// Whether the file has what was written: the first to see it removes it.
+fn complete(at: String): Bool {
+    match fs.readText(at) {
+        ok("") => false
+        ok(_) => {
+            _ = fs.remove(at)
+            true
+        }
+        err(_) => true
+    }
+}
+
+fn filed(n: Int, seen: Seen): Own[fs.File] {
+    let at = fs.createTemporaryFile() ?? panic("no file")
+    var alive = fs.open(at, fs.OpenMode.Write) ?? panic("no file")
+    alive.write("written") ?? panic("not written")
+    seen.add(() => complete(at))
+    Own { alive, n }
+}
+
+fn waiting(go: Receiver[Unit], done: Sender[Unit]) {
+    _ = go.receive()
+    _ = done.isClosed()
+}
+
+fn started(n: Int, seen: Seen): (Own[Join[Unit]], Sender[Unit]) {
+    let (gate, go) = channel[Unit](1)
+    let (done, ends) = channel[Unit](1)
+    seen.add(() => ends.isClosed())
+    (Own { alive: spawn waiting(go, done), n }, gate)
+}
+
+/// True: it has let go of what it was given, before its caller's line ends.
+fn takes[T: ~Copy](_held: T, seen: Seen, place: String): Bool {
+    seen.says("{place} taken", false)
+    true
+}
+
+context By = {
+    who: String = "nobody"
+}
+
+type Owns[E] = {
+    first: Own[E]
+    n: Int
+}
+
+enum Held[E] {
+    Empty
+    One(Own[E])
+    Two(Own[E], Int)
+}
+
+fn asked[T: ~Copy](it: T, at: Int): T ! String {
+    if at < 0 {
+        fail "none"
+    }
+    it
+}
+
+fn sure[T: ~Copy](it: T): T ! Never {
+    it
+}
+
+fn looked[E: ~Copy](own: ref Own[E]): Int {
+    own.n
+}
+
+fn total[E: ~Copy](all: ref Array[Own[E]]): Int {
+    var n = 0
+    for ref each in all {
+        n += each.n
+    }
+    n
+}
+
+/// What writes to files, by the names of all of them.
+type Out = {
+    to: io.Writer
+    names: Array[String]
+}
+
+type Bare = {
+    file: fs.File
+    name: String
+}
+
+fn opened(name: String): fs.File {
+    let at = "{env.get("TMPDIR") ?? "."}/{name}"
+    fs.open(at, fs.OpenMode.Write) ?? panic("no file")
+}
+
+fn bare(name: String): Bare {
+    Bare { file: opened(name), name }
+}
+
+fn stream(name: String): Out {
+    Out { to: opened(name).writer(), names: [name] }
+}
+
+fn zipped(raw: Out): Out {
+    raw with { to: gzip.writer(raw.to) }
+}
+
+fn packed(raw: Out): Out {
+    raw with { to: zstd.writer(raw.to) }
+}
+
+fn both(one: Out, other: Out): Out {
+    Out { to: io.multiWriter(one.to, other.to), names: one.names.concat(other.names) }
+}
+
+fn Bare.puts(var self, n: Int, times: Int) {
+    self.file.write("{n};".repeat(times)) ?? panic("not written")
+    console.println("wrote {self.name} {n} {times}")
+}
+
+fn Out.puts(self, n: Int, times: Int) {
+    self.to.write("{n};".repeat(times)) ?? panic("not written")
+    for name in self.names {
+        console.println("wrote {name} {n} {times}")
+    }
+}
+
+context Kept = {
+    out: Out? = none
+}
+
+type Box[T] = {
+    held: T
+    n: Int
+}
+
+/// One of a cycle.
+type Knot[T] = {
+    held: T?
+    next: sync.Mutex[Ref[Knot[T]]?]
+    calls: sync.Mutex[Array[fn(): Int]]
+}
+
+fn tied[T: ~Copy](held: T?): Ref[Knot[T]] {
+    Ref(Knot { held, next: sync.Mutex(none), calls: sync.Mutex([]) })
+}
+
+fn knot[T: ~Copy](held: T, more: Int) {
+    let first = tied(some(held))
+    var end = first
+    for _ in 0..more {
+        let next: Ref[Knot[T]] = tied(none)
+        end.value.next.set(next)
+        end = next
+    }
+    end.value.next.set(first)
+}
+
+/// In a cycle by a closure that holds it.
+fn called[T: ~Copy](held: T) {
+    let one = tied(some(held))
+    one.value.calls.update(all => all.push(() => one.value.calls.get().length()))
+}
+
+fn stays[T: ~Copy](_held: T, ready: Sender[Unit], sleeps: Bool) {
+    ready.send(())
+    if sleeps {
+        time.sleep(time.minutes(5))
+    }
+}
+
+fn given[T: ~Copy](it: T): T {
+    it
+}
+
+fn panics(at: Int) {
+    let h1 = [long(at), told(at)]
+    _ = kept(h1)
+    console.println("opens panics t2")
+    let t2 = long(at)
+    defer {
+        console.println("cleans panics t2")
+        console.println(t2)
+    }
+    if at >= 0 and at < 3 {
+        if at >= 0 and at < 2 {
+            console.println("opens panics t5")
+            let t5 = long(at)
+            defer {
+                console.println("cleans panics t5")
+                console.println(t5)
+            }
+            for turn in 0..2 {
+                console.println("opens panics t7")
+                defer {
+                    console.println("cleans panics t7")
+                    console.println("at {at}")
+                }
+                console.println("opens panics t8")
+                defer {
+                    console.println("cleans panics t8")
+                    console.println(By.who)
+                }
+                if at == 0 and turn == 0 {
+                    panic("leaves")
+                }
+            }
+            if at == 1 {
+                let h9 = Ref(told(at))
+                console.println("opens panics t10")
+                defer {
+                    console.println("cleans panics t10")
+                    time.sleep(time.nanoseconds(1))
+                }
+                panic("leaves")
+            }
+        }
+        if at == 2 {
+            console.println("opens panics t12")
+            let t12 = long(at)
+            defer {
+                console.println("cleans panics t12")
+                console.println(t12)
+            }
+            panic("leaves {at}")
+        }
+    }
+    if at == 3 {
+        let (h13, h13b) = channel[Int](1)
+        console.println("opens panics t14")
+        let t14 = long(at)
+        defer {
+            console.println("cleans panics t14")
+            console.println(t14)
+        }
+        panic("leaves {at}")
+    }
+    for turn in 0..2 {
+        console.println("opens panics t16")
+        defer {
+            console.println("cleans panics t16")
+        }
+        if at == 4 and turn == 0 {
+            panic("leaves")
+        }
+    }
+    if at >= 5 and at < 8 {
+        if at >= 5 and at < 7 {
+            console.println("opens panics t19")
+            let t19 = long(at)
+            defer {
+                console.println("cleans panics t19")
+                console.println(t19)
+            }
+            if at == 5 {
+                let h20 = [long(at), told(at)]
+                console.println("opens panics t21")
+                defer {
+                    console.println("cleans panics t21")
+                }
+                panic("leaves")
+            }
+            for turn in 0..2 {
+                console.println("opens panics t23")
+                defer {
+                    console.println("cleans panics t23")
+                    console.println("at {at}")
+                }
+                if at == 6 and turn == 0 {
+                    panic("leaves")
+                }
+            }
+        }
+        if at == 7 {
+            console.println("opens panics t25")
+            defer {
+                console.println("cleans panics t25")
+            }
+            panic("leaves {at}")
+        }
+    }
+    console.println("panics {at} goes on")
+}
+
+fn waits(at: Int) {
+    if at == 0 {
+        let h2 = long(at)
+        console.println("opens waits t3")
+        defer {
+            console.println("cleans waits t3")
+        }
+        time.sleep(time.minutes(1))
+    }
+    if at == 1 {
+        console.println("opens waits t5")
+        defer {
+            console.println("cleans waits t5")
+            console.println(By.who)
+        }
+        time.sleep(time.minutes(1))
+    }
+    if at == 2 {
+        console.println("opens waits t7")
+        defer {
+            console.println("cleans waits t7")
+            console.println("at {at}")
+        }
+        time.sleep(time.minutes(1))
+    }
+    if at == 3 {
+        console.println("opens waits t9")
+        defer {
+            console.println("cleans waits t9")
+            console.println("at {at}")
+        }
+        time.sleep(time.minutes(1))
+    }
+    console.println("waits {at} goes on")
+}
+
+fn owner0(at: Int, seen: Seen): Int {
+    defer seen.says("owner0 before", true)
+    let (own, gate) = started(1, seen)
+    let held = ["a": own]
+    defer gate.send(())
+    defer seen.says("owner0 after", false)
+    for _ in 0..2 {
+        for (_, ref x1) in held {
+            console.println("{x1.n}")
+        }
+    }
+    seen.says("owner0 0", false)
+    for (_, ref x2) in held {
+        console.println("{x2.n}")
+    }
+    seen.says("owner0 1", false)
+    for _ in 0..2 {
+        for (_, ref x3) in held {
+            console.println("{x3.n}")
+        }
+    }
+    seen.says("owner0 2", false)
+    for _ in 0..2 {
+        for (_, ref x4) in held {
+            console.println("{x4.n}")
+        }
+    }
+    seen.says("owner0 3", false)
+    panic("leaves")
+}
+
+fn owner1(at: Int, seen: Seen): Int {
+    let own = permitted(2, seen)
+    let held = [permitted(3, Seen { ends: sync.Mutex([]) }), own]
+    console.println("{total(ref held)}")
+    seen.says("owner1 0", false)
+    if at > 0 {
+        console.println("{total(ref held)}")
+    }
+    seen.says("owner1 1", false)
+    if at > 0 {
+        for ref x3 in held {
+            console.println("{x3.n}")
+        }
+    }
+    seen.says("owner1 2", false)
+    at + 4
+}
+
+fn keeps0() {
+    let it = packed(stream("f1"))
+    it.puts(36, 6)
+    it.puts(14, 5)
+    it.puts(35, 8)
+    let same = it
+    with Kept { out: it }
+    knot(spawn given(it), 2)
+    same.puts(31, 3)
+}
+
+fn keeps1() {
+    var it = bare("f2")
+    it.puts(35, 9)
+    it.puts(64, 8)
+    it.puts(64, 1)
+    let _kept = [[it]]
+}
+
+type R0 = {
+    p0: String
+    p1: String
+    p2: Array[R0]
+}
+
+type R1 = {
+    p0: String
+    p1: R0
+    p2: Array[String]
+    p3: Array[R0]
+}
+
+type R2 = {
+    p0: String
+    p1: Int
+    p2: Map[String, Int]
+}
+
+type R3 = {
+    p0: String
+    p1: Array[R0]
+}
+
+enum C0 {
+    None
+    V0(Map[String, Int])
+    V1(Array[Array[Deque[R1]]])
+}
+
+fn f0(a1: mut R3): Array[Array[R2]] {
+    defer quiet()
+    let g2: fn(): R1 = () => R1 {
+        p0: told(256)
+        p1: R0 { p0: told(507), p1: told(445), p2: Array[R0]() }
+        p2: [told(886), "376"]
+        p3: Array[R0]()
+    }
+    console.println("{g2().p2[1]}")
+    for mut x3 in a1.p1 {
+        return kept(
+            [
+                [
+                    R2 { p0: told(273), p1: 32, p2: ["a": g2().p3.length(), "b": 30] },
+                    R2 { p0: "148", p1: 35, p2: ["a": 29, "b": 35] },
+                ],
+                [
+                    R2 { p0: told(182), p1: 75, p2: ["a": 82, "b": g2().p2.length()] },
+                    R2 { p0: x3.p1, p1: x3.p2.length(), p2: ["a": 6, "b": 81] },
+                ],
+            ],
+        )
+    }
+    let v4: String = g2().p1.p1
+    [
+        [
+            R2 {
+                p0: "text 122 of those that a program makes as it runs: {g2().p0}"
+                p1: 40
+                p2: ["a": 2, "b": g2().p1.p2.length()]
+            },
+            R2 {
+                p0: "text 274 of those that a program makes as it runs: {g2().p1.p1}"
+                p1: 24
+                p2: ["a": g2().p3.length(), "b": 70]
+            },
+        ],
+        [
+            R2 { p0: long(939), p1: 70, p2: ["a": 47, "b": 14] },
+            R2 {
+                p0: "text 772 of those that a program makes as it runs: {g2().p1.p1}"
+                p1: 60
+                p2: ["a": g2().p1.p2.length(), "b": 47]
+            },
+        ],
+    ]
+}
+
+fn f1(a1: var Array[Deque[R1]], a2: var Array[String]): Int {
+    defer quiet()
+    var v3: String = a2[1]
+    a1[1].length()
+}
+
+fn f2(a1: Array[Array[R2]], a2: mut R0, a3: mut Array[Deque[R1]]) {
+    if a2.p2.length() < 0 {
+        for x4 in a2.p2 {
+            var v5: Deque[R1] = a3[1]
+        }
+        console.println("{a2.p1}")
+    }
+    let g6: fn(): Array[Array[R2]] = () => a1
+    var v7: Map[String, Int] = g6()[0][1].p2
+    a3[0] = queued(
+        R1 { p0: long(50), p1: a2, p2: [a2.p1, g6()[0][1].p0], p3: a2.p2 },
+        R1 {
+            p0: long(318)
+            p1: R0 { p0: a1[0][1].p0, p1: told(145), p2: Array[R0]() }
+            p2: [g6()[1][0].p0, "text 814 of those that a program makes as it runs: {a2.p1}"]
+            p3: a2.p2
+        },
+    )
+    a3[1].push(
+        if g6()[0].length() < 0 {
+            R1 {
+                p0: told(655)
+                p1: R0 { p0: "397", p1: told(601), p2: a2.p2 }
+                p2: [told(654), "text 437 of those that a program makes as it runs: {a2.p0}"]
+                p3: Array[R0]()
+            }
+        } else {
+            R1 {
+                p0: "text 341 of those that a program makes as it runs: {g6()[1][0].p1}"
+                p1: R0 {
+                    p0: "text 604 of those that a program makes as it runs: {a1[0][1].p1}"
+                    p1: told(984)
+                    p2: a2.p2
+                }
+                p2: ["text 218 of those that a program makes as it runs: {a2.p0}", told(307)]
+                p3: a2.p2
+            }
+        },
+    )
+}
+
+fn f3(a1: var Array[Array[R2]], a2: mut Array[R0], a3: var Array[R2]): Int {
+    defer quiet()
+    console.println("{a1}")
+    console.println("{a3[1].p2}")
+    var v4: R0 =
+        (a2[1].p2.removeAt(0) ??
+            R0 {
+                p0: "text 995 of those that a program makes as it runs: {a2[1].p1}"
+                p1: "850"
+                p2: Array[R0]()
+            })
+    a2[1].p2.push(R0 { p0: long(667), p1: "41", p2: Array[R0]() })
+    var v5: Map[String, Int] = a1[1][0].p2
+    a1[1][0].p1
+}
+
+fn f4(a1: Int): Array[Array[String]?] {
+    defer quiet()
+    console.println("{a1}")
+    [
+        if 5 > 7 {
+            nothing[Array[String]]()
+        } else {
+            some([told(975), "text 790 of those that a program makes as it runs: {a1}"])
+        },
+        nothing[Array[String]](),
+    ]
+}
+
+fn f5(a1: String, a2: var String, a3: C0): Array[Array[Deque[R1]]] {
+    defer quiet()
+    let g4: fn(): Array[Array[String]?] = () => f4(24)
+    [
+        [
+            queued(
+                R1 {
+                    p0: told(914)
+                    p1: R0 {
+                        p0: a2
+                        p1: "text 777 of those that a program makes as it runs: {a2}"
+                        p2: Array[R0]()
+                    }
+                    p2: [long(564), a2]
+                    p3: Array[R0]()
+                },
+                R1 {
+                    p0: told(555)
+                    p1: R0 {
+                        p0: "text 502 of those that a program makes as it runs: {a2}"
+                        p1: a2
+                        p2: Array[R0]()
+                    }
+                    p2: ["375", a1]
+                    p3: Array[R0]()
+                },
+            ),
+            queued(
+                R1 {
+                    p0: told(982)
+                    p1: R0 { p0: told(286), p1: "993", p2: Array[R0]() }
+                    p2: [a2, told(980)]
+                    p3: Array[R0]()
+                },
+                R1 {
+                    p0: told(895)
+                    p1: R0 { p0: "733", p1: a2, p2: Array[R0]() }
+                    p2: [told(570), a1]
+                    p3: Array[R0]()
+                },
+            ),
+        ],
+        [
+            queued(
+                R1 {
+                    p0: "text 669 of those that a program makes as it runs: {a1}"
+                    p1: R0 {
+                        p0: long(528)
+                        p1: "text 988 of those that a program makes as it runs: {a2}"
+                        p2: Array[R0]()
+                    }
+                    p2: [told(817), "594"]
+                    p3: Array[R0]()
+                },
+                R1 {
+                    p0: "521"
+                    p1: R0 { p0: a2, p1: long(866), p2: Array[R0]() }
+                    p2: ["text 539 of those that a program makes as it runs: {a2}", a2]
+                    p3: Array[R0]()
+                },
+            ),
+            queued(
+                R1 {
+                    p0: long(872)
+                    p1: R0 { p0: long(734), p1: a1, p2: Array[R0]() }
+                    p2: [long(805), long(597)]
+                    p3: Array[R0]()
+                },
+                R1 {
+                    p0: told(294)
+                    p1: R0 { p0: a2, p1: told(114), p2: Array[R0]() }
+                    p2: ["888", a1]
+                    p3: Array[R0]()
+                },
+            ),
+        ],
+    ]
+}
+
+fn f6(a1: Array[R2]): Deque[R1] {
+    defer quiet()
+    var v2: R3 = if a1[0].p2.length() > 3 {
+        R3 { p0: a1[1].p0, p1: Array[R0]() }
+    } else {
+        R3 { p0: a1[0].p0, p1: Array[R0]() }
+    }
+    queued(
+        R1 {
+            p0: "432"
+            p1: R0 { p0: v2.p0, p1: told(376), p2: Array[R0]() }
+            p2: ["892", long(780)]
+            p3: v2.p1
+        },
+        R1 {
+            p0: long(803)
+            p1: R0 {
+                p0: v2.p0
+                p1: "text 543 of those that a program makes as it runs: {a1[1].p0}"
+                p2: Array[R0]()
+            }
+            p2: [v2.p0, a1[0].p0]
+            p3: Array[R0]()
+        },
+    )
+}
+
+fn main() {
+    for at in 0..9 {
+        let ran = recover { panics(at) }
+        console.println("panics {at} {ran.isErr()}")
+        expect("panics {at}", By.who == "nobody")
+    }
+    for at in 0..5 {
+        let ran = within time.milliseconds(20) { waits(at) }
+        console.println("waits {at} {ran.isErr()}")
+        expect("waits {at}", By.who == "nobody")
+    }
+    for at in 1..3 {
+        let seen = Seen { ends: sync.Mutex([]) }
+        let ran = recover { owner0(at, seen) }
+        seen.says("owner0 {at} {ran.isErr()}", true)
+    }
+    for at in 1..3 {
+        let seen = Seen { ends: sync.Mutex([]) }
+        let ran = recover { owner1(at, seen) }
+        seen.says("owner1 {at} {ran.isErr()}", true)
+    }
+    keeps0()
+    var v1: R3 = R3 {
+        p0: long(190)
+        p1: [
+            R0 { p0: long(316), p1: "81", p2: Array[R0]() },
+            R0 { p0: long(58), p1: long(693), p2: Array[R0]() },
+        ]
+    }
+    var v2: Array[Array[R2]] = f0(mut v1)
+    if v2[1][1].p2.length() > 3 {
+        let v3: Int = (v2[1][1].p2.remove("a") ?? 79)
+    }
+    console.println("{v2[1]}")
+    var v4: Array[Deque[R1]] = kept(
+        [
+            queued(
+                R1 {
+                    p0: v2[0][0].p0
+                    p1: R0 { p0: told(598), p1: v2[0][1].p0, p2: Array[R0]() }
+                    p2: [v2[0][1].p0, long(584)]
+                    p3: Array[R0]()
+                },
+                R1 {
+                    p0: v2[1][0].p0
+                    p1: R0 {
+                        p0: long(509)
+                        p1: "text 254 of those that a program makes as it runs: {v2[0][0].p1}"
+                        p2: Array[R0]()
+                    }
+                    p2: [
+                        "text 876 of those that a program makes as it runs: {v2[0][1].p1}",
+                        v2[0][1].p0,
+                    ]
+                    p3: Array[R0]()
+                },
+            ),
+            queued(
+                R1 {
+                    p0: v2[0][1].p0
+                    p1: R0 { p0: told(253), p1: long(688), p2: v1.p1 }
+                    p2: [
+                        v2[0][1].p0,
+                        "text 879 of those that a program makes as it runs: {v2[0][1].p1}",
+                    ]
+                    p3: v1.p1
+                },
+                R1 {
+                    p0: v1.p0
+                    p1: R0 {
+                        p0: "text 646 of those that a program makes as it runs: {v2[0][0].p1}"
+                        p1: v2[1][0].p0
+                        p2: Array[R0]()
+                    }
+                    p2: [v1.p0, v2[0][1].p0]
+                    p3: Array[R0]()
+                },
+            ),
+        ],
+    )
+    var v5: Array[String] = sent(["900", "983"], [v2[1][1].p0, long(296)])
+    var v6: Int = f1(var v4, var v5)
+    let v7: Int = (v2[0][0].p2.insert("a", 52) ?? v1.p1.length())
+    v1 = v1
+    let v8: Array[Array[R2]] = kept(
+        [
+            [R2 { p0: v5[0], p1: v7, p2: ["a": 16, "b": 62] }, v2[1][1]],
+            [
+                R2 {
+                    p0: "text 797 of those that a program makes as it runs: {v7}"
+                    p1: v6
+                    p2: ["a": v2[1][0].p1, "b": 11]
+                },
+                R2 {
+                    p0: "text 433 of those that a program makes as it runs: {v7}"
+                    p1: v6
+                    p2: ["a": v4[1].length(), "b": 73]
+                },
+            ],
+        ],
+    )
+    var v9: R0 = R0 { p0: v2[0][1].p0, p1: v5[0], p2: v1.p1 }
+    var v10: Array[Deque[R1]] = if v8[0][0].p2.length() > 2 {
+        [
+            queued(
+                R1 {
+                    p0: "text 535 of those that a program makes as it runs: {v9.p0}"
+                    p1: R0 { p0: v9.p1, p1: v9.p1, p2: v9.p2 }
+                    p2: [long(880), v9.p1]
+                    p3: Array[R0]()
+                },
+                R1 {
+                    p0: v9.p1
+                    p1: v9
+                    p2: [
+                        "text 510 of those that a program makes as it runs: {v8[0][0].p0}",
+                        told(3),
+                    ]
+                    p3: Array[R0]()
+                },
+            ),
+            queued(
+                R1 {
+                    p0: "text 374 of those that a program makes as it runs: {v8[1][1].p0}"
+                    p1: R0 { p0: v5[1], p1: long(940), p2: Array[R0]() }
+                    p2: [v8[0][1].p0, "838"]
+                    p3: Array[R0]()
+                },
+                R1 {
+                    p0: told(633)
+                    p1: R0 {
+                        p0: "940"
+                        p1: "text 546 of those that a program makes as it runs: {v9.p1}"
+                        p2: Array[R0]()
+                    }
+                    p2: [v9.p0, "text 427 of those that a program makes as it runs: {v5[1]}"]
+                    p3: v9.p2
+                },
+            ),
+        ]
+    } else {
+        v4
+    }
+    f2(v8, mut v9, mut v4)
+    let g11: fn(): R2 = () => R2 {
+        p0: "text 822 of those that a program makes as it runs: {v7}"
+        p1: 11
+        p2: ["a": 22, "b": v7]
+    }
+    let v12: Int = (v2[1][1].p2.remove("a") ?? v8[1].length())
+    var v13: Array[Array[R2]] = v8
+    var v14: Array[R0] = sent(
+        [
+            R0 {
+                p0: g11().p0
+                p1: "text 466 of those that a program makes as it runs: {v9.p0}"
+                p2: Array[R0]()
+            },
+            R0 { p0: v8[0][0].p0, p1: told(745), p2: Array[R0]() },
+        ],
+        [v9, v9],
+    )
+    var v15: Array[R2] = v8[0]
+    var v16: Int = f3(var v13, mut v14, var v2[0])
+    let v17: String = v15[1].p0
+    let v18: Int = v13[1][0].p1
+    let v19: Int = 70
+    var v20: Array[Array[String]?] = f4(14)
+    var v21: R2 =
+        (v13[1].pop() ??
+            R2 {
+                p0: "text 571 of those that a program makes as it runs: {v14[0].p0}"
+                p1: 37
+                p2: ["a": 14, "b": 24]
+            })
+    v13[1].push(R2 { p0: v14[1].p0, p1: v13[1][1].p1, p2: v8[0][0].p2 })
+    let v22: Array[R2] = v15
+    let v23: String = told(909)
+    var v24: String = v23
+    let v25: C0 = C0.V0(["a": 53, "b": 54])
+    let v26: Array[Array[Deque[R1]]] = f5(v5[1], var v14[0].p0, kept(v25))
+    v2[1][1] = R2 { p0: v14[1].p1, p1: v15[1].p1, p2: kept(["a": 71, "b": v6]) }
+    var v27: Int = f3(var v13, mut v14, var v15)
+    let v28: Array[R2] = [
+        v2[1][1],
+        if v26[1][0].length() < 1 {
+            R2 { p0: long(578), p1: v8.length(), p2: ["a": 64, "b": 44] }
+        } else {
+            v22[1]
+        },
+    ]
+    let v29: Deque[R1] = f6(v8[1])
+    v2[0][0].p2["a"] = v15[1].p1
+    var v30: R1 = R1 {
+        p0: v15[1].p0
+        p1: R0 {
+            p0: told(181)
+            p1: "text 324 of those that a program makes as it runs: {g11().p0}"
+            p2: Array[R0]()
+        }
+        p2: [v24, v5[0]]
+        p3: v9.p2
+    }
+    console.println("{v4}")
+    console.println("{v15[1].p0}")
+    keeps1()
+    console.println("main ends")
+}

@@ -1,0 +1,18 @@
+type Node = {
+    n: Int
+    next: Array[Node]
+    kids: Map[Int, Node]
+}
+
+fn leaf(n: Int): Node {
+    Node { n, next: [], kids: [:] }
+}
+
+fn main() {
+    var v1 = leaf(31)
+    var v2 = leaf(47)
+    var v5 = (v2.next[0].kids[2] ?? leaf(0))
+    for var x in v1.next {
+        x.kids[3] = x
+    }
+}

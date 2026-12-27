@@ -781,3 +781,102 @@ fn a_parameter_goes_outside_the_recovers_it_was_passed_into() {
     right(VALUES, ways(false));
     refused(VALUES, "inside a `recover` it was passed into", ways(true));
 }
+
+/// What the check says of each function of a program, as an ordinary build and
+/// as a live one, that is not right in full.
+fn told_of(name: &str, source: &str) -> Vec<String> {
+    let builds = [false, true].into_iter().flat_map(|live| {
+        let (bodies, types) = lowered_as(name, source, live);
+        let signatures = signatures(&bodies);
+        let said = bodies.iter().filter_map(|body| {
+            let said = match check(body, &types, &signatures) {
+                Outcome::Right => return None,
+                Outcome::Cut(why) => format!("no whole answer: {}", why.text()),
+                Outcome::Refused(why) => why,
+            };
+            Some(format!("{}{}: {said}", body.name, if live { ", live" } else { "" }))
+        });
+        said.collect::<Vec<_>>()
+    });
+    builds.collect()
+}
+
+/// Past `WIDEN` states, a value whose parts are held alike is whole again, but
+/// not one that a loan points into: these programs are right.
+#[test]
+fn a_loan_goes_on_through_many_states() {
+    let programs = [
+        ("loan_among_ways", include_str!("tests/programs/loan_among_ways.to")),
+        ("loan_among_fewer_ways", include_str!("tests/programs/loan_among_fewer_ways.to")),
+        ("loan_after_ways", include_str!("tests/programs/loan_after_ways.to")),
+        ("loan_put_in_itself", include_str!("tests/programs/loan_put_in_itself.to")),
+    ];
+    for (name, source) in programs {
+        let own = told_of(name, source).into_iter().filter(|told| !told.starts_with("std."));
+        assert_eq!(own.collect::<Vec<_>>(), Vec::<String>::new(), "of `{name}`");
+    }
+}
+
+/// Two random programs, each right, that were refused as live builds by the
+/// same: they may have more ways than are walked, and that is told.
+#[test]
+fn right_random_programs_are_not_refused() {
+    let programs = [
+        ("random_main", include_str!("tests/programs/random_main.to")),
+        ("random_parts", include_str!("tests/programs/random_parts.to")),
+    ];
+    for (name, source) in programs {
+        let refused = told_of(name, source).into_iter().filter(|told| !told.contains(": no whole answer: "));
+        assert_eq!(refused.collect::<Vec<_>>(), Vec::<String>::new(), "of `{name}`");
+    }
+}
+
+/// An error that leaves a statement in the middle of a call's arguments, with
+/// an array and a task made before it: what each way lets go of is right, also
+/// where the frame of a live build starts its statement again.
+#[test]
+fn what_an_error_leaves_of_a_statement_is_let_go_of() {
+    let own = told_of("left_by_an_error", include_str!("tests/programs/left_by_an_error.to"));
+    let own = own.into_iter().filter(|told| !told.starts_with("std."));
+    assert_eq!(own.collect::<Vec<_>>(), Vec::<String>::new());
+}
+
+/// On one way of many, what a loan of an element holds is written over and
+/// lost, or let go of twice: each is refused however many flags there are
+/// between, and the same without the fault is right, or told as judged in part.
+#[test]
+fn a_fault_through_a_loan_is_not_hidden_by_many_states() {
+    let called = |to: Local| set(at(to), Rvalue::Call(Callee::Fn(FnId(9)), vec![]));
+    let said = |flags: u32, faulty: fn(Statement, Statement, Statement) -> Vec<Statement>| {
+        let given = Given { takes: [false, false, false, true], flags: flags + 1, ..Given::default() };
+        said_with(given, |l| {
+            let (rare, rest) = (l.flags[0], Names { flags: l.flags[1..].to_vec(), ..l.clone() });
+            let name = || at(l.copied).field(0);
+            let lend = Statement::Lend(l.copied, at(l.node).field(1).in_bounds(l.i));
+            let mut blocks = vec![
+                block(vec![lend, unknown(l, l.b)], branch(l.b, 1, 2)),
+                block(vec![truth(rare, true)], go(3)),
+                block(vec![truth(rare, false)], go(3)),
+            ];
+            among_flags(&rest, &mut blocks, |at_| {
+                let good = vec![called(l.text), release(name()), copy(name(), at(l.text))];
+                let bad = faulty(called(l.text), release(name()), copy(name(), at(l.text)));
+                vec![
+                    block(vec![], branch(rare, at_ + 1, at_ + 2)),
+                    block(bad, go(at_ + 3)),
+                    block(good, go(at_ + 3)),
+                    block(vec![], go(at_ + 4)),
+                ]
+            });
+            blocks.last_mut().unwrap().stmts.push(release(at(l.node)));
+            blocks
+        })
+    };
+    for flags in 0..=6 {
+        let good = said(flags, |made, goes, goes_in| vec![made, goes, goes_in]);
+        assert!(good.is_ok() || good.as_ref().is_err_and(|why| why == "no answer: by pairs"), "{flags}: {good:?}");
+        let lost = said(flags, |made, _, goes_in| vec![made, goes_in]);
+        assert!(lost.as_ref().is_err_and(|why| !why.starts_with("no answer")), "{flags}: {lost:?}");
+        told(said(flags, |made, goes, goes_in| vec![made, goes.clone(), goes, goes_in]), "lets go twice");
+    }
+}

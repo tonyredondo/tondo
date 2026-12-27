@@ -1,0 +1,65 @@
+import std.console
+
+type Node = {
+    n: Int
+    next: Array[Node]
+    kids: Array[String]
+}
+
+fn leaf(n: Int): Node {
+    Node { n, next: [], kids: [] }
+}
+
+fn grown(n: Int): Int {
+    var v = leaf(n)
+    v.next.push(leaf(n))
+    for var x in v.next {
+        let c1 = n % 2 == 0
+        let c2 = n % 3 == 0
+        let c3 = n % 4 == 0
+        let c4 = n % 5 == 0
+        if c1 {
+            console.println("1")
+        }
+        if c2 {
+            console.println("2")
+        }
+        if c3 {
+            console.println("3")
+        }
+        if c4 {
+            console.println("4")
+        }
+        x.kids.push("a{n}")
+        if c1 {
+            console.println("1")
+        }
+        if c2 {
+            console.println("2")
+        }
+        if c3 {
+            console.println("3")
+        }
+        if c4 {
+            console.println("4")
+        }
+        x.kids.push("b{n}")
+        if c1 {
+            console.println("1")
+        }
+        if c2 {
+            console.println("2")
+        }
+        if c3 {
+            console.println("3")
+        }
+        if c4 {
+            console.println("4")
+        }
+    }
+    v.next.length()
+}
+
+fn main() {
+    console.println("{grown(6)}")
+}
