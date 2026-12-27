@@ -1661,8 +1661,8 @@ fn reload_command(args: &[OsString]) -> Result<ExitCode, String> {
     if json {
         let (ok, fields) = match reloaded {
             Ok(reloaded) => (true, reloaded.json()),
-            Err(tondo::live::Refused::Failed(message) | tondo::live::Refused::Passes(message)) => return Err(message),
-            Err(refused) => (false, refused.json()),
+            Err(refused) if refused.of_the_files() => (false, refused.json()),
+            Err(refused) => return Err(refused.reason()),
         };
         print_json("reload", ok, fields);
         return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
@@ -1681,7 +1681,7 @@ fn reload_command(args: &[OsString]) -> Result<ExitCode, String> {
             eprintln!("tondo: not reloaded: {message}");
             Ok(ExitCode::FAILURE)
         }
-        Err(tondo::live::Refused::Failed(message) | tondo::live::Refused::Passes(message)) => Err(message),
+        Err(refused) => Err(refused.reason()),
     }
 }
 
@@ -3672,7 +3672,7 @@ fn watch(path: &Path, program_args: &[OsString], options: &BuildOptions) -> Resu
                 }
                 continue;
             }
-            Err(tondo::live::Refused::Failed(_)) if ended(running) => {
+            Err(tondo::live::Refused::Gone(_)) if ended(running) => {
                 waits = true;
                 continue;
             }

@@ -69,6 +69,9 @@ fn elsewhere(pid: u32) -> bool {
 
 /// Ends the message of a program that is there and does not answer.
 pub(crate) const BUSY: &str = ": it is busy or stuck";
+/// What ends the message of an answer that never comes: the program closed the
+/// connection, or was not there to take it.
+pub(crate) const ENDED: &str = " ended";
 /// Of a patch that was given up.
 pub(crate) const MAY_GO_IN: &str = "the change may still go in";
 
@@ -138,19 +141,19 @@ impl Program {
                 Some(patience) => {
                     format!("the program {pid} has not answered in {} s: {MAY_GO_IN}", patience.as_secs())
                 }
-                None => format!("the program {pid} ended"),
+                None => format!("the program {pid}{ENDED}"),
             });
         }
         let ended = |e: std::io::Error| match e.kind() {
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
                 format!("the program {pid} did not answer `{word}` in time{BUSY}")
             }
-            _ => format!("the program {pid} ended"),
+            _ => format!("the program {pid}{ENDED}"),
         };
         writeln!(self.writer, "{request}").map_err(ended)?;
         let mut line = String::new();
         if self.reader.read_line(&mut line).map_err(ended)? == 0 {
-            return Err(format!("the program {pid} ended"));
+            return Err(format!("the program {pid}{ENDED}"));
         }
         serde_json::from_str(&line).map_err(|e| format!("the program {} answered `{}`: {e}", self.pid, line.trim()))
     }

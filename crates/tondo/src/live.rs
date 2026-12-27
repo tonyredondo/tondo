@@ -894,21 +894,23 @@ pub struct Reloaded {
 }
 
 /// Why a reload did not happen: the program does not compile, the change needs
-/// it started again, or what is in the way is over in a moment and the same
-/// reload goes in after it.
+/// it started again, what is in the way is over in a moment and the same reload
+/// goes in after it, the program is gone, or anything else.
 pub enum Refused {
     Diagnostics(String),
     Restart(String),
     Passes(String),
+    Gone(String),
     Failed(String),
 }
 
 impl From<String> for Refused {
     fn from(message: String) -> Refused {
-        // As one that a debugger has stopped, until it goes on.
-        match message.ends_with(crate::observe::BUSY) {
-            true => Refused::Passes(message),
-            false => Refused::Failed(message),
+        match () {
+            // As one that a debugger has stopped, until it goes on.
+            _ if message.ends_with(crate::observe::BUSY) => Refused::Passes(message),
+            _ if message.ends_with(crate::observe::ENDED) => Refused::Gone(message),
+            _ => Refused::Failed(message),
         }
     }
 }
@@ -1128,7 +1130,7 @@ fn read_manifest(
 /// Why there is no manifest for what only a live build does, `needs`.
 fn without(refused: Refused, needs: &str) -> String {
     match refused {
-        Refused::Failed(message) => format!("{message}: {needs}"),
+        Refused::Failed(message) | Refused::Gone(message) => format!("{message}: {needs}"),
         refused => told(refused),
     }
 }
@@ -1321,9 +1323,9 @@ fn compiled(
 /// without the places in it, which the user did not write, nor the warnings of
 /// the files beside it.
 fn told(refused: Refused) -> String {
-    let text = match &refused {
+    let text = match refused {
         Refused::Diagnostics(text) => text,
-        Refused::Restart(message) | Refused::Passes(message) | Refused::Failed(message) => return message.clone(),
+        refused => return refused.reason(),
     };
     let place = |line: &str| {
         let line = line.trim_start();
@@ -2060,22 +2062,41 @@ pub fn reload_named(name: &str) -> Result<Reloaded, Refused> {
 /// lives.
 pub fn reload_at(name: &str, via: Option<&str>, patience: Option<std::time::Duration>) -> Result<Reloaded, Refused> {
     let mut program = match via {
-        Some(via) => crate::observe::connect_via(name, Some(via))?,
-        None => crate::observe::connect(name)?,
-    };
+        Some(via) => crate::observe::connect_via(name, Some(via)),
+        None => crate::observe::connect(name),
+    }
+    .map_err(Refused::Gone)?;
     let pid = program.pid;
     program.patience = patience;
     reload(pid, &mut |request| program.ask(request))
 }
 
 impl Refused {
+    /// Whether what the files say is why: they do not compile, or their change
+    /// needs the program started again.
+    pub fn of_the_files(&self) -> bool {
+        matches!(self, Refused::Diagnostics(_) | Refused::Restart(_))
+    }
+
+    /// Why, with nothing around it.
+    pub fn reason(self) -> String {
+        match self {
+            Refused::Diagnostics(message)
+            | Refused::Restart(message)
+            | Refused::Passes(message)
+            | Refused::Gone(message)
+            | Refused::Failed(message) => message,
+        }
+    }
+
     /// The refusal as one message.
     pub fn message(&self) -> String {
         match self {
             Refused::Diagnostics(text) => format!("{}\nnot reloaded: the program goes on as it was", text.trim_end()),
-            Refused::Restart(message) | Refused::Passes(message) | Refused::Failed(message) => {
-                format!("not reloaded: {message}")
-            }
+            Refused::Restart(message)
+            | Refused::Passes(message)
+            | Refused::Gone(message)
+            | Refused::Failed(message) => format!("not reloaded: {message}"),
         }
     }
 
