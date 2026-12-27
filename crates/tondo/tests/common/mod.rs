@@ -83,6 +83,99 @@ pub fn script(path: &Path, text: &str) {
     assert!(writer.wait().unwrap().success(), "cannot write {}", path.display());
 }
 
+/// The functions of the programs of a suite that the check of who owns each
+/// value (`owns.rs`) judged in part, or not at all: each is in
+/// `snapshots/owns-cuts.txt`, which nothing is to be added to without its
+/// reason, as a fault in one may pass unseen.
+pub struct Cuts {
+    suite: &'static str,
+    file: PathBuf,
+}
+
+impl Cuts {
+    /// Those told in `scratch`, by the commands that `tell` was given.
+    pub fn of(suite: &'static str, scratch: &Path) -> Cuts {
+        Cuts { suite, file: scratch.join(CUTS) }
+    }
+
+    /// Has a command that builds tell its own in `scratch`.
+    pub fn tell<'a>(command: &'a mut std::process::Command, scratch: &Path) -> &'a mut std::process::Command {
+        command.env("TONDO_OWNS_CUTS", scratch.join(CUTS))
+    }
+
+    /// What is wrong with the list: one that is not in it and, when the
+    /// `whole` suite was built in Release, one in it that is judged whole now.
+    /// Only where it looks as it does by itself (`TONDO_OWNS`), and on Linux
+    /// on x86-64, as another system's library is other code.
+    pub fn wrong(&self, whole: bool) -> Vec<String> {
+        use std::collections::BTreeMap;
+        let here = cfg!(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"));
+        if !here || std::env::var_os("TONDO_OWNS").is_some() {
+            return Vec::new();
+        }
+        let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/owns-cuts.txt");
+        let listed = std::fs::read_to_string(&list).unwrap_or_default();
+        let mut found: BTreeMap<String, &str> = BTreeMap::new();
+        let told = std::fs::read_to_string(&self.file).unwrap_or_default();
+        for line in told.lines() {
+            let [file, function, why, _] = line.split('\t').collect::<Vec<_>>()[..] else { panic!("{line}") };
+            let how = if why.starts_with("by ") { "part" } else { "none" };
+            // A method derived is the same code for each type, so it has one
+            // line, and a program with another such type adds none.
+            let (file, function) = match file.starts_with("<derived>/") {
+                true => {
+                    let (name, of) = function.split_at(function.find('[').unwrap_or(function.len()));
+                    ("<derived>", format!("{}{of}", name.rsplit('.').next().unwrap()))
+                }
+                false => (file, function.to_string()),
+            };
+            let how_before = found.entry(format!("{}\t{file}\t{function}", self.suite)).or_insert(how);
+            if how == "none" {
+                *how_before = how;
+            }
+        }
+        if whole && updates_cuts() {
+            let own = format!("{}\t", self.suite);
+            let others = listed.lines().filter(|line| !line.starts_with(&own)).map(String::from);
+            let mut lines: Vec<String> = others.chain(found.iter().map(|(at, how)| format!("{at}\t{how}"))).collect();
+            lines.sort();
+            std::fs::write(&list, lines.join("\n") + "\n").unwrap();
+            return Vec::new();
+        }
+        let listed: BTreeMap<&str, &str> = listed.lines().filter_map(|line| line.rsplit_once('\t')).collect();
+        let new = found.iter().filter(|(at, how)| match listed.get(at.as_str()) {
+            Some(&"none") => false,
+            Some(_) => **how == "none",
+            None => true,
+        });
+        let new = new.map(|(at, how)| {
+            format!(
+                "{at}\t{how}: `owns.rs` judged this function in part, or not at all, as it has very many ways, and a \
+                 fault in it may pass unseen: take a part of it out as a function, or add the line to {} and say why",
+                list.display()
+            )
+        });
+        let gone = listed.iter().filter(|(at, how)| {
+            let better = match found.get(**at) {
+                None => true,
+                Some(now) => *now == "part" && **how == "none",
+            };
+            whole && at.split('\t').next() == Some(self.suite) && better
+        });
+        let gone = gone.map(|(at, how)| {
+            format!("{at}\t{how}: `owns.rs` judges more of it now: take the line out of {}, or mend it", list.display())
+        });
+        new.chain(gone).collect()
+    }
+}
+
+const CUTS: &str = "owns-cuts.txt";
+
+/// Whether the suites write the list of `Cuts` again.
+pub fn updates_cuts() -> bool {
+    std::env::var("TONDO_UPDATE_CUTS").as_deref() == Ok("1")
+}
+
 /// How long `until` asks, or a test waits for a program to end, before it
 /// gives up: it only bounds a hang, as a run that passes never comes near
 /// it, under an emulator either, where a check of a small program, one of

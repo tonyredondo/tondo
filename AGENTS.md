@@ -353,6 +353,21 @@ Ask the toolchain before guessing why code is slow or allocates:
   `RETHROWS` names the runtime's functions that may. A new rule there runs
   over the programs of `examples/` as well as the cases before it lands,
   as the examples reach code that no case does.
+- The same build judges who owns each counted value (`owns.rs`): it walks
+  every way through a function and refuses one that lets go of a value it
+  does not hold, forgets one it holds, or uses one that is gone or given
+  away. The message names the function, the statement and where the value was
+  made. It looks after the lowering, `hoist` and the regions;
+  `TONDO_OWNS=passes` in the environment of the build looks after every
+  pass, which names the one at fault: a change to a pass that decides who
+  holds a count runs the cases so before it lands. `TONDO_OWNS=off` leaves
+  it out, to see what a program at fault does. An operation added to the MIR
+  says in `owns/table.rs` or in `Walk::assigned` what it does with its
+  operands. A function with very many ways is judged in part, and is in
+  `crates/tondo/tests/snapshots/owns-cuts.txt`, whose lines only go: one that
+  is new is a reason to take a part of the function out. After a change that
+  takes many out, `TONDO_UPDATE_CUTS=1 cargo test -p tondo --test cases --test
+  examples` writes the list again.
 - `TONDO_CHECK_LIFETIMES=1` in the environment of a program makes the
   memory of each region that ends unreadable, its addresses never given
   again: a value the compiler put in a region it outlives faults where it

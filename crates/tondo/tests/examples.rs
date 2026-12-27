@@ -7,8 +7,17 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
+/// Where the examples tell which of their functions are judged in part.
+fn scratch() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("examples")
+}
+
 fn tondo(dir: &Path, args: &[&str]) -> (String, bool) {
-    let output = common::command(env!("CARGO_BIN_EXE_tondo"))
+    let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+    if common::updates_cuts() {
+        command.env("XDG_CACHE_HOME", scratch().join("cache"));
+    }
+    let output = common::Cuts::tell(&mut command, &scratch())
         .args(args)
         .current_dir(dir)
         .env("TONDO_DUMP", "off")
@@ -98,10 +107,15 @@ fn the_examples_are_checked_formatted_and_pass_their_tests() {
         std::fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.is_dir()).collect();
     examples.sort();
     assert!(!examples.is_empty(), "there are no examples in {}", root.display());
-    let found: Vec<String> = std::thread::scope(|scope| {
+    let _ = std::fs::remove_dir_all(scratch());
+    std::fs::create_dir_all(scratch()).unwrap();
+    let mut found: Vec<String> = std::thread::scope(|scope| {
         let handles: Vec<_> = examples.iter().map(|example| scope.spawn(move || problems(example))).collect();
         handles.into_iter().flat_map(|handle| handle.join().unwrap()).collect()
     });
+    // `tondo test` builds nothing again that it keeps, which tells nothing of
+    // its functions: the list is only written from a build of them all.
+    found.extend(common::Cuts::of("examples", &scratch()).wrong(common::updates_cuts()));
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 

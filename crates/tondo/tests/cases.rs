@@ -231,6 +231,7 @@ fn case_build(
         .args(std::env::var_os("TONDO_CASES_LIVE").map(|_| "--live"))
         .args(extra)
         .env("XDG_CACHE_HOME", scratch.join("cache"));
+    common::Cuts::tell(&mut build, scratch);
     build
 }
 
@@ -1180,6 +1181,15 @@ fn run_all(mut paths: Vec<PathBuf>, name: &str, extra: &[String]) {
         let slower = slower.into_inner().unwrap_or_else(|e| e.into_inner());
         let against = Path::new(&against);
         failures.extend(still_slower(slower, against, |case| built_alone(case, against, &scratch, extra)));
+    }
+    // Each case is another program with its `main` run twice, or with code
+    // that counts what runs.
+    let other = ["TONDO_CASES_TWICE", "TONDO_CASES_COVERAGE"];
+    let suite = ["cases", "projects"].into_iter().find(|suite| name.split('-').next() == Some(suite));
+    if let Some(suite) = suite.filter(|_| other.iter().all(|mode| std::env::var_os(mode).is_none())) {
+        let whole = std::env::vars_os()
+            .all(|(name, value)| value.is_empty() || !name.to_string_lossy().starts_with("TONDO_CASES_"));
+        failures.extend(common::Cuts::of(suite, &scratch).wrong(whole));
     }
     assert!(failures.is_empty(), "{} of {} cases failed:\n\n{}", failures.len(), paths.len(), failures.join("\n\n"));
 }

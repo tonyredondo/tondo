@@ -1,0 +1,234 @@
+//! When the check of who owns each value looks at the bodies, and what it
+//! remembers of what it judged.
+//!
+//! A look costs much the first time, so a body that was judged is not judged
+//! again, in this program or in another: what tells one body from another, and
+//! what was said of it, is kept in the directory cargo builds in, under a key
+//! of what the check is made of (`SOURCES`).
+
+use super::{Outcome, check, signatures};
+use crate::mir::*;
+use crate::source::SourceMap;
+use crate::types::{Ty, Types};
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{Read, Write};
+use std::sync::Mutex;
+
+/// The stages it looks after: the lowering, the last pass before the regions,
+/// where a value that a pass lost may end and be hidden, and the last of all.
+const LOOKS: [&str; 3] = ["lower", "hoist", "regions"];
+
+/// What is said of a body that is not refused, by the number that is kept.
+const SAID: [&str; 7] = ["right", "ways", "steps", "by parts", "by pairs", "C array", "live"];
+
+/// Whether it looks after `stage`. `TONDO_OWNS=passes` has it look after every
+/// pass, which gives the name of the one at fault, and `TONDO_OWNS=off` after
+/// none.
+fn looks(stage: &str) -> bool {
+    match std::env::var("TONDO_OWNS").as_deref() {
+        Ok("off") => false,
+        Ok("passes") => true,
+        _ => LOOKS.contains(&stage),
+    }
+}
+
+/// What a refusal says after itself: how to have the pass named.
+pub fn hint(stage: &str) -> &'static str {
+    match stage != "lower" && std::env::var("TONDO_OWNS").as_deref() != Ok("passes") {
+        true => " (TONDO_OWNS=passes in the environment looks after every pass, and names the one at fault)",
+        false => "",
+    }
+}
+
+/// What the check is made of and what it reads of a body: with any of them
+/// changed, what was kept is another check's. What it asks of the types and of
+/// the functions of the runtime is in the key of each body, as their files
+/// change every day.
+const SOURCES: [&str; 6] = [
+    include_str!("../owns.rs"),
+    include_str!("before.rs"),
+    include_str!("looks.rs"),
+    include_str!("table.rs"),
+    include_str!("../mir.rs"),
+    include_str!("../mir_text.rs"),
+];
+
+/// What was judged, each body with what was said of it: nine bytes for each in
+/// a file that every program adds to, and reads on as it goes.
+struct Kept {
+    said: HashMap<u64, u8>,
+    file: Option<(std::fs::File, std::fs::File)>,
+}
+
+impl Kept {
+    fn open() -> Kept {
+        let mut hasher = DefaultHasher::new();
+        SOURCES.hash(&mut hasher);
+        let directory = std::path::Path::new(env!("TONDO_OWNS_KEPT"));
+        let path = directory.join(format!("{:016x}", hasher.finish()));
+        let _ = std::fs::create_dir_all(directory);
+        // What an older check kept goes once no build has added to it for a
+        // week.
+        if !path.exists() {
+            let old = |entry: &std::fs::DirEntry| {
+                let kept = entry.metadata().and_then(|about| about.modified()).ok().and_then(|at| at.elapsed().ok());
+                kept.is_some_and(|age| age.as_secs() > 7 * 24 * 3600)
+            };
+            let entries = std::fs::read_dir(directory).into_iter().flatten().flatten();
+            entries.filter(old).for_each(|entry| drop(std::fs::remove_file(entry.path())));
+        }
+        let adds = std::fs::File::options().append(true).create(true).open(&path).ok();
+        let file = adds.and_then(|adds| Some((std::fs::File::open(&path).ok()?, adds)));
+        Kept { said: HashMap::new(), file }
+    }
+
+    /// What was said of the body of `key`, by this program or by another, also
+    /// one that runs now: as many start at once, each would else judge the
+    /// library's functions again.
+    fn said(&mut self, key: u64) -> Option<u8> {
+        if !self.said.contains_key(&key)
+            && let Some((reads, _)) = &mut self.file
+        {
+            let mut bytes = Vec::new();
+            let _ = reads.read_to_end(&mut bytes);
+            let (records, _) = bytes.as_chunks::<9>();
+            let read = records.iter().map(|record| (u64::from_le_bytes(*record.first_chunk().unwrap()), record[8]));
+            self.said.extend(read.filter(|&(_, said)| usize::from(said) < SAID.len()));
+        }
+        self.said.get(&key).copied()
+    }
+
+    fn keep(&mut self, key: u64, said: u8) {
+        self.said.insert(key, said);
+        if let Some((_, adds)) = &mut self.file {
+            let mut record = [said; 9];
+            record[..8].copy_from_slice(&key.to_le_bytes());
+            let _ = adds.write_all(&record);
+        }
+    }
+}
+
+/// The first body that the check refuses after `stage`, and why. Those it
+/// judged in part, or not at all, are added to the file that
+/// `TONDO_OWNS_CUTS` names: the file each is of, its name, why and the stage
+/// (`tests/common`).
+pub fn look<'a>(
+    stage: &str,
+    bodies: &'a [Body],
+    types: &Types,
+    sources: &SourceMap,
+    live: bool,
+) -> Option<(&'a Body, String)> {
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+    if live || !looks(stage) {
+        return None;
+    }
+    let signatures = signatures(bodies);
+    let mut shapes = HashMap::new();
+    let (mut cuts, mut refused) = (String::new(), None);
+    let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let kept = kept.get_or_insert_with(Kept::open);
+    for body in bodies {
+        let key = key(body, &signatures, types, sources, &mut shapes);
+        let said = match kept.said(key) {
+            Some(said) => said,
+            None => {
+                let said = match check(body, types, &signatures) {
+                    Outcome::Right => SAID[0],
+                    Outcome::Cut(why) => why,
+                    Outcome::Refused(why) => {
+                        refused = Some((body, why));
+                        break;
+                    }
+                };
+                let said = SAID.iter().position(|&known| known == said).expect("a reason of `SAID`") as u8;
+                kept.keep(key, said);
+                said
+            }
+        };
+        if said != 0 {
+            let file = sources.position(body.span.start).0;
+            cuts += &format!("{file}\t{}\t{}\t{stage}\n", body.name, SAID[said as usize]);
+        }
+    }
+    if let Some(path) = std::env::var_os("TONDO_OWNS_CUTS").filter(|_| !cuts.is_empty())
+        && let Ok(mut file) = std::fs::File::options().append(true).create(true).open(path)
+    {
+        let _ = file.write_all(cuts.as_bytes());
+    }
+    refused
+}
+
+/// What tells a body from every other, as far as the check goes: its MIR, what
+/// the functions it calls take, where its values live, and what its types are
+/// made of, as two programs may each have a type of the same name. Not where
+/// each statement is in the source, nor the numbers of functions and types,
+/// which are others in each program: a function of the library is one body.
+fn key(
+    body: &Body,
+    signatures: &super::Signatures,
+    types: &Types,
+    sources: &SourceMap,
+    shapes: &mut HashMap<Ty, u64>,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for line in crate::mir_text::text(body, types, sources).lines() {
+        unnumbered(line).hash(&mut hasher);
+    }
+    (&body.takes, &body.loans, &body.region, &body.region_calls, &body.given).hash(&mut hasher);
+    for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
+        let Statement::Assign(_, value, _) = statement else { continue };
+        crate::verify::may_give_unwinding(value).hash(&mut hasher);
+        if let Rvalue::Call(crate::hir::Callee::Fn(id), _) = &**value {
+            (signatures.takes.get(id.0 as usize), signatures.loans.get(id.0 as usize)).hash(&mut hasher);
+        }
+    }
+    for &ty in &body.locals {
+        shape(ty, types, shapes).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// A line of MIR without what is said of its source, `  @main.to:3:5`, and
+/// without the numbers of functions and types.
+fn unnumbered(line: &str) -> String {
+    let line = line.rsplit_once("  @").map_or(line, |(line, _)| line);
+    let mut text = String::with_capacity(line.len());
+    let mut number = false;
+    for c in line.chars() {
+        number =
+            c.is_ascii_digit() && (number || ["FnId(", "Ty(", "AdtId(", " fn"].iter().any(|name| text.ends_with(name)));
+        if !number {
+            text.push(c);
+        }
+    }
+    text
+}
+
+#[test]
+fn a_line_is_the_same_in_every_program() {
+    let line =
+        |callee: u32, ty: u32, at: &str| format!("    l12 = call Fn(FnId({callee}))(l3) as Ty({ty})  @{at}:28:6");
+    assert_eq!(unnumbered(&line(7, 31, "/a/main.to")), unnumbered(&line(12, 4, "/b b/other.to")));
+    assert_eq!(unnumbered(&line(7, 31, "main.to")), "    l12 = call Fn(FnId())(l3) as Ty()");
+    assert_ne!(unnumbered("    l1 = l2"), unnumbered("    l1 = l3"));
+}
+
+/// What a type is made of, all the way down.
+fn shape(ty: Ty, types: &Types, shapes: &mut HashMap<Ty, u64>) -> u64 {
+    *shapes.entry(ty).or_insert_with(|| {
+        let mut hasher = DefaultHasher::new();
+        let name = |ty: Ty| types.display(ty).to_string();
+        for ty in types.reach(ty) {
+            let whole = types.repr(ty);
+            (name(ty), name(whole), types.needs_drop(ty), types.is_copy(ty)).hash(&mut hasher);
+            let parts = |parts: Vec<Ty>| -> Vec<(String, bool)> {
+                parts.into_iter().map(|part| (name(part), types.is_boxed(whole, part))).collect()
+            };
+            types.components(ty).map(parts).hash(&mut hasher);
+            types.variants(ty).map(|all| all.into_iter().map(parts).collect::<Vec<_>>()).hash(&mut hasher);
+        }
+        hasher.finish()
+    })
+}

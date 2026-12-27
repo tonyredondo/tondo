@@ -2253,7 +2253,8 @@ impl Builder<'_> {
     fn element(&mut self, place: &Place, index: usize, span: Span) -> Place {
         let local = self.new_local(Ty::INT);
         self.assign(Place::local(local), Rvalue::Use(Operand::Const(Const::Int(index as i128, Ty::INT))), span);
-        place.index(local, span)
+        // The test of the pattern asked for the length.
+        place.in_bounds(local)
     }
 
     fn branch_on(&mut self, condition: Rvalue, span: Span, fail: BlockId) {
