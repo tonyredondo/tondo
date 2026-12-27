@@ -190,6 +190,9 @@ struct Walk<'a> {
     /// Whether it tells them so from the first, and not only once there are
     /// many.
     sparing: bool,
+    /// Whether each local has something to let go of, which its type is asked
+    /// once: folding wants it of every local each time.
+    drops: Vec<bool>,
     decides: Vec<bool>,
     endless: Vec<Option<FastSet<usize>>>,
     rewrites: Vec<Vec<u64>>,
@@ -306,6 +309,7 @@ pub fn check(body: &Body, types: &Types, signatures: &Signatures) -> Outcome {
             .collect(),
         level: 0,
         sparing: false,
+        drops: body.locals.iter().map(|&ty| types.needs_drop(ty)).collect(),
         decides: before::decides(body),
         endless: before::endless(body),
         rewrites: before::rewrites(body),
@@ -2074,20 +2078,22 @@ impl Walk<'_> {
         let lent: FastSet<Root> = (state.env.iter())
             .filter_map(|node| if let Node::Address(loc) = node { Some(loc.root.clone()) } else { None })
             .collect();
-        let mut kept: FastSet<Id> =
+        // What stays, and with it all that holds it, however far up.
+        let mut stay: Vec<Id> =
             lent.iter().filter_map(|root| if let Root::In(id, _) = root { Some(*id) } else { None }).collect();
-        loop {
-            let holds = |(id, contents): (&Id, &Contents)| {
-                let mut nodes = contents.whole.iter().chain(contents.elements.iter().map(|(_, node)| node));
-                contents.gone.is_some()
-                    || nodes.any(|node| !only(*id, node) || objects(node).iter().any(|id| kept.contains(id)))
-            };
-            let more = state.contents.iter().filter(|(id, contents)| !kept.contains(id) && holds((id, contents)));
-            let more: Vec<Id> = more.map(|(&id, _)| id).collect();
-            if more.is_empty() {
-                break;
+        let mut held_by: FastMap<Id, Vec<Id>> = FastMap::default();
+        for (&id, contents) in &state.contents {
+            let nodes = || contents.whole.iter().chain(contents.elements.iter().map(|(_, node)| node));
+            if contents.gone.is_some() || nodes().any(|node| !only(id, node)) {
+                stay.push(id);
             }
-            kept.extend(more);
+            nodes().flat_map(objects).for_each(|inner| held_by.entry(inner).or_default().push(id));
+        }
+        let mut kept: FastSet<Id> = FastSet::default();
+        while let Some(id) = stay.pop() {
+            if kept.insert(id) {
+                stay.extend(held_by.get(&id).into_iter().flatten());
+            }
         }
         let met_again = |id: Id, root: Root, node: &Node| {
             only(id, node) && !lent.contains(&root) && !objects(node).iter().any(|id| kept.contains(id))
@@ -2124,7 +2130,7 @@ impl Walk<'_> {
                     };
                 }
             }
-            if ty == Ty::BOOL || ty == Ty::UNIT || self.types.needs_drop(ty) {
+            if ty == Ty::BOOL || ty == Ty::UNIT || self.drops[index] {
                 continue;
             }
             if let Node::Const(value) = state.env[index]
@@ -2164,15 +2170,14 @@ impl Walk<'_> {
         state.facts.retain(|id, _| asked.contains(id));
         for index in 0..state.env.len() {
             let ty = self.body.locals[index];
-            let node = state.env[index].clone();
-            if matches!(node, Node::Address(_)) || !self.types.needs_drop(ty) {
+            let node = &state.env[index];
+            if !self.drops[index] || !matches!(node, Node::Variant(..) | Node::Parts(_)) || !whole(node) {
                 continue;
             }
-            let lent = lent.contains(&Root::Local(Local(index as u32)));
-            if lent || !matches!(node, Node::Variant(..) | Node::Parts(_)) || !whole(&node) {
+            if lent.contains(&Root::Local(Local(index as u32))) {
                 continue;
             }
-            let ids = objects(&node);
+            let ids = objects(node);
             if ids.iter().any(|id| holders.contains(id)) {
                 continue;
             }
