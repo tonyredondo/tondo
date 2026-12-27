@@ -69,14 +69,17 @@ fn stacker(stack: sync.Stack[Int], count: Int): Int {
     popped
 }
 
+// How many blocks are alive at once is for the threads to say, as one that stands
+// inside an operation keeps all that the others retire: these counts allocate
+// fewer in the whole run than the 65,536 that the heap's check follows.
 fn main() {
     let map = sync.Map[String, Int]()
     var group = Group[Unit]()
     for id in 0..8 {
-        group.add(spawn mapWorker(map, id, 3000))
+        group.add(spawn mapWorker(map, id, 600))
     }
     for _ in 0..4 {
-        group.add(spawn counter(map, 2500))
+        group.add(spawn counter(map, 500))
     }
     _ = group.wait()
     console.println("map {map.length()} total {orZero(map.get("total"))}")
@@ -99,7 +102,7 @@ fn main() {
     let stack = sync.Stack[Int]()
     var stackers = Group[Int]()
     for _ in 0..8 {
-        stackers.add(spawn stacker(stack, 20000))
+        stackers.add(spawn stacker(stack, 4000))
     }
     var popped = 0
     for count in stackers.wait() {
@@ -108,6 +111,6 @@ fn main() {
     console.println("stack popped {popped} left {stack.length()}")
 }
 
-// expect-stdout: map 2673 total 10000
+// expect-stdout: map 2673 total 2000
 // expect-stdout: queue consumed 80000 left 0
-// expect-stdout: stack popped 160000 left 0
+// expect-stdout: stack popped 32000 left 0

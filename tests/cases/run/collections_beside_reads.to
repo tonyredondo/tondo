@@ -1,9 +1,13 @@
-// Collections go on while the main task reads lines and other tasks leave
+// Collections go on while the main task reads lines and another task leaves
 // garbage in cycles. The thread that reads a line writes what is printed first, and
 // stays out of Tondo code past a stop of the world that it meets there: taken for
 // one that runs it, every later stop would wait for it, and none would collect
 // again. The program runs itself again as the one that reads, and gives it a line
 // once it has the answer to the one before, so that each read waits for its line.
+// Garbage enough for one collection waits for it, so that a busy machine, or the
+// heap's check, whose calls to the system are for each block, has little more of it
+// to free than that. It grows all the same meanwhile, as in a recording a collection
+// that gave up comes again only with more.
 import std.console
 import std.diagnostics
 import std.env
@@ -15,13 +19,21 @@ type Knot = {
     next: sync.Mutex[Ref[Knot]?]
 }
 
-fn leaves() {
+fn leaves(count: Int) {
+    for _ in 0..count {
+        let knot = Ref(Knot { next: sync.Mutex(none) })
+        knot.value.next.set(knot)
+    }
+}
+
+fn leavesForever() {
     for {
-        for _ in 0..200 {
-            let knot = Ref(Knot { next: sync.Mutex(none) })
-            knot.value.next.set(knot)
+        let before = collections()
+        leaves(1100)
+        for collections() == before {
+            time.sleep(time.milliseconds(2))
+            leaves(50)
         }
-        time.sleep(time.microseconds(200))
     }
 }
 
@@ -35,15 +47,13 @@ fn collections(): Int {
 }
 
 fn reads() {
-    for _ in 0..2 {
-        spawn detached leaves()
-    }
+    spawn detached leavesForever()
     for {
         match console.readLine() {
             some("more") => {
                 // As long as it takes: a hang is the case's to end.
                 let before = collections()
-                for collections() < before + 5 {
+                for collections() == before {
                     time.sleep(time.milliseconds(1))
                 }
                 console.println("more")
@@ -67,7 +77,7 @@ fn main(): !process.ProcessError {
             .stdout(process.Output.Pipe)
             .start()?
     let (input, output) = (child.stdin(), child.stdout())
-    for round in 0..20 {
+    for round in 0..30 {
         for line in 0..100 {
             _ = input.write("{line}\n")
             _ = output.readLine()
