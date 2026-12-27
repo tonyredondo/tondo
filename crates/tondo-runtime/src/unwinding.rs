@@ -98,7 +98,12 @@ pub(crate) fn out_of(
         }
         let saved = |register: usize| match rules.saved[register] {
             Some(Saved::InFrame(offset)) => kept_at(frame.wrapping_add_signed(offset as isize)),
-            Some(Saved::By(register, offset)) => kept_at(by(register, offset)?),
+            // What a register of this frame holds is below the frame. At the end of a
+            // function it may be the caller's again while the tables still go by it.
+            Some(Saved::By(register, offset)) => {
+                let base = by(register, 0).filter(|&base| base < frame)?;
+                kept_at(base.wrapping_add_signed(offset as isize))
+            }
             None => registers[register],
         };
         let back = saved(link)?;
@@ -661,6 +666,8 @@ fn run(
                 rules.frame_there = false;
                 0
             }
+            // The register or the offset of a frame that an expression says.
+            (_, 0x0d | 0x0e) if rules.frame_there => return None,
             (_, 0x0d) => {
                 rules.frame_register = reader.unsigned()?;
                 0
@@ -729,7 +736,7 @@ mod tests {
         });
     }
 
-    // As gcc starts such a function, and one that it calls.
+    // As gcc starts and ends such a function, and one that it calls.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     std::arch::global_asm!(
         ".pushsection .text.tondo_test_realigns,\"ax\",@progbits",
@@ -752,7 +759,15 @@ mod tests {
         ".cfi_escape 0x10, 3, 2, 0x76, 0x68", // rbx, 24 before
         "sub rsp, 0xe0",
         "call tondo_test_called",
-        "ud2",
+        "lea rsp, [rbp - 24]",
+        "pop rbx",
+        "pop r10",
+        ".cfi_def_cfa 10, 0",
+        "pop r15",
+        "pop rbp",
+        "lea rsp, [r10 - 8]",
+        ".cfi_def_cfa 7, 8",
+        "ret",
         ".cfi_endproc",
         ".globl tondo_test_called",
         ".hidden tondo_test_called",
@@ -767,8 +782,9 @@ mod tests {
     /// to take one for granted, realigns the stack of a function that spills them:
     /// it leaves where the caller's was in a register, then in its frame, and its
     /// tables say so with expressions. A fault is stepped out of at each instruction
-    /// that starts such a function, mimalloc's as gcc writes it, and from one it
-    /// called.
+    /// that starts and ends such a function, mimalloc's as gcc writes it, and from one
+    /// it called. Not at the last two, where the tables still go by the frame pointer
+    /// and it is the caller's again: nothing is said there, rather than a frame less.
     #[test]
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn a_fault_steps_out_of_a_function_that_realigns_its_stack() {
@@ -795,6 +811,10 @@ mod tests {
             fn push(&mut self, value: usize) {
                 self.registers[STACK] -= 8;
                 *self.place(self.registers[STACK]) = value;
+            }
+            fn pop(&mut self, register: usize) {
+                self.registers[register] = *self.place(self.registers[STACK]);
+                self.registers[STACK] += 8;
             }
         }
         let mut stopped = Stopped { registers: [0; 32], stack: [0x5a5a; 128] };
@@ -824,7 +844,9 @@ mod tests {
             (7, |s| s.registers[STACK] -= 0xe0),
             (5, |s| {
                 s.push(tondo_test_realigns as *const () as usize + 34);
-                s.registers[R10] = 1;
+                for register in [RBX, R10, R15] {
+                    s.registers[register] = 1;
+                }
             }),
         ];
         let out = |stopped: &Stopped, pc: usize| {
@@ -859,6 +881,24 @@ mod tests {
             *stopped.place(frame - 16) = kept;
         }
         assert_eq!(out(&stopped, called), expected(2, 0xb, 0xf), "as it was");
+        // And once it returned, up to the end.
+        stopped.registers[STACK] += 8;
+        let steps: [Step; 7] = [
+            (4, |s| s.registers[STACK] = s.registers[FRAME] - 24),
+            (1, |s| s.pop(RBX)),
+            (2, |s| s.pop(R10)),
+            (2, |s| s.pop(R15)),
+            (1, |s| s.pop(FRAME)),
+            (4, |s| s.registers[STACK] = s.registers[R10] - 8),
+            (1, |_| ()),
+        ];
+        for (index, (length, step)) in steps.into_iter().enumerate() {
+            let known = if index < 5 { expected(1, 0xb, 0xf) } else { None };
+            assert_eq!(out(&stopped, pc), known, "at {}", pc - tondo_test_realigns as *const () as usize);
+            step(&mut stopped);
+            pc += length;
+        }
+        assert_eq!(pc, called, "the end of the function");
     }
 
     /// An expression says what the reader knows, whole, or nothing.
@@ -884,6 +924,25 @@ mod tests {
         ] {
             assert_eq!(read(wrong), None, "{wrong:x?}");
         }
+    }
+
+    /// Where an expression says the frame, a register or an offset alone changes
+    /// nothing that is known: the record says nothing then. Both together do.
+    #[test]
+    fn a_frame_said_by_an_expression_changes_whole_or_not_at_all() {
+        let run = |then: &[u8]| {
+            let bytes = [&[0x0f, 3, 0x76, 0x70, 0x06], then].concat();
+            let at = bytes.as_ptr() as usize;
+            let reader = super::Reader { at, end: at + bytes.len() };
+            let mut rules = super::Rules { frame_register: 7, frame_offset: 8, frame_there: false, saved: [None; 32] };
+            super::run(reader, 1, -8, usize::MAX, &mut 0, &mut rules, None)?;
+            Some((rules.frame_register, rules.frame_offset, rules.frame_there))
+        };
+        assert_eq!(run(&[]), Some((6, -16, true)));
+        assert_eq!(run(&[0x0d, 7]), None, "a register");
+        assert_eq!(run(&[0x0e, 16]), None, "an offset");
+        assert_eq!(run(&[0x0c, 7, 16]), Some((7, 16, false)), "both");
+        assert_eq!(run(&[0x0c, 7, 16, 0x0e, 8]), Some((7, 8, false)), "and then an offset");
     }
 
     /// A return on arm64 follows a call: a `bl`, a `blr`, or one that
