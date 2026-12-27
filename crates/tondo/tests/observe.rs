@@ -6382,6 +6382,66 @@ fn a_thread_of_c_that_calls_twice_is_waited_for_in_any_order() {
     });
 }
 
+/// C that waits in the system and then for a thread of its own, which calls the program: a
+/// recorded run lets that thread in, as any run does, and the replay goes the same way.
+#[test]
+fn a_recorded_run_lets_in_the_thread_that_c_waits_for() {
+    const CODE: &str = r#"#include <poll.h>
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
+
+static void (*back)(void);
+static int ends[2], own[2];
+
+static void *calls(void *nothing) {
+    char byte;
+    read(ends[0], &byte, 1);
+    back();
+    return 0;
+}
+
+void joins(int how, void (*call)(void)) {
+    pthread_t thread;
+    char byte = 'a';
+    struct timespec least = {0, 1};
+    back = call;
+    pipe(ends);
+    pipe(own);
+    pthread_create(&thread, 0, calls, 0);
+    if (how == 0) nanosleep(&least, 0);
+    if (how == 1) write(own[1], &byte, 1), read(own[0], &byte, 1);
+    if (how == 2) poll(0, 0, 1);
+    // The thread calls only now: nobody else has a reason to wait.
+    write(ends[1], &byte, 1);
+    pthread_join(thread, 0);
+}
+"#;
+    const PROGRAM: &str = "import std.console
+import std.ffi
+
+extern fn joins(how: ffi.CInt, call: extern fn())
+
+fn called() {
+    console.println(\"called\")
+}
+
+fn main() {
+    for how in 0i32..3i32 {
+        unsafe { joins(how, called) }
+        console.println(\"after {how}\")
+    }
+}
+";
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let Some(dir) = built_with_c("replay-joins", CODE, PROGRAM, &["--debug"]) else { return };
+    let run = ran_in(&dir, "TONDO_RT_RECORD", &dir, &[]);
+    assert_eq!(run, (Some(0), "called\nafter 0\ncalled\nafter 1\ncalled\nafter 2\n".into(), String::new()));
+    assert_eq!(ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[]), run);
+}
+
 /// `app` of `dir` ends in the deadlock its tasks are in, where a look took
 /// one of its threads for one of C's that may call.
 fn says_a_deadlock(dir: &Path, with: &[(&str, &str)]) {

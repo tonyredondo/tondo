@@ -501,7 +501,8 @@ macro_rules! first {
 /// of C may run the program, which may be what it waits for. Not while it
 /// prints, with the lock of the standard output or error: another thread that
 /// prints would wait for that lock with the baton, which this one waits for
-/// before it lets the lock go.
+/// before it lets the lock go. A thread that is in C has no baton, and gets none: it would
+/// keep it there from a thread that C waits for next.
 fn waiting_inside<T>(name: &str, real: impl FnOnce() -> T) -> T {
     const WAIT: &[&str] = &[
         "accept",
@@ -528,9 +529,12 @@ fn waiting_inside<T>(name: &str, real: impl FnOnce() -> T) -> T {
     if !WAIT.contains(&name) {
         return inside(real);
     }
+    let had = holds();
     waits();
     let result = inside(real);
-    waited();
+    if had {
+        waited();
+    }
     result
 }
 
