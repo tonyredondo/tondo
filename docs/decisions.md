@@ -5337,6 +5337,12 @@ starts again from its caller's statement, because a fix is often above the line 
 panicked, and the caller keeps all it has. `tondo run --live` alone still ends: nobody may
 be there to answer, and a script must not wait forever.
 
+What starts again is the innermost statement that has all it started with. A `?`, a
+`return`, a `break` or a `continue` lets go of what its block bound before it, and a
+`defer` of the block may panic then: the statement that left the block would start again
+without its bindings, and let go of them twice. So the one around the block does, a whole
+loop for a `break` or a `continue`; with none that is whole, the caller's.
+
 ## What a line left is read from the next
 
 A binding has its new value after its line, so a line's values are those the next line

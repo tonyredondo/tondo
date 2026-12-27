@@ -842,6 +842,10 @@ struct Again {
     /// holds its panic, is at: codegen starts each block at no line.
     span: Span,
     scopes: usize,
+    /// How much the scope around it had to let go of, and how much was on its
+    /// way out: what came since is the statement's.
+    exits: usize,
+    in_hand: usize,
     frames: usize,
     temps: usize,
     moved: bool,
@@ -935,6 +939,9 @@ struct Builder<'a> {
     /// In a live build, the statement being lowered: where it starts
     /// again after a wait the runtime ends for a reload (toolchain 7.10).
     again: Option<Again>,
+    /// The same of the statements around that one, from the outermost, and
+    /// none where no way goes back.
+    outer: Vec<Option<Again>>,
     pauses: Vec<(Span, bool)>,
     /// Where each statement starts, and the ways each branch can go, for
     /// coverage.
@@ -1039,6 +1046,7 @@ fn lower_function(
         hands_over: Vec::new(),
         origins: Vec::new(),
         again: None,
+        outer: Vec::new(),
         pauses: Vec::new(),
         starts: Vec::new(),
         loop_spans: Vec::new(),
@@ -1544,17 +1552,8 @@ impl Builder<'_> {
     /// wait for the code to change, and then the statement starts again, with
     /// all the frame has, on the new code; or go on by `unwind`.
     fn held_panic(&mut self, unwind: BlockId) -> BlockId {
-        // Once the frame of the statement was let go of, as a `return` does
-        // while it releases what the function holds, it cannot start again.
-        let Some(again) = self.again.filter(|again| {
-            self.restart.is_some()
-                && !again.moved
-                && again.frames < self.frames.len()
-                && again.scopes <= self.scopes.len()
-        }) else {
-            return unwind;
-        };
-        let key = (unwind, again.block, self.frames[again.frames].len(), self.scopes.len());
+        let Some(again) = self.restart.and_then(|_| self.whole_statement()) else { return unwind };
+        let key = (unwind, again.block, self.frames.iter().flatten().count(), self.scopes.iter().flatten().count());
         if let Some(&block) = self.held_panics.get(&key) {
             return block;
         }
@@ -1577,18 +1576,40 @@ impl Builder<'_> {
         block
     }
 
+    /// The innermost statement that can start again from here: one that has
+    /// all it started with. On a way out of a block, as a `?`'s, a `return`'s
+    /// or a `break`'s, what the block bound before a statement of its own goes
+    /// while that statement still runs: if a `defer` panics then, it is the
+    /// statement around the block that starts again, and with none that is
+    /// whole, the panic goes on to the caller.
+    fn whole_statement(&self) -> Option<Again> {
+        let around = self.outer.iter().rev().copied();
+        // One that gave a binding away cannot, nor can those around it.
+        let may = std::iter::once(self.again).chain(around).map_while(|again| again.filter(|again| !again.moved));
+        let whole = |again: &Again| {
+            let holds = |at: usize| self.scopes.get(at).is_some_and(|scope| scope.len() >= again.exits);
+            // A way out takes off the frames that hold nothing.
+            self.frames.get(again.frames).map_or(0, Vec::len) >= again.temps
+                && again.scopes.checked_sub(1).is_none_or(holds)
+        };
+        may.into_iter().find(whole)
+    }
+
     /// What the statement made since it started goes, and it starts again.
     /// Each value it made is let go and zeroed: the statement run again may
     /// take a way that makes it no more, and releases it all the same.
     fn start_again(&mut self, again: Again) {
-        let mut temps = self.frames[again.frames][again.temps..].to_vec();
-        temps.extend(self.frames[again.frames + 1..].iter().flatten());
-        for (local, _) in temps.into_iter().rev() {
+        let last = self.frames.get(again.frames).map_or(&[][..], |frame| &frame[again.temps..]);
+        let temps: Vec<_> = last.iter().chain(self.frames.iter().skip(again.frames + 1).flatten()).copied().collect();
+        let in_hand = self.in_hand.iter().skip(again.in_hand).rev().copied();
+        for local in in_hand.chain(temps.into_iter().rev().map(|(local, _)| local)).collect::<Vec<_>>() {
             self.push(Statement::Release(Place::local(local)));
             self.push(Statement::Clear(local));
         }
-        let exits: Vec<Exit> = self.scopes[again.scopes..].iter().rev().flat_map(|s| s.iter().rev().cloned()).collect();
-        for exit in exits {
+        // Its own bindings too, of the scope that it is in.
+        let around = again.scopes.checked_sub(1).map(|at| self.scopes[at].iter().skip(again.exits));
+        let own = around.into_iter().flatten().chain(self.scopes[again.scopes..].iter().flatten());
+        for exit in own.cloned().collect::<Vec<_>>().into_iter().rev() {
             self.exit_action(exit);
         }
         self.std_call(hir::StdFn::DefersRan, Span::default());
@@ -2616,7 +2637,9 @@ impl Builder<'_> {
         self.switch_to(start);
         let frames = self.frames.len() - 1;
         let temps = self.frames[frames].len();
-        self.again = Some(Again { block: start, span, scopes: self.scopes.len(), frames, temps, moved: false });
+        let (scopes, in_hand) = (self.scopes.len(), self.in_hand.len());
+        let exits = self.scopes.last().map_or(0, Vec::len);
+        self.again = Some(Again { block: start, span, scopes, exits, in_hand, frames, temps, moved: false });
         let asked = self.new_local(Ty::INT);
         self.assign(Place::local(asked), Rvalue::Restart(point), span);
         let (again, check, transfer, moving, next) =
@@ -3359,6 +3382,7 @@ impl Builder<'_> {
     /// The statement around one that starts, which has a start of its own but
     /// in an entry: there the statement that the entry runs starts again, whole.
     fn enter_statement(&mut self) -> Option<Again> {
+        self.outer.push(self.again);
         match self.entering {
             true => self.again,
             false => self.again.take(),
@@ -3368,6 +3392,7 @@ impl Builder<'_> {
     /// Back in the statement around one that ends: a binding the inner one
     /// gave away, the outer gave away too.
     fn leave_statement(&mut self, outer: Option<Again>) {
+        self.outer.pop();
         let inner = std::mem::replace(&mut self.again, outer);
         if let (Some(outer), Some(inner)) = (&mut self.again, inner) {
             outer.moved |= inner.moved;

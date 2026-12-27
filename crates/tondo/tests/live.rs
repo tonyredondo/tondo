@@ -5513,6 +5513,188 @@ fn a_reload_ends_no_letting_go_below_c() {
     assert_eq!(server.ended(), ["the function ends", "recovered the other task"]);
 }
 
+const WAYS_OUT: &str = r#"import std.console
+
+fn sum(values: Array[Int], more: Int): Int { values.length() + more }
+
+fn fails(n: Int): Int ! String {
+    if n > 2 {
+        fail "over {n}"
+    }
+    n
+}
+
+fn held(way: String, n: Int): String {
+    let text = "{way} holds {n}"
+    console.println(text)
+    text
+}
+
+fn small(text: String): Int? {
+    if text.length() < 3 { 1 } else { none }
+}
+
+fn question(n: Int): Int ! String {
+    sum([n, n + 1], {
+        defer { panic("in question") }
+        let text = held("question", n)
+        fails(n + text.length())?
+    })
+}
+
+fn returns(n: Int): Int {
+    sum([n, n + 1], {
+        defer { panic("in returns") }
+        let text = held("returns", n)
+        small(text) ?? return text.length()
+    })
+}
+
+fn breaks(n: Int): Int {
+    var turns = 0
+    for i in 0..n {
+        defer { panic("in breaks") }
+        let text = held("breaks", i)
+        turns += small(text) ?? break
+    }
+    turns
+}
+
+fn continues(n: Int): Int {
+    var turns = 0
+    for i in 0..n {
+        defer { panic("in continues") }
+        let text = held("continues", i)
+        turns += small(text) ?? continue
+    }
+    turns
+}
+
+fn ends(n: Int): Int {
+    sum([n, n + 1], {
+        defer { panic("in ends") }
+        let text = held("ends", n)
+        text.length()
+    })
+}
+
+fn second(n: Int): Int ! String {
+    sum([n, n + 1], {
+        defer { panic("in second") }
+        let text = held("second", n)
+        defer { console.println("the first to run, with {text}") }
+        fails(n + text.length())?
+    })
+}
+
+fn within(n: Int): Int ! String {
+    let before = held("before", n)
+    let got = {
+        let around = held("around", n)
+        let inner = {
+            defer { panic("in within") }
+            let text = held("within", n)
+            fails(text.length())?
+        }
+        inner + around.length()
+    }
+    got + before.length()
+}
+
+fn stops() {
+    panic("in called")
+}
+
+fn called(n: Int): Int ! String {
+    sum([n, n + 1], {
+        defer stops()
+        let text = held("called", n)
+        fails(n + text.length())?
+    })
+}
+
+fn main() {
+    console.println("question {question(1)}")
+    console.println("returns {returns(1)}")
+    console.println("breaks {breaks(2)}")
+    console.println("continues {continues(2)}")
+    console.println("ends {ends(1)}")
+    console.println("second {second(1)}")
+    console.println("within {within(1)}")
+    console.println("called {called(1)}")
+}
+"#;
+
+/// A `defer` that panics on the way out of a block waits for its fix, and then
+/// the innermost statement that has all it started with starts again: not the
+/// one that left the block, as what the block bound before it is gone. Each
+/// way out lets go once of what the block held.
+#[test]
+fn a_defer_that_panics_on_the_way_out_starts_again_what_is_whole() {
+    let dir = dir("live_ways_out");
+    let file = dir.join("ways.to");
+    std::fs::write(&file, WAYS_OUT).unwrap();
+    let checks = [("TONDO_HEAP_CHECK", "1"), ("TONDO_RT_CHECK_LEAKS", "1")];
+    let server = Running::with(&dir, &["run", "ways.to", "--watch"], &checks);
+    let said = |until: &str| {
+        let lines = std::iter::from_fn(|| server.errors.recv_timeout(BUILDING).ok());
+        let mut lines = lines.inspect(|line| assert!(!line.contains("fatal"), "{line}"));
+        lines.find(|line| line.contains(until)).unwrap_or_else(|| panic!("it never said {until}"))
+    };
+    let ways: [(&str, &[&str]); 8] = [
+        ("question", &["question holds 1", "question holds 1", "mended question", "question err(over 17)"]),
+        ("returns", &["returns holds 1", "returns holds 1", "mended returns", "returns 15"]),
+        ("breaks", &["breaks holds 0", "breaks holds 0", "mended breaks", "breaks 0"]),
+        (
+            "continues",
+            &[
+                "continues holds 0",
+                "continues holds 0",
+                "mended continues",
+                "continues holds 1",
+                "mended continues",
+                "continues 0",
+            ],
+        ),
+        ("ends", &["ends holds 1", "ends holds 1", "mended ends", "ends 14"]),
+        (
+            "second",
+            &[
+                "second holds 1",
+                "the first to run, with second holds 1",
+                "second holds 1",
+                "the first to run, with second holds 1",
+                "mended second",
+                "second err(over 15)",
+            ],
+        ),
+        // The statement around the block starts again, and none before it.
+        (
+            "within",
+            &[
+                "before holds 1",
+                "around holds 1",
+                "within holds 1",
+                "within holds 1",
+                "mended within",
+                "within err(over 14)",
+            ],
+        ),
+        // The panic of a function that the `defer` calls is the `defer`'s to
+        // start again, where all is whole.
+        ("called", &["called holds 1", "mended called", "called err(over 15)"]),
+    ];
+    for (way, expected) in ways {
+        said("waits here");
+        edit(&file, &format!("panic(\"in {way}\")"), &format!("console.println(\"mended {way}\")"));
+        for line in expected {
+            assert_eq!(server.lines.recv_timeout(BUILDING).expect("a line"), *line, "of `{way}`");
+        }
+    }
+    assert!(said("the program ended").contains("exit status: 0"));
+    server.stop();
+}
+
 /// The deadline of a `within` that passes is no panic to fix: the task goes on
 /// to its `within`, and does not wait at the statement whose wait it ended.
 #[test]
