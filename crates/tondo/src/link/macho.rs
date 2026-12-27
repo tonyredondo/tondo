@@ -349,6 +349,7 @@ pub(super) const RECORDED: &[&str] = &[
     "times",
     "timespec_get",
     "ttyname_r",
+    "usleep",
     // C's own streams.
     "fdopen",
     "fileno",

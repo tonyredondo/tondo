@@ -1848,7 +1848,10 @@ fn waited_on(
             makes(name, &mut []);
             real()
         }
-        _ if !asks && !holds() => real(),
+        _ if !asks && !holds() => {
+            waits_again(name);
+            real()
+        }
         Here::Record => {
             let result = outside(real);
             record(id, result as i64, &outs());
@@ -1862,6 +1865,37 @@ fn waited_on(
             result
         }
     }
+}
+
+/// A wait of C's that the replay makes again begins. In a loop until a signal that nothing
+/// sends here, as that of a child's end, none is the last: the replay says so once, after
+/// `STUCK` of them with nothing of the recording used, and goes on, as a loop of so many
+/// turns, or until a thread is done, looks the same.
+fn waits_again(name: &str) {
+    static SINCE: Mutex<Option<((usize, u64), std::time::Instant)>> = Mutex::new(None);
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if here() != Here::Replay || holds() || SAID.load(Ordering::Relaxed) {
+        return;
+    }
+    let error = unsafe { *errno() };
+    {
+        let _outside = Outside::enter();
+        let place = (log().at, TICKS.load(Ordering::Relaxed));
+        let mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner());
+        let from = match *since {
+            Some((at, from)) if at == place => from,
+            _ => since.insert((place, std::time::Instant::now())).1,
+        };
+        if from.elapsed() > STUCK && (1..32).any(crate::signals::by_c) && !SAID.swap(true, Ordering::Relaxed) {
+            let said = format!(
+                "tondo: the replay has waited {} s in `{name}` with nothing of the recording used: a signal that came \
+                 to the run from outside, as `SIGCHLD` as a child ends, does not come in a replay\n",
+                STUCK.as_secs()
+            );
+            unsafe { libc::write(2, said.as_ptr().cast(), said.len()) };
+        }
+    }
+    unsafe { *errno() = error };
 }
 
 /// `waiting_inside`, for a wait in which a handler of C's may run and call what a
@@ -2337,13 +2371,13 @@ pub unsafe extern "C" fn sigwait_wrapper(signals: *const libc::sigset_t, came: *
 
 /// musl's `usleep` calls its `nanosleep`, which a recording has. A wait of C's for time is
 /// made again (`waited_on`).
-#[cfg(target_os = "linux")]
 #[unsafe(export_name = "tondo_rr_usleep")]
 pub unsafe extern "C" fn usleep_wrapper(wanted: libc::useconds_t) -> c_int {
     unsafe extern "C" {
         #[link_name = "tondo_real_nanosleep"]
         fn real(wanted: *const libc::timespec, left: *mut libc::timespec) -> c_int;
     }
+    waits_again("usleep");
     let wanted = libc::timespec { tv_sec: (wanted / 1_000_000).into(), tv_nsec: (wanted % 1_000_000 * 1000).into() };
     unsafe { real(&wanted, std::ptr::null_mut()) }
 }

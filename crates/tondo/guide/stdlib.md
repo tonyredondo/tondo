@@ -1136,13 +1136,15 @@ is given back like the rest, and nothing is done; a call of these that a recordi
 not have, as `shm_open` or `mount`, ends the replay before it is made, and the replay
 names it. What C reads of its standard input by `scanf` or `getchar` is read again: give
 the replay the same input. A signal that C sends its own program runs C's handler in the
-replay too. A file the program maps, as SQLite does with a WAL, is kept as it was when it was
-mapped: the replay does not see what another process, a `write`, an `mremap` or another
-map of the same file changes in the map later, and at a map of a device, of shared
-memory or of over 256 MB, or at a `madvise` that lets go of a private one's pages, it
-ends, saying so. `origins total` gives the whole chain at once: the line that gave
-`total`, what that line read and where each came from, back to
-what the program read. `tondo debug --compare good bad` takes two recordings
+replay too. One from outside, as that of a child that ends, does not come: a replay in
+which C sleeps until it says so after 30 seconds, and waits on. A file the program
+maps, as SQLite does with a WAL, is kept as it was when it was mapped: the replay does
+not see what another process, a `write`, an `mremap` or another map of the same file
+changes in the map later, and at a map of a device, of shared memory or of over 256 MB,
+or at a `madvise` that lets go of a private one's pages, it ends, saying so. `origins
+total` gives the whole chain at once: the line that gave `total`, what that line read
+and where each came from, back to what the program read. `tondo debug --compare good
+bad` takes two recordings
 of the same build, as a run that passed and one that failed: it gives the
 first line where a task of one goes where the same task of the other does
 not, what differs just before, and where that came from, following only the

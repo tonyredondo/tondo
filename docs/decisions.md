@@ -12678,6 +12678,13 @@ in. Where a signal ended a wait on descriptors, the replay lets in what the mask
 wait let in, and runs its handler there; it ends, with words, where that signal is not
 there and C has a handler that may have run.
 
+A loop of `usleep` until a signal from outside, as `SIGCHLD`, has no end in a replay,
+which starts no child. Nothing tells it from a loop of so many turns, or until a thread
+of C's is done, so the replay does not end there: after 30 seconds of such waits with
+nothing of the recording used, where C has a handler, it says once what it may wait
+for, and goes on. To end it takes how many waits the run made, which the recording does
+not have.
+
 What gives its answer in memory of the C library's own, or calls the program back
 meanwhile, as `getpwnam`, `glob` or `nftw`, is asked again as before. To end the replay
 there was weighed: it only reads the machine, C libraries call `getpwuid` often, and

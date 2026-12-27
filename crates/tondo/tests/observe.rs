@@ -9548,6 +9548,53 @@ void waits(void) {
     assert_eq!((status, stdout.as_str()), (Some(70), ""), "{stderr}");
 }
 
+/// A loop of C's until a signal from outside has no end in a replay, which starts no child:
+/// it says what it may wait for, and goes on, so that a signal sent to it still ends the loop.
+#[test]
+fn a_replay_says_that_c_waits_for_a_signal() {
+    const CODE: &str = r#"#include <signal.h>
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t ended;
+static void ends(int number) { (void)number; ended = 1; }
+
+void waits(void) {
+    int status = 0;
+    signal(SIGCHLD, ends);
+    pid_t child = fork();
+    if (!child) _exit(3);
+    while (!ended) usleep(1000);
+    waitpid(child, &status, 0);
+    printf("ended %d\n", WEXITSTATUS(status));
+    fflush(stdout);
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "extern fn waits()\n\nfn main() {\n    unsafe { waits() }\n}\n";
+    let Some(dir) = built_with_c("replay-waits-signal", CODE, program, &["--debug"]) else { return };
+    let run = ran_in(&dir, "TONDO_RT_RECORD", &dir, &[]);
+    assert_eq!(run, (Some(0), "ended 3\n".into(), String::new()));
+    let said = dir.join("said");
+    let mut app = common::command(dir.join("app"));
+    app.env("TONDO_RT_REPLAY", dir.join("calls")).env("TONDO_DUMP", "off").current_dir(&dir);
+    app.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(std::fs::File::create(&said).unwrap());
+    let app = common::Started::new(app.spawn().unwrap());
+    let line = "tondo: the replay has waited 30 s in `usleep` with nothing of the recording used: a signal that came \
+                to the run from outside, as `SIGCHLD` as a child ends, does not come in a replay\n";
+    // Time is what is under test: the replay says it after 30 seconds.
+    common::until("the replay to say what it waits for", || {
+        std::fs::read_to_string(&said).unwrap().ends_with('\n').then_some(())
+    });
+    assert_eq!(unsafe { libc::kill(app.id() as i32, libc::SIGCHLD) }, 0);
+    let ended = common::ended(app.take(), "the replay");
+    assert_eq!((ended.status.code(), ended.stdout.as_slice()), (Some(0), &b"ended 3\n"[..]));
+    assert_eq!(std::fs::read_to_string(&said).unwrap(), line);
+}
+
 /// What C reads and writes by its own streams is in the recording, whatever it reads by, as
 /// `fscanf` or `getline`: the replay gives it where the files are others, writes none, and
 /// takes nothing from the program's files as it ends. In the run each stream does what the
