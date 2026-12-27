@@ -77,7 +77,11 @@ pub fn kept(given: __reflect.Value, failures: Array[(String, String)]): !__refle
     let message = failures
         .map(
             (rule) {
-                let at = if rule.0.isEmpty() { "{place}" } else { "{place}.{rule.0}" }
+                let at = if rule.0.isEmpty() or rule.0.startsWith("[") {
+                    "{place}{rule.0}"
+                } else {
+                    "{place}.{rule.0}"
+                }
                 "`{at}`: {rule.1}"
             },
         )

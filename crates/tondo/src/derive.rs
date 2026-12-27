@@ -1325,12 +1325,10 @@ impl Generator<'_> {
                             self.fields(fields, "            ")
                         ));
                         let own = match self.ruled {
-                            true => format!(".concat({})", self.own_rules(item, "__value")),
+                            true => format!(".concat({})", self.own_rules("__value")),
                             false => String::new(),
                         };
-                        out.push_str(&format!("        let __violations = __rules.found([\n{checks}        ]){own}\n"));
-                        out.push_str("        if not __violations.isEmpty() {\n            fail __input.invalid(__violations)\n        }\n");
-                        out.push_str("        __value\n");
+                        out.push_str(&self.kept_rules(&format!("__rules.found([\n{checks}        ]){own}")));
                     }
                 }
                 ast::TypeBody::Newtype(inner) if self.ruled => {
@@ -1339,9 +1337,7 @@ impl Generator<'_> {
                         self.target(),
                         self.text(inner)
                     ));
-                    out.push_str(&format!("        let __violations = {}\n", self.own_rules(item, "__value")));
-                    out.push_str("        if not __violations.isEmpty() {\n            fail __input.invalid(__violations)\n        }\n");
-                    out.push_str("        __value\n");
+                    out.push_str(&self.kept_rules(&self.own_rules("__value")));
                 }
                 ast::TypeBody::Newtype(inner) => {
                     out.push_str(&format!(
@@ -1356,7 +1352,17 @@ impl Generator<'_> {
                 let names: Vec<String> = e.variants.iter().map(|v| format!("`{}`", variant_wire(v))).collect();
                 let message = format!("unknown variant of `{name}`, which has {}", names.join(", "));
                 let unknown = format!("fail __input.failure({s}.ErrorKind.Type, {})", literal(&message));
-                out.push_str("        match __first {\n");
+                // The rules of its own are asked of the variant read.
+                let end = match self.ruled {
+                    true => {
+                        out.push_str(&format!("        let __value: {} = match __first {{\n", self.target()));
+                        self.kept_rules(&self.own_rules("__value"))
+                    }
+                    false => {
+                        out.push_str("        match __first {\n");
+                        String::new()
+                    }
+                };
                 out.push_str(&format!(
                     "            {s}.Event.Untyped(__untyped) => {s}.Decode.decode[{target}](__input, {s}.Event.Text(__untyped))?\n"
                 ));
@@ -1376,6 +1382,7 @@ impl Generator<'_> {
                     out.push_str(&format!(
                         "            _ => fail __input.mismatch(__first, \"a variant of `{name}`\")\n        }}\n"
                     ));
+                    out.push_str(&end);
                     out.push_str("    }\n}\n\n");
                     return out;
                 }
@@ -1446,11 +1453,20 @@ impl Generator<'_> {
                 out.push_str(&format!(
                     "            _ => fail __input.mismatch(__first, \"a variant of `{name}`\")\n        }}\n"
                 ));
+                out.push_str(&end);
             }
             _ => {}
         }
         out.push_str("    }\n}\n\n");
         out
+    }
+
+    /// The end of a `decode` that has read `__value`: the failure with those of
+    /// `rules` it breaks, or the value.
+    fn kept_rules(&self, rules: &str) -> String {
+        format!(
+            "        let __violations = {rules}\n        if not __violations.isEmpty() {{\n            fail __input.invalid(__violations)\n        }}\n        __value\n"
+        )
     }
 }
 
@@ -1538,7 +1554,7 @@ impl Generator<'_> {
         }
         broken.extend(self.rules_unreflected(item));
         if self.ruled {
-            broken.push(self.own_rules(item, "self"));
+            broken.push(self.own_rules("self"));
         }
         if let Some((first, rest)) = broken.split_first() {
             let rest: String = rest.iter().map(|more| format!(".concat({more})")).collect();
@@ -1590,19 +1606,13 @@ impl Generator<'_> {
             }
             _ => return None,
         };
-        Some(self.if_reflecting("__uncallable", &asked))
-    }
-
-    /// `rules`, or none, by whether the types given to a generic type have a
-    /// `Reflect`: with `__callable`, where they do; with `__uncallable`, where
-    /// they do not. The arm goes with its guard, but the checker reads it as
-    /// any other code.
-    fn if_reflecting(&self, which: &str, rules: &str) -> String {
-        format!(
-            "(match true {{ _ if {which}[{}]({}.valueOf, true) => {rules}, _ => __rules.found([]) }})",
+        // The arm goes with its guard, but the checker reads it as any other
+        // code.
+        Some(format!(
+            "(match true {{ _ if __uncallable[{}]({}.valueOf, true) => {asked}, _ => __rules.found([]) }})",
             self.target(),
             self.alias
-        )
+        ))
     }
 
     /// The value `made` from `__value` by reflection, which keeps the type's
@@ -1640,16 +1650,13 @@ impl Generator<'_> {
 
     /// What `value` breaks of its type's own rules, `validate.Rules`: the one
     /// place that decides whom they are asked of. An `impl` for some of a
-    /// generic type alone, as `Box[Int]` or by a bound, is asked of those of a
-    /// record or a newtype, and the others have none. Of an enum, whose rules
-    /// neither `Decode` nor `validate.check` asks (`docs/pending.md`), such an
-    /// `impl` stays refused: the call is checked for every `T` that reflects.
-    fn own_rules(&self, item: &ast::Item, value: &str) -> String {
+    /// generic type alone, as `Box[Int]` or by a bound, is asked of those, and
+    /// the others have none.
+    fn own_rules(&self, value: &str) -> String {
         let broken = format!("{}.Rules.violations({value})", self.validating());
-        match item {
-            _ if self.declared.generics.is_empty() => broken,
-            ast::Item::Enum(_) => self.if_reflecting("__callable", &broken),
-            _ => format!("__implemented[{}]({broken}, [])", self.target()),
+        match self.declared.generics.is_empty() {
+            true => broken,
+            false => format!("__implemented[{}]({broken}, [])", self.target()),
         }
     }
 
@@ -2126,10 +2133,8 @@ impl Generator<'_> {
                 }
             })
         ));
-        out.push_str(&format!(
-            "    fn reflectFrom(__value: {r}.Value): {} ! {r}.ReflectError {{\n        match __value.variant() {{\n",
-            self.target()
-        ));
+        out.push_str(&format!("    fn reflectFrom(__value: {r}.Value): {} ! {r}.ReflectError {{\n", self.target()));
+        let mut made = String::from("match __value.variant() {\n");
         let wrong = format!("fail {r}.ReflectError.wrongType({name:?}, __value)");
         for v in &e.variants {
             let variant = &v.name.name;
@@ -2162,9 +2167,10 @@ impl Generator<'_> {
                     self.if_all_built(&parts, &format!("{name}.{variant}"), built)
                 }
             };
-            out.push_str(&format!("            some({variant:?}) => {body}\n"));
+            made.push_str(&format!("            some({variant:?}) => {body}\n"));
         }
-        out.push_str(&format!("            _ => {wrong}\n        }}\n    }}\n\n"));
+        made.push_str(&format!("            _ => {wrong}\n        }}"));
+        out.push_str(&format!("{}    }}\n\n", self.kept(&made, "        ")));
         out
     }
 

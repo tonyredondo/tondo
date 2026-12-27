@@ -76,13 +76,14 @@ pub fn record(members: Map[String, __reflect.Value], place: String? = none): __r
 }
 
 /// A variant: its name, the members of a record payload, the items of a
-/// tuple's.
+/// tuple's. `place`, as a record's.
 pub fn variant(
     name: String,
     members: Map[String, __reflect.Value],
     items: Array[__reflect.Value],
+    place: String? = none,
 ): __reflect.Value {
-    __reflect.valueOf(Shape { variant: some(name), members, items, place: none })
+    __reflect.valueOf(Shape { variant: some(name), members, items, place })
 }
 
 /// A sequence of these items.
@@ -413,7 +414,7 @@ pub fn fromJson(
             // By the name outside the program, `@name`'s.
             match json.asText() {
                 some(name) => match info.variants().find(v => v.externalName() == name) {
-                    some(found) => return variant(found.name(), [:], [])
+                    some(found) => return variant(found.name(), [:], [], place)
                     none => {}
                 }
                 none => {}
@@ -428,6 +429,7 @@ pub fn fromJson(
                             name,
                             fieldsOf(found.fields(), payload, "{place}.{name}")?,
                             [],
+                            place,
                         )
                     }
                     some(found) if found.payloadKind() == __reflect.VariantPayloadKind.Tuple => {
@@ -447,7 +449,7 @@ pub fn fromJson(
                                 )?,
                             )
                         }
-                        return variant(name, [:], items)
+                        return variant(name, [:], items, place)
                     }
                     _ => {}
                 }

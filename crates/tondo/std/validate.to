@@ -103,10 +103,11 @@ impl __reflect.Reflect for Email {
 /// ```
 pub alias Violation = __serialization.Violation
 
-/// Rules of a type of its own, which its fields' annotations cannot say:
-/// between its fields, on each element of a list, or any other. The code
-/// the compiler writes for `Decode` checks them after the fields' rules,
-/// and so does `check`. A path names a field from the value: `"end"`.
+/// Rules of its own that a record, an enum or a newtype has, which its
+/// fields' annotations cannot say: between its fields, on each element of a
+/// list, or any other. The code the compiler writes for `Decode` checks them
+/// after the fields' rules, and so does `check`. A path names a field from
+/// the value: `"end"`.
 ///
 /// ```tondo
 /// import std.console
@@ -252,7 +253,12 @@ fn violationsOf(value: __reflect.Value, info: __reflect.TypeInfo, at: String): A
     // What reflection carries whole, as a `Box[(Int, Int)]`, has there those of its
     // fields too.
     if info.kind() in
-        [__reflect.TypeKind.Record, __reflect.TypeKind.Newtype, __reflect.TypeKind.Opaque] {
+        [
+            __reflect.TypeKind.Record,
+            __reflect.TypeKind.Newtype,
+            __reflect.TypeKind.Enum,
+            __reflect.TypeKind.Opaque,
+        ] {
         for (path, message) in value.brokenRules() {
             found.push(Violation { path: under(at, path), message })
         }

@@ -6828,13 +6828,13 @@ pub fn checkAs(value: reflect.Value, info: reflect.TypeInfo): !Invalid
   lleva el índice de la parte, `t[0].x`; dentro de una unión o de una
   variante, sigue desde el valor. De un mapa comprueba también las claves, con
   el camino de su entrada: `byId[Id("long")]`.
-- Un record o un newtype que implementa `Rules` tiene reglas propias, las que
-  las anotaciones de sus campos no dicen: entre campos, sobre cada elemento de
-  una lista o cualquier otra. `violations` da las que rompe, con caminos desde
-  el valor (`"end"`, `"tags[1]"`). El `Decode` derivado las comprueba después
-  de las de sus campos, junto con ellas, y `check` y `checkAs` también, bajo
-  el camino del valor; la reflexión las lleva (`Value.brokenRules()`), sin que
-  el programa haga nada más.
+- Un record, un enum o un newtype que implementa `Rules` tiene reglas propias,
+  las que las anotaciones de sus campos no dicen: entre campos, sobre cada
+  elemento de una lista o cualquier otra. `violations` da las que rompe, con
+  caminos desde el valor (`"end"`, `"tags[1]"`). El `Decode` derivado las
+  comprueba después de las de sus campos, junto con ellas, y `check` y
+  `checkAs` también, bajo el camino del valor; la reflexión las lleva
+  (`Value.brokenRules()`), sin que el programa haga nada más.
 - `Request.json[T]()` responde `422` con cada violación en `errors`, como
   extensión de RFC 9457; `cli.parse` termina con 2 y las dice; una
   herramienta de `std.mcp` devuelve el error al modelo, que corrige su

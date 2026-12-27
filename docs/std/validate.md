@@ -153,10 +153,11 @@ pub trait Rules {
 }
 ```
 
-Rules of a type of its own, which its fields' annotations cannot say:
-between its fields, on each element of a list, or any other. The code
-the compiler writes for `Decode` checks them after the fields' rules,
-and so does `check`. A path names a field from the value: `"end"`.
+Rules of its own that a record, an enum or a newtype has, which its
+fields' annotations cannot say: between its fields, on each element of a
+list, or any other. The code the compiler writes for `Decode` checks them
+after the fields' rules, and so does `check`. A path names a field from
+the value: `"end"`.
 
 ```tondo
 import std.console

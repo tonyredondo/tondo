@@ -659,8 +659,9 @@ fn main() {
 - Rules the fields' annotations cannot say, between fields or on each
   element, go in `impl validate.Rules for Booking { fn violations(self):
   Array[validate.Violation] { ... } }`, with paths as `"end"`; reading and
-  `validate.check` check them after the fields' rules. An `impl` for
-  `Range[Int]` gives them to that type alone, and to no other `Range[T]`.
+  `validate.check` check them after the fields' rules, of a record, an enum
+  or a newtype. An `impl` for `Range[Int]` gives them to that type alone,
+  and to no other `Range[T]`.
 
 ## Secrets, passwords and signatures
 

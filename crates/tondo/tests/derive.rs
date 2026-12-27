@@ -421,66 +421,39 @@ fn module(kind: &str, (name, more, impls, given): &Form) -> String {
 
 /// `impl validate.Rules` in each form of its subject, for a record, a newtype
 /// and an enum: its rules are asked of each value it is for and of no other, or
-/// the program does not compile. Nobody asks those of an enum but
-/// `Value.brokenRules`, by the row of `docs/pending.md`, and one for some of a
-/// generic enum alone is refused, E1105.
+/// the program does not compile.
 #[test]
 fn rules_are_asked_of_whom_their_impl_is_for() {
-    let mut expected = String::new();
-    let (mut accepted, mut refused) = (Vec::new(), Vec::new());
+    let (mut expected, mut modules) = (String::new(), Vec::new());
     for kind in ["record", "newtype", "enum"] {
-        for (at, form @ (name, _, impls, given)) in FORMS.iter().enumerate() {
+        for (at, form @ (name, _, _, given)) in FORMS.iter().enumerate() {
             // A newtype with parameters is not implemented yet.
             if kind == "newtype" && *name == "Box" {
                 continue;
             }
             let row = format!("{kind}{at}");
-            let some = !["for", "[T] for Box[T]", "[T: reflect.Reflect] for Box[T]"].contains(&if *name == "Box" {
-                impls[0]
-            } else {
-                "for"
-            });
-            if kind == "enum" && some {
-                refused.push((row, module(kind, form)));
-                continue;
-            }
-            for (ty, for_it) in *given {
+            for (ty, asked) in *given {
                 let whole = if *name == "Box" { format!("Box[{ty}]") } else { name.to_string() };
-                let asked = *for_it && kind != "enum";
-                let reflected = if *ty == PAIR { String::new() } else { format!(" {for_it}") };
+                let reflected = if *ty == PAIR { String::new() } else { format!(" {asked}") };
                 expected.push_str(&format!("{row} {whole}: {asked} {asked}{reflected}\n"));
             }
-            accepted.push((row, module(kind, form)));
+            modules.push((row, module(kind, form)));
         }
     }
-    let project = |name: &str, modules: &[(String, String)]| {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        write(dir.join("tondo.toml"), "[package]\nname = \"app\"\n");
-        let imports: String = modules.iter().map(|(row, _)| format!("import app.{row}\n")).collect();
-        let told: String = modules
-            .iter()
-            .map(|(row, _)| {
-                format!("    for said in {row}.told() {{\n        console.println(\"{row} {{said}}\")\n    }}\n")
-            })
-            .collect();
-        write(dir.join("src/main.to"), &format!("import std.console\n{imports}\nfn main() {{\n{told}}}\n"));
-        for (row, text) in modules {
-            write(dir.join(format!("src/{row}/{row}.to")), text);
-        }
-        dir
-    };
-    let (out, err, code) = tondo(&project("rules-forms", &accepted), &["run"]);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("rules-forms");
+    let _ = std::fs::remove_dir_all(&dir);
+    write(dir.join("tondo.toml"), "[package]\nname = \"app\"\n");
+    let imports: String = modules.iter().map(|(row, _)| format!("import app.{row}\n")).collect();
+    let told: String = modules
+        .iter()
+        .map(|(row, _)| {
+            format!("    for said in {row}.told() {{\n        console.println(\"{row} {{said}}\")\n    }}\n")
+        })
+        .collect();
+    write(dir.join("src/main.to"), &format!("import std.console\n{imports}\nfn main() {{\n{told}}}\n"));
+    for (row, text) in &modules {
+        write(dir.join(format!("src/{row}/{row}.to")), text);
+    }
+    let (out, err, code) = tondo(&dir, &["run"]);
     assert_eq!((out.as_str(), code), (expected.as_str(), 0), "{err}");
-    let (_, err, code) = tondo(&project("rules-refused", &refused), &["check"]);
-    assert_eq!(code, 1, "{err}");
-    let errors: Vec<&str> = err.split("error[").skip(1).collect();
-    assert!(
-        errors.iter().all(|e| e.starts_with("E1105]") && e.contains("does not implement `validate.Rules`")),
-        "{err}"
-    );
-    for (row, text) in &refused {
-        let at = format!("{row}.reflect.derived.to");
-        assert!(errors.iter().any(|e| e.contains(&at)), "{row} is accepted:\n{text}\n{err}");
-    }
 }

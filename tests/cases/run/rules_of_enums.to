@@ -1,0 +1,170 @@
+// The rules of its own that an enum has are asked as a record's are: where a
+// value is read, checked or an argument of MCP and GraphQL, after those of its
+// variant's fields and under the path of the value, whatever the variant holds.
+// A generic enum may have them for some of its types alone.
+import std.console
+import std.graphql
+import std.io
+import std.json
+import std.mcp
+import std.reflect
+import std.serialization
+import std.validate
+
+pub enum When {
+    Never
+    Later
+    Between(Int, Int)
+    Named {
+        @validate.Length(min: 2)
+        name: String
+        start: Int
+        end: Int
+    }
+}
+
+impl validate.Rules for When {
+    fn violations(self): Array[validate.Violation] {
+        let broken = (path: String, message: String) { [validate.Violation { path, message }] }
+        match self {
+            When.Never => broken("", "must be some day")
+            When.Between(start, end) if end < start => broken("[1]", "must not be before the start")
+            When.Named { start, end, .. } if end < start => broken(
+                "end",
+                "must not be before `start`",
+            )
+            _ => []
+        }
+    }
+}
+
+/// Of variants that hold nothing, which are read as texts alone.
+pub enum Level {
+    Low
+    High
+}
+
+impl validate.Rules for Level {
+    fn violations(self): Array[validate.Violation] {
+        match self {
+            Level.Low => [validate.Violation { path: "", message: "must be high" }]
+            Level.High => []
+        }
+    }
+}
+
+pub enum Opt[T] {
+    One(T)
+    Two
+}
+
+impl validate.Rules for Opt[Int] {
+    fn violations(self): Array[validate.Violation] {
+        match self {
+            Opt.One(number) if number < 0 => {
+                [validate.Violation { path: "", message: "must not be negative" }]
+            }
+            _ => []
+        }
+    }
+}
+
+pub type Plan = {
+    days: Array[When]
+    level: Level
+    count: Opt[Int]
+    word: Opt[String]
+    last: When?
+}
+
+pub type Desk = {}
+
+pub fn Desk.plan(self, _when: When): String {
+    "planned"
+}
+
+fn told[T: reflect.Reflect + Send](value: T): String {
+    match validate.check(value) {
+        ok(_) => "valid"
+        err(invalid) => "{invalid}"
+    }
+}
+
+fn read[T: serialization.Decode](text: String): String {
+    match json.decode[T](text) {
+        ok(_) => "read"
+        err(error) => "{error}"
+    }
+}
+
+fn main(): !mcp.McpError {
+    console.println(told(When.Never))
+    console.println(told(When.Later))
+    console.println(told(When.Between(2, 1)))
+    console.println(told(When.Named { name: "a", start: 2, end: 1 }))
+    console.println(told(Level.Low))
+    console.println(told(Opt.One(-1)))
+    console.println(told(Opt.One("-1")))
+    console.println(
+        told(
+            Plan {
+                days: [When.Later, When.Between(2, 1)]
+                level: Level.Low
+                count: Opt.One(-1)
+                word: Opt.Two
+                last: some(When.Named { name: "ab", start: 2, end: 1 })
+            },
+        ),
+    )
+    console.println("{reflect.valueOf(When.Never).brokenRules()}")
+
+    console.println(read[When]("\"Never\""))
+    console.println(read[When]("\"Later\""))
+    console.println(read[When](r"""{"Between":[2,1]}"""))
+    console.println(read[When](r"""{"Between":[1,2]}"""))
+    console.println(read[When](r"""{"Named":{"name":"ab","start":2,"end":1}}"""))
+    console.println(read[Level]("\"Low\""))
+    console.println(read[Level]("\"High\""))
+    console.println(read[Opt[Int]](r"""{"One":-1}"""))
+    console.println(read[Opt[String]](r"""{"One":"-1"}"""))
+
+    let output = console.stdout()
+    let protocol = io.Buffer()
+    console.setOutput(protocol.writer())
+    console.setInput(
+        io.reader(
+            r"""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan","arguments":{"_when":{"Between":[2,1]}}}}""",
+        ),
+    )
+    mcp.serve(Desk {}, name: "desk")?
+    console.setOutput(output)
+    let reply = json.parse(protocol.text() ?? "") ?? json.Value.Null
+    console.println((reply.find("result.content[0].text") ?? json.Value.Null).asText() ?? "{reply}")
+    let schema = graphql.schema(Desk {})
+    for argument in ["{{Between: [2, 1]}}", "{{Between: [1, 2]}}"] {
+        let answer = schema.execute("{{ plan(_when: {argument}) }}")
+        console.println(json.encode[json.Value](answer).expect("a response"))
+    }
+}
+
+// expect-stdout: must be some day
+// expect-stdout: valid
+// expect-stdout: [1]: must not be before the start
+// expect-stdout: name: must have at least 2 characters; end: must not be before `start`
+// expect-stdout: must be high
+// expect-stdout: must not be negative
+// expect-stdout: valid
+// expect-stdout: days[1][1]: must not be before the start; level: must be high; count: must not be negative; last.end: must not be before `start`
+// expect-stdout: [(, must be some day)]
+// expect-stdout: must be some day at $ (line 1, column 8)
+// expect-stdout: read
+// expect-stdout: [1]: must not be before the start at $ (line 1, column 18)
+// expect-stdout: read
+// expect-stdout: end: must not be before `start` at $ (line 1, column 42)
+// expect-stdout: must be high at $ (line 1, column 6)
+// expect-stdout: read
+// expect-stdout: must not be negative at $ (line 1, column 11)
+// expect-stdout: read
+// expect-stdout: `_when[1]`: must not be before the start
+// expect-stdout: {"data":null,"errors":[{"message":"`_when[1]`: must not be before the start","locations":[{"line":1,"column":3}],"path":["plan"]}]}
+// expect-stdout: {"data":{"plan":"planned"}}

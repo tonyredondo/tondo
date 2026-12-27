@@ -22288,6 +22288,18 @@ for its type, as those of `Decode` are.
   What a value writes, whole or by parts, may order it and does not say which are
   the same; `model_bag_told.to` holds what is right today.
 
+## The rules of its own are asked of an enum too
+
+`impl validate.Rules for` an enum compiled and nobody asked it: a value with the
+rule broken was read, and `validate.check` said that it was valid. `Decode` and
+`validate.check` now ask an enum's as they ask a record's and a newtype's, after those
+of the fields of its variant, and a generic enum may have them for some of its types
+alone, as `Opt[Int]`, which was refused.
+
+- To refuse the `impl` where it is written was the other way. A rule over a whole
+  variant, as that a range's ends are in order whichever variant holds them, has no
+  other place, and nothing told a record from an enum there.
+
 ## A held panic ends with the process that started the program
 
 Decision 568. Under `tondo run --watch` and a tool's session, `TONDO_LIVE_HOLD`
