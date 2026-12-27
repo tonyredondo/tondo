@@ -323,6 +323,18 @@ fn held_by_another(tried: Result<(), std::fs::TryLockError>) -> bool {
     matches!(tried, Err(std::fs::TryLockError::WouldBlock))
 }
 
+/// Takes that file, or says that another tool has it: one that only looks
+/// (`another_at`) has it for an instant, and is asked again.
+fn another_has(lock: &std::fs::File) -> bool {
+    (0..50).all(|_| {
+        let held = held_by_another(lock.try_lock());
+        if held {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        held
+    })
+}
+
 /// Whether another tool has a patch on its way to the process `pid`, which
 /// answers nothing as it takes one in: asked before the process is.
 fn another_at(pid: u32) -> bool {
@@ -893,7 +905,11 @@ pub enum Refused {
 
 impl From<String> for Refused {
     fn from(message: String) -> Refused {
-        Refused::Failed(message)
+        // As one that a debugger has stopped, until it goes on.
+        match message.ends_with(crate::observe::BUSY) {
+            true => Refused::Passes(message),
+            false => Refused::Failed(message),
+        }
     }
 }
 
@@ -1607,7 +1623,7 @@ fn patch(
     let lock = process_lock(&id, pid, live)?;
     // Another may have had it since this one read the manifest, whose patch this
     // one knows nothing of.
-    if held_by_another(lock.try_lock()) || ask("live")?["patches"] != live["patches"] {
+    if another_has(&lock) || ask("live")?["patches"] != live["patches"] {
         return Err(Refused::Passes(ANOTHER.into()));
     }
     // Of this tool alone, as another may patch the program meanwhile.

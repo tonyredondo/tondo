@@ -3526,6 +3526,15 @@ fn a_watched_program_takes_what_is_saved_beside_another_tool() {
     // Said once, however many times it tried, and then that it is in.
     said(&server, "reloaded: 1 changed (shown)");
     assert_eq!(server.answer("b"), "b v3 1");
+    // Nor what is saved while the program answers nobody, as one that a debugger
+    // has stopped.
+    let signal = |signal| assert_eq!(unsafe { libc::kill(program.parse().unwrap(), signal) }, 0);
+    signal(libc::SIGSTOP);
+    edit(&file, "v3 {state.value.count}", "v4 {state.value.count}");
+    said(&server, "not reloaded yet: the program");
+    signal(libc::SIGCONT);
+    said(&server, "reloaded: 1 changed (shown)");
+    assert_eq!(server.answer("c"), "c v4 1");
     server.stop();
 }
 
@@ -5265,6 +5274,29 @@ fn a_panic_waits_for_a_fix() {
     server.stop();
 }
 
+/// The fix of a panic that waits may come with another tool's patch, which
+/// starts nothing again, as an `eval`'s: the reload after it, which changes
+/// nothing, starts the statement again in the fixed code. The fix is in the
+/// caller, whose frame moves to it: what it calls is the newest in any case.
+#[test]
+fn a_panic_waits_for_a_fix_that_an_eval_brought() {
+    let dir = dir("live_panic_eval");
+    let file = dir.join("panics.to");
+    std::fs::write(&file, PANICS).unwrap();
+    let mut server = Running::with(&dir, &["run", "panics.to", "--live"], &[("TONDO_LIVE_HOLD", "1")]);
+    writeln!(server.input, "0").unwrap();
+    server.input.flush().unwrap();
+    let held = std::iter::from_fn(|| server.errors.recv_timeout(BUILDING).ok()).any(|line| line.contains("waits here"));
+    assert!(held, "the task did not wait");
+    edit(&file, "share(100, by)", "share(100, by + 4)");
+    let told = common::command(env!("CARGO_BIN_EXE_tondo")).args(["eval", &server.pid(), "1 + 1"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&told.stdout), "2\n", "{told:?}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("no function changed") && said.contains("starts its statement again"), "{said}");
+    assert_eq!(server.lines.recv_timeout(BUILDING).unwrap(), "1 25");
+    server.stop();
+}
+
 const BELOW_C: &str = r#"import std.console
 import std.ffi
 
@@ -6056,6 +6088,55 @@ fn a_frame_moves_past_several_reloads() {
         assert!(done && said.contains("1 changed (main)"), "{said}");
     }
     assert_eq!(server.answer("b"), "v1 b 1 now 2");
+    server.stop();
+}
+
+/// A frame that waits as its code changes goes to the new code whatever comes
+/// before it goes on: the runtime has the moves of the last patch alone, and one
+/// that left its function as it was took them away, so that it stayed on the old
+/// code for good. A `let` above its loop runs again as it goes, too.
+#[test]
+fn a_frame_that_waits_moves_past_the_patches_of_others() {
+    let dir = dir("live_waits");
+    let file = dir.join("waits.to");
+    let source = GROWS.replace("    for {", "    let greets = \"hello 0\"\n    for {");
+    let arm = "{\n                let said = shown(state)\n                console.println(\"{line} {said} {greets} loop 0\")\n            }";
+    let source = source.replace("console.println(\"{line} {shown(state)}\")", arm);
+    std::fs::write(&file, source).unwrap();
+    let mut server = Running::start(&dir, &["run", "waits.to", "--live"]);
+    assert_eq!(server.answer("a"), "a v1 1 hello 0 loop 0");
+    let pid = server.pid();
+    let brought = |what: &str| {
+        let (done, said) = reload(&dir, &pid);
+        assert!(done && said.contains(what), "{said}");
+    };
+    let mut shown = 1;
+    let orders: [&[&str]; 5] = [&["same"], &["eval"], &["other"], &["eval", "other"], &["other", "same", "eval"]];
+    let changes = ["hello", "loop"];
+    let mut now = [0, 0];
+    for (round, (order, change)) in orders.iter().flat_map(|order| changes.map(|change| (order, change))).enumerate() {
+        let which = usize::from(change == "loop");
+        edit(&file, &format!("{change} {}", now[which]), &format!("{change} {}", round + 1));
+        now[which] = round + 1;
+        brought("1 changed (main)");
+        for step in *order {
+            match *step {
+                "same" => brought("no function changed"),
+                "other" => {
+                    edit(&file, &format!("\"v{shown} "), &format!("\"v{} ", shown + 1));
+                    shown += 1;
+                    brought("1 changed (shown)");
+                }
+                _ => {
+                    let told = common::command(env!("CARGO_BIN_EXE_tondo")).args(["eval", &pid, "1 + 1"]).output();
+                    assert_eq!(String::from_utf8_lossy(&told.unwrap().stdout), "2\n");
+                }
+            }
+        }
+        // The line it waited for is read by the new code.
+        let line = format!("{round} v{shown} 1 hello {} loop {}", now[0], now[1]);
+        assert_eq!(server.answer(&round.to_string()), line, "after {change} changed, {order:?}");
+    }
     server.stop();
 }
 

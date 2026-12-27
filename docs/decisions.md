@@ -21939,11 +21939,19 @@ the values that had converted once as they were, and the program read past them.
   does: every patch adds the places where a breakpoint stops in the whole program,
   and the program refuses one made for fewer than it has.
 - **What passes is tried again by whoever has the change.** Another tool's patch
-  passes, and so does a collection that does not end in time. `tondo run --watch` says
-  once that the change waits, and brings it as soon as it can: whoever saved the file
-  has nothing else to do, and the next save may never come. Any other tool says why
-  and ends. It looks at the lock before it asks the program anything, as the program
+  passes, and so does a collection that does not end in time, or a program that does
+  not answer, as one that a debugger has stopped. `tondo run --watch` says once that
+  the change waits, and brings it as soon as it can: whoever saved the file has
+  nothing else to do, and the next save may never come. Any other tool says why and
+  ends. It looks at the lock before it asks the program anything, as the program
   answers nothing while it takes a patch in.
+- **Each patch moves the frames that wait, of every function.** The runtime keeps the
+  moves of the last patch alone, so one that left a function as it was took away
+  those that the patch before had brought for it: a frame that waited meanwhile, as
+  `main` in `console.readLine()`, went on in the old code for good, with every reload
+  saying that all was well. Now a patch pairs each older version of the functions it
+  leaves with the code that runs, by the points of the running program, and says
+  nothing of it again.
 - **A patch says itself that it only adds what a tool runs**, as an `eval`'s. A panic
   that waits for a fix goes on waiting after it. Said in a request before the patch,
   it stayed said when the expression did not compile, and the fix that came next did

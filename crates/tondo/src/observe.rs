@@ -67,6 +67,8 @@ fn elsewhere(pid: u32) -> bool {
     namespace(&pid.to_string()).is_some_and(|theirs| Some(theirs) != namespace("self"))
 }
 
+/// Ends the message of a program that is there and does not answer.
+pub(crate) const BUSY: &str = ": it is busy or stuck";
 /// Of a patch that was given up.
 pub(crate) const MAY_GO_IN: &str = "the change may still go in";
 
@@ -141,7 +143,7 @@ impl Program {
         }
         let ended = |e: std::io::Error| match e.kind() {
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
-                format!("the program {pid} did not answer `{word}` in time: it is busy or stuck")
+                format!("the program {pid} did not answer `{word}` in time{BUSY}")
             }
             _ => format!("the program {pid} ended"),
         };

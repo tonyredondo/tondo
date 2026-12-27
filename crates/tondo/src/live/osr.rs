@@ -7,8 +7,8 @@
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-/// The moves a patch ends with, as the runtime reads them, how many, and
-/// where frames stay on the old code and why.
+/// The moves a patch ends with, as the runtime reads them, how many are of the
+/// functions it changes, and where frames of those stay on the old code and why.
 pub(super) struct Moves {
     pub bytes: Vec<u8>,
     pub count: usize,
@@ -125,7 +125,10 @@ pub(super) fn base(identity: &str) -> String {
 /// The moves from the points of `olds`, the running program's versions of
 /// its functions, to those of `new`, by identity, for the functions
 /// `changed`, whose slots are those of `slots`; values of types of another
-/// shape go through the patch's conversions.
+/// shape go through the patch's conversions. The runtime keeps the moves of the
+/// last patch alone, so each has those of every function: a frame that an
+/// earlier one was to move and that waits still goes to the code its function
+/// runs now, which this patch leaves as it is.
 pub(super) fn moves(
     olds: &[&Value],
     new: &Value,
@@ -136,6 +139,7 @@ pub(super) fn moves(
     made: &super::CatchUps,
 ) -> Moves {
     let mut entries = Vec::new();
+    let mut count = 0;
     let mut stays = Vec::new();
     let mut stay_lines = Vec::new();
     let mut wanted = super::CatchUps::new();
@@ -145,11 +149,25 @@ pub(super) fn moves(
     // Frames move to the same function, or to the one a function whose
     // signature reaches a type of another shape is now, of the same name
     // and signature, with their parameters converted.
-    let mut pairs: Vec<(&Value, &str, Call)> = olds
+    let mut pairs: Vec<(&Value, &str, Call, Option<&Value>)> = olds
         .iter()
         .flat_map(|old| changed.iter().filter_map(|identity| Some((old.get(identity.as_str())?, identity.as_str()))))
-        .map(|(before, identity)| (before, identity, Call::default()))
+        .map(|(before, identity)| (before, identity, Call::default(), None))
         .collect();
+    // The code of those the patch leaves as they are is that of the running
+    // program, whose points tell of the entries it has.
+    let left: HashMap<&str, &Value> = olds
+        .iter()
+        .skip(1)
+        .flat_map(|old| old.as_object().into_iter().flatten())
+        .filter(|(identity, _)| new.get(identity.as_str()).is_some() && !changed.contains(identity))
+        .filter_map(|(identity, _)| Some((identity.as_str(), olds[0].get(identity.as_str())?)))
+        .collect();
+    let behind = olds.iter().skip(1).flat_map(|old| old.as_object().into_iter().flatten());
+    pairs.extend(behind.filter_map(|(identity, before)| {
+        let now = left.get(identity.as_str())?;
+        Some((before, identity.as_str(), Call::default(), Some(*now)))
+    }));
     let names: Vec<&str> = new.as_object().into_iter().flatten().map(|(identity, _)| shown(identity)).collect();
     let (mut redirects, mut redirected) = (Vec::new(), Vec::new());
     for (identity, entry) in olds.iter().flat_map(|old| old.as_object().into_iter().flatten()) {
@@ -185,7 +203,7 @@ pub(super) fn moves(
                     redirects.extend(slots.get(identity).zip(slots.get(target)).map(|(&a, &b)| (a, b)));
                     redirected.push(identity.clone());
                 }
-                pairs.push((entry, target.as_str(), plan))
+                pairs.push((entry, target.as_str(), plan, None))
             }
             Err(why) => {
                 stays.push(format!("frames of `{}` finish on the old code: {why}", shown(identity)));
@@ -193,9 +211,9 @@ pub(super) fn moves(
             }
         }
     }
-    for (before, target, passed) in pairs {
+    for (before, target, passed, as_it_was) in pairs {
         let identity = target;
-        let (Some(after), Some(&slot)) = (new.get(target), slots.get(target)) else {
+        let (Some(after), Some(&slot)) = (as_it_was.or_else(|| new.get(target)), slots.get(target)) else {
             continue;
         };
         let now = olds.first().and_then(|now| now.as_object());
@@ -318,7 +336,7 @@ pub(super) fn moves(
                 function: shown(identity),
             };
             let made_it = made.get(&body).and_then(|entries| entries.get(&number(pair)));
-            if !runs.is_empty() && !made_it.is_some_and(|each| each.contains(&runs)) {
+            if as_it_was.is_none() && !runs.is_empty() && !made_it.is_some_and(|each| each.contains(&runs)) {
                 wanted.entry(body.clone()).or_default().entry(number(pair)).or_default().insert(runs.clone());
             }
             // A frame in a loop of another kind starts the new one.
@@ -359,6 +377,7 @@ pub(super) fn moves(
                     let mut converted = run.map(|(_, _, index, ..)| *index as usize).chain(params);
                     moving.insert(site, converted.find_map(|index| migrations.doubts.get(&index).cloned()));
                     let word = |key: &str| target[key].as_u64().unwrap_or(0) as u32;
+                    count += usize::from(as_it_was.is_none());
                     entries.push((site, slot, word("point"), word("size"), copies, conversions, passed.clone()));
                     // `passed` is what the frame's call of the new code takes.
                 }
@@ -371,6 +390,10 @@ pub(super) fn moves(
                     }
                 }
             }
+        }
+        // The patch that changed it said so.
+        if as_it_was.is_some() {
+            continue;
         }
         let name = shown(target);
         let file = after["file"].as_str().unwrap_or_default();
@@ -393,11 +416,10 @@ pub(super) fn moves(
     redirects.dedup();
     gone.sort();
     gone.dedup();
-    let count = entries.len();
     let mut bytes = Vec::new();
-    if count > 0 || !redirects.is_empty() {
+    if !entries.is_empty() || !redirects.is_empty() {
         bytes.extend(b"OSR6");
-        bytes.extend((count as u32).to_le_bytes());
+        bytes.extend((entries.len() as u32).to_le_bytes());
         for (site, slot, point, size, copies, conversions, passed) in entries {
             bytes.extend(site.to_le_bytes());
             bytes.extend([slot, point, size, copies.len() as u32].into_iter().flat_map(u32::to_le_bytes));
@@ -436,7 +458,12 @@ pub(super) fn moves(
         }
         let of = gone.chunk_by(|a, b| a.0 == b.0).map(|each| {
             let keys: Vec<String> = each.iter().map(|(_, key)| key.clone()).collect();
-            gone_sites(&new[each[0].0.as_str()], &keys)
+            let identity = each[0].0.as_str();
+            left.get(identity)
+                .copied()
+                .or_else(|| new.get(identity))
+                .map(|code| gone_sites(code, &keys))
+                .unwrap_or_default()
         });
         write_gone(&mut bytes, &of.flatten().collect::<Vec<_>>());
     }
