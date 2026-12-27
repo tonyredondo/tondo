@@ -289,10 +289,10 @@ pub unsafe extern "C" fn tondo_rt_test_members(members: *const Member, count: us
                 None => r.frame("end", node, b""),
             }
         });
-        // A test that left tasks running ends this worker; another runs
-        // the rest of the plan.
+        // A test that left tasks running ends this worker, and leaves them as
+        // `process.exit` does; another runs the rest of the plan.
         if dirty {
-            crate::tasks::leave(0, crate::tasks::Leaves::Ended);
+            crate::tasks::leave(0, crate::tasks::Leaves::AsTheyAre);
         }
     }
     if suite != 0 {

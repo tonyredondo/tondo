@@ -2724,6 +2724,65 @@ fn no_task_tells_of_the_children_that_the_end_ends() {
     });
 }
 
+/// A worker of `tondo test` that ends because a test left tasks leaves them as
+/// `process.exit` does: what each wrote to a file that it has open is there, and none
+/// tells of its child, which the worker ends, however long the worker takes to end.
+#[test]
+fn no_left_task_tells_of_the_child_that_its_worker_ends() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-ends-worker");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (notes, held) = (dir.join("notes"), dir.join("notes/socket"));
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(dir.join("tondo.toml"), "[package]\nname = \"left\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(dir.join("src/lib.to"), "/// One.\npub fn one(): Int {\n    1\n}\n").unwrap();
+    std::fs::write(dir.join("src/left_test.to"), LEFT_WITH_A_CHILD).unwrap();
+    let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+    // The time of the test only shortens how long its end waits for the tasks.
+    command.args(["test", ".", "--timeout", "30"]).current_dir(&dir).env("TONDO_DIAGNOSTICS", "1");
+    command.env("TONDO_CHECK_SCHEDULER", "1").env("TONDO_RT_STALLS_HOLD", "socket 1");
+    command.env("TONDO_RT_STALLS_NOTE", &notes).env("TONDO_DUMP", "off");
+    command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let run = command.spawn().unwrap();
+    common::until("the end of the worker", || held.exists().then_some(()));
+    // Time is what is under test: longer than one that goes on takes to tell.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    std::fs::remove_file(&held).unwrap();
+    let run = common::ended(run, "tondo test");
+    let said = String::from_utf8_lossy(&run.stdout).into_owned() + &String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(said.contains("the test left 4 tasks running"), "{said}");
+    let files = [0, 1, 2, 3].map(|n| std::fs::read_to_string(dir.join(format!("{n}.txt"))).unwrap());
+    assert_eq!(files, ["written"; 4], "{said}");
+}
+
+const LEFT_WITH_A_CHILD: &str = r#"import std.fs
+import std.process
+
+fn waits(started: Sender[Unit], path: String): !(fs.FsError | process.ProcessError) {
+    var file = fs.open(path, fs.OpenMode.Write)?
+    file.write("written")?
+    let child = process.command("sleep", "3600").start()?
+    started.send(())
+    let told = match child.wait() {
+        ok(status) => "ended with {status.code}"
+        err(error) => "failed: {error}"
+    }
+    file.write(", and its child {told}")?
+    file.close()?
+}
+
+test leavesFour {
+    let (started, all) = channel[Unit](4)
+    for n in 0..4 {
+        _ = spawn detached waits(started.copy(), "{n}.txt")
+    }
+    for _ in 0..4 {
+        _ = all.receive()
+    }
+}
+"#;
+
 /// `process.exit` ends a program whose own output waits for one of its tasks,
 /// which has it or not, also where only the errors go there and it is their close
 /// that waits, and one whose output a child reads, before that child ends: the

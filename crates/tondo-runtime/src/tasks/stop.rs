@@ -294,9 +294,9 @@ pub(crate) fn out_of_tondo<R>(work: impl FnOnce() -> R) -> R {
 /// What becomes of the tasks there are as the program leaves (`leave`).
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Leaves {
-    /// They stay where they are, with no cleanup, as `process.exit` and a
-    /// deadlock leave them: what their files have pending is written, and they stop
-    /// before the children end.
+    /// They stay where they are, with no cleanup, as `process.exit`, a deadlock and
+    /// a worker of `tondo test` leave them: what their files have pending is written,
+    /// and they stop before the children end.
     AsTheyAre,
     /// They ran their cleanups, which closed their files, or nothing of theirs
     /// is to be trusted, as where the scheduler broke a rule.

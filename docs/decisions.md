@@ -22451,6 +22451,9 @@ whose handlers finish the dumps and the answers to the tools.
   for a process from then on stands there too, in place of an error. With no child
   they go on until `exit`, as there is nothing that they could take for a failure.
   What a task runs for a tool then gives no answer.
+- **A worker of `tondo test` that ends because a test left tasks** leaves them so
+  too: what they wrote to the files they have open is there, and none writes, in
+  a file that the next test may read, that its child was killed.
 - **The output goes before the children end**: one of them may be reading it, and
   the program would end with a failure of its console that is not its own. What
   that child has not read yet is lost: who writes to a pager closes its input and
