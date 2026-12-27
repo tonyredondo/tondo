@@ -8576,7 +8576,7 @@ fn ran_in(dir: &Path, mode: &str, at: &Path, variables: &[(&str, &str)]) -> (Opt
     let mut app = common::command(dir.join("app"));
     app.env(mode, dir.join("calls")).env("TONDO_DUMP", "off").envs(variables.iter().copied()).current_dir(at);
     let app = app.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let ended = common::ended(app, mode);
+    let ended = common::ended(app, &format!("{mode} with {variables:?}"));
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     (ended.status.code(), text(&ended.stdout), text(&ended.stderr))
 }
