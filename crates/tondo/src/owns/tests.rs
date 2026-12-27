@@ -599,6 +599,42 @@ fn what_is_put_in_a_value_of_a_region_is_not_counted() {
     told(said_with(Given { region: &[(0, 0)], ..Given::default() }, store), "returns still holding");
 }
 
+/// Nor is it forgotten that it is of a region, with many states: an array of
+/// one is put in a node of an array, and on one way of many a text in it is
+/// replaced. The new one is lost if the array is of a region, and only then.
+#[test]
+fn a_value_of_a_region_in_another_is_not_met_again_as_any_other() {
+    let called = |to: Place| set(to, Rvalue::Call(Callee::Fn(FnId(9)), vec![]));
+    let said = |region: bool, flags: u32| {
+        let called_in: &[(u32, u32)] = if region { &[(0, 1)] } else { &[] };
+        let given =
+            Given { takes: [false, false, false, true], flags: flags + 1, called: called_in, ..Given::default() };
+        said_with(given, |l| {
+            let (rare, rest) = (l.flags[0], Names { flags: l.flags[1..].to_vec(), ..l.clone() });
+            let array = || at(l.node).field(1).in_bounds(l.i).field(1);
+            let text = || array().in_bounds(l.j).field(0);
+            let first = vec![copy(at(l.parts), array()), called(array()), release(at(l.parts)), unknown(l, l.b)];
+            let mut blocks = vec![
+                block(first, branch(l.b, 1, 2)),
+                block(vec![truth(rare, true)], go(3)),
+                block(vec![truth(rare, false)], go(3)),
+            ];
+            among_flags(&rest, &mut blocks, |at_| {
+                let replaced = vec![copy(at(l.was), text()), called(text()), release(at(l.was))];
+                let ways = branch(rare, at_ + 1, at_ + 2);
+                vec![block(vec![], ways), block(replaced, go(at_ + 2)), block(vec![], go(at_ + 3))]
+            });
+            blocks.last_mut().unwrap().stmts.push(release(at(l.node)));
+            blocks
+        })
+    };
+    for flags in 0..=7 {
+        told(said(true, flags), "still holding");
+        let good = said(false, flags);
+        assert!(good.is_ok() || good.as_ref().is_err_and(|why| why == "no answer: by pairs"), "{flags}: {good:?}");
+    }
+}
+
 /// A flag that says on one way what is not so, met after ways that say
 /// nothing of it, however many.
 #[test]

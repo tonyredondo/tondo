@@ -2042,11 +2042,17 @@ impl Walk<'_> {
         nodes.for_each(|node| objects(node).into_iter().for_each(|id| *times.entry(id).or_default() += 1));
         // What is in a value and only there is met again when it is read.
         let ids = &state.ids;
-        let only = |node: &Node| {
+        let only = |holder: Id, node: &Node| {
             whole(node)
-                && objects(node)
-                    .iter()
-                    .all(|id| times[id] == 1 && ids.get(id).is_some_and(|info| info.count == 0 || info.loose))
+                && objects(node).iter().all(|id| {
+                    // What is of a region is met again so in one of a region.
+                    let of_a_region = ids.get(&holder).is_some_and(|info| info.sure);
+                    let alike = |info: &Info| match info.loose {
+                        true => info.sure && of_a_region,
+                        false => info.count == 0 && !of_a_region,
+                    };
+                    times[id] == 1 && ids.get(id).is_some_and(alike)
+                })
         };
         let lent: FastSet<Root> = (state.env.iter())
             .filter_map(|node| if let Node::Address(loc) = node { Some(loc.root.clone()) } else { None })
@@ -2054,25 +2060,25 @@ impl Walk<'_> {
         let mut kept: FastSet<Id> =
             lent.iter().filter_map(|root| if let Root::In(id, _) = root { Some(*id) } else { None }).collect();
         loop {
-            let holds = |contents: &Contents| {
+            let holds = |(id, contents): (&Id, &Contents)| {
                 let mut nodes = contents.whole.iter().chain(contents.elements.iter().map(|(_, node)| node));
                 contents.gone.is_some()
-                    || nodes.any(|node| !only(node) || objects(node).iter().any(|id| kept.contains(id)))
+                    || nodes.any(|node| !only(*id, node) || objects(node).iter().any(|id| kept.contains(id)))
             };
-            let more = state.contents.iter().filter(|(id, contents)| !kept.contains(id) && holds(contents));
+            let more = state.contents.iter().filter(|(id, contents)| !kept.contains(id) && holds((id, contents)));
             let more: Vec<Id> = more.map(|(&id, _)| id).collect();
             if more.is_empty() {
                 break;
             }
             kept.extend(more);
         }
-        let met_again = |root: Root, node: &Node| {
-            only(node) && !lent.contains(&root) && !objects(node).iter().any(|id| kept.contains(id))
+        let met_again = |id: Id, root: Root, node: &Node| {
+            only(id, node) && !lent.contains(&root) && !objects(node).iter().any(|id| kept.contains(id))
         };
         for (&id, contents) in &mut state.contents {
-            contents.elements.retain(|(key, node)| !met_again(Root::In(id, Some(key.clone())), node));
+            contents.elements.retain(|(key, node)| !met_again(id, Root::In(id, Some(key.clone())), node));
             let whole = contents.whole.as_ref();
-            if whole.is_some_and(|node| !objects(node).is_empty() && met_again(Root::In(id, None), node)) {
+            if whole.is_some_and(|node| !objects(node).is_empty() && met_again(id, Root::In(id, None), node)) {
                 contents.whole = None;
             }
         }
