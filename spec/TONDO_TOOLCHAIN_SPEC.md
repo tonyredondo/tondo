@@ -282,8 +282,10 @@ sha256 = "5b833887a4dc1fa6504a356e56aa12cfd4cce098f03e153f8c09c3961d1e9380"
 Las dependencias descargadas se guardan en la caché del usuario
 (`$XDG_CACHE_HOME/tondo`, o `~/.cache/tondo`): los repositorios en `git/` y el
 contenido de cada commit o archivo en `deps/`, nombrado por su commit o SHA-256.
-El contenido de la caché no se modifica después de crearse, y cada entrada
-aparece con un rename atómico.
+Una variable vacía o que no da una ruta absoluta no cuenta: ni `XDG_CACHE_HOME`,
+ni `HOME`, ni la del directorio temporal, que se usa si falta `HOME`. El
+contenido de la caché no se modifica después de crearse, y cada entrada aparece
+con un rename atómico.
 
 La caché guarda también lo que un build puede volver a hacer: el runtime del
 compilador, y los ejecutables de `run`, de las pruebas y de los providers y
@@ -303,6 +305,10 @@ Además, una vez al día, mientras lo que guardan juntos `run/`, `test/` y
 10 GB, o lo que dé `TONDO_CACHE_LIMIT`, en bytes o con unidad, como `40G` o
 `500M`. Las dependencias descargadas y el runtime no cuentan: lo demás, un
 build lo vuelve a hacer.
+
+De ese directorio solo se borra lo que tiene un nombre de los que la caché da,
+como el hash de un build o un commit, también por su edad, por el límite o con
+`tondo clean`; lo demás es de quien lo puso, y se queda.
 
 Por cada paquete que descarga, el toolchain escribe una línea en stderr,
 `fetching http: git https://github.com/acme/http, tag v1.2.0`; con el
@@ -2427,7 +2433,7 @@ campos de su resultado:
 | `add`, `remove` | `tondo-add-0.1/1`, `tondo-remove-0.1/1` | `alias`, y con `add` la tabla, `table` |
 | `fix` | `tondo-fix-0.1/1` | `applied` y `skipped`, cada reparación con su `id` y su `title`, `compiles` y los `diagnostics` de después; `ok` si compila |
 | `explain` | `tondo-explain-0.1/1` | `code`, `name`, `kind`, `summary` y `examples` (`topic`, `text` y `code`); sin código, `codes` |
-| `clean` | `tondo-clean-0.1/1` | `freed`, en bytes, y `all` |
+| `clean` | `tondo-clean-0.1/1` | `freed`, en bytes, `all`, y `left`, lo que se queda por no tener un nombre de la caché, por su ruta en ella |
 
 Cada diagnóstico es el objeto de 22.3 del lenguaje. Las claves de los
 objetos van en orden alfabético; los paths de archivos del programa son los
@@ -2484,9 +2490,11 @@ código que no existe es un error del toolchain (estado 3).
   imports que faltan, en orden, y quitar los que no se usan.
 - `tondo clean` vacía la caché de builds (sección 6); con `--all`, también
   los repositorios y archivos descargados, que el siguiente build descarga
-  de nuevo. Con `--list` no vacía nada: dice qué ocupa cada parte de la caché,
-  de la mayor a la menor, qué es, si cuenta para el límite de los builds y si
-  `clean` la vacía sin `--all`, y lo que los builds suman frente a ese límite.
+  de nuevo. Lo que no tiene un nombre de la caché se queda, como la cuenta y los
+  certificados de `std.acme`, y lo dice. Con `--list` no vacía nada: dice qué
+  ocupa cada parte de la caché, de la mayor a la menor, qué es, si cuenta para el
+  límite de los builds y si `clean` la vacía sin `--all`, y lo que los builds
+  suman frente a ese límite.
   Con `--json`, `dir`, `total`, `parts` (`part`, `bytes`, `what`, `counted` y
   `cleaned`), `builds` y `limit`; `tondo mcp` lo ofrece con `list` en `clean`.
 

@@ -2391,8 +2391,8 @@ pub type System = { name: String, release: String, machine: String }
   guardan la configuración del usuario: `$XDG_CONFIG_HOME` si es absoluto, o
   `~/.config`, en Linux, y `~/Library/Application Support` en macOS.
   `cacheDirectory` es donde guardan lo que pueden volver a hacer:
-  `$XDG_CACHE_HOME` o `~/.cache` en Linux, y `~/Library/Caches` en macOS. Son
-  `none` sin `$HOME`.
+  `$XDG_CACHE_HOME` si es absoluto, o `~/.cache`, en Linux, y
+  `~/Library/Caches` en macOS. Son `none` sin `$HOME`.
 - `build` dice de qué se compiló el programa, leído al compilarlo: el nombre
   de su paquete, o el de su archivo sin `.to`; su `version` de `tondo.toml`,
   o `0.0.0`; el commit del repositorio git que lo contiene, si lo hay, y si
