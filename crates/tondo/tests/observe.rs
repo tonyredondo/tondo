@@ -3678,12 +3678,13 @@ fn a_debugger_holds_the_time_of_the_cleanups() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-held");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("held.to"), HELD).unwrap();
+    let errors = common::Errors::of("tondo debug");
     let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["debug", "--json", "held.to"])
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let mut commands = child.stdin.take().unwrap();
@@ -3819,12 +3820,13 @@ fn a_pause_that_stops_no_task_holds_no_time() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-paused");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("paused.to"), PAUSED).unwrap();
+    let errors = common::Errors::of("tondo debug");
     let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["debug", "--json", "paused.to"])
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let mut commands = child.stdin.take().unwrap();
@@ -11559,8 +11561,9 @@ fn a_debugger_keeps_a_replay_whose_c_comes_back() {
     assert_eq!(common::ended(tondo.take(), "tondo run --record").status.code(), Some(130));
     let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"));
     debugger.args(["debug", "--replay", "waits.rec"]).current_dir(&dir).env("TONDO_DUMP", "off");
+    let errors = common::Errors::of("tondo debug");
     let mut debugger =
-        Started::new(debugger.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+        Started::new(debugger.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(errors.file()).spawn().unwrap());
     let (mut asks, mut shows) = (debugger.stdin.take().unwrap(), BufReader::new(debugger.stdout.take().unwrap()));
     let mut shown = String::new();
     let mut until = |wanted: &str| {
@@ -13452,12 +13455,13 @@ fn the_debugger_stops_at_locks_and_recovered_panics_and_cancels_tasks() {
         let long = \"x\".repeat(10000)\n    console.println(\"{long.length()}\")\n    _ = job.wait()\n    \
         console.println(\"ended\")\n}\n";
     std::fs::write(dir.join("events.to"), program).unwrap();
+    let errors = common::Errors::of("tondo debug");
     let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["debug", "--json", "events.to"])
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let line = program.lines().position(|l| l.contains("long.length()")).unwrap() + 1;
@@ -14505,13 +14509,14 @@ fn a_logpoint_reads_a_running_release_build() {
     assert!(read.contains("orders.to:8 in charge"), "{read}");
     // A breakpoint of one task, in a build that has none: where it is, and it
     // waits for Enter while the program answers.
+    let errors = common::Errors::of("tondo logpoint");
     let mut stopping = common::command(tondo_bin)
         .arg("logpoint")
         .arg(&pid)
         .args(["orders.to:8", "{order.id}", "--stop", "60"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let mut said = BufReader::new(stopping.stdout.take().unwrap());
@@ -15109,12 +15114,13 @@ fn a_call_in_a_replay_changes_nothing() {
         .output()
         .unwrap();
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let errors = common::Errors::of("tondo debug");
     let mut child = common::command(tondo_bin)
         .args(["debug", "--json", "--replay", "recording"])
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let line = program.lines().position(|l| l.contains("end {cell")).unwrap() + 1;
@@ -15153,6 +15159,7 @@ fn a_call_in_the_replay_of_a_test_changes_nothing() {
     let ran = common::command(tondo_bin).args(["test", "--record", "recordings"]).current_dir(&dir).output().unwrap();
     assert!(!ran.status.success());
     let recording = std::fs::read_dir(dir.join("recordings")).unwrap().next().unwrap().unwrap().path();
+    let errors = common::Errors::of("tondo debug");
     let mut child = common::command(tondo_bin)
         .arg("debug")
         .arg("--json")
@@ -15161,7 +15168,7 @@ fn a_call_in_the_replay_of_a_test_changes_nothing() {
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let script = "break src/main_test.to:4\ncontinue\ncall doubled(value) + 1\nprint result\nquit\n";
@@ -15293,12 +15300,13 @@ fn what_is_secret_stays_out_of_dumps_and_the_debugger() {
         assert!(String::from_utf8_lossy(&read.stderr).contains("TONDO_DUMP_VALUES=off"), "{read:?}");
     }
     // The debugger shows the same, and a part cannot be opened.
+    let errors = common::Errors::of("tondo debug");
     let mut child = common::command(tondo)
         .args(["debug", "secret.to"])
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let line = program.lines().position(|l| l.contains("panic(")).unwrap() + 1;
@@ -15812,13 +15820,14 @@ fn a_dump_says_who_waits_for_whom() {
     assert_eq!((cycle.len(), &cycle[0]["task"], &cycle[1]["task"]), (2, &json!(1), &json!(2)), "{why}");
     // The debugger shows the same of a program that stands still.
     let (mut child, input) = standing(Path::new("off"));
+    let errors = common::Errors::of("tondo debug");
     let mut debugger = Started::new(
         common::command(tondo_bin)
             .args(["debug", &child.id().to_string()])
             .current_dir(&dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(errors.file())
             .spawn()
             .unwrap(),
     );
@@ -16697,12 +16706,13 @@ fn a_debugger_ended_by_a_signal_ends_its_program() {
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     // By its bare name, which is in this directory and not on PATH.
     for signal in [libc::SIGTERM, libc::SIGHUP] {
+        let errors = common::Errors::of("tondo debug");
         let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"))
             .args(["debug", "endless"])
             .current_dir(&dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(errors.file())
             .spawn()
             .unwrap();
         let program = until("the debugged program", || children(debugger.id()).first().copied());
@@ -16854,12 +16864,13 @@ fn a_held_task_goes_on_when_its_tool_ends() {
     soon("a line of the program", || lines() > 0);
     let pid = running.id().to_string();
     // It serves the tools from before `main`, which printed its line.
+    let errors = common::Errors::of("tondo logpoint");
     let mut tool = common::command(tondo)
         .args(["logpoint", &pid, "endless.to:9", "{round}", "--stop", "60"])
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let mut said = BufReader::new(tool.stdout.take().unwrap());
@@ -17511,12 +17522,13 @@ fn a_replay_ended_by_a_signal_ends_its_copies() {
     let ran = record_its_end(&dir, "crash", "crashes.to");
     assert!(!ran.status.success());
     let held = &ran.held;
+    let errors = common::Errors::of("tondo debug");
     let mut debugger = common::command(tondo)
         .args(["debug", "--replay", "crash"])
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     std::io::Write::write_all(debugger.stdin.as_mut().unwrap(), b"continue\nback\n").unwrap();
@@ -17786,12 +17798,13 @@ fn main() {
     assert!(told.contains(r#""above": true"#) && !told.contains(r#""causes": null"#), "{told:.4000}");
     // What a pattern binds on the last line has its value there, and no line before gave it.
     assert!(whole("  got = 60".into()) && !report.contains("where `got`"), "{:.4000}", report);
+    let errors = common::Errors::of("tondo debug");
     let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["debug", "--json", "--replay", "held"])
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let line = source.lines().position(|l| l.contains("panic(")).unwrap() + 1;
@@ -17851,12 +17864,13 @@ fn main() {
 }
 ";
     std::fs::write(dir.join("told.to"), source).unwrap();
+    let errors = common::Errors::of("tondo debug");
     let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["debug", "--json", "told.to"])
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let line = |text: &str| source.lines().position(|l| l.contains(text)).unwrap() + 1;
@@ -20492,12 +20506,13 @@ fn a_call_answers_at_a_checkpoint_a_replay_kept() {
     let recorded =
         common::command(tondo_bin).args(["run", "--record", "run", "kept.to"]).current_dir(&dir).output().unwrap();
     assert!(recorded.status.success());
+    let errors = common::Errors::of("tondo debug");
     let mut child = common::command(tondo_bin)
         .args(["debug", "--json", "--replay", "run"])
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let mut commands = child.stdin.take().unwrap();

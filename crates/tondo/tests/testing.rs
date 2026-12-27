@@ -3359,12 +3359,13 @@ test firstArrivesFirst {
     let debug = stdout.lines().find_map(|line| line.strip_prefix("debug it in that order: tondo ")).expect(&stdout);
     let mut args: Vec<&str> = debug.split(' ').collect();
     args.insert(1, "--json");
+    let errors = common::Errors::of("tondo debug");
     let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(&args)
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"continue\ncontinue\n").unwrap();
@@ -3542,12 +3543,13 @@ fn records_again_what_a_debugger_replays() {
         assert!(status == 1 && stdout.contains(&format!("tondo debug --replay {recording}")), "{stdout}{stderr}");
     };
     record();
+    let errors = common::Errors::of("tondo debug");
     let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["debug", "--replay", recording])
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let mut waits = String::new();
@@ -4094,12 +4096,13 @@ fn watches_and_runs_what_a_change_affects() {
         "import app.shapes\n\ntest usesShapes {\n    assert(shapes.sides() == 3)\n}\n",
     )
     .unwrap();
+    let errors = common::Errors::of("tondo test --watch");
     let mut child = common::Group::start(
         common::command(env!("CARGO_BIN_EXE_tondo"))
             .args(["test", "--watch", "--test-format", "events"])
             .current_dir(&dir)
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null()),
+            .stderr(errors.file()),
     );
     let (sender, lines) = std::sync::mpsc::channel();
     let stdout = child.child.stdout.take().unwrap();
@@ -6563,21 +6566,22 @@ test allAtOnce {
 ";
 
 /// What `tondo` says and its status, and the most memory that it, or a
-/// process it waited for, had, in MiB.
+/// process it waited for, had, in MiB; and its errors, to show if the caller fails.
 #[cfg(target_os = "linux")]
 #[expect(clippy::zombie_processes, reason = "`wait4` waits for it")]
-fn tondo_measured(dir: &Path, args: &[&str]) -> (String, i32, i64) {
+fn tondo_measured(dir: &Path, args: &[&str]) -> (String, i32, i64, common::Errors) {
     let said = dir.join("said.txt");
+    let errors = common::Errors::of("tondo test");
     let child = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(args)
         .current_dir(dir)
         .stdout(std::fs::File::create(&said).unwrap())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let (mut status, mut used) = (0, unsafe { std::mem::zeroed::<libc::rusage>() });
     assert_eq!(unsafe { libc::wait4(child.id() as i32, &mut status, 0, &mut used) }, child.id() as i32);
-    (std::fs::read_to_string(said).unwrap(), libc::WEXITSTATUS(status), used.ru_maxrss / 1024)
+    (std::fs::read_to_string(said).unwrap(), libc::WEXITSTATUS(status), used.ru_maxrss / 1024, errors)
 }
 
 /// The orders found in a long run are kept by where they part from it, and no
@@ -6587,7 +6591,7 @@ fn tondo_measured(dir: &Path, args: &[&str]) -> (String, i32, i64) {
 #[test]
 fn the_orders_of_a_long_test_take_little_memory() {
     let dir = project("order-memory", &format!("{ADDS}\ntest long {{\n    adds(5000)\n}}\n"));
-    let (said, status, most) = tondo_measured(&dir, &["test", "--schedules", "all:10"]);
+    let (said, status, most, _errors) = tondo_measured(&dir, &["test", "--schedules", "all:10"]);
     assert_eq!(status, 0, "{said}");
     assert!(said.contains("long: 10 orders, not all of them: `--schedules all:<n>` tries more"), "{said}");
     assert!(most < 500, "{most} MiB");
@@ -6600,7 +6604,7 @@ fn the_orders_of_a_long_test_take_little_memory() {
 fn an_order_with_more_steps_than_a_run_may_say_is_told_of() {
     let ends = "test ends {\n    adds(400_000)\n}\n\ntest fails {\n    adds(400_000)\n    assert(1 > 2)\n}\n";
     let dir = project("order-endless", &format!("{ADDS}\n{ends}"));
-    let (said, status, most) = tondo_measured(&dir, &["test", "--schedules", "all:1"]);
+    let (said, status, most, _errors) = tondo_measured(&dir, &["test", "--schedules", "all:1"]);
     assert_eq!(status, 1, "{said}");
     assert!(said.contains("ends: 1 order, not all of them: one did more than a run may say"), "{said}");
     assert!(said.contains("fails: failed in order 1\n"), "{said}");

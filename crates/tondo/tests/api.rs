@@ -1027,12 +1027,13 @@ fn a_signal_leaves_no_worktree() {
     write(lib.join("src/options/options.to"), "import std.http\n\npub fn go(request: http.Request): Int {\n    1\n}\n");
     commit(&lib);
     for signal in [libc::SIGINT, libc::SIGTERM] {
+        let errors = common::Errors::of("tondo api");
         let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
             .args(["api", "--diff", "HEAD"])
             .current_dir(&lib)
             .env("TMPDIR", &temporary)
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(errors.file())
             .spawn()
             .unwrap();
         // Git has written the project there: the comparison goes on.

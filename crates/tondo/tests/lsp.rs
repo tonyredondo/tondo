@@ -36,6 +36,8 @@ struct Editor {
     tests: Vec<Value>,
     /// Each publication of diagnostics: the file, its version, what it said.
     versions: Vec<(String, u64, Value)>,
+    /// What the server says on its standard error, for a test that fails.
+    _errors: common::Errors,
 }
 
 impl Editor {
@@ -58,18 +60,27 @@ impl Editor {
     }
 
     fn launch_with(mut capabilities: Value, options: Value, folders: Value, trace: &str) -> Editor {
+        let errors = common::Errors::of("tondo lsp");
         let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
             .arg("lsp")
             .env("TONDO_TEST_LSP_PANIC", "1")
-            .stderr(Stdio::null())
+            .stderr(errors.file())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
-        let mut editor =
-            Editor { child, input, output, next: 0, diagnostics: Vec::new(), tests: Vec::new(), versions: Vec::new() };
+        let mut editor = Editor {
+            child,
+            input,
+            output,
+            _errors: errors,
+            next: 0,
+            diagnostics: Vec::new(),
+            tests: Vec::new(),
+            versions: Vec::new(),
+        };
         capabilities["general"] = json!({ "positionEncodings": ["utf-8"] });
         let initialized = editor.request(
             "initialize",
@@ -2658,11 +2669,12 @@ fn an_accepted_warning_is_a_hint() {
 /// with no `shutdown` before it says so in its status.
 #[test]
 fn it_keeps_to_the_start_and_the_end_of_a_session() {
+    let errors = common::Errors::of("tondo lsp");
     let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
         .arg("lsp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(errors.file())
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();

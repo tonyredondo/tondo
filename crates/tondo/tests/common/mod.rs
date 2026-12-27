@@ -198,6 +198,42 @@ impl Drop for Started {
     }
 }
 
+/// What a program that a test starts writes to its standard error, shown
+/// only if the test fails. It goes to a file with no name, as a pipe that the
+/// test does not read could fill and stop the program. Made before the
+/// program, it is dropped after it, with all that the program said.
+pub struct Errors(&'static str, std::fs::File);
+
+impl Errors {
+    pub fn of(program: &'static str) -> Errors {
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("errors-{}-{made}", std::process::id()));
+        let file = std::fs::File::options().read(true).append(true).create_new(true).open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        Errors(program, file)
+    }
+
+    pub fn file(&self) -> std::process::Stdio {
+        self.1.try_clone().unwrap().into()
+    }
+
+    fn said(&self) -> String {
+        let (mut file, mut said) = (&self.1, Vec::new());
+        std::io::Seek::rewind(&mut file).unwrap();
+        std::io::Read::read_to_end(&mut file, &mut said).unwrap();
+        String::from_utf8_lossy(&said).into_owned()
+    }
+}
+
+impl Drop for Errors {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("`{}` said on its standard error: {:?}", self.0, self.said());
+        }
+    }
+}
+
 /// A program a test started in a process group of its own, with what it
 /// starts, as `tondo run --watch` and the program it runs as its child.
 /// Dropped, as when an assertion fails or an answer never comes, it ends
