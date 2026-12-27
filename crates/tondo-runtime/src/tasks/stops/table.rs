@@ -332,11 +332,12 @@ fn ends_wait(task: &Task, index: usize) {
 }
 
 /// The other thread: it brings each reason once the task waits, and ends the
-/// waits that it did not. The first `Brings` with no task ends it.
+/// waits that it did not. The first `Brings` with no task ends it. Who waits here for
+/// another thread gives it the processor, as there may be one for them all.
 fn brings() {
     loop {
         let Some(brings) = BRINGS.lock().unwrap().take() else {
-            std::hint::spin_loop();
+            std::thread::yield_now();
             continue;
         };
         if brings.task == 0 {
@@ -344,7 +345,7 @@ fn brings() {
         }
         let task = unsafe { &*(brings.task as *const Task) };
         while !waits(task) && !OVER.load(Ordering::SeqCst) {
-            std::hint::spin_loop();
+            std::thread::yield_now();
         }
         if !OVER.load(Ordering::SeqCst) {
             brings.bring();
@@ -377,7 +378,7 @@ unsafe extern "C" fn job(_: *mut u8) {
                 None => return,
             }
         }
-        std::hint::spin_loop();
+        std::thread::yield_now();
     }
 }
 
@@ -458,7 +459,7 @@ fn today(case: &Case) -> (Goes, Goes, Option<Goes>) {
         let fired = wait.block();
         OVER.store(true, Ordering::SeqCst);
         while !DONE.load(Ordering::SeqCst) {
-            std::hint::spin_loop();
+            std::thread::yield_now();
         }
         nothing = fired == CANCELLED;
         if nothing {
