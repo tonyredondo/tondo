@@ -20,7 +20,9 @@ fn main() {
   panic in it ends the program, as it cannot go through C's frames: a
   callback that may panic has its own `recover`, and gives C an answer. A
   cancel of its task, or a `within` around the call of C whose time is over,
-  waits until C returns: the callback goes on, and its waits too.
+  waits until C returns: the callback goes on, and its waits too. One that may
+  take long asks `tasks.cancelled()`, which says so there as well, or gives its
+  wait a `within`: whoever cancels its task waits for it.
 - `[native] libraries = ["sqlite3"]` in `tondo.toml`, or `--link`, links a
   library. `tondo bind header.h` writes the `extern` declarations of a
   header for you.
