@@ -220,29 +220,69 @@ fn remove_from_script(script: &Path, alias: &str) -> Result<(), String> {
     crate::deps::resolve(script, None).map(|_| ())
 }
 
-/// Empties the cache of builds, and with `all` the dependencies fetched
-/// too: what it took, in bytes.
-pub fn clean(all: bool) -> Result<u64, String> {
-    let cache = crate::driver::cache_dir();
-    let mut freed = 0;
-    let Ok(entries) = std::fs::read_dir(&cache) else { return Ok(0) };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !all && (name == "deps" || name == "git") {
+/// What `clean` took from the cache, in bytes, and what it left as it has no name
+/// that the cache gives, by its path in it.
+#[derive(Default)]
+pub struct Cleaned {
+    pub freed: u64,
+    pub left: Vec<String>,
+}
+
+/// Empties the cache of builds, and with `all` the dependencies fetched too.
+pub fn clean(all: bool) -> Result<Cleaned, String> {
+    let mut cleaned = Cleaned::default();
+    empty(&crate::driver::cache_dir(), &[], all, &mut cleaned)?;
+    cleaned.left.sort();
+    Ok(cleaned)
+}
+
+/// `clean` in `dir`, whose path in the cache is `inside`.
+fn empty(dir: &Path, inside: &[&str], all: bool, cleaned: &mut Cleaned) -> Result<(), String> {
+    use crate::driver::Named;
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (name, path) = (entry.file_name().to_string_lossy().into_owned(), entry.path());
+        let place: Vec<&str> = inside.iter().copied().chain([name.as_str()]).collect();
+        if !all && matches!(*place, ["deps" | "git"]) {
             continue;
         }
-        let path = entry.path();
-        freed += size(&path);
-        let removed = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-        removed.map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+        let own = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        match crate::driver::named(&place) {
+            Named::Part if own => {
+                empty(&path, &place, all, cleaned)?;
+                let _ = std::fs::remove_dir(&path);
+            }
+            Named::Entry => {
+                cleaned.freed += size(&path);
+                let removed = if own { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+                removed.map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+            }
+            _ => cleaned.left.push(place.join("/")),
+        }
     }
-    Ok(freed)
+    Ok(())
+}
+
+/// What `clean` did, for a person.
+pub fn cleaned_text(cleaned: &Cleaned) -> String {
+    const SHOWN: usize = 5;
+    let mut out = format!("freed {:.1} MB of the cache\n", cleaned.freed as f64 / 1e6);
+    if !cleaned.left.is_empty() {
+        let shown = cleaned.left.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+        let more = match cleaned.left.len().saturating_sub(SHOWN) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let dir = crate::driver::cache_dir();
+        out.push_str(&format!("left in {} what is not of the cache of builds: {shown}{more}\n", dir.display()));
+    }
+    out
 }
 
 /// What each part of the cache holds, without emptying it: its name,
 /// bytes, what it is, whether it counts toward the limit on the builds, and
 /// whether `clean` empties it without `--all`; the largest first.
 pub fn listed() -> serde_json::Value {
+    use crate::driver::Named;
     let cache = crate::driver::cache_dir();
     let what = |name: &str| match name {
         "run" => "builds of programs",
@@ -258,6 +298,8 @@ pub fn listed() -> serde_json::Value {
         "live" => "live builds",
         "plugins" => "built plugins",
         "sources" => "files of builds, from their repositories",
+        "series" => "measures of a series of commits",
+        "acme" => "accounts and certificates of std.acme",
         name if name.starts_with("std-") => "the standard library's sources",
         _ => "",
     };
@@ -277,7 +319,7 @@ pub fn listed() -> serde_json::Value {
         .map(|(name, bytes)| {
             serde_json::json!({
                 "part": name, "bytes": bytes, "what": what(name), "counted": counted(name),
-                "cleaned": !matches!(name.as_str(), "deps" | "git"),
+                "cleaned": crate::driver::named(&[name]) != Named::Other && !matches!(name.as_str(), "deps" | "git"),
             })
         })
         .collect();
@@ -296,7 +338,8 @@ pub fn listed_text(listed: &serde_json::Value) -> String {
         let what = part["what"].as_str().unwrap_or_default();
         let note = match (part["counted"] == true, part["cleaned"] == true) {
             (true, _) => ", toward the limit",
-            (false, false) => ", emptied only with --all",
+            (false, false) if matches!(name, "deps" | "git") => ", emptied only with --all",
+            (false, false) => ", left by `clean`",
             _ => "",
         };
         let said = format!("{what}{note}");

@@ -95,11 +95,10 @@ pub fn build_entry(kind: &str, owner: &[&[u8]], key: &str) -> PathBuf {
 /// Lets go of the builds of a program but the last, and but those in use.
 fn forget_older(builds: &Path) {
     const KEPT: usize = 1;
-    let mut older: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(builds)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| Some((e.metadata().and_then(|m| m.modified()).ok()?, e.path())))
+    let program = builds.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let mut older: Vec<(std::time::SystemTime, PathBuf)> = directories(builds)
+        .filter(|(build, _)| named(&["run", program, build]) == Named::Entry)
+        .filter_map(|(_, path)| Some((std::fs::metadata(&path).and_then(|m| m.modified()).ok()?, path)))
         .collect();
     older.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     for (_, path) in older.into_iter().skip(KEPT) {
@@ -156,15 +155,15 @@ fn remove_unused(entry: &Path) -> bool {
 /// and an entry no one used in 30 days is removed, looking at most once a
 /// day.
 pub fn cache_entry(kind: &str, key: &str) -> PathBuf {
-    let dir = cache_dir().join(kind);
-    let entry = dir.join(key);
+    let cache = cache_dir();
+    let entry = cache.join(kind).join(key);
     let now = std::time::SystemTime::now();
     if let Ok(file) = std::fs::File::open(&entry) {
         let _ = file.set_modified(now);
     }
-    sweep(&dir, now, matches!(kind, "run" | "test"));
+    sweep(&cache, kind, now);
     if matches!(kind, "run" | "test" | "meta") {
-        bound(&cache_dir(), now, cache_limit());
+        bound(&cache, now, cache_limit());
     }
     entry
 }
@@ -214,19 +213,21 @@ fn bound(cache: &Path, now: std::time::SystemTime, limit: u64) {
             Err(_) => 0,
         }
     }
-    let children = |dir: &Path| -> Vec<PathBuf> {
-        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
-        entries.filter(|path| path.is_dir()).collect()
-    };
     // Each build, when it was last used, and its bytes: those of `run/`
     // and `test/` a level down, in their program's directory.
     let mut builds: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
     for kind in ["run", "test", "meta"] {
-        let dir = cache.join(kind);
-        let entries = match kind {
-            "meta" => children(&dir),
-            _ => children(&dir).iter().flat_map(|program| children(program)).collect(),
-        };
+        let mut entries: Vec<PathBuf> = Vec::new();
+        for (name, path) in directories(&cache.join(kind)) {
+            match named(&[kind, &name]) {
+                Named::Part => {
+                    let builds = directories(&path).filter(|(build, _)| named(&[kind, &name, build]) == Named::Entry);
+                    entries.extend(builds.map(|(_, path)| path));
+                }
+                Named::Entry => entries.push(path),
+                Named::Other => {}
+            }
+        }
         for entry in entries {
             let used = std::fs::metadata(&entry).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
             builds.push((used, size(&entry), entry));
@@ -248,44 +249,38 @@ fn bound(cache: &Path, now: std::time::SystemTime, limit: u64) {
     }
 }
 
-/// Removes the entries of `dir` no one used in 30 days, at most once a
-/// day; with `programs`, those in each program's directory, the
-/// directories left empty, and the entries of the layout before them,
+/// Removes the entries of the part `kind` of `cache` no one used in 30 days, at
+/// most once a day; of `run/` and `test/`, those in each program's directory,
+/// the directories left empty, and the entries of the layout before them,
 /// `<program>-<key>`, which nothing looks up any more.
-fn sweep(dir: &Path, now: std::time::SystemTime, programs: bool) {
+fn sweep(cache: &Path, kind: &str, now: std::time::SystemTime) {
     const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
     // A time after `now`, as one this sweep just wrote, is no age.
     let age = |path: &Path| {
         let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
         Some(now.duration_since(modified).unwrap_or_default())
     };
-    let stamp = dir.join(".swept");
+    let stamp = cache.join(kind).join(".swept");
     if age(&stamp).is_some_and(|age| age < DAY) || std::fs::write(&stamp, b"").is_err() {
         return;
     }
-    let old = |path: &Path| path.is_dir() && age(path).is_some_and(|age| age > 30 * DAY);
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if !programs {
-            if old(&path) {
+    let old = |path: &Path| age(path).is_some_and(|age| age > 30 * DAY);
+    for (name, path) in directories(&cache.join(kind)) {
+        match named(&[kind, &name]) {
+            Named::Part => {
+                for (build, path) in directories(&path) {
+                    if named(&[kind, &name, &build]) == Named::Entry && old(&path) {
+                        remove_unused(&path);
+                    }
+                }
+                // Empty, it goes; one a build just made a place in stays.
+                let _ = std::fs::remove_dir(&path);
+            }
+            Named::Entry if old(&path) || matches!(kind, "run" | "test") => {
                 let _ = std::fs::remove_dir_all(&path);
             }
-            continue;
+            _ => {}
         }
-        if !path.is_dir() {
-            continue;
-        }
-        if entry.file_name().to_str().is_some_and(|name| name.contains('-')) {
-            let _ = std::fs::remove_dir_all(&path);
-            continue;
-        }
-        for build in std::fs::read_dir(&path).into_iter().flatten().flatten() {
-            if old(&build.path()) {
-                remove_unused(&build.path());
-            }
-        }
-        // Empty, it goes; one a build just made a place in stays.
-        let _ = std::fs::remove_dir(&path);
     }
 }
 
@@ -3725,12 +3720,96 @@ pub fn pack(dir: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// The user's cache: `tondo` in what `XDG_CACHE_HOME` says, or `~/.cache`. A
+/// variable that gives no whole path says nothing, as XDG has it: taken as it
+/// is, the cache would be the directory `tondo` of wherever the command runs,
+/// as a project of that name, and what is old in it would go.
 pub fn cache_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("tondo")
+    let said = |name| std::env::var_os(name).map(PathBuf::from);
+    let places = [said("XDG_CACHE_HOME"), said("HOME").map(|home| home.join(".cache")), Some(std::env::temp_dir())];
+    let base = places.into_iter().flatten().find(|place| place.is_absolute());
+    base.unwrap_or_else(|| PathBuf::from("/tmp")).join("tondo")
+}
+
+/// What a path of the cache is, by its names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Named {
+    /// A directory with entries.
+    Part,
+    /// What goes whole.
+    Entry,
+    /// Not the cache's, but of who put it there.
+    Other,
+}
+
+/// What `path` is, given as its names from the cache's directory. Nothing goes
+/// from that directory, by its age, for its room or with `tondo clean`, but
+/// what has a name that the cache gives, here or in an older version: it may be
+/// shared, or be the user's own by a mistake in `XDG_CACHE_HOME`. What writes in
+/// the cache under another name has it here too.
+pub fn named(path: &[&str]) -> Named {
+    // What follows the `digits` hexadecimal digits that a name begins with.
+    fn after(name: &str, digits: usize) -> Option<&str> {
+        let (hash, rest) = name.split_at_checked(digits)?;
+        let hash = hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        (hash && !rest.starts_with(|c: char| c.is_alphanumeric())).then_some(rest)
+    }
+    let hash = |name: &str| after(name, 16) == Some("");
+    let commit = |name: &str| [40, 64].iter().any(|digits| after(name, *digits) == Some(""));
+    let numbered = |name: &str, before: &str| {
+        name.strip_prefix(before).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    // An archive of a runtime, its index, and either being written.
+    let archive = |name: &str| {
+        let kinds = ["libtondo_runtime", "libtondo_allocator", "libunwind", "libc", "rcrt1"];
+        let rest = kinds.iter().find_map(|kind| name.strip_prefix(kind));
+        let rest = rest.map(|rest| rest.strip_prefix("-static").unwrap_or(rest));
+        rest.and_then(|rest| rest.strip_prefix('-')).is_some_and(|rest| after(rest, 16).is_some())
+    };
+    let entry = match *path {
+        [
+            "run" | "test" | "meta" | "revision" | "compiler" | "runtime" | "runtime-builds" | "deps" | "git" | "dumps"
+            | "live" | "plugins" | "sources" | "series",
+        ] => return Named::Part,
+        ["run" | "test", program] if hash(program) => return Named::Part,
+        // Before each program had a directory.
+        ["run" | "test", build] if build.contains('-') => {
+            after(build, 16).and_then(|key| key.strip_prefix('-')).is_some_and(hash)
+        }
+        [".bounded" | "compiler-target"] | ["run" | "test" | "meta" | "revision" | "compiler", ".swept"] => true,
+        [name] => numbered(name, "std-") || numbered(name, "compiler-baseline-"),
+        ["run" | "test", program, build] => hash(program) && hash(build),
+        ["meta" | "git", name] => hash(name),
+        ["revision" | "compiler", name] => commit(name),
+        ["runtime", name] => archive(name) || numbered(name, "object-"),
+        ["runtime-builds", name] => name.contains("runtime"),
+        ["deps", name] => {
+            let of = |kind| name.strip_prefix(kind).is_some_and(commit);
+            of("git-") || of("sha256-") || numbered(name, ".partial-")
+        }
+        ["dumps", name] => name
+            .strip_suffix(".dump.json")
+            .and_then(|name| name.rsplit_once('-'))
+            .is_some_and(|(_, process)| !process.is_empty() && process.bytes().all(|b| b.is_ascii_digit())),
+        ["live", name] => {
+            after(name.strip_prefix("runtime-").unwrap_or(name), 16).is_some_and(|rest| !rest.is_empty())
+                || numbered(name, "patch-")
+        }
+        ["plugins", name] => matches!(name, "tondo_gdb.py" | "tondo_lldb.py"),
+        ["sources", name] => after(name, 64) == Some(""),
+        ["series", name] => after(name, 64).is_some_and(|rest| !rest.is_empty()) || numbered(name, "whole-"),
+        _ => false,
+    };
+    if entry { Named::Entry } else { Named::Other }
+}
+
+/// The directories in `dir`, by their names, and no link to one; none where `dir`
+/// is a link itself.
+fn directories(dir: &Path) -> impl Iterator<Item = (String, PathBuf)> {
+    let there = std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir());
+    let entries = there.then(|| std::fs::read_dir(dir)).into_iter().flatten().flatten().flatten();
+    let own = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+    own.filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
 }
 
 /// FNV-1a over the given parts, as hex. Identifies cache entries only.
@@ -4272,33 +4351,145 @@ mod tests {
         assert_eq!(diff.len(), 12_001);
     }
 
+    /// A name that the cache gives an entry, `n` telling it from others.
+    fn hash(n: u32) -> String {
+        format!("{n:016x}")
+    }
+
     #[test]
     fn sweeps_entries_unused_for_30_days() {
-        let dir = std::env::temp_dir().join(format!("tondo-sweep-{}", std::process::id()));
+        let cache = std::env::temp_dir().join(format!("tondo-sweep-{}", std::process::id()));
         let now = SystemTime::now();
-        for (name, days) in [("old", 31), ("recent", 29)] {
-            std::fs::create_dir_all(dir.join(name)).unwrap();
-            let file = std::fs::File::open(dir.join(name)).unwrap();
-            file.set_modified(now - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
-        }
-        super::sweep(&dir, now, false);
-        assert!(!dir.join("old").exists() && dir.join("recent").exists());
+        let entry = |name: &str, days: u64| {
+            let path = cache.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::File::open(&path).unwrap().set_modified(now - Duration::from_secs(days * 86400)).unwrap();
+            path
+        };
+        let [old, recent] = [(1, 31), (2, 29)].map(|(n, days)| entry(&format!("meta/{}", hash(n)), days));
+        let notes = entry("meta/notes", 31);
+        super::sweep(&cache, "meta", now);
+        assert!(!old.exists() && recent.exists() && notes.exists());
         // Once a day at most.
-        std::fs::File::open(dir.join("recent")).unwrap().set_modified(now - Duration::from_secs(40 * 86400)).unwrap();
-        super::sweep(&dir, now, false);
-        assert!(dir.join("recent").exists());
+        std::fs::File::open(&recent).unwrap().set_modified(now - Duration::from_secs(40 * 86400)).unwrap();
+        super::sweep(&cache, "meta", now);
+        assert!(recent.exists());
         // By programs: their old builds, the directories left empty and the
-        // entries of the layout before them.
-        let programs = dir.join("programs");
-        for (name, days) in [("a/old", 31), ("a/recent", 1), ("b/old", 31), ("c0-d1", 1)] {
-            std::fs::create_dir_all(programs.join(name)).unwrap();
-            let file = std::fs::File::open(programs.join(name)).unwrap();
-            file.set_modified(now - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
+        // entries of the layout before them, and nothing of another name.
+        let ours = [(1, 1, 31), (1, 2, 1), (2, 1, 31)];
+        let [old, recent, alone] =
+            ours.map(|(program, key, days)| entry(&format!("run/{}/{}", hash(program), hash(key)), days));
+        let before = entry(&format!("run/{}-{}", hash(3), hash(4)), 1);
+        let others = ["run/a/old", "run/c0-d1", &format!("run/{}/old", hash(1)), &format!("run/{}-old", hash(1))]
+            .map(|name| entry(name, 31));
+        // Nor what a link leads to.
+        let elsewhere = entry(&format!("elsewhere/{}", hash(5)), 31);
+        std::os::unix::fs::symlink(cache.join("elsewhere"), cache.join("run").join(hash(6))).unwrap();
+        std::os::unix::fs::symlink(cache.join("elsewhere"), cache.join("test")).unwrap();
+        super::sweep(&cache, "test", now);
+        super::sweep(&cache, "run", now);
+        assert!(!old.exists() && recent.exists() && !alone.parent().unwrap().exists() && !before.exists());
+        assert!(others.iter().all(|path| path.exists()) && elsewhere.exists());
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    /// Each part of the cache is in `named`, by the sources that write there,
+    /// with the names of what they write, and std.acme's directory is not.
+    #[test]
+    fn the_cache_knows_the_names_it_gives() {
+        use super::{Named, named};
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        let mut dirs = vec![source.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() { dirs.push(path) } else { files.push(path) }
+            }
         }
-        super::sweep(&programs, now, true);
-        assert!(!programs.join("a/old").exists() && programs.join("a/recent").exists());
-        assert!(!programs.join("b").exists() && !programs.join("c0-d1").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
+        // What is written right after one of these is a name in the cache's
+        // directory, up to the end of the text or its first value.
+        let writers = ["cache_dir().join(", "cache_entry(", "build_entry(", " cache(", "cache.join("];
+        let mut parts = std::collections::BTreeSet::new();
+        for file in files.iter().filter(|file| file.extension().is_some_and(|e| e == "rs")) {
+            let text = std::fs::read_to_string(file).unwrap();
+            let text = text.split("#[cfg(test)]\nmod ").next().unwrap();
+            for writer in writers {
+                for (at, _) in text.match_indices(writer) {
+                    let given = text[at + writer.len()..].trim_start().trim_start_matches("format!(");
+                    let Some(given) = given.strip_prefix('"') else { continue };
+                    parts.insert(given.split(['"', '{']).next().unwrap().to_string());
+                }
+            }
+        }
+        assert!(parts.len() > 12 && parts.contains("run") && parts.contains("std-"), "{parts:?}");
+        for part in &parts {
+            let whole = if part.ends_with('-') { format!("{part}0") } else { part.clone() };
+            assert_ne!(
+                named(&[&whole]),
+                Named::Other,
+                "`{part}` is written in the cache, and `named` does not know it"
+            );
+        }
+        let (h, commit) = (hash(7), "0123456789abcdef0123456789abcdef01234567");
+        let sha = format!("{commit}{}", &commit[..24]);
+        let entries = [
+            (".bounded", ""),
+            ("compiler-target", ""),
+            ("std-0.1.0-dev", ""),
+            ("compiler-baseline-12.json", ""),
+            ("meta", &h),
+            ("meta", ".swept"),
+            ("git", &h),
+            ("run", &format!("{h}-{h}")),
+            ("revision", commit),
+            ("compiler", commit),
+            ("deps", &format!("git-{commit}")),
+            ("deps", &format!("sha256-{sha}")),
+            ("deps", ".partial-12"),
+            ("runtime", &format!("libtondo_runtime-{h}.a")),
+            ("runtime", &format!("libtondo_runtime-{h}.a.index")),
+            ("runtime", &format!("libtondo_runtime-{h}.tmp12-0")),
+            ("runtime", &format!("rcrt1-static-{h}.a")),
+            ("runtime", "object-12-0.o"),
+            ("runtime-builds", &format!("x86_64-unknown-linux-gnu.runtime-fast.{h}")),
+            ("runtime-builds", &format!(".x86_64-unknown-linux-gnu.runtime.{h}.lock")),
+            ("dumps", "my-program-12.dump.json"),
+            ("live", &format!("{h}.json")),
+            ("live", &format!("{h}-12-{h}.lock")),
+            ("live", &format!("runtime-{h}-dynamic.txt")),
+            ("live", "patch-12-13.bin"),
+            ("plugins", "tondo_gdb.py"),
+            ("sources", &sha),
+            ("series", &format!("{sha}.json")),
+            ("series", "whole-12.json"),
+        ];
+        for (part, name) in entries {
+            let path = if name.is_empty() { vec![part] } else { vec![part, name] };
+            assert_eq!(named(&path), Named::Entry, "{path:?}");
+        }
+        assert_eq!(named(&["run", &h]), Named::Part);
+        assert_eq!(named(&["test", &h, &h]), Named::Entry);
+        let upper = h.replace('0', "A");
+        let others: [&[&str]; 14] = [
+            &["acme"],
+            &["src"],
+            &["std-notes"],
+            &["run", "suite"],
+            &["run", &format!("{h}-notes")],
+            &["run", &h, "drafts"],
+            &["run", "suite", &h],
+            &["meta", &upper],
+            &["meta", &h[1..]],
+            &["compiler", "src"],
+            &["deps", "git-main"],
+            &["dumps", "notes.dump.json"],
+            &["runtime", "libtondo_runtime.a"],
+            &["live", &h],
+        ];
+        for path in others {
+            assert_eq!(named(path), Named::Other, "{path:?}");
+        }
     }
 
     /// A new build of a program lets go of the older ones but the last, and
@@ -4306,19 +4497,21 @@ mod tests {
     #[test]
     fn keeps_the_builds_in_use() {
         use std::os::unix::fs::PermissionsExt;
-        let program = std::env::temp_dir().join(format!("tondo-held-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tondo-held-{}", std::process::id()));
+        let program = dir.join(hash(0));
+        let [held, old, last] = [1, 2, 3].map(hash);
         let now = SystemTime::now();
-        super::make_entry(&program.join("held")).unwrap();
-        for (name, days) in [("held", 3), ("old", 2), ("last", 1)] {
+        super::make_entry(&program.join(&held)).unwrap();
+        for (name, days) in [(&held, 3), (&old, 2), (&last, 1)] {
             std::fs::create_dir_all(program.join(name)).unwrap();
             let file = std::fs::File::open(program.join(name)).unwrap();
             file.set_modified(now - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
         }
-        let left = || ["held", "old", "last"].map(|name| program.join(name).exists());
+        let left = || [&held, &old, &last].map(|name| program.join(name).exists());
         super::forget_older(&program);
         assert_eq!(left(), [true, false, true]);
         // Another held in its place, it goes as any other.
-        assert!(super::hold(&program.join("last")).is_ok() && super::hold(&program.join("old")).is_err());
+        assert!(super::hold(&program.join(&last)).is_ok() && super::hold(&program.join(&old)).is_err());
         // Not at the first look for sure: a child that another test starts has a
         // copy of what this process has open, the lock too, until it runs its
         // program. The cap only bounds a build that never goes.
@@ -4331,11 +4524,11 @@ mod tests {
         assert_eq!(left(), [false, false, true]);
         // One that it cannot open is said, but to root, who opens any.
         let shut = |mode| std::fs::Permissions::from_mode(mode);
-        std::fs::set_permissions(program.join("last"), shut(0o300)).unwrap();
-        let made = super::make_entry(&program.join("last"));
-        std::fs::set_permissions(program.join("last"), shut(0o700)).unwrap();
+        std::fs::set_permissions(program.join(&last), shut(0o300)).unwrap();
+        let made = super::make_entry(&program.join(&last));
+        std::fs::set_permissions(program.join(&last), shut(0o700)).unwrap();
         assert_eq!(made.is_ok(), unsafe { libc::geteuid() } == 0, "{made:?}");
-        std::fs::remove_dir_all(&program).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Over the limit, the builds no one used for longest go first, those
@@ -4345,19 +4538,21 @@ mod tests {
     fn bounds_the_builds_by_size() {
         let cache = std::env::temp_dir().join(format!("tondo-bound-{}", std::process::id()));
         let now = SystemTime::now();
-        for (name, days) in [("run/p/old", 3), ("run/p/new", 0), ("test/q/mid", 2), ("meta/m", 1)] {
+        let [p, q] = [1, 2].map(hash);
+        let names = [format!("run/{p}/{p}"), format!("run/{p}/{q}"), format!("test/{q}/{p}"), format!("meta/{p}")];
+        for (name, days) in names.iter().map(String::as_str).zip([3, 0, 2, 1]).chain([("run/suite/old", 9)]) {
             std::fs::create_dir_all(cache.join(name)).unwrap();
             std::fs::write(cache.join(name).join("built"), [0u8; 1000]).unwrap();
             let file = std::fs::File::open(cache.join(name)).unwrap();
             file.set_modified(now - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
         }
         super::bound(&cache, now, 2500);
-        let left = ["run/p/old", "run/p/new", "test/q/mid", "meta/m"].map(|name| cache.join(name).exists());
+        let left = names.each_ref().map(|name| cache.join(name).exists());
         assert_eq!(left, [false, true, false, true]);
-        assert!(!cache.join("test/q").exists());
+        assert!(!cache.join("test").join(&q).exists() && cache.join("run/suite/old").exists());
         // Once a day at most.
         super::bound(&cache, now, 0);
-        assert!(cache.join("run/p/new").exists());
+        assert!(cache.join(&names[1]).exists());
         std::fs::remove_dir_all(&cache).unwrap();
         for (given, bytes) in [("40G", 40u64 << 30), ("500M", 500 << 20), ("2048", 2048), ("1 gb", 1 << 30)] {
             unsafe { std::env::set_var("TONDO_CACHE_LIMIT", given) };

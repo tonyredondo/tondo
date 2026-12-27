@@ -4,7 +4,7 @@
 //! it from. In a module of its own, which the tests of `tests/runtimes.rs`
 //! compile too, as nothing tests a build script.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -160,11 +160,17 @@ pub struct Shared(PathBuf);
 const KEPT: usize = 40;
 const UNUSED: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
+/// Where they are, in the user's cache as `tondo` finds it: by a variable that
+/// gives a whole path.
+pub fn users(said: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let set = |name| said(name).map(PathBuf::from).filter(|path| path.is_absolute());
+    let cache = set("XDG_CACHE_HOME").or_else(|| set("HOME").map(|home| home.join(".cache")))?;
+    Some(cache.join("tondo/runtime-builds"))
+}
+
 impl Shared {
     pub fn of_user() -> Option<Shared> {
-        let set = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
-        let cache = set("XDG_CACHE_HOME").or_else(|| set("HOME").map(|home| home.join(".cache")))?;
-        Shared::at(&cache.join("tondo/runtime-builds"))
+        Shared::at(&users(|name| std::env::var_os(name))?)
     }
 
     pub fn at(dir: &Path) -> Option<Shared> {
@@ -234,6 +240,8 @@ impl Shared {
             .into_iter()
             .flatten()
             .flatten()
+            // Nothing that another put there.
+            .filter(|entry| entry.file_name().to_string_lossy().contains("runtime"))
             .filter_map(|entry| {
                 let used = entry.metadata().and_then(|meta| meta.modified()).ok()?;
                 Some((now.duration_since(used).unwrap_or_default(), entry.path()))

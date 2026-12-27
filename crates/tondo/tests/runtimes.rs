@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use runtimes::{ALLOCATOR, LIBRARY, LINK_ARGS, Shared, compiler, configurations, keep, shapes, whole};
+use runtimes::{ALLOCATOR, LIBRARY, LINK_ARGS, Shared, compiler, configurations, keep, shapes, users, whole};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtimes").join(name);
@@ -243,8 +243,8 @@ fn the_shared_runtimes_are_bounded() {
     let place = dir.join("shared");
     let shared = Shared::at(&place).unwrap();
     let own = built(&dir.join("one"), "the runtime");
-    let aside = [".half.12".to_string(), ".old.lock".to_string()];
-    let fresh = ".building.13".to_string();
+    let aside = [".runtime-half.12".to_string(), ".runtime-old.lock".to_string()];
+    let fresh = ".runtime-building.13".to_string();
     let entry = |name: &str, ago| {
         std::fs::create_dir_all(place.join(name)).unwrap();
         age(&place.join(name), ago);
@@ -256,8 +256,10 @@ fn the_shared_runtimes_are_bounded() {
     std::fs::write(place.join(&aside[1]), "").unwrap();
     age(&place.join(&aside[1]), 15 * DAY);
     entry(&fresh, DAY);
+    // Nor does what another put there go, however old.
+    entry("notes", 40 * DAY);
     shared.leave(&own, &[&dir.join("one")]);
-    let mut expected = vec![fresh.clone(), NAME.to_string()];
+    let mut expected = vec![fresh.clone(), NAME.to_string(), "notes".to_string()];
     expected.extend((1..40).map(|unused| format!("runtime-{unused:02}")));
     assert_eq!(names(&place), expected);
 
@@ -265,7 +267,7 @@ fn the_shared_runtimes_are_bounded() {
         age(&place.join(format!("runtime-{unused:02}")), if unused < 4 { 13 * DAY } else { 15 * DAY });
     }
     shared.leave(&own, &[&dir.join("one")]);
-    assert_eq!(names(&place), [&fresh, NAME, "runtime-01", "runtime-02", "runtime-03"]);
+    assert_eq!(names(&place), [&fresh, NAME, "notes", "runtime-01", "runtime-02", "runtime-03"]);
 }
 
 /// In a home that cannot be written, as a container's, each tree builds its
@@ -275,4 +277,18 @@ fn without_a_place_nothing_is_shared() {
     let dir = scratch("nowhere");
     std::fs::write(dir.join("file"), "").unwrap();
     assert!(Shared::at(&dir.join("file/shared")).is_none());
+}
+
+/// Shared in the user's cache, by a variable that gives a whole path: another
+/// would name a directory of each tree's.
+#[test]
+fn the_shared_runtimes_are_in_the_users_cache() {
+    let of = |cache: &str, home: &str| {
+        users(|name| Some(if name == "HOME" { home } else { cache }.into())).map(|path| path.display().to_string())
+    };
+    assert_eq!(of("/caches", "/home/ada").unwrap(), "/caches/tondo/runtime-builds");
+    for cache in ["", "caches"] {
+        assert_eq!(of(cache, "/home/ada").unwrap(), "/home/ada/.cache/tondo/runtime-builds");
+        assert_eq!(of(cache, ""), None);
+    }
 }

@@ -2351,10 +2351,12 @@ fn clean_command(args: &[OsString]) -> Result<ExitCode, String> {
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let freed = tondo::manage::clean(all)?;
+    let cleaned = tondo::manage::clean(all)?;
     match json {
-        true => print_json("clean", true, serde_json::json!({ "freed": freed, "all": all })),
-        false => println!("freed {:.1} MB of the cache", freed as f64 / 1e6),
+        true => {
+            print_json("clean", true, serde_json::json!({ "freed": cleaned.freed, "all": all, "left": cleaned.left }))
+        }
+        false => print!("{}", tondo::manage::cleaned_text(&cleaned)),
     }
     Ok(ExitCode::SUCCESS)
 }

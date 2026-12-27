@@ -22498,3 +22498,38 @@ Refused:
 - **`_exit`**, which would run no handler: the answers to the tools are given in one.
 - **To let the tasks go on until `exit` ends the process**, as it was: the red
   `panic_cleanups_share_their_time` came of it, four times.
+
+## Only what the cache names leaves it, and only a whole path says where it is
+
+`tondo` took an `XDG_CACHE_HOME` that was set and empty as it was, so the cache was the
+directory `tondo` of wherever the command ran. Beside a project of that name, a
+`tondo run` deleted what was 30 days old in its `run/`, `test/`, `meta/`, `revision/`
+and `compiler/`, and `tondo clean` the whole project, with its `.git`. The runtime
+took it so too, for the dumps.
+
+- **A variable that gives no whole path says nothing**, as XDG has it: neither
+  `XDG_CACHE_HOME`, nor `HOME`, nor the temporary directory's, which serves where
+  there is no `HOME`. `tondo`, the runtime and the build of the runtime find the
+  cache alike, as `std.env` did already.
+- **Nothing leaves the cache but by a name that the cache gives**: 16 hexadecimal
+  digits of a program or a build, a commit, `git-<commit>` and the like, those of the
+  versions before too (`<program>-<key>`, `.bounded`). One function has them all
+  (`driver::named`), and the 30 days, the limit and `tondo clean` go by it. A `-` in a
+  name was enough before. A test reads the sources for what writes in the cache and
+  fails for a part that the function does not know.
+- **`tondo clean` says what it left**, in `left` with `--json`: what it does not know,
+  as of a version to come, is not kept for ever with no word. The account and the
+  certificates of `std.acme`, which are beside the builds, stay: they are no builds,
+  and who issues them limits how many it gives.
+- **A link is not followed.** A part of the cache that is a link to another disk is of
+  who made it: the builds there are used, and neither their age, the limit nor `tondo
+  clean` reaches them. Only a program built again lets go of its own older ones there.
+
+An `XDG_CACHE_HOME` that gives a whole path, that of a directory with a project named
+`tondo`, still puts the cache in that project. There the names are the only defence: a
+directory of the user's goes only if it is named as a build is, in a directory named as
+a part of the cache.
+
+Refused: a mark that the cache writes in its directory when it makes it. No cache there
+is today has one, nor would one that a program's dump makes first, so the names have to
+be enough without it; with it, the mark could only let more go.

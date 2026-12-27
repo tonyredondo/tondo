@@ -226,12 +226,30 @@ impl Config {
             meta_memory: text("TONDO_META_MEMORY"),
             meta_request: os("TONDO_META_REQUEST"),
             meta_response: os("TONDO_META_RESPONSE"),
-            cache: os("XDG_CACHE_HOME")
-                .map(PathBuf::from)
-                .or_else(|| os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-                .unwrap_or_else(std::env::temp_dir),
+            cache: cache_home(os("XDG_CACHE_HOME"), os("HOME"), std::env::temp_dir()),
             in_pod: os("KUBERNETES_SERVICE_HOST").is_some(),
         }
+    }
+}
+
+/// Where the user's caches are, as `tondo` finds it (`driver::cache_dir`): by a
+/// variable that gives a whole path, as another names a directory of wherever
+/// the program runs.
+fn cache_home(said: Option<OsString>, home: Option<OsString>, temporary: PathBuf) -> PathBuf {
+    let places = [said.map(PathBuf::from), home.map(|home| PathBuf::from(home).join(".cache")), Some(temporary)];
+    places.into_iter().flatten().find(|place| place.is_absolute()).unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+#[test]
+fn the_cache_is_where_a_whole_path_says() {
+    let found = |said: &str, home: &str, temporary: &str| {
+        cache_home(Some(said.into()), Some(home.into()), temporary.into()).display().to_string()
+    };
+    assert_eq!(found("/caches", "/home/ada", "/var/tmp"), "/caches");
+    for said in ["", "caches", "./caches"] {
+        assert_eq!(found(said, "/home/ada", "/var/tmp"), "/home/ada/.cache");
+        assert_eq!(found(said, "", "/var/tmp"), "/var/tmp");
+        assert_eq!(found(said, "home", ""), "/tmp");
     }
 }
 

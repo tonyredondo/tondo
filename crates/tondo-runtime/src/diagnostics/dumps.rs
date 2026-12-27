@@ -807,7 +807,12 @@ pub(super) fn prune_dumps(dir: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut dumps: Vec<(std::time::SystemTime, PathBuf)> = entries
         .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".dump.json"))
+        .filter(|entry| {
+            // As `leave` names one, after its program and its process.
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let process = name.strip_suffix(".dump.json").and_then(|name| name.rsplit_once('-'));
+            process.is_some_and(|(_, id)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        })
         .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
         .collect();
     dumps.sort();
