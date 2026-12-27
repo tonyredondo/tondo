@@ -24350,8 +24350,8 @@ those checks refuse six.
 many counts the frame has of each value and what else holds it: the caller, another
 value or a region. It refuses a body that
 
-1. lets go of a value the frame has no count of, told where it happens and never joined
-   away with a way that has one too many. What is in another value is one, in place: that
+1. lets go of a value the frame has no count of, or gives it to what will, told where it
+   happens and never joined away with a way that has one too many. What is in another value is one, in place: that
    one may have more holders, which would have what is gone. The lowering lets go of what
    was there once something else is, and no body of the 1,169 programs of the cases lets
    go of it in place. A copy that is stored before it is counted, as the sort of the
