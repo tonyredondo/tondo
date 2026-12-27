@@ -50,7 +50,15 @@ impl Blocks {
     pub(crate) fn leave(&mut self, block: Block) {
         if self.0.last() == Some(&block) {
             self.0.pop();
-        } else if let Some(at) = self.0.iter().rposition(|&other| other == block) {
+        } else {
+            self.leave_from_inside(block);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn leave_from_inside(&mut self, block: Block) {
+        if let Some(at) = self.0.iter().rposition(|&other| other == block) {
             self.0.remove(at);
         }
     }
@@ -59,11 +67,24 @@ impl Blocks {
         self.0.iter().rposition(|block| matches!(block, Block::Defer(_)))
     }
 
-    /// The innermost `defer` ended.
-    pub(super) fn leave_defer(&mut self) {
+    /// The innermost `defer` ended: whether it was cut short, if one ran.
+    #[inline]
+    pub(super) fn leave_defer(&mut self) -> Option<bool> {
+        if let Some(&Block::Defer(cut)) = self.0.last() {
+            self.0.pop();
+            return Some(cut);
+        }
+        self.leave_defer_from_inside()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn leave_defer_from_inside(&mut self) -> Option<bool> {
+        let cut = self.is_cut();
         if let Some(at) = self.innermost_defer() {
             self.0.remove(at);
         }
+        cut
     }
 
     /// Whether the innermost `defer` is cut short, if one runs.
@@ -80,7 +101,14 @@ impl Blocks {
         at.is_some()
     }
 
+    /// Whether a `defer` runs.
+    #[inline]
+    pub(crate) fn runs_defer(&self) -> bool {
+        !self.0.is_empty() && self.innermost_defer().is_some()
+    }
+
     /// How many `defer`s run.
+    #[inline(never)]
     pub(crate) fn defers(&self) -> usize {
         self.0.iter().filter(|block| matches!(block, Block::Defer(_))).count()
     }
@@ -96,6 +124,45 @@ impl Blocks {
     /// cleanup, or a function that C called.
     fn holds(&self) -> Option<usize> {
         self.own_time().max(self.0.iter().rposition(|&block| block == Block::C))
+    }
+
+    /// A `within` starts: whether a `defer` enters it, which so has its time.
+    #[inline]
+    pub(super) fn enter_within(&mut self) -> bool {
+        let gives = self.gives_time();
+        self.enter(Block::Within);
+        gives
+    }
+
+    /// The innermost `within` ends: whether a `defer` had entered it.
+    #[inline]
+    pub(super) fn leave_within(&mut self) -> bool {
+        if self.0.last() == Some(&Block::Within) {
+            self.0.pop();
+            return self.gives_time();
+        }
+        self.leave_within_from_inside()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn leave_within_from_inside(&mut self) -> bool {
+        let gave = self.of_cleanups().last() == Some(true);
+        self.leave(Block::Within);
+        gave
+    }
+
+    /// Whether a `within` that starts here gives its time to a cleanup: a `defer`
+    /// runs with no `within` of its.
+    #[inline]
+    fn gives_time(&self) -> bool {
+        !matches!(self.0.last(), None | Some(Block::Within)) && self.runs_defer_without_time()
+    }
+
+    #[inline(never)]
+    fn runs_defer_without_time(&self) -> bool {
+        let last = self.0.iter().rev().find(|block| matches!(block, Block::Defer(_) | Block::Within));
+        last.is_some_and(|&block| block != Block::Within)
     }
 
     /// Of each `within`, whether a `defer` entered it and so has its time, which
@@ -242,7 +309,22 @@ pub(crate) fn stop_for(blocks: &[Block], reasons: impl IntoIterator<Item = Reaso
 impl Task {
     /// Whether it stops where `place` asks. `late` is the level of the `within` whose
     /// deadline passed, the nearest of those that may stop it.
+    #[inline]
     pub(crate) fn stops_at(&self, place: Place, late: Option<usize>) -> Option<Stop> {
+        // Nearly always there is no reason.
+        if late.is_some() || self.is_asked() { self.stops_for_one(place, late) } else { None }
+    }
+
+    /// Whether it was cancelled, or a task of one of its `recover`s panicked: what
+    /// may stop it besides a deadline.
+    #[inline]
+    pub(super) fn is_asked(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire) || self.alarm.load(Ordering::Acquire)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn stops_for_one(&self, place: Place, late: Option<usize>) -> Option<Stop> {
         let cancel = self.cancelled.load(Ordering::Acquire).then_some(Reason::Cancel);
         let late = late.map(|level| self.deadline(level));
         stop_for(&self.blocks.0, cancel.into_iter().chain(panics(self)).chain(late), place)
@@ -255,21 +337,33 @@ impl Task {
     }
 
     /// Whether one of the panics that wait for it stops it where `place` asks.
+    #[inline]
     pub(crate) fn panic_stops_at(&self, place: Place) -> Option<Reason> {
+        if self.alarm.load(Ordering::Acquire) { self.stops_for_a_panic(place) } else { None }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn stops_for_a_panic(&self, place: Place) -> Option<Reason> {
         stop_for(&self.blocks.0, panics(self), place).map(|stop| stop.reason)
     }
 
     /// Whether its cancel stops it after a call that brings something.
+    #[inline]
     pub(super) fn cancel_stops(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
-            && (self.is_cut() || stop_for(&self.blocks.0, [Reason::Cancel], Place::Brought).is_some())
+        self.cancelled.load(Ordering::Acquire) && self.cancel_ends(Place::Brought)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn cancel_ends(&self, place: Place) -> bool {
+        self.is_cut() || stop_for(&self.blocks.0, [Reason::Cancel], place).is_some()
     }
 
     /// Whether its cancel takes it out of the block that it leaves: its cleanup has
     /// no time of its own that holds it, or something cut that short.
     pub(crate) fn cancel_leaves(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
-            && (self.is_cut() || stop_for(&self.blocks.0, [Reason::Cancel], Place::Wait).is_some())
+        self.cancelled.load(Ordering::Acquire) && self.cancel_ends(Place::Wait)
     }
 
     /// What its waits ask as.
@@ -285,8 +379,9 @@ impl Task {
     /// The level of the `within` with the nearest deadline, of those whose place among
     /// the blocks is `first` or further in; of two at once, the outer.
     pub(crate) fn nearest(&self, first: usize) -> Option<usize> {
-        if self.withins.is_empty() {
-            return None;
+        if first == 0 {
+            let withins = self.withins.iter().enumerate();
+            return withins.min_by_key(|(_, within)| within.at).map(|(level, _)| level);
         }
         let blocks = self.blocks.0.iter().enumerate();
         let places = blocks.filter(|&(_, &block)| block == Block::Within).map(|(at, _)| at);
@@ -296,7 +391,17 @@ impl Task {
 
     /// The same, of those whose deadline may stop it here: one that something holds
     /// waits for that to end (`stop_for`).
+    #[inline]
     pub(super) fn nearest_to_stop(&self) -> Option<usize> {
+        match self.blocks.0[..] {
+            _ if self.withins.is_empty() => None,
+            [Block::Within] => Some(0),
+            _ => self.nearest_of_many(),
+        }
+    }
+
+    #[inline(never)]
+    fn nearest_of_many(&self) -> Option<usize> {
         self.nearest(self.blocks.holds().unwrap_or(0))
     }
 
@@ -310,7 +415,7 @@ impl Task {
     /// Whether it was told to stop and has not left yet what that ends: its waits
     /// end at once until it has.
     pub(super) fn is_told(&self) -> bool {
-        self.told.is_some() || (self.is_cut() && self.cancelled.load(Ordering::Acquire))
+        self.told.is_some() || (self.cancelled.load(Ordering::Acquire) && self.is_cut())
     }
 
     /// A wait of it, or what may wait, ends with nothing to give: the check after
@@ -327,13 +432,29 @@ impl Task {
         }
     }
 
-    /// What it was told, which it now unwinds for or has left.
-    pub(crate) fn take_told(&mut self) -> Option<Reason> {
-        let told = self.told.take();
-        if told.is_some() {
-            attend(false);
+    /// Its innermost `within` ends: if it was told the deadline of that one, that goes
+    /// with it.
+    #[inline]
+    pub(crate) fn forgets_deadline(&mut self) {
+        if self.told.is_some() {
+            self.forgets();
         }
-        told
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn forgets(&mut self) {
+        if self.told == Some(self.deadline(self.withins.len() - 1)) {
+            self.take_told();
+        }
+    }
+
+    /// What it was told, which it now unwinds for or has left.
+    #[inline]
+    pub(crate) fn take_told(&mut self) -> Option<Reason> {
+        self.told?;
+        attend(false);
+        self.told.take()
     }
 }
 

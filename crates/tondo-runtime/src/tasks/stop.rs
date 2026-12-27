@@ -185,18 +185,20 @@ fn stands() -> bool {
 
 /// `enter_tondo`, given this thread's state.
 fn enters(runner: &'static Runner) {
-    let mut said = false;
+    runner.running.store(Runner::IN, Ordering::SeqCst);
+    if STOPPING.load(Ordering::SeqCst) {
+        enters_once_resumed(runner);
+    }
+}
+
+/// Apart, so that a function that C calls saves no registers for it.
+#[cold]
+#[inline(never)]
+fn enters_once_resumed(runner: &Runner) {
+    if !stands() {
+        return;
+    }
     loop {
-        runner.running.store(Runner::IN, Ordering::SeqCst);
-        if !stands() {
-            // Only now, as the next stop waits for this thread: taken back
-            // before, a stop that began between found it out of Tondo code
-            // in the middle of a task, at no place.
-            if said {
-                runner.task.store(std::ptr::null_mut(), Ordering::SeqCst);
-            }
-            return;
-        }
         // The thread that stopped the world runs on, and stays out of what
         // this stop and the next wait for. So does the one that ends the
         // program, whose handlers of `exit` may be C's and call it.
@@ -205,7 +207,6 @@ fn enters(runner: &'static Runner) {
             return;
         }
         runner.stands_at(crate::trace::frame_pointer());
-        said = true;
         runner.running.store(Runner::OUT, Ordering::SeqCst);
         let mut resumed = RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         while stands() {
@@ -217,6 +218,14 @@ fn enters(runner: &'static Runner) {
         }
         drop(resumed);
         super::stalls::here(super::stalls::Point::Gate);
+        runner.running.store(Runner::IN, Ordering::SeqCst);
+        if !stands() {
+            // Only now, as the next stop waits for this thread: taken back
+            // before, a stop that began between found it out of Tondo code
+            // in the middle of a task, at no place.
+            runner.task.store(std::ptr::null_mut(), Ordering::SeqCst);
+            return;
+        }
     }
 }
 

@@ -28,18 +28,19 @@ pub(crate) struct Within {
 }
 
 impl Within {
-    pub(crate) fn new(at: Instant) -> Within {
-        Within { at, system: 0, cleanups: 0 }
+    fn new(at: Instant, cleanups: usize) -> Within {
+        Within { at, system: 0, cleanups }
     }
 }
 
-/// The innermost `within` of the task started: in a `defer`, its waits go on until
+/// A `within` of the task starts, with its deadline: in a `defer`, its waits go on until
 /// its deadline, whether the task is cancelled by now or while they wait. In a
 /// `defer` that runs inside the `within` of another, it is that one's time that
 /// goes on, as what is between them no longer ends its waits (`stop_for`).
-pub(crate) fn within_starts(task: &mut Task) {
-    task.withins.last_mut().expect("the `within` that started").cleanups = task.cleanups.len();
-    if task.blocks.of_cleanups().last() == Some(true) {
+#[inline]
+pub(crate) fn within_starts(task: &mut Task, at: Instant) {
+    task.withins.push(Within::new(at, task.cleanups.len()));
+    if task.blocks.enter_within() {
         // Code that enters it was not cut short: what a `recover` ended was.
         task.blocks.cuts(false);
         graces::say(task);
@@ -50,17 +51,14 @@ pub(crate) fn within_starts(task: &mut Task) {
 /// entered, whose deadline would say how long the cleanup may take: work that
 /// a cancel could stop is then done whole.
 pub(crate) fn cleans_whole() -> bool {
-    unsafe { current().as_ref() }.is_some_and(|task| task.blocks.defers() > 0 && task.blocks.own_time().is_none())
+    unsafe { current().as_ref() }.is_some_and(|task| task.blocks.runs_defer() && task.blocks.own_time().is_none())
 }
 
 /// The innermost `within` of the task ended, and with it the time that it gave to
 /// its cleanup.
+#[inline]
 pub(crate) fn within_ends(task: &mut Task) {
-    let gave = task.blocks.of_cleanups().last() == Some(true);
-    if task.withins.pop().is_some() {
-        task.blocks.leave(Block::Within);
-    }
-    if gave {
+    if task.withins.pop().is_some() && task.blocks.leave_within() {
         graces::say(task);
     }
 }
@@ -123,7 +121,7 @@ fn stops_apart(task: *mut Task) -> bool {
 
 fn stops_as_it_is(task: *mut Task) -> bool {
     unsafe { task.as_ref() }.is_some_and(|task| {
-        task.stops_at(Place::Before, None).is_some() || (task.blocks.defers() == 0 && task.is_told())
+        task.stops_at(Place::Before, None).is_some() || (!task.blocks.runs_defer() && task.is_told())
     })
 }
 
@@ -143,6 +141,7 @@ impl Task {
 }
 
 /// A `defer` starts to run.
+#[inline]
 pub(crate) fn defer_starts() {
     if let Some(task) = unsafe { current().as_mut() } {
         task.blocks.enter(Block::Defer(false));
@@ -163,7 +162,7 @@ pub(crate) fn in_defer() -> bool {
 }
 
 pub(super) fn in_cleanup(task: Option<&Task>) -> bool {
-    task.is_some_and(|task| task.blocks.defers() > 0 || task.cleaning)
+    task.is_some_and(|task| task.blocks.runs_defer() || task.cleaning)
 }
 
 /// The `defer` ended, however it did: the code that ran it goes on. The wait
@@ -174,9 +173,10 @@ pub(super) fn in_cleanup(task: Option<&Task>) -> bool {
 /// the `recover`: that mark does not reach a cancel that comes later.
 pub(crate) fn defer_ends() {
     if let Some(task) = unsafe { current().as_mut() } {
-        let cut = task.is_cut() && task.cancelled.load(Ordering::Acquire);
-        task.blocks.leave_defer();
-        task.cut |= cut && task.blocks.defers() == 0;
+        let cut = task.blocks.leave_defer() == Some(true) && task.cancelled.load(Ordering::Acquire);
+        if cut {
+            task.cut |= !task.blocks.runs_defer();
+        }
     }
 }
 
@@ -187,7 +187,7 @@ pub(crate) fn defer_ends() {
 pub extern "C" fn tondo_rt_cancel_return() {
     let Some(task) = (unsafe { current().as_mut() }) else { return };
     super::super::panics::cancel_returns(task);
-    if task.blocks.defers() > 0 {
+    if task.blocks.runs_defer() {
         task.is_cut_short();
     } else if let Some(join) = unsafe { task.join.as_mut() } {
         join.empty = join.size > 0;
@@ -284,7 +284,7 @@ pub(super) fn reload_ended_it() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_cancelled_in_wait() -> u8 {
     let Some(task) = (unsafe { current().as_ref() }) else { return 0 };
-    u8::from(task.is_cut() && task.cancelled.load(Ordering::Acquire))
+    u8::from(task.cancelled.load(Ordering::Acquire) && task.is_cut())
 }
 
 /// What a checkpoint must see to, which compiled code reads beside the
@@ -332,7 +332,18 @@ pub(crate) fn deadline_now(clock: u32) -> Instant {
 /// by how its kernel was built, and a few at most on macOS. A run given its
 /// choices moves its clock itself, which only the exact reading follows, and
 /// so does a test's virtual clock.
+#[inline]
 fn past(task: &mut Task, level: usize) -> bool {
+    let entry = &task.withins[level];
+    if task.clock != 0 || ahead() != 0 || entry.system == 0 {
+        return past_exactly(task, level);
+    }
+    monotonic(true) >= entry.system
+}
+
+#[cold]
+#[inline(never)]
+fn past_exactly(task: &mut Task, level: usize) -> bool {
     let entry = &mut task.withins[level];
     if task.clock != 0 || ahead() != 0 {
         return deadline_now(task.clock) >= entry.at;
@@ -377,6 +388,14 @@ pub extern "C" fn tondo_rt_tasks_checkpoint() {
     }
     let task = unsafe { &mut *task };
     let late = task.nearest_to_stop().filter(|&level| past(task, level));
+    if late.is_some() || task.is_asked() {
+        stops_at_checkpoint(task, late);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn stops_at_checkpoint(task: &mut Task, late: Option<usize>) {
     if !task.is_told()
         && let Some(stop) = task.stops_at(Place::Checkpoint, late)
     {

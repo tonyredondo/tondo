@@ -5,7 +5,6 @@
 //! made, so tasks share them without locks.
 
 use super::{RefHeader, Release, Str};
-use crate::tasks::{Block, Reason, Within};
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -687,8 +686,11 @@ pub(crate) fn base() -> Instant {
 /// The deadline of `task`, the running one: the nearest of its `within`s', but in
 /// the time that a cleanup gives itself of those from there on, or the one of the
 /// block that spawned it (11.17).
+#[inline]
 fn deadline(task: &crate::tasks::Task) -> Option<Instant> {
-    if let Some(level) = task.nearest(task.blocks.own_time().unwrap_or(0)) {
+    if !task.withins.is_empty()
+        && let Some(level) = task.nearest(task.blocks.own_time().unwrap_or(0))
+    {
         return Some(task.withins[level].at);
     }
     match task.inherited.load(Ordering::Acquire) {
@@ -710,9 +712,7 @@ pub extern "C" fn tondo_rt_within_enter(limit: i64) {
     crate::tasks::deadline_entered();
     crate::tasks::asks_time();
     let at = crate::tasks::deadline_now(task.clock) + Duration::from_nanos(limit.max(0) as u64);
-    task.withins.push(Within::new(at));
-    task.blocks.enter(Block::Within);
-    crate::tasks::within_starts(task);
+    crate::tasks::within_starts(task, at);
 }
 
 /// The block of a `within` ends: a deadline of its that passed with no
@@ -724,9 +724,7 @@ pub extern "C" fn tondo_rt_within_leave() {
     let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
     let level = task.withins.len().saturating_sub(1);
     if !task.withins.is_empty() {
-        if task.told == Some(Reason::Deadline(task.blocks.place(Block::Within, level))) {
-            task.take_told();
-        }
+        task.forgets_deadline();
         crate::tasks::within_ends(task);
     }
     crate::panics::deadline_gone(task, level);
