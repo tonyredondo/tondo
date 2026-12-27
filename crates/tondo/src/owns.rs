@@ -869,6 +869,10 @@ impl Walk<'_> {
         if !counted {
             for id in objects(&node) {
                 state.add(id, -1);
+                let info = &state.ids[&id];
+                if !info.loose && info.count < 0 {
+                    return Err(Stop::Refused(format!("gives {}, which it does not own", self.tell(state, id))));
+                }
             }
         }
         Ok(node)

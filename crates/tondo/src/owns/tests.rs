@@ -399,6 +399,16 @@ fn what_the_frame_does_not_hold_is_not_let_go_of() {
     refused(NONE, "does not own", |l| vec![block(vec![element(l), release(at(l.text))], end())]);
     refused(NONE, "does not own", |l| joined(l, vec![element(l), release(at(l.text))], vec![]));
     right(NONE, |l| joined(l, vec![element(l), retain(at(l.text)), release(at(l.text))], vec![]));
+
+    // Sent to another task, which lets go of it: a count taken after is of
+    // what may be gone.
+    let sent = |l: &Names| {
+        let operands = vec![Operand::Const(Const::Int(0, Ty::INT)), Operand::local(l.text)];
+        set(at(l.n), Rvalue::TaskOp(TaskOp::Send, operands, vec![false, false], Span::default()))
+    };
+    right(NONE, |l| vec![block(vec![element(l), retain(at(l.text)), sent(l)], end())]);
+    refused(NONE, "gives", |l| vec![block(vec![element(l), sent(l)], end())]);
+    refused(NONE, "gives", |l| vec![block(vec![element(l), sent(l), retain(at(l.text))], end())]);
 }
 
 #[test]
