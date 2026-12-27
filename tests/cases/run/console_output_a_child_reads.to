@@ -1,0 +1,40 @@
+// A child that reads the console's output more slowly than it is printed makes a
+// write wait, which is no failure: `console.flush()` gives none, and the program
+// ends well (standard library, `std.console`). Before, the wait was kept as a
+// failure of the write, and the program ended with 1. A child that ends without
+// reading is a failure still, also for a write that waited.
+import std.console
+import std.io
+import std.process
+
+fn printed(): !io.IoError {
+    for _ in 0..400 {
+        console.println("text ".repeat(2_000))
+    }
+    console.flush()?
+}
+
+fn to(command: String): String ! (process.ProcessError | io.IoError) {
+    let own = console.stdout()
+    let child =
+        process.shell(command).stdin(process.Input.Pipe).stdout(process.Output.Pipe).start()?
+    let input = child.stdin()
+    console.setOutput(input)
+    let outcome = printed()
+    console.setOutput(own)
+    _ = input.close()
+    let said = child.stdout().readText()?
+    _ = child.wait()?
+    match outcome {
+        ok(_) => "{said.trim()} bytes read, no failure"
+        err(error) => "{error}"
+    }
+}
+
+fn main(): !(process.ProcessError | io.IoError) {
+    console.println(to("wc -c")?)
+    console.println(to("head -c 1 > /dev/null; exec 0< /dev/null")?)
+}
+
+// expect-stdout: 4000400 bytes read, no failure
+// expect-stdout: closed

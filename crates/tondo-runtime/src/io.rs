@@ -1362,6 +1362,27 @@ impl StreamState {
         (done, count > 0 || taken)
     }
 
+    /// Keeps the failure of a console write for the next `flush`. One that would
+    /// have waited, as for a pipe that is full, is made again once the pipe takes
+    /// more (`ready`): nothing failed.
+    fn fails(&mut self, done: std::io::Result<()>) {
+        if let Err(error) = done
+            && error.kind() != ErrorKind::WouldBlock
+        {
+            self.failed.get_or_insert(error.kind());
+        }
+    }
+
+    /// Delivers what a console stream holds, and gives the first failure since
+    /// the last time, which stays for the flush that is made again after a wait.
+    fn delivered(&mut self) -> std::io::Result<()> {
+        let flushed = self.flush();
+        if flushed.as_ref().is_err_and(|error| error.kind() == ErrorKind::WouldBlock) {
+            return flushed;
+        }
+        self.failed.take().map_or(flushed, |kind| Err(kind.into()))
+    }
+
     pub(crate) fn lock(&mut self, shared: bool, wait: bool) -> std::io::Result<bool> {
         self.host()?.lock(shared, wait)
     }
@@ -2618,9 +2639,8 @@ fn console_write(index: usize, text: *const Str, newline: bool) {
             data.push(b'\n');
         }
         run(stream, move |s| {
-            if let Err(error) = s.write(&data) {
-                s.failed.get_or_insert(error.kind());
-            }
+            let written = s.write(&data);
+            s.fails(written);
         });
     }
     unsafe { tondo_rt_stream_release(stream) };
@@ -2651,13 +2671,7 @@ pub unsafe extern "C" fn tondo_rt_console_eprintln(text: *const Str) {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_console_flush() -> i64 {
     let stream = console_stream(0);
-    let result = run(stream, |s| {
-        let flushed = s.flush();
-        match s.failed.take() {
-            Some(kind) => Err(kind.into()),
-            None => flushed.and(super::stdout_failure()),
-        }
-    });
+    let result = run(stream, |s| s.delivered().and_then(|()| super::stdout_failure()));
     unsafe { tondo_rt_stream_release(stream) };
     status(result, |_| ())
 }
@@ -2667,9 +2681,8 @@ pub extern "C" fn tondo_rt_console_flush() -> i64 {
 pub(crate) fn deliver_output() {
     let stream = console_stream(0);
     run(stream, |s| {
-        if let Err(error) = s.flush() {
-            s.failed.get_or_insert(error.kind());
-        }
+        let flushed = s.flush();
+        s.fails(flushed);
     });
     unsafe { tondo_rt_stream_release(stream) };
 }
@@ -2746,10 +2759,7 @@ pub(crate) fn output_replaced() -> bool {
 pub(crate) fn flushed() -> Option<std::io::ErrorKind> {
     let flushed = |index| {
         let stream = console_stream(index);
-        let failed = run(stream, |s| {
-            let flushed = s.flush();
-            s.failed.take().or(flushed.err().map(|e| e.kind()))
-        });
+        let failed = run(stream, StreamState::delivered).err().map(|e| e.kind());
         unsafe { tondo_rt_stream_release(stream) };
         failed
     };
@@ -2772,10 +2782,7 @@ pub(crate) fn finish() -> Option<std::io::ErrorKind> {
         retain(console.0[0])
     };
     // With the lock let go: it may wait for who reads that output.
-    let failed = run(output, |s| {
-        let flushed = s.flush();
-        s.failed.take().or(flushed.err().map(|e| e.kind()))
-    });
+    let failed = run(output, StreamState::delivered).err().map(|e| e.kind());
     unsafe { tondo_rt_stream_release(output) };
     // One at a time, each in its place until then: the close may wait too.
     for index in 0..3 {
