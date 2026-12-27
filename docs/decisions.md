@@ -22720,7 +22720,7 @@ others went on without it.
 - **The rule is written twice.** `tasks/stops/table.rs` has it from the
   specification, apart from the runtime, and compares the two over every stack of up
   to four blocks, with up to three reasons, there before or come during the wait, at
-  ten places: 117,112 cases, a second. What the runtime does another way has a name
+  twelve places: 137,526 cases, a second. What the runtime does another way has a name
   there, and a mend takes it out.
 
 Of the answers to one question, one changed with this. In a cleanup of an
