@@ -601,7 +601,7 @@ pub(crate) fn command(line: &str) -> Option<String> {
             format!("{{\"catch\":[{}]}}", kinds.join(","))
         }
         "select" => {
-            settle();
+            let moving = settle();
             // A task and its frame, or a frame of the task looked at.
             let numbers: Vec<Option<u64>> = rest.split_whitespace().map(|w| w.parse().ok()).collect();
             let mut state = state();
@@ -615,9 +615,7 @@ pub(crate) fn command(line: &str) -> Option<String> {
                     );
                 }
             };
-            let Some(held) = stop_of(&state, task) else {
-                return Some(format!("{{\"error\":{}}}", quoted(&format!("task {task} is not stopped"))));
-            };
+            let Some(held) = stop_of(&state, task) else { return Some(no_stop(task, &moving)) };
             let count = frames(table, &held).len() as u64;
             if frame >= count {
                 return Some(format!("{{\"error\":{}}}", quoted(&format!("task {task} has {count} frames"))));
@@ -777,7 +775,7 @@ pub(crate) fn command(line: &str) -> Option<String> {
             format!("{{\"stack\":[{}]}}", frames.join(","))
         }
         "stack" => {
-            settle();
+            let moving = settle();
             let state = state();
             let task = match rest.parse::<u64>() {
                 Ok(task) => Some(task),
@@ -787,7 +785,7 @@ pub(crate) fn command(line: &str) -> Option<String> {
             let held = stop_of(&state, task);
             drop(state);
             let Some(held) = held else {
-                return Some(format!("{{\"error\":{}}}", quoted(&format!("task {task} is not stopped"))));
+                return Some(no_stop(task, &moving));
             };
             let mut frames: Vec<String> = frames(table, &held).iter().map(|f| f.place.clone()).collect();
             let spawned: Vec<String> = spawned(task).iter().map(|s| quoted(s)).collect();
@@ -811,7 +809,7 @@ pub(crate) fn command(line: &str) -> Option<String> {
             Err(message) => format!("{{\"error\":{}}}", quoted(&message)),
         },
         "tasks" => {
-            settle();
+            let moving = settle();
             // Where the ready tasks wait, and the workers, looked at before
             // the debugger's state is locked: without times, which ran on
             // while the program stood.
@@ -853,6 +851,11 @@ pub(crate) fn command(line: &str) -> Option<String> {
                     let serving = request_field(task);
                     let ready = ready.get(&task).map_or(String::new(), |at| format!(",\"ready\":{}", at.json()));
                     waiting.push(format!("{{\"task\":{task},\"at\":{at},\"why\":{why}{waits}{serving}{ready}}}"));
+                }
+                // The others, unless they got there meanwhile: nowhere yet.
+                for task in moving.into_iter().filter(|&task| stop_of(&state, task).is_none()) {
+                    let (why, serving) = (quoted(MOVING), request_field(task));
+                    waiting.push(format!("{{\"task\":{task},\"at\":\"\",\"why\":{why}{serving}}}"));
                 }
             }
             let listed: Vec<String> = held.into_iter().chain(waiting).collect();
@@ -1310,27 +1313,41 @@ pub(super) unsafe fn write(ty: &str, address: usize, value: &expression::Value) 
 /// and one on its way there, as between a send and a receive of one line,
 /// is not yet where `tasks` and `stack` would show it. One inside a call
 /// of C stands as still, as it runs no line until the call returns, when it
-/// stops at its next. A task that is still on its way after a second, as
-/// one a busy machine does not run, is left out.
-fn settle() {
+/// stops at its next. The tasks still on their way after a second, as one a
+/// busy machine does not run, are given back: the answer says that they are,
+/// and whoever asks again finds them there.
+fn settle() -> Vec<u64> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
         let mut still: std::collections::BTreeSet<u64> = {
             let state = state();
             if state.stopped.is_none() || state.past.is_some() {
-                return;
+                return Vec::new();
             }
             state.held.iter().map(|held| held.task).collect()
         };
         still.extend(crate::tasks::waiting().into_iter().map(|(id, ..)| id));
         still.extend(crate::tasks::staying().into_iter().map(|(id, ..)| id));
-        let running = crate::tasks::alive_ids().into_iter().any(|id| !still.contains(&id));
-        if !running || std::time::Instant::now() >= deadline {
-            return;
+        let moving: Vec<u64> = crate::tasks::alive_ids().into_iter().filter(|id| !still.contains(id)).collect();
+        if moving.is_empty() || std::time::Instant::now() >= deadline {
+            return moving;
         }
         std::thread::sleep(std::time::Duration::from_micros(200));
     }
 }
+
+/// Why `task` has no stack to show, as an answer: it runs or is none, or it is
+/// of those that `settle` gave back.
+fn no_stop(task: u64, moving: &[u64]) -> String {
+    let why = match moving.contains(&task) {
+        true => format!("task {task} is still {MOVING}: ask again"),
+        false => format!("task {task} is not stopped"),
+    };
+    format!("{{\"error\":{}}}", quoted(&why))
+}
+
+/// Why a task that `settle` gave back is where it is.
+const MOVING: &str = "on its way to a stop";
 
 pub(super) fn stop_of(state: &State, task: u64) -> Option<Stop> {
     if let Some(held) = state.held.iter().chain(&state.stopped).find(|h| h.task == task) {

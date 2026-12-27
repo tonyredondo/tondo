@@ -2032,7 +2032,7 @@ fn handle(
                         false => String::new(),
                     };
                     match t["why"].as_str() {
-                        Some(why @ ("waits" | "ready")) => {
+                        Some(why @ ("waits" | "ready" | "on its way to a stop")) => {
                             json!({ "id": t["task"], "name": format!("task {} ({why}{place}){serves}", t["task"]) })
                         }
                         _ => json!({ "id": t["task"], "name": format!("task {}{serves}", t["task"]) }),

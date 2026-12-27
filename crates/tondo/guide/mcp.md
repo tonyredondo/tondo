@@ -136,7 +136,8 @@ failed with. `children` gives a page of a large value's parts from
 `start`. Steps go over the standard library's code unless `steps all`,
 and one that leaves a function says what it `returned`. `tasks` lists the
 tasks that wait too, whose frames `task 2` and `stack 2` show, and `blocked`
-says who waits for whom.
+says who waits for whom. One that a busy machine has not run is `on its way to
+a stop`: ask again.
 `record` keeps each line the tasks run with its bindings, which `back`,
 `forward` and `reverse` go through while the program is stopped.
 `snapshot` gives a stop at once: why, every frame with its bindings

@@ -2204,6 +2204,73 @@ fn debugger_session() {
     assert!(lines.iter().any(|l| l.get("exited").is_some()));
 }
 
+/// `starts` is held where it gives back the place it took of a limit, until
+/// `main` has stopped at its line.
+const ON_ITS_WAY: &str = r#"import std.console
+import std.env
+import std.fs
+import std.tasks
+import std.time
+
+fn nothing() {}
+
+fn starts(limit: tasks.Limit) {
+    within limit { (spawn nothing()).wait() }
+}
+
+fn main() {
+    let job = spawn starts(tasks.limit(1))
+    for not fs.exists(env.args()[0]) {
+        time.sleep(time.milliseconds(1))
+    }
+    console.println("here")
+    job.wait()
+}
+"#;
+
+/// A task that has not got to its stop when the debugger is asked, as one that
+/// a busy machine does not run, is told as one on its way there, by `tasks` and
+/// by `stack`, and not left out: with the others in their places, the list read
+/// as if the program had no other. Once there, it is as any.
+#[test]
+fn a_task_on_its_way_to_a_stop_is_listed() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-on-its-way");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("notes")).unwrap();
+    std::fs::write(dir.join("held.to"), ON_ITS_WAY).unwrap();
+    let held = dir.join("notes/place");
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"));
+    child.args(["debug", "--json", "held.to", "--"]).arg(&held).current_dir(&dir);
+    child.env("TONDO_CHECK_SCHEDULER", "1").env("TONDO_RT_STALLS_HOLD", "place 1");
+    child.env("TONDO_RT_STALLS_NOTE", dir.join("notes"));
+    let mut debugger = common::Group::debugger(child.stdin(Stdio::piped()).stdout(Stdio::piped()));
+    let mut lines = BufReader::new(debugger.child.stdout.take().unwrap()).lines();
+    let mut input = debugger.child.stdin.take().unwrap();
+    let mut told = |field: &str, asked: &str| -> Value {
+        writeln!(input, "{asked}").unwrap();
+        loop {
+            let line = lines.next().unwrap_or_else(|| panic!("no answer to {asked}")).unwrap();
+            let line: Value = serde_json::from_str(&line).unwrap_or_default();
+            if let Some(found) = line.get(field).or(line.get("error")) {
+                return found.clone();
+            }
+        }
+    };
+    let at = 1 + ON_ITS_WAY.lines().position(|line| line.contains("here")).unwrap();
+    told("breakpoint", &format!("break held.to:{at}"));
+    assert_eq!(told("stopped", "continue")["why"], "breakpoint 1");
+    let tasks = told("tasks", "tasks");
+    let moving: Vec<&Value> = tasks.as_array().unwrap().iter().filter(|task| task["at"] == "").collect();
+    assert!(moving.len() == 1 && moving[0]["why"] == "on its way to a stop", "{tasks}");
+    let task = moving[0]["task"].clone();
+    let stack = told("stack", &format!("stack {task}"));
+    assert_eq!(stack, json!(format!("task {task} is still on its way to a stop: ask again")));
+    std::fs::remove_file(&held).unwrap();
+    until("the task's stop", || told("stack", &format!("stack {task}")).is_array().then_some(()));
+    let tasks = told("tasks", "tasks");
+    assert!(tasks.as_array().unwrap().iter().all(|task| task["at"] != ""), "{tasks}");
+}
+
 const CLOSED: &str = r#"fn total(items: Array[Int]): Array[Int] {
     let offset = 3
     let label = "total"

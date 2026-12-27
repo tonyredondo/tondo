@@ -2881,12 +2881,12 @@ impl Session {
             println!("{}", crate::observe::blocked_text(&value["blocked"]));
         } else if let Some(tasks) = value["tasks"].as_array() {
             for task in tasks {
-                println!(
-                    "task {} at {} ({})",
-                    task["task"],
-                    task["at"].as_str().unwrap_or_default(),
-                    task["why"].as_str().unwrap_or_default()
-                );
+                let why = task["why"].as_str().unwrap_or_default();
+                match task["at"].as_str().unwrap_or_default() {
+                    // One still on its way to a stop.
+                    "" => println!("task {} ({why})", task["task"]),
+                    at => println!("task {} at {at} ({why})", task["task"]),
+                }
             }
         } else if let Some(logged) = value["logged"].as_str() {
             println!("{logged}");
