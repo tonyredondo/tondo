@@ -23108,6 +23108,32 @@ methods and pass the type where the trait is a bound, although they cannot name 
 Two more stay as they were, on purpose: a type that moves to another module and leaves
 an alias, and a new method of a trait with a body, as decision 476 has it.
 
+An `impl` that came was no break. But a call that found its method in one trait, and
+finds it in two, is `E1004`: with `impl A for C`, others write `C { n: 1 }.go()`, and
+`impl B for C` ends that when `B` has a `go` too. The checker now records which traits
+give each method (`check/givers.rs`), with the functions that a call itself asks, for the
+package's types, those its implementations are for, and those where two of them meet, as
+`Box[Int]` of `impl A for Box[Int]` and `impl[T] B for Box[T]`. A call that had one and
+has more is a break, and the `why` names the method and the traits.
+
+- **It is said of what is at fault**: the `impl` that came and gives the method, or one
+  that it rests on, as `impl Show for C` where `impl[T: Show] B for T` was there; one
+  that asks less than it did; the trait that gained the method; or the type, which
+  gained what the compiler writes, as a `Display`.
+- **What was no call of others is no break**: one on a private type, or that the type's
+  own method or the language takes, or that was ambiguous already. `before_traits` says
+  what a method is before any trait is asked, to the call and to the comparison.
+- **An `impl` for any `T` is also looked at with each trait that shares a method as one
+  more bound**, as others may have `impl A for Mine` when `impl[T] B for T` comes, and
+  the language gives a `Display` to an `Int`.
+- **Each trait goes with every `impl` of the package it rests on**, as the old version
+  did not look at a type that only the new one has a reason to, as `Box[Int]`. There,
+  a trait gave the method if each of those was in the package and the trait had the
+  method, which both versions say of all of them, private ones too. What another package
+  or the language gives was there.
+- **A trait of the program's own** that has the method is not seen: the package cannot
+  know it.
+
 ## SQLite runs in place in an order of the tasks
 
 Decision 570. Under `--schedules` and `--seed` a statement of SQLite ran on a thread of

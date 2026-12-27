@@ -10,11 +10,17 @@ const ABILITIES: [&str; 6] = ["Copy", "Equatable", "Key", "Send", "Share", "Disp
 
 /// The facts of a declaration as they are found, with its type parameters
 /// by their places: `T` is no other than `U`.
-struct Finding {
-    declared: Declared,
+pub(super) struct Finding {
+    pub(super) declared: Declared,
     places: HashMap<Ty, Ty>,
     /// Whether every name so far resolved.
-    resolved: bool,
+    pub(super) resolved: bool,
+}
+
+impl Default for Finding {
+    fn default() -> Finding {
+        Finding { declared: Declared::default(), places: HashMap::new(), resolved: true }
+    }
 }
 
 impl Finding {
@@ -41,7 +47,7 @@ impl Checker<'_> {
             .zip(0..)
             .map(|((f, made), id)| (f.span.start, (FnId(id), made.needs)))
             .collect();
-        let mut found = HashMap::new();
+        let (mut found, mut types) = (HashMap::new(), Vec::new());
         for item in items {
             let (module, span) = match item {
                 ast::Item::Fn(f) if f.public => (f.module, f.span),
@@ -58,8 +64,11 @@ impl Checker<'_> {
                 continue;
             }
             let outer = self.enter(module);
-            let mut finding = Finding { declared: Declared::default(), places: HashMap::new(), resolved: true };
+            let mut finding = Finding::default();
             self.public_item(item, &functions, &mut finding);
+            if let ast::Item::Type(ast::TypeDecl { name, .. }) | ast::Item::Enum(ast::EnumDecl { name, .. }) = item {
+                types.extend(self.nominal(&name.name).map(|(ty, _)| ty));
+            }
             self.enter(outer);
             if finding.resolved {
                 found.insert(span.start, finding.declared);
@@ -67,6 +76,20 @@ impl Checker<'_> {
         }
         if let Some(index) = &mut self.index {
             index.public = Some(found);
+        }
+        self.index_givers(types);
+    }
+
+    /// The type that a name declares, as its own type parameters make it, and
+    /// those.
+    fn nominal(&mut self, name: &str) -> Option<(Ty, Vec<Ty>)> {
+        match self.type_names.get(name) {
+            Some(&TypeName::Nominal(ty)) => Some((ty, Vec::new())),
+            Some(&TypeName::Template(template)) => {
+                let params = self.types.template(template).params.clone();
+                Some((self.types.instantiate(template, params.clone()), params))
+            }
+            _ => None,
         }
     }
 
@@ -136,16 +159,16 @@ impl Checker<'_> {
                 self.public_type("type", ty, to);
             }
             ast::Item::Impl(i) => {
-                let Some(def) = self.impls.iter().find(|def| def.span == i.span) else {
+                let Some(at) = self.impls.iter().position(|def| def.span == i.span) else {
                     to.resolved = false;
                     return;
                 };
-                let (of, target, generics) = ((def.trait_id, def.trait_args.clone()), def.target, def.generics.clone());
-                let generics = self.by_target(&generics, target, &of.1);
-                self.place_params("", &generics, 0, to);
+                let target = self.impls[at].target;
+                let generics = self.place_impl(at, to);
                 self.public_bounds("", &generics, false, to);
-                let (of, target_path) = (self.trait_path(&of, to), self.written_whole(target, to));
-                to.declared.is = Some(format!("{of} for {target_path}"));
+                let is = self.trait_for(at, to);
+                let of = is.split(" for ").next().unwrap_or_default().to_string();
+                to.declared.is = Some(is);
                 // For a type of others, as `Int`, it is one more of its trait.
                 let package = self.module_paths[0].first();
                 let own =
@@ -164,16 +187,9 @@ impl Checker<'_> {
             _ => return,
         };
         to.declared.of = Some(self.path_of(name, module));
-        let (ty, params) = match self.type_names.get(name) {
-            Some(&TypeName::Nominal(ty)) => (ty, Vec::new()),
-            Some(&TypeName::Template(template)) => {
-                let params = self.types.template(template).params.clone();
-                (self.types.instantiate(template, params.clone()), params)
-            }
-            _ => {
-                to.resolved = false;
-                return;
-            }
+        let Some((ty, params)) = self.nominal(name) else {
+            to.resolved = false;
+            return;
         };
         self.place_params("", &params, 0, to);
         self.public_bounds("", &params, false, to);
@@ -315,6 +331,27 @@ impl Checker<'_> {
         }
     }
 
+    /// What an `impl` is of: its trait and its target.
+    pub(super) fn impl_path(&mut self, at: usize) -> String {
+        let mut to = Finding::default();
+        self.place_impl(at, &mut to);
+        self.trait_for(at, &mut to)
+    }
+
+    /// Gives the type parameters of an `impl` their places.
+    fn place_impl(&mut self, at: usize, to: &mut Finding) -> Vec<Ty> {
+        let def = &self.impls[at];
+        let generics = self.by_target(&def.generics, def.target, &def.trait_args);
+        self.place_params("", &generics, 0, to);
+        generics
+    }
+
+    fn trait_for(&mut self, at: usize, to: &mut Finding) -> String {
+        let def = &self.impls[at];
+        let (of, target) = ((def.trait_id, def.trait_args.clone()), def.target);
+        format!("{} for {}", self.trait_path(&of, to), self.written_whole(target, to))
+    }
+
     /// The type parameters of an `impl` by where they stand in its target and
     /// then in its trait, as the order it declares them in says nothing.
     fn by_target(&self, generics: &[Ty], target: Ty, args: &[Ty]) -> Vec<Ty> {
@@ -329,7 +366,7 @@ impl Checker<'_> {
     /// Gives type parameters their places, from `first` on, and leaves the
     /// names that they have there: those of a trait's method, `of`, come after
     /// the trait's.
-    fn place_params(&mut self, of: &str, params: &[Ty], first: usize, to: &mut Finding) {
+    pub(super) fn place_params(&mut self, of: &str, params: &[Ty], first: usize, to: &mut Finding) {
         let named = |&param: &Ty| self.types.param(param).map_or(String::new(), |def| def.name.clone());
         to.declared.params.insert(of.trim_end_matches(": ").to_string(), params.iter().map(named).collect());
         self.place_from(params, first, to);
@@ -348,7 +385,7 @@ impl Checker<'_> {
     }
 
     /// A type with where each name in it is declared.
-    fn written_whole(&mut self, ty: Ty, to: &mut Finding) -> String {
+    pub(super) fn written_whole(&mut self, ty: Ty, to: &mut Finding) -> String {
         to.resolved &= !self.unresolved(ty, &mut HashSet::new());
         let placed = self.types.subst(ty, &to.places);
         let (written, names) = crate::modules::identified(&self.types.whole(placed));
@@ -369,7 +406,7 @@ impl Checker<'_> {
         args.into_iter().chain(parts.into_iter().flatten()).any(|part| self.unresolved(part, seen))
     }
 
-    fn trait_path(&mut self, (id, args): &(TraitId, Vec<Ty>), to: &mut Finding) -> String {
+    pub(super) fn trait_path(&mut self, (id, args): &(TraitId, Vec<Ty>), to: &mut Finding) -> String {
         let name = self.traits[id.0 as usize].name.clone();
         let path = match self.trait_modules.get(id) {
             Some(&module) => self.path_of(&name, module),
@@ -382,12 +419,12 @@ impl Checker<'_> {
 
     /// The path of what a module declares under `name`, which the linker may
     /// have written with the module's.
-    fn path_of(&self, name: &str, module: u32) -> String {
+    pub(super) fn path_of(&self, name: &str, module: u32) -> String {
         let bare = name.rsplit('.').next().unwrap_or(name);
         format!("{}.{bare}", self.module_paths[module as usize].join("."))
     }
 
-    fn nominal_path(&self, ty: Ty) -> Option<String> {
+    pub(super) fn nominal_path(&self, ty: Ty) -> Option<String> {
         let TyKind::Adt(id) = *self.types.kind(ty) else { return None };
         Some(crate::modules::identified(&self.types.whole_name(id)).0)
     }
@@ -401,7 +438,7 @@ impl Checker<'_> {
 
     /// The bounds of a type parameter: those it declares and those that only
     /// a body needs.
-    fn bounds_as_said(&mut self, param: Ty, to: &mut Finding) -> (BTreeSet<String>, BTreeSet<String>) {
+    pub(super) fn bounds_as_said(&mut self, param: Ty, to: &mut Finding) -> (BTreeSet<String>, BTreeSet<String>) {
         let (mut written, mut needed) = (BTreeSet::new(), BTreeSet::new());
         let Some(def) = self.types.param(param) else { return (written, needed) };
         let has = [def.copy, def.equatable, def.key, def.send, def.share];

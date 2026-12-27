@@ -523,6 +523,7 @@ pub enum CursorKind {
 }
 
 /// A type parameter and the closed capabilities its bounds grant.
+#[derive(Clone)]
 pub struct ParamDef {
     pub name: String,
     pub equatable: bool,

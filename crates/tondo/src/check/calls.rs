@@ -7,6 +7,23 @@ use super::*;
 /// and the modes they are passed in.
 type FormCall<'a> = Box<dyn Fn(Vec<ast::Expr>, &[ast::Mode]) -> ast::Expr + 'a>;
 
+/// What a method is before any trait is asked for it.
+pub(super) enum Before {
+    /// Of a vector's lanes (18.11).
+    Lanes,
+    Number(&'static crate::numbers::Entry),
+    /// Of a tuple with tasks, by its items.
+    Tuple(Vec<Ty>),
+    /// Of an array of tasks, by the prelude's function that it is.
+    Tasks(&'static str),
+    /// One that the type declares.
+    Own(FnId),
+    /// One of `Iterator`'s, by its place and the element.
+    Iterator(usize, Ty),
+    /// One that the language gives.
+    Language,
+}
+
 impl<'a> Checker<'a> {
     /// `value.method[T](...)`: a method's own type parameters, given; its
     /// type's come from the value.
@@ -655,6 +672,49 @@ impl<'a> Checker<'a> {
         self.method_of(cx, value, method, args, expected, span)
     }
 
+    /// What a method of `ty` is before any trait is asked for it (12.7). Of a
+    /// type parameter, what it is of each type that its bounds admit.
+    pub(super) fn before_traits(&mut self, ty: Ty, method: &str) -> Option<Before> {
+        if self.vectored(ty).is_some() {
+            return Some(Before::Lanes);
+        }
+        // The named operations of a number (18.9), and of any integer on a
+        // `T: Integer` (18.10).
+        let entry = match self.number_kind(ty) {
+            Some(kind) => crate::numbers::find(kind, method, true),
+            None if self.bound_by(ty, self.integer) => crate::numbers::find_integer(method, true),
+            None => None,
+        };
+        if let Some(entry) = entry {
+            return Some(Before::Number(entry));
+        }
+        // `wait()`, `waitOrCancel()` and `cancel()` of tasks (11.11).
+        let of_tasks = match method {
+            "wait" => Some("prelude.waitTasks"),
+            "waitOrCancel" => Some("prelude.waitOrCancelTasks"),
+            "cancel" => Some("prelude.cancelTasks"),
+            _ => None,
+        };
+        if let Some(name) = of_tasks {
+            if let Some(items) = self.tuple_of_tasks(ty) {
+                return Some(Before::Tuple(items));
+            }
+            if self.tasks_array(ty) {
+                return Some(Before::Tasks(name));
+            }
+        }
+        let key = (self.owner_key(ty), method.to_string());
+        if let Some(&id) = self.methods.get(&key) {
+            return Some(Before::Own(id));
+        }
+        if let Some(index) = self.traits[ITERATOR.0 as usize].methods.iter().position(|m| m.name == method)
+            && let Some(element) = self.iterator_element(ty)
+        {
+            return Some(Before::Iterator(index, element));
+        }
+        (!self.is_abstract(ty) && self.language_method(ty, method)).then_some(Before::Language)
+    }
+
     /// `method` called on a value already checked.
     pub(super) fn method_of(
         &mut self,
@@ -666,7 +726,8 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> hir::Expr {
         let ty = value.ty;
-        if self.vectored(ty).is_some() {
+        let first = self.before_traits(ty, &method.name);
+        if let Some(Before::Lanes) = first {
             return self.simd_method(cx, value, method, args, expected, span);
         }
         if self.result_only_method(&method.name) && self.wait_as_result(&value) {
@@ -675,22 +736,12 @@ impl<'a> Checker<'a> {
         if self.is_http_route(ty, method, args) {
             return self.http_route(cx, value, method, args, expected, span);
         }
-        // The named operations of a number (18.9), and of any integer on a
-        // `T: Integer` (18.10).
-        let entry = match self.number_kind(ty) {
-            Some(kind) => crate::numbers::find(kind, &method.name, true),
-            None if self.bound_by(ty, self.integer) => crate::numbers::find_integer(&method.name, true),
-            None => None,
-        };
-        if let Some(entry) = entry {
+        if let Some(Before::Number(entry)) = first {
             let signature = self.number_signature(ty, entry);
             let callee = Callee::Std(StdFn::Number(entry.op));
             return self.dot_call(cx, callee, signature, HashMap::new(), value, method, args, expected, span);
         }
-        // `wait()`, `waitOrCancel()` and `cancel()` of a tuple of tasks (11.11).
-        if let Some(items) = self.tuple_of_tasks(ty)
-            && matches!(method.name.as_str(), "wait" | "waitOrCancel" | "cancel")
-        {
+        if let Some(Before::Tuple(items)) = first {
             return self.tuple_tasks(cx, value, items, method, args, span);
         }
         // `wait()` and `cancel()` of an array of tasks (11.11): each task's,
@@ -703,21 +754,14 @@ impl<'a> Checker<'a> {
         if self.tasks_array(ty) && method.name == "waitOrCancel" && !self.tasks_fail(ty) {
             return self.wait_or_cancel_unfailing(ty, method, span);
         }
-        if self.tasks_array(ty)
-            && let Some(name) = match method.name.as_str() {
-                "wait" => Some("prelude.waitTasks"),
-                "waitOrCancel" => Some("prelude.waitOrCancelTasks"),
-                "cancel" => Some("prelude.cancelTasks"),
-                _ => None,
-            }
+        if let Some(Before::Tasks(name)) = first
             && let Some(&ModuleName::Fn(id)) = self.names.get(name)
         {
             // The array is its first parameter, given as the receiver.
             let signature = Signature { receiver: Some(ast::Mode::Value), ..self.signatures[id.0 as usize].clone() };
             return self.dot_call(cx, Callee::Fn(id), signature, HashMap::new(), value, method, args, expected, span);
         }
-        let key = self.owner_key(ty);
-        if let Some(&id) = self.methods.get(&(key, method.name.clone())) {
+        if let Some(Before::Own(id)) = first {
             self.index_refer(method, crate::index::Key::Fn(id.0));
             self.check_method_visible(id, method.span);
             let signature = self.signatures[id.0 as usize].clone();
@@ -758,15 +802,12 @@ impl<'a> Checker<'a> {
             return self.trait_dot_call(cx, trait_id, trait_args, index, value, method, args, expected, span);
         }
         // `Iterator`'s methods on any type implementing it (11.5).
-        if !self.is_abstract(ty)
-            && let Some(index) = self.traits[ITERATOR.0 as usize].methods.iter().position(|m| m.name == method.name)
-            && let Some(element) = self.iterator_element(ty)
-        {
+        if let Some(Before::Iterator(index, element)) = first {
             return self.trait_dot_call(cx, ITERATOR, vec![element], index, value, method, args, expected, span);
         }
         // A trait's method on a concrete value, when one trait gives it (12.7);
         // those of the type itself and of the language go first.
-        if !self.is_abstract(ty) && !self.language_method(ty, &method.name) {
+        if first.is_none() {
             let givers = self.traits_with(ty, &method.name);
             match givers.as_slice() {
                 [] => {}
@@ -1810,6 +1851,12 @@ impl<'a> Checker<'a> {
             .map(TraitId)
             .filter(|t| self.traits[t.0 as usize].methods.iter().any(|m| m.name == name))
             .collect();
+        self.traits_among(ty, candidates)
+    }
+
+    /// Those of `candidates` that `ty` has, one with parameters once for each
+    /// implementation of it.
+    pub(super) fn traits_among(&mut self, ty: Ty, candidates: Vec<TraitId>) -> Vec<(TraitId, Vec<Ty>)> {
         let mut out = Vec::new();
         for t in candidates {
             match self.traits[t.0 as usize].params.is_empty() {

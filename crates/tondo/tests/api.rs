@@ -1722,6 +1722,567 @@ fn what_a_body_needs_is_part_of_the_api() {
     assert!(err.contains("the program has errors"), "{err}");
 }
 
+/// A call that found its method in one trait and finds it in two is E1004: an
+/// `impl` that comes, or what lets a type have another's, breaks who makes the
+/// call. The compiler answers here too, and what breaks nobody is not said to.
+#[test]
+fn an_implementation_breaks_a_call_that_it_makes_ambiguous() {
+    let gives = |name: &str, method: &str| {
+        format!("pub trait {name} {{\n    fn {method}(self): Int {{\n        1\n    }}\n}}\n\n")
+    };
+    let ab = format!("{}{}", gives("A", "go"), gives("B", "go"));
+    let c = "pub type C = { n: Int }\n\n";
+    let boxed = "pub type Box[T] = { v: T }\n\n";
+    let show = gives("Show", "show");
+    let hid = gives("Hid", "go").replacen("pub ", "", 1);
+    let bodies = "pub trait A {\n    fn go(self): Int\n}\n\npub trait B {\n    fn go(self): Int\n}\n\n";
+    let body = |of: &str| format!("impl {of} for C {{\n    fn go(self): Int {{\n        1\n    }}\n}}\n");
+    let without = "pub trait B {\n    fn go(): Int {\n        1\n    }\n}\n\n";
+    let pile = "pub trait Pile[T] {\n    fn top(self, x: T): Int {\n        1\n    }\n}\n\n";
+    let held = "pub type G = {\n    n: Int\n    priv f: (fn(): Int)? = none\n}\n\nimpl A for G {}\n";
+    let (go, on_box, on_one) = ("options.C { n: 1 }.go()", "options.Box { v: 1 }.go()", "1.go()");
+    let read = "options.C { n: 1 }.n";
+    // What the change is, the library before it, what is written anew in it,
+    // a call, whether it compiles before and after, what is at fault, and the
+    // traits that the call finds.
+    type Case<'a> = (&'a str, String, (&'a str, String), &'a str, (bool, bool), &'a str, &'a str);
+    let new = |text: &str| ("", text.to_string());
+    let (broken, fine, never) = ((true, false), (true, true), (false, false));
+    let two = "`lib.options.A` and in `lib.options.B`";
+    let url = "import std.url\n\npub fn made(): url.Url {\n    url.parse(\"http://a.b/\") ?? panic(\"no\")\n}\n";
+    let things = "import dep.things\n\npub fn made(): things.X {\n    things.X { n: 1 }\n}\n";
+    let shown = "`Display` and in `lib.options.A`";
+    let hidden = "`lib.options.A` and in `lib.options.Hid`";
+    let theirs = "`dep.things.D` and in `lib.options.B`";
+    let cases: Vec<Case> = vec![
+        (
+            "a default method",
+            format!("{ab}{c}impl A for C {{}}\n"),
+            new("impl B for C {}\n"),
+            go,
+            broken,
+            "B for C",
+            two,
+        ),
+        ("a method with no body", format!("{bodies}{c}{}", body("A")), new(&body("B")), go, broken, "B for C", two),
+        (
+            "a private trait comes",
+            format!("{}{hid}{c}impl A for C {{}}\n", gives("A", "go")),
+            new("impl Hid for C {}\n"),
+            go,
+            broken,
+            "Hid for C",
+            "`lib.options.A` and in `lib.options.Hid`",
+        ),
+        (
+            "a private trait was there",
+            format!("{}{hid}{c}impl Hid for C {{}}\n", gives("B", "go")),
+            new("impl B for C {}\n"),
+            go,
+            broken,
+            "B for C",
+            "`lib.options.B` and in `lib.options.Hid`",
+        ),
+        (
+            "a trait of the language",
+            format!("{}{}", gives("A", "display"), "pub type C = { n: Int, f: fn(): Int }\n\nimpl A for C {}\n"),
+            new("impl Display for C {\n    fn display(self): String {\n        \"c\"\n    }\n}\n"),
+            "options.C { n: 1, f: (): Int { 1 } }.display()",
+            broken,
+            "Display for C",
+            "`Display` and in `lib.options.A`",
+        ),
+        (
+            "other arguments of the trait",
+            format!("{pile}{c}impl Pile[Int] for C {{}}\n"),
+            new("impl Pile[String] for C {}\n"),
+            "options.C { n: 1 }.top(1)",
+            broken,
+            "Pile[String] for C",
+            "`lib.options.Pile[Int]` and in `lib.options.Pile[String]`",
+        ),
+        (
+            "a type of the language",
+            format!("{ab}impl A for Int {{}}\n"),
+            new("impl B for Int {}\n"),
+            on_one,
+            broken,
+            "B for Int",
+            two,
+        ),
+        (
+            "every instance of a type",
+            format!("{ab}{boxed}impl[T] A for Box[T] {{}}\n"),
+            new("impl[T] B for Box[T] {}\n"),
+            on_box,
+            broken,
+            "B for Box[T]",
+            two,
+        ),
+        (
+            "one instance was there",
+            format!("{ab}{boxed}impl A for Box[Int] {{}}\n"),
+            new("impl[T] B for Box[T] {}\n"),
+            on_box,
+            broken,
+            "B for Box[T]",
+            two,
+        ),
+        (
+            "one instance comes",
+            format!("{ab}{boxed}impl[T] A for Box[T] {{}}\n"),
+            new("impl B for Box[Int] {}\n"),
+            on_box,
+            broken,
+            "B for Box[Int]",
+            two,
+        ),
+        (
+            "two that ask other things",
+            format!("{ab}{boxed}impl[T: Display] A for Box[T] {{}}\n"),
+            new("impl[T: Key] B for Box[T] {}\n"),
+            on_box,
+            broken,
+            "B for Box[T]",
+            two,
+        ),
+        (
+            "two that meet in one type",
+            format!("{ab}impl[T] A for (T, Int) {{}}\n"),
+            new("impl[T] B for (Int, T) {}\n"),
+            "(1, 2).go()",
+            broken,
+            "B for (Int, T)",
+            two,
+        ),
+        (
+            "one for all comes",
+            format!("{ab}{c}impl A for C {{}}\n"),
+            new("impl[T] B for T {}\n"),
+            go,
+            broken,
+            "B for T",
+            two,
+        ),
+        (
+            "one for all was there",
+            format!("{ab}{c}impl[T] A for T {{}}\n"),
+            new("impl B for C {}\n"),
+            go,
+            broken,
+            "B for C",
+            two,
+        ),
+        (
+            "two for all",
+            format!("{ab}impl[T] A for T {{}}\n"),
+            new("impl[T] B for T {}\n"),
+            on_one,
+            broken,
+            "B for T",
+            two,
+        ),
+        // What gives the method was there, and the type did not have it.
+        (
+            "what another asks for",
+            format!("{ab}{show}{c}impl A for C {{}}\n\nimpl[T: Show] B for T {{}}\n"),
+            new("impl Show for C {}\n"),
+            go,
+            broken,
+            "Show for C",
+            two,
+        ),
+        (
+            "what another asks for, within a type",
+            format!("{ab}{show}{c}{boxed}impl[T] A for Box[T] {{}}\n\nimpl[T: Show] B for Box[T] {{}}\n"),
+            new("impl Show for C {}\n"),
+            "options.Box { v: options.C { n: 1 } }.go()",
+            broken,
+            "Show for C",
+            two,
+        ),
+        (
+            "what another asks for, of the language",
+            format!("{ab}{show}{boxed}impl[T] A for Box[T] {{}}\n\nimpl[T: Show] B for Box[T] {{}}\n"),
+            new("impl Show for Int {}\n"),
+            on_box,
+            broken,
+            "Show for Int",
+            two,
+        ),
+        (
+            "what the compiler writes",
+            format!("{}{held}", gives("A", "display")),
+            ("    priv f: (fn(): Int)? = none\n", String::new()),
+            "options.G { n: 1 }.display()",
+            broken,
+            "G",
+            "`Display` and in `lib.options.A`",
+        ),
+        (
+            "a private trait gains the method",
+            format!("{}{}{c}impl A for C {{}}\n\nimpl Hid for C {{}}\n", gives("A", "go"), hid.replace("go", "no")),
+            ("fn no(", "fn go(".into()),
+            go,
+            broken,
+            "Hid for C",
+            "`lib.options.A` and in `lib.options.Hid`",
+        ),
+        // What another package or the language gives, on a type that the old
+        // version had no reason to look at; and a bound or a trait that is
+        // another.
+        (
+            "the standard library's",
+            format!("{url}\n{}", gives("A", "display")),
+            new("impl A for url.Url {}\n"),
+            "options.made().display()",
+            broken,
+            "A for url.Url",
+            shown,
+        ),
+        (
+            "a dependency's",
+            format!("{things}\n{}", gives("B", "go")),
+            new("impl B for Int {}\n"),
+            on_one,
+            broken,
+            "B for Int",
+            theirs,
+        ),
+        (
+            "a dependency's, for every type",
+            format!("{things}\n{}", gives("B", "on")),
+            new("impl B for things.X {}\n"),
+            "options.made().on()",
+            broken,
+            "B for things.X",
+            "`dep.things.E` and in `lib.options.B`",
+        ),
+        (
+            "the language's, for every type",
+            gives("A", "display"),
+            new("impl[T] A for T {}\n"),
+            "1.display()",
+            broken,
+            "A for T",
+            shown,
+        ),
+        (
+            "the language's, for every instance",
+            format!("{}{boxed}", gives("A", "display")),
+            new("impl[T] A for Box[T] {}\n"),
+            "options.Box { v: 1 }.display()",
+            broken,
+            "A for Box[T]",
+            shown,
+        ),
+        (
+            "a type of theirs has the other",
+            ab.clone(),
+            new("impl[T] B for T {}\n"),
+            "Mine { n: 1 }.go()",
+            broken,
+            "B for T",
+            two,
+        ),
+        (
+            "a type of theirs has what it asks",
+            format!("{ab}{show}"),
+            new("impl[T: Show] B for T {}\n"),
+            "Mine { n: 1 }.go()",
+            broken,
+            "B for T",
+            two,
+        ),
+        (
+            "it asks less",
+            format!("{ab}{show}impl A for Int {{}}\n\nimpl[T: Show] B for T {{}}\n"),
+            ("impl[T: Show]", "impl[T]".into()),
+            on_one,
+            broken,
+            "B for T",
+            two,
+        ),
+        (
+            "it asks less, for every instance",
+            format!("{ab}{show}{boxed}impl[T] A for Box[T] {{}}\n\nimpl[T: Show] B for Box[T] {{}}\n"),
+            ("impl[T: Show]", "impl[T]".into()),
+            on_box,
+            broken,
+            "B for Box[T]",
+            two,
+        ),
+        (
+            "a private trait gains it, of the language",
+            format!("{}{}impl A for Int {{}}\n\nimpl Hid for Int {{}}\n", gives("A", "go"), hid.replace("go", "no")),
+            ("fn no(", "fn go(".into()),
+            on_one,
+            broken,
+            "Hid for Int",
+            "`lib.options.A` and in `lib.options.Hid`",
+        ),
+        (
+            "a public trait gains it",
+            format!("{}{}impl A for Int {{}}\n\nimpl B for Int {{}}\n", gives("A", "go"), gives("B", "no")),
+            ("fn no(", "fn go(".into()),
+            on_one,
+            broken,
+            "B",
+            two,
+        ),
+        // A type that only the new version looks at, and what the old one had
+        // there: an `impl` that gives no call anything, and a trait that had
+        // no such method.
+        (
+            "a trait with no methods",
+            format!("{ab}pub trait Mark {{}}\n\n{c}{boxed}impl Mark for C {{}}\n\nimpl[T: Mark] A for Box[T] {{}}\n"),
+            new("impl B for Box[C] {}\n"),
+            "options.Box { v: options.C { n: 1 } }.go()",
+            broken,
+            "B for Box[C]",
+            two,
+        ),
+        (
+            "a trait whose method the type hides",
+            format!(
+                "{ab}{show}{c}{boxed}pub fn C.show(self): Int {{\n    0\n}}\n\nimpl Show for C {{}}\n\nimpl[T: Show] A for Box[T] {{}}\n"
+            ),
+            new("impl B for Box[C] {}\n"),
+            "options.Box { v: options.C { n: 1 } }.go()",
+            broken,
+            "B for Box[C]",
+            two,
+        ),
+        (
+            "a private trait gains it, where two meet",
+            format!(
+                "{}{}impl[T] A for (T, Int) {{}}\n\nimpl[T] Hid for (Int, T) {{}}\n",
+                gives("A", "go"),
+                hid.replace("go", "no")
+            ),
+            ("fn no(", "fn go(".into()),
+            "(1, 2).go()",
+            broken,
+            "Hid for (Int, T)",
+            hidden,
+        ),
+        (
+            "a private trait gains it, on a type of theirs",
+            format!("{}{}impl[T] Hid for T {{}}\n", gives("A", "go"), hid.replace("go", "no")),
+            ("fn no(", "fn go(".into()),
+            "Mine { n: 1 }.go()",
+            broken,
+            "Hid for T",
+            hidden,
+        ),
+        (
+            "a private trait gains what the language gives",
+            format!("{}impl[T] Hid for T {{}}\n", hid.replace("go", "no")),
+            ("fn no(", "fn display(".into()),
+            "1.display()",
+            broken,
+            "Hid for T",
+            "`Display` and in `lib.options.Hid`",
+        ),
+        // Nobody's call is another.
+        ("no trait gave it", format!("{ab}{c}"), new("impl B for C {}\n"), read, fine, "", ""),
+        (
+            "the type's own method goes first",
+            format!("{ab}{c}pub fn C.go(self): Int {{\n    0\n}}\n\nimpl A for C {{}}\n"),
+            new("impl B for C {}\n"),
+            go,
+            fine,
+            "",
+            "",
+        ),
+        (
+            "the type's own method is private",
+            format!("{ab}{c}fn C.go(self): Int {{\n    0\n}}\n\nimpl A for C {{}}\n"),
+            new("impl B for C {}\n"),
+            go,
+            never,
+            "",
+            "",
+        ),
+        (
+            "it was ambiguous",
+            format!("{ab}{}{c}impl A for C {{}}\n\nimpl B for C {{}}\n", gives("D", "go")),
+            new("impl D for C {}\n"),
+            go,
+            never,
+            "",
+            "",
+        ),
+        (
+            "two instances",
+            format!("{ab}{boxed}impl A for Box[Int] {{}}\n"),
+            new("impl B for Box[String] {}\n"),
+            on_box,
+            fine,
+            "",
+            "",
+        ),
+        (
+            "a bound that the type lacks",
+            format!("{ab}{show}{boxed}impl A for Box[Int] {{}}\n"),
+            new("impl[T: Show] B for Box[T] {}\n"),
+            on_box,
+            fine,
+            "",
+            "",
+        ),
+        (
+            "a private type",
+            format!("{}{hid}{c}type P = {{ n: Int }}\n\nimpl Hid for P {{}}\n", gives("B", "go")),
+            new("impl[T] B for T {}\n"),
+            read,
+            fine,
+            "",
+            "",
+        ),
+        (
+            "a type that is new",
+            format!("{ab}impl[T] B for T {{}}\n"),
+            new("pub type C = { n: Int }\n\nimpl A for C {}\n"),
+            on_one,
+            fine,
+            "",
+            "",
+        ),
+        ("both are new", format!("{ab}{c}"), new("impl A for C {}\n\nimpl B for C {}\n"), read, fine, "", ""),
+        (
+            "no value called it",
+            format!("{}{without}{c}impl B for C {{}}\n", gives("A", "go")),
+            new("impl A for C {}\n"),
+            go,
+            never,
+            "",
+            "",
+        ),
+        (
+            "a wait of tasks is the language's",
+            format!("{}{}impl A for Array[Join[Int]] {{}}\n", gives("A", "wait"), gives("B", "wait")),
+            new("impl B for Array[Join[Int]] {}\n"),
+            "[spawn one()].wait()",
+            fine,
+            "",
+            "",
+        ),
+        (
+            "a number's own",
+            format!("{}{}impl A for Int {{}}\n", gives("A", "abs"), gives("B", "abs")),
+            new("impl B for Int {}\n"),
+            "1.abs()",
+            fine,
+            "",
+            "",
+        ),
+        (
+            "an array's own",
+            format!("{}{}impl[T] A for Array[T] {{}}\n", gives("A", "length"), gives("B", "length")),
+            new("impl[T] B for Array[T] {}\n"),
+            "[1].length()",
+            fine,
+            "",
+            "",
+        ),
+        (
+            "one of `Iterator`'s",
+            format!(
+                "{}{}{c}impl Iterator[Int] for C {{\n    fn next(mut self): Int? {{\n        none\n    }}\n}}\n\nimpl A for C {{}}\n",
+                gives("A", "count"),
+                gives("B", "count")
+            ),
+            new("impl B for C {}\n"),
+            "options.C { n: 1 }.count()",
+            fine,
+            "",
+            "",
+        ),
+    ];
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-ambiguous");
+    let _ = std::fs::remove_dir_all(&root);
+    let given = "impl D for Int {}\n\nimpl[T] E for T {}\n\npub type X = { n: Int }\n";
+    let things = format!("{}{}{given}", gives("D", "go"), gives("E", "on"));
+    let check = |at: usize, (what, before, (from, to), call, compiles, fault, traits): &Case| {
+        let (lib, app) = (root.join(format!("{at}/lib")), root.join(format!("{at}/app")));
+        let dep = root.join(format!("{at}/dep"));
+        write(dep.join("tondo.toml"), "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n");
+        write(dep.join("src/things/things.to"), &things);
+        // What is declared is loaded, imported or not.
+        let needs = if before.contains("dep.things") { "\n[dependencies]\ndep = { path = \"../dep\" }\n" } else { "" };
+        write(lib.join("tondo.toml"), &format!("[package]\nname = \"lib\"\nversion = \"0.1.0\"\n{needs}"));
+        write(
+            app.join("tondo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n",
+        );
+        // A type of theirs, and tasks, for the calls that ask for them.
+        let mut own = String::new();
+        if call.contains("Mine") {
+            own.push_str("type Mine = { n: Int }\n\nimpl options.A for Mine {}\n\n");
+            if before.contains("trait Show") {
+                own.push_str("impl options.Show for Mine {}\n\n");
+            }
+        }
+        if call.contains("one()") {
+            own.push_str("fn one(): Int {\n    1\n}\n\n");
+        }
+        write(app.join("src/main.to"), &format!("import lib.options\n\n{own}fn main() {{\n    _ = {call}\n}}\n"));
+        let source = lib.join("src/options/options.to");
+        write(source.clone(), before);
+        let compiled = || {
+            let (out, err, code) = tondo(&app, &["check"]);
+            (code == 0, out + &err)
+        };
+        let (ok, said) = compiled();
+        assert_eq!(ok, compiles.0, "{what}, before: {said}");
+        commit(&root.join(at.to_string()));
+        write(source, &if from.is_empty() { format!("{before}\n{to}") } else { before.replacen(from, to, 1) });
+        let (out, err, code) = tondo(&lib, &["check"]);
+        assert_eq!(code, 0, "{what}, the library: {out}{err}");
+        let (ok, said) = compiled();
+        assert_eq!(ok, compiles.1, "{what}, after: {said}");
+        assert!(ok || !compiles.0 || said.contains("E1004"), "{what}: {said}");
+        let (out, err, code) = tondo(&lib, &["api", "--diff", "HEAD", "--json"]);
+        let found: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{what}: {out}"));
+        let broke = compiles.0 && !compiles.1;
+        assert_eq!((code, err.as_str(), &found["breaks"]), (i32::from(broke), "", &broke.into()), "{what}: {out}");
+        let all = ["added", "changed"].into_iter().flat_map(|kind| found[kind].as_array().unwrap());
+        let said: Vec<(&str, &str)> = all
+            .flat_map(|one| {
+                let whys = one["why"].as_array().unwrap().iter().filter_map(|why| why.as_str());
+                whys.filter(|why| why.starts_with("a call of ")).map(|why| (one["name"].as_str().unwrap(), why))
+            })
+            .collect();
+        if !broke {
+            assert!(said.is_empty(), "{what}: {said:?}");
+            return;
+        }
+        let [(name, why)] = said.as_slice() else { panic!("{what}: {said:?} of {out}") };
+        assert_eq!(*name, format!("lib.options.{fault}"), "{what}");
+        let method = call.rsplit('.').next().unwrap().split('(').next().unwrap();
+        assert!(why.starts_with(&format!("a call of `{method}` on `")), "{what}: {why}");
+        assert!(why.ends_with(&format!(" finds it in {traits}, and must say which")), "{what}: {why}");
+    };
+    std::thread::scope(|scope| {
+        for part in 0..4 {
+            let (cases, check) = (&cases, &check);
+            scope.spawn(move || {
+                for (at, case) in cases.iter().enumerate().filter(|(at, _)| at % 4 == part) {
+                    check(at, case);
+                }
+            });
+        }
+    });
+    // As a person reads it.
+    let lib = root.join("0/lib");
+    let (out, err, code) = tondo(&lib, &["api", "--diff", "HEAD"]);
+    let said = format!(
+        "added lib.options.B for C, and who uses it may no longer compile\n    why a call of `go` on `C` finds it in {two}, and must say which\n"
+    );
+    assert_eq!((code, err.as_str(), out), (1, "", said));
+}
+
 /// The public API of the standard library, every declaration of every
 /// module, as recorded in `tests/snapshots/std-api.txt`: a change to it, as
 /// the refactoring's moves could make by mistake, shows here

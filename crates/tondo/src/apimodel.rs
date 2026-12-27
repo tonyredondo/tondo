@@ -52,6 +52,121 @@ pub struct Declared {
     pub params: BTreeMap<String, Vec<String>>,
 }
 
+/// What calls find by the traits of the package's types and of those its
+/// implementations are for (language 12.7).
+#[derive(Clone, Debug, Default)]
+pub struct Calls {
+    /// Each type by its whole path, with what its type parameters must be.
+    pub receivers: BTreeMap<String, Receiver>,
+    /// All the package's implementations, as `Declared::is`.
+    pub impls: BTreeSet<String>,
+    /// The methods of each of the package's traits, private ones too.
+    pub traits: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// A type that methods are called on.
+#[derive(Clone, Debug, Default)]
+pub struct Receiver {
+    /// As who reads of it knows it.
+    pub shown: String,
+    /// The types and the traits that it names, by their whole paths.
+    pub names: BTreeSet<String>,
+    /// The methods that it has by its traits, each with those that give it.
+    pub methods: BTreeMap<String, BTreeMap<String, Giver>>,
+}
+
+/// A trait that gives a type a method.
+#[derive(Clone, Debug)]
+pub struct Giver {
+    pub shown: String,
+    /// The package's implementations that it rests on, as `Declared::is`: its
+    /// own, and those of what that one asks. A bound, the language and another
+    /// package need none.
+    pub by: BTreeSet<String>,
+    /// Whether the method takes `self`, without which no value calls it.
+    pub called: bool,
+}
+
+impl Receiver {
+    /// Each method that comes from two traits or more, and those.
+    pub fn ambiguities(&self) -> Vec<(String, Vec<String>)> {
+        let two = self.methods.iter().filter(|(_, givers)| givers.len() > 1);
+        two.map(|(method, givers)| (method.clone(), givers.keys().cloned().collect())).collect()
+    }
+}
+
+/// A call that found its method in one trait, and finds it in more.
+#[derive(Debug)]
+pub struct Ambiguous<'a> {
+    pub on: &'a Receiver,
+    pub method: &'a str,
+    pub givers: Vec<&'a Giver>,
+    /// Those that did not give it, by the whole path of each trait.
+    pub came: Vec<(&'a str, &'a Giver)>,
+}
+
+impl Ambiguous<'_> {
+    /// Whether it says the same of another type, as of `Box[Int]` where the
+    /// other is of any `Box[T]`.
+    pub fn repeats(&self, other: &Ambiguous) -> bool {
+        self.method == other.method && self.traits() == other.traits()
+    }
+
+    fn traits(&self) -> Vec<&str> {
+        self.givers.iter().map(|one| one.shown.as_str()).collect()
+    }
+
+    pub fn why(&self) -> String {
+        let traits = self.traits().join("` and in `");
+        format!("a call of `{}` on `{}` finds it in `{traits}`, and must say which", self.method, self.on.shown)
+    }
+}
+
+impl Calls {
+    /// The calls that are ambiguous since `old`, on the types whose names are
+    /// all `known` to who uses either version.
+    pub fn ambiguous_since<'a>(&'a self, old: &Calls, known: &impl Fn(&str) -> bool) -> Vec<Ambiguous<'a>> {
+        let mut found = Vec::new();
+        for (at, on) in self.receivers.iter().filter(|(_, on)| on.names.iter().all(|name| known(name))) {
+            for (method, givers) in on.methods.iter().filter(|(_, givers)| givers.len() > 1) {
+                // A type that only this version has a reason to look at, as the
+                // `Box[Int]` of a new `impl`, had what was there already.
+                let there = |(of, one): &(&String, &Giver)| {
+                    let methods = old.traits.get(of.split('[').next().unwrap_or(of));
+                    one.by.is_subset(&old.impls) && methods.is_none_or(|had| had.contains(method))
+                };
+                let had: BTreeMap<&String, &Giver> = match old.receivers.get(at) {
+                    Some(was) => was.methods.get(method).into_iter().flatten().collect(),
+                    None => givers.iter().filter(there).collect(),
+                };
+                if had.len() == 1 && had.values().all(|one| one.called) {
+                    let came = givers.iter().filter(|(of, _)| !had.contains_key(of));
+                    let came = came.map(|(of, one)| (of.as_str(), one)).collect();
+                    found.push(Ambiguous { on, method, givers: givers.values().collect(), came });
+                }
+            }
+        }
+        found
+    }
+
+    /// Every path in it as `path` gives it.
+    pub fn renamed(self, path: &impl Fn(&str) -> String) -> Calls {
+        let giver = |(of, one): (String, Giver)| {
+            (path(&of), Giver { shown: path(&one.shown), by: one.by.iter().map(|by| path(by)).collect(), ..one })
+        };
+        let receiver = |one: Receiver| Receiver {
+            names: one.names.iter().map(|name| path(name)).collect(),
+            methods: one.methods.into_iter().map(|(name, all)| (name, all.into_iter().map(giver).collect())).collect(),
+            ..one
+        };
+        Calls {
+            receivers: self.receivers.into_iter().map(|(at, one)| (path(&at), receiver(one))).collect(),
+            impls: self.impls.iter().map(|one| path(one)).collect(),
+            traits: self.traits,
+        }
+    }
+}
+
 /// What a change is to who uses the declaration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Change {
@@ -114,6 +229,10 @@ impl Declared {
     /// Whether it declares a type, and not a method of one.
     pub fn is_type(&self) -> bool {
         self.facts.contains_key("kind")
+    }
+
+    pub fn is_trait(&self) -> bool {
+        self.facts.contains_key("requires")
     }
 
     /// What changed since `old`, of the declaration `name`. What bodies need

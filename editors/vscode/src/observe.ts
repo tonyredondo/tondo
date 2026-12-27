@@ -346,9 +346,9 @@ async function apiDiff(): Promise<void> {
     void vscode.window.showErrorMessage(ran.stderr.trim() || 'tondo api --diff failed');
     return;
   }
-  const found = JSON.parse(ran.stdout) as { removed: { name: string }[]; changed: ApiChange[] };
+  const found = JSON.parse(ran.stdout) as { removed: { name: string }[]; changed: ApiChange[]; added: ApiChange[] };
   const byFile = new Map<string, vscode.Diagnostic[]>();
-  for (const { file, line, text, breaks } of apiMarks(found.changed)) {
+  for (const { file, line, text, breaks } of apiMarks([...found.changed, ...found.added.filter((one) => one.breaks)])) {
     const range = new vscode.Range(line - 1, 0, line - 1, Number.MAX_SAFE_INTEGER);
     const severity = breaks ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Information;
     const mark = new vscode.Diagnostic(range, text, severity);

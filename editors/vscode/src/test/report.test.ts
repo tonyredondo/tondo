@@ -701,6 +701,10 @@ test('the failures of dumps go to the lines of the program', () => {
     { file: 'a.to', line: 3, text: '`m.f` was `pub fn f()`: who uses it still compiles', breaks: false },
     { file: 'a.to', line: 3, text: '`m.f` was `pub fn f()` on macOS: this breaks who uses it', breaks: true },
   ]);
+  const { was: _, ...added } = was;
+  assert.deepEqual(apiMarks([{ ...added, breaks: true, why: ['two traits'] }]), [
+    { file: 'a.to', line: 3, text: '`m.f` is new: this breaks who uses it\ntwo traits', breaks: true },
+  ]);
   assert.equal(apiSummary(1, [{ name: 'm.g' }, { name: 'm.h' }], ''), '1 declarations changed. Removed: m.g, m.h.');
   assert.equal(
     apiSummary(0, [], 'the dependency `units` is not as it was\n'),

@@ -104,6 +104,9 @@ pub struct Index {
     /// When asked for, what each public declaration of the package is to who
     /// uses it, by where it starts, but for those that name what is not there.
     pub public: Option<HashMap<u32, crate::apimodel::Declared>>,
+    /// What calls find by the traits of the package's types, made with
+    /// `public`.
+    pub calls: crate::apimodel::Calls,
     keys: HashMap<Key, usize>,
 }
 

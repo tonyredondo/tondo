@@ -2,7 +2,7 @@
 //! lost, changed or gained since a commit, and which of it breaks who uses
 //! it.
 
-use crate::apimodel::{Change, Declared, Fact, Since};
+use crate::apimodel::{Ambiguous, Calls, Change, Declared, Fact, Giver, Since};
 use crate::ast::{Item, TypeKind};
 use crate::diag::{Diagnostic, Severity};
 use crate::driver::Analysis;
@@ -39,6 +39,10 @@ struct Public {
 struct Version {
     api: BTreeMap<Key, Public>,
     internal: BTreeMap<Key, Public>,
+    /// What calls of methods find by the traits of its types.
+    calls: Calls,
+    /// The name of the package.
+    package: String,
     dependencies: BTreeMap<String, Dependency>,
 }
 
@@ -56,6 +60,8 @@ impl Version {
     fn of(analysis: &Analysis, whole: bool) -> Version {
         let mut version = Version::default();
         let package = analysis.source_id.strip_prefix("pkg:").unwrap_or_default();
+        version.package = package.to_string();
+        version.calls = analysis.index.as_ref().map_or_else(Calls::default, |index| index.calls.clone());
         let of = |module: &str| module.split('.').next().unwrap_or_default().to_string();
         for file in analysis.sources.files() {
             if file.dependency {
@@ -190,6 +196,7 @@ impl Version {
                 })
                 .collect();
         }
+        self.calls = std::mem::take(&mut self.calls).renamed(&path);
         self.dependencies = std::mem::take(&mut self.dependencies)
             .into_iter()
             .map(|(label, files)| (labels.remove(&label).unwrap_or(label), files))
@@ -242,6 +249,66 @@ fn contracted(api: &Api) -> BTreeSet<String> {
             return found;
         }
     }
+}
+
+/// Whether a declaration is at fault of a call, by one of the ways to be.
+type Way<'a> = &'a dyn Fn(&Key, &Public) -> bool;
+
+/// Why each declaration makes ambiguous a call that was not: what is at fault
+/// of a call is the first of these that there is. Each `impl` that is new and
+/// gives the method, or lets the type have what another gives; each such one
+/// that changed; the trait that gained the method; the types of the call that
+/// changed; and any `impl` that gives it, or any of its types, as they were.
+fn ambiguous<'a>(now: &Version, before: &Version, is: &Api<'a>, was: &Api) -> BTreeMap<&'a Key, Vec<String>> {
+    let declares = |api: &Api| -> BTreeSet<String> {
+        let all = api.values().filter_map(|public| public.declared.as_ref());
+        all.filter(|one| one.is_type() || one.is_trait()).filter_map(|one| one.of.clone()).collect()
+    };
+    let (new, old) = (declares(is), declares(was));
+    // What others cannot name or get, no call of theirs is on.
+    let known =
+        |name: &str| name.split('.').next() != Some(now.package.as_str()) || new.contains(name) && old.contains(name);
+    let added: Vec<&Key> =
+        is.iter().filter(|(key, one)| key.1 == "impl" && same(was, key, one).is_none()).map(|(key, _)| *key).collect();
+    let changed = |key: &Key, one: &Public| {
+        let facts = |public: &Public| public.declared.as_ref().map(|one| one.facts.clone());
+        same(was, key, one).is_some_and(|old| facts(old) != facts(one))
+    };
+    let calls = now.calls.ambiguous_since(&before.calls, &known);
+    let mut found = BTreeMap::<&Key, Vec<&Ambiguous>>::new();
+    for call in &calls {
+        let rests = |key: &Key, by: &[&Giver]| key.1 == "impl" && by.iter().any(|one| one.by.contains(&key.2));
+        let new: Vec<&Giver> = call.came.iter().map(|(_, one)| *one).collect();
+        let came = |key: &Key, _: &Public| rests(key, &new);
+        let gained = |key: &Key, one: &Public| {
+            let of = one.declared.as_ref().filter(|one| one.is_trait()).and_then(|one| one.of.as_deref());
+            let given = |of: &str| call.came.iter().any(|(path, _)| path.split('[').next() == Some(of));
+            changed(key, one) && of.is_some_and(given)
+        };
+        let named = |_: &Key, one: &Public| {
+            let of = one.declared.as_ref().filter(|one| one.is_type()).and_then(|one| one.of.as_ref());
+            of.is_some_and(|of| call.on.names.contains(of))
+        };
+        let ways: [Way; 7] = [
+            &|key, one| came(key, one) && added.contains(&key),
+            &|key, one| came(key, one) && changed(key, one),
+            &gained,
+            &|key, one| named(key, one) && changed(key, one),
+            &came,
+            &named,
+            &|key, _| rests(key, &call.givers),
+        ];
+        let of =
+            |way: &Way| -> Vec<&'a Key> { is.iter().filter(|(key, one)| way(key, one)).map(|(key, _)| *key).collect() };
+        let at_fault = ways.iter().map(of).find(|found| !found.is_empty()).unwrap_or_default();
+        for key in at_fault {
+            let said = found.entry(key).or_default();
+            if !said.iter().any(|other| call.repeats(other)) {
+                said.push(call);
+            }
+        }
+    }
+    found.into_iter().map(|(key, said)| (key, said.into_iter().map(Ambiguous::why).collect())).collect()
 }
 
 /// Whether all of `one` is in `other`, in its order.
@@ -403,6 +470,7 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
             crate::driver::for_target(targets[0], || both(new.then_some(root), old.then_some(&project)))?;
         wrong = wrong.or(errors);
         let (is, was) = (now.shown(), before.shown());
+        let ambiguous = ambiguous(&now, &before, &is, &was);
         let mut ordered = contracted(&is);
         ordered.extend(contracted(&was));
         // An implementation that went where the compiler writes one now is no
@@ -442,6 +510,9 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
                     since.add(Change::Kept, format!("the compiler writes its `{given}` now"));
                 }
             }
+            for why in ambiguous.get(*key).into_iter().flatten() {
+                since.add(Change::Breaks, why.clone());
+            }
             if since.change != Change::None {
                 let change = json!({
                     "name": old.name, "was": old.declaration, "is": new.declaration, "file": new.file,
@@ -451,8 +522,12 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
             }
         }
         notes.extend(unsaid(&now, &before, rev));
-        for (_, new) in is.iter().filter(|(key, new)| same(&was, key, new).is_none()) {
-            let change = json!({ "name": new.name, "is": new.declaration, "file": new.file, "line": new.line });
+        for (key, new) in is.iter().filter(|(key, new)| same(&was, key, new).is_none()) {
+            let why = ambiguous.get(*key).cloned().unwrap_or_default();
+            let change = json!({
+                "name": new.name, "is": new.declaration, "file": new.file, "line": new.line,
+                "breaks": !why.is_empty(), "why": why,
+            });
             added.add(change, targets);
         }
     }
@@ -465,7 +540,7 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
     notes.iter().for_each(|note| eprintln!("{note}"));
     let all: Vec<Target> = groups.iter().flat_map(|(targets, ..)| targets.clone()).collect();
     let [removed, changed, added] = [removed, changed, added].map(|changes| changes.listed(&all));
-    let breaks = !removed.is_empty() || changed.iter().any(|one| one["breaks"] == true);
+    let breaks = !removed.is_empty() || changed.iter().chain(&added).any(|one| one["breaks"] == true);
     if json {
         let report = json!({ "breaks": breaks, "removed": removed, "changed": changed, "added": added });
         crate::cli::print_json("api-diff", true, report);
@@ -473,6 +548,11 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
     }
     let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_string();
     let on = |value: &Value| value["targets"].as_str().map_or(String::new(), |targets| format!(" on {targets}"));
+    let whys = |one: &Value| {
+        for why in one["why"].as_array().into_iter().flatten() {
+            println!("    why {}", why.as_str().unwrap_or_default());
+        }
+    };
     for gone in &removed {
         println!("removed {}{}\n    was {}", text(gone, "name"), on(gone), text(gone, "was"));
     }
@@ -480,12 +560,12 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
         let still = if one["breaks"] == true { "" } else { ", and who uses it still compiles" };
         println!("changed {}{} at {}:{}{still}", text(one, "name"), on(one), text(one, "file"), one["line"]);
         println!("    was {}\n    is  {}", text(one, "was"), text(one, "is"));
-        for why in one["why"].as_array().into_iter().flatten() {
-            println!("    why {}", why.as_str().unwrap_or_default());
-        }
+        whys(one);
     }
     for new in &added {
-        println!("added {}{}", text(new, "name"), on(new));
+        let broken = if new["breaks"] == true { ", and who uses it may no longer compile" } else { "" };
+        println!("added {}{}{broken}", text(new, "name"), on(new));
+        whys(new);
     }
     if removed.is_empty() && changed.is_empty() && added.is_empty() {
         println!("the public API is as it was at {rev}");

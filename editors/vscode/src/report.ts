@@ -1265,10 +1265,12 @@ export function logpointArgs(
   return ['logpoint', pid, place, ...shown, ...only, ...whole, '--max', String(max)];
 }
 
-/** A declaration of `tondo api --diff --json` that changed. */
+/** A declaration of `tondo api --diff --json` that changed, or one that is
+ *  new and breaks who uses the others. */
 export interface ApiChange {
   name: string;
-  was: string;
+  /** Its text before; one that is new has none. */
+  was?: string;
   breaks: boolean;
   file: string;
   line: number;
@@ -1283,7 +1285,8 @@ export function apiMarks(changes: ApiChange[]): { file: string; line: number; te
   return changes.map(({ name, was, breaks, file, line, why, targets }) => {
     const effect = breaks ? 'this breaks who uses it' : 'who uses it still compiles';
     const reasons = (why ?? []).map((one) => `\n${one}`).join('');
-    return { file, line, text: `\`${name}\` was \`${was}\`${targets ? ` on ${targets}` : ''}: ${effect}${reasons}`, breaks };
+    const before = was === undefined ? 'is new' : `was \`${was}\``;
+    return { file, line, text: `\`${name}\` ${before}${targets ? ` on ${targets}` : ''}: ${effect}${reasons}`, breaks };
   });
 }
 

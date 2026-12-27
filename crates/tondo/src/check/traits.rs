@@ -1106,6 +1106,11 @@ impl<'a> Checker<'a> {
     /// type parameter, intrinsically (`Display` of built-in values), or by an
     /// implementation whose bounds hold.
     pub(super) fn satisfies(&mut self, ty: Ty, trait_id: TraitId, args: &[Ty]) -> bool {
+        self.satisfied(ty, trait_id, args).is_some()
+    }
+
+    /// `satisfies`, with all that it asked, which held.
+    pub(super) fn satisfied(&mut self, ty: Ty, trait_id: TraitId, args: &[Ty]) -> Option<HashSet<Question>> {
         // All that the question leads to must hold, so it is asked by a list,
         // each once: a bound that comes back to itself ends so, and a chain
         // of types is as long as the program makes it. Bounds whose arguments
@@ -1120,13 +1125,13 @@ impl<'a> Checker<'a> {
             if asked.insert(question.clone()) {
                 let from = open.len();
                 if !self.satisfies_if(question, &mut open) {
-                    return false;
+                    return None;
                 }
                 // The first of them is asked first.
                 open[from..].reverse();
             }
         }
-        true
+        Some(asked)
     }
 
     /// Whether a type has a trait if all that it leaves in `open` holds.
