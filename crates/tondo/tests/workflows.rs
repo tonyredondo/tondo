@@ -421,6 +421,48 @@ fn the_parts_of_the_tests_are_the_whole() {
     assert_eq!(run("3/2"), (false, Vec::new()), "a part that is none runs nothing, and says so");
 }
 
+/// A binary that hangs fails with its log and where its processes stand, on
+/// each system CI has, and holds up no other.
+#[test]
+fn a_binary_that_hangs_says_where_it_stands() {
+    let has = |tool: &str| common::command(tool).arg("--version").output().is_ok();
+    if !has("jq") || (cfg!(target_os = "linux") && !has("setsid")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hangs");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("crate")).unwrap();
+    common::script(&dir.join("stands-0a"), "#!/bin/sh\necho before\nsleep 86400 &\nwait\n");
+    common::script(&dir.join("ends-1b"), "#!/bin/sh\necho ended\n");
+    let mut built = String::new();
+    for name in ["stands-0a", "ends-1b"] {
+        built.push_str(&format!(
+            "{{\"profile\":{{\"test\":true}},\"manifest_path\":\"{}\",\"executable\":\"{}\"}}\n",
+            dir.join("crate/Cargo.toml").display(),
+            dir.join(name).display()
+        ));
+    }
+    std::fs::write(dir.join("built"), built).unwrap();
+    common::script(&dir.join("cargo"), "#!/bin/sh\ncase \"$*\" in *--doc*) ;; *) cat \"${0%/*}/built\" ;; esac\n");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts/tests.sh");
+    let output = common::command("sh")
+        .arg(&script)
+        .arg("1")
+        .env("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()))
+        .env("TESTS_CAP", "2")
+        .env_remove("TONDO_CASES_SHARD")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{said}");
+    for told in ["before", "watchdog: stands-0a", "sleep 86400", "failed: stands-0a (137)", "ends-1b: exit 0"] {
+        assert!(said.contains(told), "{told}: {said}");
+    }
+    // Where each stands: a thread's wait on Linux, its stack on macOS.
+    let stands = if cfg!(target_os = "macos") { "Call graph" } else { "waits in" };
+    assert!(said.contains(stands), "{said}");
+}
+
 #[test]
 fn a_function_calls_what_its_lines_name() {
     let source = "fn all(paths: u8) {\n}\n\n#[test]\nfn one() {\n    all(1);\n    all(2);\n}\n\n\

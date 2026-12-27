@@ -86,17 +86,22 @@ alone() {
 # that leaves the last binary to start its whole bound, or the watchdog
 # could not say what hung. TESTS_CAP sets another, to try the watchdog.
 cap=${TESTS_CAP:-2700}
-# On Linux a watchdog ends a binary, in a process group of its own, that
-# runs past that bound or holds past its share of the machine's memory,
+# A watchdog ends a binary, in a process group of its own, that runs past
+# that bound or, on Linux, holds past its share of the machine's memory,
 # with what each of its processes held, where its threads were then and,
 # for one that ran too long, a minute before, and a QUIT first, at which a
 # Tondo program says where each task is: a runaway test then fails with its
-# log, where otherwise it took the runner down with it, log and all.
-share=
+# log, where otherwise it took the runner down with it, log and all. On
+# macOS standing.sh says where they stand.
+share='' watched=''
+here=$(cd "$(dirname "$0")" && pwd)
 if [ -r /proc/meminfo ] && command -v setsid > /dev/null; then
+    watched=linux
     share=$(awk -v at_once="$at_once" '/MemTotal/ { print int($2 * 0.6 / at_once) }' /proc/meminfo)
+elif [ "$(uname)" = Darwin ]; then
+    watched=macos
 fi
-export work share cap shared
+export work share cap shared watched here
 while read -r line; do printf '%s %s\0' "$(name_of "$line")" "$line"; done < "$work/order" |
     xargs -0 -n 1 -P "$at_once" sh -c '
     name=${1%% *} line=${1#* }
@@ -110,8 +115,11 @@ while read -r line; do printf '%s %s\0' "$(name_of "$line")" "$line"; done < "$w
     fi
     echo "started $name"
     start=$(date +%s)
-    if [ -n "$share" ]; then
-        (cd "$dir" && exec setsid "$test" "$@") >> "$work/$name.log" 2>&1 &
+    if [ -n "$watched" ]; then
+        case $watched in
+            linux) (cd "$dir" && exec setsid "$test" "$@") >> "$work/$name.log" 2>&1 & ;;
+            macos) (cd "$dir" && exec sh "$here/standing.sh" run "$test" "$@") >> "$work/$name.log" 2>&1 & ;;
+        esac
         pid=$!
         page=$(($(getconf PAGESIZE) / 1024))
         # The processes of its group: the id, parent, state and KiB held of
@@ -187,6 +195,10 @@ while read -r line; do printf '%s %s\0' "$(name_of "$line")" "$line"; done < "$w
             echo "locks:"
             cat /proc/locks 2> /dev/null
         }
+        if [ "$watched" = macos ]; then
+            group() { :; }
+            threads() { sh "$here/standing.sh" says "$pid"; }
+        fi
         early=
         while kill -0 "$pid" 2> /dev/null; do
             held=0
@@ -199,10 +211,10 @@ while read -r line; do printf '%s %s\0' "$(name_of "$line")" "$line"; done < "$w
                     threads
                 } >> "$work/$name.log" 2>&1
             fi
-            if [ "$held" -gt "$share" ] || [ "$ran" -gt "$cap" ]; then
+            if [ "$held" -gt "${share:-$held}" ] || [ "$ran" -gt "$cap" ]; then
                 {
-                    echo "watchdog: $name holds $held KiB after $ran s, past $share KiB or $cap s:"
-                    echo "pid parent state KiB wchan command"
+                    echo "watchdog: $name ${share:+holds $held KiB }after $ran s, past ${share:+$share KiB or }$cap s:"
+                    [ -z "$share" ] || echo "pid parent state KiB wchan command"
                     group all
                     threads
                 } >> "$work/$name.log" 2>&1
@@ -223,7 +235,7 @@ while read -r line; do printf '%s %s\0' "$(name_of "$line")" "$line"; done < "$w
     echo $code > "$work/$name.code"
     ran=$(($(date +%s) - start))
     until mkdir "$work/lock" 2>/dev/null; do sleep 1; done
-    if [ -n "$share" ] && [ "$ran" -gt $((cap * 2 / 3)) ]; then
+    if [ -n "$watched" ] && [ "$ran" -gt $((cap * 2 / 3)) ]; then
         echo "::warning::$name ran $ran s, past two thirds of the $cap s at which tests.sh ends it"
     fi
     echo "::group::$name: exit $code in $ran s"
