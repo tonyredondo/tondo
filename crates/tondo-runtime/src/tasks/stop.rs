@@ -278,8 +278,8 @@ fn goes_on(runner: &'static Runner) {
 /// waits for the end of a stop with none that a thread in Tondo code waits
 /// for. It neither runs code of the program nor lets the task switch. A task
 /// that the world stopped for stands before it: once the program's time is over,
-/// one that computes writes nothing more. In line, as each read and write that
-/// asks the system comes through here.
+/// one that computes writes nothing more. In line, as each line printed comes
+/// through here, and in an order of the tasks each short call to the host.
 #[inline(always)]
 pub(crate) fn out_of_tondo<R>(work: impl FnOnce() -> R) -> R {
     stop_point();
