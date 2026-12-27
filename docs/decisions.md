@@ -24351,7 +24351,11 @@ many counts the frame has of each value and what else holds it: the caller, anot
 value or a region. It refuses a body that
 
 1. lets go of a value the frame has no count of, told where it happens and never joined
-   away with a way that has one too many;
+   away with a way that has one too many. What is in another value is one, in place: that
+   one may have more holders, which would have what is gone. The lowering lets go of what
+   was there once something else is, and no body of the 1,169 programs of the cases lets
+   go of it in place. A copy that is stored before it is counted, as the sort of the
+   library does, is counted before anything else goes on;
 2. copies, reads, counts or gives a value whose last holder is gone, or uses what it
    gave away;
 3. returns, or leaves by a panic or a cancel, and still holds a value, or loses one at
@@ -24387,7 +24391,7 @@ wrong in another way.
   right: its name is in the list of `tests/snapshots/owns-cuts.txt`, to which nothing is
   added. With many states it also forgets what one value alone holds, which is met again
   when it is read. What two names lead to it never forgets: each would meet it as another
-  value, and what is let go of by one name would be alive by the other. So a loop that
+  value, and no longer say what the other holds. So a loop that
   moves values from one array to another, as the sort of the library, may have no answer.
 - **What was judged is kept** in `tondo-owns` of the directory cargo builds in, by a
   hash of the body, of what its callees take and of what its types are made of, under a

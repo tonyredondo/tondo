@@ -338,17 +338,15 @@ impl State {
     /// each other keep neither alive.
     fn alive_beside(&self, id: Id, asked: &mut Vec<Id>) -> bool {
         let Some(info) = self.ids.get(&id) else { return false };
-        // Let go of where a holder's count was, until another takes the place.
-        let owed = -info.count;
-        if info.loose || owed < 0 {
+        if info.loose || info.count > 0 {
             return true;
         }
         asked.push(id);
-        let lives = |home: &&Home| match home {
+        let lives = |home: &Home| match home {
             Home::Caller => true,
             Home::In(holder) => !asked.contains(holder) && self.alive_beside(*holder, asked),
         };
-        let lives = info.homes.iter().filter(lives).take(owed as usize + 1).count() > owed as usize;
+        let lives = info.homes.iter().any(lives);
         asked.pop();
         lives
     }
@@ -1515,6 +1513,18 @@ impl Walk<'_> {
     }
 
     fn stepped(&self, mut state: State, statement: &Statement) -> Go<Vec<State>> {
+        // A copy may be stored before it is counted, and then nothing else goes
+        // on until it is, but what asks whether the task does.
+        let waits = match statement {
+            Statement::Retain(_) => true,
+            Statement::Assign(_, rvalue, _) => {
+                matches!(**rvalue, Rvalue::Use(_) | Rvalue::Unwinding(_) | Rvalue::Cancelled(_))
+            }
+            _ => false,
+        };
+        if !waits && let Some((&id, _)) = state.ids.iter().find(|(_, info)| !info.loose && info.count < 0) {
+            return Err(Stop::Refused(format!("goes on with {} held once too often", self.tell(&state, id))));
+        }
         match statement {
             Statement::Assign(place, rvalue, _) => return self.assigned(state, place, rvalue),
             Statement::Retain(place) => {
@@ -1552,10 +1562,10 @@ impl Walk<'_> {
                         return Err(Stop::Refused(format!("lets go twice of {}", self.tell(&state, id))));
                     }
                     state.add(id, -1);
-                    // Another value's count may go where that value then has
-                    // something else, and the caller's never.
+                    // The count of another value goes with that one, which
+                    // may have more holders than this way has met.
                     let info = &state.ids[&id];
-                    if !info.loose && info.count < 0 && info.homes.iter().all(|home| *home == Home::Caller) {
+                    if !info.loose && info.count < 0 {
                         return Err(Stop::Refused(format!(
                             "lets go of {}, which it does not own",
                             self.tell(&state, id)
@@ -2016,7 +2026,7 @@ impl Walk<'_> {
     /// it would else go to a value that is no more, and so does what holds
     /// something that is not as it would be met again. And so does what two
     /// names lead to, as each would meet it as another value, whose elements are
-    /// others too: what is let go of by one name would be alive by the other.
+    /// others too: what one holds would no longer be said by the other.
     fn widen(&self, state: &mut State) {
         let mut times: FastMap<Id, u32> = FastMap::default();
         let nodes = state.env.iter().chain(
