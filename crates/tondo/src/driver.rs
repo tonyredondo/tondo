@@ -144,14 +144,27 @@ const MAKES: usize = 100;
 
 /// Makes the directory of a new build, `entry`, and holds it (`hold`).
 pub fn make_entry(entry: &Path) -> Result<(), String> {
+    made(entry, |entry| std::fs::create_dir_all(entry))
+}
+
+/// As `make_entry`, made by `make`.
+fn made(entry: &Path, make: impl Fn(&Path) -> std::io::Result<()>) -> Result<(), String> {
+    use std::io::ErrorKind::{AlreadyExists, InvalidInput, NotFound};
     let mut makes = 1..MAKES;
     loop {
-        let made = std::fs::create_dir_all(entry).map_err(|e| ("create", e));
+        let made = make(entry).map_err(|e| ("create", e));
         match made.and_then(|()| hold(entry).map_err(|e| ("open", e))) {
             Ok(()) => return Ok(()),
             // Another removed it before it was held, or its program's directory as this
-            // one was made there.
-            Err((_, e)) if e.kind() == std::io::ErrorKind::NotFound && makes.next().is_some() => {}
+            // one was made there: macOS says then that the argument is invalid, and
+            // `create_dir_all` that it exists, where it was there and then was not.
+            Err((_, e)) if matches!(e.kind(), NotFound | AlreadyExists | InvalidInput) && makes.next().is_some() => {
+                // macOS may say it for as long as the removal goes on, which would take
+                // all the tries.
+                if e.kind() == InvalidInput {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
             Err((what, e)) => {
                 return Err(cache().err().unwrap_or_else(|| format!("cannot {what} {}: {e}", entry.display())));
             }
@@ -4664,6 +4677,33 @@ mod tests {
         let refused = super::make_entry(&program.join("build"));
         std::fs::remove_file(&program).unwrap();
         assert!(refused.is_err());
+    }
+
+    /// Whatever a system says as the directory of a program goes while a build is made in
+    /// it, the build is made again; and what it says each time is told in the end.
+    #[test]
+    fn a_build_is_made_again_whatever_is_said_of_one_that_went() {
+        use std::io::ErrorKind::{AlreadyExists, InvalidInput, NotFound, PermissionDenied};
+        let program = std::env::temp_dir().join(format!("tondo-entries-again-{}", std::process::id()));
+        let entry = program.join("build");
+        let tries = std::cell::Cell::new(0);
+        let made = |fails: usize, why: std::io::ErrorKind| {
+            tries.set(0);
+            super::made(&entry, |entry| {
+                tries.set(tries.get() + 1);
+                if tries.get() <= fails { Err(why.into()) } else { std::fs::create_dir_all(entry) }
+            })
+        };
+        for why in [NotFound, AlreadyExists, InvalidInput] {
+            assert_eq!((made(1, why), tries.get()), (Ok(()), 2));
+            assert!(entry.is_dir());
+            std::fs::remove_dir(&entry).unwrap();
+            let said = made(usize::MAX, why).unwrap_err();
+            assert!(said.ends_with(&std::io::Error::from(why).to_string()), "{said}");
+            assert_eq!(tries.get(), super::MAKES);
+        }
+        assert!(made(1, PermissionDenied).is_err() && tries.get() == 1);
+        std::fs::remove_dir_all(&program).unwrap();
     }
 
     /// What another user puts at the name of one meanwhile keeps nobody waiting.
