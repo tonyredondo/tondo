@@ -126,7 +126,9 @@ compiled instead, and may call the program's functions:
 `break src/main.to:12 if isLate(order)`. A condition that fails, as one that
 panics, does not hold, and the debugger says so the first time. One may wait,
 and the other tasks go on. A cancel or a deadline ends that wait and the
-condition fails, and the program stops where it would have without it. In a
+condition fails, and the program stops where it would have without it. One that
+waits for good ends when its breakpoint is taken out, or the debugger leaves,
+and its task goes on; one that computes for good does not. In a
 recorded run and in its replay, one that waits, or that starts a task or a
 process, fails.
 `watch` stops on the line after the one that

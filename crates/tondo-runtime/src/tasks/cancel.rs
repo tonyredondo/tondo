@@ -515,8 +515,8 @@ pub(super) unsafe fn free_from_c(task: *mut Task) {
 /// Stops `task`, which runs a `recover` a task of which ended with a panic
 /// (language 15.9), as soon as it can: its wait ends as a cancellation's
 /// would, and it unwinds from there. Called while it runs the `recover`, which
-/// has `level` others of the task around it.
-pub(crate) unsafe fn alarm(task: *mut Task, level: usize) {
+/// has `level` others of the task around it, and whose place gives the `reason`.
+pub(crate) unsafe fn alarm(task: *mut Task, level: usize, reason: fn(u32) -> Reason) {
     unsafe {
         let t = &mut *task;
         if !t.alarm.swap(true, Ordering::SeqCst) {
@@ -527,7 +527,7 @@ pub(crate) unsafe fn alarm(task: *mut Task, level: usize) {
         // Without a wait the task runs, and may be changing its blocks: they are
         // read only once it is seen waiting, which it leaves only under this lock.
         // It looks for a panic once it is.
-        let stops = |t: &Task| t.wait_stops(Reason::Panic(t.blocks.place(Block::Recover, level))).is_some();
+        let stops = |t: &Task| t.wait_stops(reason(t.blocks.place(Block::Recover, level))).is_some();
         let woken = match !t.waiting.is_null() && stops(t) {
             true => (*t.waiting).claim(CANCELLED),
             false => None,

@@ -3,6 +3,7 @@
 //! at its next probe, until they all go on together.
 
 use super::*;
+use crate::panics::Owner;
 
 /// How the debugger asked the program to go on: until a breakpoint, or for
 /// one task, to the next line, the next one in its frame or an outer one,
@@ -91,6 +92,9 @@ pub(super) struct State {
     /// stopped task's own by default.
     pub(super) selected: Option<(u64, usize)>,
     pub(super) breakpoints: Vec<Breakpoint>,
+    /// The breakpoints whose compiled condition a task runs now, each with the
+    /// `recover` that it runs in.
+    asking: Vec<(u32, Arc<Owner>)>,
     pub(super) watches: Vec<Watch>,
     pub(super) next_breakpoint: u32,
     /// The moment of the history shown instead of the present.
@@ -230,15 +234,54 @@ fn asked(table: &Table, here: &Stop) -> Vec<Asked> {
     asks.collect()
 }
 
-/// Whether a compiled condition holds, or what it panicked with: called on
-/// this task, its lines passing. It is the program's code and may wait, so the
-/// debugger holds nothing meanwhile.
-fn compiled_holds(code: u64, addresses: &[u64]) -> Result<bool, String> {
+impl State {
+    /// The conditions that run for breakpoints that are gone, for `end_conditions`.
+    pub(super) fn unasked(&self) -> Vec<Arc<Owner>> {
+        let gone = |id: u32| !self.breakpoints.iter().any(|b| b.id == id);
+        self.asking.iter().filter(|(id, _)| gone(*id)).map(|(_, asking)| asking.clone()).collect()
+    }
+}
+
+/// Ends the conditions that `State::unasked` gave, once nothing holds the state:
+/// one may never end by itself, and its task goes on as if it did not hold.
+pub(super) fn end_conditions(unasked: Vec<Arc<Owner>>) {
+    unasked.iter().for_each(|asking| crate::panics::ends_evaluated(asking, "its breakpoint is gone"));
+}
+
+/// A task starts to run the condition of breakpoint `id`, in the `recover` of
+/// `asking`, which `delete` and `detach` end from here on; false if the breakpoint
+/// is gone by now. Never inlined, as `condition_ends`: the condition may go on on
+/// another thread, where an address of a thread-local taken before is the old one's.
+#[inline(never)]
+fn condition_starts(id: u32, asking: Option<&Arc<Owner>>) -> bool {
+    let _quiet = crate::heap::Quiet::enter();
+    let mut state = state();
+    state.asking.extend(asking.map(|asking| (id, asking.clone())));
+    state.breakpoints.iter().any(|b| b.id == id)
+}
+
+#[inline(never)]
+fn condition_ends(asking: Option<&Arc<Owner>>) {
+    let _quiet = crate::heap::Quiet::enter();
+    state().asking.retain(|(_, other)| asking.is_none_or(|asking| !Arc::ptr_eq(asking, other)));
+}
+
+/// Whether the compiled condition of breakpoint `id` holds, or what it panicked
+/// with: called on this task, its lines passing. It is the program's code and may
+/// wait, so the debugger holds nothing meanwhile.
+fn compiled_holds(id: u32, code: u64, addresses: &[u64]) -> Result<bool, String> {
     let _outside = crate::replay::Outside::enter();
     let _showing = Showing::enter();
     let alone = |now| unsafe { crate::tasks::current().as_mut() }.map(|task| task.shows(crate::tasks::ALONE, now));
     alone(crate::replay::on());
-    let held = crate::panics::evaluated(|| Ok(unsafe { crate::compiled::condition(code, addresses.as_ptr() as u64) }));
+    let held = crate::panics::evaluated(|| {
+        // None on a thread of C's, which has no task to end it on.
+        let asking = crate::panics::owner_of_new();
+        let holds = condition_starts(id, asking.as_ref())
+            && unsafe { crate::compiled::condition(code, addresses.as_ptr() as u64) };
+        condition_ends(asking.as_ref());
+        Ok(holds)
+    });
     alone(false);
     held
 }
@@ -312,6 +355,7 @@ pub(super) static STATE: Mutex<State> = Mutex::new(State {
     held: Vec::new(),
     selected: None,
     breakpoints: Vec::new(),
+    asking: Vec::new(),
     watches: Vec::new(),
     next_breakpoint: 1,
     past: None,
@@ -533,7 +577,7 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
         let asked = asked(&table, &here);
         if !asked.is_empty() {
             drop(table);
-            said.extend(asked.into_iter().map(|(id, code, addresses)| (id, compiled_holds(code, &addresses))));
+            said.extend(asked.into_iter().map(|(id, code, addresses)| (id, compiled_holds(id, code, &addresses))));
             let Some(again) = self::table() else { return 0 };
             table = again;
         }

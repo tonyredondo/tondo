@@ -661,7 +661,10 @@ the commands.
 A live build, `tondo run --live`, goes one step further: at a stop,
 `reload` changes the program's code to what is in the files now, and the
 session goes on with its state. A breakpoint's condition there is compiled,
-and may call the program's functions, also those that wait. While a run is
+and may call the program's functions, also those that wait. One that waits
+for good ends when its breakpoint is deleted, or the debugger leaves, and its
+task goes on as if it did not hold; one that computes for good, with no wait,
+does not end. While a run is
 recorded or replayed, a condition that waits, or that starts a task or a
 process, fails: the other tasks would run meanwhile, in an order that the
 recording does not have. `reload` compiles the condition for the new code,

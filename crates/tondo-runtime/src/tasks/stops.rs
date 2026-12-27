@@ -233,6 +233,8 @@ impl Blocks {
 pub(crate) enum Reason {
     Cancel,
     Panic(u32),
+    /// A tool ends what it has the task run, in a `recover` of its own.
+    Ended(u32),
     Deadline(u32),
 }
 
@@ -288,21 +290,25 @@ pub(crate) fn stop_for(
     reasons.into_iter().find_map(|reason| {
         let (from, deadline) = match reason {
             Reason::Cancel => (None, false),
-            Reason::Panic(at) => (Some(at as usize), false),
+            Reason::Panic(at) | Reason::Ended(at) => (Some(at as usize), false),
             Reason::Deadline(at) => (Some(at as usize), true),
         };
-        // The time that a cleanup gives itself holds what comes from outside it.
-        if from < own_time(blocks) {
+        // The time that a cleanup gives itself holds what comes from outside it, but not
+        // a tool, which ends the whole of what it has the task run.
+        if !matches!(reason, Reason::Ended(_)) && from < own_time(blocks) {
             return None;
         }
         let first = from.map_or(0, |at| at + 1);
         let inside = &blocks[first..];
-        let panic = matches!(reason, Reason::Panic(_));
+        let panic = matches!(reason, Reason::Panic(_) | Reason::Ended(_));
         // Nothing unwinds through C: a function that C called goes on, and its waits,
         // until C has it back (11.15), or until the program ends, which waits for
         // nobody. The panic of another task ends a wait of its own, which has nothing
-        // to give it (15.9).
-        let reaches = if panic { matches!(place, Place::Wait | Place::Checkpoint) } else { over };
+        // to give it (15.9), and the program, which a tool that goes does not.
+        let reaches = match reason {
+            Reason::Panic(_) => matches!(place, Place::Wait | Place::Checkpoint),
+            _ => over,
+        };
         if inside.contains(&Block::C) && !reaches {
             return None;
         }

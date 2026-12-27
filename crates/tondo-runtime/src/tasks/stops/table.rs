@@ -760,3 +760,30 @@ fn a_call_that_did_not_wait_is_stopped_by_few() {
     assert_eq!(of(Place::Brought), [true, true, false]);
     assert_eq!(of(Place::Other), [false, true, false]);
 }
+
+/// What a tool ends in a `recover` of its own stops as at the panic of a task of that
+/// one, also in the time that it gives itself, but not in a function that C called,
+/// until the program ends.
+#[test]
+fn what_a_tool_ends_waits_for_c() {
+    use super::{Block, Place, Reason, Stop, stop_for};
+    let inside = [Block::Recover, Block::Defer(false), Block::Unwinding, Block::C];
+    for (block, place) in inside.into_iter().flat_map(|block| {
+        [Place::Before, Place::Brought, Place::Other, Place::Checkpoint, Place::Wait, Place::Release]
+            .map(|place| (block, place))
+    }) {
+        let blocks = [Block::Defer(false), Block::Recover, block];
+        let stops = |reason, over| stop_for(&blocks, [reason], place, over).map(|stop| stop.cleanup);
+        let panics = stops(Reason::Panic(1), false);
+        let expected = if block == Block::C { None } else { panics };
+        assert_eq!(stops(Reason::Ended(1), false), expected, "{block:?} at {place:?}");
+        assert!(stops(Reason::Ended(1), true).is_some() || panics.is_none(), "{block:?} at {place:?}");
+    }
+    let within = [Block::Defer(false), Block::Recover, Block::Within];
+    let cleans = [Block::Defer(false), Block::Recover, Block::Defer(false), Block::Within];
+    for (blocks, cleanup) in [(&within[..], None), (&cleans[..], Some(2))] {
+        let stops = |reason| stop_for(blocks, [reason], Place::Wait, false);
+        assert_eq!(stops(Reason::Ended(1)), Some(Stop { reason: Reason::Ended(1), cleanup }), "{blocks:?}");
+        assert_eq!(stops(Reason::Panic(1)), None, "{blocks:?}");
+    }
+}

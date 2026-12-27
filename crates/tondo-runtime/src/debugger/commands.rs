@@ -75,7 +75,9 @@ pub(crate) fn detach() {
     state.frozen.clear();
     FREEZING.store(false, Ordering::Relaxed);
     unwatch(&mut state, |_| true);
+    let unasked = state.unasked();
     drop(state);
+    end_conditions(unasked);
     if let Some(table) = table() {
         table.marked.iter().for_each(|m| m.store(false, Ordering::Relaxed));
     }
@@ -136,6 +138,9 @@ pub(crate) fn command(line: &str) -> Option<String> {
             state.breakpoints.retain(|b| b.id != id);
             unwatch(&mut state, |w| w.id == id);
             remark(table, &state);
+            let unasked = state.unasked();
+            drop(state);
+            end_conditions(unasked);
             format!("{{\"deleted\":{id},\"missing\":{missing}}}")
         }
         // A program that runs goes on as it is: a stop that comes as this

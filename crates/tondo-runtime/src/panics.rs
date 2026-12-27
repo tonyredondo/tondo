@@ -478,6 +478,14 @@ struct Stop {
     left: bool,
 }
 
+impl Stop {
+    /// What it has for `task`, which runs its `recover`, with `level` others around.
+    fn reason(&self, task: &Task, level: usize) -> Option<Reason> {
+        let at = task.blocks.place(Block::Recover, level);
+        self.panic.as_ref().map(|panic| if panic.deadline.is_some() { Reason::Ended(at) } else { Reason::Panic(at) })
+    }
+}
+
 impl Owner {
     fn state(&self) -> std::sync::MutexGuard<'_, Stop> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
@@ -554,8 +562,20 @@ pub(crate) fn deliver(task: &Task, mut panic: Box<Record>) -> (Box<Record>, bool
     let copy = Box::new(Record { copy: true, ..(*panic).clone() });
     (state.panic, state.put_off) = (Some(panic), 0);
     // Under the lock: the task cannot leave the `recover` meanwhile.
-    unsafe { crate::tasks::alarm(at as *mut Task, state.level) };
+    unsafe { crate::tasks::alarm(at as *mut Task, state.level, Reason::Panic) };
     (copy, true)
+}
+
+/// Ends what a tool has a task run in the `recover` of `owner` (`evaluated`), from
+/// another thread, as soon as it can: its wait ends, and it unwinds past what it is
+/// inside of, its cleanups run, but not through C, which it leaves first. Nothing
+/// comes of it if that is over.
+pub(crate) fn ends_evaluated(owner: &Arc<Owner>, why: &str) {
+    let mut state = owner.state();
+    let Some(at) = state.task.filter(|_| state.panic.is_none()) else { return };
+    (state.panic, state.put_off) = (Some(untold(Some(PAST_ALL), why.into())), 0);
+    // Under the lock: the task cannot leave the `recover` meanwhile.
+    unsafe { crate::tasks::alarm(at as *mut Task, state.level, Reason::Ended) };
 }
 
 /// The `recover`s of `task` that have the panic of a task of theirs, which has not
@@ -563,10 +583,7 @@ pub(crate) fn deliver(task: &Task, mut panic: Box<Record>) -> (Box<Record>, bool
 pub(crate) fn panics(task: &Task) -> impl Iterator<Item = Reason> {
     let alarmed = task.alarm.load(Ordering::Acquire);
     let recovers = task.recovers.iter().enumerate().rev().filter(move |_| alarmed);
-    let has = |owner: &Option<Arc<Owner>>| owner.as_ref().is_some_and(|owner| owner.state().panic.is_some());
-    recovers
-        .filter(move |(_, owner)| has(owner))
-        .map(|(level, _)| Reason::Panic(task.blocks.place(Block::Recover, level)))
+    recovers.filter_map(|(level, owner)| owner.as_ref()?.state().reason(task, level))
 }
 
 /// Counts a check that leaves for a later one each panic of `panics` that `stops` the
@@ -577,7 +594,7 @@ pub(crate) fn put_off(task: &Task, stops: impl Fn(Reason) -> bool) -> u8 {
     for (level, owner) in task.recovers.iter().enumerate() {
         let Some(owner) = owner else { continue };
         let mut state = owner.state();
-        if state.panic.is_some() && stops(Reason::Panic(task.blocks.place(Block::Recover, level))) {
+        if state.reason(task, level).is_some_and(&stops) {
             state.put_off = state.put_off.saturating_add(1);
             most = most.max(state.put_off);
         }
@@ -590,7 +607,7 @@ pub(crate) fn put_off(task: &Task, stops: impl Fn(Reason) -> bool) -> u8 {
 fn unwinds_for(task: &mut Task, reason: Reason) {
     match reason {
         Reason::Cancel => {}
-        Reason::Panic(at) => {
+        Reason::Panic(at) | Reason::Ended(at) => {
             let level = task.blocks.level(Block::Recover, at);
             let owner = level.and_then(|level| task.recovers.get(level)?.as_ref());
             let panic = owner.and_then(|owner| owner.state().panic.take());
@@ -621,11 +638,14 @@ pub(crate) fn turns(task: &mut Task) {
 /// it is reported as every panic is (15.7). In a function that C called it ends
 /// the program.
 fn unwind_from(task: &mut Task, panic: Box<Record>) {
-    if ends_below_c(task) {
-        end_with(panic)
-    }
-    if behind(task) {
-        panic.print(false, true);
+    // What a tool ends is no panic, which nobody is told.
+    if panic.deadline.is_none() {
+        if ends_below_c(task) {
+            end_with(panic)
+        }
+        if behind(task) {
+            panic.print(false, true);
+        }
     }
     task.unwinding = Some(panic);
     crate::tasks::attend(true);
@@ -666,7 +686,7 @@ fn calm_down(task: &mut Task) {
     if states.iter().all(|state| state.panic.is_none()) && task.alarm.swap(false, Ordering::AcqRel) {
         drop(states);
         crate::tasks::attend(false);
-        if matches!(task.told, Some(Reason::Panic(_))) {
+        if matches!(task.told, Some(Reason::Panic(_) | Reason::Ended(_))) {
             task.take_told();
         }
     }
@@ -894,6 +914,7 @@ fn evaluated_failed(task: &mut Task, (unwinding, cleans, ran): Before) -> Option
         return Some(why);
     }
     match of_a_task {
+        Some(record) if record.takes() => Some(record.panic.message.clone()),
         Some(record) => Some(record.panic.headline()),
         None => cancelled.then(|| "its task was cancelled, which ends its waits".into()),
     }
@@ -909,7 +930,7 @@ fn waits_again(task: &mut Task, record: Box<Record>) {
     if let Some(other) = state.panic.replace(record) {
         other.print(false, true);
     }
-    unsafe { crate::tasks::alarm(task, state.level) };
+    unsafe { crate::tasks::alarm(task, state.level, Reason::Panic) };
 }
 
 /// A panic that a task ended with goes on in the task that waits for it:
@@ -1075,11 +1096,14 @@ const PAST_ALL: usize = usize::MAX;
 /// The running task unwinds from here with no panic: from a `deadline`, or as
 /// what a tool has it run cannot go on, `message` says why.
 fn unwinds_untold(task: &mut Task, deadline: Option<usize>, message: String) {
+    task.unwinding = Some(untold(deadline, message));
+    crate::tasks::attend(true);
+}
+
+fn untold(deadline: Option<usize>, message: String) -> Box<Record> {
     let (code, location, data, context) = (String::new(), String::new(), Vec::new(), Vec::new());
     let panic = Panic { code, name: None, message, data, given: false, location, context };
-    let record = Record { deadline, ..Record::new(panic, String::from("[]"), String::new()) };
-    task.unwinding = Some(Box::new(record));
-    crate::tasks::attend(true);
+    Box::new(Record { deadline, ..Record::new(panic, String::from("[]"), String::new()) })
 }
 
 /// What a tool has the running task run ends here, for `why`, and the task goes
@@ -2243,7 +2267,7 @@ pub(crate) mod table {
         let mut state = owner.state();
         let at = state.task.expect("a task runs the `recover`");
         state.panic = Some(Box::new(Record { owner: Some(owner.clone()), ..*told() }));
-        unsafe { crate::tasks::alarm(at as *mut Task, state.level) };
+        unsafe { crate::tasks::alarm(at as *mut Task, state.level, Reason::Panic) };
     }
 
     /// Each of those panics was left for a later check `checks` times.

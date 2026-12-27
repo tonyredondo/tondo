@@ -5092,6 +5092,157 @@ fn the_debugger_answers_while_a_condition_waits() {
     adapter.stop();
 }
 
+const CONDITION_NEVER: &str = r#"import std.console
+import std.env
+import std.ffi
+import std.fs
+import std.sync
+import std.time
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+fn until(name: String) {
+    for not fs.exists(name) {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn never(lock: sync.Mutex[Int]): Bool {
+    _ = fs.writeText("asked", "")
+    lock.update(
+        (n) {
+            defer {
+                _ = fs.writeText("cleaned", "")
+            }
+            n += 1
+            let slept = recover { until("nothing") }
+            slept.isErr()
+        },
+    )
+}
+
+fn withins(): Bool {
+    _ = fs.writeText("asked", "")
+    let late = within time.hours(1) {
+        defer {
+            _ = fs.writeText("cleaned", "")
+        }
+        until("nothing")
+    }
+    late.isErr()
+}
+
+unsafe fn compares(_left: Pointer[ffi.Void], _right: Pointer[ffi.Void]): ffi.CInt {
+    _ = fs.writeText("asked", "")
+    until("left")
+    _ = fs.writeText("cleaned", "")
+    0
+}
+
+fn sorts(): Bool {
+    let values = unsafe { ffi.allocate[Int](2) }
+    for {
+        unsafe {
+            values.write(2)
+            values.offset(1).write(1)
+            qsort(values, 2u64, 8u64, compares)
+        }
+    }
+}
+
+fn turns(lock: sync.Mutex[Int]): Int {
+    var passed = 0
+    for not fs.exists("left") or passed == 0 {
+        passed += lock.get() * 0
+        passed += 1
+        time.sleep(time.milliseconds(1))
+    }
+    passed
+}
+
+fn main() {
+    let lock = sync.Mutex(0)
+    console.println("{env.processId()}")
+    _ = console.flush()
+    let both = [spawn turns(lock), spawn turns(lock)]
+    let passed = both.wait()
+    console.println("both passed {passed.all(n => n > 0)}, {lock.get()} asked")
+    if fs.exists("nothing") {
+        console.println("{sorts()} {never(lock)} {withins()}")
+    }
+}
+"#;
+
+/// A breakpoint's condition may never end by itself: its tasks go on once the
+/// breakpoint is taken out, or its debugger leaves, or dies without a word, as if
+/// it did not hold. One has the lock the other waits for, which it lets go of, and
+/// its `defer` runs, but its `recover` stops nothing, and neither does the time that
+/// another gives itself. One inside of C, which nothing unwinds, ends as C returns,
+/// and the program with it neither before nor after.
+#[test]
+fn a_condition_that_never_ends_goes_with_its_breakpoint_and_its_debugger() {
+    let trials = [
+        ("never(lock)", "1", "taken"),
+        ("never(lock)", "4", "taken"),
+        ("never(lock)", "4", "leaves"),
+        ("never(lock)", "1", "dies"),
+        ("withins()", "4", "taken"),
+        ("withins()", "1", "dies"),
+        ("sorts()", "1", "taken"),
+        ("sorts()", "4", "dies"),
+    ];
+    let run = |(condition, workers, how): (&str, &str, &str)| {
+        let name = format!("debug-condition-never-{}-{workers}-{how}", condition.split('(').next().unwrap());
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("never.to");
+        std::fs::write(&path, CONDITION_NEVER).unwrap();
+        let mut program = Started::new(
+            common::command(env!("CARGO_BIN_EXE_tondo"))
+                .args(["run", "--live", "never.to"])
+                .env("TONDO_WORKERS", workers)
+                .current_dir(&dir)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut output = BufReader::new(program.stdout.take().unwrap());
+        let mut pid = String::new();
+        output.read_line(&mut pid).unwrap();
+        let mut adapter = Adapter::start();
+        adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+        adapter.ask("attach", json!({ "processId": pid.trim().parse::<u32>().unwrap(), "cwd": dir }));
+        let line = line_of(CONDITION_NEVER, "passed += 1").parse::<u32>().unwrap();
+        let set = |adapter: &mut Adapter, breakpoints: Value| {
+            adapter.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": breakpoints }))
+        };
+        let answer = set(&mut adapter, json!([{ "line": line, "condition": condition }]));
+        assert_eq!(answer["breakpoints"][0]["verified"], true, "{answer}");
+        adapter.ask("configurationDone", json!({}));
+        let there = |name: &str| dir.join(name).exists().then_some(());
+        common::until("the condition's start", || there("asked"));
+        match how {
+            "taken" => drop(set(&mut adapter, json!([]))),
+            "leaves" => drop(adapter.ask("disconnect", json!({}))),
+            _ => assert_eq!(unsafe { libc::kill(adapter.child.as_ref().unwrap().id() as i32, libc::SIGKILL) }, 0),
+        }
+        std::fs::write(dir.join("left"), "").unwrap();
+        let what = format!("{condition} with {workers} workers, whose debugger {how}");
+        common::until(&format!("the end of {what}"), || program.try_wait().unwrap());
+        let mut printed = String::new();
+        output.read_to_string(&mut printed).unwrap();
+        assert!(printed.starts_with("both passed true, "), "{what}: {printed}");
+        assert!(there("cleaned").is_some(), "{what}");
+    };
+    std::thread::scope(|scope| trials.map(|trial| scope.spawn(move || run(trial))).map(|t| t.join().unwrap()));
+}
+
 const CONDITION_CUT: &str = r#"import std.console
 import std.sync
 import std.time
