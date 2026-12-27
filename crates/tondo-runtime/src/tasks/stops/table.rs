@@ -1,7 +1,9 @@
 //! Why a task stops, and up to where (language 11.15, 11.17 and 15.9): the rule,
 //! written here apart from the runtime, against what the runtime does, over every
 //! stack of up to four blocks, every set of up to three reasons, each there before
-//! the task asks or come while it waits, and every place that asks.
+//! the task asks or come while it waits, and every place that asks. Whatever it
+//! finds there, the function that asked returns and its caller asks once more, as
+//! compiled code does: a mark that the first left behind shows in the second.
 //!
 //! What the runtime does another way is in `WAYS`, each with its name: the rule
 //! with all of them is what it does, and a mend takes its own out.
@@ -81,8 +83,9 @@ enum Goes {
 }
 
 /// What the runtime does another way than the rule.
-const WAYS: [&str; 2] = [
+const WAYS: [&str; 3] = [
     "a passed deadline does not keep a call that needs no wait from beginning",
+    "after a call the panic of a task of a `recover` goes before a cancel, which stops the task later",
     "`checkpoint()` leaves a cleanup at a passed deadline",
 ];
 const TODAY: u32 = (1 << WAYS.len()) - 1;
@@ -107,26 +110,61 @@ fn own_time(stack: &[Layer]) -> Option<usize> {
 /// The rule, with those of `WAYS` whose bit is set. The deadlines of `reasons` come
 /// in the order in which they passed.
 fn rule(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
-    let way = |at: u32| ways >> at & 1 != 0;
-    let last_cleanup = |from: usize| (from..stack.len()).rev().find(|&at| cleanup(&stack[at]));
-    if place == At::Nothing {
-        // It has nothing to go on with, whatever holds a cancel.
-        return last_cleanup(0).map_or(Goes::End, Goes::Defer);
-    }
     if place == At::Undone {
         // Whatever comes waits for the next check, once that `defer` is there.
         return Goes::On;
     }
-    let own_time = own_time(stack);
-    // What a cleanup lets go of as something unwinds is let go of by that, unless
-    // the cleanup has time of its own, or C called what lets go of it.
-    if place == At::Release
-        && let Some(at) = stack.iter().rposition(|block| *block == Unwinding)
-        && own_time.is_none_or(|within| within < at)
-        && !stack[at..].contains(&C)
-    {
-        return Goes::Cuts;
+    // Compiled code asks for a panic first, and for a cancel if there was none.
+    let panic = if ways >> 1 & 1 != 0 && place != At::Release { panics_first(stack, reasons) } else { Goes::On };
+    if panic != Goes::On {
+        return panic;
     }
+    if place == At::Nothing {
+        // It has nothing to go on with, whatever holds a cancel.
+        return stack.iter().rposition(cleanup).map_or(Goes::End, Goes::Defer);
+    }
+    match lands(stack, reasons, place, ways) {
+        _ if place == At::Release && drops(stack) => Goes::Cuts,
+        Goes::On => Goes::On,
+        _ if place == At::Release => Goes::Cuts,
+        goes => goes,
+    }
+}
+
+/// Where the check for a panic, after any call, takes the task.
+fn panics_first(stack: &[Layer], reasons: &[Why]) -> Goes {
+    let panics: Vec<Why> = reasons.iter().copied().filter(|reason| matches!(reason, Panic(_))).collect();
+    lands(stack, &panics, At::Other, TODAY)
+}
+
+/// Whether what a cleanup lets go of here is let go of by what unwinds, which it is
+/// unless the cleanup has time of its own, or C called what lets go of it.
+fn drops(stack: &[Layer]) -> bool {
+    let unwinds = stack.iter().rposition(|block| *block == Unwinding);
+    unwinds.is_some_and(|at| own_time(stack).is_none_or(|within| within < at) && !stack[at..].contains(&C))
+}
+
+/// Where the caller of the function that asked finds that the task goes, once that
+/// one returned with `first`.
+fn again(stack: &[Layer], reasons: &[Why], place: At, first: Goes) -> Goes {
+    match first {
+        // It asks for itself, after a call.
+        Goes::On => rule(stack, reasons, At::Brought, TODAY),
+        Goes::Cuts if drops(stack) => rule(stack, reasons, At::Brought, TODAY),
+        // What cut the wait for the job takes the task with it.
+        Goes::Cuts => match panics_first(stack, reasons) {
+            Goes::On => lands(stack, reasons, place, TODAY),
+            panic => panic,
+        },
+        goes => goes,
+    }
+}
+
+/// Where the first of `reasons` that acts at `place` takes the task.
+fn lands(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
+    let way = |at: u32| ways >> at & 1 != 0;
+    let last_cleanup = |from: usize| (from..stack.len()).rev().find(|&at| cleanup(&stack[at]));
+    let own_time = own_time(stack);
     let waits = matches!(place, At::WaitBrings | At::WaitGives | At::Release);
     // The cancel, the innermost panic, and the deadline that passed first.
     let mut asked: Vec<(usize, usize, Why)> = Vec::new();
@@ -146,7 +184,7 @@ fn rule(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
         };
         let inside = from.map_or(0, |at| at + 1);
         // A deadline that `checkpoint()` reads by the clock, and leaves with.
-        let read = way(1) && deadline && place == At::Checkpoint;
+        let read = way(2) && deadline && place == At::Checkpoint;
         if own_time.is_some_and(|within| from.is_none_or(|at| at < within)) {
             continue;
         }
@@ -170,11 +208,10 @@ fn rule(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
                     _ => panic,
                 };
         if stops {
-            return match (place, cleanup, from) {
-                (At::Release, ..) => Goes::Cuts,
-                (_, Some(at), _) => Goes::Defer(at),
-                (_, None, Some(at)) => Goes::To(at),
-                (_, None, None) => Goes::End,
+            return match (cleanup, from) {
+                (Some(at), _) => Goes::Defer(at),
+                (None, Some(at)) => Goes::To(at),
+                (None, None) => Goes::End,
             };
         }
     }
@@ -313,8 +350,9 @@ unsafe extern "C" fn job(_: *mut u8) {
     }
 }
 
-/// Runs a case with the runtime's own functions, as compiled code calls them.
-fn today(case: &Case) -> Goes {
+/// Runs a case with the runtime's own functions, as compiled code calls them: where
+/// the task goes, and where its caller finds that it goes.
+fn today(case: &Case) -> (Goes, Goes) {
     let &Case { stack, ref before, during, early, place } = case;
     let (mut owners, mut levels) = (Vec::new(), Vec::new());
     for (at, block) in stack.iter().enumerate() {
@@ -372,23 +410,31 @@ fn today(case: &Case) -> Goes {
         }
     };
     let mut goes = None;
+    // What the call does, and then what compiled code asks after it: whether the task
+    // unwinds, and only if it does not, whether it is cancelled.
+    let unwinds = || crate::panics::tondo_rt_unwinding() == 1;
+    let brought = || !unwinds() && tondo_rt_cancelled() == 1;
+    let gave = || !unwinds() && tondo_rt_cancelled_in_wait() == 1;
     let cancelled = match place {
         // As `stops` says, where nothing is done.
-        At::Before => refused() && tondo_rt_cancelled() == 1,
-        At::Brought => tondo_rt_cancelled() == 1,
-        At::Gave => tondo_rt_cancelled_in_wait() == 1,
-        At::Other => false,
+        At::Before => refused() && brought(),
+        At::Brought => brought(),
+        At::Gave => gave(),
+        At::Other => {
+            unwinds();
+            false
+        }
         At::Checkpoint => {
             tondo_rt_tasks_checkpoint();
-            tondo_rt_cancelled() == 1
+            brought()
         }
         At::WaitBrings => {
             cut_short();
-            tondo_rt_cancelled() == 1
+            brought()
         }
         At::WaitGives => {
             cut_short();
-            tondo_rt_cancelled_in_wait() == 1
+            gave()
         }
         At::Release => {
             *TO_JOB.lock().unwrap() = Some(asks());
@@ -402,7 +448,7 @@ fn today(case: &Case) -> Goes {
         }
         At::Nothing => {
             given_nothing();
-            tondo_rt_cancelled() == 1
+            brought()
         }
         At::Undone => {
             goes = (crate::panics::tondo_rt_unwinding_own() == 0).then_some(Goes::On);
@@ -410,16 +456,11 @@ fn today(case: &Case) -> Goes {
         }
     };
     let last_cleanup = |from: usize| (from..stack.len()).rev().find(|&at| cleanup(&stack[at]));
-    let goes = goes.unwrap_or_else(|| {
+    let finds = |cancelled: bool| {
         if cancelled {
             return last_cleanup(0).map_or(Goes::End, Goes::Defer);
         }
-        // The check before the call took it already where it was not begun.
-        if place != At::Before || me().unwinding.is_some() {
-            crate::panics::tondo_rt_unwinding();
-        }
         match table::unwinds_to() {
-            None if nothing => Goes::Lost,
             None => Goes::On,
             Some(target) => {
                 let (at, panic) = match target {
@@ -432,9 +473,17 @@ fn today(case: &Case) -> Goes {
                 }
             }
         }
+    };
+    let goes = goes.unwrap_or_else(|| match finds(cancelled) {
+        Goes::On if nothing => Goes::Lost,
+        goes => goes,
     });
+    if cancelled {
+        tondo_rt_cancel_return();
+    }
+    let again = finds(brought());
     leaves();
-    goes
+    (goes, again)
 }
 
 /// The task is as it was before the case.
@@ -510,14 +559,15 @@ unsafe extern "C" fn compares() -> i32 {
                     if case.early {
                         order.sort();
                     }
-                    let goes = today(&case);
+                    let (goes, after) = today(&case);
                     total += 1;
                     let said = rule(&stack, &order, place, TODAY);
-                    if goes != said {
+                    let then = again(&stack, &order, place, said);
+                    if (goes, after) != (said, then) {
                         let Case { before, during, early, .. } = &case;
                         wrong.push(format!(
                             "{stack:?} at {place:?}, before {before:?}, during {during:?}, early {early}: \
-                             the runtime {goes:?}, the rule {said:?}"
+                             the runtime {goes:?} and then {after:?}, the rule {said:?} and then {then:?}"
                         ));
                     }
                     // A way that no case tells is one the runtime has no more.
