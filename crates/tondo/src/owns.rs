@@ -76,6 +76,8 @@ struct Info {
     homes: Vec<Home>,
     /// Of a region, or of the data: its count says nothing.
     loose: bool,
+    /// Of the program's data, which a write copies: the copy has a count.
+    data: bool,
     /// Whether it lives in a region that ends with the function, and whether
     /// something in it does.
     region: bool,
@@ -90,7 +92,7 @@ struct Info {
 impl Info {
     /// Whether two are held alike, and end alike.
     fn held_as(&self, other: &Info) -> bool {
-        let flags = |info: &Info| (info.loose, info.region, info.sure, info.holds, info.found);
+        let flags = |info: &Info| (info.loose, info.data, info.region, info.sure, info.holds, info.found);
         self.count == other.count && self.homes == other.homes && flags(self) == flags(other)
     }
 }
@@ -454,7 +456,18 @@ fn given_away(node: &Node) -> bool {
 
 impl Walk<'_> {
     fn info(&self, ty: Ty, count: i32, homes: Vec<Home>, loose: bool) -> Info {
-        Info { ty, count, homes, loose, region: false, sure: false, holds: false, found: false, made: self.at }
+        Info {
+            ty,
+            count,
+            homes,
+            loose,
+            data: false,
+            region: false,
+            sure: false,
+            holds: false,
+            found: false,
+            made: self.at,
+        }
     }
 
     /// A value nothing is known of.
@@ -467,6 +480,15 @@ impl Walk<'_> {
         let region = loose && self.own_region.contains(&self.at);
         state.ids.insert(id, Info { region, sure: region, ..self.info(ty, count, homes, loose) });
         Node::Object(id)
+    }
+
+    /// An array of constants, or an empty one, which an ordinary build makes
+    /// once, in the program's data. A live one makes it each time.
+    fn of_the_data(&self, state: &mut State, id: Id) {
+        if self.body.osr.is_none() {
+            let info = state.ids.get_mut(&id).unwrap();
+            (info.loose, info.data) = (true, true);
+        }
     }
 
     fn object(&self, state: &mut State, info: Info) -> Node {
@@ -575,7 +597,9 @@ impl Walk<'_> {
     /// Before a write into a collection at a place: a shared one is copied.
     fn unique(&self, state: &mut State, loc: &Loc, id: Id) -> Go<Id> {
         let info = state.ids[&id].clone();
-        if info.loose {
+        if info.data {
+            // The data stays as it is for whatever else names it.
+        } else if info.loose {
             // One of a region has a count too, which is not followed: its
             // names say whether something else has it.
             let held = state
@@ -604,7 +628,7 @@ impl Walk<'_> {
                 self.info(info.ty, 0, vec![Home::In(*holder)], false)
             }
         };
-        let mine = match info.loose {
+        let mine = match info.loose && !info.data {
             true => Info { homes: mine.homes, made: mine.made, ..info },
             false => mine,
         };
@@ -647,7 +671,7 @@ impl Walk<'_> {
                         Node::Zero(false) => return Err(Stop::Never),
                         Node::Static => {
                             // The program's data, which a write copies.
-                            let info = Info { loose: true, ..self.info(loc.ty, 1, Vec::new(), true) };
+                            let info = Info { data: true, ..self.info(loc.ty, 1, Vec::new(), true) };
                             let node = self.object(state, info);
                             state.set(&loc, node.clone());
                             let Node::Object(id) = node else { unreachable!() };
@@ -1050,7 +1074,7 @@ impl Walk<'_> {
                 let made = self.fresh(&mut state, ty, 1, Vec::new());
                 let Node::Object(holder) = made else { return Err(Stop::Unknown(Why::Array)) };
                 if nothing {
-                    state.ids.get_mut(&holder).unwrap().loose = true;
+                    self.of_the_data(&mut state, holder);
                 }
                 for (index, operand) in operands.iter().enumerate() {
                     let node = self.give(&mut state, operand, counted.get(index) == Some(&true))?;
@@ -1161,7 +1185,7 @@ impl Walk<'_> {
                 }
                 let made = self.fresh(&mut state, ty, 1, Vec::new());
                 if let (ArrayOp::New, Node::Object(id)) = (op, &made) {
-                    state.ids.get_mut(id).unwrap().loose = true;
+                    self.of_the_data(&mut state, *id);
                 }
                 made
             }
@@ -2182,7 +2206,8 @@ impl Walk<'_> {
                     | (info.region as i64) << 1
                     | (info.holds as i64) << 2
                     | (info.sure as i64) << 3
-                    | (info.found as i64) << 4;
+                    | (info.found as i64) << 4
+                    | (info.data as i64) << 5;
                 key.out.extend([info.count as i64, flags, info.homes.len() as i64]);
                 for home in &info.homes {
                     match home {

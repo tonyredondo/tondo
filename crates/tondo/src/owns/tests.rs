@@ -643,6 +643,7 @@ fn two_that_hold_each_other_keep_neither_alive() {
         count,
         homes: vec![Home::In(by)],
         loose: false,
+        data: false,
         region: false,
         sure: false,
         holds: false,
@@ -878,5 +879,63 @@ fn a_fault_through_a_loan_is_not_hidden_by_many_states() {
         let lost = said(flags, |made, _, goes_in| vec![made, goes_in]);
         assert!(lost.as_ref().is_err_and(|why| !why.starts_with("no answer")), "{flags}: {lost:?}");
         told(said(flags, |made, goes, goes_in| vec![made, goes.clone(), goes, goes_in]), "lets go twice");
+    }
+}
+
+/// An array of constants is the program's data until it is written, which
+/// makes a counted copy of it: that one is let go of once.
+#[test]
+fn an_array_of_constants_is_counted_once_it_is_written() {
+    let text = |text: &str| Operand::Const(Const::Str(text.to_string()));
+    let element = |l: &Names| at(l.array).in_bounds(l.i);
+    let written = |l: &Names, last: Vec<Statement>| {
+        let mut all = vec![
+            set(at(l.array), Rvalue::Array(vec![text("a"), text("b")], vec![false, false])),
+            set(at(l.text), Rvalue::Call(Callee::Fn(FnId(9)), vec![])),
+            release(element(l)),
+            copy(element(l), at(l.text)),
+        ];
+        all.extend(last);
+        vec![block(all, end())]
+    };
+    right(NONE, |l| written(l, vec![release(at(l.array))]));
+    refused(NONE, "still holding", |l| written(l, vec![]));
+    refused(NONE, "lets go twice", |l| written(l, vec![release(at(l.array)), release(at(l.array))]));
+    refused(NONE, "let go of", |l| written(l, vec![release(at(l.array)), read(l, element(l))]));
+    // One that nothing writes is let go of as often as one likes.
+    let kept = |l: &Names| set(at(l.array), Rvalue::Array(vec![text("a")], vec![false]));
+    right(NONE, |l| vec![block(vec![kept(l)], end())]);
+}
+
+/// The same of a function as it is lowered, whose releases are taken out or
+/// made twice, also in a live build, which makes such an array each time.
+#[test]
+fn the_releases_of_an_array_of_constants_are_counted_in_a_program() {
+    let source = include_str!("tests/programs/constants_written.to");
+    for live in [false, true] {
+        let (bodies, types) = lowered_as("constants_written", source, live);
+        let signatures = signatures(&bodies);
+        let body = bodies.iter().find(|body| body.name.ends_with("swapped")).unwrap();
+        let names = body.names.iter().position(|name| name.as_deref() == Some("names")).unwrap() as u32;
+        let said = |times: usize| {
+            let mut body = body.clone();
+            for block in &mut body.blocks {
+                let each = block.stmts.drain(..).flat_map(|statement| {
+                    let own = matches!(&statement, Statement::Release(place) if *place == at(Local(names)));
+                    vec![statement; if own { times } else { 1 }]
+                });
+                block.stmts = each.collect();
+            }
+            match check(&body, &types, &signatures) {
+                Outcome::Right => "right".to_string(),
+                Outcome::Refused(why) => why,
+                Outcome::Cut(why) => format!("no answer: {}", why.text()),
+            }
+        };
+        assert_eq!(said(1), "right", "live: {live}");
+        for times in [0, 2] {
+            let why = said(times);
+            assert!(why != "right" && !why.starts_with("no answer"), "live: {live}, let go of {times} times: {why}");
+        }
     }
 }
