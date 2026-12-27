@@ -23502,6 +23502,15 @@ worker still fires what is due at its turns, and sleeps with no end.
   the park. `a_timer_set_as_the_monitor_parks_fires` holds the monitor there.
 - **It wakes a worker only for a task that a timer of its own made ready.** To wake
   one for whatever is queued, at each look, cost 2% of a request to a server.
+- **A worker that takes a task and leaves others, with none asleep to pass the wake
+  on to, tells the monitor** (`tell_another`). Two timers that end together make two
+  tasks ready and wake one worker. Back from the network's wait, it took one and told
+  nobody of the other, which waited for the first to end: the ends that the workers
+  kept had hidden it, as a timer's came with a whole look of the monitor. Refused: to
+  have the monitor look again after it fired one, unless the wake went to a worker
+  asleep. A worker that fires both at its turn leaves the monitor nothing to fire. A
+  thread of C that sent twice lost its second wake in the same way before all this
+  (workers_timers_together.to, workers_sent_together_from_c.to).
 - **A timer whose wait is over wakes the monitor and no worker**, and is no work to
   come where the program looks for a deadlock (testing/models/tests/stale.to).
 - **An order explored, a recording and a replay have no monitor.** There one thread

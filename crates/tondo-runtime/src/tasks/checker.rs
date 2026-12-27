@@ -72,7 +72,10 @@ pub(super) struct Look {
     pub(super) ready: Vec<(usize, Place)>,
     /// The earliest timer, if it is due.
     pub(super) due: Option<Instant>,
-    /// Whether the monitor waits until an end no later than that timer's.
+    /// Whether the monitor waits until an end no later than that timer's, or was to:
+    /// who sets a timer writes its end there and then tells the monitor
+    /// (`timers::set_timer`), so a word of theirs that was lost shows as the monitor
+    /// late, at `CALLED_LOOKS`.
     pub(super) kept: bool,
     /// The workers asleep a wake was sent to that are not back, and whether
     /// the one in the network's wait is another such (`called_in`).

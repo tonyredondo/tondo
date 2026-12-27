@@ -1,0 +1,36 @@
+// Two sleeps end together while the only worker waits for the network's
+// events. The monitor fires both and tells that worker once, which takes one
+// task and leaves the other behind: with nobody asleep to pass the wake on to,
+// it tells the monitor, which puts a worker beside it (16.14). Told by nobody,
+// the second waited for the first to end, which here it never does, and the
+// checker of the scheduler ended the program. A round holds the shape only if
+// both sleeps ended in one look of the monitor; one that does not is a wake for
+// each, and passes as well.
+import std.console
+import std.net
+import std.sync
+import std.time
+
+/// Sleeps, and then computes until both have begun, without waiting.
+fn sleeps(begun: sync.Atomic[Int]) {
+    time.sleep(time.milliseconds(20))
+    _ = begun.add(1)
+    for begun.load() < 2 {}
+}
+
+fn main() {
+    let listener = net.listen("127.0.0.1", 0) ?? panic("no listener")
+    let waiting = spawn listener.accept()
+    for _ in 0..5 {
+        let begun = sync.Atomic(0)
+        _ = [spawn sleeps(begun), spawn sleeps(begun)].wait()
+    }
+    _ = waiting.cancel()
+    console.println("both began in every round")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-env: TONDO_CHECK_SCHEDULER=1
+// expect-no-schedule: the explorer runs one worker and adds none, so the first computation holds it, by design
+// expect-no-replay: a recorded run, too, runs its tasks on one worker that adds none
+// expect-stdout: both began in every round

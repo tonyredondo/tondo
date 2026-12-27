@@ -408,7 +408,7 @@ fn stops_at_checkpoint(task: &mut Task, late: Option<usize>) {
 /// Switches the running task out to its worker, as a wait does, to run
 /// again behind the tasks that wait for a worker (`run`).
 #[inline(never)]
-fn give_way_to_waiting(task: *mut Task) {
+pub(super) fn give_way_to_waiting(task: *mut Task) {
     crate::diagnostics::TASKS_YIELDS.add(1);
     worker(|w| w.yielded.set(true));
     unsafe { switch(&mut (*task).sp, *home()) };

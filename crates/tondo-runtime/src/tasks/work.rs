@@ -644,7 +644,7 @@ fn work_loop(main: bool, until: Option<&Until>, seeks: Option<usize>) -> Option<
         #[cfg(test)]
         let more = more && super::checker::wakes_the_next();
         if more {
-            wake_idle();
+            tell_another();
         }
         (woken, waited) = (false, false);
         super::stalls::here(super::stalls::Point::Take);

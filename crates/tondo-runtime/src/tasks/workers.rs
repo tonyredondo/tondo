@@ -533,13 +533,7 @@ impl Owed {
                 super::foreign::watch_next();
                 wake_idle();
             }
-            // With no worker idle to take it, the monitor watches until one
-            // does, as for a task woken next: this worker may compute for
-            // long, and the monitor may sleep, having seen nothing waiting.
-            Owed::Own => match IDLE.load(Ordering::SeqCst) {
-                0 => super::foreign::watch_busy(),
-                _ => wake_idle(),
-            },
+            Owed::Own => tell_another(),
             Owed::Shared(woken) => woken.wake(),
             Owed::Pinned => {
                 // Where one thread at a time runs the program, who has the
@@ -551,6 +545,17 @@ impl Owed {
                 PINNED_WAKE.notify_all();
             }
         }
+    }
+}
+
+/// Tasks wait that this worker leaves to another: one that sleeps is woken to
+/// look. With none idle the monitor watches until one takes them, as for a task
+/// woken next: this worker may compute for long, and the monitor may sleep,
+/// having seen nothing waiting.
+pub(super) fn tell_another() {
+    match IDLE.load(Ordering::SeqCst) {
+        0 => super::foreign::watch_busy(),
+        _ => wake_idle(),
     }
 }
 

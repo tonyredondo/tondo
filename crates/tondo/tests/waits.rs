@@ -220,9 +220,9 @@ fn the_tests_programs_leave_no_core() {
 #[test]
 fn a_wait_for_another_task_accounts_for_its_interruption() {
     // The few waits that use Wait::block directly: the host, a clock,
-    // a live build, the wrapper for all waits on other tasks, and the
-    // tests of why a task stops and of a wait that begins as the program
-    // ends, which read what ended their wait.
+    // a live build, the wrapper for all waits on other tasks, the tests of
+    // why a task stops and of a wait that begins as the program ends, which
+    // read what ended their wait, and that of a timer set for another's.
     let mut direct = vec![
         ("http.rs", "on_task"),
         ("io.rs", "host_cancellable"),
@@ -234,6 +234,7 @@ fn a_wait_for_another_task_accounts_for_its_interruption() {
         ("tasks/waits.rs", "block_on_task"),
         ("tasks/stops/table.rs", "today"),
         ("tasks/waits.rs", "waits_as_the_program_ends"),
+        ("tasks/timers.rs", "goes_on_and_computes"),
     ];
     // These results have no count. The plain check after the call takes
     // the deadline or alarm itself: send gives Unit, offer an integer

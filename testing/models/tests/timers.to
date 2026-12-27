@@ -19,7 +19,8 @@
 //   finds nothing to watch, and says that it sleeps before it waits with no
 //   end but a timer's. A look's end always comes.
 // - What a fired timer does to its task, and the worker it wakes for it, is
-//   stale.to's and wake.to's: here a timer is fired or not.
+//   stale.to's and wake.to's: here a timer is fired or not. That of the second
+//   task, where two were fired at once, is workers_timers_together.to's.
 // - An order explored, a recording and a replay have no monitor, and are not
 //   here: the thread that rests there sleeps until the first timer itself.
 import std.model

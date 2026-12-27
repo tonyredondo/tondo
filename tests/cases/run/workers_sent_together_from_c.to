@@ -1,0 +1,79 @@
+// A thread of C makes two tasks ready one after the other while the only worker
+// waits for the network's events. Both wakes go to that worker, back once: it
+// takes one task and leaves the other behind, and with nobody asleep to pass
+// the wake on to it tells the monitor, which puts a worker beside it (16.14).
+// Told by nobody, the second waited for the first to end, which here it never
+// does, and the checker of the scheduler ended the program. The thread sends
+// after a pause in which the monitor, which looks once a millisecond, parks. A
+// round holds the shape only if it did and the worker was not back between the
+// two; any other round passes as well.
+import std.console
+import std.diagnostics
+import std.ffi
+import std.net
+import std.sync
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_join(thread: UInt64, result: Pointer[Pointer[ffi.Void]?]?): ffi.CInt
+
+extern fn usleep(micros: UInt32): ffi.CInt
+
+type Shared = {
+    send: fn()
+}
+
+unsafe fn sends(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    ffi.fromContext[Shared](argument?).send()
+    none
+}
+
+fn polling(): Bool {
+    diagnostics.metrics().any(each => each.name == "workers.polling" and each.value >= 1)
+}
+
+/// Waits for its word, and then computes until both have begun, without waiting.
+fn waits(from: Receiver[Unit], begun: sync.Atomic[Int]) {
+    _ = from.receive()
+    _ = begun.add(1)
+    for begun.load() < 2 {}
+}
+
+fn main() {
+    let listener = net.listen("127.0.0.1", 0) ?? panic("no listener")
+    let waiting = spawn listener.accept()
+    for _ in 0..5 {
+        let begun = sync.Atomic(0)
+        let (one, first) = channel[Unit](1)
+        let (two, second) = channel[Unit](1)
+        let send = () {
+            for not polling() {}
+            _ = unsafe { usleep(20000u32) }
+            one.send(())
+            two.send(())
+        }
+        let both = [spawn waits(first, begun), spawn waits(second, begun)]
+        unsafe {
+            let context = ffi.context(Shared { send })
+            let thread = ffi.allocate[UInt64](1)
+            assert(pthread_create(thread, none, sends, context) == 0, "no thread")
+            _ = both.wait()
+            assert(pthread_join(thread.read(), none) == 0, "the thread was not waited for")
+            ffi.free(thread)
+            ffi.freeContext[Shared](context)
+        }
+    }
+    _ = waiting.cancel()
+    console.println("both began in every round")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-env: TONDO_CHECK_SCHEDULER=1
+// expect-no-schedule: the explorer runs one worker and adds none, so the first computation holds it, by design
+// expect-no-replay: a recorded run, too, runs its tasks on one worker that adds none
+// expect-stdout: both began in every round

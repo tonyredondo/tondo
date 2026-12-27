@@ -178,7 +178,7 @@ fn set_timer(delay: Duration, wait: Arc<Wait>, index: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use std::path::PathBuf;
 
     /// A task under a virtual clock ends the program, and the limit that C held in
     /// another is of the host's: its timer goes in the queue and not on that clock,
@@ -201,25 +201,76 @@ mod tests {
         }
     }
 
+    /// The file that stands while the monitor is held about to park with no end.
+    fn parks() -> PathBuf {
+        PathBuf::from(std::env::var_os("TONDO_RT_STALLS_NOTE").unwrap()).join("parks")
+    }
+
     /// A timer that `main` sets after the monitor read the first and before it parks
     /// with no end, where it is held (`stalls::Point::Parks`). Nothing else tells it to
     /// look from there on: `main` enters no C, starts no task, and the one worker rests.
     unsafe extern "C" fn sets_one_as_the_monitor_parks() -> i32 {
-        let parks = Path::new(&std::env::var_os("TONDO_RT_STALLS_NOTE").unwrap()).join("parks");
         // The checker starts with the workers; and the monitor, which finds nothing to
         // watch.
         start_workers();
         super::super::foreign::watch_busy();
-        while !parks.exists() {
+        while !parks().exists() {
             std::thread::yield_now();
         }
-        std::thread::spawn(move || {
+        std::thread::spawn(|| {
             while queue().timers.is_empty() {
                 std::thread::yield_now();
             }
-            std::fs::remove_file(parks).unwrap();
+            std::fs::remove_file(parks()).unwrap();
         });
         tondo_rt_sleep(1_000_000);
+        0
+    }
+
+    static WAITS: Mutex<Vec<Arc<Wait>>> = Mutex::new(Vec::new());
+    static GONE_ON: AtomicUsize = AtomicUsize::new(0);
+
+    /// Waits for its timer, and then computes until both of the two have gone on. The
+    /// first lets the monitor go, with nothing left to fire.
+    unsafe extern "C" fn goes_on_and_computes(_: *mut u8) {
+        let wait = Wait::new();
+        WAITS.lock().unwrap().push(wait.clone());
+        wait.block();
+        if GONE_ON.fetch_add(1, Ordering::SeqCst) == 0 {
+            std::fs::remove_file(parks()).unwrap();
+        }
+        while GONE_ON.load(Ordering::SeqCst) < 2 {
+            std::thread::yield_now();
+        }
+    }
+
+    /// The two wait, `main` computes until the timers it set for them are due, and the
+    /// monitor, about to park, has not looked again: the one worker fires both at its
+    /// turn, and the task it takes never ends unless the other goes on.
+    unsafe extern "C" fn leaves_one_of_two_that_it_fires() -> i32 {
+        let joins = [(); 2].map(|()| {
+            let body = crate::tondo_rt_fn_new(goes_on_and_computes as *const u8, 0, None, None);
+            unsafe { tondo_rt_spawn(body.cast(), 0, 0, 8, None, None, -1, None) }
+        });
+        while WAITS.lock().unwrap().len() < 2 {
+            super::super::cancel::give_way_to_waiting(current());
+        }
+        while !parks().exists() {
+            std::thread::yield_now();
+        }
+        for wait in WAITS.lock().unwrap().drain(..) {
+            assert!(add_timer(Duration::from_millis(1), wait, 0));
+        }
+        let due = queue().timers.iter().map(|timer| timer.at).max().unwrap();
+        while clock_now() < due {
+            std::thread::yield_now();
+        }
+        for join in joins {
+            unsafe {
+                tondo_rt_join_wait(join, std::ptr::null_mut());
+                tondo_rt_join_release(join);
+            }
+        }
         0
     }
 
@@ -229,16 +280,32 @@ mod tests {
     #[test]
     fn a_timer_set_as_the_monitor_parks_fires() {
         if crate::passes_alone("tasks::timers::tests::a_timer_set_as_the_monitor_parks_fires", None) {
-            let dir = std::env::temp_dir().join(format!("tondo-parks-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let set = |name: &str, value: &std::ffi::OsStr| unsafe { std::env::set_var(name, value) };
-            set("TONDO_WORKERS", "1".as_ref());
-            set("TONDO_CHECK_SCHEDULER", "1".as_ref());
-            set("TONDO_RT_STALLS_HOLD", "parks 1".as_ref());
-            set("TONDO_RT_STALLS_NOTE", dir.as_os_str());
-            let status = run_main(sets_one_as_the_monitor_parks);
-            std::fs::remove_dir(&dir).unwrap();
-            assert_eq!(status, 0);
+            held_as_the_monitor_parks(sets_one_as_the_monitor_parks);
         }
+    }
+
+    /// The two of the timers that a worker fires at its turn: it takes one and leaves the
+    /// other to nobody at rest, so it tells the monitor, which has nothing to fire and
+    /// would park again. The checker would end the program.
+    #[test]
+    fn a_task_left_by_who_fired_its_timer_is_told_of() {
+        if crate::passes_alone("tasks::timers::tests::a_task_left_by_who_fired_its_timer_is_told_of", None) {
+            held_as_the_monitor_parks(leaves_one_of_two_that_it_fires);
+        }
+    }
+
+    /// Runs `main` with one worker, the checker, and the monitor held the first time it
+    /// is about to park with no end.
+    fn held_as_the_monitor_parks(main: unsafe extern "C" fn() -> i32) {
+        let dir = std::env::temp_dir().join(format!("tondo-parks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let set = |name: &str, value: &std::ffi::OsStr| unsafe { std::env::set_var(name, value) };
+        set("TONDO_WORKERS", "1".as_ref());
+        set("TONDO_CHECK_SCHEDULER", "1".as_ref());
+        set("TONDO_RT_STALLS_HOLD", "parks 1".as_ref());
+        set("TONDO_RT_STALLS_NOTE", dir.as_os_str());
+        let status = run_main(main);
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(status, 0);
     }
 }
