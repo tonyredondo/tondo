@@ -694,6 +694,8 @@ test('the failures of dumps go to the lines of the program', () => {
     { file: 'src/a.to', line: 2, text: 'Fell here once: ' },
   ]);
   const was = { name: 'm.f', was: 'pub fn f()', file: 'a.to', line: 3 };
+  const why = ['`C` no longer has `==`', '`C` has `Send` now'];
+  assert.deepEqual(apiMarks([{ ...was, breaks: true, why }])[0].text, `\`m.f\` was \`pub fn f()\`: this breaks who uses it\n${why.join('\n')}`);
   assert.deepEqual(apiMarks([{ ...was, breaks: true }, { ...was, breaks: false }, { ...was, breaks: true, targets: 'macOS' }]), [
     { file: 'a.to', line: 3, text: '`m.f` was `pub fn f()`: this breaks who uses it', breaks: true },
     { file: 'a.to', line: 3, text: '`m.f` was `pub fn f()`: who uses it still compiles', breaks: false },

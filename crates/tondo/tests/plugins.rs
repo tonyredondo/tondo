@@ -302,6 +302,19 @@ fn a_plugin_of_another_contract_is_refused() {
     let refused = "the plugin is of another contract: this program expects `greet.api.Greeter`, and the plugin offers \
                    `greet.api.Greeter` of other methods or types: their fingerprints differ\n";
     assert_eq!(run(&app, &["--library", library.to_str().unwrap()]), refused);
+    // The same methods, fields or cases in another order, which `tondo api
+    // --diff` says that break who has a plugin, though all of it compiles.
+    let quit = "    fn quit(self): !plugin.Error\n";
+    let greet = "    fn greet(self, name: String): String ! plugin.Error\n";
+    for ordered in [
+        CONTRACT.replace(quit, "").replace(greet, &format!("{quit}{greet}")),
+        CONTRACT.replace("text: String, loud: Bool", "loud: Bool, text: String"),
+        CONTRACT.replace("    Busy\n    Rude(String)\n", "    Rude(String)\n    Busy\n"),
+    ] {
+        assert_ne!(ordered, CONTRACT);
+        let (_, library) = built(&scratch("plugins-other-order"), &ordered);
+        assert_eq!(run(&app, &["--library", library.to_str().unwrap()]), refused, "{ordered}");
+    }
     let marker = dir.join("ended");
     assert_eq!(
         run(&app, &["--program", plugin.to_str().unwrap(), marker.to_str().unwrap()]),

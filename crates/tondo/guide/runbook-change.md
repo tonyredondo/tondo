@@ -126,11 +126,14 @@ test {"affected": "HEAD"}
 
 For a package that others import, `api_diff` with a commit says what its
 public API lost, changed and gained since then, with `breaks` for each change:
-whether who uses it may no longer compile. Another value of a default or of a
-constant does not break, though their program may do something else. Where a
-change shows the same text before and after, what it names is another type, or
-the type can no longer do what it could, as be a key of a `Map`. Of a module
-under `internal` only the types that a public signature gives out count. A change
+whether who uses it may no longer compile. `why` says what changed, a sentence
+for each thing, as the text may be the same before and after: a name that is
+another type's now, or a type that no longer has `Key`. Another value of a
+default or of a constant does not break, though their program may do something
+else; nor does another order of fields, cases or methods, but where the order
+counts, as in an annotation, in what C sees or in a plugin's contract. Of a
+module under `internal` only the types that a public signature gives out
+count. A change
 that only some targets have, as one in `watch_macos.to`, names them in
 `targets`.
 

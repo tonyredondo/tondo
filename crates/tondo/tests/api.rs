@@ -371,7 +371,7 @@ fn a_change_of_the_api_breaks_who_no_longer_compiles() {
 /// compiles after it, and what the comparison says.
 #[test]
 fn a_change_that_no_text_shows_breaks_who_no_longer_compiles() {
-    use Said::{Breaks, Same};
+    use Said::{Breaks, Kept, Same};
     const HELD: &str = "pub type Config = {
     port: Int
     priv attempts: Int
@@ -425,6 +425,7 @@ pub fn provide(request: meta.DeriveRequest): meta.DeriveResponse ! meta.Error {
     out.finishDerive()
 }
 "#;
+    const REQUIRES: &str = "pub trait A {\n    fn go(self): Int {\n        1\n    }\n}\n\npub trait B: A {\n    fn other(self): Int {\n        1\n    }\n}\n\ntype R = { n: Int }\n\nimpl A for R {}\n\nimpl B for R {}\n\npub fn make(): impl A {\n    R { n: 1 }\n}\n";
     const RULE: &str = "pub trait Rule {\n    fn rule(self): Int\n}\n\n";
     let two_impls = |one: &str, other: &str| {
         let brought =
@@ -765,6 +766,96 @@ pub fn provide(request: meta.DeriveRequest): meta.DeriveResponse ! meta.Error {
             false,
             Breaks,
         ),
+        // Another order, where it says nothing and where it does.
+        ("the order of a record's fields", options("pub type R = {\n    a: Int\n    b: Int\n}\n"), same("a: Int\n    b: Int\n", "b: Int\n    a: Int\n"), main("_ = options.R { a: 1, b: 2 }"), true, Kept),
+        ("the order of an enum's cases", options("pub enum E {\n    A\n    B\n}\n\npub fn make(): E {\n    E.A\n}\n"), same("A\n    B\n", "B\n    A\n"), main("_ = match options.make() {\n        A => 1\n        B => 2\n    }"), true, Kept),
+        ("the order of a trait's methods", options("pub trait T {\n    fn a(self): Int\n    fn b(self): Int\n}\n"), same("fn a(self): Int\n    fn b(self): Int\n", "fn b(self): Int\n    fn a(self): Int\n"), "type Own = { n: Int }\n\nimpl options.T for Own {\n    fn a(self): Int {\n        1\n    }\n\n    fn b(self): Int {\n        1\n    }\n}\n\nfn main() {\n    _ = Own { n: 1 }.a()\n}\n".into(), true, Kept),
+        ("the order of an annotation's fields", options("pub annotation Mark = {\n    a: Int = 1\n    b: String = \"\"\n}\n"), same("a: Int = 1\n    b: String = \"\"\n", "b: String = \"\"\n    a: Int = 1\n"), "type Own = {\n    @options.Mark(1)\n    n: Int\n}\n\nfn main() {\n    _ = Own { n: 1 }\n}\n".into(), false, Breaks),
+        // Who uses these still compiles, and has another layout, another table
+        // or another contract than what was compiled before.
+        ("the order of the fields of a type of C", options("pub extern type R = {\n    a: Int32\n    b: Int32\n}\n"), same("a: Int32\n    b: Int32\n", "b: Int32\n    a: Int32\n"), main("_ = options.R { a: 1, b: 2 }"), true, Breaks),
+        ("the order of the methods of an interface", options("import std.ffi\n\n@ffi.Interface(id: \"176FBED1-A55C-4796-98CA-A9DA0EF883E7\")\npub trait T: ffi.Unknown {\n    fn a(self): Int32\n    fn b(self): Int32\n}\n"), same("fn a(self): Int32\n    fn b(self): Int32\n", "fn b(self): Int32\n    fn a(self): Int32\n"), main("_ = 1"), true, Breaks),
+        ("the order of the methods of a contract", options("import std.plugin\n\n@plugin.Contract\npub trait T {\n    fn a(self): Int ! plugin.Error\n    fn b(self): Int ! plugin.Error\n}\n"), same("fn a(self): Int ! plugin.Error\n    fn b(self): Int ! plugin.Error\n", "fn b(self): Int ! plugin.Error\n    fn a(self): Int ! plugin.Error\n"), main("_ = options.TPlugin.load(\"a\")"), true, Breaks),
+        ("the order of the fields that a contract reaches", options("import std.plugin\n\npub type Part = {\n    a: Int\n    b: Int\n}\n\npub type Note = { within: Array[Part] }\n\n@plugin.Contract\npub trait T {\n    fn a(self, note: Note): Int ! plugin.Error\n}\n"), same("a: Int\n    b: Int\n", "b: Int\n    a: Int\n"), main("_ = options.TPlugin.load(\"a\")"), true, Breaks),
+        // A bound that goes.
+        ("a bound of a function", options("pub fn go[T: Display](x: T): Int {\n    1\n}\n"), same(": Display", ""), main("_ = options.go(1)"), true, Kept),
+        ("a bound of a function that finds a type", options("pub fn first[I: Iterator[T], T](items: I): T? {\n    none\n}\n"), same(": Iterator[T]", ""), main("_ = options.first([1].iter())"), false, Breaks),
+        ("a bound of a trait's method", options("pub trait T {\n    fn a[X: Display](self, x: X): Int\n}\n"), same(": Display", ""), "type Own = { n: Int }\n\nimpl options.T for Own {\n    fn a[X: Display](self, x: X): Int {\n        1\n    }\n}\n\nfn main() {\n    _ = Own { n: 1 }.a(1)\n}\n".into(), false, Breaks),
+        // A result that promises more.
+        ("an `impl` result of another trait too", options("pub trait A {\n    fn go(self): Int {\n        1\n    }\n}\n\npub trait B {\n    fn other(self): Int {\n        1\n    }\n}\n\ntype R = { n: Int }\n\nimpl A for R {}\n\nimpl B for R {}\n\npub fn make(): impl A {\n    R { n: 1 }\n}\n"), same("impl A {", "impl A + B {"), main("_ = options.make().go()"), true, Kept),
+        ("an `impl` result of two traits with one method", options("pub trait A {\n    fn go(self): Int {\n        1\n    }\n}\n\npub trait B {\n    fn go(self): Int {\n        1\n    }\n}\n\ntype R = { n: Int }\n\nimpl A for R {}\n\nimpl B for R {}\n\npub fn make(): impl A {\n    R { n: 1 }\n}\n"), same("impl A {", "impl A + B {"), main("_ = options.make().go()"), false, Breaks),
+        // A result has the traits it says, and not those that they require.
+        (
+            "an `impl` result of a trait that requires the other",
+            options(REQUIRES),
+            same("impl A {", "impl B {"),
+            main("_ = options.make().go()"),
+            false,
+            Breaks,
+        ),
+        (
+            "an `impl` result that loses a trait that the other requires",
+            vec![("options/options.to", REQUIRES.replace("impl A {", "impl A + B {"))],
+            same("impl A + B {", "impl B {"),
+            main("_ = options.make().go()"),
+            false,
+            Breaks,
+        ),
+        (
+            "a trait that is a contract now",
+            options("import std.plugin\n\npub trait T {\n    fn a(self): Int ! plugin.Error\n}\n"),
+            same("pub trait T", "@plugin.Contract\npub trait T"),
+            main("_ = 1"),
+            true,
+            Kept,
+        ),
+        (
+            "a trait that is a contract no more",
+            options("import std.plugin\n\n@plugin.Contract\npub trait T {\n    fn a(self): Int ! plugin.Error\n}\n"),
+            same("@plugin.Contract\n", ""),
+            main("_ = options.TPlugin.load(\"a\")"),
+            false,
+            Breaks,
+        ),
+        (
+            "an own `Display` that goes, of an instance whose part has none",
+            options("pub type Box[T] = { v: T }\n\nimpl Display for Box[fn(): Int] {\n    fn display(self): String {\n        \"b\"\n    }\n}\n"),
+            same("impl Display for Box[fn(): Int] {\n    fn display(self): String {\n        \"b\"\n    }\n}\n", ""),
+            main("let f: fn(): Int = () { 1 }\n    _ = \"{options.Box { v: f }}\""),
+            false,
+            Breaks,
+        ),
+        (
+            "an own `Display` that goes, with a bound that is no ability",
+            options("pub trait Hid {\n    fn hid(self): Int {\n        1\n    }\n}\n\npub type Own = { f: fn(): Int }\n\nimpl Hid for Own {}\n\npub type Box[T] = { v: T }\n\nimpl[T: Hid] Display for Box[T] {\n    fn display(self): String {\n        \"b\"\n    }\n}\n"),
+            same("impl[T: Hid] Display for Box[T] {\n    fn display(self): String {\n        \"b\"\n    }\n}\n", ""),
+            main("_ = \"{options.Box { v: options.Own { f: () { 1 } } }}\""),
+            false,
+            Breaks,
+        ),
+        (
+            "an own `Encode` that goes, of an instance whose part has none",
+            options("import std.serialization\n\npub type Box[T] = { v: T }\n\nimpl serialization.Encode for Box[fn(): Int] {\n    fn encode[S: serialization.Sink](self, out: S) {\n        out.int(1)\n    }\n}\n"),
+            same("impl serialization.Encode for Box[fn(): Int] {\n    fn encode[S: serialization.Sink](self, out: S) {\n        out.int(1)\n    }\n}\n", ""),
+            format!("import std.json\n\n{}", main("let f: fn(): Int = () { 1 }\n    _ = json.encode(options.Box { v: f })")),
+            false,
+            Breaks,
+        ),
+        (
+            "an own `Encode` for one instance",
+            options(&format!("import std.serialization\n\n{BOX}")),
+            vec![("pub fn make".into(), format!("{}pub fn make", ENCODE.replace("Config", "Box[Int]")))],
+            format!("import std.json\n\n{}", main("_ = json.encode(options.make(\"a\"))")),
+            false,
+            Breaks,
+        ),
+        // What a type can do now, and could not.
+        ("a private field gives `==`", options("pub type Config = {\n    port: Int\n    priv inner: fn(): Int\n}\n\npub fn make(): Config {\n    Config { port: 1, inner: () { 1 } }\n}\n"), vec![("fn(): Int\n}".into(), "Int\n}".into()), ("() { 1 }".into(), "1".into())], main("_ = options.make()"), true, Kept),
+        // An implementation that goes.
+        ("an own `Encode` that goes", options(&format!("import std.serialization\n\n{ENCODE}{HELD}")), same(ENCODE, ""), format!("import std.json\n\n{}", main("_ = json.encode(options.make())")), true, Kept),
+        ("an own `Display` that goes", options("pub type C = { n: Int }\n\nimpl Display for C {\n    fn display(self): String {\n        \"c\"\n    }\n}\n"), same("impl Display for C {\n    fn display(self): String {\n        \"c\"\n    }\n}\n", ""), main("_ = \"{options.C { n: 1 }}\""), true, Kept),
+        ("an own `Display` that goes, where the compiler writes none", options("pub type C = { n: Int, f: fn(): Int }\n\nimpl Display for C {\n    fn display(self): String {\n        \"c\"\n    }\n}\n"), same("impl Display for C {\n    fn display(self): String {\n        \"c\"\n    }\n}\n", ""), main("_ = \"{options.C { n: 1, f: () { 1 } }}\""), false, Breaks),
+        ("an implementation of a private trait", options("trait Hid {\n    fn hid(self): Int\n}\n\npub type C = { n: Int }\n\nimpl Hid for C {\n    fn hid(self): Int {\n        1\n    }\n}\n\npub fn go(): Int {\n    C { n: 1 }.n\n}\n"), same("impl Hid for C {\n    fn hid(self): Int {\n        1\n    }\n}\n", ""), main("_ = options.C { n: 1 }.hid()"), false, Breaks),
         // A type of an `internal` module that a public signature gives out.
         (
             "a method of an internal type",
@@ -898,6 +989,8 @@ pub fn provide(request: meta.DeriveRequest): meta.DeriveResponse ! meta.Error {
             let found: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{what}: {out}"));
             assert_eq!(found["breaks"], *said == Breaks, "{what}: {out}");
             let none = serde_json::json!([]);
+            let changed = found["changed"].as_array().unwrap();
+            assert!(changed.iter().all(|one| !one["why"].as_array().unwrap().is_empty()), "{what}: {out}");
             // An `impl` is what it is of: for another type, another one.
             assert_eq!(found["changed"] == none && found["removed"] == none, *said == Same, "{what}: {out}");
             assert!(*compiles || *said == Breaks, "{what}: who uses it no longer compiles");
@@ -969,6 +1062,188 @@ pub fn provide(request: meta.DeriveRequest): meta.DeriveResponse ! meta.Error {
         "{err}"
     );
 }
+
+/// Each change says why it is one, as the text may read the same, and names
+/// nothing private.
+#[test]
+fn a_change_says_why() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-why");
+    let _ = std::fs::remove_dir_all(&dir);
+    write(dir.join("tondo.toml"), "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n");
+    let module = dir.join("src/options/options.to");
+    write(module.clone(), WHY.0);
+    commit(&dir);
+    write(module, WHY.1);
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    // What a result's trait gained is the trait's.
+    assert!(!out.contains("lib.options.g "), "{out}");
+    let why: Vec<&str> = out.lines().filter_map(|line| line.trim().strip_prefix("why ")).collect();
+    assert_eq!(why, WHY.2, "{out}");
+}
+
+/// A module, another version of it, and why each declaration changed.
+const WHY: (&str, &str, &[&str]) = (
+    "alias Id = Int
+
+pub type Bag[T] = {
+    n: Int
+    priv held: Array[Int]
+}
+
+pub type Config = {
+    port: Int = 1
+    @Mark(1)
+    host: String
+    priv inner: Int
+}
+
+pub annotation Mark = {
+    n: Int
+}
+
+pub const Most: Int = 1
+
+pub trait Named {
+    fn name[X: Display](self, x: X): Int
+    fn other(self): Int {
+        1
+    }
+}
+
+pub enum Way {
+    Up(Int)
+    Down
+}
+
+pub fn a(id: Id, by: Int = 1): Id {
+    id
+}
+
+pub fn b[T](x: T): Int ! String {
+    1
+}
+
+pub fn c(x: Array[Int]) {}
+
+pub fn d[A: Display, B](f: fn(A): B, x: A): B {
+    f(x)
+}
+
+pub fn e[A, B](x: A, y: B) {}
+
+type Own = { n: Int }
+
+impl Named for Own {
+    fn name[X: Display](self, x: X): Int {
+        1
+    }
+}
+
+pub fn g(): impl Named {
+    Own { n: 1 }
+}
+",
+    "alias Id = String
+
+pub type Bag[T] = {
+    n: Int
+    priv held: Array[T]
+}
+
+pub type Config = {
+    host: String
+    port: Int
+    priv inner: fn(): Int
+}
+
+pub annotation Mark = {
+    n: Int
+}
+
+pub const Most: Int = 2
+
+pub trait Named {
+    fn name[X](self, x: Array[X]): Int
+    fn other(self): Int
+    fn last(self): Int
+}
+
+pub enum Way {
+    Up(String)
+    Left
+}
+
+pub fn a(id: Id, by: Int = 2): Id {
+    id
+}
+
+pub fn b[U: Key](x: U): Int {
+    1
+}
+
+pub fn c(y: var Array[Int], z: Int) {}
+
+pub fn d[B, A: Display](f: fn(A): B, x: A): B {
+    f(x)
+}
+
+pub fn e[B: Key, A](x: B, y: A) {}
+
+type Own = { n: Int }
+
+impl Named for Own {
+    fn name[X](self, x: Array[X]): Int {
+        1
+    }
+
+    fn other(self): Int {
+        1
+    }
+
+    fn last(self): Int {
+        1
+    }
+}
+
+pub fn g(): impl Named {
+    Own { n: 1 }
+}
+",
+    &[
+        "a value written in it is another",
+        "case `Down` is gone",
+        "case `Left` is new",
+        "value 1 of case `Up` was `Int` and is `String`",
+        "parameter `id` was `Int` and is `String`",
+        "the result was `Int` and is `String`",
+        "a value written in it is another",
+        "the result was `Int ! String` and is `Int`",
+        "type parameter `T` must be `Key` now",
+        "parameter `x` is `var` now",
+        "the name of parameter 1 was `x` and is `y`",
+        "parameter `z` is new",
+        "the order of the type parameters is another",
+        "type parameter `B` must be `Key` now",
+        "method `last` is new",
+        "parameter `x` of method `name` was `X` and is `Array[X]`",
+        "type parameter `X` of method `name` need not be `Display`",
+        "method `other` no longer has a body",
+        "`Bag` needs `Copy` of `T` now to have `Copy`",
+        "`Bag` needs `Display` of `T` now to have `Display`",
+        "`Bag` needs `==` of `T` now to have `==`",
+        "`Bag` needs `Send` of `T` now to have `Send`",
+        "`Bag` needs `Share` of `T` now to have `Share`",
+        "`Config` no longer has `Display`",
+        "`Config` no longer has `==`",
+        "`Config` no longer has `Key`",
+        "`Config` no longer has `Decode`",
+        "`Config` no longer has `Encode`",
+        "field `host` no longer has the annotation `lib.options.Mark`",
+        "field `port` no longer has a default",
+        "the order of its fields is another",
+    ],
+);
 
 /// Two packages of one name are numbered as they are found: a private
 /// dependency that comes gives its number to neither a type nor a change.

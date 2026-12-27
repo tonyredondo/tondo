@@ -76,7 +76,7 @@ impl Checker<'_> {
                 to.declared.of = f.owner.as_ref().map(|owner| self.path_of(&owner.name, f.module));
                 if let Some(&(id, needs)) = functions.get(&f.span.start) {
                     let signature = self.signatures[id.0 as usize].clone();
-                    self.place_params(&signature.generics, 0, to);
+                    self.place_params("", &signature.generics, 0, to);
                     self.public_fn("", f, &signature, to);
                     let named = crate::target::FEATURE_NAMES.iter().enumerate();
                     let needs = named.filter(|(bit, _)| needs & (1 << bit) != 0).map(|(_, name)| name.to_string());
@@ -101,8 +101,8 @@ impl Checker<'_> {
                 let methods: Vec<(Span, Signature)> =
                     def.methods.iter().map(|m| (m.span, m.signature.clone())).collect();
                 to.resolved &= requires.len() == t.requires.len();
-                self.place_params(&params, 0, to);
-                self.public_bounds("", &params, to);
+                self.place_params("", &params, 0, to);
+                self.public_bounds("", &params, false, to);
                 let requires: BTreeSet<String> =
                     requires.iter().map(|required| self.trait_path(required, to)).collect();
                 to.is("requires", listed(requires));
@@ -117,11 +117,14 @@ impl Checker<'_> {
                         to.resolved = false;
                         continue;
                     };
-                    self.place_params(&signature.generics[1 + params.len()..], params.len(), to);
+                    self.place_params(&of, &signature.generics[1 + params.len()..], params.len(), to);
                     self.public_fn(&of, f, signature, to);
                     to.fact(format!("{of}body"), Fact::May(f.body.is_some()));
                 }
-                to.is("order", t.methods.iter().map(|f| f.name.name.as_str()).collect::<Vec<_>>().join(", "));
+                // A table of C has them in their order, and so has a contract.
+                let counts = self.is_interface(t) || self.is_contract(t);
+                let names = t.methods.iter().map(|f| f.name.name.clone()).collect();
+                to.fact("order", Fact::Order { of: "methods", names, counts });
             }
             ast::Item::Alias(a) => {
                 let target = self.resolve_type(&a.target);
@@ -139,8 +142,8 @@ impl Checker<'_> {
                 };
                 let (of, target, generics) = ((def.trait_id, def.trait_args.clone()), def.target, def.generics.clone());
                 let generics = self.by_target(&generics, target, &of.1);
-                self.place_params(&generics, 0, to);
-                self.public_bounds("", &generics, to);
+                self.place_params("", &generics, 0, to);
+                self.public_bounds("", &generics, false, to);
                 let (of, target_path) = (self.trait_path(&of, to), self.written_whole(target, to));
                 to.declared.is = Some(format!("{of} for {target_path}"));
                 // For a type of others, as `Int`, it is one more of its trait.
@@ -172,8 +175,8 @@ impl Checker<'_> {
                 return;
             }
         };
-        self.place_params(&params, 0, to);
-        self.public_bounds("", &params, to);
+        self.place_params("", &params, 0, to);
+        self.public_bounds("", &params, false, to);
         let TyKind::Adt(id) = *self.types.kind(ty) else { return };
         // A context of who uses it logs no field that is `@secret`.
         to.fact("can be logged", Fact::Can((!secret_type(item)).then(BTreeSet::new)));
@@ -192,19 +195,22 @@ impl Checker<'_> {
                 };
                 to.is("kind", kind);
                 if let ast::TypeBody::Record(fields) = &t.body {
-                    self.public_fields("", fields, &found, to);
+                    // The arguments of an annotation go by their places, and
+                    // C has the fields where they are.
+                    self.public_fields("", fields, &found, t.annotation || t.foreign, to);
                 }
             }
             (ast::Item::Enum(e), AdtKind::Enum(found)) => {
                 to.is("kind", "enum");
-                to.is("order", e.variants.iter().map(|v| v.name.name.as_str()).collect::<Vec<_>>().join(", "));
+                let names = e.variants.iter().map(|v| v.name.name.clone()).collect();
+                to.fact("order", Fact::Order { of: "cases", names, counts: false });
                 to.resolved &= e.variants.len() == found.len();
                 for (variant, found) in e.variants.iter().zip(found) {
                     let of = format!("case `{}`", variant.name.name);
-                    self.annotated(&of, &variant.annotations, &variant.uses, to);
+                    self.annotated(&format!("{of}: annotations"), &variant.annotations, &variant.uses, to);
                     match (&variant.payload, found.payload) {
                         (ast::VariantPayload::Record(fields), Payload::Record(found)) => {
-                            self.public_fields(&format!("{of}: "), fields, &found, to)
+                            self.public_fields(&format!("{of}: "), fields, &found, false, to)
                         }
                         (_, payload) => {
                             for (at, ty) in payload.types().into_iter().enumerate() {
@@ -221,7 +227,7 @@ impl Checker<'_> {
         }
     }
 
-    fn public_fields(&mut self, of: &str, fields: &[ast::FieldDecl], found: &[Field], to: &mut Finding) {
+    fn public_fields(&mut self, of: &str, fields: &[ast::FieldDecl], found: &[Field], counts: bool, to: &mut Finding) {
         for field in fields.iter().filter(|field| !field.private) {
             let name = format!("{of}field `{}`", field.name.name);
             let ty = found.iter().find(|found| found.name == field.name.name).map_or(Ty::ERROR, |found| found.ty);
@@ -229,8 +235,8 @@ impl Checker<'_> {
             to.fact(format!("{name}: default"), Fact::May(field.default.is_some()));
             self.annotated(&format!("{name}: annotations"), &field.annotations, &field.uses, to);
         }
-        let public = fields.iter().filter(|field| !field.private).map(|field| field.name.name.as_str());
-        to.is(format!("{of}order"), public.collect::<Vec<_>>().join(", "));
+        let names = fields.iter().filter(|field| !field.private).map(|field| field.name.name.clone()).collect();
+        to.fact(format!("{of}order"), Fact::Order { of: "fields", names, counts });
         // Another module may write the record as a literal while every field
         // that it cannot name has a value.
         if fields.iter().any(|field| field.private) {
@@ -261,12 +267,13 @@ impl Checker<'_> {
             to.declared.names.insert(path);
         }
         to.is(of, paths.join(" "));
-        to.fact(format!("{of}, as written"), Fact::Written(written.join(" ")));
+        to.fact(format!("{of} as written"), Fact::Written(written.join(" ")));
     }
 
     fn public_fn(&mut self, of: &str, f: &ast::FnDecl, signature: &Signature, to: &mut Finding) {
         let own = signature.generics.len().saturating_sub(f.owner_generics.len() + f.generics.len());
-        self.public_bounds(of, &signature.generics[own..], to);
+        // Those of a trait's method are for who implements it too.
+        self.public_bounds(of, &signature.generics[own..], of.is_empty(), to);
         self.public_params(of, f, &signature.params, to);
         let (value, error) = match *self.types.kind(signature.result) {
             TyKind::Result(value, error) if self.types.opaque(value).is_some() => (value, Some(error)),
@@ -276,7 +283,15 @@ impl Checker<'_> {
             // Who uses an `impl` result has its bounds, and not its type.
             Some(carrier) => {
                 let (bounds, _) = self.bounds_as_said(carrier, to);
-                to.is(format!("{of}result"), format!("impl {}", listed(bounds)));
+                let mut methods = BTreeSet::new();
+                // Those that one of them requires it does not have (language 12.8).
+                for promised in self.bounds.get(&carrier).cloned().unwrap_or_default() {
+                    let named = self.traits[promised.0.0 as usize].methods.iter().map(|method| method.name.clone());
+                    let named: Vec<String> = named.collect();
+                    let path = self.trait_path(&promised, to);
+                    methods.extend(named.into_iter().map(|method| (method, path.clone())));
+                }
+                to.fact(format!("{of}result"), Fact::Promises { bounds, methods });
                 if let Some(error) = error {
                     self.public_type(format!("{of}error"), error, to);
                 }
@@ -311,9 +326,16 @@ impl Checker<'_> {
         found.into_iter().filter(|param| generics.contains(param) && seen.insert(*param)).collect()
     }
 
-    /// Gives type parameters their places, from `first` on: those of a trait's
-    /// method come after the trait's.
-    fn place_params(&mut self, params: &[Ty], first: usize, to: &mut Finding) {
+    /// Gives type parameters their places, from `first` on, and leaves the
+    /// names that they have there: those of a trait's method, `of`, come after
+    /// the trait's.
+    fn place_params(&mut self, of: &str, params: &[Ty], first: usize, to: &mut Finding) {
+        let named = |&param: &Ty| self.types.param(param).map_or(String::new(), |def| def.name.clone());
+        to.declared.params.insert(of.trim_end_matches(": ").to_string(), params.iter().map(named).collect());
+        self.place_from(params, first, to);
+    }
+
+    fn place_from(&mut self, params: &[Ty], first: usize, to: &mut Finding) {
         for (at, &param) in params.iter().enumerate() {
             let place = self.types.declare_param(format!("#{}", first + at));
             to.places.insert(param, place);
@@ -370,10 +392,10 @@ impl Checker<'_> {
         Some(crate::modules::identified(&self.types.whole_name(id)).0)
     }
 
-    fn public_bounds(&mut self, of: &str, params: &[Ty], to: &mut Finding) {
+    fn public_bounds(&mut self, of: &str, params: &[Ty], function: bool, to: &mut Finding) {
         for (at, &param) in params.iter().enumerate() {
             let (written, needed) = self.bounds_as_said(param, to);
-            to.fact(format!("{of}type parameter {at}"), Fact::Bounds { written, needed });
+            to.fact(format!("{of}type parameter {at}"), Fact::Bounds { written, needed, function });
         }
     }
 
@@ -433,18 +455,23 @@ impl Checker<'_> {
         // Whether the compiler writes it or the program does, it can. Every
         // type has `Reflect`, once a program uses it.
         let coded = ["serialization.Encode", "serialization.Decode"].map(|name| self.trait_names.get(name).copied());
-        let written: Vec<(TraitId, Vec<Ty>, Vec<Ty>)> = self
+        let written: Vec<(TraitId, Vec<Ty>, Option<Vec<Ty>>)> = self
             .impls
             .iter()
             .filter(|def| coded.contains(&Some(def.trait_id)) && self.head(def.target) == self.head(ty))
             .map(|def| {
                 let generics = self.by_target(&def.generics, def.target, &def.trait_args);
-                (def.trait_id, def.trait_args.clone(), generics)
+                // One for `Box[Int]` ends the compiler's for every other.
+                let args = self.types.instance_of(def.target).map_or(&[][..], |(_, args)| args);
+                let all =
+                    args.iter().enumerate().all(|(at, arg)| def.generics.contains(arg) && !args[..at].contains(arg));
+                (def.trait_id, def.trait_args.clone(), all.then_some(generics))
             })
             .collect();
         for (id, args, generics) in written {
             let outer = std::mem::take(&mut to.places);
-            self.place_params(&generics, 0, to);
+            let (every, generics) = (generics.is_some(), generics.unwrap_or_default());
+            self.place_from(&generics, 0, to);
             let name = self.trait_path(&(id, args), to);
             let mut needs = BTreeSet::new();
             for (at, &param) in generics.iter().enumerate() {
@@ -452,7 +479,7 @@ impl Checker<'_> {
                 needs.extend(bounds.into_iter().map(|bound| format!("#{at}: {bound}")));
             }
             to.places = outer;
-            to.fact(format!("can {name}"), Fact::Can(Some(needs)));
+            to.fact(format!("can {name}"), Fact::Can(every.then_some(needs)));
         }
     }
 

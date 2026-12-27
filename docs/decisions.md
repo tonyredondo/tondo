@@ -22993,3 +22993,40 @@ MySQL has `KILL QUERY` for it, from a connection that has to authenticate and th
 may take to another server, where the number is of somebody else's: it stays in
 [pending](pending.md).
 
+
+## `tondo api --diff` says why a change is one, and calls fewer breaking
+
+The rest of decision 565. Where a type lost `==`, the output had the same text twice.
+Each change has now a `why`, a list of sentences, in the JSON and under the change in
+the text: "`Config` no longer has `==`". The comparison writes them from the facts it
+compared (`Changed` in `apimodel.rs`), which hold nothing private, so that no
+sentence can name the field that took it (language 7.6).
+
+Six changes counted as breaking and broke nobody. They are said, with `breaks` false:
+another order of fields, of cases or of a trait's methods; a bound that a function no
+longer has; an `impl` result that promises more; and an `Encode`, `Decode` or `Display`
+that goes where the compiler then writes one, which is said of its type. What a type
+can do and could not is said the same way. Four of them break
+after all in some place, and stay breaking there:
+
+- **An order that counts.** The arguments of an annotation go by their places. C has
+  the fields of an `extern type` and the methods of an `@ffi.Interface` where they
+  are. The fingerprint of a `@plugin.Contract` holds its methods, and the types they
+  reach, in their order: a plugin built before is refused by a program built after.
+- **A bound with type arguments.** In `fn first[I: Iterator[T], T](items: I): T?` the
+  bound is what finds `T`. One of a trait's method breaks who implements it.
+- **Two traits of a result with a method of one name**, as a call no longer says which.
+- **A result whose new trait only requires the old one.** With `trait B: A`, a value of
+  `impl B` has no method of `A` and does not pass where `A` is a bound.
+- **An own `Encode`, `Decode` or `Display` for one instance, or with a bound on a trait
+  of the package.** The compiler may write none in its place, as for a `Box` of a
+  function. Only one for every instance is excused.
+
+An own `Encode` for one instance, as `Box[Int]`, ends the compiler's for every other: `Box`
+no longer has `Encode`, which breaks. It was only an `impl` more.
+
+An `impl` of a private trait that goes was to be the seventh. It breaks: others call its
+methods and pass the type where the trait is a bound, although they cannot name it.
+
+Two more stay as they were, on purpose: a type that moves to another module and leaves
+an alias, and a new method of a trait with a body, as decision 476 has it.

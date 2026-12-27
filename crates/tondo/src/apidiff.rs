@@ -2,7 +2,7 @@
 //! lost, changed or gained since a commit, and which of it breaks who uses
 //! it.
 
-use crate::apimodel::{Change, Declared};
+use crate::apimodel::{Change, Declared, Fact, Since};
 use crate::ast::{Item, TypeKind};
 use crate::diag::{Diagnostic, Severity};
 use crate::driver::Analysis;
@@ -227,6 +227,29 @@ fn same<'a>(api: &Api<'a>, key: &Key, public: &Public) -> Option<&'a Public> {
     })
 }
 
+/// The types that a contract of plugins reaches, whose order is in the
+/// fingerprint that a plugin and its program compare (standard library 14.48).
+fn contracted(api: &Api) -> BTreeSet<String> {
+    let declared = || api.values().filter_map(|public| public.declared.as_ref());
+    let contract = |one: &&Declared| matches!(one.facts.get("can plugin.Contract"), Some(Fact::Can(Some(_))));
+    let mut found: BTreeSet<String> = declared().filter(contract).flat_map(|one| one.names.clone()).collect();
+    loop {
+        let before = found.len();
+        let of = |one: &&Declared| one.is_type() && one.of.as_ref().is_some_and(|of| found.contains(of));
+        let more: Vec<String> = declared().filter(of).flat_map(|one| one.names.clone()).collect();
+        found.extend(more);
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+/// Whether all of `one` is in `other`, in its order.
+fn within<T: PartialEq>(one: &[T], other: &[T]) -> bool {
+    let mut rest = other.iter();
+    one.iter().all(|value| rest.any(|other| other == value))
+}
+
 impl Public {
     /// The type or the trait that it is of.
     fn of(&self) -> Option<String> {
@@ -239,14 +262,28 @@ impl Public {
 
     /// What changed since `old`. Another value of a default or of a constant
     /// changes what a program does, and not whether it compiles.
-    fn since(&self, old: &Public, whole: bool) -> Change {
+    fn since(&self, old: &Public, whole: bool, ordered: bool) -> Since {
+        let short = old.name.rsplit('.').next().unwrap_or(&old.name);
+        let mut found = Since::default();
         match (&self.declared, &old.declared) {
-            (Some(new), Some(was)) if self.contract.values == old.contract.values => new.since(was, whole),
-            (Some(new), Some(was)) => new.since(was, whole).max(Change::Kept),
-            _ if self.contract == old.contract => Change::None,
-            _ if self.contract.breaks(&old.contract) => Change::Breaks,
-            _ => Change::Kept,
+            (Some(new), Some(was)) => found = new.since(was, short, whole, ordered),
+            _ if self.contract == old.contract => {}
+            _ => {
+                let change = if self.contract.breaks(&old.contract) { Change::Breaks } else { Change::Kept };
+                found.add(change, "its text is another, and it names what is not there".into());
+            }
         }
+        // A default that came or went is said by itself.
+        let (is, was) = (&self.contract.values, &old.contract.values);
+        if self.declared.is_some() && old.declared.is_some() && !within(is, was) && !within(was, is) {
+            found.add(Change::Kept, "a value written in it is another".into());
+        }
+        found
+    }
+
+    /// The fact of the type that says it can do what this `impl` gives it.
+    fn gives(&self) -> Option<String> {
+        self.declared.as_ref()?.is.as_ref()?.split(" for ").next().map(|given| format!("can {given}"))
     }
 }
 
@@ -366,19 +403,49 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
             crate::driver::for_target(targets[0], || both(new.then_some(root), old.then_some(&project)))?;
         wrong = wrong.or(errors);
         let (is, was) = (now.shown(), before.shown());
+        let mut ordered = contracted(&is);
+        ordered.extend(contracted(&was));
+        // An implementation that went where the compiler writes one now is no
+        // loss, and is said of its type.
+        let mut written = BTreeMap::<String, Vec<String>>::new();
+        let gone = was.iter().filter(|(key, old)| key.1 == "impl" && same(&is, key, old).is_none());
+        for (_, old) in gone {
+            let (Some(of), Some(given)) = (old.of(), old.gives()) else { continue };
+            // What each needs for it, the type's own fact compares: one for an
+            // instance, or with a bound that no ability is, had more.
+            let able = |api: &Api| {
+                let types = api.values().filter_map(|public| public.declared.as_ref());
+                let mut types = types.filter(|one| one.is_type() && one.of.as_ref() == Some(&of));
+                types.any(|one| matches!(one.facts.get(&given), Some(Fact::Can(Some(_)))))
+            };
+            if old.declared.as_ref().is_some_and(Declared::is_for_all) && able(&was) && able(&is) {
+                written.entry(of).or_default().push(given);
+            }
+        }
         for (key, old) in &was {
             let Some(new) = same(&is, key, old) else {
+                let given = old.of().zip(old.gives()).filter(|_| key.1 == "impl");
+                if given.is_some_and(|(of, given)| written.get(&of).is_some_and(|all| all.contains(&given))) {
+                    continue;
+                }
                 // A type that nothing gives out any more: what gave it says so.
                 if !now.internal.contains_key(*key) {
                     removed.add(json!({ "name": old.name, "was": old.declaration }), targets);
                 }
                 continue;
             };
-            let change = new.since(old, errors.is_none());
-            if change != Change::None {
+            let within = old.of().is_some_and(|of| ordered.contains(&of));
+            let mut since = new.since(old, errors.is_none(), within);
+            if old.declared.as_ref().is_some_and(Declared::is_type) {
+                for given in old.of().and_then(|of| written.get(&of)).into_iter().flatten() {
+                    let given = given.trim_start_matches("can ").rsplit('.').next().unwrap_or_default();
+                    since.add(Change::Kept, format!("the compiler writes its `{given}` now"));
+                }
+            }
+            if since.change != Change::None {
                 let change = json!({
                     "name": old.name, "was": old.declaration, "is": new.declaration, "file": new.file,
-                    "line": new.line, "breaks": change == Change::Breaks,
+                    "line": new.line, "breaks": since.change == Change::Breaks, "why": since.why,
                 });
                 changed.add(change, targets);
             }
@@ -413,6 +480,9 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
         let still = if one["breaks"] == true { "" } else { ", and who uses it still compiles" };
         println!("changed {}{} at {}:{}{still}", text(one, "name"), on(one), text(one, "file"), one["line"]);
         println!("    was {}\n    is  {}", text(one, "was"), text(one, "is"));
+        for why in one["why"].as_array().into_iter().flatten() {
+            println!("    why {}", why.as_str().unwrap_or_default());
+        }
     }
     for new in &added {
         println!("added {}{}", text(new, "name"), on(new));
