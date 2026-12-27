@@ -560,6 +560,14 @@ fn past_the_end() -> ! {
         ends_here()
     }
     let _outside = Outside::enter();
+    // A handler of `exit` that calls the program: this thread ends the process, once
+    // the recording has the run's end and its status.
+    if crate::tasks::exits_here() {
+        crate::tasks::pause_here(crate::trace::frame_pointer());
+        if cut_by_another() {
+            stands_cut();
+        }
+    }
     loop {
         // The report of a `kill -QUIT` says where it is.
         crate::tasks::stop_point();
@@ -1276,14 +1284,37 @@ mod tests {
             log().cut = true;
             Printing::begin(2);
         }
+        let path = "replay::tests::a_handler_of_exit_that_writes_after_the_end_of_the_run_ends_it";
+        ends_in(path, writes);
+    }
+
+    /// And though it calls the program, which passes a probe: once the recording has
+    /// that end.
+    #[test]
+    fn a_handler_of_exit_that_calls_the_program_after_the_end_of_the_run_ends_it() {
+        extern "C" fn calls(_: *mut u8) {
+            set_program(true);
+            END_AT.store(ticks(), Ordering::Relaxed);
+            std::thread::spawn(|| {
+                let mut log = log();
+                END_STATUS.store(9, Ordering::Relaxed);
+                log.cut = true;
+            });
+            tick();
+        }
+        let path = "replay::tests::a_handler_of_exit_that_calls_the_program_after_the_end_of_the_run_ends_it";
+        ends_in(path, calls);
+    }
+
+    /// The process that leaves with `handler` among those of `exit` ends with 9.
+    fn ends_in(path: &str, handler: extern "C" fn(*mut u8)) {
         let read = |status: std::process::ExitStatus, out: &str, err: &str| {
             assert_eq!(status.code(), Some(9), "{status}: {out}{err}");
         };
-        let path = "replay::tests::a_handler_of_exit_that_writes_after_the_end_of_the_run_ends_it";
         if !crate::alone_in_process(path, read) {
             return;
         }
-        crate::at_exit(writes);
+        crate::at_exit(handler);
         crate::tasks::leave(0, crate::tasks::Leaves::Ended)
     }
 }

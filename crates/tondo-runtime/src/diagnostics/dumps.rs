@@ -1137,8 +1137,9 @@ fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 /// program that seems stuck, with nothing set up beforehand. It may be stuck as
 /// it prints where nobody reads, holding the output or the error output: what
 /// it left to print and this wait for neither, or the program would not end,
-/// whose signals come one after the other.
+/// whose signals come one after the other. An end that comes meanwhile waits for it.
 pub(crate) fn tasks_to_stderr() {
+    let _writing = Writing::start();
     // What the reader has not taken goes after this, where no order shows.
     if crate::console::errors_come_after() {
         crate::tasks::flush_what_goes();
@@ -1428,6 +1429,38 @@ mod tests {
         crate::at_exit(says);
         drop(Writing::start());
         crate::at_exit(answers);
+        crate::tasks::leave(7, crate::tasks::Leaves::Ended)
+    }
+
+    /// A plain `kill -QUIT` that comes just before the end is told all the same: the end
+    /// waits for its text, which here waits for a collection.
+    #[test]
+    fn the_end_waits_for_the_text_of_where_the_tasks_are() {
+        let read = |status: std::process::ExitStatus, _: &str, err: &str| {
+            assert_eq!(status.code(), Some(7), "{err}");
+            assert!(err.contains("SIGQUIT: where the tasks are"), "{err}");
+        };
+        let path = "diagnostics::dumps::tests::the_end_waits_for_the_text_of_where_the_tasks_are";
+        if !crate::alone_in_process(path, read) {
+            return;
+        }
+        // The cap of a hang.
+        let until = |comes: fn(&Writings) -> bool| {
+            let since = Instant::now();
+            while !comes(&WRITING.lock().unwrap()) && since.elapsed().as_secs() < 20 {
+                std::thread::yield_now();
+            }
+        };
+        let (tells, begun) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            crate::cycles::without_collections(|| {
+                std::thread::spawn(tasks_to_stderr);
+                until(|writing| !writing.now.is_empty());
+                tells.send(()).unwrap();
+                until(|writing| writing.ended);
+            });
+        });
+        begun.recv().unwrap();
         crate::tasks::leave(7, crate::tasks::Leaves::Ended)
     }
 
