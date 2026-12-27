@@ -3970,10 +3970,15 @@ pub(crate) fn logged(hit: &Value, text: Option<&str>) -> String {
     out
 }
 
-/// `tondo blocked <pid|name>`: who waits for whom in a running program.
-/// Whether a program serves the tools yet.
+/// Whether a program serves the tools yet, which only a connection says: its
+/// socket is there a moment before it listens, and that of one that was killed
+/// stays, for whoever has its number next. One that listens and has no room for a
+/// connection, as it is stopped, serves them.
 pub(crate) fn serves(pid: u32) -> bool {
-    directory().join(pid.to_string()).exists()
+    match Program::connect(pid, LISTENS) {
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+    }
 }
 
 /// How long to wait for the answers of the programs that took too long: `each`,
@@ -4071,6 +4076,7 @@ pub(crate) fn where_tasks_are(pid: u32) -> String {
     out
 }
 
+/// `tondo blocked <pid|name>`: who waits for whom in a running program.
 pub fn blocked_in(name: &str, as_json: bool) -> Result<(), String> {
     let mut program = connect(name)?;
     let _ = program.reader.get_ref().set_read_timeout(Some(Duration::from_secs(60)));
@@ -4725,6 +4731,38 @@ fn object_text(object: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A program serves the tools once it listens, not when its socket is there,
+    /// nor when one that was killed left it.
+    #[test]
+    fn a_program_serves_the_tools_once_it_listens() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let pid = std::process::id();
+        let directory = super::directory();
+        let mut made = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700).recursive(true).create(&directory).unwrap();
+        let path = directory.join(pid.to_string());
+        let _ = std::fs::remove_file(&path);
+        assert!(!super::serves(pid));
+        // SAFETY: the socket is this test's own, and the address lives through the call.
+        let socket = unsafe {
+            let socket = OwnedFd::from_raw_fd(libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0));
+            let mut address: libc::sockaddr_un = std::mem::zeroed();
+            address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            for (to, from) in address.sun_path.iter_mut().zip(path.to_str().unwrap().bytes()) {
+                *to = from as libc::c_char;
+            }
+            let size = size_of_val(&address) as libc::socklen_t;
+            assert_eq!(libc::bind(socket.as_raw_fd(), (&raw const address).cast(), size), 0);
+            socket
+        };
+        assert!(path.exists() && !super::serves(pid));
+        assert_eq!(unsafe { libc::listen(socket.as_raw_fd(), 8) }, 0);
+        assert!(super::serves(pid));
+        drop(socket);
+        assert!(path.exists() && !super::serves(pid));
+        std::fs::remove_file(&path).unwrap();
+    }
+
     /// The import goes after the whole of the documentation that opens a file,
     /// whichever way its lines end.
     #[test]

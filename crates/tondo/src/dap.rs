@@ -982,16 +982,16 @@ impl Pumped {
                 }
                 let configuration = json!({ "type": "tondo", "request": "attach", "name": name, "processId": pid });
                 // Once it listens, which a program that is not Tondo's never
-                // does.
+                // does, and one on a busy machine after a while: until it ends,
+                // or the editor ends the session.
                 let editor = events.clone();
+                let current = current.clone();
                 std::thread::spawn(move || {
-                    let socket = observe::directory().join(pid.to_string());
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                    while !socket.exists() {
-                        if std::time::Instant::now() > deadline {
+                    while !observe::serves(pid as u32) {
+                        if !observe::alive(pid as u32) || current.load(std::sync::atomic::Ordering::SeqCst) != id {
                             return;
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        std::thread::sleep(std::time::Duration::from_millis(20));
                     }
                     editor.request("startDebugging", json!({ "request": "attach", "configuration": configuration }));
                 });

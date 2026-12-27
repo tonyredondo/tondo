@@ -11823,6 +11823,59 @@ fn debug_adapter_follows_children() {
     adapter.stop();
 }
 
+/// The editor is asked for the session of a child once the child listens: its
+/// socket is there a moment before, and a session that came then was refused. The
+/// child here is a script, and the test makes its socket, in the two steps.
+#[test]
+fn a_followed_child_is_attached_to_once_it_listens() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    if !cfg!(unix) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dap-child-listens");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    common::script(&dir.join("child"), "#!/bin/sh\necho $$ > its\nmv its pid\nread go < hold\n");
+    let hold = std::ffi::CString::new(dir.join("hold").as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(hold.as_ptr(), 0o600) }, 0);
+    let parent =
+        "import std.process\n\nfn main(): !process.ProcessError {\n    process.command(\"./child\").run()?\n}\n";
+    std::fs::write(dir.join("parent.to"), parent).unwrap();
+    let (temporary, served) = sockets_of("child");
+    let mut adapter = Adapter::with(&[("TMPDIR", temporary.as_os_str())]);
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "program": dir.join("parent.to"), "cwd": dir, "followChildren": true }));
+    adapter.ask("configurationDone", json!({}));
+    let pid = until("the child", || std::fs::read_to_string(dir.join("pid")).ok());
+    let path = served.join(pid.trim());
+    // SAFETY: the socket is this test's own, and the address lives through the call.
+    let socket = unsafe {
+        let socket = OwnedFd::from_raw_fd(libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0));
+        let mut address: libc::sockaddr_un = std::mem::zeroed();
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (to, from) in address.sun_path.iter_mut().zip(path.as_os_str().as_bytes()) {
+            *to = *from as libc::c_char;
+        }
+        let size = size_of_val(&address) as libc::socklen_t;
+        assert_eq!(libc::bind(socket.as_raw_fd(), (&raw const address).cast(), size), 0);
+        socket
+    };
+    // Time is what is under test: nobody is asked meanwhile. What was asked
+    // comes before the answer to the next request.
+    std::thread::sleep(Duration::from_millis(500));
+    adapter.ask("threads", json!({}));
+    let asked: Vec<&Value> = adapter.events.iter().filter(|e| e["type"] == "request").collect();
+    assert!(asked.is_empty(), "asked before the child listened: {asked:?}");
+    assert_eq!(unsafe { libc::listen(socket.as_raw_fd(), 8) }, 0);
+    let asked = adapter.asked("startDebugging");
+    assert_eq!(asked["configuration"]["processId"].to_string(), pid.trim(), "{asked}");
+    std::fs::write(dir.join("hold"), "go\n").unwrap();
+    adapter.until("terminated");
+    adapter.stop();
+    std::fs::remove_dir_all(&temporary).unwrap();
+}
+
 /// In a replay the editor opens the recording of a child in a session of
 /// its own, which replays it.
 #[test]
