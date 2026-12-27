@@ -1507,7 +1507,7 @@ mod tests {
             let call = tokio::spawn(exchange(channel.clone(), prepared, events));
             taken.await.expect("the server takes the call");
             let pool = channel.pool.lock().await;
-            let Sender { mut half, ended } = pool.backends[0].sender.clone().expect("the call's connection");
+            let Sender { mut half, mut ended } = pool.backends[0].sender.clone().expect("the call's connection");
             leave.send(()).expect("the server waits");
             // hyper sees that the server goes away at its next request, and
             // the look fails once the connection's task has ended.
@@ -1516,7 +1516,12 @@ mod tests {
                     let body = http_body_util::Empty::new().map_err(|never| match never {});
                     let request = hyper::Request::post(format!("http://{address}/more"));
                     let request = request.body(BodyExt::boxed_unsync(body)).expect("a request");
-                    let _ = half.try_send_request(request).await;
+                    // One that comes to hyper's channel as the connection ends
+                    // stays there while a sender does, as the pool's.
+                    tokio::select! {
+                        _ = half.try_send_request(request) => {}
+                        _ = ended.changed() => {}
+                    }
                     tokio::task::yield_now().await;
                 }
             };
