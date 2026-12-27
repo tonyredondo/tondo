@@ -614,23 +614,24 @@ pub(crate) fn faulted_at(pc: usize, fp: usize, (low, high): (usize, usize)) {
     }
 }
 
-/// The registers at a fault, by number.
+/// The registers at a fault that are the program's code's, by number.
 pub(super) static FAULT_REGISTERS: [AtomicUsize; 32] = [const { AtomicUsize::new(0) }; 32];
 
-/// The fault stopped the program's code, and they are that code's: in C
-/// they are C's.
-pub(super) static FAULT_IN_CODE: AtomicBool = AtomicBool::new(false);
+/// Which of them are known, a bit each.
+static FAULT_KNOWN: AtomicUsize = AtomicUsize::new(0);
 
-pub(crate) fn fault_registers(registers: &[usize; 32], in_code: bool) {
-    for (slot, &value) in FAULT_REGISTERS.iter().zip(registers) {
-        slot.store(value, Ordering::SeqCst);
+pub(crate) fn fault_registers(registers: &crate::unwinding::Registers) {
+    let mut known = 0;
+    for (number, (slot, value)) in FAULT_REGISTERS.iter().zip(registers).enumerate() {
+        slot.store(value.unwrap_or(0), Ordering::SeqCst);
+        known |= usize::from(value.is_some()) << number;
     }
-    FAULT_IN_CODE.store(in_code, Ordering::SeqCst);
+    FAULT_KNOWN.store(known, Ordering::SeqCst);
 }
 
-pub(crate) fn faulted_registers() -> [Option<usize>; 32] {
-    let known = FAULT_IN_CODE.load(Ordering::SeqCst);
-    FAULT_REGISTERS.each_ref().map(|slot| known.then(|| slot.load(Ordering::SeqCst)))
+pub(crate) fn faulted_registers() -> crate::unwinding::Registers {
+    let known = FAULT_KNOWN.load(Ordering::SeqCst);
+    std::array::from_fn(|number| (known & 1 << number != 0).then(|| FAULT_REGISTERS[number].load(Ordering::SeqCst)))
 }
 
 /// Where the code of a fault returns to, when its frame does not say as it is

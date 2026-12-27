@@ -1318,8 +1318,11 @@ unsafe fn fault_registers(context: *const libc::c_void) -> [usize; 32] {
             }
         }
         #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-        for (slot, value) in registers.iter_mut().zip((*context).uc_mcontext.regs) {
-            *slot = value as usize;
+        {
+            for (slot, value) in registers.iter_mut().zip((*context).uc_mcontext.regs) {
+                *slot = value as usize;
+            }
+            registers[31] = (*context).uc_mcontext.sp as usize;
         }
         #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
         {
@@ -1656,21 +1659,43 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
         // A fault inside C starts the trace where the program called it;
         // one in compiled code, at the call it may have been making.
         let (fp, link) = called.unwrap_or((fp, link));
+        // One in the runtime's own, which has code with no frame pointer, as the
+        // allocator's C, starts where the tables of its frames lead.
+        let (mut returns, stopped_at) = ([0; 64], fault_registers(context));
+        let saved = crate::debugger::CALLEE_SAVED;
+        let stepped = (!in_c && !compiled(pc))
+            .then(|| {
+                crate::unwinding::out_of(pc, &stopped_at, bounds, saved, &mut returns, |back| {
+                    function_at(back).is_some()
+                })
+            })
+            .flatten();
+        let (returns, fp, registers) = match stepped {
+            Some((count, fp, registers)) => (&returns[..count], fp, registers),
+            None => (&[][..], fp, stopped_at.map(|value| compiled(pc).then_some(value))),
+        };
         let walk = own(fp, bounds);
         // Compiled code has its caller in its frame, but at the first instruction,
         // which takes the frame and where the stack may end: the walk starts at the
         // caller's then, and what called that is the same call in a recursion.
         let unwalked = match function_at(pc + 1) {
             Some((_, start)) => start == pc,
-            None => walk.clone().next() != Some(link),
+            None => returns.is_empty() && walk.clone().next() != Some(link),
         };
         let first = (unwalked && resolve(link).is_some()).then_some(link);
         // The function that touched it, unless a call it was making says so,
         // or the stack ended in a recursion of it.
         let within = |address| function_at(address).map(|(function, _)| function);
         let told = in_c || first.is_some() || overflow && walk.clone().next().and_then(within) == within(pc + 1);
-        let at = || stopped(if told { None } else { line_at(pc, true) });
-        let calls = || first.into_iter().chain(walk.clone()).flat_map(frames);
+        // A call that cannot panic is in no table of calls: its line is its code's.
+        let at = || {
+            stopped(match returns.last() {
+                Some(&back) if resolve(back).is_none() => located(back - 1),
+                None if !told => line_at(pc, true),
+                _ => None,
+            })
+        };
+        let calls = || returns.iter().copied().chain(first).chain(walk.clone()).flat_map(frames);
         let origin = if task.is_null() { None } else { crate::tasks::origin_of(task) };
         match json {
             true => {
@@ -1702,9 +1727,16 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
             None => message,
         };
         // Where it stopped is kept one past it, as return addresses are.
-        let frames: Vec<usize> = std::iter::once(pc + 1).chain(first).chain(walk).collect();
-        crate::diagnostics::fault_registers(&fault_registers(context), !in_c);
-        crate::diagnostics::faulted_at(if in_c { link } else { pc }, fp, bounds);
+        let frames: Vec<usize> =
+            std::iter::once(pc + 1).chain(returns.iter().copied()).chain(first).chain(walk).collect();
+        crate::diagnostics::fault_registers(&registers);
+        // The program's code that it stopped, or that was making a call.
+        let stopped_in = match returns {
+            [.., back] => back - 1,
+            [] if in_c => link,
+            [] => pc,
+        };
+        crate::diagnostics::faulted_at(stopped_in, fp, bounds);
         crate::diagnostics::faulted_from(first.filter(|_| !in_c));
         crate::diagnostics::crash_dump("fault", &message, frames.clone(), false);
         if let Some(why) = crate::diagnostics::values_left_out() {

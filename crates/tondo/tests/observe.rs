@@ -17878,56 +17878,112 @@ fn main() {
 }
 "#;
 
-/// A stack may end as a function takes its frame, before it saved what its caller
-/// kept in registers: at its first instruction where a call writes no stack, as on
-/// arm64. The dump has that caller and its values too.
-#[test]
-fn a_stack_overflows_dump_has_the_caller_of_the_last_call() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("overflown-deepest");
+/// `DEEPEST`, whose last call allocates when a third argument says how much.
+const LAST_ALLOCATES: &str = r#"import std.console
+import std.env
+
+fn down(n: Int, size: Int): Int {
+    if n > 0 {
+        down(n - 1, size) + n
+    } else if size == 0 {
+        0
+    } else {
+        [n].repeat(size)[n]
+    }
+}
+
+fn wider(k: Int, n: Int, size: Int, a: Int, b: Int): Int {
+    if k == 0 { down(n, size) } else { wider(k - 1, n, size, b, a) + k + a * b }
+}
+
+fn main() {
+    let args = env.args()
+    let k = Int.parse(args.get(0) ?? "0") ?? 0
+    let n = Int.parse(args.get(1) ?? "1") ?? 1
+    let size = Int.parse(args.get(2) ?? "0") ?? 0
+    let sum = spawn wider(k, n, size, k, n)
+    console.println("{sum.wait()}")
+}
+"#;
+
+/// The dumps of the stacks that `program` overflows, each with the frames before those of
+/// `down` 16 bytes wider. `then` says with how many calls and how much to allocate, from
+/// which it is and how many calls fit in the stack.
+fn overflown(name: &str, program: &str, then: fn(usize, usize) -> [usize; 2]) -> Vec<Value> {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("deepest.to"), DEEPEST).unwrap();
+    std::fs::write(dir.join("deepest.to"), program).unwrap();
     let built = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["build", "deepest.to", "--output", "deepest"])
         .current_dir(&dir)
         .output()
         .unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let run = |wider: usize, calls: usize, dump: &Path| {
+    let run = |wider: usize, [calls, size]: [usize; 2], dump: &Path| {
         let mut command = common::command(dir.join("deepest"));
-        command.args([wider.to_string(), calls.to_string()]).env("TONDO_DUMP", dump).current_dir(&dir);
+        command.args([wider, calls, size].map(|n| n.to_string())).env("TONDO_DUMP", dump).current_dir(&dir);
         command.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
     };
-    // Each wider frame before those of `down` moves where the stack ends by 16 bytes, in
-    // one of 96. One call more than those that fit ends it, so what each frame is of is
-    // known.
     let mut bounds = (1, 1 << 20);
-    let mut overflown = Vec::new();
-    for wider in 3..9 {
+    let mut ran = Vec::new();
+    // A frame of `down` has 96 bytes, six times what each wider one moves its end.
+    for wider in 0..6 {
         let (mut fits, mut over) = bounds;
         while over - fits > 1 {
             let calls = (fits + over) / 2;
-            match run(wider, calls, Path::new("off")).wait().unwrap().success() {
+            match run(wider + 3, [calls, 0], Path::new("off")).wait().unwrap().success() {
                 true => fits = calls,
                 false => over = calls,
             }
         }
         bounds = (fits - 64, over);
         let dumps = dir.join(wider.to_string());
-        overflown.push((run(wider, over, &dumps), dumps));
+        ran.push((run(wider + 3, then(wider, fits), &dumps), dumps));
     }
-    for (mut ran, dumps) in overflown {
+    let read = |(mut ran, dumps): (std::process::Child, PathBuf)| {
         assert!(!ran.wait().unwrap().success());
-        let dump: Value =
-            serde_json::from_slice(&std::fs::read(dumps_in(&dumps).pop().expect("a dump")).unwrap()).unwrap();
-        let shown = dump["values"].as_array().unwrap().iter().filter(|value| value["name"] == "n");
-        let shown: Vec<(u64, &str)> =
-            shown.take(3).map(|v| (v["frame"].as_u64().unwrap(), v["value"].as_str().unwrap())).collect();
+        serde_json::from_slice(&std::fs::read(dumps_in(&dumps).pop().expect("a dump")).unwrap()).unwrap()
+    };
+    ran.into_iter().map(read).collect()
+}
+
+/// The first three values of `n` in a dump, each with its frame.
+fn first_of_n(dump: &Value) -> Vec<(u64, &str)> {
+    let shown = dump["values"].as_array().unwrap().iter().filter(|value| value["name"] == "n");
+    shown.take(3).map(|v| (v["frame"].as_u64().unwrap(), v["value"].as_str().unwrap())).collect()
+}
+
+/// A stack may end as a function takes its frame, before it saved what its caller
+/// kept in registers: at its first instruction where a call writes no stack, as on
+/// arm64. The dump has that caller and its values too.
+#[test]
+fn a_stack_overflows_dump_has_the_caller_of_the_last_call() {
+    for dump in overflown("overflown-deepest", DEEPEST, |_, fits| [fits + 1, 0]) {
+        let shown = first_of_n(&dump);
         // The last call is of `down(1)`, which has `down(0)` inlined: frame 0 when the
         // stack ended in it, and otherwise that of `down(2)`, which was making it.
         let made = shown[0].0;
-        assert!(made <= 1, "{dumps:?}: {shown:?}");
-        assert_eq!(shown, [(made, "2"), (made + 1, "3"), (made + 2, "4")], "{dumps:?}");
+        assert!(made <= 1, "{shown:?}");
+        assert_eq!(shown, [(made, "2"), (made + 1, "3"), (made + 2, "4")]);
+    }
+}
+
+/// A stack may end inside the allocator, whose code keeps no frame pointer: the dump has
+/// the program's calls and their values all the same.
+#[test]
+fn a_stack_that_ends_in_the_allocator_has_the_program_s_calls() {
+    // The last call allocates with less than one frame of `down` left, or than two, which
+    // no way through the allocator fits in.
+    for dump in overflown("overflown-allocator", LAST_ALLOCATES, |wider, fits| [fits - wider % 2, 1000]) {
+        // On macOS nothing says what the allocator had saved as it took a frame.
+        if cfg!(target_os = "linux") {
+            assert_eq!(first_of_n(&dump), [(0, "0"), (1, "1"), (2, "2")]);
+        }
+        let stacks = dump["tasks"].as_array().unwrap().iter().map(|task| task["stack"].as_array().unwrap());
+        let shown = |address: &Value| dump["frames"][address.as_str().unwrap()].to_string();
+        let deepest: Vec<String> = stacks.max_by_key(|stack| stack.len()).unwrap().iter().take(40).map(shown).collect();
+        assert!(deepest.iter().filter(|frames| frames.contains("down")).count() > 20, "{deepest:?}");
     }
 }
 

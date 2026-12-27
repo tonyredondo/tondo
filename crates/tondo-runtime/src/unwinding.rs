@@ -2,7 +2,8 @@
 //! dump (toolchain 7.5), from the unwind tables of the executable, ELF's
 //! `.eh_frame` or Mach-O's `__unwind_info`: a task that waits is deep in
 //! the runtime, whose frames hold what the program's code had in its
-//! registers. Only frames with a frame pointer: others are not on the walk.
+//! registers. Only frames with a frame pointer: others are not on the walk,
+//! and a fault inside one, as the allocator's, steps out of it (`out_of`).
 
 #![cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 
@@ -17,6 +18,11 @@ pub(crate) type Switched = (Registers, usize);
 const FRAME_REGISTER: u64 = 6;
 #[cfg(target_arch = "aarch64")]
 const FRAME_REGISTER: u64 = 29;
+/// Where the stack ends, and where the code returns to.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const STACK_AND_RETURN: (usize, usize) = (7, 16);
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const STACK_AND_RETURN: (usize, usize) = (31, 30);
 
 /// The registers of the caller of the frame at `address`, whose frame
 /// pointer is `fp`, given its own: those it saved come back from its
@@ -42,6 +48,70 @@ pub(crate) fn restored(address: usize, fp: usize, registers: &Registers, bounds:
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn restored(_: usize, _: usize, _: &Registers, _: (usize, usize)) -> Registers {
     [None; 32]
+}
+
+/// The frame pointer of the code that called what a fault stopped at `pc`, and
+/// the registers a call keeps, as `callee_saved` says, as they are there: through
+/// frames with no frame pointer too. Each address it returns to on the way goes
+/// in `returns`, up to one that is `compiled`, and how many. None where the
+/// tables do not say, as in a library's code, and on macOS, whose own say nothing
+/// of a function's first instructions. It allocates nothing, as the fault may be
+/// the allocator's.
+#[cfg(target_os = "linux")]
+pub(crate) fn out_of(
+    pc: usize,
+    stopped: &[usize; 32],
+    bounds: (usize, usize),
+    callee_saved: &[usize],
+    returns: &mut [usize],
+    compiled: impl Fn(usize) -> bool,
+) -> Option<(usize, usize, Registers)> {
+    let (stack, link) = STACK_AND_RETURN;
+    let mut registers = stopped.map(Some);
+    // The tables number the first eight of x86-64 in an order of their own.
+    if cfg!(target_arch = "x86_64") {
+        for (slot, number) in registers.iter_mut().zip([0, 2, 1, 3, 6, 7, 5, 4]) {
+            *slot = Some(stopped[number]);
+        }
+    }
+    let mut at = pc;
+    for (index, slot) in returns.iter_mut().enumerate() {
+        let rules = rules_at(at)?;
+        let frame = (*registers.get(rules.frame_register as usize)?)?.wrapping_add_signed(rules.frame_offset as isize);
+        let saved = |register: usize| match rules.saved[register] {
+            Some(offset) => {
+                let at = frame.wrapping_add_signed(offset as isize);
+                let inside = at >= bounds.0 && at.checked_add(8).is_some_and(|end| end <= bounds.1);
+                inside.then(|| unsafe { *(at as *const usize) })
+            }
+            None => registers[register],
+        };
+        let back = saved(link)?;
+        let mut kept = [None; 32];
+        for &register in callee_saved {
+            kept[register] = saved(register);
+        }
+        let pointer = saved(FRAME_REGISTER as usize);
+        *slot = back;
+        if compiled(back) {
+            return Some((index + 1, pointer?, kept));
+        }
+        (kept[FRAME_REGISTER as usize], kept[stack]) = (pointer, Some(frame));
+        (registers, at) = (kept, back.checked_sub(1)?);
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn out_of(
+    _: usize,
+    _: &[usize; 32],
+    _: (usize, usize),
+    _: &[usize],
+    _: &mut [usize],
+    _: impl Fn(usize) -> bool,
+) -> Option<(usize, usize, Registers)> {
+    None
 }
 
 /// What the tables say of a place in the code: its canonical frame
@@ -394,13 +464,9 @@ fn recorded(record: usize, pc: usize) -> Option<Rules> {
     let shared_end = common + 4 + shared.read::<u32>() as usize;
     let _id: u32 = shared.read();
     let _version: u8 = shared.read();
-    let mut augmentation = Vec::new();
-    loop {
-        match shared.read::<u8>() {
-            0 => break,
-            byte => augmentation.push(byte),
-        }
-    }
+    let written = shared.0;
+    while shared.read::<u8>() != 0 {}
+    let augmentation = unsafe { std::slice::from_raw_parts(written as *const u8, shared.0 - 1 - written) };
     let code_factor = shared.unsigned() as usize;
     let data_factor = shared.signed();
     let _return_register = shared.unsigned();
@@ -452,7 +518,8 @@ fn run(
     rules: &mut Rules,
     initial: Option<&Rules>,
 ) -> Option<()> {
-    let mut remembered = Vec::new();
+    // Compilers remember one, around a function's early end.
+    let (mut remembered, mut deep) = ([*rules; 4], 0);
     let set = |rules: &mut Rules, register: u64, value: Option<i64>| {
         if let Some(rule) = rules.saved.get_mut(register as usize) {
             *rule = value;
@@ -493,11 +560,13 @@ fn run(
                 0
             }
             (_, 0x0a) => {
-                remembered.push(*rules);
+                *remembered.get_mut(deep)? = *rules;
+                deep += 1;
                 0
             }
             (_, 0x0b) => {
-                *rules = remembered.pop()?;
+                deep = deep.checked_sub(1)?;
+                *rules = remembered[deep];
                 0
             }
             (_, 0x0c) => {

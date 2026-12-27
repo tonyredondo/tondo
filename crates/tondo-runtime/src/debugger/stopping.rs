@@ -918,7 +918,7 @@ pub(crate) fn frame_values(
 
 /// While a logpoint shows what its site holds, the registers there are known.
 pub(crate) fn site_registers(registers: &[usize; 32], floats: &[usize; 32], known: bool) {
-    crate::diagnostics::fault_registers(registers, known);
+    crate::diagnostics::fault_registers(&registers.map(|value| known.then_some(value)));
     FLOATS.iter().zip(floats).for_each(|(slot, &value)| slot.store(value, Ordering::Relaxed));
     LOGGING.store(known, Ordering::Relaxed);
 }
@@ -1257,7 +1257,12 @@ pub(super) fn render(
                 }
                 // The runtime's frames saved what the program's code had.
                 let Some((function, start)) = crate::trace::function_at(address) else {
-                    registers = crate::unwinding::restored(address, fp, &registers, bounds);
+                    // Where a fault stopped one, macOS's tables do not say
+                    // whether it had yet.
+                    registers = match cfg!(target_os = "macos") && pc.is_some_and(|pc| address == pc + 1) {
+                        true => [None; 32],
+                        false => crate::unwinding::restored(address, fp, &registers, bounds),
+                    };
                     continue;
                 };
                 // The frame that panicked is read where it kept its
@@ -1449,9 +1454,9 @@ use crate::unwinding::Registers;
 
 /// The callee-saved registers, as the ABI says.
 #[cfg(target_arch = "x86_64")]
-pub(super) const CALLEE_SAVED: &[usize] = &[3, 12, 13, 14, 15];
+pub(crate) const CALLEE_SAVED: &[usize] = &[3, 12, 13, 14, 15];
 #[cfg(target_arch = "aarch64")]
-pub(super) const CALLEE_SAVED: &[usize] = &[19, 20, 21, 22, 23, 24, 25, 26, 27, 28];
+pub(crate) const CALLEE_SAVED: &[usize] = &[19, 20, 21, 22, 23, 24, 25, 26, 27, 28];
 
 thread_local! {
     /// The frame pointer, the place and every register before a panic.
