@@ -169,7 +169,11 @@ pub(super) fn runner_ended(kept: &Kept) {
 
 /// From now on this thread runs Tondo code, once no collection runs.
 pub(crate) fn enter_tondo() {
-    let runner = running_here();
+    enters(running_here());
+}
+
+/// `enter_tondo`, given this thread's state.
+fn enters(runner: &'static Runner) {
     let mut said = false;
     loop {
         runner.running.store(Runner::IN, Ordering::SeqCst);
@@ -224,14 +228,18 @@ pub(super) fn leave_for_c() {
 /// letting go of what a collection freed, is not done in a pause.
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(crate) fn pause_here(frame: usize) -> bool {
-    let Some(runner) = worker(|w| w.runner.get()) else { return false };
+    pauses(frame).is_some()
+}
+
+/// `pause_here`, which gives this thread's state to go on with, as the task goes
+/// on on the thread that it paused on.
+#[inline]
+fn pauses(frame: usize) -> Option<&'static Runner> {
     // Only this thread writes it. One out already keeps the place it said.
-    if !runner.inside() {
-        return false;
-    }
+    let runner = worker(|w| w.runner.get()).filter(|runner| runner.inside())?;
     runner.stands_at(frame);
     runner.running.store(Runner::OUT, Ordering::SeqCst);
-    true
+    Some(runner)
 }
 
 /// Where a task has switched out: its thread would keep the place of one that
@@ -253,10 +261,12 @@ pub(super) fn none_paused() {
 /// Back into Tondo code after `pause_here`. The thread that stopped the
 /// world stays out, and its place said.
 pub(crate) fn go_on_here() {
-    enter_tondo();
-    if let Some(runner) = worker(|w| w.runner.get())
-        && runner.inside()
-    {
+    goes_on(running_here());
+}
+
+fn goes_on(runner: &'static Runner) {
+    enters(runner);
+    if runner.inside() {
         runner.task.store(std::ptr::null_mut(), Ordering::SeqCst);
     }
 }
@@ -268,13 +278,15 @@ pub(crate) fn go_on_here() {
 /// waits for the end of a stop with none that a thread in Tondo code waits
 /// for. It neither runs code of the program nor lets the task switch. A task
 /// that the world stopped for stands before it: once the program's time is over,
-/// one that computes writes nothing more.
+/// one that computes writes nothing more. In line, as each read and write that
+/// asks the system comes through here.
+#[inline(always)]
 pub(crate) fn out_of_tondo<R>(work: impl FnOnce() -> R) -> R {
     stop_point();
-    let paused = pause_here(crate::trace::frame_pointer());
+    let paused = pauses(crate::trace::frame_pointer());
     let result = work();
-    if paused {
-        go_on_here();
+    if let Some(runner) = paused {
+        goes_on(runner);
     }
     result
 }
