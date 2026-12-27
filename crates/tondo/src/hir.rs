@@ -1413,7 +1413,7 @@ pub enum PathFn {
     IsAbsolute,
 }
 
-/// Whether a cancelled task stops as it comes back from a call (11.15).
+/// Where a cancelled task stops at a call (11.15).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stops {
     /// The call waits for nothing that a cancel ends.
@@ -1422,13 +1422,14 @@ pub enum Stops {
     /// stops only where the call had to wait and the cancel ended that wait.
     WhenCut,
     /// The call brings something or takes a turn, as a read, a receive or a
-    /// lock: the task stops there, though the call had nothing to wait for. One
-    /// cancelled before does not make it: the runtime asks first.
+    /// lock: a task cancelled before does not make it, though it had nothing to
+    /// wait for, as the runtime asks first. What one that ended gave stays with
+    /// the task, which goes on to its next wait or call of these.
     AtEachCall,
 }
 
 impl StdFn {
-    /// Whether a cancelled task stops as it comes back from it (11.15). A
+    /// Where a cancelled task stops at a call of it (11.15). A
     /// print waits only in a stream of the program's own, which it put in the
     /// console's place: `lower::Waits` asks of it in no other program.
     pub fn stops(self) -> Stops {
@@ -1654,7 +1655,7 @@ impl Native {
         MAKING_IN_REGION.contains(&self.symbol)
     }
 
-    /// Whether a cancelled task stops as it comes back from it (11.15). A
+    /// Where a cancelled task stops at a call of it (11.15). A
     /// deadline ends the waits of both lists, and what the native gives then
     /// is let go of on the way of the unwinding.
     pub fn stops(&self) -> Stops {
@@ -1689,9 +1690,8 @@ impl Native {
 }
 
 /// The natives that bring something or take a turn, and may wait for it: a
-/// cancelled task stops as it comes back from each call, ready or not
-/// (`Stops::AtEachCall`), and one cancelled before does not make it, which each
-/// asks first (`tasks::refused` in the runtime). The machine code of the runtime says which natives
+/// cancelled task does not make the call, ready or not (`Stops::AtEachCall`),
+/// which each asks first (`tasks::refused` in the runtime). The machine code of the runtime says which natives
 /// reach a wait that a cancel ends, or code of the program, which may hold
 /// one, and holds this list, `STOP_WHEN_CUT` and `STOP_IN_STD` both ways
 /// (`thread_locals::tests::the_functions_a_cancel_ends_are_those_named`). A

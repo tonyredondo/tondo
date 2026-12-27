@@ -17594,8 +17594,8 @@ does, as a cleanup may wait for it.
   ended. A question asks also why its keys ended, as a signal cancels the task
   that forwards them. And a connection whose task does not start closes, which
   held itself until its first turn.
-  `App.start` asks once its server has started, and a deadline that had passed,
-  a cancel or the panic of a `recover`'s task ends it there too: it stops that
+  `App.start` asked once its server had started, and a deadline that had passed,
+  a cancel or the panic of a `recover`'s task ended it there too: it stopped that
   server itself (http_start_past_a_deadline.to), which listened until the
   program ended, as nobody had been given it. Asking only for the last round was
   not taken: `App.start` would give a server past its deadline to a block that is
@@ -22820,14 +22820,19 @@ wait or its next call that brings something, which it does not make. There it st
 with the `defer` registered.
 
 - **The 20th check after a call stops it all the same**, so that a loop or a
-  recursion that never waits ends. The count is a byte of the task, which only goes
-  up. What that call gave is lost. In the programs written for this there were 3
-  checks at most between an opening and its `defer`; and whoever waits for a
-  cancelled loop whose every turn takes 10 ms waits 0.2 s, where 100 checks would be
-  a second.
+  recursion that never waits ends. There is such a check after a call of a function
+  value, or of a function that may wait: a loop that calls neither goes on to its
+  end, as it did. The count is a byte of the task, which only goes up. What that call
+  gave is lost. In the programs written for this there were 3 checks at most between
+  an opening and its `defer`; and whoever waits for a cancelled loop whose every turn
+  takes 10 ms waits 0.2 s, where 100 checks would be a second.
 - **Not while the program ends.** The first check stops the task there, as before:
   its cleanups have a time, which a loop with slow turns would use up, and the
-  process takes with it what was open.
+  process takes with it what was open. A panic counts from its report, before the
+  cleanups of its own task: one that cancels a loop of slow turns and waits for it
+  would lose those after it. The cleanups of `main` as it returns are not the end
+  yet: the runtime knows of it once they are done. One that cancels a loop whose
+  turns take 0.3 s waits 6 s for it, and nothing is lost, as no time runs there.
 - **A wait that a cancel cut, and a call that it did not let begin, mark the task**
   wherever they are, and not only in a `defer`: after either there is nothing to go
   on with.

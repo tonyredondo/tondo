@@ -1,0 +1,37 @@
+// A panic that ends the program runs the cleanups of its task, which have five
+// seconds. One of them cancels a job that never waits, with turns of 1.6 s: the
+// job stops at the first call that returns, and the cleanups after it have their
+// time (language 11.11 and 11.15). Before, it went on with its turns until the
+// time was over, one second more for the others included, and neither line came.
+import std.console
+import std.time
+
+fn turn(n: Int): Int {
+    let from = time.now()
+    for from.elapsed() < time.milliseconds(1600) {}
+    return n + 1
+}
+
+fn turns(by: fn(Int): Int, begins: Sender[Unit]) {
+    defer console.println("the job cleaned up")
+    var n = 0
+    begins.send(())
+    for n >= 0 {
+        n = by(n)
+    }
+}
+
+fn main() {
+    let (begins, begun) = channel[Unit](1)
+    defer console.println("main cleaned up")
+    let job = spawn turns(turn, begins)
+    _ = begun.receive()
+    defer job.cancel()
+    panic("it ends")
+}
+
+// expect-panic: P0008
+// expect-stdout: the job cleaned up
+// expect-stdout: main cleaned up
+// expect-no-schedule: the job computes until `main` cancels it, and one worker has no other for `main`
+// expect-no-replay: the job computes until `main` cancels it, and one worker has no other for `main`

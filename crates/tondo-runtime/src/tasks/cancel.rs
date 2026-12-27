@@ -228,9 +228,10 @@ pub extern "C" fn tondo_rt_tasks_needs_detached() {
     }
 }
 
-/// Checked by compiled code after every call that may wait: a cancelled
-/// task unwinds from there. While exploring orders, the task gives way
-/// there too.
+/// Checked by compiled code after every call that may wait, or that calls a
+/// function value: a cancelled task unwinds from there if a wait of it was cut or
+/// a call not made, or once it passed enough of these checks (`cancel_stops`).
+/// While exploring orders, the task gives way there too.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_cancelled() -> u8 {
     safe_point();

@@ -66,16 +66,17 @@ fn main() {
   tasks still running in the group after a `break`.
 - `job.cancel()` stops a task at its next wait and runs its `defer`s, which
   still do what needs no wait, as taking a free lock or sending to a channel
-  with room, so shared state stays right. A wait a `defer` needs ends at
-  once, and ends that `defer`. A call that brings something or takes a turn,
-  as a read, a receive, a send to a channel, an accept or a lock, stops a
-  cancelled task too, which does not make it: what a read or a receive would
-  bring stays for the next one. What a call that ended gave stays with the
-  task until then, so `let server = app.start()?` gets the
-  `defer server.stop()` of the next line: write it there, as after some twenty
-  calls more the task stops even so. One that only writes outward, as a print, a log
-  line, a write, a `flush` or a `close`, stops it only when it had to wait
-  and the cancel cut that wait, so a loop that only writes needs a
+  with room, so shared state stays right. A wait a `defer` needs ends at once,
+  and ends that `defer`. A call that brings something or takes a turn, as a
+  read, a receive, a send to a channel, an accept or a lock, stops a cancelled
+  task too, which does not make it: what a read or a receive would bring stays
+  for the next one. What a call that ended gave stays with the task until then,
+  so `let server = app.start()?` gets the `defer server.stop()` of the next
+  line: write it there, as after some twenty calls more of a function value, or
+  of a function that may wait, the task stops even so, and at the first of them
+  while the program ends. One that only writes outward, as a print, a log line,
+  a write, a `flush` or a `close`, stops it only when it had to wait and the
+  cancel cut that wait, so a loop that only writes needs a
   `tasks.checkpoint()`.
   A block that ends waits for its own tasks and processes, and there too the
   cancel cuts the wait, ends them and stops the task.

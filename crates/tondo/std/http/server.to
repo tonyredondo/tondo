@@ -78,8 +78,8 @@ pub fn App.start(
     limits: ServerLimits = ServerLimits.Default,
 ): Server ! HttpError {
     let listening = bound(host, port, tls, socket, limits)?
-    // Whoever stops this before it gives the server, as a deadline that passed
-    // does, leaves nobody who could stop that.
+    // Whoever stops this before it gives the server, as the panic of a task of a
+    // `recover` does, leaves nobody who could stop that.
     let given = __sync.Atomic(false)
     defer {
         if not given.load() {

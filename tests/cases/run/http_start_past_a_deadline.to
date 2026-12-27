@@ -34,7 +34,10 @@ fn main(): !fs.FsError {
         within time.milliseconds(1) {
             late()
             match app.start(socket: first) {
-                ok(server) => server.stop()
+                ok(server) => {
+                    console.println("it was given")
+                    server.stop()
+                }
                 err(error) => console.println("{error}")
             }
         }
@@ -60,6 +63,7 @@ fn main(): !fs.FsError {
     }
 }
 
+// expect-stdout: it was given
 // expect-stdout: start: a socket: false, a server: false
 // expect-stdout: listen: true, a socket: false, a server: false
 // expect-stdout: given: a socket: true, a server: true

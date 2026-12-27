@@ -1085,10 +1085,11 @@ fn fails_alone(what: &'static str) -> bool {
 /// that then gives back nothing: the unwinding to the `within` or the
 /// `recover` starts here, as the check after the call would start it, so
 /// that check delivers it at once and the code after the call does not run
-/// (language 11.15). A task's own cancellation marks the task: the check
-/// after a call that only gives something out asks for it
-/// (`tondo_rt_cancelled_in_wait`), and the one after the others ends the task
-/// without it. A `defer` was marked as its wait ended (`is_told_to`).
+/// (language 11.15). A task's own cancellation marks the task, and the check
+/// after the call stops it for that mark alone (`cancel_stops`): a native that
+/// gives back nothing for a cancel has to leave it, here or as `given_nothing`
+/// does, or the code after the call goes on with nothing. A `defer` was marked as
+/// its wait ended (`is_told_to`).
 pub(crate) fn start_noted() {
     let Some(task) = task() else { return };
     if task.told.is_none() && task.stops_at(Place::Before, None).is_some_and(|stop| stop.reason == Reason::Cancel) {
