@@ -114,6 +114,7 @@ cases	<std>/reflect.to	reflect.dispatch[model.Bag[Token]]	none
 cases	<std>/shapes.to	shapes.fromJson	part
 cases	<std>/sql/mysql.to	sql.rsaSealed	part
 cases	<std>/sql/postgres.to	sql.Postgres.simple	part
+cases	<std>/sql/postgres.to	sql.Postgres.start	part
 cases	<std>/sql/postgres.to	sql.postgresFailure	part
 cases	<std>/sql/sqlite.to	sql.outcomeOf	part
 cases	<std>/sql/wire.to	sql.settingsOf	part
@@ -214,6 +215,7 @@ examples	<std>/reflect.to	reflect.dispatch[Linkcheck]	part
 examples	<std>/shapes.to	shapes.fromJson	part
 examples	<std>/sql/mysql.to	sql.rsaSealed	part
 examples	<std>/sql/postgres.to	sql.Postgres.simple	part
+examples	<std>/sql/postgres.to	sql.Postgres.start	part
 examples	<std>/sql/postgres.to	sql.postgresFailure	part
 examples	<std>/sql/sqlite.to	sql.outcomeOf	part
 examples	<std>/sql/wire.to	sql.settingsOf	part
