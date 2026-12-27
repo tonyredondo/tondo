@@ -194,12 +194,12 @@ fn a_record_stored_inside_itself() {
                 true => stmts.extend([
                     copy(at(l.copied), at(l.node)),
                     retain(at(l.copied)),
-                    release(element()),
+                    copy(at(l.piece), element()),
                     copy(element(), at(l.copied)),
                 ]),
-                false => stmts.extend([release(element()), copy(element(), at(l.node)), retain(element())]),
+                false => stmts.extend([copy(at(l.piece), element()), copy(element(), at(l.node)), retain(element())]),
             }
-            stmts.push(release(at(l.node)));
+            stmts.extend([release(at(l.piece)), release(at(l.node))]);
             vec![block(stmts, end())]
         }
     };
@@ -227,13 +227,8 @@ fn a_count_dropped_where_something_between_needs_it() {
     let written = |kept: bool| {
         move |l: &Names| {
             let place = || at(l.values).in_bounds(l.i);
-            let new = vec![
-                made_by_a_call(l.other),
-                release(place()),
-                copy(place(), at(l.other)),
-                read(l, at(l.text)),
-                release(at(l.values)),
-            ];
+            let [was, goes_in, goes] = put(place(), l.other, l.was);
+            let new = vec![made_by_a_call(l.other), was, goes_in, goes, read(l, at(l.text)), release(at(l.values))];
             let after = if kept { vec![release(at(l.text))] } else { vec![] };
             vec![block([vec![element(l)], counted(l, kept), new, after].concat(), end())]
         }
@@ -306,7 +301,8 @@ fn a_part_read_after_the_whole_was_given() {
     });
     refused([true, false, false, true], "stores what it gave away", |l| {
         let element = || at(l.node).field(1).in_bounds(l.i).field(0);
-        let stored = vec![release(element()), copy(element(), at(l.p).field(1)), release(at(l.node)), release(at(l.p))];
+        let stored = vec![copy(at(l.was), element()), copy(element(), at(l.p).field(1)), release(at(l.was))];
+        let stored = [stored, vec![release(at(l.node)), release(at(l.p))]].concat();
         vec![block([gives(l), stored].concat(), end())]
     });
 }

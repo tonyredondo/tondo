@@ -91,6 +91,8 @@ struct Names {
     parts: Local,
     others: Local,
     piece: Local,
+    /// A text that was where another is put.
+    was: Local,
     flags: Vec<Local>,
 }
 
@@ -115,7 +117,7 @@ fn said_with(given: Given, blocks: impl FnOnce(&Names) -> Vec<BlockData>) -> Res
     let (string, int) = (Ty::STRING, Ty::INT);
     let parts = types.components(of(node)).unwrap()[1];
     let mut locals = vec![of(p), string, string, int, Ty::BOOL, of(values), of(maybe), of(link), of(node)];
-    locals.extend([parts, parts, of(node)]);
+    locals.extend([parts, parts, of(node), string]);
     let flags = first + locals.len() as u32;
     locals.resize(locals.len() + given.flags as usize, Ty::BOOL);
     body.locals.extend(locals);
@@ -142,6 +144,7 @@ fn said_with(given: Given, blocks: impl FnOnce(&Names) -> Vec<BlockData>) -> Res
         parts: new(),
         others: new(),
         piece: new(),
+        was: new(),
         flags: (flags..flags + given.flags).map(Local).collect(),
     };
     body.region = given.region.iter().map(|&at| (at, 0)).collect();
@@ -323,6 +326,11 @@ fn release(place: Place) -> Statement {
 fn retain(place: Place) -> Statement {
     Statement::Retain(place)
 }
+/// Puts another value in a place as the lowering does, which lets go of what
+/// was there once it is not there.
+fn put(place: Place, new: Local, was: Local) -> [Statement; 3] {
+    [copy(at(was), place.clone()), copy(place, at(new)), release(at(was))]
+}
 fn moved(place: Place) -> Statement {
     Statement::Moved(place)
 }
@@ -457,8 +465,8 @@ fn what_was_given_away_is_not_used() {
     refused(P, "returns what it gave away", |l| vec![block(taken(l), Terminator::Return(Operand::local(l.p)))]);
     refused([true, true, false, false], "stores what it gave away", |l| {
         let element = || at(l.values).in_bounds(l.i);
-        let last = vec![release(element()), copy(element(), at(l.p).field(1)), release(at(l.p)), release(at(l.values))];
-        vec![block([taken(l), last].concat(), end())]
+        let stored = vec![copy(at(l.was), element()), copy(element(), at(l.p).field(1)), release(at(l.was))];
+        vec![block([taken(l), stored, vec![release(at(l.p)), release(at(l.values))]].concat(), end())]
     });
     refused(VALUES, "gives what it gave away", |l| {
         let element = || at(l.values).in_bounds(l.i);
@@ -573,8 +581,9 @@ fn what_is_put_in_a_value_of_a_region_is_not_counted() {
         let element = || at(l.array).in_bounds(l.i);
         let c = || at(l.p).field(1);
         let made = set(at(l.array), Rvalue::Array(vec![Operand::Copy(c())], vec![true]));
-        let stored = [copy(at(l.text), c()), retain(at(l.text)), release(element()), copy(element(), at(l.text))];
-        vec![block([vec![made], stored.to_vec(), vec![release(at(l.array))]].concat(), end())]
+        let counted = vec![made, copy(at(l.text), c()), retain(at(l.text))];
+        let stored = put(element(), l.text, l.was).to_vec();
+        vec![block([counted, stored, vec![release(at(l.array))]].concat(), end())]
     };
     right(NONE, store);
     told(said_with(Given { region: &[(0, 0)], ..Given::default() }, store), "returns still holding");
@@ -858,7 +867,7 @@ fn what_an_error_leaves_of_a_statement_is_let_go_of() {
 #[test]
 fn a_fault_through_a_loan_is_not_hidden_by_many_states() {
     let called = |to: Local| set(at(to), Rvalue::Call(Callee::Fn(FnId(9)), vec![]));
-    let said = |flags: u32, faulty: fn(Statement, Statement, Statement) -> Vec<Statement>| {
+    let said = |flags: u32, faulty: fn(Statement, [Statement; 3]) -> Vec<Statement>| {
         let given = Given { takes: [false, false, false, true], flags: flags + 1, ..Given::default() };
         said_with(given, |l| {
             let (rare, rest) = (l.flags[0], Names { flags: l.flags[1..].to_vec(), ..l.clone() });
@@ -870,8 +879,8 @@ fn a_fault_through_a_loan_is_not_hidden_by_many_states() {
                 block(vec![truth(rare, false)], go(3)),
             ];
             among_flags(&rest, &mut blocks, |at_| {
-                let good = vec![called(l.text), release(name()), copy(name(), at(l.text))];
-                let bad = faulty(called(l.text), release(name()), copy(name(), at(l.text)));
+                let good = [vec![called(l.text)], put(name(), l.text, l.was).to_vec()].concat();
+                let bad = faulty(called(l.text), put(name(), l.text, l.was));
                 vec![
                     block(vec![], branch(rare, at_ + 1, at_ + 2)),
                     block(bad, go(at_ + 3)),
@@ -884,11 +893,12 @@ fn a_fault_through_a_loan_is_not_hidden_by_many_states() {
         })
     };
     for flags in 0..=6 {
-        let good = said(flags, |made, goes, goes_in| vec![made, goes, goes_in]);
+        let good = said(flags, |made, [was, goes_in, goes]| vec![made, was, goes_in, goes]);
         assert!(good.is_ok() || good.as_ref().is_err_and(|why| why == "no answer: by pairs"), "{flags}: {good:?}");
-        let lost = said(flags, |made, _, goes_in| vec![made, goes_in]);
+        let lost = said(flags, |made, [was, goes_in, _]| vec![made, was, goes_in]);
         assert!(lost.as_ref().is_err_and(|why| !why.starts_with("no answer")), "{flags}: {lost:?}");
-        told(said(flags, |made, goes, goes_in| vec![made, goes.clone(), goes, goes_in]), "lets go twice");
+        let twice = said(flags, |made, [was, goes_in, goes]| vec![made, was, goes_in, goes.clone(), goes]);
+        told(twice, "lets go twice");
     }
 }
 
@@ -907,7 +917,7 @@ fn what_two_arrays_hold_is_not_forgotten_by_one() {
             let element = |array: Local| at(array).in_bounds(l.i);
             let mut first = vec![called(l.array), called(l.text), retain(at(l.text))];
             for array in [l.values, l.array] {
-                first.extend([release(element(array)), copy(element(array), at(l.text))]);
+                first.extend(put(element(array), l.text, l.was));
             }
             first.extend([Statement::Lend(l.copied, element(l.array)), unknown(l, l.b)]);
             let mut blocks = vec![
@@ -918,14 +928,16 @@ fn what_two_arrays_hold_is_not_forgotten_by_one() {
             among_flags(&rest, &mut blocks, |at_| {
                 let all = |times: usize, late: bool| {
                     let mut all = vec![called(l.other)];
-                    all.extend(vec![release(element(l.values)); times]);
-                    all.extend([copy(element(l.values), at(l.other)), called(l.other)]);
-                    let mut reads = vec![read(l, at(l.copied)), release(element(l.array))];
-                    if late {
-                        reads.reverse();
-                    }
-                    all.extend(reads);
-                    all.push(copy(element(l.array), at(l.other)));
+                    let [was, goes_in, goes] = put(element(l.values), l.other, l.was);
+                    all.extend([was, goes_in]);
+                    all.extend(vec![goes; times]);
+                    all.push(called(l.other));
+                    let (borrowed, reads) = (copy(at(l.text), at(l.copied)), read(l, at(l.text)));
+                    let [was, goes_in, goes] = put(element(l.array), l.other, l.was);
+                    all.extend(match late {
+                        true => [borrowed, was, goes_in, goes, reads],
+                        false => [borrowed, reads, was, goes_in, goes],
+                    });
                     all
                 };
                 vec![
@@ -1052,9 +1064,8 @@ fn an_array_of_constants_is_counted_once_it_is_written() {
         let mut all = vec![
             set(at(l.array), Rvalue::Array(vec![text("a"), text("b")], vec![false, false])),
             set(at(l.text), Rvalue::Call(Callee::Fn(FnId(9)), vec![])),
-            release(element(l)),
-            copy(element(l), at(l.text)),
         ];
+        all.extend(put(element(l), l.text, l.was));
         all.extend(last);
         vec![block(all, end())]
     };
@@ -1100,23 +1111,40 @@ fn the_releases_of_an_array_of_constants_are_counted_in_a_program() {
     }
 }
 
-/// What it does not see yet (docs/pending.md): an element let go of in place in
-/// an array that has another holder, and then written. The write copies the
-/// array with what was let go of still in it. A use of it before is refused.
+/// The count of what is in a value is that one's: the frame lets go of an
+/// element once another is in its place, and not where it is, as the value may
+/// have more holders, here or where nothing says so. A copy stored before it is
+/// counted is counted before anything else goes on.
 #[test]
-fn an_element_let_go_of_in_an_array_of_two_passes() {
-    let body = |l: &Names, late: bool| {
-        let element = || at(l.values).in_bounds(l.i);
-        let other = read(l, at(l.array).in_bounds(l.i));
-        let mut stmts = vec![copy(at(l.array), at(l.values)), retain(at(l.array))];
-        stmts.extend([set(at(l.other), Rvalue::Call(Callee::Fn(FnId(9)), vec![])), release(element())]);
-        let write = copy(element(), at(l.other));
-        stmts.extend(if late { [write, other] } else { [other, write] });
-        stmts.extend([release(at(l.array)), release(at(l.values))]);
+fn an_element_is_let_go_of_where_it_is_no_more() {
+    let called = |to: Local| set(at(to), Rvalue::Call(Callee::Fn(FnId(9)), vec![]));
+    let body = |held: bool, middle: &dyn Fn(&Names, Place) -> Vec<Statement>, l: &Names| {
+        let mut stmts = vec![called(l.other), called(l.text)];
+        let second = [copy(at(l.array), at(l.values)), retain(at(l.array))];
+        stmts.extend(second.into_iter().filter(|_| held));
+        stmts.extend(middle(l, at(l.values).in_bounds(l.i)));
+        stmts.extend([release(at(l.text)), release(at(l.values))]);
+        stmts.extend(held.then(|| release(at(l.array))));
         vec![block(stmts, end())]
     };
-    right(VALUES, |l| body(l, true));
-    refused(VALUES, "let go of", |l| body(l, false));
+    for held in [false, true] {
+        let in_place = |l: &Names, element: Place| vec![release(element.clone()), copy(element, at(l.other))];
+        refused(VALUES, "which it does not own", |l| body(held, &in_place, l));
+        let after = |l: &Names, element: Place| put(element, l.other, l.was).to_vec();
+        right(VALUES, |l| body(held, &after, l));
+    }
+    // An element of one array is put in another, and counted after.
+    let stored = |between: bool| {
+        move |l: &Names| {
+            let [from, to] = [l.values, l.array].map(|array| at(array).in_bounds(l.i));
+            let [was, goes_in, goes] = put(to.clone(), l.text, l.was);
+            let last = if between { [goes, retain(to)] } else { [retain(to), goes] };
+            let first = vec![called(l.array), copy(at(l.text), from), was, goes_in];
+            vec![block([first, last.to_vec(), vec![release(at(l.array)), release(at(l.values))]].concat(), end())]
+        }
+    };
+    right(VALUES, stored(false));
+    refused(VALUES, "held once too often", stored(true));
 }
 
 /// What it does not see yet (docs/pending.md): an element that a write lets go
@@ -1129,8 +1157,9 @@ fn two_indexes_that_may_be_the_same_are_taken_for_two() {
         let stmts = vec![
             copy(at(l.text), at(l.values).in_bounds(l.i)),
             set(at(l.other), Rvalue::Call(Callee::Fn(FnId(9)), vec![])),
-            release(element()),
+            copy(at(l.was), element()),
             copy(element(), at(l.other)),
+            release(at(l.was)),
             read(l, at(l.text)),
             release(at(l.values)),
         ];

@@ -1,9 +1,9 @@
 //! Random bodies about two names for one value: the test of what the check
-//! forgets when many states meet at a block. A fault in a body made at random
-//! hardly ever has one, and an earlier rule that forgot too much passed very
-//! many of those. Here a step gives a part of a tree of nodes a second holder,
-//! and the fault, on one way of many, lets go of a text by one name and uses it
-//! by the other, before a new one is put there.
+//! forgets when many states meet at a block. A body made at random hardly ever
+//! has two, and an earlier rule that forgot too much passed very many of those.
+//! Here a step gives a part of a tree of nodes a second holder, and on one way
+//! of many a text there is replaced by one name and used by the other. Whether
+//! that is right goes by who else holds it, which is what must not be forgotten.
 //!
 //! With no more flags too few states meet for anything to be forgotten, so what
 //! is said then of a body is what must be said of it with more.
@@ -88,7 +88,7 @@ impl Made {
     }
 
     /// Puts what is in one place in another too, and lets go of what was there.
-    fn put(&mut self, ty: Ty, from: Place, to: Place) -> Vec<Statement> {
+    fn share(&mut self, ty: Ty, from: Place, to: Place) -> Vec<Statement> {
         let (new, old) = (self.local(ty), self.local(ty));
         let taken = [copy(at(new), from), retain(at(new)), copy(at(old), to.clone())];
         taken.into_iter().chain([copy(to, at(new)), release(at(old))]).collect()
@@ -97,15 +97,15 @@ impl Made {
     fn step(&mut self) -> Vec<Statement> {
         let (from, to) = (self.any(), self.any());
         match self.random.below(6) {
-            0 | 1 => self.put(self.of_node, from, to),
-            2 => self.put(self.of_array, from.field(1), to.field(1)),
+            0 | 1 => self.share(self.of_node, from, to),
+            2 => self.share(self.of_array, from.field(1), to.field(1)),
             3 => {
                 let to = self.array();
-                self.put(self.of_array, from.field(1), to)
+                self.share(self.of_array, from.field(1), to)
             }
             4 => {
                 let from = self.array();
-                self.put(self.of_array, from, to.field(1))
+                self.share(self.of_array, from, to.field(1))
             }
             _ => {
                 let old = self.local(Ty::STRING);
@@ -125,7 +125,7 @@ impl Made {
     }
 }
 
-/// The body of `seed`, with `flags` more that nothing says, and a fault or none.
+/// The body of `seed`, with `flags` more that nothing says, and a change or none.
 fn made_of(seed: u64, flags: usize, fault: usize) -> (Body, &'static Types) {
     let (body, types) = made();
     let mut body = Body { blocks: vec![block(vec![], end())], ..body.clone() };
@@ -150,8 +150,8 @@ fn made_of(seed: u64, flags: usize, fault: usize) -> (Body, &'static Types) {
         (false, 0) => (of_array, from.field(1), to),
         (false, _) => (of_array, from.field(1), to.in_bounds(i).field(1)),
     };
-    let put = made.put(ty, from.clone(), to.clone());
-    made.steps(put);
+    let share = made.share(ty, from.clone(), to.clone());
+    made.steps(share);
     let deep = made.random.below(2);
     let text = |place: Place| {
         let node = if whole { place.field(1).in_bounds(i) } else { place.in_bounds(i) };
@@ -167,14 +167,22 @@ fn made_of(seed: u64, flags: usize, fault: usize) -> (Body, &'static Types) {
         let step = made.step();
         made.steps(step);
     }
-    let (n, borrowed) = (made.local(Ty::INT), made.local(Ty::STRING));
+    let n = made.local(Ty::INT);
+    let [new, was, borrowed] = [(); 3].map(|_| made.local(Ty::STRING));
+    let old = at(was);
     let read = |place: Place| set(at(n), Rvalue::Length(Operand::Copy(place)));
+    let [was, goes_in, goes] = put(one.clone(), new, was);
+    let first = [called(at(new)), copy(at(borrowed), other.clone())];
     let bad = match fault {
-        0 => vec![],
-        1 => vec![release(one.clone()), release(other.clone()), called(one), called(other)],
-        2 => vec![release(one.clone()), read(other), called(one)],
-        _ => vec![copy(at(borrowed), other), release(one.clone()), read(at(borrowed)), called(one)],
+        // In place, where the value may have another holder.
+        1 => vec![release(one.clone()), read(other), called(one)],
+        2 => vec![was, goes_in, goes.clone(), goes, read(other)],
+        // Right if something else still holds what was there.
+        3 => vec![was, goes_in, goes, read(old)],
+        // Right: what the other name holds is its own by then.
+        _ => vec![was, goes_in, goes, read(at(borrowed))],
     };
+    let bad = if fault == 0 { vec![] } else { [first.to_vec(), bad].concat() };
     let (yes, no) = if made.random.below(2) == 0 { (bad, vec![]) } else { (vec![], bad) };
     made.ways(rare, yes, no);
     for flag in flags {
@@ -192,7 +200,7 @@ fn many_states_hide_no_fault_of_a_value_with_two_names() {
     let mut refused = 0;
     for seed in 1..=40 {
         let flags = 4 + seed as usize % 2;
-        for fault in [0, 1 + seed as usize % 3] {
+        for fault in [0, 1 + seed as usize % 4] {
             let [few, many] = [0, flags].map(|flags| {
                 let (body, types) = made_of(seed, flags, fault);
                 said(&body, types)
@@ -203,5 +211,5 @@ fn many_states_hide_no_fault_of_a_value_with_two_names() {
             assert!(agrees, "{seed}, fault {fault}, {flags} flags: {many:?}, and with none: {few:?}");
         }
     }
-    assert!(refused >= 25, "only {refused} of the 40 faults are ones");
+    assert!((20..=35).contains(&refused), "{refused} of the 40 changed bodies are refused");
 }
