@@ -4356,41 +4356,42 @@ hacerla: ni envía, ni recibe, ni lee, ni toma el lock, ni inicia la tarea. Lo
 que dio una llamada que terminó no se pierde: la tarea sigue con ello hasta su
 siguiente espera o su siguiente llamada de esas, así que el `defer` que lo
 cierra, escrito a continuación, se registra. Si no llega a ninguna, se detiene
-al volver de alguna de las llamadas siguientes, tras un número acotado de ellas,
-para que acabe también un cálculo que nunca espera; lo que dio esa llamada sí se
-pierde. Mientras el programa termina no sigue: se detiene al volver de la
-primera llamada, y lo que esta dio se pierde. Una que solo escribe hacia fuera,
-como `print`, `log`, o `write`, `flush` y `close` de un `io.Writer` o de una
-conexión, la detiene solo si tuvo que esperar y la cancelación cortó esa espera:
-así un cálculo que pregunta si está cancelado guarda entero lo que tiene. Una
-función detiene a quien la llama si se detuvo ella, o por esos dos límites. La
-operación que esperaba no
-devuelve nada; la tarea termina ejecutando sus `defer` y liberando sus valores,
-y sus propios `Join` y grupos pendientes se cancelan también. Un cálculo que no
-espera no se interrumpe, salvo que lo pregunte: `tasks.checkpoint()` es un punto
-donde la tarea se detiene si está cancelada, como en una espera, y si no, no
-hace nada; `tasks.cancelled()` dice si lo está. Un `defer` de la tarea
-cancelada, y las funciones que llama, hacen lo que no necesita esperar:
-toman un lock libre, envían a un canal con sitio y reciben un valor que ya
-está, así que el estado compartido queda como debe. Una espera que sí
-necesita termina al instante, salvo la de sus propias tareas, que se
-cancelan y se esperan, y con ella termina ese `defer`; los siguientes se
-ejecutan. Las esperas de un `within` en el que entra un `defer` de la
-tarea cancelada, o una función que llama, siguen hasta su plazo (11.17), también
-si la cancelación llega cuando el `defer` ya ha entrado en él:
-así una limpieza que necesita esperar, como el último envío de un tracer al
-recibir `SIGTERM`, dice cuánto tiempo tiene. Si la tarea a la que espera acabó
-cancelada sin un valor que dar, como al terminar el programa, la espera acaba
-también, y con ella ese `defer`; si la tarea da `Unit`, no le falta nada y la
-limpieza sigue. Fuera de un `defer`, la tarea que espera se cancela también,
-porque no tiene un valor con que seguir. El pánico de una tarea de un `recover`
-que rodea a ese `within` no termina sus esperas: aguarda, como la cancelación,
-a que el `within` termine. El de un `recover` en el que se entra dentro del
-`within` sí las termina, como fuera de una limpieza (15.9): detiene la tarea en
-cuanto puede, a más tardar en su siguiente espera, que no da nada. En cualquier
-`defer`, también en el de una salida ordinaria, el pánico de una tarea de un
-`recover` que rodea a ese `defer` hace lo mismo que una cancelación, y sigue
-cuando el `defer` termina. Cuando `cancel()` regresa, la tarea ya terminó.
+al volver de alguna de las llamadas siguientes a un valor de función o a una
+función que puede esperar, tras un número acotado de ellas, para que acabe
+también un cálculo que nunca espera pero hace esas llamadas; lo que dio esa
+llamada sí se pierde. Mientras el programa termina no sigue: se detiene al
+volver de la primera de esas llamadas, y lo que esta dio se pierde. Una que solo
+escribe hacia fuera, como `print`, `log`, o `write`, `flush` y `close` de un
+`io.Writer` o de una conexión, la detiene solo si tuvo que esperar y la
+cancelación cortó esa espera: así un cálculo que pregunta si está cancelado
+guarda entero lo que tiene. Una función detiene a quien la llama si se detuvo
+ella, o por esos dos límites. La operación que esperaba no devuelve nada; la
+tarea termina ejecutando sus `defer` y liberando sus valores, y sus propios
+`Join` y grupos pendientes se cancelan también. Un cálculo que no espera ni hace
+esas llamadas no se interrumpe, salvo que lo pregunte: `tasks.checkpoint()` es
+un punto donde la tarea se detiene si está cancelada, como en una espera, y si
+no, no hace nada; `tasks.cancelled()` dice si lo está. Un `defer` de la tarea
+cancelada, y las funciones que llama, hacen lo que no necesita esperar: toman un
+lock libre, envían a un canal con sitio y reciben un valor que ya está, así que
+el estado compartido queda como debe. Una espera que sí necesita termina al
+instante, salvo la de sus propias tareas, que se cancelan y se esperan, y con
+ella termina ese `defer`; los siguientes se ejecutan. Las esperas de un `within`
+en el que entra un `defer` de la tarea cancelada, o una función que llama,
+siguen hasta su plazo (11.17), también si la cancelación llega cuando el `defer`
+ya ha entrado en él: así una limpieza que necesita esperar, como el último envío
+de un tracer al recibir `SIGTERM`, dice cuánto tiempo tiene. Si la tarea a la
+que espera acabó cancelada sin un valor que dar, como al terminar el programa,
+la espera acaba también, y con ella ese `defer`; si la tarea da `Unit`, no le
+falta nada y la limpieza sigue. Fuera de un `defer`, la tarea que espera se
+cancela también, porque no tiene un valor con que seguir. El pánico de una tarea
+de un `recover` que rodea a ese `within` no termina sus esperas: aguarda, como
+la cancelación, a que el `within` termine. El de un `recover` en el que se entra
+dentro del `within` sí las termina, como fuera de una limpieza (15.9): detiene
+la tarea en cuanto puede, a más tardar en su siguiente espera, que no da nada.
+En cualquier `defer`, también en el de una salida ordinaria, el pánico de una
+tarea de un `recover` que rodea a ese `defer` hace lo mismo que una cancelación,
+y sigue cuando el `defer` termina. Cuando `cancel()` regresa, la tarea ya
+terminó.
 
 En un `defer` de la tarea cancelada, `tasks.checkpoint()` no la detiene, pero
 sigue cediendo su worker como en cualquier otro sitio, y `tasks.cancelled()` da
@@ -6533,16 +6534,19 @@ expresión; en otro sitio es un nombre.
   `err` con ese pánico. Puede detenerla al volver de una llamada, también de
   una que solo escribe hacia fuera: lo que el bloque hacía se queda a medias,
   como con un pánico suyo. No al volver de una función de C, ni de una de la
-  librería que da algo que hay que cerrar, ni tras un `defer` que se ejecuta al
-  salir con `return`: ahí espera a la sentencia siguiente que pregunta. Si a la
-  vez vence el plazo de un `within`, el pánico va primero, hasta su `recover`.
-  Si ese `within` rodea al `recover`, su bloque se detiene después, en su
-  siguiente espera. Si su `Join` salió del bloque y este ya terminó, el pánico
-  sigue en quien la espera. Una tarea `detached` pertenece solo a los `recover`
-  que ella misma ejecuta. Otra tarea que la espera tampoco recibe un valor: el
-  pánico sigue también en ella. Lo mismo vale para las esperas de un `Group` y
-  para un `select`: no dan un valor por esa tarea, y el pánico sigue en quien
-  espera.
+  librería que da algo que hay que cerrar, ni al acabar un `recover` que haya
+  dentro, ni tras un `defer` que se ejecuta al salir con `return`: ahí espera a
+  la sentencia siguiente que pregunta, y el `defer` escrito justo después queda
+  registrado. Espera así solo un número limitado de veces desde que llega ese
+  pánico, de modo que un bucle que no pregunta en otro sitio también se detiene.
+  Si a la vez vence el plazo de un `within`, el pánico va primero, hasta su
+  `recover`. Si ese `within` rodea al `recover`, su bloque se detiene después,
+  en su siguiente espera. Si su `Join` salió del bloque y este ya terminó, el
+  pánico sigue en quien la espera. Una tarea `detached` pertenece solo a los
+  `recover` que ella misma ejecuta. Otra tarea que la espera tampoco recibe un
+  valor: el pánico sigue también en ella. Lo mismo vale para las esperas de un
+  `Group` y para un `select`: no dan un valor por esa tarea, y el pánico sigue
+  en quien espera.
 - Con varios `recover` anidados, un pánico del código del bloque se detiene en
   el más interno. El de una tarea se detiene en el del bloque al que pertenece:
   los `recover` que haya dentro de él se desenrollan como el resto del bloque y

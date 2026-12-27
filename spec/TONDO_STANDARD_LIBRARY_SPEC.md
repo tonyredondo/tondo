@@ -7167,8 +7167,9 @@ Drivers:
   vez, fuera de una transacción.
 - En PostgreSQL, si una cancelación o un plazo corta una sentencia a medias, el
   driver descarta la conexión y pide al servidor, desde otra, que detenga la
-  sentencia. En MySQL, el servidor la termina. En los dos, el resultado de una
-  escritura cortada así es incierto.
+  sentencia, con un segundo para ello: si el servidor no responde, el plazo
+  vuelve hasta un segundo tarde. En MySQL, el servidor la termina. En los dos,
+  el resultado de una escritura cortada así es incierto.
 - TLS: `sslmode` en PostgreSQL y `ssl-mode` en MySQL valen `disable`
   (`disabled`), `prefer` (`preferred`, por defecto) o `require`
   (`required`, y `verify-ca` y `verify-full`); con `sslrootcert` (`ssl-ca`)
@@ -8646,10 +8647,12 @@ let captured = buffer.text()?
   devuelve el primer fallo de entrega ocurrido desde el anterior `flush`.
 - Un fallo de entrega que el programa no observe se reporta al terminar en
   stderr como `error: standard output: …` y el proceso termina con estado 1,
-  salvo que ya termine con otro estado de error o pánico. Escribir en una pipe
-  cuyo lector ya cerró termina el proceso sin mensaje, como cualquier
-  herramienta del sistema; en un programa que ya usó la red (14.24), esa
-  escritura falla con `Closed` en vez de terminarlo.
+  salvo que ya termine con otro estado de error o pánico. Lo que una tarea no
+  llegó a escribir porque una cancelación o un plazo cortó su espera (11.15 y
+  11.17 del lenguaje) no es un fallo de entrega. Escribir en una pipe cuyo
+  lector ya cerró termina el proceso sin mensaje, como cualquier herramienta del
+  sistema; en un programa que ya usó la red (14.24), esa escritura falla con
+  `Closed` en vez de terminarlo.
 
 ### 19.2 `std.process`
 

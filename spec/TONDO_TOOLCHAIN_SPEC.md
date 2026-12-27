@@ -283,9 +283,11 @@ Las dependencias descargadas se guardan en la caché del usuario
 (`$XDG_CACHE_HOME/tondo`, o `~/.cache/tondo`): los repositorios en `git/` y el
 contenido de cada commit o archivo en `deps/`, nombrado por su commit o SHA-256.
 Una variable vacía o que no da una ruta absoluta no cuenta: ni `XDG_CACHE_HOME`,
-ni `HOME`, ni la del directorio temporal, que se usa si falta `HOME`. El
-contenido de la caché no se modifica después de crearse, y cada entrada aparece
-con un rename atómico.
+ni `HOME`, ni la del directorio temporal, que se usa si falta `HOME`. Si ni
+`XDG_CACHE_HOME` ni `HOME` dan una ruta absoluta, la caché es un directorio
+propio del usuario en el temporal, que nadie más puede leer ni escribir; el que
+no lo es no se usa, y se hace otro. El contenido de la caché no se modifica
+después de crearse, y cada entrada aparece con un rename atómico.
 
 La caché guarda también lo que un build puede volver a hacer: el runtime del
 compilador, y los ejecutables de `run`, de las pruebas y de los providers y
@@ -667,8 +669,14 @@ nuevo y publica los diagnósticos de cada archivo, los mismos de `check`.
   que cambia de forma, también un valor por defecto o el cuerpo de un método de trait que
   se pierden. No rompe, y se da como cambiado, un valor por defecto o un cuerpo que se
   añaden, ni otro valor de un valor por defecto o de una constante: quien la usa compila
-  igual, aunque su programa puede hacer otra cosa. Un comentario o el reparto en líneas no
-  es un cambio. El editor lo marca en el código con *Show What Breaks the API*.
+  igual, aunque su programa puede hacer otra cosa. Tampoco rompe otro orden de campos, de
+  casos o de métodos, salvo donde el orden cuenta, como en una anotación, un tipo o una
+  interfaz de C o un contrato de plugin; ni una restricción sin argumentos que una función
+  deja de pedir, ni lo que un tipo pasa a poder hacer o un resultado `impl` a prometer, si
+  no hace ambigua una llamada; ni un `Encode`, `Decode` o `Display` propio para todas las
+  instancias de su tipo que se quita donde el compilador escribe el suyo. Un comentario o
+  el reparto en líneas no es un cambio. El editor lo marca en el código con *Show What
+  Breaks the API*.
 - `tondo check --unreached` da el código propio que ni `main` ni un test alcanzan, por lo
   que nombran: en una librería lo `pub` lo alcanzan otros, los métodos de un `impl` su
   trait, y lo anotado quien lee las anotaciones. Es una pista en el editor (`H1002`).
@@ -2415,7 +2423,7 @@ campos de su resultado:
 | `dump read` | `tondo-dump-read-0.1/1` | la vista por su nombre: `summary`, `why`, `stacks`, `requests`, `events`, `found`, `tasks`, `task`, `locals`, `value`, `heap`, `objects` u `object` |
 | `dump group` | `tondo-dump-group-0.1/1` | `groups`: cada fallo con su `signature`, `count`, `reason`, `message`, `at`, `stack`, `lock_orders`, `times`, `file`, sus tiempos y `first_commit` y `last_commit` |
 | `dump core` | `tondo-dump-core-0.1/1` | `file` |
-| `api --diff` | `tondo-api-diff-0.1/1` | `breaks`, `removed`, `changed` y `added`, cada uno con `name` y su texto, y con `targets` si el cambio no es de todos los targets del paquete; `changed`, además, con `breaks` |
+| `api --diff` | `tondo-api-diff-0.1/1` | `breaks`, `removed`, `changed` y `added`, cada uno con `name` y su texto, y con `targets` si el cambio no es de todos los targets del paquete; `changed`, además, con `breaks` y `why` |
 | `check --unreached` | `tondo-check-unreached-0.1/1` | `unreached`: cada uno con `name`, `file` y `line` |
 | `dump test` | `tondo-dump-test-0.1/1` | `file`, `test` y `reproduces`; con `--bench`, `bench` y `fails` |
 | `dump trend` | `tondo-dump-trend-0.1/1` | `dumps`, `seconds`, `held`, `regions`, `resident`, `tasks`, con `piling`, `memory`, lo que crece, y `few_samples` |
