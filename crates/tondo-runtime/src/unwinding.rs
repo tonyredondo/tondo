@@ -31,14 +31,18 @@ const STACK_AND_RETURN: (usize, usize) = (31, 30);
 pub(crate) fn restored(address: usize, fp: usize, registers: &Registers, bounds: (usize, usize)) -> Registers {
     let (mut out, none) = (*registers, [None; 32]);
     let Some(rules) = rules_at(address - 1) else { return none };
-    if rules.frame_register != FRAME_REGISTER {
+    if rules.frame_register != FRAME_REGISTER || rules.frame_there {
         return none;
     }
     let frame = (fp as i64).wrapping_add(rules.frame_offset);
     for (register, rule) in rules.saved.iter().enumerate() {
-        let Some(offset) = rule else { continue };
         // The outermost frame's pointer is 0, and what it gives is no place.
-        let at = frame.wrapping_add(*offset) as usize;
+        let at = match *rule {
+            None => continue,
+            Some(Saved::InFrame(offset)) => frame.wrapping_add(offset) as usize,
+            Some(Saved::By(FRAME_REGISTER, offset)) => (fp as i64).wrapping_add(offset) as usize,
+            Some(Saved::By(..)) => return none,
+        };
         let inside = at >= bounds.0 && at.checked_add(8).is_some_and(|end| end <= bounds.1);
         out[register] = inside.then(|| unsafe { (at as *const usize).read_unaligned() });
     }
@@ -77,17 +81,24 @@ pub(crate) fn out_of(
     let mut at = pc;
     for (index, slot) in returns.iter_mut().enumerate() {
         let rules = rules_at(at)?;
-        let frame = (*registers.get(rules.frame_register as usize)?)?.wrapping_add_signed(rules.frame_offset as isize);
+        let kept_at = |at: usize| {
+            let inside = at >= bounds.0 && at.checked_add(8).is_some_and(|end| end <= bounds.1);
+            inside.then(|| unsafe { (at as *const usize).read_unaligned() })
+        };
+        let by = |register: u64, offset: i64| {
+            Some((*registers.get(register as usize)?)?.wrapping_add_signed(offset as isize))
+        };
+        let mut frame = by(rules.frame_register, rules.frame_offset)?;
+        if rules.frame_there {
+            frame = kept_at(frame)?;
+        }
         // Each is further out than the one before, or the tables are not right.
         if frame > bounds.1 || registers[stack].is_some_and(|last| frame < last || index > 0 && frame == last) {
             return None;
         }
         let saved = |register: usize| match rules.saved[register] {
-            Some(offset) => {
-                let at = frame.wrapping_add_signed(offset as isize);
-                let inside = at >= bounds.0 && at.checked_add(8).is_some_and(|end| end <= bounds.1);
-                inside.then(|| unsafe { (at as *const usize).read_unaligned() })
-            }
+            Some(Saved::InFrame(offset)) => kept_at(frame.wrapping_add_signed(offset as isize)),
+            Some(Saved::By(register, offset)) => kept_at(by(register, offset)?),
             None => registers[register],
         };
         let back = saved(link)?;
@@ -119,13 +130,22 @@ pub(crate) fn out_of(
 }
 
 /// What the tables say of a place in the code: its canonical frame
-/// address, as a register and an offset, and where from there each saved
-/// register is.
+/// address, as a register and an offset, or as what is `there` in memory, and
+/// where each saved register is.
 #[derive(Clone, Copy)]
 struct Rules {
     frame_register: u64,
     frame_offset: i64,
-    saved: [Option<i64>; 32],
+    frame_there: bool,
+    saved: [Option<Saved>; 32],
+}
+
+/// Where a saved register is: at an offset from the frame's address, or from
+/// what another register holds in the same frame.
+#[derive(Clone, Copy)]
+enum Saved {
+    InFrame(i64),
+    By(u64, i64),
 }
 
 /// Reads the tables, from an address up to the end of what is mapped with them:
@@ -185,6 +205,21 @@ impl Reader {
         let (value, shift, last) = self.number()?;
         let sign = if shift < 64 && last & 0x40 != 0 { -1 << shift } else { 0 };
         Some(value as i64 | sign)
+    }
+
+    /// The expressions that compilers write for a function that realigns its stack,
+    /// as C with vectors does: a register and an offset, and whether what they say
+    /// is what memory holds there. None for any other.
+    fn expression(&mut self) -> Option<(u64, i64, bool)> {
+        let size = self.unsigned()? as usize;
+        let mut said = self.part(size)?;
+        let register @ 0x70..=0x8f = said.read::<u8>()? else { return None };
+        let offset = said.signed()?;
+        let there = said.at < said.end;
+        if there && (said.read::<u8>()? != 0x06 || said.at < said.end) {
+            return None;
+        }
+        Some((u64::from(register - 0x70), offset, there))
     }
 
     /// A pointer as `encoding` writes it, or a size without the base.
@@ -432,15 +467,15 @@ fn rules_at(pc: usize) -> Option<Rules> {
         (!at.is_null()).then_some((at as usize, at as usize + size as usize))
     };
     let encoding = compact(section(c"__unwind_info")?, u32::try_from(pc.checked_sub(header as usize)?).ok()?)?;
-    let mut rules = Rules { frame_register: FRAME_REGISTER, frame_offset: 16, saved: [None; 32] };
-    rules.saved[FRAME_REGISTER as usize] = Some(-16);
+    let mut rules = Rules { frame_register: FRAME_REGISTER, frame_offset: 16, frame_there: false, saved: [None; 32] };
+    rules.saved[FRAME_REGISTER as usize] = Some(Saved::InFrame(-16));
     match (cfg!(target_arch = "aarch64"), encoding & 0x0f00_0000) {
         // Pairs from x19 and x20 on, as it says, below the frame's record.
         (true, 0x0400_0000) => {
             let mut at = -24;
             for pair in (0..5).filter(|pair| encoding & (1 << pair) != 0) {
                 for register in [19 + 2 * pair, 20 + 2 * pair] {
-                    rules.saved[register] = Some(at);
+                    rules.saved[register] = Some(Saved::InFrame(at));
                     at -= 8;
                 }
             }
@@ -451,7 +486,7 @@ fn rules_at(pc: usize) -> Option<Rules> {
             for slot in 0..5 {
                 let register = [None, Some(3), Some(12), Some(13), Some(14), Some(15), Some(6)];
                 if let Some(&Some(register)) = register.get((encoding >> (3 * slot) & 7) as usize) {
-                    rules.saved[register] = Some(at);
+                    rules.saved[register] = Some(Saved::InFrame(at));
                 }
                 at += 8;
             }
@@ -550,7 +585,7 @@ fn recorded(mut reader: Reader, reader_at: impl Fn(usize) -> Option<Reader>, pc:
         let size = reader.unsigned()? as usize;
         reader.part(size)?;
     }
-    let mut rules = Rules { frame_register: u64::MAX, frame_offset: 0, saved: [None; 32] };
+    let mut rules = Rules { frame_register: u64::MAX, frame_offset: 0, frame_there: false, saved: [None; 32] };
     let mut place = start;
     run(shared, code_factor, data_factor, usize::MAX, &mut place, &mut rules, None)?;
     let initial = rules;
@@ -571,7 +606,7 @@ fn run(
 ) -> Option<()> {
     // Compilers remember one, around a function's early end.
     let (mut remembered, mut deep) = ([*rules; 4], 0);
-    let set = |rules: &mut Rules, register: u64, value: Option<i64>| {
+    let set = |rules: &mut Rules, register: u64, value: Option<Saved>| {
         if let Some(rule) = rules.saved.get_mut(register as usize) {
             *rule = value;
         }
@@ -583,7 +618,7 @@ fn run(
             (1, _) => low as usize,
             (2, _) => {
                 let offset = (reader.unsigned()? as i64).wrapping_mul(data_factor);
-                set(rules, low, Some(offset));
+                set(rules, low, Some(Saved::InFrame(offset)));
                 0
             }
             (3, _) => {
@@ -597,7 +632,7 @@ fn run(
             (_, 0x05) => {
                 let register = reader.unsigned()?;
                 let offset = (reader.unsigned()? as i64).wrapping_mul(data_factor);
-                set(rules, register, Some(offset));
+                set(rules, register, Some(Saved::InFrame(offset)));
                 0
             }
             (_, 0x06) => {
@@ -623,6 +658,7 @@ fn run(
             (_, 0x0c) => {
                 rules.frame_register = reader.unsigned()?;
                 rules.frame_offset = reader.unsigned()? as i64;
+                rules.frame_there = false;
                 0
             }
             (_, 0x0d) => {
@@ -633,11 +669,22 @@ fn run(
                 rules.frame_offset = reader.unsigned()? as i64;
                 0
             }
+            (_, 0x0f) => {
+                (rules.frame_register, rules.frame_offset, rules.frame_there) = reader.expression()?;
+                0
+            }
+            (_, 0x10) => {
+                let register = reader.unsigned()?;
+                let (by, offset, false) = reader.expression()? else { return None };
+                set(rules, register, Some(Saved::By(by, offset)));
+                0
+            }
             (_, 0x2e) => {
                 reader.unsigned()?;
                 0
             }
-            // What the runtime's code does not need, as expressions.
+            // What the runtime's code does not need, as other expressions: the
+            // whole record says nothing then, rather than something wrong.
             _ => return None,
         };
         if advance != 0 {
@@ -680,6 +727,163 @@ mod tests {
                 });
             }
         });
+    }
+
+    // As gcc starts such a function, and one that it calls.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    std::arch::global_asm!(
+        ".pushsection .text.tondo_test_realigns,\"ax\",@progbits",
+        ".globl tondo_test_realigns",
+        ".hidden tondo_test_realigns",
+        "tondo_test_realigns:",
+        ".cfi_startproc",
+        "lea r10, [rsp + 8]",
+        ".cfi_def_cfa 10, 0",
+        "and rsp, -32",
+        "push qword ptr [r10 - 8]",
+        "push rbp",
+        "mov rbp, rsp",
+        ".cfi_escape 0x10, 6, 2, 0x76, 0", // rbp, at what rbp holds
+        "push r15",
+        ".cfi_escape 0x10, 15, 2, 0x76, 0x78", // r15, 8 before
+        "push r10",
+        ".cfi_escape 0x0f, 3, 0x76, 0x70, 0x06", // the frame, what is there 16 before
+        "push rbx",
+        ".cfi_escape 0x10, 3, 2, 0x76, 0x68", // rbx, 24 before
+        "sub rsp, 0xe0",
+        "call tondo_test_called",
+        "ud2",
+        ".cfi_endproc",
+        ".globl tondo_test_called",
+        ".hidden tondo_test_called",
+        "tondo_test_called:",
+        ".cfi_startproc",
+        "ret",
+        ".cfi_endproc",
+        ".popsection",
+    );
+
+    /// C compiled for a processor with vectors, as by a compiler that a system sets
+    /// to take one for granted, realigns the stack of a function that spills them:
+    /// it leaves where the caller's was in a register, then in its frame, and its
+    /// tables say so with expressions. A fault is stepped out of at each instruction
+    /// that starts such a function, mimalloc's as gcc writes it, and from one it
+    /// called.
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn a_fault_steps_out_of_a_function_that_realigns_its_stack() {
+        unsafe extern "C" {
+            fn tondo_test_realigns();
+            fn tondo_test_called();
+        }
+        // As a fault gives them; the tables number the first three so too.
+        const RBX: usize = 3;
+        const R10: usize = 10;
+        const R15: usize = 15;
+        const STACK: usize = 4;
+        const FRAME: usize = 5;
+        const CALLER: usize = 0xca11e4;
+        struct Stopped {
+            registers: [usize; 32],
+            stack: [usize; 128],
+        }
+        impl Stopped {
+            fn place(&mut self, address: usize) -> &mut usize {
+                let first = self.stack.as_ptr() as usize;
+                &mut self.stack[(address - first) / 8]
+            }
+            fn push(&mut self, value: usize) {
+                self.registers[STACK] -= 8;
+                *self.place(self.registers[STACK]) = value;
+            }
+        }
+        let mut stopped = Stopped { registers: [0; 32], stack: [0x5a5a; 128] };
+        let start = stopped.stack.as_ptr() as usize;
+        let bounds = (start, start + size_of_val(&stopped.stack));
+        // Before the call, at a multiple of 16 that is none of 32.
+        stopped.registers[STACK] = ((bounds.1 - 128) & !31) + 16;
+        for (register, value) in [(RBX, 0xb), (FRAME, bounds.1 - 64), (R15, 0xf)] {
+            stopped.registers[register] = value;
+        }
+        let called = stopped.registers;
+        stopped.push(CALLER);
+        // How long each instruction is, and what it does.
+        type Step = (usize, fn(&mut Stopped));
+        let steps: [Step; 10] = [
+            (5, |s| s.registers[R10] = s.registers[STACK] + 8),
+            (4, |s| s.registers[STACK] &= !31),
+            (4, |s| {
+                let back = *s.place(s.registers[R10] - 8);
+                s.push(back)
+            }),
+            (1, |s| s.push(s.registers[FRAME])),
+            (3, |s| s.registers[FRAME] = s.registers[STACK]),
+            (2, |s| s.push(s.registers[R15])),
+            (2, |s| s.push(s.registers[R10])),
+            (1, |s| s.push(s.registers[RBX])),
+            (7, |s| s.registers[STACK] -= 0xe0),
+            (5, |s| {
+                s.push(tondo_test_realigns as *const () as usize + 34);
+                s.registers[R10] = 1;
+            }),
+        ];
+        let out = |stopped: &Stopped, pc: usize| {
+            let mut returns = [0; 4];
+            let kept = [RBX, R15];
+            let compiled = |back| back == CALLER;
+            let (count, frame, registers) =
+                super::out_of(pc, &stopped.registers, bounds, &kept, &mut returns, compiled)?;
+            Some((returns[count - 1], count, frame, registers[RBX], registers[R15]))
+        };
+        let expected = |count, rbx, r15| Some((CALLER, count, called[FRAME], Some(rbx), Some(r15)));
+        let mut pc = tondo_test_realigns as *const () as usize;
+        for (length, step) in steps {
+            let at = pc - tondo_test_realigns as *const () as usize;
+            assert_eq!(out(&stopped, pc), expected(1, 0xb, 0xf), "at {at}");
+            step(&mut stopped);
+            pc += length;
+        }
+        assert_eq!(pc, tondo_test_realigns as *const () as usize + 34);
+        // What it called may use `r10`, as it does here, and says nothing of it.
+        assert_eq!(out(&stopped, tondo_test_called as *const () as usize), expected(2, 0xb, 0xf), "from its call");
+        // What the tables lead to is read only in the stack, whatever the registers
+        // and the stack hold.
+        let called = tondo_test_called as *const () as usize;
+        let frame = stopped.registers[FRAME];
+        for elsewhere in [0, 8, bounds.0 - 8, bounds.1 - 4, bounds.1, usize::MAX - 8] {
+            stopped.registers[FRAME] = elsewhere;
+            assert_eq!(out(&stopped, called), None, "with a frame pointer of {elsewhere:#x}");
+            stopped.registers[FRAME] = frame;
+            let kept = std::mem::replace(stopped.place(frame - 16), elsewhere);
+            assert_eq!(out(&stopped, called), None, "with a frame kept at {elsewhere:#x}");
+            *stopped.place(frame - 16) = kept;
+        }
+        assert_eq!(out(&stopped, called), expected(2, 0xb, 0xf), "as it was");
+    }
+
+    /// An expression says what the reader knows, whole, or nothing.
+    #[test]
+    fn an_expression_of_the_tables_is_a_register_and_an_offset_or_none() {
+        let read = |bytes: &[u8]| {
+            let at = bytes.as_ptr() as usize;
+            super::Reader { at, end: at + bytes.len() }.expression()
+        };
+        assert_eq!(read(&[2, 0x76, 0x78]), Some((6, -8, false)));
+        assert_eq!(read(&[3, 0x77, 0xc8, 0x01]), Some((7, 200, false)));
+        assert_eq!(read(&[3, 0x76, 0x58, 0x06]), Some((6, -40, true)));
+        for wrong in [
+            &[][..],
+            &[0],
+            &[1, 0x76],                                  // no offset
+            &[2, 0x76],                                  // ends before it says
+            &[2, 0x76, 0x80],                            // an offset with no end
+            &[2, 0x90, 0x00],                            // another operation
+            &[3, 0x76, 0x58, 0x22],                      // and after a register
+            &[4, 0x76, 0x58, 0x06, 0x06],                // more than one
+            &[0xff, 0xff, 0xff, 0xff, 0x7f, 0x76, 0x58], // longer than what there is
+        ] {
+            assert_eq!(read(wrong), None, "{wrong:x?}");
+        }
     }
 
     /// A return on arm64 follows a call: a `bl`, a `blr`, or one that
