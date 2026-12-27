@@ -129,17 +129,14 @@ impl Running {
     /// What became of it: how it ended, once it does, and its error output.
     fn became(&mut self) -> String {
         let id = self.child.id();
-        // Not reaped until its group is ended: its ID is the group's.
-        let ended = || unsafe {
+        let (tell, ended) = mpsc::channel();
+        std::thread::spawn(move || unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
-            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-            libc::waitid(libc::P_PID, id, &mut info, options) == 0 && info.si_pid() != 0
-        };
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !ended() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let status = if ended() {
+            // Not reaped until its group is ended: its ID is the group's.
+            libc::waitid(libc::P_PID, id, &mut info, libc::WEXITED | libc::WNOWAIT);
+            tell.send(())
+        });
+        let status = if ended.recv_timeout(Duration::from_secs(10)).is_ok() {
             unsafe { libc::kill(-(id as i32), libc::SIGKILL) };
             self.child.wait().unwrap().to_string()
         } else {
