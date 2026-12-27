@@ -1,0 +1,30 @@
+import std.console
+
+fn boom(): Int {
+    panic("boom")
+}
+
+fn two(a: Array[Int], b: Int): Int {
+    a.length() + b
+}
+
+fn fails(n: Int): Int ! String {
+    if n > 2 {
+        fail "no"
+    }
+    n
+}
+
+fn f(n: Int): Int ! String {
+    two(
+        [n, n + 1],
+        {
+            let j = spawn boom()
+            fails(n)?
+        },
+    )
+}
+
+fn main() {
+    console.println("{f(4) ?? 0}")
+}

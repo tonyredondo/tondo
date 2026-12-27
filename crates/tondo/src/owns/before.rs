@@ -169,7 +169,8 @@ pub(super) fn asked(body: &Body, types: &Types, signatures: &Signatures) -> Fast
             unwinds[place.local.0 as usize] = true;
         }
     }
-    // A way that a panic takes says nothing: the index may be what missed.
+    // A way that a panic takes says only what was so before: the index may be
+    // what missed.
     let ways = |block: usize| -> Vec<(usize, bool)> {
         let data = &body.blocks[block];
         match &data.terminator {
@@ -183,10 +184,18 @@ pub(super) fn asked(body: &Body, types: &Types, signatures: &Signatures) -> Fast
     before[0] = Some(vec![0; words]);
     let mut pending = vec![0];
     while let Some(block) = pending.pop() {
+        // The values of a live point are those that another way came with.
+        if body.blocks[block].stmts.iter().any(|statement| matches!(statement, Statement::OsrLoad(_))) {
+            continue;
+        }
         let mut facts = before[block].clone().unwrap();
-        body.blocks[block].stmts.iter().for_each(|statement| step(&mut facts, statement));
+        let mut sure = facts.clone();
+        for statement in &body.blocks[block].stmts {
+            step(&mut facts, statement);
+            sure.iter_mut().zip(&facts).for_each(|(sure, now)| *sure &= now);
+        }
         for (to, says) in ways(block) {
-            let facts = if says { facts.clone() } else { vec![0; words] };
+            let facts = if says { facts.clone() } else { sure.clone() };
             let changed = match &mut before[to] {
                 Some(had) => {
                     let mut changed = false;

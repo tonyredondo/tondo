@@ -1,0 +1,11 @@
+import std.console
+
+fn swapped(n: Int): String {
+    var names = ["a", "b", "c"]
+    names[1] = "made {n}"
+    names[1]
+}
+
+fn main() {
+    console.println(swapped(7))
+}

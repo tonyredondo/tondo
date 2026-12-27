@@ -1,0 +1,53 @@
+import std.console
+
+type Item = {
+    n: Int
+    tags: Array[String]
+}
+
+type Shop = {
+    name: String
+    items: Array[Item]
+}
+
+fn shop(n: Int): Shop {
+    Shop { name: "shop {n}", items: [Item { n, tags: [] }] }
+}
+
+fn tagged(n: Int): Int {
+    var at = shop(n)
+    for var item in at.items {
+        let a = n % 2 == 0
+        let b = n % 3 == 0
+        let c = n % 4 == 0
+        let d = n % 5 == 0
+        if a {
+            console.println("a")
+        }
+        if b {
+            console.println("b")
+        }
+        if c {
+            console.println("c")
+        }
+        if d {
+            console.println("d")
+        }
+        item.tags.push("1 {n}")
+        if a {
+            console.println("a")
+        }
+        if b {
+            console.println("b")
+        }
+        if c {
+            console.println("c")
+        }
+        item.tags.push("2 {n}")
+    }
+    at.items[0].tags.length()
+}
+
+fn main() {
+    console.println("{tagged(6)}")
+}
