@@ -6219,6 +6219,70 @@ fn a_reload_lets_go_of_the_versions_that_nothing_runs() {
     server.stop();
 }
 
+const STARTS: &str = r#"import std.console
+
+fn stays(id: Int, gate: Receiver[Unit], told: Sender[String]) {
+    _ = gate.receive()
+    told.send("stays 0 {id}")
+}
+
+fn main() {
+    let (told, tells) = channel[String](1)
+    var gates: Array[Sender[Unit]] = []
+    for {
+        let line = console.readLine() ?? break
+        var said = "main 0"
+        if line == "start" {
+            let (gate, inbox) = channel[Unit](1)
+            spawn detached stays(gates.length(), inbox, told.copy())
+            gates.push(gate)
+        }
+        if line == "end" {
+            for gate in gates {
+                gate.send(())
+                said = "{said}, {tells.receive() ?? "none"}"
+            }
+            gates = []
+        }
+        console.println(said)
+    }
+}
+"#;
+
+/// A server's: each version of `main` starts a task that lives on, and no edit
+/// leaves more versions than the one before. What a task is in stays, once, until
+/// it goes to the newest code.
+#[test]
+fn a_task_that_lives_on_keeps_only_the_version_it_runs() {
+    let dir = dir("live_started");
+    let file = dir.join("starts.to");
+    std::fs::write(&file, STARTS).unwrap();
+    let mut server = Running::start(&dir, &["run", "starts.to", "--live"]);
+    assert_eq!(server.answer("start"), "main 0");
+    let pid = server.pid();
+    let edited = |what: &str, round: usize| {
+        edit(&file, &format!("\"{what} {}", round - 1), &format!("\"{what} {round}"));
+        let (done, said) = reload(&dir, &pid);
+        assert!(done, "{said}");
+        replaced(&dir, &pid)
+    };
+    let mut left = Vec::new();
+    for round in 1..=12 {
+        left.push(edited("main", round));
+        assert_eq!(server.answer("start"), format!("main {round}"));
+    }
+    assert_eq!(left[11], left[1], "{left:?}");
+    // Thirteen tasks are in the first of three versions, which stays, and no other.
+    let stays = |left: &[String]| left.iter().filter(|&name| name == "stays").count();
+    assert_eq!(stays(&edited("stays", 1)), 1);
+    assert_eq!(stays(&edited("stays", 2)), 2);
+    assert_eq!(stays(&edited("main", 13)), 1);
+    let told: Vec<String> = (0..13).map(|id| format!("stays 2 {id}")).collect();
+    assert_eq!(server.answer("end"), format!("main 13, {}", told.join(", ")));
+    assert_eq!(stays(&edited("main", 14)), 0);
+    server.stop();
+}
+
 const MADE_FIRST: &str = r#"import std.console
 
 fn maker(): fn(String): String {

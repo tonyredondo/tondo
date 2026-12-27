@@ -22402,6 +22402,8 @@ hashes a value. Such a value keeps no version, however old it is. These do:
 - **A frame of a task**, by the code it returns to. One that moved to newer code
   stays below that one only to pass on what it returns, and does not count: the
   call it moved with has a mark of its own in the tables of the code.
+  Neither does what the compiler writes to call a function by another convention,
+  which is below each spawned task: it has no name nor statement in the tables.
 - **A closure that a patch numbered otherwise**, whose slot was led to the code of
   the one it is then. When the next patch has none like it, its calls go on
   entering that code, and from there move to what replaced it, for which that

@@ -251,10 +251,13 @@ pub(crate) fn moved(address: usize) -> bool {
 }
 
 /// The names of the functions that the code at a return address is of: the one
-/// it is in and those inlined there.
+/// it is in and those inlined there. None for what the compiler writes to call one
+/// by another convention, as a task's first call: it has a table for its handler
+/// alone, and no name nor statement.
 pub(crate) fn functions(address: usize) -> Vec<&'static str> {
     let own = find(address).map(|(table, _, index)| Of::new(table, index).function);
     let mut names: Vec<_> = own.into_iter().chain(frames(address).map(|frame| frame.function)).collect();
+    names.retain(|name| !name.is_empty());
     names.sort_unstable();
     names.dedup();
     names
