@@ -160,7 +160,8 @@ struct Ending<R> {
 /// It runs whole too in a recorded run and its replay, whose one thread
 /// makes the call, and in an order of the tasks, whose clock would go on to
 /// the deadline while the work runs. There it is still a thread's, which
-/// ends when it does, so such an order is not the same twice.
+/// ends when it does, so such an order is not the same twice: of SQLite, only
+/// what `sqlite/orders.rs` leaves to it.
 pub(crate) fn host_stopped<R: Send + 'static>(
     job: impl FnOnce() -> R + Send + 'static,
     stop: impl FnOnce(),

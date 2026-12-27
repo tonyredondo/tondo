@@ -2189,3 +2189,533 @@ fn mysql() {
     check("mysql-fails", "TONDO_TEST_MYSQL", FAILS, "");
     check("mysql-rows", "TONDO_TEST_MYSQL", ROWS_MYSQL, ROWS_MYSQL_GIVEN);
 }
+
+/// SQLite in the orders of the tasks: who waits for a lock, and for whom.
+const ORDERS: &str = r#"
+import std.env
+import std.fs
+import std.io
+import std.net
+import std.process
+import std.sql
+import std.sync
+import std.tasks
+import std.testing
+import std.time
+
+fn newDir(): String {
+    fs.createTemporaryDirectory() ?? panic("no directory")
+}
+
+/// Its limit is real time, so only a hang is that long.
+fn opened(dir: String, wal: Bool = false): sql.Database ! sql.SqlError {
+    let db = sql.open("sqlite:{dir}/o.db", connections: 1)?
+    _ = db.execute("PRAGMA busy_timeout = 600000")?
+    _ = db.execute("PRAGMA synchronous = OFF")?
+    if wal {
+        _ = db.query[String]("PRAGMA journal_mode = WAL")?
+    }
+    _ = db.execute("CREATE TABLE IF NOT EXISTS t (v INTEGER)")?
+    db
+}
+
+fn adds(db: sql.Database, value: Int): !sql.SqlError {
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES ({value})")?
+            _ = tx.queryOne[Int]("SELECT count(*) FROM t")?
+        },
+    )?
+}
+
+fn count(db: sql.Database): Int ! sql.SqlError {
+    db.queryOne[Int]("SELECT count(*) FROM t")?
+}
+
+fn write(wal: Bool): !sql.SqlError {
+    let at = newDir()
+    defer { _ = fs.remove(at, recursive: true) }
+    let (one, other) = (opened(at, wal: wal)?, opened(at, wal: wal)?)
+    let first = spawn adds(one, 1)
+    let second = spawn adds(other, 2)
+    first.wait()?
+    second.wait()?
+    assert(count(one)? == 2)
+}
+
+test twoWriters { write(false)? }
+
+test twoWritersInWal { write(true)? }
+
+fn points(db: sql.Database): !sql.SqlError {
+    _ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)")?
+}
+
+test aCheckpointBehindAReader {
+    let at = newDir()
+    defer { _ = fs.remove(at, recursive: true) }
+    let (one, other) = (opened(at, wal: true)?, opened(at, wal: true)?)
+    _ = one.execute("INSERT INTO t VALUES (1)")?
+    let reader =
+        spawn one.transaction(
+            (tx): !sql.SqlError {
+                _ = tx.queryOne[Int]("SELECT count(*) FROM t")?
+                _ = tx.queryOne[Int]("SELECT count(*) FROM t")?
+            },
+        )
+    let point = spawn points(other)
+    reader.wait()?
+    point.wait()?
+}
+
+/// The file of `dir`, attached as `away`, with nothing waiting for the disk.
+fn attached(db: sql.Database, dir: String, options: String = ""): !sql.SqlError {
+    _ = db.execute(sql.raw("ATTACH 'file:{dir}/o.db{options}' AS away"))?
+    _ = db.execute("PRAGMA away.synchronous = OFF")?
+}
+
+fn holdsAndAsks(
+    db: sql.Database,
+    has: Sender[Unit],
+    go: Receiver[Unit],
+): !sql.SqlError {
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO main.t VALUES (1)")?
+            _ = has.send(())
+            _ = go.receive()
+            _ = tx.execute("INSERT INTO away.t VALUES (2)")?
+        },
+    )?
+}
+
+/// Each has the file that the other wants, so the limit ends one, whatever goes
+/// on `beside` them until they end.
+fn mutualWait(beside: fn(sync.Atomic[Bool]): Unit): !sql.SqlError {
+    let (a, b) = (newDir(), newDir())
+    defer {
+        _ = fs.remove(a, recursive: true)
+        _ = fs.remove(b, recursive: true)
+    }
+    let (one, other) = (opened(a)?, opened(b)?)
+    attached(one, b)?
+    attached(other, a)?
+    for db in [one, other] {
+        _ = db.execute("PRAGMA busy_timeout = 50")?
+    }
+    let stop = sync.Atomic(false)
+    let goes = spawn beside(stop)
+    let (iHave, itHas) = channel[Unit](1)
+    let (heHas, youHave) = channel[Unit](1)
+    let first = spawn holdsAndAsks(one, iHave, youHave)
+    let second = spawn holdsAndAsks(other, heHas, itHas)
+    let ends = [first.wait().isErr(), second.wait().isErr()]
+    stop.store(true)
+    goes.wait()
+    assert(ends.contains(true))
+}
+
+test mutualWaitAlone { mutualWait((_stop) {})? }
+
+test mutualWaitBesideATicker {
+    mutualWait(
+        (stop) {
+            for not stop.load() {
+                time.sleep(time.milliseconds(1))
+            }
+        },
+    )?
+}
+
+test mutualWaitBesideASpinner {
+    mutualWait(
+        (stop) {
+            for not stop.load() {
+                tasks.checkpoint()
+            }
+        },
+    )?
+}
+
+/// A statement that waits as its test ends does not count as left there, as its
+/// limit ends it.
+test aStatementLeftWaiting {
+    let (iHave, itHas) = channel[Unit](1)
+    spawn detached refusesAnother(iHave)
+    _ = itHas.receive()
+}
+
+/// Has the file until another connection is refused it.
+fn refusesAnother(has: Sender[Unit]) {
+    let at = newDir()
+    defer { _ = fs.remove(at, recursive: true) }
+    let (one, other) = (opened(at) ?? panic("one"), opened(at) ?? panic("other"))
+    _ = other.execute("PRAGMA busy_timeout = 50")
+    _ = one.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (1)")?
+            _ = has.send(())
+            _ = adds(other, 2)
+        },
+    )
+}
+
+/// Fails in the orders where the reader finds `bad` rows, each of which another
+/// order gives.
+fn finds(bad: Int): !sql.SqlError {
+    let at = newDir()
+    defer { _ = fs.remove(at, recursive: true) }
+    let (one, other) = (opened(at)?, opened(at)?)
+    let writer = spawn writesTwice(one)
+    let reader = spawn count(other)
+    writer.wait()?
+    assert(reader.wait()? != bad)
+}
+
+fn writesTwice(db: sql.Database): !sql.SqlError {
+    _ = db.execute("INSERT INTO t VALUES (1)")?
+    _ = db.execute("INSERT INTO t VALUES (2)")?
+}
+
+test findsNone { finds(0)? }
+
+test findsOne { finds(1)? }
+
+test findsBoth { finds(2)? }
+
+fn sets(flag: sync.Atomic[Bool], after: time.Duration) {
+    time.sleep(after)
+    flag.store(true)
+}
+
+/// Has the file past the limit of whoever waits for it.
+fn sleepsWithIt(db: sql.Database, woke: sync.Atomic[Bool]): !sql.SqlError {
+    defer woke.store(true)
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (9)")?
+            time.sleep(time.hours(1))
+        },
+    )?
+}
+
+/// While a task can run, time goes on to the timer before the limit and to the
+/// one after it, which wakes the holder.
+test aLimitBetweenTwoTimers {
+    let at = newDir()
+    defer { _ = fs.remove(at, recursive: true) }
+    let (one, other) = (opened(at)?, opened(at)?)
+    let (early, woke) = (sync.Atomic(false), sync.Atomic(false))
+    let sleeper = spawn sets(early, time.seconds(1))
+    let holder = spawn sleepsWithIt(one, woke)
+    let waiter = spawn adds(other, 1)
+    for not woke.load() {
+        tasks.checkpoint()
+    }
+    sleeper.wait()
+    holder.wait()?
+    waiter.wait()?
+    assert(count(one)? == 2)
+}
+
+/// Does `work` in a transaction, with the file, beside another that wants it.
+fn worksWithIt(work: fn(): Unit): !sql.SqlError {
+    let at = newDir()
+    defer { _ = fs.remove(at, recursive: true) }
+    let (one, other) = (opened(at)?, opened(at)?)
+    let holder =
+        spawn one.transaction(
+            (tx): !sql.SqlError {
+                _ = tx.execute("INSERT INTO t VALUES (1)")?
+                work()
+                _ = tx.queryOne[Int]("SELECT count(*) FROM t")?
+            },
+        )
+    let waiter = spawn adds(other, 2)
+    holder.wait()?
+    waiter.wait()?
+    assert(count(one)? == 2)
+}
+
+/// Long enough that the order has nothing else to do meanwhile.
+test aHolderThatWaitsForAChild {
+    worksWithIt(() { _ = process.command("sleep", "0.2").output() ?? panic("no sleep") })?
+}
+
+fn answers(listener: net.Listener) {
+    let caller = listener.accept() ?? panic("nobody came")
+    _ = caller.write("hi\n")
+    _ = caller.close()
+}
+
+test aHolderThatWaitsForASocket {
+    let listener = net.listen("127.0.0.1", 0) ?? panic("no port")
+    let port = listener.address().port
+    let server = spawn answers(listener)
+    worksWithIt(
+        () {
+            let caller = net.connect("127.0.0.1", port) ?? panic("no server")
+            assert((caller.readLine() ?? panic("nothing")) == "hi")
+        },
+    )?
+    server.wait()
+}
+
+/// Between the socket's address and its listening, an order may move the clock.
+test aHolderThatListens {
+    worksWithIt(() { _ = (net.listen("127.0.0.1", 0) ?? panic("no port")).close() })?
+}
+
+/// The time that an order jumps for another is not the limit's.
+test aHolderThatSleepsBesideALongerTimer {
+    let far = spawn time.sleep(time.hours(1))
+    worksWithIt(() => time.sleep(time.milliseconds(1)))?
+    far.wait()
+}
+
+/// A task that sleeps goes on by itself, however long.
+test aHolderThatSleepsPastTheLimit { worksWithIt(() => time.sleep(time.hours(1)))? }
+
+/// A virtual clock has nothing to do with a limit: neither of the waiter's own
+/// nor of a holder that only that clock would wake, whose wait then ends as busy
+/// as in a plain run.
+test aVirtualClockAndAHolderOutside {
+    let at = newDir()
+    defer { _ = fs.remove(at, recursive: true) }
+    let (one, other) = (opened(at)?, opened(at)?)
+    let has = sync.Atomic(false)
+    let holder =
+        spawn one.transaction(
+            (tx): !sql.SqlError {
+                _ = tx.execute("INSERT INTO t VALUES (1)")?
+                has.store(true)
+                time.sleep(time.milliseconds(100))
+                _ = tx.queryOne[Int]("SELECT count(*) FROM t")?
+            },
+        )
+    for not has.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    testing.withVirtualTime((_clock): !sql.SqlError { adds(other, 2)? })?
+    holder.wait()?
+    assert(count(one)? == 2)
+}
+
+test aVirtualClockAndAHolderOfIt {
+    let at = newDir()
+    defer { _ = fs.remove(at, recursive: true) }
+    let (one, other) = (opened(at)?, opened(at)?)
+    _ = other.execute("PRAGMA busy_timeout = 50")?
+    testing.withVirtualTime(
+        (_clock): !sql.SqlError {
+            one.transaction(
+                (tx): !sql.SqlError {
+                    _ = tx.execute("INSERT INTO t VALUES (1)")?
+                    let late = spawn adds(other, 2)
+                    time.sleep(time.milliseconds(1))
+                    assert(late.wait().isErr())
+                },
+            )?
+        },
+    )?
+}
+
+/// One statement waits first for a lock that no transaction explains, while the
+/// clock jumps an hour for another task, and then for a holder that waits
+/// for a child.
+test aWaitOfBothKinds {
+    let at = newDir()
+    defer { _ = fs.remove(at, recursive: true) }
+    let (one, other, keeps) = (opened(at)?, opened(at)?, opened(at)?)
+    _ = keeps.query[String]("PRAGMA locking_mode = EXCLUSIVE")?
+    _ = keeps.execute("INSERT INTO t VALUES (0)")?
+    let waiter = spawn adds(other, 2)
+    time.sleep(time.milliseconds(1))
+    time.sleep(time.hours(1))
+    keeps.close()
+    one.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (1)")?
+            _ = process.command("sleep", "0.2").output() ?? panic("no sleep")
+        },
+    )?
+    waiter.wait()?
+    assert(count(one)? == 3)
+}
+
+/// The limit comes all the same, at its real time, which here ends the wait of
+/// the child too.
+test aHolderThatWaitsForAChildWithoutEnd {
+    let at = newDir()
+    defer { _ = fs.remove(at, recursive: true) }
+    let (one, other) = (opened(at)?, opened(at)?)
+    _ = other.execute("PRAGMA busy_timeout = 100")?
+    let child =
+        process.command("cat").stdin(process.Input.Pipe).stdout(process.Output.Pipe).start() ?? panic("no cat")
+    let (told, says) = (child.stdin(), child.stdout())
+    let (iHave, itHas) = channel[Unit](1)
+    let holder =
+        spawn one.transaction(
+            (tx): !sql.SqlError {
+                _ = tx.execute("INSERT INTO t VALUES (1)")?
+                _ = iHave.send(())
+                _ = says.readLine()
+            },
+        )
+    _ = itHas.receive()
+    assert(adds(other, 2).isErr())
+    _ = told.close()
+    holder.wait()?
+    _ = child.wait()
+}
+
+/// Two that attach one cache, behind the lock of a third that has its own.
+test aCacheThatTwoShare {
+    let at = newDir()
+    defer { _ = fs.remove(at, recursive: true) }
+    let third = opened(at)?
+    let one = sql.open("sqlite::memory:", connections: 1)?
+    let other = sql.open("sqlite::memory:", connections: 1)?
+    for db in [one, other] {
+        attached(db, at, options: "?cache=shared")?
+    }
+    let holder = spawn adds(third, 1)
+    let first = spawn adds(one, 2)
+    let second = spawn adds(other, 3)
+    holder.wait()?
+    let done = [first.wait(), second.wait()].filter(end => end.isOk()).length()
+    assert(count(third)? == 1 + done)
+}
+
+/// A text attaches the cache and then waits, with its lock.
+test aCacheAttachedByTheTextThatWaits {
+    let at = newDir()
+    defer { _ = fs.remove(at, recursive: true) }
+    let (one, other) = (opened(at)?, sql.open("sqlite::memory:", connections: 1)?)
+    _ = other.execute("PRAGMA busy_timeout = 50")?
+    one.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (1)")?
+            let late =
+                other.execute(
+                    sql.raw("ATTACH 'file:{at}/o.db?cache=shared' AS away; INSERT INTO away.t VALUES (2)"),
+                )
+            assert(late.isErr())
+        },
+    )?
+    _ = other.execute("INSERT INTO away.t VALUES (3)")?
+    assert(count(one)? == 2)
+}
+
+fn released(told: io.Writer) {
+    _ = told.writeLine("go")
+}
+
+/// Another process has the file, and lets go of it when a task here says so,
+/// while this program is in a transaction of another file.
+test theLockOfAnotherProcess {
+    let (at, far) = (newDir(), newDir())
+    defer {
+        _ = fs.remove(at, recursive: true)
+        _ = fs.remove(far, recursive: true)
+    }
+    let (one, idle, apart) = (opened(at)?, opened(at)?, opened(far)?)
+    assert(count(idle)? == 0)
+    let holds = env.get("HOLDS") ?? panic("no program")
+    let other =
+        process.command(holds, "{at}/o.db")
+            .stdin(process.Input.Pipe)
+            .stdout(process.Output.Pipe)
+            .start() ??
+            panic("it does not start")
+    assert((other.stdout().readLine() ?? panic("nothing")) == "held")
+    let told = other.stdin()
+    apart.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (1)")?
+            let added = spawn adds(one, 1)
+            let goes = spawn released(told)
+            added.wait()?
+            goes.wait()
+        },
+    )?
+    assert(count(one)? == 1)
+    _ = other.wait()
+}
+"#;
+
+/// Has the file of its argument until it is told to let go.
+const HOLDS: &str = r#"
+import std.console
+import std.env
+import std.sql
+
+fn main(): !sql.SqlError {
+    let db = sql.open("sqlite:{env.args()[0]}", connections: 1)?
+    _ = db.execute("PRAGMA synchronous = OFF")?
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (0)")?
+            _ = tx.execute("DELETE FROM t")?
+            console.println("held")
+            _ = console.readLine()
+        },
+    )?
+}
+"#;
+
+/// An order of the tasks is the same twice with SQLite, whose statements run in
+/// place: as many orders are found each time, and none is cut short by a thread
+/// of the host. What waits for a lock of the program's gives way, so none hangs.
+#[test]
+fn sqlite_has_the_same_orders_twice() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sql-orders");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("tondo.toml"), "[package]\nname = \"app\"\n").unwrap();
+    std::fs::write(dir.join("src/main.to"), HOLDS).unwrap();
+    std::fs::write(dir.join("src/main_test.to"), ORDERS).unwrap();
+    let ends = |arguments: &[&str], well: bool| {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        let output = command.args(arguments).env("HOLDS", dir.join("holds")).current_dir(&dir).output().unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success() == well, "{arguments:?}: {stdout}{stderr}");
+        stdout.into_owned()
+    };
+    let tondo = |arguments: &[&str]| ends(arguments, true);
+    tondo(&["build", ".", "--output", "holds"]);
+    // The tests are built once, before several run at the same time.
+    tondo(&["test", "--filter", "twoWriters"]);
+    let all = |test: &str, most: &str| tondo(&["test", "--filter", test, "--schedules", most]);
+    let same = ["twoWriters", "aCheckpointBehindAReader", "aHolderThatSleeps"];
+    std::thread::scope(|scope| {
+        for test in same {
+            scope.spawn(move || {
+                let [one, other] = [(); 2].map(|()| {
+                    let found = all(test, "all:60");
+                    found.lines().filter(|line| line.contains(" orders")).map(str::to_owned).collect::<Vec<_>>()
+                });
+                assert!(!one.is_empty() && one == other, "{one:?} and then {other:?}");
+            });
+        }
+        scope.spawn(|| all("aLimitBetweenTwoTimers", "all:60"));
+        scope.spawn(|| all("aHolderThatListens", "all:60"));
+        scope.spawn(|| all("aHolderThatWaits", "all:20"));
+        scope.spawn(|| all("aVirtualClock", "all:60"));
+        scope.spawn(|| all("aWaitOfBothKinds", "all:12"));
+        scope.spawn(|| all("mutualWait", "all:4"));
+        scope.spawn(|| tondo(&["test", "--filter", "aStatementLeftWaiting", "--schedules", "3", "--seed", "1"]));
+        // Another order fails, found each time, and so does its command.
+        for test in ["findsNone", "findsOne", "findsBoth"] {
+            let fails = |schedules: &str| ends(&["test", "--filter", test, "--schedules", schedules], false);
+            scope.spawn(move || {
+                let found = fails("all:60");
+                let order = found.split_whitespace().find(|word| word.starts_with("at:")).expect(&found);
+                assert!(fails(order).contains("assertion-failed"), "{test} in {order}");
+            });
+        }
+        // Of these the orders are not the same twice: what waits is the machine's.
+        scope.spawn(|| all("aCache", "all:6"));
+        scope.spawn(|| all("theLockOfAnotherProcess", "all:6"));
+    });
+}

@@ -339,6 +339,7 @@ fn work_loop(main: bool, until: Option<&Until>, seeks: Option<usize>) -> Option<
                         continue;
                     }
                 }
+                patience::come(&mut queue);
                 match script() {
                     Some(_) => time_passes(&mut queue),
                     None => fire_timers(&mut queue),
@@ -476,7 +477,7 @@ fn work_loop(main: bool, until: Option<&Until>, seeks: Option<usize>) -> Option<
                 if let Some(own) = own_next() {
                     own.domain.store(here, Ordering::Relaxed);
                 }
-                let mut next = queue.timers.peek().map(|t| t.at);
+                let mut next = queue.timers.peek().map(|t| t.at).into_iter().chain(patience::first(&queue)).min();
                 // A worker that looks for tasks looks again in a moment at
                 // those that wait for less, and goes on looking.
                 // One that looks keeps looking while tasks wait that are

@@ -533,8 +533,13 @@ fn to_next_timer(queue: &mut Queue) {
     let Some(at) = queue.timers.peek().map(|timer| timer.at) else { return };
     let left = at.saturating_duration_since(clock_now());
     AHEAD.fetch_add(left.as_nanos() as u64, Ordering::Relaxed);
+    timers::fire(queue, clock_wakes());
+}
+
+/// A step of the clock's, and what it touches of the task that it wakes.
+pub(super) fn clock_wakes() -> impl FnOnce(*mut Task) {
     tools::note(|| format!("s {CLOCK}\nt {CLOCK}\n"));
-    timers::fire(queue, |task| tools::note(|| format!("t {0}\nn {0}\n", unsafe { (*task).name })));
+    |task| tools::note(|| format!("t {0}\nn {0}\n", unsafe { (*task).name }))
 }
 
 /// A choice among `count` things, when the run is given its choices: of

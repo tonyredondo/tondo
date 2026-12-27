@@ -161,6 +161,13 @@ suite api {
   `orders.failed_at`, for `debug_start` to take as `schedule`. Nothing waits for the clock
   in these runs: time jumps to the next timer, and that it comes before an
   answer is one more order, so a test with a timeout is tried both ways.
+- A statement of SQLite runs in these orders as a step of its task, and one that
+  waits for a lock lets go on the task whose connection has it, so an order is the
+  same twice. The time it waits at most, five seconds or what `PRAGMA busy_timeout`
+  says, is real time: two that wait for each other take that long in every order, so
+  give them a short one. An order is not the same twice where that time runs out,
+  where a connection shares its cache (`cache=shared`) or attaches a database in
+  memory, nor where the lock is another program's.
 - A test that starts tasks, itself or through what it calls, and passes
   without reaching outside the program, `tondo test` runs again in every order
   of its tasks that differs, up to 200 orders or 2 seconds: a lost update

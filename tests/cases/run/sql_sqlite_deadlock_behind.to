@@ -1,0 +1,35 @@
+// A deadlock is told once the wait of SQLite for a lock came to its limit, and
+// not while it lasts, as the statement goes on by itself then.
+import std.console
+import std.fs
+import std.sql
+
+fn open(path: String): sql.Database ! sql.SqlError {
+    let db = sql.open("sqlite:{path}", connections: 1)?
+    // The locks are what is tested, not what outlives a crash of the system.
+    _ = db.execute("PRAGMA synchronous = OFF")?
+    _ = db.execute("PRAGMA busy_timeout = 100")?
+    _ = db.execute("CREATE TABLE IF NOT EXISTS t (v INTEGER)")?
+    db
+}
+
+fn main(): !(fs.FsError | sql.SqlError) {
+    let dir = fs.createTemporaryDirectory()?
+    let (one, other) = (open("{dir}/test.db")?, open("{dir}/test.db")?)
+    let (held, isHeld) = channel[Unit](1)
+    let (_never, comes) = channel[Unit](1)
+    let holder =
+        spawn one.transaction(
+            (tx): !sql.SqlError {
+                _ = tx.execute("INSERT INTO t VALUES (1)")?
+                _ = held.send(())
+                _ = comes.receive()
+            },
+        )
+    _ = isHeld.receive()
+    // expect-stdout: refused true
+    console.println("refused {other.execute("INSERT INTO t VALUES (2)").isErr()}")
+    _ = fs.remove(dir, recursive: true)
+    // expect-panic: P0013
+    holder.wait()?
+}

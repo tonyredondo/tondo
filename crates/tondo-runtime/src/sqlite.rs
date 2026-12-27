@@ -9,10 +9,11 @@ use crate::array_items;
 use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::hooks::{Action, AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+mod orders;
 mod reading;
 
 fn text(s: *const Str) -> String {
@@ -50,6 +51,10 @@ struct Runs {
     /// Whether the program set another time, with `PRAGMA busy_timeout`, which
     /// puts SQLite's own wait in the place of ours.
     timed: AtomicBool,
+    /// The connection, when its statements run in place, in an order of the
+    /// tasks (`orders`).
+    here: AtomicPtr<rusqlite::ffi::sqlite3>,
+    patience_here: Mutex<orders::Patience>,
     /// Whether the run waited for a lock.
     #[cfg(test)]
     waiting: AtomicBool,
@@ -64,6 +69,8 @@ impl Default for Runs {
             gave_up: AtomicBool::new(false),
             patience: AtomicU64::new(5000),
             timed: AtomicBool::new(false),
+            here: AtomicPtr::default(),
+            patience_here: Mutex::default(),
             #[cfg(test)]
             waiting: AtomicBool::new(false),
         }
@@ -97,13 +104,26 @@ impl Runs {
         self.waiting.store(false, Ordering::Relaxed);
     }
 
-    /// What SQLite calls after each of the `tries` of a lock that another
-    /// connection has: waits, and says whether to try again.
-    fn waits(&self, tries: usize) -> bool {
+    /// Whether the statements of the connection run in place.
+    fn is_here(&self) -> bool {
+        !self.here.load(Ordering::Relaxed).is_null() && !crate::tasks::current().is_null()
+    }
+
+    /// How long to wait after `tries` pauses, nothing once they were all.
+    fn pause(&self, tries: usize) -> Duration {
         let last = PAUSES[PAUSES.len() - 1];
         let waited = PAUSES.iter().take(tries).sum::<u64>() + last * tries.saturating_sub(PAUSES.len()) as u64;
         let left = self.patience.load(Ordering::Relaxed).saturating_sub(waited);
-        let pause = Duration::from_millis(left.min(*PAUSES.get(tries).unwrap_or(&last)));
+        Duration::from_millis(left.min(*PAUSES.get(tries).unwrap_or(&last)))
+    }
+
+    /// What SQLite calls after each of the `tries` of a lock that another
+    /// connection has: waits, and says whether to try again.
+    fn waits(&self, tries: usize) -> bool {
+        if self.is_here() {
+            return orders::waits(self, tries);
+        }
+        let pause = self.pause(tries);
         if pause.is_zero() {
             return false;
         }
@@ -335,8 +355,8 @@ impl Connection {
             return Err(error);
         }
         let since = Instant::now();
-        // A replay gives the same blocks as its recording.
-        let soon = || crate::replay::on() || since.elapsed() < SOON;
+        // An order of the tasks has the same blocks each time.
+        let soon = || crate::tasks::deterministic() || since.elapsed() < SOON;
         let (mut rows, mut count) = (Vec::new(), 0);
         let read = self.db.read(|row| {
             put_row(row, self.read.1.len(), &mut rows)?;
@@ -386,6 +406,12 @@ fn waits(db: &mut rusqlite::Connection, runs: &Arc<Runs>) -> rusqlite::Result<()
     db.busy_handler(Some(move |tries| runs.waits(tries as usize)))
 }
 
+impl Drop for Connection {
+    fn drop(&mut self) {
+        orders::leaves(&self.runs);
+    }
+}
+
 impl Drop for Database {
     fn drop(&mut self) {
         // The last connection to a file writes its journal back to it, and
@@ -393,8 +419,16 @@ impl Drop for Database {
         if let Database::Open(connection, _) = self
             && let Some(connection) = connection.get_mut().unwrap_or_else(|e| e.into_inner()).take()
         {
-            crate::cycles::ends(false, move || drop(connection));
+            crate::cycles::ends(false, move || closed(Some(connection)));
         }
+    }
+}
+
+/// Closes it, after which a lock may be free.
+fn closed(connection: Option<Connection>) {
+    drop(connection);
+    if crate::tasks::deterministic() {
+        orders::lets_go();
     }
 }
 
@@ -403,14 +437,24 @@ impl Drop for Database {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_sqlite_open(path: *const Str) -> *mut NativeObject {
     let path = text(path);
-    let opened = crate::io::host(true, move || {
+    let here = orders::opens_here(&path);
+    let open = move || {
         let connection = match path.as_str() {
             ":memory:" => rusqlite::Connection::open_in_memory(),
             _ => rusqlite::Connection::open(&path),
         }?;
         connection.execute_batch("PRAGMA foreign_keys = ON")?;
-        Connection::new(connection)
-    });
+        let db = unsafe { connection.handle() };
+        let connection = Connection::new(connection)?;
+        if here {
+            orders::opened_here(db, &connection.runs);
+        }
+        Ok(connection)
+    };
+    let opened: rusqlite::Result<_> = match here {
+        true => open(),
+        false => crate::io::host(true, open),
+    };
     native::new(match opened {
         Ok(connection) => {
             let stop = Stop { runs: connection.runs.clone(), handle: connection.db.interrupter() };
@@ -500,16 +544,20 @@ pub extern "C" fn tondo_rt_sqlite_more(
 /// `rest`: closes the query that run `read` opened, if it is still open.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_sqlite_rest(object: *mut NativeObject, read: i64) {
-    let Some(Database::Open(connection, _)) = native::get::<Database>(object) else { return };
+    let Some(Database::Open(connection, stop)) = native::get::<Database>(object) else { return };
     let connection = lasting(connection);
-    crate::io::host(true, move || {
+    let close = move || {
         if let Some(connection) = connection.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
             && connection.read.0 == read
         {
             connection.db.close();
             connection.late = None;
         }
-    });
+    };
+    match stop.runs.is_here() {
+        true => orders::runs(&stop.runs, close),
+        false => crate::io::host(true, close),
+    }
 }
 
 /// The connection for a thread of the host: it outlives the work, which the
@@ -518,8 +566,8 @@ fn lasting(connection: &Mutex<Option<Connection>>) -> &'static Mutex<Option<Conn
     unsafe { &*(connection as *const _) }
 }
 
-/// Runs `work`, whose number is `number`, on a thread of the host, and gives
-/// its reply.
+/// Runs `work`, whose number is `number`, on a thread of the host or in place,
+/// and gives its reply.
 fn on_host(
     object: *mut NativeObject,
     number: i64,
@@ -565,6 +613,7 @@ fn on_host(
         })
     };
     let out = match whole {
+        _ if stop.runs.is_here() => Some(orders::runs(&stop.runs, run)),
         true => Some(crate::io::host(true, run)),
         false => crate::io::host_stopped(run, || stop.ask(number)),
     };
@@ -610,12 +659,13 @@ pub extern "C" fn tondo_rt_sqlite_left(object: *mut NativeObject) -> i64 {
 /// transaction left open rolls back and lets go of the file's locks.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_sqlite_close(object: *mut NativeObject) {
-    let Some(Database::Open(connection, _)) = native::get::<Database>(object) else { return };
+    let Some(Database::Open(connection, stop)) = native::get::<Database>(object) else { return };
     let connection = lasting(connection);
-    crate::io::host(true, move || {
-        let closed = connection.lock().unwrap_or_else(|e| e.into_inner()).take();
-        drop(closed);
-    });
+    let close = move || closed(connection.lock().unwrap_or_else(|e| e.into_inner()).take());
+    match stop.runs.is_here() {
+        true => close(),
+        false => crate::io::host(true, close),
+    }
 }
 
 /// How many bytes of rows a query that is read by blocks gives at once,

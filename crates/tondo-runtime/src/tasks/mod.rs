@@ -58,6 +58,9 @@ mod timers;
 pub(crate) use timers::goes_on;
 use timers::*;
 
+mod patience;
+pub(crate) use patience::blocks_until;
+
 mod stop;
 pub(crate) use stop::*;
 
@@ -424,6 +427,8 @@ struct Queue {
     /// Those of waits that ended another way stay until they are most
     /// (`timers::timers_ended`).
     timers: BinaryHeap<Timer>,
+    /// Of the waits of SQLite's for a lock (`patience`).
+    limits: Vec<patience::Limit>,
     sequence: u64,
     /// Workers started, and how many wait for a task.
     workers: usize,
@@ -500,6 +505,7 @@ impl Queue {
             runnable: VecDeque::new(),
             fairness: Fairness::new(),
             timers: BinaryHeap::new(),
+            limits: Vec::new(),
             sequence: 0,
             workers: 1,
             idle: 0,

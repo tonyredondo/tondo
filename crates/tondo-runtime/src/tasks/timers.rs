@@ -31,6 +31,14 @@ pub(super) fn fire_timers(queue: &mut Queue) {
 #[inline]
 pub(super) fn fire(queue: &mut Queue, ended: impl FnOnce(*mut Task)) {
     let Some(Timer { wait, index, .. }) = queue.timers.pop() else { return };
+    if !ends(queue, wait, index, ended) {
+        STALE.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Ends `wait` with `index`, unless something else did, and tells whose it is.
+#[inline]
+pub(super) fn ends(queue: &mut Queue, wait: Arc<Wait>, index: usize, ended: impl FnOnce(*mut Task)) -> bool {
     match wait.claim(index) {
         Some(claim) => {
             // The task holds the wait until the claim is delivered.
@@ -46,10 +54,9 @@ pub(super) fn fire(queue: &mut Queue, ended: impl FnOnce(*mut Task)) {
             if exploring().is_none() {
                 owed.pay();
             }
+            true
         }
-        None => {
-            STALE.fetch_sub(1, Ordering::Relaxed);
-        }
+        None => false,
     }
 }
 

@@ -23030,3 +23030,58 @@ methods and pass the type where the trait is a bound, although they cannot name 
 
 Two more stay as they were, on purpose: a type that moves to another module and leaves
 an alias, and a new method of a trait with a body, as decision 476 has it.
+
+## SQLite runs in place in an order of the tasks
+
+Decision 570. Under `--schedules` and `--seed` a statement of SQLite ran on a thread of
+the host, and the order depended on when it ended. A test that fails when a reader falls
+between two writes passed in seven of eight runs of `--schedules all:60`, and over three
+such tests the command printed for a failure failed again in 53 of 85 tries. A recorded run
+makes the call on its one thread, so a write that waited there for another task's
+transaction held the thread, and ended as busy after its whole time: 7 of 13 recordings of
+a correct program.
+
+A statement now runs in place, as a step of its task, and where SQLite asks what to do
+about a lock, the task gives way with SQLite's frames on its stack (`sqlite/orders.rs`).
+The end of any run tells those who wait to try again. The same failures are found each time,
+and their commands fail again. A plain run looks once at whether this applies.
+
+- **The limit of the wait is real time**, from where the statement began to wait, and no
+  choice of an order: five seconds for a lock that its holder is about to free would fail
+  tests that no real run fails. It is a moment of the machine's clock and no timer, so
+  neither the jumps of an order's clock nor a virtual clock touch it, and it comes whatever
+  else can run (`tasks/patience.rs`). An order in which it comes may not be the same twice.
+- **The wait counts as work on the host** while it lasts, as it did on a thread of its own.
+  So a deadlock elsewhere is told once it ended, a virtual clock stays where it is, and a
+  test's end waits for it as for a call of the system.
+- **Two that wait for each other cost the whole limit in each order**, though nothing else
+  can go on there, and a holder that only sleeps past the limit is not found by
+  `--schedules all`, as its sleep takes no real time. A plain run says it, and so does a
+  seed.
+- **It gives way only for a lock that a transaction of the program explains.** SQLite
+  tells of each connection which files it has open, attached ones too, and in which of
+  them a transaction or a read is open. If none of the others has one in a file of
+  this connection, the lock is another process's and the wait is in real time, on a
+  thread of the host, while the other tasks go on, with the same limit. If both have it,
+  the statement may end as busy too soon. A hard link counts as another file. A
+  connection with `PRAGMA locking_mode = EXCLUSIVE` keeps the lock with no transaction,
+  so the wait for it is real, as before.
+- **A connection whose cache others share stays on the host's threads**, as before,
+  and its orders are not the same twice. SQLite holds the lock of the cache while it
+  waits, and a task that took the turn could wait for that lock with the only thread
+  there is: tried, it hung. That is asked after each run, so one that attaches such a cache
+  is moved from the next run on. A text that attaches it and then waits holds the turn
+  for the whole time and ends as busy. SQLite does not say it of a database in memory
+  that is attached, so that counts as shared.
+- **The blocks of a query's rows** depend on no clock in an order, as in a replay.
+
+`PRAGMA busy_timeout` followed by a wait in the same text, and a cancel that comes during
+the wait, are in [pending](pending.md).
+
+Refused: a limit that comes before its real time once nobody else can go on. It was written
+three times, as a timer of the order's clock and apart from it, and each time it came too
+soon or never for some program: a holder that waits for a child, a virtual clock, a task
+that spins. No place answers that question whole ([pending](pending.md)). Refused too:
+`turn::waits_below`, by which a task below C hands over its turn, as no choice of the order
+gives the turn back then and orders are lost; and to answer as busy at once, which a
+program with one retry would fail on in every order.
