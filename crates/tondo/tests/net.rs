@@ -158,3 +158,144 @@ fn main(): !net.NetError {{
     assert_eq!(stdout, "some(GO)\nsome(secure hello)\ntrue\n", "{stderr}");
     assert!(success, "{stderr}");
 }
+
+/// A client that has gone before it is accepted, as one that resets its
+/// connection, is a connection whose reads say so, or none at all where the
+/// system keeps no address of it: never a failure to accept, which would end a
+/// server, whether it calls `accept` or iterates.
+#[test]
+fn a_client_gone_before_it_is_accepted_ends_no_server() {
+    use rcgen::{CertificateParams, KeyPair};
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::fd::AsRawFd;
+    let program = r#"
+import std.console
+import std.env
+import std.net
+
+/// What the first connection that says something says, past those that have
+/// gone.
+fn accepts(listener: net.Listener): String ! net.NetError {
+    for {
+        match said(listener.accept()?) {
+            some(line) => return line
+            none => {}
+        }
+    }
+}
+
+fn iterates(listener: net.Listener): String {
+    for connection in listener {
+        match said(connection) {
+            some(line) => return line
+            none => {}
+        }
+    }
+    "the iteration ended"
+}
+
+fn said(connection: net.Stream): String? {
+    match connection.readLine() {
+        ok(line) => line
+        err(_) => none
+    }
+}
+
+fn says(way: String, address: net.Address): !net.NetError {
+    let to =
+        match way {
+            "tcp" => net.connect("127.0.0.1", address.port)?
+            "tls" => net.connectTls("localhost", address.port, trust: "server.pem")?
+            _ => net.connectUnix(address.path)?
+        }
+    to.write("hello\n")?
+    // Until the server lets go of it.
+    _ = to.readAll()
+}
+
+fn serves(way: String, iterating: Bool): !net.NetError {
+    let listener =
+        match way {
+            "tcp" => net.listen("127.0.0.1", 0)?
+            "tls" => net.listen("127.0.0.1", 0, tls: net.Tls.files("server.pem", "server.key"))?
+            _ => net.listenUnix("s")?
+        }
+    console.println("{listener.address()}")
+    _ = console.readLine()
+    let client = spawn says(way, listener.address())
+    let heard: String ! net.NetError = if iterating { ok(iterates(listener)) } else { accepts(listener) }
+    // The client waits no more, whatever was heard.
+    listener.close()
+    console.println(heard?)
+    _ = client.wait()
+}
+
+fn main(): !net.NetError {
+    let way = env.get("PROBE_WAY") ?? ""
+    serves(way, iterating: false)?
+    serves(way, iterating: true)?
+}
+"#;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("net-gone");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = KeyPair::generate().unwrap();
+    let certificate = CertificateParams::new(vec!["localhost".to_string()]).unwrap().self_signed(&key).unwrap();
+    std::fs::write(dir.join("server.pem"), certificate.pem()).unwrap();
+    std::fs::write(dir.join("server.key"), key.serialize_pem()).unwrap();
+    std::fs::write(dir.join("main.to"), program).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "main.to", "--output", "main"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for way in ["tcp", "tls", "unix"] {
+        let mut child = common::command(dir.join("main"))
+            .current_dir(&dir)
+            .env("PROBE_WAY", way)
+            .env("TONDO_RT_CHECK_LEAKS", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = || {
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+            line.trim_end().to_string()
+        };
+        let mut heard = Vec::new();
+        for _ in ["accept", "iteration"] {
+            let address = line();
+            // Several: a reset that has not arrived yet tests nothing.
+            for _ in 0..5 {
+                if way == "unix" {
+                    drop(std::os::unix::net::UnixStream::connect(dir.join("s")));
+                } else if let Ok(client) = std::net::TcpStream::connect(&address) {
+                    // Closed with no time to linger, it resets.
+                    let now = libc::linger { l_onoff: 1, l_linger: 0 };
+                    let size = std::mem::size_of_val(&now) as libc::socklen_t;
+                    let set = unsafe {
+                        libc::setsockopt(
+                            client.as_raw_fd(),
+                            libc::SOL_SOCKET,
+                            libc::SO_LINGER,
+                            (&raw const now).cast(),
+                            size,
+                        )
+                    };
+                    assert_eq!(set, 0);
+                }
+            }
+            let _ = input.write_all(b"go\n");
+            heard.push(line());
+        }
+        let ended = common::ended(child, "the server");
+        let stderr = String::from_utf8_lossy(&ended.stderr);
+        assert_eq!(heard, ["hello", "hello"], "{way}: {stderr}");
+        assert!(ended.status.success(), "{way}: {stderr}");
+    }
+}

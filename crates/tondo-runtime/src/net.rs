@@ -859,21 +859,20 @@ impl Connection {
     }
 }
 
-/// A connection over a TCP socket.
-fn tcp(socket: Registered<mio::net::TcpStream>) -> Result<Connection, Failure> {
-    use std::os::fd::AsRawFd;
-    let _ = socket.io().set_nodelay(true);
-    let (local, remote) = (socket.io().local_addr()?, socket.io().peer_addr()?);
-    let fd = socket.io().as_raw_fd();
-    let mut connection = link(socket, local.into(), remote.into());
-    connection.socket = Some(fd);
-    Ok(connection)
+/// The addresses of a connection this program opened, its own and the other
+/// side's. One it accepted knows them without asking (`Accepted`).
+fn ends_of(socket: &mio::net::TcpStream) -> Result<(Endpoint, Endpoint), Failure> {
+    Ok((socket.local_addr()?.into(), socket.peer_addr()?.into()))
 }
 
-/// A connection over a Unix socket.
-fn unix(socket: Registered<mio::net::UnixStream>) -> Result<Connection, Failure> {
-    let (local, remote) = (socket.io().local_addr()?, socket.io().peer_addr()?);
-    Ok(link(socket, local.into(), remote.into()))
+/// A connection over a TCP socket.
+fn tcp(socket: Registered<mio::net::TcpStream>, (local, remote): (Endpoint, Endpoint)) -> Connection {
+    use std::os::fd::AsRawFd;
+    let _ = socket.io().set_nodelay(true);
+    let fd = socket.io().as_raw_fd();
+    let mut connection = link(socket, local, remote);
+    connection.socket = Some(fd);
+    connection
 }
 
 /// A connection over a socket the task reads and writes itself.
@@ -892,11 +891,10 @@ fn link<S: Wire>(socket: Registered<S>, local: Endpoint, remote: Endpoint) -> Co
 }
 
 /// A connection over TLS, from its handshake on.
-fn secured(secure: Arc<Secure>) -> Result<Connection, Failure> {
-    let (local, remote) = (secure.socket.io().local_addr()?, secure.socket.io().peer_addr()?);
+fn secured(secure: Arc<Secure>, (local, remote): (Endpoint, Endpoint)) -> Connection {
     let reader = SecureIn { secure: secure.clone(), waiting: None };
     let writer = SecureOut { secure, waiting: None };
-    Ok(Connection::new(Box::new(reader), Box::new(writer), local.into(), remote.into()))
+    Connection::new(Box::new(reader), Box::new(writer), local, remote)
 }
 
 /// Connects to each address of `host` in turn, until one answers.
@@ -970,7 +968,8 @@ async fn client(
     });
     secure.shaken(&shaken);
     shaken?;
-    secured(secure)
+    let ends = ends_of(secure.socket.io())?;
+    Ok(secured(secure, ends))
 }
 
 /// `connect` and `connectTls` (`tls` 1): a connection, or why there is
@@ -994,8 +993,12 @@ pub unsafe extern "C" fn tondo_rt_net_connect(
             _ => Some(verifier(&host, &text(trust), &text(cert), &text(key), minimum)?),
         };
         waited(within(deadline, async move {
-            let Some((config, name)) = verify else { return tcp(open(&host, port, connect).await?) };
-            client(open(&host, port, connect).await?, config, name).await
+            let socket = open(&host, port, connect).await?;
+            let Some((config, name)) = verify else {
+                let ends = ends_of(socket.io())?;
+                return Ok(tcp(socket, ends));
+            };
+            client(socket, config, name).await
         }))
     });
     native::new(Net::from(connected.map(Net::Connection)))
@@ -1066,7 +1069,10 @@ pub unsafe extern "C" fn tondo_rt_net_connect_unix(path: *const Str, timeout_ms:
                 connected => connected,
             });
             match connected {
-                Ok(_) => return unix(socket),
+                Ok(remote) => {
+                    let local = socket.io().local_addr()?.into();
+                    return Ok(link(socket, local, remote.into()));
+                }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error.into()),
             }
@@ -1293,17 +1299,35 @@ enum Acceptor {
     Unix(Arc<Registered<mio::net::UnixListener>>),
 }
 
-/// A connection accepted, before it is a `Connection`.
+/// A connection accepted, before it is a `Connection`, and who it is from, as
+/// `accept` said: asked of its socket, a client that has gone since has no
+/// address, and the listener would answer for it with a failure.
 enum Accepted {
-    Tcp(mio::net::TcpStream),
-    Unix(mio::net::UnixStream),
+    Tcp(mio::net::TcpStream, SocketAddr),
+    Unix(mio::net::UnixStream, std::os::unix::net::SocketAddr),
+}
+
+/// Whether `accept` failed for a client that went before it was accepted, and
+/// not for the listener, whose next connection may wait already. For one that
+/// was reset, macOS gives a socket with no address, which mio, and not the
+/// system, calls an input that is not valid.
+pub(super) fn gone(error: &std::io::Error) -> bool {
+    match error.kind() {
+        ErrorKind::ConnectionAborted => true,
+        ErrorKind::InvalidInput => error.raw_os_error().is_none(),
+        _ => false,
+    }
 }
 
 impl Acceptor {
     fn accept(&self) -> std::io::Result<Accepted> {
         match self {
-            Acceptor::Tcp(socket) => socket.attempt(Direction::Read, |l| l.accept()).map(|(s, _)| Accepted::Tcp(s)),
-            Acceptor::Unix(socket) => socket.attempt(Direction::Read, |l| l.accept()).map(|(s, _)| Accepted::Unix(s)),
+            Acceptor::Tcp(socket) => {
+                socket.attempt(Direction::Read, |l| l.accept()).map(|(s, from)| Accepted::Tcp(s, from))
+            }
+            Acceptor::Unix(socket) => {
+                socket.attempt(Direction::Read, |l| l.accept()).map(|(s, from)| Accepted::Unix(s, from))
+            }
         }
     }
 
@@ -1433,22 +1457,31 @@ pub unsafe extern "C" fn tondo_rt_net_accept(
                     _ = socket.ready() => {}
                     _ = closing.changed() => {}
                 },
+                Err(error) if gone(&error) => {}
                 Err(error) if keep == 0 => return Err(error.into()),
-                // Out of descriptors, or a connection reset before it was
-                // accepted: the next one may work.
+                // Out of descriptors: the next one may work.
                 Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
             }
         }
     }));
+    // Its own address is the listener's when the socket says none, as macOS's
+    // once the other side has gone. What became of it is for its first read or
+    // write to say.
     let opened = accepted.and_then(|accepted| {
-        let stream = match accepted {
-            Accepted::Unix(stream) => return unix(Registered::new(stream)?).map(Net::Connection),
-            Accepted::Tcp(stream) => stream,
+        let (stream, ends) = match accepted {
+            Accepted::Unix(stream, from) => {
+                let local = stream.local_addr().map_or_else(|_| listener.local.clone(), Endpoint::from);
+                return Ok(Net::Connection(link(Registered::new(stream)?, local, from.into())));
+            }
+            Accepted::Tcp(stream, from) => {
+                let local = stream.local_addr().map_or_else(|_| listener.local.clone(), Endpoint::from);
+                (stream, (local, from.into()))
+            }
         };
-        let Some(config) = config else { return tcp(Registered::new(stream)?).map(Net::Connection) };
+        let Some(config) = config else { return Ok(Net::Connection(tcp(Registered::new(stream)?, ends))) };
         let tls = rustls::ServerConnection::new(config).map_err(|error| failure(TLS, error.to_string()))?;
         let secure = Secure::new(Registered::new(stream)?, tls.into());
-        let connection = secured(secure.clone())?;
+        let connection = secured(secure.clone(), ends);
         // The handshake happens on its own, at the workers' turns, so a
         // slow client does not hold up the next one; its failure is the
         // first read's and write's.
