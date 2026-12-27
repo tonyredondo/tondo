@@ -756,6 +756,11 @@ fn main() {
 /// Once the stop is given up, and before that worker goes on, a dump says so
 /// of both: the task is ready, in no queue, and the worker names no task and
 /// is not free. It is held there (`stalls::Point::Gate`) as the dump looks.
+///
+/// The hold is of the first thread to be there, which may be another: `main`
+/// itself, back from its sleep as the stop began, which waits for its end with
+/// its task running; or the worker that takes `spin`, before anything keeps a
+/// stop from ending whole. The program is started again then, up to twenty times.
 #[test]
 fn a_worker_that_has_not_run_its_task_names_none() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-gate");
@@ -766,43 +771,50 @@ fn a_worker_that_has_not_run_its_task_names_none() {
     let built =
         common::command(tondo).args(["build", "passing.to", "--output", "passing"]).current_dir(&dir).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let child = common::command(dir.join("passing"))
-        .env("TONDO_DIAGNOSTICS", "1")
-        .env("TONDO_CHECK_SCHEDULER", "1")
-        .env("TONDO_RT_STALLS_HOLD", "gate 1")
-        .env("TONDO_RT_STALLS_NOTE", &dir)
-        .env("TONDO_WORKERS", "2")
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut child = common::Started::new(child);
-    let mut line = String::new();
-    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.as_mut().unwrap()), &mut line).unwrap();
-    assert_eq!(line, "started\n");
-    let pid = child.id().to_string();
-    let dump = || -> serde_json::Value {
-        let file = dir.join("passing.dump.json");
-        let asked = common::command(tondo).args(["dump", &pid, "--output"]).arg(&file).output().unwrap();
-        assert!(asked.status.success(), "{}", String::from_utf8_lossy(&asked.stderr));
-        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
-    };
-    // The stop of a dump is what a worker with `main` in hand waits for.
-    common::until("a worker held at the end of a stop", || {
-        dump();
-        dir.join("gate").exists().then_some(())
+    let gate = dir.join("gate");
+    let mut seen = Vec::new();
+    let held = (0..20).find_map(|_| {
+        let _ = std::fs::remove_file(&gate);
+        let child = common::command(dir.join("passing"))
+            .env("TONDO_DIAGNOSTICS", "1")
+            .env("TONDO_CHECK_SCHEDULER", "1")
+            .env("TONDO_RT_STALLS_HOLD", "gate 1")
+            .env("TONDO_RT_STALLS_NOTE", &dir)
+            .env("TONDO_WORKERS", "2")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut child = common::Started::new(child);
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.as_mut().unwrap()), &mut line).unwrap();
+        assert_eq!(line, "started\n");
+        let pid = child.id().to_string();
+        let dump = || -> serde_json::Value {
+            let file = dir.join("passing.dump.json");
+            let asked = common::command(tondo).args(["dump", &pid, "--output"]).arg(&file).output().unwrap();
+            assert!(asked.status.success(), "{}", String::from_utf8_lossy(&asked.stderr));
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+        };
+        // The stop of a dump is what a worker with `main` in hand waits for.
+        common::until("a thread held at the end of a stop", || {
+            dump();
+            gate.exists().then_some(())
+        });
+        let dump = dump();
+        let main = dump["tasks"].as_array().unwrap().iter().find(|task| task["main"] == true).unwrap();
+        let in_hand = main["state"] == "ready" && main["ready"].is_null();
+        seen.push(format!("stopped {}, main {main}, {}", dump["stopped"], dump["scheduler"]["workers"]));
+        (dump["stopped"] == false && in_hand).then_some((child, dump))
     });
-    let dump = dump();
-    assert_eq!(dump["stopped"], false, "{dump}");
+    let (_child, dump) = held.unwrap_or_else(|| panic!("no worker was held with `main` in hand:\n{}", seen.join("\n")));
     let tasks = dump["tasks"].as_array().unwrap();
-    let main = tasks.iter().find(|task| task["main"] == true).unwrap();
-    assert!(main["state"] == "ready" && main["ready"].is_null(), "{main}");
     let workers = dump["scheduler"]["workers"].as_array().unwrap();
     for worker in workers.iter().filter(|worker| worker["task"].is_number()) {
         let task = tasks.iter().find(|task| task["id"] == worker["task"]).unwrap();
         assert_eq!(task["state"], "runs", "{worker} {task}");
     }
     assert!(workers.iter().any(|worker| worker["task"].is_null() && worker["free"] == false), "{workers:?}");
-    assert!(dir.join("gate").exists(), "the hold ended before the dump did");
+    assert!(gate.exists(), "the hold ended before the dump did");
 }
 
 /// A task inside a function of C is where it called it in a program that no
