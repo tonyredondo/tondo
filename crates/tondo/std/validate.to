@@ -242,7 +242,10 @@ fn violationsOf(value: __reflect.Value, info: __reflect.TypeInfo, at: String): A
         found.extend(violationsOf(part, part.typeInfo(), under(at, step)))
     }
     // The type's own rules, `Rules`, under the value's path.
-    if info.kind() == __reflect.TypeKind.Record or info.kind() == __reflect.TypeKind.Newtype {
+    // What reflection carries whole, as a `Box[(Int, Int)]`, has there those of its
+    // fields too.
+    if info.kind() in
+        [__reflect.TypeKind.Record, __reflect.TypeKind.Newtype, __reflect.TypeKind.Opaque] {
         for (path, message) in value.brokenRules() {
             found.push(Violation { path: under(at, path), message })
         }

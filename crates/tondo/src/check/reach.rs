@@ -203,6 +203,12 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            hir::ExprKind::Reflect(hir::ReflectOp::Broken, ty, _) => {
+                let reflect = *self.trait_names.get("reflect.Reflect").expect("a trait of the library");
+                let methods = &self.traits[reflect.0 as usize].methods;
+                let rules = methods.iter().position(|m| m.name == crate::mono::RULES).expect("a method of `Reflect`");
+                self.reach_method(reflect, rules as u32, *ty, reach);
+            }
             hir::ExprKind::ArrayOp(hir::ArrayOp::Join, operands) => self.reach_display(operands[0].ty, reach),
             _ => {}
         }

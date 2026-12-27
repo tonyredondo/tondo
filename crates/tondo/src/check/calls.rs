@@ -187,7 +187,7 @@ impl<'a> Checker<'a> {
             return described;
         }
         // What the reflection of a generic type leaves out (`ReflectOp`).
-        if let ([op @ ("__callable" | "__uncallable" | "__displayed")], [ty], [first, second]) =
+        if let ([op @ ("__callable" | "__uncallable" | "__displayed" | "__implemented")], [ty], [first, second]) =
             (names.as_slice(), type_args, args)
             && self.sources.file_of(span.start).derived()
         {
@@ -198,18 +198,23 @@ impl<'a> Checker<'a> {
             let op = match *op {
                 "__callable" => hir::ReflectOp::Callable,
                 "__uncallable" => hir::ReflectOp::Uncallable,
+                "__implemented" => hir::ReflectOp::Implemented,
                 _ => hir::ReflectOp::Displayed,
-            };
-            let mut values = match op {
-                hir::ReflectOp::Displayed => vec![self.expr(cx, &first.value, None)],
-                _ => match self.reflected_call(ty, first) {
-                    Some(called) => called,
-                    None => return Self::error_expr(span),
-                },
             };
             // One inside what another leaves out is left out with it.
             let outer = self.left_out;
             self.left_out |= op != hir::ReflectOp::Displayed;
+            let mut values = match op {
+                hir::ReflectOp::Displayed | hir::ReflectOp::Implemented => vec![self.expr(cx, &first.value, None)],
+                _ => match self.reflected_call(ty, first) {
+                    Some(called) => called,
+                    None => {
+                        self.left_out = outer;
+                        return Self::error_expr(span);
+                    }
+                },
+            };
+            let expected = if op == hir::ReflectOp::Implemented { Some(values[0].ty) } else { expected };
             let second = self.expr(cx, &second.value, expected);
             self.left_out = outer;
             let result = second.ty;
@@ -2834,18 +2839,24 @@ impl<'a> Checker<'a> {
                     };
                     return Self::mk(hir::ExprKind::ArrayOp(op, vec![values]), ty, span);
                 }
-                if module == StdModule::InternalReflect && matches!(*member, "box" | "describe" | "unseen" | "part") {
+                if module == StdModule::InternalReflect
+                    && matches!(*member, "box" | "describe" | "unseen" | "part" | "broken")
+                {
                     let [arg] = args else {
                         return self.arity_error(span, 1, args.len());
                     };
                     let value = self.expr(cx, &arg.value, None);
-                    let own = |name: &str| match self.type_names.get(name) {
+                    let own = |this: &Self, name: &str| match this.type_names.get(name) {
                         Some(&TypeName::Nominal(ty)) => ty,
                         _ => unreachable!("`{name}` is `std.reflect`'s, which alone calls this"),
                     };
                     let (op, result) = match *member {
-                        "unseen" => (hir::ReflectOp::Unseen, own("reflect.Unseen")),
-                        "part" => (hir::ReflectOp::Part, own("reflect.Value")),
+                        "unseen" => (hir::ReflectOp::Unseen, own(self, "reflect.Unseen")),
+                        "part" => (hir::ReflectOp::Part, own(self, "reflect.Value")),
+                        "broken" => {
+                            let rule = self.types.intern(TyKind::Tuple(vec![Ty::STRING, Ty::STRING]));
+                            (hir::ReflectOp::Broken, self.types.intern(TyKind::Array(rule)))
+                        }
                         "box" => (hir::ReflectOp::Box, self.types.handle(Handle::ReflectBox, Ty::UNIT)),
                         _ => (hir::ReflectOp::Describe, Ty::STRING),
                     };

@@ -349,6 +349,7 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|i| hir::ImplInfo {
                 intrinsic: i.intrinsic,
+                derived: !i.intrinsic && self.sources.file_of(i.span.start).derived(),
                 trait_id: i.trait_id,
                 trait_args: i.trait_args.clone(),
                 target: i.target,

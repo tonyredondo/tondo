@@ -134,8 +134,13 @@ pub(super) fn after_imports(paths: &[String]) -> String {
 /// lack it (`ReflectOp::Callable`).
 fn each_asked(block: &hir::Block, f: &mut impl FnMut(&hir::Expr)) {
     expr_until(block, &mut |e| {
-        let asked =
-            !matches!(e.kind, hir::ExprKind::Reflect(hir::ReflectOp::Callable | hir::ReflectOp::Uncallable, ..));
+        let asked = !matches!(
+            e.kind,
+            hir::ExprKind::Reflect(
+                hir::ReflectOp::Callable | hir::ReflectOp::Uncallable | hir::ReflectOp::Implemented,
+                ..
+            )
+        );
         if asked {
             f(e);
         }

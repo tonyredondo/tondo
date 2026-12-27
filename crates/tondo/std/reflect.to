@@ -347,7 +347,7 @@ fn carried[T](box: reflectNative.Box, op: Op): Reply ! ReflectError {
         Op.Entries => Reply.Pairs(none)
         Op.Variant => Reply.Text(none)
         Op.Underlying => Reply.Values(none)
-        Op.Rules => Reply.Broken([])
+        Op.Rules => Reply.Broken(reflectNative.broken(reflectNative.unbox[T](box)))
         Op.Unseen => Reply.One(asItIs(reflectNative.unseen(reflectNative.unbox[T](box))))
         Op.Get(part) => fail ReflectError.noField(name, part, [])
         Op.Set(part, _) => fail ReflectError.noField(name, part, [])

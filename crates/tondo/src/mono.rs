@@ -267,6 +267,9 @@ pub(crate) const UNSEEN: [&str; 10] = [
     "reflect.unseenParts",
 ];
 
+/// The method of `Reflect` that `ReflectOp::Broken` calls.
+pub(crate) const RULES: &str = "reflectRules";
+
 /// The trait whose method interpolation uses (see the checker).
 const DISPLAY: TraitId = TraitId(0);
 
@@ -737,7 +740,17 @@ impl<'a> Mono<'a> {
             }
             *op = ReflectOp::Describe;
         }
-        if let ExprKind::Reflect(op @ (ReflectOp::Unseen | ReflectOp::Part), ty, values) = &mut e.kind {
+        if let ExprKind::Reflect(ReflectOp::Implemented, ty, values) = &mut e.kind {
+            let ty = self.ty(*ty, map);
+            let other = values.pop().expect("two values");
+            let call = values.pop().expect("two values");
+            let ExprKind::Call(Callee::Trait(trait_id, _), ..) = call.kind else { unreachable!("a trait's method") };
+            *e = if self.implements(trait_id, ty, &[], &mut HashSet::new()) { call } else { other };
+            return self.expr(e, map);
+        }
+        if let ExprKind::Reflect(op @ (ReflectOp::Unseen | ReflectOp::Part | ReflectOp::Broken), ty, values) =
+            &mut e.kind
+        {
             let (op, ty) = (*op, self.ty(*ty, map));
             let mut values = std::mem::take(values);
             self.exprs(&mut values, map);
@@ -745,6 +758,7 @@ impl<'a> Mono<'a> {
             let last = values.pop().expect("a value");
             *e = match op {
                 ReflectOp::Part => self.part(last, ty, e.ty),
+                ReflectOp::Broken => self.broken(last, ty, e.ty),
                 _ => self.unseen(last, ty, e.ty),
             };
             return;
@@ -1040,6 +1054,30 @@ impl<'a> Mono<'a> {
         self.helper(name, vec![ty], vec![value], result)
     }
 
+    /// The rules that `value` breaks, which no `Reflect` of its type tells.
+    fn broken(&mut self, value: Expr, ty: Ty, result: Ty) -> Expr {
+        let span = value.span;
+        let at = self.traits[self.reflect().0 as usize].methods.iter().position(|m| m == RULES).expect("a method");
+        let asked = self.unreflected(ty).and_then(|(found, map)| {
+            let types: Vec<Ty> = found.generics.iter().map(|g| map[g]).collect();
+            found.methods[at].map(|id| (id, types))
+        });
+        let kind = match asked.filter(|(id, types)| self.untaken(*id, types).is_none()) {
+            Some((id, types)) => ExprKind::Call(Callee::Fn(self.direct(id, types)), Vec::new(), vec![value]),
+            None => ExprKind::Array(Vec::new()),
+        };
+        Expr { kind, ty: result, span }
+    }
+
+    /// The `Reflect` derived for a generic type, where `ty` lacks it for the
+    /// types given to it alone.
+    fn unreflected(&mut self, ty: Ty) -> Option<(&'a ImplInfo, HashMap<Ty, Ty>)> {
+        let reflect = self.reflect();
+        let lacks =
+            matches!(self.types.kind(ty), TyKind::Adt(_)) && !self.implements(reflect, ty, &[], &mut HashSet::new());
+        self.implementation(reflect, ty, &[]).filter(|(found, _)| lacks && found.derived)
+    }
+
     fn reflect(&self) -> TraitId {
         TraitId(self.traits.iter().position(|t| t.name == "reflect.Reflect").expect("a trait of the library") as u32)
     }
@@ -1057,6 +1095,7 @@ impl<'a> Mono<'a> {
             let method = this.traits[reflect.0 as usize].methods.iter().position(|m| m == name).expect("a method");
             reflects && this.implementation(reflect, ty, &[]).is_some_and(|(found, _)| found.methods[method].is_some())
         };
+        let lacks = self.unreflected(ty).is_some();
         let kind = self.types.kind(ty).clone();
         let adt = match &kind {
             TyKind::Adt(id) => Some(self.types.adt(*id).kind.clone()),
@@ -1084,22 +1123,27 @@ impl<'a> Mono<'a> {
                 fields = types.iter().enumerate().map(|(at, &t)| (at as u32, format!("[{at}]"), t)).collect();
             }
             (TyKind::Union(members), _) => {
-                variants = members.iter().map(|&m| (self.types.display(m), vec![m])).collect();
+                variants = members.iter().map(|&m| (self.types.display(m), vec![(String::new(), m)])).collect();
             }
             // What a type that is not `Equatable` keeps from its own `Reflect`,
-            // as a handle, is nobody's to compare.
+            // as a handle, is nobody's to compare. One that lacks the derived
+            // one keeps nothing.
             (_, Some(AdtKind::Record(declared))) => {
                 let given = gives(self, "reflectFields");
-                if given || self.types.is_equatable(ty) {
+                if given || lacks || self.types.is_equatable(ty) {
                     let left = declared.iter().enumerate().filter(|(_, f)| !given || f.private);
                     fields = left.map(|(at, f)| (at as u32, f.name.clone(), f.ty)).collect();
                 }
             }
-            (_, Some(AdtKind::Newtype(inner))) if !gives(self, "reflectUnderlying") && self.types.is_equatable(ty) => {
+            (_, Some(AdtKind::Newtype(inner)))
+                if !gives(self, "reflectUnderlying") && (lacks || self.types.is_equatable(ty)) =>
+            {
                 fields = vec![(0, String::new(), *inner)];
             }
-            (_, Some(AdtKind::Enum(declared))) if !gives(self, "reflectVariant") && self.types.is_equatable(ty) => {
-                variants = declared.iter().map(|v| (v.name.clone(), v.payload.types())).collect();
+            (_, Some(AdtKind::Enum(declared)))
+                if !gives(self, "reflectVariant") && (lacks || self.types.is_equatable(ty)) =>
+            {
+                variants = declared.iter().map(|v| (v.name.clone(), v.payload.steps())).collect();
             }
             _ => {}
         }
@@ -1135,11 +1179,11 @@ impl<'a> Mono<'a> {
             let mut arms = Vec::new();
             for (at, (name, types)) in variants.into_iter().enumerate() {
                 let (mut patterns, mut steps, mut held) = (Vec::new(), Vec::new(), Vec::new());
-                for ty in types {
+                for (step, ty) in types {
                     let local = LocalId(locals.len() as u32);
                     locals.push(Local { name: "part".into(), ty, mutable: false, lent: false, span });
                     patterns.push(Pattern { kind: PatKind::Binding(local), ty, span });
-                    steps.push(String::new());
+                    steps.push(step);
                     held.push(self.part(mk(ExprKind::Local(local), ty), ty, part));
                 }
                 arms.push(Arm {

@@ -692,8 +692,10 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     ReflectOp::Callable
                     | ReflectOp::Uncallable
                     | ReflectOp::Displayed
+                    | ReflectOp::Implemented
                     | ReflectOp::Unseen
-                    | ReflectOp::Part => {
+                    | ReflectOp::Part
+                    | ReflectOp::Broken => {
                         unreachable!("only before monomorphization")
                     }
                     ReflectOp::Capabilities => {

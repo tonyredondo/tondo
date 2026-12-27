@@ -650,7 +650,10 @@ fn main() {
   arguments of an MCP tool: no value read from outside breaks them, and
   `request.json[T]()` answers `422` with each. `validate.check(value)`
   checks a value the program made, with all that it holds: a `priv` field
-  too, and a tuple's part under `t[0]`.
+  too, and a tuple's part under `t[0]`. It does not see what a `Mutex` or a
+  channel holds, nor what a `Ref` of what is not `Copy` refers to; and of a
+  type that writes its own `reflect.Reflect` it asks only what that gives in
+  `reflectRules`.
 - Whether a field is required is its type, `T` or `T?`, and a closed set of
   values is an enum; a rule on a field it does not fit is `E1908`.
 - Rules the fields' annotations cannot say, between fields or on each

@@ -1324,10 +1324,11 @@ impl Generator<'_> {
                             self.target(),
                             self.fields(fields, "            ")
                         ));
-                        out.push_str(&format!(
-                            "        let __violations = __rules.found([\n{checks}        ]){}\n",
-                            self.own_rules()
-                        ));
+                        let own = match self.ruled {
+                            true => format!(".concat({}.Rules.violations(__value))", self.validating()),
+                            false => String::new(),
+                        };
+                        out.push_str(&format!("        let __violations = __rules.found([\n{checks}        ]){own}\n"));
                         out.push_str("        if not __violations.isEmpty() {\n            fail __input.invalid(__violations)\n        }\n");
                         out.push_str("        __value\n");
                     }
@@ -1338,7 +1339,7 @@ impl Generator<'_> {
                         self.target(),
                         self.text(inner)
                     ));
-                    out.push_str(&format!("        let __violations = __rules.found([]){}\n", self.own_rules()));
+                    out.push_str(&format!("        let __violations = {}\n", self.own_rules(item, "__value")));
                     out.push_str("        if not __violations.isEmpty() {\n            fail __input.invalid(__violations)\n        }\n");
                     out.push_str("        __value\n");
                 }
@@ -1526,26 +1527,82 @@ impl Generator<'_> {
         }
         out.push_str(&self.reflect_methods(methods));
         out.push_str(&self.reflect_description(item, methods));
-        // Its own rules, which `validate.check` reads, after those of the
-        // fields it does not see.
-        let hidden = match item {
-            ast::Item::Type(ast::TypeDecl { body: ast::TypeBody::Record(fields), .. }) => {
-                self.rules(fields.iter().filter(|f| f.private), "self.", "            ")
+        // The rules `validate.check` reads here: of the fields it does not see
+        // and the type's own.
+        let mut broken = Vec::new();
+        if let ast::Item::Type(ast::TypeDecl { body: ast::TypeBody::Record(fields), .. }) = item {
+            let hidden = self.rules(fields.iter().filter(|f| f.private), "self.", "            ");
+            if !hidden.is_empty() {
+                broken.push(format!("__rules.found([\n{hidden}        ])"));
             }
-            _ => String::new(),
-        };
-        if self.ruled || !hidden.is_empty() {
-            let own = if self.ruled { format!("{}.Rules.violations(self)", self.validating()) } else { "[]".into() };
-            let broken = match hidden.is_empty() {
-                true => own,
-                false => format!("__rules.found([\n{hidden}        ]).concat({own})"),
-            };
+        }
+        broken.extend(self.rules_unreflected(item));
+        if self.ruled {
+            broken.push(self.own_rules(item, "self"));
+        }
+        if let Some((first, rest)) = broken.split_first() {
+            let rest: String = rest.iter().map(|more| format!(".concat({more})")).collect();
             out.push_str(&format!(
-                "    fn reflectRules(self): Array[(String, String)] {{\n        {broken}.map((__v) {{ (__v.path, __v.message) }})\n    }}\n\n",
+                "    fn reflectRules(self): Array[(String, String)] {{\n        {first}{rest}.map((__v) {{ (__v.path, __v.message) }})\n    }}\n\n",
             ));
         }
         out.push_str("}\n\n");
         out
+    }
+
+    /// The rules of the fields that the reflection of a generic type describes,
+    /// asked only of one given a type that has none, as a tuple: a `Value`
+    /// carries it as it is, and describes nothing of it.
+    fn rules_unreflected(&self, item: &ast::Item) -> Option<String> {
+        if self.declared.generics.is_empty() {
+            return None;
+        }
+        let asked = match item {
+            ast::Item::Type(ast::TypeDecl { body: ast::TypeBody::Record(fields), .. }) => {
+                let checks = self.rules(fields.iter().filter(|f| !f.private), "self.", "            ");
+                (!checks.is_empty()).then(|| format!("__rules.found([\n{checks}        ])"))?
+            }
+            ast::Item::Enum(e) => {
+                let held = e.variants.iter().flat_map(|v| payload_types(&v.payload));
+                let lent = if held.into_iter().all(|ty| (self.copies)(ty)) { "" } else { "ref " };
+                let mut arms = Vec::new();
+                for variant in &e.variants {
+                    let ast::VariantPayload::Record(fields) = &variant.payload else { continue };
+                    let checks = self.rules(fields, "__field_", "                ");
+                    if !checks.is_empty() {
+                        let bound: Vec<String> =
+                            fields.iter().map(|f| format!("{0}: {lent}__field_{0}", f.name.name)).collect();
+                        arms.push(format!(
+                            "            {}.{} {{ {} }} => __rules.found([\n{checks}            ])\n",
+                            self.declared.name,
+                            variant.name.name,
+                            bound.join(", ")
+                        ));
+                    }
+                }
+                if arms.is_empty() {
+                    return None;
+                }
+                if arms.len() < e.variants.len() {
+                    arms.push("            _ => []\n".into());
+                }
+                format!("match self {{\n{}        }}", arms.concat())
+            }
+            _ => return None,
+        };
+        Some(self.if_reflecting("__uncallable", &asked))
+    }
+
+    /// `rules`, or none, by whether the types given to a generic type have a
+    /// `Reflect`: with `__callable`, where they do; with `__uncallable`, where
+    /// they do not. The arm goes with its guard, but the checker reads it as
+    /// any other code.
+    fn if_reflecting(&self, which: &str, rules: &str) -> String {
+        format!(
+            "(match true {{ _ if {which}[{}]({}.valueOf, true) => {rules}, _ => __rules.found([]) }})",
+            self.target(),
+            self.alias
+        )
     }
 
     /// The value `made` from `__value` by reflection, which keeps the type's
@@ -1581,9 +1638,19 @@ impl Generator<'_> {
         })
     }
 
-    /// The type's own rules after its fields', `validate.Rules`.
-    fn own_rules(&self) -> String {
-        if self.ruled { format!(".concat({}.Rules.violations(__value))", self.validating()) } else { String::new() }
+    /// What `value` breaks of its type's own rules, `validate.Rules`: the one
+    /// place that decides whom they are asked of. An `impl` for some of a
+    /// generic type alone, as `Box[Int]` or by a bound, is asked of those of a
+    /// record or a newtype, and the others have none. Of an enum, whose rules
+    /// neither `Decode` nor `validate.check` asks (`docs/pending.md`), such an
+    /// `impl` stays refused: the call is checked for every `T` that reflects.
+    fn own_rules(&self, item: &ast::Item, value: &str) -> String {
+        let broken = format!("{}.Rules.violations({value})", self.validating());
+        match item {
+            _ if self.declared.generics.is_empty() => broken,
+            ast::Item::Enum(_) => self.if_reflecting("__callable", &broken),
+            _ => format!("__implemented[{}]({broken}, [])", self.target()),
+        }
     }
 
     /// The alias of `std.validate` in the type's file, or the one its

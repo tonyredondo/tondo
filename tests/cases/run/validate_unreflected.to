@@ -1,0 +1,163 @@
+// `validate.check` asks its rules of a generic type also when what it is given
+// has no `Reflect`, as a tuple, a union or a function: reflection carries the
+// value as it is, and it has those of its fields' annotations, of its variants',
+// of what it holds and its own, as `json.decode` asks them of what it reads.
+import std.console
+import std.json
+import std.reflect
+import std.validate
+
+pub type Point = {
+    @validate.Min(1)
+    x: Int
+}
+
+pub type Box[T] = {
+    value: T
+    @validate.Length(max: 1)
+    name: String = ""
+    @validate.Min(1)
+    priv count: Int = 1
+    point: Point = Point { x: 1 }
+}
+
+impl[T] validate.Rules for Box[T] {
+    fn violations(self): Array[validate.Violation] {
+        if self.name == "bad" {
+            [validate.Violation { path: "name", message: "must not be bad" }]
+        } else {
+            []
+        }
+    }
+}
+
+pub enum Either[T] {
+    Nothing
+    One(T, Point)
+    Named {
+        value: T
+        @validate.Length(min: 2)
+        name: String?
+        point: Point
+    }
+}
+
+/// An `impl` that asks of `T` what a tuple lacks.
+pub enum Shown[T] {
+    None
+    Held(T)
+}
+
+impl[T: reflect.Reflect] validate.Rules for Shown[T] {
+    fn violations(self): Array[validate.Violation] {
+        match self {
+            Shown.Held(value) => [
+                validate.Violation { path: value.reflectShow(false), message: "never" },
+            ]
+            Shown.None => []
+        }
+    }
+}
+
+pub type Seen[T] = {
+    value: T
+    act: (fn(): Int)?
+    @validate.Min(1)
+    size: Int
+}
+
+impl[T: reflect.Reflect] validate.Rules for Seen[T] {
+    fn violations(self): Array[validate.Violation] {
+        [validate.Violation { path: self.value.reflectShow(false), message: "must not be seen" }]
+    }
+}
+
+/// No rules of its own, and one of a field.
+pub type Tagged[T] = {
+    value: T
+    @validate.Email
+    mail: String
+}
+
+pub type Holder = {
+    number: Box[Int]? = none
+    pair: Box[(Int, Int)]? = none
+    union: Box[Int | String]? = none
+    maybe: Box[(Int, Int)?]? = none
+    function: Box[fn(): Int]? = none
+    many: Array[Box[(Int, Int)]] = []
+    twice: Box[Box[(Int, Point)]]? = none
+    either: Either[(Int, Int)]? = none
+    called: Either[fn(): Int]? = none
+    tagged: Tagged[(Int, Int)]? = none
+    held: Ref[Box[(Int, Int)]]? = none
+    shown: Shown[(Int, Int)]? = none
+    seen: Seen[(Int, Int)]? = none
+}
+
+fn told(what: String, value: Holder) {
+    match validate.check(value) {
+        ok(_) => console.println("{what}: valid")
+        err(invalid) => console.println("{what}: {invalid}")
+    }
+}
+
+fn bad[T](value: T): Box[T] {
+    Box { value, name: "bad", count: 0, point: Point { x: 0 } }
+}
+
+fn main() {
+    told("none", Holder {})
+    told(
+        "good",
+        Holder {
+            pair: Box { value: (1, 2) }
+            function: Box { value: () => 1 }
+            either: Either.Named { value: (1, 2), name: "ab", point: Point { x: 1 } }
+        },
+    )
+    told("number", Holder { number: bad(1) })
+    told("pair", Holder { pair: bad((1, 2)) })
+    told("union", Holder { union: bad[Int | String]("a") })
+    told("optional", Holder { maybe: bad[(Int, Int)?](none) })
+    told("function", Holder { function: bad[fn(): Int](() => 1) })
+    told("array", Holder { many: [Box { value: (1, 2) }, bad((1, 2))] })
+    told("twice", Holder { twice: Box { value: bad((1, Point { x: 0 })) } })
+    told("variant", Holder { either: Either.One((1, 2), Point { x: 0 }) })
+    let named = Either.Named { value: (1, 2), name: "a", point: Point { x: 0 } }
+    told("variant's fields", Holder { either: named })
+    told(
+        "variant of a function",
+        Holder { called: Either.Named { value: () => 1, name: "a", point: Point { x: 0 } } },
+    )
+    told("no rules of its own", Holder { tagged: Tagged { value: (1, 2), mail: "a" } })
+    told("ref", Holder { held: Ref(bad((1, 2))) })
+    // What the `impl` asks of a type, a tuple does not have: it has no rules.
+    told("an enum that has none", Holder { shown: Shown.Held((1, 2)) })
+    told("a record that has none", Holder { seen: Seen { value: (1, 2), act: none, size: 0 } })
+    let read: Box[(Int, Int)] ! json.JsonError = json.decode(
+        r"""{"value":[1,2],"name":"bad","count":0,"point":{"x":1}}""",
+    )
+    match read {
+        ok(_) => console.println("read")
+        err(error) => console.println("{error}")
+    }
+}
+
+// expect-stdout: none: valid
+// expect-stdout: good: valid
+// expect-stdout: number: number.name: must have at most 1 character; number.point.x: must be at least 1; number.count: must be at least 1; number.name: must not be bad
+// expect-stdout: pair: pair.point.x: must be at least 1; pair.count: must be at least 1; pair.name: must have at most 1 character; pair.name: must not be bad
+// expect-stdout: union: union.point.x: must be at least 1; union.count: must be at least 1; union.name: must have at most 1 character; union.name: must not be bad
+// expect-stdout: optional: maybe.point.x: must be at least 1; maybe.count: must be at least 1; maybe.name: must have at most 1 character; maybe.name: must not be bad
+// expect-stdout: function: function.point.x: must be at least 1; function.count: must be at least 1; function.name: must have at most 1 character; function.name: must not be bad
+// expect-stdout: array: many[1].point.x: must be at least 1; many[1].count: must be at least 1; many[1].name: must have at most 1 character; many[1].name: must not be bad
+// expect-stdout: twice: twice.value.value[1].x: must be at least 1; twice.value.point.x: must be at least 1; twice.value.count: must be at least 1; twice.value.name: must have at most 1 character; twice.value.name: must not be bad
+// expect-stdout: variant: either.x: must be at least 1
+// expect-stdout: variant's fields: either.point.x: must be at least 1; either.name: must have at least 2 characters
+// expect-stdout: variant of a function: called.point.x: must be at least 1; called.name: must have at least 2 characters
+// expect-stdout: no rules of its own: tagged.mail: must be an email address
+// expect-stdout: ref: held.point.x: must be at least 1; held.count: must be at least 1; held.name: must have at most 1 character; held.name: must not be bad
+// expect-stdout: an enum that has none: valid
+// expect-stdout: a record that has none: seen.size: must be at least 1
+// expect-stdout: name: must have at most 1 character; count: must be at least 1; name: must not be bad at $ (line 1, column 55)

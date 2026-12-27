@@ -574,6 +574,14 @@ impl Payload {
             Payload::Record(fields) => fields.iter().map(|f| f.ty).collect(),
         }
     }
+
+    /// Each part with the step a path takes to it, which only a field has.
+    pub fn steps(&self) -> Vec<(String, Ty)> {
+        match self {
+            Payload::Record(fields) => fields.iter().map(|f| (f.name.clone(), f.ty)).collect(),
+            payload => payload.types().into_iter().map(|ty| (String::new(), ty)).collect(),
+        }
+    }
 }
 
 #[derive(Clone)]
