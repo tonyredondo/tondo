@@ -902,6 +902,18 @@ pub(crate) fn keeps_the_output() -> bool {
     KEEPS_OUTPUT.load(Ordering::SeqCst)
 }
 
+/// Another thread ended the run and wrote its recording: this one goes no further. That
+/// one ends the process, unless this did already, in a handler of `exit`: then it
+/// ends here, as in `finishes`.
+fn stands_cut() -> ! {
+    if crate::tasks::exits_here() {
+        ends_already(SOON);
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
 impl Printing {
     fn begin(fd: i64) -> Printing {
         let _outside = Outside::enter();
@@ -909,9 +921,7 @@ impl Printing {
         if log.cut {
             drop(log);
             KEEPS_OUTPUT.fetch_or(fd == 1, Ordering::SeqCst);
-            loop {
-                std::thread::park();
-            }
+            stands_cut();
         }
         // One without the baton, as C's own while the program calls it, is
         // recorded once its thread has it, and whoever has it may keep it.
@@ -1255,5 +1265,25 @@ mod tests {
             std::thread::yield_now();
         }
         crate::console::flush_by_parts();
+    }
+
+    /// A recorded run whose end another thread wrote while a handler of `exit` ran
+    /// ends though the handler writes then: nothing else would end it.
+    #[test]
+    fn a_handler_of_exit_that_writes_after_the_end_of_the_run_ends_it() {
+        extern "C" fn writes(_: *mut u8) {
+            END_STATUS.store(9, Ordering::Relaxed);
+            log().cut = true;
+            Printing::begin(2);
+        }
+        let read = |status: std::process::ExitStatus, out: &str, err: &str| {
+            assert_eq!(status.code(), Some(9), "{status}: {out}{err}");
+        };
+        let path = "replay::tests::a_handler_of_exit_that_writes_after_the_end_of_the_run_ends_it";
+        if !crate::alone_in_process(path, read) {
+            return;
+        }
+        crate::at_exit(writes);
+        crate::tasks::leave(0, crate::tasks::Leaves::Ended)
     }
 }

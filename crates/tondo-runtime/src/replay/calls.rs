@@ -2650,9 +2650,7 @@ fn becomes(id: u32, name: &str, real: impl FnOnce() -> c_int) -> c_int {
             if log.cut {
                 // The run ends here, by another thread, which has said so.
                 drop(log);
-                loop {
-                    std::thread::park();
-                }
+                stands_cut();
             }
             store_in(&mut log, true);
             // What the other program takes of the processor is not the run's.
