@@ -22522,12 +22522,13 @@ took it so too, for the dumps.
   `XDG_CACHE_HOME`, nor `HOME`, nor the temporary directory's, which serves where
   there is no `HOME`. `tondo`, the runtime and the build of the runtime find the
   cache alike, as `std.env` did already.
-- **Nothing leaves the cache but by a name that the cache gives**: 16 hexadecimal
-  digits of a program or a build, a commit, `git-<commit>` and the like, those of the
-  versions before too (`<program>-<key>`, `.bounded`). One function has them all
-  (`driver::named`), and the 30 days, the limit and `tondo clean` go by it. A `-` in a
-  name was enough before. A test reads the sources for what writes in the cache and
-  fails for a part that the function does not know.
+- **Nothing leaves the cache but by a whole name that the cache gives**, and only if
+  it is what the cache makes of that name, a file or a directory: two tables in
+  `driver.rs` have them all, `run/<program>/<build>`, `deps/git-<commit>`,
+  `live/patch-<pid>-<pid>.bin` and the like, those of the versions before too
+  (`<program>-<key>`, `.bounded`), and the 30 days, the limit and `tondo clean` go by
+  them (`driver::named`). A `-` in a name was enough before. A test reads the sources
+  for what writes in the cache and fails for a part that the tables do not have.
 - **`tondo clean` says what it left**, in `left` with `--json`: what it does not know,
   as of a version to come, is not kept for ever with no word. The account and the
   certificates of `std.acme`, which are beside the builds, stay: they are no builds,
@@ -22535,6 +22536,13 @@ took it so too, for the dumps.
 - **A link is not followed.** A part of the cache that is a link to another disk is of
   who made it: the builds there are used, and neither their age, the limit nor `tondo
   clean` reaches them. Only a program built again lets go of its own older ones there.
+
+The builds of before 2026-11-02, `run/<key>/<program>`, stay, and `tondo clean` says so:
+a file of any name in a directory with 16 hexadecimal digits for its name is not told
+from the user's for sure. No version since has looked for one, by its age or for its
+room; whoever has them removes `run/` and `test/` by hand.
+
+A part that cannot be read or emptied fails `tondo clean`, which says where.
 
 An `XDG_CACHE_HOME` that gives a whole path, that of a directory with a project named
 `tondo`, still puts the cache in that project. There the names are the only defence: a

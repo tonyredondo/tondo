@@ -97,7 +97,7 @@ fn forget_older(builds: &Path) {
     const KEPT: usize = 1;
     let program = builds.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     let mut older: Vec<(std::time::SystemTime, PathBuf)> = directories(builds)
-        .filter(|(build, _)| named(&["run", program, build]) == Named::Entry)
+        .filter(|(build, _)| named(&["run", program, build], true) == Named::Entry)
         .filter_map(|(_, path)| Some((std::fs::metadata(&path).and_then(|m| m.modified()).ok()?, path)))
         .collect();
     older.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
@@ -219,9 +219,10 @@ fn bound(cache: &Path, now: std::time::SystemTime, limit: u64) {
     for kind in ["run", "test", "meta"] {
         let mut entries: Vec<PathBuf> = Vec::new();
         for (name, path) in directories(&cache.join(kind)) {
-            match named(&[kind, &name]) {
+            match named(&[kind, &name], true) {
                 Named::Part => {
-                    let builds = directories(&path).filter(|(build, _)| named(&[kind, &name, build]) == Named::Entry);
+                    let builds =
+                        directories(&path).filter(|(build, _)| named(&[kind, &name, build], true) == Named::Entry);
                     entries.extend(builds.map(|(_, path)| path));
                 }
                 Named::Entry => entries.push(path),
@@ -266,10 +267,10 @@ fn sweep(cache: &Path, kind: &str, now: std::time::SystemTime) {
     }
     let old = |path: &Path| age(path).is_some_and(|age| age > 30 * DAY);
     for (name, path) in directories(&cache.join(kind)) {
-        match named(&[kind, &name]) {
+        match named(&[kind, &name], true) {
             Named::Part => {
                 for (build, path) in directories(&path) {
-                    if named(&[kind, &name, &build]) == Named::Entry && old(&path) {
+                    if named(&[kind, &name, &build], true) == Named::Entry && old(&path) {
                         remove_unused(&path);
                     }
                 }
@@ -3742,65 +3743,114 @@ pub enum Named {
     Other,
 }
 
-/// What `path` is, given as its names from the cache's directory. Nothing goes
-/// from that directory, by its age, for its room or with `tondo clean`, but
-/// what has a name that the cache gives, here or in an older version: it may be
-/// shared, or be the user's own by a mistake in `XDG_CACHE_HOME`. What writes in
-/// the cache under another name has it here too.
-pub fn named(path: &[&str]) -> Named {
-    // What follows the `digits` hexadecimal digits that a name begins with.
-    fn after(name: &str, digits: usize) -> Option<&str> {
-        let (hash, rest) = name.split_at_checked(digits)?;
-        let hash = hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        (hash && !rest.starts_with(|c: char| c.is_alphanumeric())).then_some(rest)
+/// The directories of the cache that hold entries. What each word in braces is,
+/// `like` says.
+const PARTS: [&str; 2] = [
+    "{run|test|meta|revision|compiler|runtime|runtime-builds|deps|git|dumps|live|plugins|sources|series}",
+    "{run|test}/{hash}",
+];
+
+/// The directories that the cache makes and that go whole, with those of older
+/// versions and those being written.
+const DIRECTORIES: [&str; 15] = [
+    "compiler-target",
+    "std-{n}.{n}.{n}{|-dev}",
+    "{run|test}/{hash}/{hash}",
+    // Before each program had a directory.
+    "{run|test}/{hash}-{hash}",
+    "meta/{hash}",
+    "{revision|compiler}/{commit}",
+    "git/{hash}",
+    "git/{hash}.partial{n}",
+    "deps/git-{commit}",
+    "deps/sha256-{sha256}",
+    "deps/.partial-{n}",
+    "runtime-builds/{target}.{way}.{hash}",
+    "runtime-builds/.{target}.{way}.{hash}.{n}",
+    "sources/{sha256}",
+    "series/measuring-{n}",
+];
+
+/// The files that it makes, as `DIRECTORIES`.
+const FILES: [&str; 25] = [
+    ".bounded",
+    "{run|test|meta|revision|compiler}/.swept",
+    "compiler-baseline-{n}.json",
+    "runtime/{archive}-{hash}.a{|.index}",
+    "runtime/{archive}-{hash}.{|a.}tmp{n}",
+    "runtime/{archive}-{hash}.{|a.}tmp{n}-{n}",
+    "runtime/object-{n}.o",
+    "runtime/object-{n}-{n}.o",
+    "runtime-builds/.{target}.{way}.{hash}.lock",
+    "dumps/{any}-{n}.dump.json",
+    "live/{hash}.json",
+    "live/{hash}.{n}.writing",
+    "live/{hash}-{n}.json",
+    "live/{hash}-{n}-{n}.{json|lock}",
+    "live/{hash}-{n}-{n}.{n}.writing",
+    "live/runtime-{hash}-{linked}.txt",
+    "live/runtime-{hash}-{linked}.tmp{n}",
+    "live/runtime-{hash}-{linked}.tmp{n}-{n}",
+    "live/patch-{n}.bin",
+    "live/patch-{n}-{n}.bin",
+    "plugins/tondo_{gdb|lldb}.py",
+    "series/{sha256}.json",
+    "series/{sha256}.tmp{n}",
+    "series/{sha256}.tmp{n}-{n}",
+    "series/whole-{n}.json",
+];
+
+/// Whether `name` is as `shape` says, whole: its text, but for what is in braces,
+/// one of several texts or a word that says what goes there.
+fn like(name: &str, shape: &str) -> bool {
+    let Some((before, rest)) = shape.split_once('{') else { return name == shape };
+    let (word, shape) = rest.split_once('}').expect("a shape closes its braces");
+    let Some(name) = name.strip_prefix(before) else { return false };
+    let hexadecimal = |digits: usize| {
+        let all = |hash: &str| hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        name.split_at_checked(digits).is_some_and(|(hash, rest)| all(hash) && like(rest, shape))
+    };
+    let one_of =
+        |texts: &str| texts.split('|').any(|text| name.strip_prefix(text).is_some_and(|rest| like(rest, shape)));
+    match word {
+        "hash" => hexadecimal(16),
+        "commit" => hexadecimal(40) || hexadecimal(64),
+        "sha256" => hexadecimal(64),
+        "n" => {
+            let rest = name.trim_start_matches(|c: char| c.is_ascii_digit());
+            rest.len() < name.len() && like(rest, shape)
+        }
+        "any" => name.char_indices().skip(1).any(|(at, _)| like(&name[at..], shape)),
+        "archive" => one_of(
+            "libtondo_runtime|libtondo_runtime-static|libtondo_allocator|libunwind|libunwind-static|libc-static|\
+             rcrt1-static",
+        ),
+        "linked" => one_of("dynamic|static|x86_64-linux|aarch64-linux"),
+        // As `build.rs` names the target and how the runtime is built.
+        "target" => one_of(
+            "x86_64-unknown-linux-gnu|x86_64-unknown-linux-musl|x86_64-apple-darwin|aarch64-unknown-linux-gnu|\
+             aarch64-unknown-linux-musl|aarch64-apple-darwin",
+        ),
+        "way" => one_of("runtime|runtime-fast|runtime-coverage|runtime-heap-checks|runtime-heap-checks-fast"),
+        texts => one_of(texts),
     }
-    let hash = |name: &str| after(name, 16) == Some("");
-    let commit = |name: &str| [40, 64].iter().any(|digits| after(name, *digits) == Some(""));
-    let numbered = |name: &str, before: &str| {
-        name.strip_prefix(before).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
-    };
-    // An archive of a runtime, its index, and either being written.
-    let archive = |name: &str| {
-        let kinds = ["libtondo_runtime", "libtondo_allocator", "libunwind", "libc", "rcrt1"];
-        let rest = kinds.iter().find_map(|kind| name.strip_prefix(kind));
-        let rest = rest.map(|rest| rest.strip_prefix("-static").unwrap_or(rest));
-        rest.and_then(|rest| rest.strip_prefix('-')).is_some_and(|rest| after(rest, 16).is_some())
-    };
-    let entry = match *path {
-        [
-            "run" | "test" | "meta" | "revision" | "compiler" | "runtime" | "runtime-builds" | "deps" | "git" | "dumps"
-            | "live" | "plugins" | "sources" | "series",
-        ] => return Named::Part,
-        ["run" | "test", program] if hash(program) => return Named::Part,
-        // Before each program had a directory.
-        ["run" | "test", build] if build.contains('-') => {
-            after(build, 16).and_then(|key| key.strip_prefix('-')).is_some_and(hash)
-        }
-        [".bounded" | "compiler-target"] | ["run" | "test" | "meta" | "revision" | "compiler", ".swept"] => true,
-        [name] => numbered(name, "std-") || numbered(name, "compiler-baseline-"),
-        ["run" | "test", program, build] => hash(program) && hash(build),
-        ["meta" | "git", name] => hash(name),
-        ["revision" | "compiler", name] => commit(name),
-        ["runtime", name] => archive(name) || numbered(name, "object-"),
-        ["runtime-builds", name] => name.contains("runtime"),
-        ["deps", name] => {
-            let of = |kind| name.strip_prefix(kind).is_some_and(commit);
-            of("git-") || of("sha256-") || numbered(name, ".partial-")
-        }
-        ["dumps", name] => name
-            .strip_suffix(".dump.json")
-            .and_then(|name| name.rsplit_once('-'))
-            .is_some_and(|(_, process)| !process.is_empty() && process.bytes().all(|b| b.is_ascii_digit())),
-        ["live", name] => {
-            after(name.strip_prefix("runtime-").unwrap_or(name), 16).is_some_and(|rest| !rest.is_empty())
-                || numbered(name, "patch-")
-        }
-        ["plugins", name] => matches!(name, "tondo_gdb.py" | "tondo_lldb.py"),
-        ["sources", name] => after(name, 64) == Some(""),
-        ["series", name] => after(name, 64).is_some_and(|rest| !rest.is_empty()) || numbered(name, "whole-"),
-        _ => false,
-    };
-    if entry { Named::Entry } else { Named::Other }
+}
+
+/// What `path` is, given as its names from the cache's directory, and whether it
+/// is a directory, which a link to one is not. Nothing goes from there, by its
+/// age, for its room or with `tondo clean`, but what has a whole name that the
+/// cache gives, here or in an older version, and is what the cache makes of that
+/// name: the directory may be shared, or be the user's own by a mistake in
+/// `XDG_CACHE_HOME`. What writes in the cache under another name has it above.
+pub fn named(path: &[&str], directory: bool) -> Named {
+    let path = path.join("/");
+    let one_of = |shapes: &[&str]| shapes.iter().any(|shape| like(&path, shape));
+    match directory {
+        true if one_of(&PARTS) => Named::Part,
+        true if one_of(&DIRECTORIES) => Named::Entry,
+        false if one_of(&FILES) => Named::Entry,
+        _ => Named::Other,
+    }
 }
 
 /// The directories in `dir`, by their names, and no link to one; none where `dir`
@@ -4424,71 +4474,126 @@ mod tests {
         }
         assert!(parts.len() > 12 && parts.contains("run") && parts.contains("std-"), "{parts:?}");
         for part in &parts {
-            let whole = if part.ends_with('-') { format!("{part}0") } else { part.clone() };
-            assert_ne!(
-                named(&[&whole]),
-                Named::Other,
-                "`{part}` is written in the cache, and `named` does not know it"
-            );
+            let whole = match part.as_str() {
+                "std-" => "std-0.1.0-dev",
+                "compiler-baseline-" => "compiler-baseline-12.json",
+                whole => whole,
+            };
+            let known = [true, false].iter().any(|directory| named(&[whole], *directory) != Named::Other);
+            assert!(known, "`{part}` is written in the cache, and `named` does not know it");
         }
         let (h, commit) = (hash(7), "0123456789abcdef0123456789abcdef01234567");
         let sha = format!("{commit}{}", &commit[..24]);
-        let entries = [
-            (".bounded", ""),
-            ("compiler-target", ""),
-            ("std-0.1.0-dev", ""),
-            ("compiler-baseline-12.json", ""),
-            ("meta", &h),
-            ("meta", ".swept"),
-            ("git", &h),
-            ("run", &format!("{h}-{h}")),
-            ("revision", commit),
-            ("compiler", commit),
-            ("deps", &format!("git-{commit}")),
-            ("deps", &format!("sha256-{sha}")),
-            ("deps", ".partial-12"),
-            ("runtime", &format!("libtondo_runtime-{h}.a")),
-            ("runtime", &format!("libtondo_runtime-{h}.a.index")),
-            ("runtime", &format!("libtondo_runtime-{h}.tmp12-0")),
-            ("runtime", &format!("rcrt1-static-{h}.a")),
-            ("runtime", "object-12-0.o"),
-            ("runtime-builds", &format!("x86_64-unknown-linux-gnu.runtime-fast.{h}")),
-            ("runtime-builds", &format!(".x86_64-unknown-linux-gnu.runtime.{h}.lock")),
-            ("dumps", "my-program-12.dump.json"),
-            ("live", &format!("{h}.json")),
-            ("live", &format!("{h}-12-{h}.lock")),
-            ("live", &format!("runtime-{h}-dynamic.txt")),
-            ("live", "patch-12-13.bin"),
-            ("plugins", "tondo_gdb.py"),
-            ("sources", &sha),
-            ("series", &format!("{sha}.json")),
-            ("series", "whole-12.json"),
+        let directories = [
+            "compiler-target".to_string(),
+            "std-0.1.0-dev".into(),
+            format!("run/{h}/{h}"),
+            format!("test/{h}-{h}"),
+            format!("meta/{h}"),
+            format!("revision/{commit}"),
+            format!("compiler/{commit}"),
+            format!("git/{h}"),
+            format!("git/{h}.partial12"),
+            format!("deps/git-{commit}"),
+            format!("deps/sha256-{sha}"),
+            "deps/.partial-12".into(),
+            format!("runtime-builds/x86_64-unknown-linux-gnu.runtime-fast.{h}"),
+            format!("runtime-builds/.aarch64-apple-darwin.runtime.{h}.12"),
+            format!("sources/{sha}"),
+            "series/measuring-12".into(),
         ];
-        for (part, name) in entries {
-            let path = if name.is_empty() { vec![part] } else { vec![part, name] };
-            assert_eq!(named(&path), Named::Entry, "{path:?}");
+        let files = [
+            ".bounded".to_string(),
+            "meta/.swept".into(),
+            "compiler-baseline-12.json".into(),
+            format!("runtime/libtondo_runtime-{h}.a"),
+            format!("runtime/libtondo_runtime-static-{h}.a.index"),
+            format!("runtime/libtondo_allocator-{h}.tmp12-0"),
+            format!("runtime/libunwind-{h}.a.tmp12-0"),
+            format!("runtime/libtondo_runtime-{h}.tmp12"),
+            format!("runtime/rcrt1-static-{h}.a"),
+            "runtime/object-12-0.o".into(),
+            "runtime/object-12.o".into(),
+            format!("runtime-builds/.x86_64-unknown-linux-musl.runtime-heap-checks.{h}.lock"),
+            "dumps/my-program-12.dump.json".into(),
+            "dumps/año 2-12.dump.json".into(),
+            format!("live/{h}.json"),
+            format!("live/{h}-12-13.json"),
+            format!("live/{h}-12-13.lock"),
+            format!("live/{h}-12-13.14.writing"),
+            format!("live/runtime-{h}-dynamic.txt"),
+            format!("live/runtime-{h}-aarch64-linux.tmp12-0"),
+            "live/patch-12-13.bin".into(),
+            "live/patch-12.bin".into(),
+            "plugins/tondo_gdb.py".into(),
+            format!("series/{sha}.json"),
+            format!("series/{sha}.tmp12-0"),
+            "series/whole-12.json".into(),
+        ];
+        let what = |path: &str, directory: bool| named(&path.split('/').collect::<Vec<_>>(), directory);
+        for (paths, directory) in [(&directories[..], true), (&files, false)] {
+            for path in paths {
+                assert_eq!(what(path, directory), Named::Entry, "{path}");
+                // Nor the other kind of that name, nor a name that goes on or
+                // begins before.
+                let place = path.rsplit_once('/').map_or(String::new(), |(place, _)| format!("{place}/"));
+                let name = &path[place.len()..];
+                let near = [format!("{path}-notes"), format!("{path}2x"), format!("{place}my-{name}")];
+                for path in near.iter().filter(|_| place != "dumps/") {
+                    assert_eq!(what(path, directory), Named::Other, "{path}");
+                }
+                assert_eq!(what(path, !directory), Named::Other, "{path}");
+            }
         }
-        assert_eq!(named(&["run", &h]), Named::Part);
-        assert_eq!(named(&["test", &h, &h]), Named::Entry);
+        // Each shape is of one of them.
+        for (shapes, paths) in [(&super::DIRECTORIES[..], &directories[..]), (&super::FILES, &files)] {
+            for shape in shapes {
+                let seldom = [
+                    format!("live/{h}-12.json"),
+                    format!("live/{h}.12.writing"),
+                    format!("live/runtime-{h}-static.tmp12"),
+                    format!("series/{sha}.tmp12"),
+                ];
+                let mut all = paths.iter().chain(&seldom);
+                assert!(all.any(|path| super::like(path, shape)), "{shape}");
+            }
+        }
+        assert_eq!(what("run", true), Named::Part);
+        assert_eq!(what(&format!("run/{h}"), true), Named::Part);
+        // A link, or a file, of the name of a part.
+        assert_eq!(what("run", false), Named::Other);
         let upper = h.replace('0', "A");
-        let others: [&[&str]; 14] = [
-            &["acme"],
-            &["src"],
-            &["std-notes"],
-            &["run", "suite"],
-            &["run", &format!("{h}-notes")],
-            &["run", &h, "drafts"],
-            &["run", "suite", &h],
-            &["meta", &upper],
-            &["meta", &h[1..]],
-            &["compiler", "src"],
-            &["deps", "git-main"],
-            &["dumps", "notes.dump.json"],
-            &["runtime", "libtondo_runtime.a"],
-            &["live", &h],
+        let others = [
+            "acme".to_string(),
+            "src".into(),
+            "std-notes".into(),
+            "std-2020-headers".into(),
+            "compiler-baseline-2024-report".into(),
+            "run/suite".into(),
+            format!("run/{h}-notes"),
+            format!("run/{h}/drafts"),
+            format!("run/{h}/main"),
+            format!("run/suite/{h}"),
+            format!("meta/{upper}"),
+            format!("meta/{}", &h[1..]),
+            "compiler/src".into(),
+            "deps/git-main".into(),
+            "deps/.partial-1st".into(),
+            "dumps/notes.dump.json".into(),
+            "dumps/-12.dump.json".into(),
+            "runtime/libtondo_runtime.a".into(),
+            "runtime/object-3d-models".into(),
+            format!("runtime/libc-{h}-notes"),
+            "runtime-builds/my-runtime-notes".into(),
+            format!("live/{h}"),
+            format!("live/{h}-album"),
+            "live/patch-2024 trip".into(),
+            "series/whole-2024-data".into(),
         ];
-        for path in others {
-            assert_eq!(named(path), Named::Other, "{path:?}");
+        for path in &others {
+            for directory in [true, false] {
+                assert_eq!(what(path, directory), Named::Other, "{path}");
+            }
         }
     }
 

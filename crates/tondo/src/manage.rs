@@ -236,27 +236,44 @@ pub fn clean(all: bool) -> Result<Cleaned, String> {
     Ok(cleaned)
 }
 
-/// `clean` in `dir`, whose path in the cache is `inside`.
+/// `clean` in `dir`, whose path in the cache is `inside`. What goes meanwhile, as
+/// by the build that wrote it aside, is gone.
 fn empty(dir: &Path, inside: &[&str], all: bool, cleaned: &mut Cleaned) -> Result<(), String> {
     use crate::driver::Named;
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    use std::io::ErrorKind::{DirectoryNotEmpty, NotFound};
+    let cannot = |what: &str, path: &Path, e: std::io::Error| format!("cannot {what} {}: {e}", path.display());
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == NotFound => return Ok(()),
+        entries => entries.map_err(|e| cannot("read", dir, e))?,
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| cannot("read", dir, e))?;
         let (name, path) = (entry.file_name().to_string_lossy().into_owned(), entry.path());
         let place: Vec<&str> = inside.iter().copied().chain([name.as_str()]).collect();
         if !all && matches!(*place, ["deps" | "git"]) {
             continue;
         }
-        let own = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        match crate::driver::named(&place) {
-            Named::Part if own => {
+        let directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        match crate::driver::named(&place, directory) {
+            Named::Part => {
                 empty(&path, &place, all, cleaned)?;
-                let _ = std::fs::remove_dir(&path);
+                match std::fs::remove_dir(&path) {
+                    // What it left, or a build wrote meanwhile.
+                    Err(e) if !matches!(e.kind(), NotFound | DirectoryNotEmpty) => {
+                        return Err(cannot("remove", &path, e));
+                    }
+                    _ => {}
+                }
             }
             Named::Entry => {
-                cleaned.freed += size(&path);
-                let removed = if own { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-                removed.map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+                let bytes = size(&path);
+                match if directory { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) } {
+                    Ok(()) => cleaned.freed += bytes,
+                    Err(e) if e.kind() == NotFound => {}
+                    Err(e) => return Err(cannot("remove", &path, e)),
+                }
             }
-            _ => cleaned.left.push(place.join("/")),
+            Named::Other => cleaned.left.push(place.join("/")),
         }
     }
     Ok(())
@@ -303,23 +320,27 @@ pub fn listed() -> serde_json::Value {
         name if name.starts_with("std-") => "the standard library's sources",
         _ => "",
     };
-    let mut parts: Vec<(String, u64)> = std::fs::read_dir(&cache)
+    let mut parts: Vec<(String, u64, bool)> = std::fs::read_dir(&cache)
         .into_iter()
         .flatten()
         .flatten()
-        .map(|entry| (entry.file_name().to_string_lossy().into_owned(), size(&entry.path())))
-        .filter(|(name, _)| !name.starts_with('.'))
+        .map(|entry| {
+            let directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            (entry.file_name().to_string_lossy().into_owned(), size(&entry.path()), directory)
+        })
+        .filter(|(name, ..)| !name.starts_with('.'))
         .collect();
-    parts.sort_by_key(|(name, bytes)| (std::cmp::Reverse(*bytes), name.clone()));
+    parts.sort_by_key(|(name, bytes, _)| (std::cmp::Reverse(*bytes), name.clone()));
     let counted = |name: &str| matches!(name, "run" | "test" | "meta");
-    let total: u64 = parts.iter().map(|(_, bytes)| bytes).sum();
-    let builds: u64 = parts.iter().filter(|(name, _)| counted(name)).map(|(_, bytes)| bytes).sum();
+    let total: u64 = parts.iter().map(|(_, bytes, _)| bytes).sum();
+    let builds: u64 = parts.iter().filter(|(name, ..)| counted(name)).map(|(_, bytes, _)| bytes).sum();
     let parts: Vec<serde_json::Value> = parts
         .iter()
-        .map(|(name, bytes)| {
+        .map(|(name, bytes, directory)| {
+            let own = crate::driver::named(&[name], *directory) != Named::Other;
             serde_json::json!({
                 "part": name, "bytes": bytes, "what": what(name), "counted": counted(name),
-                "cleaned": crate::driver::named(&[name]) != Named::Other && !matches!(name.as_str(), "deps" | "git"),
+                "cleaned": own && !matches!(name.as_str(), "deps" | "git"),
             })
         })
         .collect();

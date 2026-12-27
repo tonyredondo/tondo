@@ -496,6 +496,38 @@ fn only_what_the_cache_names_leaves_it() {
     assert!(said.contains("left ") && said.contains("compiler/src"), "{said}");
 }
 
+/// `tondo clean` fails, and says where, when a part of the cache cannot be read
+/// or emptied, rather than say that it freed nothing.
+#[test]
+fn a_part_of_the_cache_that_cannot_be_emptied_is_said() {
+    use std::os::unix::fs::PermissionsExt;
+    // Who may do all is refused nothing.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let dir = scratch("cli-cache-closed");
+    let runs = dir.join("cache/tondo/run");
+    let build = runs.join("00000000000000aa/00000000000000bb");
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(build.join("main"), "").unwrap();
+    let allow = |mode: u32| std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(mode)).unwrap();
+    // Neither read nor written, and only read.
+    for (mode, what, place) in [(0o000, "read", &runs), (0o500, "remove", &runs.join("00000000000000aa"))] {
+        for args in [&["clean"][..], &["clean", "--json"]] {
+            let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+            command.args(args).env("XDG_CACHE_HOME", dir.join("cache"));
+            allow(mode);
+            let output = command.output();
+            // Open again whatever it did, as the next run takes the directory away.
+            allow(0o700);
+            let output = output.unwrap();
+            let said = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+            let why = format!("cannot {what} {}: Permission denied", place.display());
+            assert!(output.status.code() == Some(3) && said.contains(&why), "{mode:o} {args:?}: {said}");
+        }
+    }
+}
+
 /// `tondo api` shows a module a `.proto` file gives as the Tondo a build
 /// makes of it, which `--search` finds too: its messages, its service's
 /// trait, the function that serves it and its client.
