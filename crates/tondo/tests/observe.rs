@@ -8833,6 +8833,7 @@ fn a_replay_ends_where_c_acts_apart_from_the_program() {
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8849,7 +8850,6 @@ fn a_replay_ends_where_c_acts_apart_from_the_program() {
 #include <unistd.h>
 #ifdef __GLIBC__
 #include <mntent.h>
-#include <sched.h>
 #include <wordexp.h>
 extern int __open(const char *, int, ...);
 extern FILE *_IO_popen(const char *, const char *);
@@ -8950,9 +8950,11 @@ static void handles(void) {
 
 static pthread_t early;
 
-// The runtime takes this out of the environment as it reads the recording.
+// The runtime takes this out of the environment as it reads the recording. A compiler may
+// take `getenv` for one that only reads memory, as clang does, and ask once for a loop that
+// does nothing else: the other call may write it.
 static void *waits(void *nothing) {
-    while (getenv("TONDO_RT_REPLAY"));
+    while (getenv("TONDO_RT_REPLAY")) sched_yield();
     does();
     return 0;
 }
