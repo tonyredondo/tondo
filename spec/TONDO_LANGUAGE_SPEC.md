@@ -6536,13 +6536,14 @@ expresión; en otro sitio es un nombre.
 - `p.resume()` continúa el mismo pánico, con su código, su ubicación y su
   traza, hacia el siguiente `recover` o el final del programa. Su tipo es
   `Never`, así que cierra cualquier rama.
-- Nunca se recuperan, y terminan el programa como hoy: un deadlock (`P0013`);
-  la memoria agotada, un stack overflow, una señal fatal y un fallo dentro de
-  C, que quedan fuera del modelo de pánico (15.7); un pánico en código que C
-  llamó, porque un stack de C no puede desenrollarse; y lo que termina un test
-  sin ser un pánico, como `testing.skip` y `testing.failNow`. Un pánico
-  durante el desenrollado se informa como suprimido y el desenrollado sigue
-  (15.7).
+- Nunca se recuperan, y terminan el programa como hoy: un deadlock (`P0013`),
+  que mata los procesos hijos que siguen corriendo y no se soltaron con
+  `detach()`, sin el margen de su `grace`; la memoria agotada, un stack
+  overflow, una señal fatal y un fallo dentro de C, que quedan fuera del
+  modelo de pánico (15.7); un pánico en código que C llamó, porque un stack de
+  C no puede desenrollarse; y lo que termina un test sin ser un pánico, como
+  `testing.skip` y `testing.failNow`. Un pánico durante el desenrollado se
+  informa como suprimido y el desenrollado sigue (15.7).
 
 `Panic` es un tipo del prelude:
 

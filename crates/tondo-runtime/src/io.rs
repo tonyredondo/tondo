@@ -54,6 +54,7 @@ pub(crate) fn host<R: Send + 'static>(long: bool, job: impl FnOnce() -> R + Send
     if current().is_null() || super::replay::on() {
         return job();
     }
+    super::tasks::stop_point();
     if !long && super::tasks::deterministic() {
         return super::tasks::beside_the_turn(job);
     }
@@ -2592,6 +2593,14 @@ struct Console([*mut StreamObject; 3], [bool; 3], bool);
 
 unsafe impl Send for Console {}
 
+impl Console {
+    /// Whether the stream at `index` is one of the program's. One that it put
+    /// back, as it was given by `console.stdout()`, is the console's own.
+    fn has_the_programs(&self, index: usize) -> bool {
+        self.1[index] && unsafe { (*self.0[index]).mode } != Mode::Console
+    }
+}
+
 static CONSOLE: Mutex<Option<Console>> = Mutex::new(None);
 
 fn console() -> MutexGuard<'static, Option<Console>> {
@@ -2753,6 +2762,13 @@ pub(crate) fn output_replaced() -> bool {
     unsafe { (*console.as_ref().unwrap().0[0]).mode != Mode::Console }
 }
 
+/// Whether any of the console's streams is one of the program's.
+pub(crate) fn any_replaced() -> bool {
+    let console = console();
+    let console = console.as_ref().unwrap();
+    (0..3).any(|index| console.has_the_programs(index))
+}
+
 /// Before another program takes the process: delivers what the console's
 /// output and error hold, and gives the output's failure that nobody observed.
 /// They stay, as this one goes on if the other cannot start.
@@ -2788,12 +2804,11 @@ pub(crate) fn finish() -> Option<std::io::ErrorKind> {
     for index in 0..3 {
         let theirs = {
             let mut console = console();
-            let Console(streams, replaced, _) = console.as_mut().unwrap();
-            // An output that the program put back is the console's own.
-            if !replaced[index] || unsafe { (*streams[index]).mode } == Mode::Console {
+            let console = console.as_mut().unwrap();
+            if !console.has_the_programs(index) {
                 continue;
             }
-            std::mem::replace(&mut streams[index], stream(Box::new(Discard), Mode::Inline, false))
+            std::mem::replace(&mut console.0[index], stream(Box::new(Discard), Mode::Inline, false))
         };
         // Closed here: a task that prints may have it too, and the process
         // ends before that task lets go of it. Not the input, which a read may

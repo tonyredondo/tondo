@@ -155,10 +155,14 @@ pub(crate) enum Point {
     /// A task that writes out what its file gathered, with the file held, before
     /// the write: the program may end meanwhile (`io::write_open_files`).
     Write,
+    /// The thread that ends the program, in a handler of `exit`, before it deletes
+    /// the socket of the tools, for which it waits as long as the disk takes: a
+    /// task whose time is over must not go on meanwhile (`stop::leave`).
+    Socket,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 24] = [
+const POINTS: [Point; 25] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -183,6 +187,7 @@ const POINTS: [Point; 24] = [
     Point::Convert,
     Point::Answer,
     Point::Write,
+    Point::Socket,
 ];
 
 impl Point {
@@ -200,8 +205,8 @@ impl Point {
     /// 61 at most, a lock others wait for is let go of often, the main task
     /// registers a few contexts once, a stop ends seldom, a body is copied over
     /// a file seldom, a collection finds a join seldom, a reload converts
-    /// values seldom, a tool asks for a dump or brings a patch seldom, and a file
-    /// writes out what it gathered now and then.
+    /// values seldom, a tool asks for a dump or brings a patch seldom, a file writes
+    /// out what it gathered now and then, and a program ends once.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -228,6 +233,7 @@ impl Point {
             Point::Convert => 4,
             Point::Answer => 4,
             Point::Write => 8,
+            Point::Socket => 4,
         }
     }
 
@@ -258,6 +264,7 @@ impl Point {
             Point::Convert => "convert",
             Point::Answer => "answer",
             Point::Write => "write",
+            Point::Socket => "socket",
         }
     }
 }

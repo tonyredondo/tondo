@@ -652,6 +652,10 @@ fn watched() -> Option<(Broken, Look)> {
         if stopping() {
             return None;
         }
+        // No task goes on, and nothing of the scheduler is promised.
+        if over() {
+            continue;
+        }
         let look = looked();
         CHECKS.fetch_add(1, Ordering::Relaxed);
         if let Some(broken) = judge(&mut watch, &look, given, &named) {
@@ -788,6 +792,8 @@ fn marks(pairs: &[(bool, bool)]) -> usize {
 /// The process whose report began, which then ends it (`reported_first`): a
 /// copy made meanwhile has no thread that writes one.
 static REPORTS: AtomicU32 = AtomicU32::new(0);
+/// Its thread, which does not wait for itself.
+static REPORTER: AtomicUsize = AtomicUsize::new(0);
 
 /// The program is about to end by itself, on a thread out of Tondo code: a
 /// report under way ends it instead, with its own status, as one that ended
@@ -795,7 +801,7 @@ static REPORTS: AtomicU32 = AtomicU32::new(0);
 pub(crate) fn reported_first() {
     #[cfg(test)]
     tests::ENDS.store(true, Ordering::SeqCst);
-    while REPORTS.load(Ordering::SeqCst) == std::process::id() {
+    while REPORTS.load(Ordering::SeqCst) == std::process::id() && REPORTER.load(Ordering::SeqCst) != this_thread() {
         std::thread::park();
     }
 }
@@ -803,6 +809,7 @@ pub(crate) fn reported_first() {
 /// Ends the program with `P0020`: the rule, the state under it, the dump.
 fn report(broken: &Broken, look: &Look) -> ! {
     use std::io::Write;
+    REPORTER.store(this_thread(), Ordering::SeqCst);
     REPORTS.store(std::process::id(), Ordering::SeqCst);
     #[cfg(test)]
     tests::until_the_program_ends();
@@ -810,8 +817,7 @@ fn report(broken: &Broken, look: &Look) -> ! {
     crate::terminal::give_back();
     let _ = writeln!(std::io::stderr(), "{}", report_text(broken, look, &named));
     crate::diagnostics::crash_dump("scheduler-rule", &broken.headline, Vec::new(), true);
-    flush_stdout();
-    std::process::exit(crate::PANIC_EXIT_CODE)
+    leave(crate::PANIC_EXIT_CODE, Leaves::Ended)
 }
 
 /// The report of a rule broken: its headline, then the state of the
@@ -1689,6 +1695,6 @@ mod tests {
             report(&Broken { rule: "ready-while-idle", headline }, &Look::default())
         });
         until("the report to begin", &HELD);
-        super::super::exit(0)
+        super::super::leave(0, super::super::Leaves::Ended)
     }
 }

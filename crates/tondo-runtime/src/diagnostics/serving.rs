@@ -136,6 +136,7 @@ fn listen() -> Result<(), String> {
         let _outside = crate::replay::Outside::enter();
         end_trace(&mut SESSION.lock().unwrap_or_else(|e| e.into_inner()), "exit");
         crate::debugger::exited();
+        crate::tasks::stalls::here(crate::tasks::stalls::Point::Socket);
         if let Some(path) = socket() {
             let _ = std::fs::remove_file(path);
         }

@@ -656,7 +656,7 @@ fn why_it_ends() -> String {
 
 fn end_as_the_run() -> ! {
     static ENDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    // Out of Tondo code for good, as `tasks::exit`: it may wait for whoever
+    // Out of Tondo code for good, as `tasks::leave`: it may wait for whoever
     // reads the output.
     crate::tasks::pause_here(crate::trace::frame_pointer());
     if ENDS.swap(true, Ordering::SeqCst) {

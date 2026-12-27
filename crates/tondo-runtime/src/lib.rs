@@ -290,13 +290,11 @@ pub unsafe extern "C" fn tondo_rt_main(
 #[inline(never)]
 fn end_main(mut status: i32) -> i32 {
     replay::same_keys();
+    if let Some(status) = tasks::ending() {
+        tasks::leave(status, tasks::Leaves::Ended);
+    }
     // A terminal still taken, as by a task main did not wait for.
     terminal::give_back();
-    if let Some(status) = tasks::ending() {
-        process::cancel_live();
-        flush_stdout();
-        return status;
-    }
     // Memory the shared collections retired, kept while readers might see it.
     shared::flush();
     if let Some(failure) = finish_stdout()

@@ -22418,3 +22418,48 @@ Refused:
   would stay on its old code, and nothing would say so.
 - **To let go of the code too.** What a constant, a text or a dump of it is still
   read from is not known by the frames alone.
+
+## One way out for every end of a program
+
+Seven places ended the process, each with its own list of what to do before: some
+gave the terminal back, some ended the children, some delivered the output, and
+two called `exit` from Tondo code, where a dump being written waits for a stop of
+the world that does not come. One function does it for all now (`tasks::leave`),
+in this order: out of Tondo code for good; the terminal; the output; the open
+files, where the tasks are left as they are; the children; the report of the
+scheduler that began meanwhile; and `exit`, whose handlers finish the dumps and
+the answers to the tools.
+
+- **The children end with `process.exit` and with a deadlock** too, as with a
+  panic, but for those let go of with `detach()`; so does one that a task starts as
+  the program leaves. They end at once, with no `grace`.
+- **The output goes before the children end**: one of them may be reading it, and
+  the program would end with a failure of its console that is not its own. What
+  that child has not read yet is lost: who writes to a pager closes its input and
+  waits for it, or lets go of it.
+- **No task goes on once the time of the cleanups is over.** The end asks for a
+  stop of the world that nothing takes back, so a cleanup is cut there however long
+  a disk holds `exit`. It takes no turn among the stops: a dump that began before
+  still has its own. A task inside a function of C goes on, and so does a loop of
+  a release build that only computes, up to its next safe point, which what it asks
+  of the system is: it writes nothing more.
+- **What a tool runs in the program then never ends**, and the end does not wait
+  for its answer: an expression, or the `Display` of a value.
+- **A stream that the program put in the console has five seconds**, as the cleanups
+  have, for what it holds and for its close, which may write too: it may wait for
+  one of the program's tasks, as a compressor over a pipe that nobody reads does,
+  and before the program never ended. The system's output is waited for, as ever.
+  The five seconds are in all, and not one without progress as elsewhere: a write
+  inside such a stream tells no step.
+- **A runtime with its own checks faults** where a task stands for good with a lock
+  that this end takes: that of the processes, of the dumps or of the debugger.
+
+Apart stay the ends that take no time or can count on nothing, as a second signal,
+`kill -QUIT` without a dump and a crash; `exec`; the end of a replay; and `main`
+returning, where a failure of the output is the status.
+
+Refused:
+
+- **`_exit`**, which would run no handler: the answers to the tools are given in one.
+- **To let the tasks go on until `exit` ends the process**, as it was: the red
+  `panic_cleanups_share_their_time` came of it, four times.

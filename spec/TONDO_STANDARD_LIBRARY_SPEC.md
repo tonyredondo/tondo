@@ -8829,7 +8829,8 @@ Vida de un `Process` (20.9 del lenguaje):
   lanzaron: eso sigue, salvo con `group()`.
 - `exit(code)` entrega la salida pendiente de la consola y la de los archivos
   abiertos (10.5), y termina el programa con ese código, sin ejecutar los
-  `defer` ni esperar a otras tareas.
+  `defer` ni esperar a otras tareas. Mata los procesos hijos que siguen
+  corriendo y no se soltaron con `detach()`, sin el margen de su `grace`.
 
 Señales:
 

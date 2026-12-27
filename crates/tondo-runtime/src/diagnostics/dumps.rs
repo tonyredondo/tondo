@@ -33,8 +33,9 @@ static WRITING: std::sync::Mutex<Writings> =
     std::sync::Mutex::new(Writings { now: Vec::new(), waited: false, ended: false });
 
 struct Writings {
-    /// The thread each started on (`tasks::this_thread`).
-    now: Vec<usize>,
+    /// The thread each started on (`tasks::this_thread`), and whether it is of a
+    /// task, which gives none once the program's time is over.
+    now: Vec<(usize, bool)>,
     /// Whether the end waits for them: `finished` is registered.
     waited: bool,
     /// The end has begun, and no dump nor answer starts: the process would cut
@@ -54,12 +55,21 @@ pub(crate) struct Writing(usize);
 impl Writing {
     /// None once the program ends.
     pub(crate) fn start() -> Option<Writing> {
+        Writing::by(false)
+    }
+
+    /// `start`, for the answer that a task of the program gives.
+    pub(crate) fn of_a_task() -> Option<Writing> {
+        Writing::by(true)
+    }
+
+    fn by(task: bool) -> Option<Writing> {
         let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         if writing.ended {
             return None;
         }
         let thread = crate::tasks::this_thread();
-        writing.now.push(thread);
+        writing.now.push((thread, task));
         let waited = std::mem::replace(&mut writing.waited, true);
         drop(writing);
         if !waited {
@@ -79,11 +89,26 @@ pub(super) fn dump_again() {
 impl Drop for Writing {
     fn drop(&mut self) {
         let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(at) = writing.now.iter().position(|&thread| thread == self.0) {
+        if let Some(at) = writing.now.iter().position(|&(thread, _)| thread == self.0) {
             writing.now.swap_remove(at);
         }
         WRITTEN.notify_all();
     }
+}
+
+/// This thread stands for good where it ran the program's code for a tool: what
+/// it was to write never comes, and the end does not wait for it.
+pub(crate) fn none_comes() {
+    let here = crate::tasks::this_thread();
+    WRITING.lock().unwrap_or_else(|e| e.into_inner()).now.retain(|&(thread, _)| thread != here);
+    WRITTEN.notify_all();
+}
+
+/// Whether the locks that the end of the process takes come by `until`.
+#[cfg(any(debug_assertions, feature = "heap-checks"))]
+pub(crate) fn free(until: Instant) -> bool {
+    use crate::tasks::soon_until;
+    soon_until(&WRITING, until).is_some() && soon_until(&SESSION, until).is_some()
 }
 
 /// A replay that a checkpoint forked has none of what its parent's threads
@@ -102,7 +127,9 @@ extern "C" fn finished(_: *mut u8) {
     // comes here: no call of the program's.
     let _outside = crate::replay::Outside::enter();
     let here = crate::tasks::this_thread();
-    let others = |writing: &Writings| writing.now.iter().any(|&thread| thread != here);
+    let others = |writing: &Writings| {
+        writing.now.iter().any(|&(thread, task)| thread != here && !(task && crate::tasks::over()))
+    };
     let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     writing.ended = true;
     if others(&writing) {

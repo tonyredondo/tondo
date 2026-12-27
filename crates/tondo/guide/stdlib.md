@@ -133,6 +133,13 @@ command lines as a shell does, `.invokedAs("go")` gives a child its
 `argv[0]`, which `env.invokedAs()` reads, and `command.exec()` becomes
 another program.
 
+A process that still runs ends with the program that started it, at once, when
+that ends by `process.exit`, a deadlock, a panic or a signal; `child.detach()`
+lets it go on. So a program that writes its output to a pager, with
+`console.setOutput(child.stdin())`, closes that input and waits for the pager
+before it calls `process.exit`. An output that the program put itself has five
+seconds to take what is left.
+
 `env.user()` and `env.system()` say who and where the program runs, and
 `env.processors(physical: true)` counts the machine's cores.
 `env.configDirectory()` and `env.cacheDirectory()` are where a program keeps

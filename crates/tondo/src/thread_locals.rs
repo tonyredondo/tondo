@@ -129,6 +129,10 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
         "a close run on a thread of its own, or as a job of the host pool, or by a drain on the thread that ends the library, none of which has a task",
     ),
     (
+        "tondo_runtime::tasks::ending::beside<",
+        "what the end of the program does on a thread of its own, which has no task (`tasks::while_it_may`)",
+    ),
+    (
         "tondo_runtime::server::end_host_futures::{closure",
         "the end of a library's host futures, run on a thread of its own or on the thread that ends the library, neither of which has a task",
     ),

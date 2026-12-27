@@ -705,7 +705,13 @@ fn spawn(plan: &PlanObject, defaults: Defaults) -> std::io::Result<Running> {
         let _ = finish(&mut running);
         return Err(error);
     }
-    LIVE.lock().unwrap_or_else(|e| e.into_inner()).extend(running.pids.iter().map(|&pid| (pid, running.group)));
+    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    if LEFT.load(Ordering::Relaxed) {
+        // Started as the program leaves, past what ended the others.
+        kill_all(&running.pids, running.group);
+    }
+    live.extend(running.pids.iter().map(|&pid| (pid, running.group)));
+    drop(live);
     Ok(running)
 }
 
@@ -921,12 +927,32 @@ fn signal_all(pids: &[u32], group: Option<u32>, mut send: impl FnMut(i32)) {
     }
 }
 
-/// Cancels the processes still running when a panic ends the program.
+/// Ends the processes still running as a library's runtime stops.
 pub(crate) fn cancel_live() {
-    let live = std::mem::take(&mut *LIVE.lock().unwrap_or_else(|e| e.into_inner()));
+    cancel(std::mem::take(&mut *LIVE.lock().unwrap_or_else(|e| e.into_inner())));
+}
+
+/// The program leaves: the processes still running end, and so does one that a
+/// task starts from here on. Those let go of with `detach` are not among them.
+pub(crate) fn end_live() {
+    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    LEFT.store(true, Ordering::Relaxed);
+    cancel(std::mem::take(&mut *live));
+}
+
+/// Written and read with `LIVE` held.
+static LEFT: AtomicBool = AtomicBool::new(false);
+
+fn cancel(live: Vec<(u32, Option<u32>)>) {
     for (pid, group) in live {
         kill_all(&[pid], group);
     }
+}
+
+/// Whether the list of the processes comes by `until`.
+#[cfg(any(debug_assertions, feature = "heap-checks"))]
+pub(crate) fn live_free(until: std::time::Instant) -> bool {
+    super::tasks::soon_until(&LIVE, until).is_some()
 }
 
 /// Waits for every stage and the work around them; the statuses as
@@ -1660,10 +1686,9 @@ fn here() -> std::io::Result<OwnedFd> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_process_exit(code: i64) -> ! {
-    super::terminal::give_back();
-    let _ = super::finish_stdout();
-    super::io::write_open_files();
-    super::tasks::exit(code as i32)
+    super::tasks::out_of_tondo(super::terminal::give_back);
+    super::console::finish_the_programs();
+    super::tasks::leave(code as i32, super::tasks::Leaves::AsTheyAre)
 }
 
 /// A `ProcessError` in words, with the code of `Failed`.

@@ -220,12 +220,7 @@ pub(crate) fn end_all(status: i32) -> ! {
     let me = current();
     if me.is_null() {
         CLEANED.store(true, Ordering::SeqCst);
-        flush_stdout();
-        crate::terminal::give_back();
-        crate::process::cancel_live();
-        // What the live region last showed.
-        flush_stdout();
-        exit(status)
+        leave(status, Leaves::Ended)
     }
     unsafe {
         leave_contexts(&mut *me);
@@ -366,10 +361,7 @@ fn leaves(status: i32) -> ! {
     if crate::testing::ACTIVE.load(Ordering::Relaxed) {
         while_it_goes(|| 0, crate::testing::tell_unheard);
     }
-    flush_what_goes();
-    crate::terminal::give_back();
-    crate::process::cancel_live();
-    exit(status)
+    leave(status, Leaves::Cut)
 }
 
 /// In a recorded run, whose signals wait for a turn of its worker, one came
@@ -412,15 +404,7 @@ pub(crate) fn flush_what_goes() {
 /// is done or `LEAST` goes by without another step: it may wait for a reader
 /// that never comes. Says whether there was a thread to be had.
 pub(crate) fn while_it_goes(steps: impl Fn() -> usize, work: impl FnOnce() + Send + 'static) -> bool {
-    let done = std::sync::Arc::new(AtomicBool::new(false));
-    let says = done.clone();
-    let works = move || {
-        work();
-        says.store(true, Ordering::SeqCst);
-    };
-    if try_spawn_thread(Some(64 * 1024), works).is_err() {
-        return false;
-    }
+    let Some(done) = beside(work) else { return false };
     loop {
         let (seen, by) = (steps(), Instant::now() + LEAST);
         let goes = || done.load(Ordering::SeqCst) || steps() != seen;
@@ -429,6 +413,26 @@ pub(crate) fn while_it_goes(steps: impl Fn() -> usize, work: impl FnOnce() + Sen
             return true;
         }
     }
+}
+
+/// `while_it_goes` for work that tells no step: it has as long as cleanups do.
+pub(crate) fn while_it_may(work: impl FnOnce() + Send + 'static) -> bool {
+    let Some(done) = beside(work) else { return false };
+    let by = Instant::now() + PANIC_GRACE;
+    wait_until(&mut Duration::default(), Duration::from_millis(1), || by, || done.load(Ordering::SeqCst));
+    true
+}
+
+/// Has a thread do `work`, and says when it is done; none with no thread to be
+/// had.
+fn beside(work: impl FnOnce() + Send + 'static) -> Option<std::sync::Arc<AtomicBool>> {
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let says = done.clone();
+    let works = move || {
+        work();
+        says.store(true, Ordering::SeqCst);
+    };
+    try_spawn_thread(Some(64 * 1024), works).ok().map(|_| done)
 }
 
 /// The program cancels its tasks now, if it had not.

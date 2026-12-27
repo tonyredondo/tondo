@@ -170,7 +170,7 @@ pub(crate) fn eval(rest: &str, client: &std::os::unix::net::UnixStream) -> Strin
         use std::io::Write;
         // The end of the program waits for its answer, also when what it does
         // is what ends `main`.
-        let Some(_answering) = super::diagnostics::Writing::start() else { return };
+        let Some(_answering) = super::diagnostics::Writing::of_a_task() else { return };
         let mut call = Call { code, addresses, said: Err(String::new()) };
         unsafe { super::tasks::tondo_rt_callback(super::compiled::Run::new(inner), (&raw mut call).cast(), None) };
         let answer = match &call.said {

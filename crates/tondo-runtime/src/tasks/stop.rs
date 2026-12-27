@@ -7,6 +7,9 @@ use super::*;
 
 /// Set while the cycle collector needs every thread out of Tondo code.
 pub(super) static STOPPING: AtomicBool = AtomicBool::new(false);
+/// The thread that ends the program once its time is over, or 0. From then on no
+/// other goes back into Tondo code: a stop that ends leaves them where they are.
+static OVER: AtomicUsize = AtomicUsize::new(0);
 /// A stop starts and ends under this lock. The scan of the runners and
 /// the work while the world stands still hold no lock on the turns.
 static STOPPER: Mutex<Turns> = Mutex::new(Turns { taken: false, waiting: VecDeque::new() });
@@ -180,8 +183,9 @@ pub(crate) fn enter_tondo() {
             return;
         }
         // The thread that stopped the world runs on, and stays out of what
-        // this stop and the next wait for.
-        if STOPPED_BY.load(Ordering::SeqCst) == this_thread() {
+        // this stop and the next wait for. So does the one that ends the
+        // program, whose handlers of `exit` may be C's and call it.
+        if [STOPPED_BY.load(Ordering::SeqCst), OVER.load(Ordering::SeqCst)].contains(&this_thread()) {
             runner.running.store(Runner::OUT, Ordering::SeqCst);
             return;
         }
@@ -190,6 +194,10 @@ pub(crate) fn enter_tondo() {
         runner.running.store(Runner::OUT, Ordering::SeqCst);
         let mut resumed = RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         while STOPPING.load(Ordering::SeqCst) {
+            if over() {
+                // What it runs for a tool never ends.
+                crate::diagnostics::none_comes();
+            }
             resumed = RESUMED.wait(resumed).unwrap_or_else(|e| e.into_inner());
         }
         drop(resumed);
@@ -258,8 +266,11 @@ pub(crate) fn go_on_here() {
 /// collector do not wait for it. The locks it needs it takes itself, as who
 /// holds one may wait there too, and it lets go of them all: this thread
 /// waits for the end of a stop with none that a thread in Tondo code waits
-/// for. It neither runs code of the program nor lets the task switch.
+/// for. It neither runs code of the program nor lets the task switch. A task
+/// that the world stopped for stands before it: once the program's time is over,
+/// one that computes writes nothing more.
 pub(crate) fn out_of_tondo<R>(work: impl FnOnce() -> R) -> R {
+    stop_point();
     let paused = pause_here(crate::trace::frame_pointer());
     let result = work();
     if paused {
@@ -268,23 +279,99 @@ pub(crate) fn out_of_tondo<R>(work: impl FnOnce() -> R) -> R {
     result
 }
 
-/// Ends the process with `status`, out of Tondo code for good: what runs at
-/// its end waits for others, as for a dump being written or for the tools'
-/// lock, whose holder may wait in its turn for the world to stop.
-pub(crate) fn exit(status: i32) -> ! {
+/// What becomes of the tasks there are as the program leaves (`leave`).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Leaves {
+    /// They stay where they are, with no cleanup, as `process.exit` and a
+    /// deadlock leave them: what their files have pending is written.
+    AsTheyAre,
+    /// They ran their cleanups, which closed their files, or nothing of theirs
+    /// is to be trusted, as where the scheduler broke a rule.
+    Ended,
+    /// Their time is over: none goes on, and the output is delivered only while
+    /// somebody takes it.
+    Cut,
+}
+
+/// Every end of the program by itself that runs what is registered for the
+/// process's: here is all that such an end owes, in its order. The output goes
+/// before the children end, as one of them may be reading it. Out of Tondo code
+/// for good, as each step waits for others, one of which may wait for the world
+/// to stop: a reader, a disk, a dump being written, the tools' lock.
+pub(crate) fn leave(status: i32, tasks: Leaves) -> ! {
     pause_here(crate::trace::frame_pointer());
+    if tasks == Leaves::Cut {
+        stop_for_good();
+        // On a thread of its own, as what the live region last showed may wait
+        // for a reader too; the terminal itself is given back in any case.
+        super::ending::while_it_goes(crate::console::writes, || {
+            crate::terminal::give_back();
+            crate::console::flush_by_parts();
+        });
+        crate::terminal::give_back();
+    } else {
+        crate::terminal::give_back();
+        flush_stdout();
+    }
+    if tasks == Leaves::AsTheyAre {
+        crate::io::write_open_files();
+    }
+    crate::process::end_live();
     super::checker::reported_first();
     std::process::exit(status)
 }
 
+/// Whether the program's time is over, and no task goes on.
+pub(crate) fn over() -> bool {
+    OVER.load(Ordering::SeqCst) != 0
+}
+
+/// The program's time is over: its tasks stop at their next safe point, for
+/// good. It takes no turn (`take_turn`), so that a dump that began before still
+/// has its own, and stops the world as ever. While no collection runs, if the
+/// one that does is soon over: a task that stood with its lock would hold up
+/// that dump.
+fn stop_for_good() {
+    let stops = || {
+        // Under the lock with which a stop ends, or that one would let them go.
+        let turns = STOPPER.lock().unwrap_or_else(|e| e.into_inner());
+        if OVER.swap(this_thread(), Ordering::SeqCst) == 0 {
+            attend(true);
+        }
+        STOPPING.store(true, Ordering::SeqCst);
+        drop(turns);
+    };
+    if cycles::without_collections_until(Instant::now() + Duration::from_millis(100), stops).is_none() {
+        stops();
+    }
+    #[cfg(any(debug_assertions, feature = "heap-checks"))]
+    {
+        // Who holds one of these lets it go in a moment, or stands with it, and
+        // then the program would not end.
+        let by = Instant::now() + Duration::from_secs(20);
+        let held = [crate::process::live_free(by), crate::diagnostics::free(by), crate::debugger::free(by)];
+        if held.contains(&false) {
+            runtime_fault("a task stands with a lock that the end of the program takes");
+        }
+    }
+}
+
 /// Where a line of a debug build lets a stop of the world, as a dump's or
 /// the collector's, take its thread: a loop that calls nothing stops at
-/// its next line.
+/// its next line. In any build, where a task asks something of the system
+/// (`out_of_tondo`, `io::host`).
+#[inline(always)]
 pub(crate) fn stop_point() {
     if STOPPING.load(Ordering::Relaxed) {
-        pause_here(crate::trace::frame_pointer());
-        go_on_here();
+        stops_here(crate::trace::frame_pointer());
     }
+}
+
+#[cold]
+#[inline(never)]
+fn stops_here(from: usize) {
+    pause_here(from);
+    go_on_here();
 }
 
 /// Where a running task lets a collection run: between two steps.
@@ -630,7 +717,10 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
         return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, why));
     };
     let pid = unsafe { libc::fork() };
+    let mut stops = 0;
     if pid == 0 {
+        // Each counted once: the stop of who has the turn, and the one for good.
+        stops = u32::from(held.0.taken) + u32::from(OVER.swap(0, Ordering::SeqCst) != 0);
         // The owner and the waiters belong to the parent. Each waiter
         // holds its own reference, so clearing the list frees none here.
         held.0.taken = false;
@@ -647,9 +737,8 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
         started_as_a_copy();
         #[cfg(test)]
         FORKED_ATTENTION.store(ATTENTION.load(Ordering::SeqCst), Ordering::SeqCst);
-        if STOPPING.swap(false, Ordering::SeqCst) {
-            attend(false);
-        }
+        STOPPING.store(false, Ordering::SeqCst);
+        (0..stops).for_each(|_| attend(false));
         STOPPED_BY.store(0, Ordering::SeqCst);
         crate::cycles::forked();
     }
@@ -658,7 +747,7 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
 
 pub(crate) fn resume_world() {
     let mut turns = STOPPER.lock().unwrap_or_else(|e| e.into_inner());
-    STOPPING.store(false, Ordering::SeqCst);
+    STOPPING.store(over(), Ordering::SeqCst);
     attend(false);
     let resumed = RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     RESUMED.notify_all();

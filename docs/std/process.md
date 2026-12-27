@@ -230,7 +230,9 @@ pub fn exit(code: Int): Never
 
 Delivers pending console output, and what open files still hold, and ends
 the program, without `defer`s. What nobody takes for a second, as the
-text of a FIFO that nobody reads, is lost.
+text of a FIFO that nobody reads, is lost; an output that the program put
+with `console.setOutput` has five seconds. The processes still running end
+too, at once, but for those let go of with `detach()`.
 
 #### signals
 

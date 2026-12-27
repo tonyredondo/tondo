@@ -292,8 +292,7 @@ pub unsafe extern "C" fn tondo_rt_test_members(members: *const Member, count: us
         // A test that left tasks running ends this worker; another runs
         // the rest of the plan.
         if dirty {
-            crate::flush_stdout();
-            crate::tasks::exit(0);
+            crate::tasks::leave(0, crate::tasks::Leaves::Ended);
         }
     }
     if suite != 0 {

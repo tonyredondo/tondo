@@ -902,6 +902,24 @@ pub fn finish_stdout() -> Option<i32> {
     told(io::finish())
 }
 
+/// `finish_stdout` as `process.exit` does it, which leaves the tasks where they
+/// are: a stream that the program itself put in the console may wait for one of
+/// them, as a compressor over a pipe that nobody reads, or another may have it
+/// and wait. So what such a stream holds and its close, which may write too, have
+/// the time that cleanups have. The output of the system is waited for, by whoever
+/// ends the program, also where only the errors go to a stream of its own. In a
+/// run in a given order it is this task that waits, as another thread would change
+/// the order.
+pub(crate) fn finish_the_programs() {
+    let bounded = io::any_replaced() && !super::tasks::deterministic() && !super::replay::on();
+    if bounded && !io::output_replaced() {
+        io::deliver_output();
+    }
+    if !bounded || !out_of_tondo(|| super::tasks::while_it_may(|| _ = finish_stdout())) {
+        let _ = finish_stdout();
+    }
+}
+
 /// Delivers pending output, and reports on stderr the failure of that or the
 /// one that `failed` a stream over it.
 pub(crate) fn told(failed: Option<std::io::ErrorKind>) -> Option<i32> {

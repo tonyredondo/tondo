@@ -2458,6 +2458,178 @@ fn the_end_does_not_wait_for_the_lock_of_a_file() {
     drop(locked);
 }
 
+/// Ends by a panic whose cleanups do not fit in the time they have: one that
+/// waits, one that computes and one that prints, each of which leaves a file once
+/// it is past that time; by `process.exit`, with its output compressed into a pipe
+/// that nobody reads, held by another task or by none, or with its errors there;
+/// and with a child that reads the output.
+const ENDS: &str = r#"import std.console
+import std.env
+import std.fs
+import std.gzip
+import std.io
+import std.process
+import std.time
+
+/// Once past the time there is, leaves `directory/how`.
+fn goesOn(how: String, directory: String, started: Sender[Unit]) {
+    defer {
+        let since = time.now()
+        for since.elapsed() < time.milliseconds(6_500) {
+            match how {
+                "waits" => time.sleep(time.milliseconds(5))
+                "prints" => console.println("still here")
+                _ => {}
+            }
+        }
+        _ = fs.writeText("{directory}/{how}", "went on")
+    }
+    started.send(())
+    time.sleep(time.hours(1))
+}
+
+fn flushes(output: Bool) {
+    let stream = if output { console.stdout() } else { console.stderr() }
+    _ = stream.flush()
+}
+
+fn main(): !(process.ProcessError | io.IoError) {
+    let (hold, held) = channel[Unit](8)
+    match env.args()[0] {
+        "panic" => {
+            let _jobs = ["waits", "computes", "prints"].map(
+                how => spawn goesOn(how, env.args()[1], hold.copy()),
+            )
+            for _ in 0..3 {
+                _ = held.receive()
+            }
+            panic("with cleanups that take too long")
+        }
+        "child" => {
+            let child =
+                process
+                    .command("cat")
+                    .stdin(process.Input.Pipe)
+                    .stdout(process.Output.Null)
+                    .start()?
+            console.setOutput(child.stdin())
+            // More than a pipe holds.
+            for _ in 0..40 {
+                console.println("text ".repeat(2_000))
+            }
+            process.exit(3)
+        }
+        "errors" => {
+            let (writer, _reader) = io.pipe(capacity: 1)
+            // Given no text it writes only as the end closes it.
+            console.setError(gzip.writer(writer))
+            console.println("kept")
+            // Here, where the pipe still has its reader.
+            process.exit(3)
+        }
+        how => {
+            let (writer, reader) = io.pipe(capacity: 1)
+            if how == "held errors" {
+                console.setError(gzip.writer(writer))
+                console.eprintln("kept")
+            } else {
+                console.setOutput(gzip.writer(writer))
+                console.println("kept")
+            }
+            if how != "free" {
+                let _job = spawn flushes(how == "held")
+                // Past the ten bytes of the header, those of the text come only
+                // as it is flushed, which then waits to write the rest.
+                for _ in 0..11 {
+                    _ = reader.read(1)?
+                }
+            }
+            process.exit(3)
+        }
+    }
+}
+"#;
+
+/// Builds `ENDS` in `dir`, new and empty.
+fn ends_built(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("ends.to"), ENDS).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "ends.to", "--output", "ends"]).current_dir(dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+}
+
+/// Once the time of the cleanups is over none of them goes on, however long the
+/// process takes to end: here the disk that holds the tools' socket. A dump asked
+/// for meanwhile stops them once more for itself, and is written whole.
+#[test]
+fn no_cleanup_goes_on_once_its_time_is_over() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-ends-over");
+    ends_built(&dir);
+    let run = |workers: &str, dumps: bool| {
+        let here = dir.join(format!("{workers}-{dumps}"));
+        let (notes, held) = (here.join("notes"), here.join("notes/socket"));
+        std::fs::create_dir_all(&notes).unwrap();
+        let mut command = common::command(dir.join("ends"));
+        command.arg("panic").arg(&here).env("TONDO_WORKERS", workers).env("TONDO_DIAGNOSTICS", "1");
+        command.env("TONDO_CHECK_SCHEDULER", "1").env("TONDO_RT_STALLS_HOLD", "socket 1");
+        command.env("TONDO_RT_STALLS_NOTE", &notes);
+        command.env("TONDO_DUMP", if dumps { here.as_os_str() } else { "off".as_ref() });
+        command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        let run = command.spawn().unwrap();
+        common::until("the end of the time", || held.exists().then_some(()));
+        let dumped = |name: &std::ffi::OsStr| name.to_string_lossy().ends_with("-quit-1.dump.json.gz");
+        if dumps {
+            unsafe { libc::kill(run.id() as i32, libc::SIGQUIT) };
+            common::until("the dump", || {
+                std::fs::read_dir(&here).unwrap().any(|file| dumped(&file.unwrap().file_name())).then_some(())
+            });
+        }
+        // Time is what is under test: longer than any cleanup has left.
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        std::fs::remove_file(&held).unwrap();
+        let run = common::ended(run, "ends");
+        let told = String::from_utf8_lossy(&run.stderr).into_owned();
+        assert_eq!(run.status.code(), Some(101), "{told}");
+        assert!(told.contains("with cleanups that take too long") && !told.contains("fault"), "{told}");
+        for how in ["waits", "computes", "prints"] {
+            assert!(!here.join(how).exists(), "a cleanup that {how} went on, with {workers} workers: {told}");
+        }
+    };
+    std::thread::scope(|scope| {
+        for (workers, dumps) in [("4", false), ("1", false), ("4", true), ("1", true)] {
+            scope.spawn(move || run(workers, dumps));
+        }
+    });
+}
+
+/// `process.exit` ends a program whose own output waits for one of its tasks,
+/// which has it or not, also where only the errors go there and it is their close
+/// that waits, and one whose output a child reads, before that child ends: the
+/// console has no failure to tell.
+#[test]
+fn an_exit_does_not_wait_for_an_output_that_nobody_takes() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-ends-output");
+    ends_built(&dir);
+    std::thread::scope(|scope| {
+        for how in ["held", "free", "held errors", "errors", "child"] {
+            for workers in ["4", "1"] {
+                let mut command = common::command(dir.join("ends"));
+                command.arg(how).env("TONDO_WORKERS", workers).env("TONDO_DUMP", "off");
+                command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+                command.stdin(std::process::Stdio::null());
+                scope.spawn(move || {
+                    let run = common::ended(command.spawn().unwrap(), how);
+                    let told = String::from_utf8_lossy(&run.stderr).into_owned();
+                    assert_eq!((run.status.code(), told.as_str()), (Some(3), ""), "{how}, with {workers} workers");
+                });
+            }
+        }
+    });
+}
+
 /// A task that let go of the file first would wait there, already done, and the
 /// program end with no panic told; or `main` would, with the last count of its
 /// `Join`, and never end. Told, the program has its five seconds, and may leave

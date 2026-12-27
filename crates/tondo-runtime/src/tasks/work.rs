@@ -1157,9 +1157,7 @@ pub(super) fn deadlock() -> ! {
         true,
     );
     // Told already, the program waits for whoever reads its output.
-    flush_stdout();
-    crate::io::write_open_files();
-    std::process::exit(crate::PANIC_EXIT_CODE)
+    leave(crate::PANIC_EXIT_CODE, Leaves::AsTheyAre)
 }
 
 /// The trace of a task that waits, under a `TITLE` to fill in: from the

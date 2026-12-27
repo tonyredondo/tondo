@@ -410,6 +410,13 @@ pub(super) fn tell(event: &str) {
     }
 }
 
+/// Whether what `tell` takes comes by `until`.
+#[cfg(any(debug_assertions, feature = "heap-checks"))]
+pub(crate) fn free(until: std::time::Instant) -> bool {
+    use crate::tasks::soon_until;
+    soon_until(&CLIENT, until).is_some() && soon_until(&SENDING, until).is_some()
+}
+
 /// Held while a line goes to the debugger: the events this module tells it
 /// and the answers the diagnostics' thread sends on another handle of the
 /// same socket. A line cut by another's would be one the debugger cannot
@@ -2878,7 +2885,7 @@ pub(crate) fn stop_for_good(why: String) -> ! {
     // standard error, whose lock it holds.
     let message = format!("tondo: {why}\n");
     unsafe { libc::write(2, message.as_ptr().cast(), message.len()) };
-    // Out of Tondo code for good, as `tasks::exit`, whose exit is Rust's.
+    // Out of Tondo code for good, as `tasks::leave`, whose exit is Rust's.
     crate::tasks::pause_here(crate::trace::frame_pointer());
     crate::replay::ends_with_its_status(70);
     // The C library's exit runs what the runtime registered for the end,

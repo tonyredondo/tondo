@@ -1,0 +1,109 @@
+// `process.exit` and a deadlock end the processes that the program started and
+// that still run, as a panic does, but for those let go of with `detach()`
+// (standard library, `std.process`). The program runs itself again as the one that
+// ends and as its two children, each with a connection to this one: that of a
+// child that ended is at its end, and the other still answers. The one that ends
+// hears from its children by their output: the threads of the network might wake a
+// program that waits for good.
+import std.console
+import std.env
+import std.fs
+import std.net
+import std.process
+
+/// What `role` answers, or that it is gone.
+fn asked(who: Map[String, net.Stream], role: String): String {
+    match who[role] {
+        some(from) => answer(from) ?? "gone"
+        none => "nobody"
+    }
+}
+
+fn answer(from: net.Stream): String ! net.NetError {
+    from.write("you\n")?
+    from.readLine()? ?? "gone"
+}
+
+/// Says who it is, and answers each line until there are no more.
+fn child(role: String, path: String): !net.NetError {
+    let to = net.connectUnix(path)?
+    to.write("{role}\n")?
+    console.println("connected")
+    for {
+        match to.readLine()? {
+            some(line) => to.write("{role} heard {line}\n")?
+            none => break
+        }
+    }
+}
+
+fn ends(way: String): !process.ProcessError {
+    let kept =
+        process
+            .command(env.executable())
+            .env("PROBE_ROLE", "child")
+            .stdout(process.Output.Pipe)
+            .start()?
+    let other =
+        process
+            .command(env.executable())
+            .env("PROBE_ROLE", "detached")
+            .stdout(process.Output.Pipe)
+            .start()?
+    _ = kept.stdout().readLine()
+    _ = other.stdout().readLine()
+    other.detach()
+    match way {
+        "exit" => process.exit(3)
+        "panic" => panic("with a child")
+        _ => {
+            let (_never, nothing) = channel[Unit](1)
+            _ = nothing.receive()
+        }
+    }
+}
+
+fn asks(way: String, directory: String): !(net.NetError | process.ProcessError | fs.FsError) {
+    let path = "{directory}/{way}"
+    let listener = net.listenUnix(path)?
+    let run =
+        process
+            .command(env.executable())
+            .env("PROBE_ROLE", "ends")
+            .env("PROBE_WAY", way)
+            .env("PROBE_PATH", path)
+            .env("TONDO_DUMP", "off")
+            .stderr(process.Output.Null)
+            .start()?
+    var who: Map[String, net.Stream] = [:]
+    for _ in 0..2 {
+        let from = listener.accept()?
+        who[from.readLine()? ?? ""] = from
+    }
+    let status = run.wait()?
+    console.println(
+        "{way}: {status.code}, the child: {asked(who, "child")}, the other: {asked(who, "detached")}",
+    )
+}
+
+fn main(): !(net.NetError | process.ProcessError | fs.FsError) {
+    let path = env.get("PROBE_PATH") ?? ""
+    match env.get("PROBE_ROLE") {
+        some("ends") => ends(env.get("PROBE_WAY") ?? "")?
+        some(role) => child(role, path)?
+        none => {
+            let directory = fs.createTemporaryDirectory()?
+            defer {
+                _ = fs.remove(directory, recursive: true)
+            }
+            for way in ["exit", "deadlock", "panic"] {
+                asks(way, directory)?
+            }
+        }
+    }
+}
+
+// expect-no-replay: a child of a recorded run is recorded too, and tells no deadlock while a process it detached runs ("After one request over HTTP" in docs/pending.md)
+// expect-stdout: exit: 3, the child: gone, the other: detached heard you
+// expect-stdout: deadlock: 101, the child: gone, the other: detached heard you
+// expect-stdout: panic: 101, the child: gone, the other: detached heard you
