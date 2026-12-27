@@ -22374,3 +22374,47 @@ and the same five seconds, on a condition that the request to stop signals.
 Refused: a file system of our own for SQLite whose sleep ends at the request. It keeps
 what the `PRAGMA` reads, but the handler goes on trying after it, and may get the lock
 and with it the interrupt that undoes the transaction.
+
+## A reload lets go of the versions that nothing can run
+
+A reload maps every version of a function that a task may still be in to the new
+code, and the build's manifest keeps the points of each, read and written whole
+by every reload. Each edit added a version of what it changed and none ever left,
+so in a session of a hundred edits the last cost several times the first.
+
+Before each patch the tool now asks the program which code may still run, and
+forgets the replaced versions that are not in the answer. The code itself stays
+in the process as before, and so do its tables, which name the frames of a dump.
+
+What may run is little, because every call reads the slot of its function as it
+is made: also those of a closure, a function's value, a pointer that C has, a
+task queued and not begun, a `defer`, a context, and what shows, compares or
+hashes a value. Such a value keeps no version, however old it is. These do:
+
+- **A frame of a task**, by the code it returns to. One that moved to newer code
+  stays below that one only to pass on what it returns, and does not count: the
+  call it moved with has a mark of its own in the tables of the code.
+- **A closure that a patch numbered otherwise**, whose slot was led to the code of
+  the one it is then. When the next patch has none like it, its calls go on
+  entering that code, and from there move to what replaced it, for which that
+  version has to be known.
+- **What the debugger calls by its address**: the condition of a breakpoint and a
+  `call` not made yet.
+
+The program stands still while it is asked, as no task may be between the slot it
+read and its call. Where a frame may not have been seen, as below a call to C
+whose frames cannot be walked, or the program does not stop in 200 ms, or it is of
+a `tondo` that does not know the question, every version stays and the next reload
+asks again: a version too many costs time, and one too few would leave a frame on
+the old code.
+
+A function whose parameters or result changed, or a closure whose function has
+another number of them, leaves its last version for good, as a value may still
+call it. An edit of that kind goes on adding to the cost of the next.
+
+Refused:
+
+- **To keep the last few versions**: a task that waits through more edits than that
+  would stay on its old code, and nothing would say so.
+- **To let go of the code too.** What a constant, a text or a dump of it is still
+  read from is not known by the frames alone.

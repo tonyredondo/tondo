@@ -238,8 +238,29 @@ impl Iterator for Inlined {
 }
 
 /// The call a return address of compiled code returns from: its function,
-/// and where its entry is in the table's blob.
+/// and where its entry is in the table's blob. The call that a frame moved with
+/// is of no place, and is none here.
 fn call(address: usize) -> Option<(Of, usize)> {
+    any_call(address).filter(|&(of, site)| unsafe { u32_at(of.table.blob, site + 12) } != u32::MAX)
+}
+
+/// Whether the frame that this returns to moved to new code, and only passes on
+/// what that returns.
+pub(crate) fn moved(address: usize) -> bool {
+    any_call(address).is_some() && call(address).is_none()
+}
+
+/// The names of the functions that the code at a return address is of: the one
+/// it is in and those inlined there.
+pub(crate) fn functions(address: usize) -> Vec<&'static str> {
+    let own = find(address).map(|(table, _, index)| Of::new(table, index).function);
+    let mut names: Vec<_> = own.into_iter().chain(frames(address).map(|frame| frame.function)).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+fn any_call(address: usize) -> Option<(Of, usize)> {
     let (table, start, index) = find(address)?;
     let of = Of::new(table, index);
     let (sites, calls) = of.calls();

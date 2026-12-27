@@ -536,6 +536,7 @@ fn apply(bytes: &[u8], conditions: &[&str], stays: bool) -> Result<String, Strin
         let code = slot(to).expect("the image's slots").load(Ordering::Acquire);
         slot(from).expect("the image's slots").store(code, Ordering::Release);
     }
+    LED.lock().unwrap_or_else(|e| e.into_inner()).extend(redirects.iter().map(|&(from, _)| from as u64));
     // Frames of the old code move once the slots lead to the new: never
     // before, when the state would reach the old code. Each enters this
     // patch's code, which its state is for, even once another came.
@@ -965,17 +966,75 @@ fn not_known(unseen: Unseen) -> &'static str {
 /// says which version of a function a frame runs.
 static FIRST_SITES: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
+/// The first and the last site of the code that an address is in, the program's
+/// or a patch's.
+fn sites_of() -> impl Fn(usize) -> Option<(usize, usize)> {
+    let first = FIRST_SITES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    move |address| {
+        let image = super::trace::image(address)?;
+        let from = image.checked_sub(1).map_or(Some(0), |patch| first.get(patch).copied())?;
+        Some((from, first.get(image).copied().unwrap_or_else(super::debugger::sites)))
+    }
+}
+
+/// The slots of closures that a patch numbered otherwise, which it leads to the
+/// code of the ones they are now, and which stay on that code when one after it
+/// replaces it and has nothing for them.
+static LED: std::sync::Mutex<std::collections::BTreeSet<u64>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// The functions that may run code they have now, each by its name with the first
+/// and the last site of that code, the program's or a patch's. A version that a
+/// patch replaced and that is not here runs no more, ever. Each call reads the
+/// slot of its function as it is made, those of a closure, a function's value, a
+/// pointer that C has, a context and what shows, compares or hashes a value too
+/// (`call_body` of the compiler), so what keeps a version is:
+///
+/// - a frame, but for one that moved to newer code, which only passes on what that
+///   returns;
+/// - a slot of `LED`;
+/// - what the debugger calls by its address (`debugger::codes`).
+///
+/// An error where a frame may not have been seen. The world stands meanwhile, so
+/// no task is between the slot it read and the call; the rest changes only by what
+/// tools ask, and nothing takes the address of code replaced already.
+pub(crate) fn running() -> String {
+    let led: Vec<u64> = LED.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+    let called = super::debugger::codes().into_iter().chain(led.into_iter().filter_map(slot_code));
+    // A return address is past the call, and so past the first byte.
+    let mut addresses: Vec<usize> = called.filter(|&code| code != 0).map(|code| code as usize + 1).collect();
+    if !super::tasks::stop_world(std::time::Duration::from_millis(200)) {
+        return format!("{{\"error\":\"the program did not stop: {}\"}}", super::diagnostics::RAN_ON);
+    }
+    let mut unseen = false;
+    for shot in super::tasks::snapshot(None, super::tasks::Others::Asked) {
+        unseen |= shot.unseen.is_some() || (shot.state == "runs" && shot.stack.is_empty());
+        addresses.extend(shot.stack.into_iter().filter(|&address| !super::trace::moved(address)));
+    }
+    super::tasks::resume_world();
+    if unseen {
+        return "{\"error\":\"the frames of a task are not all known\"}".to_string();
+    }
+    let sites = sites_of();
+    let mut found = std::collections::BTreeSet::new();
+    for address in addresses {
+        if let Some((from, to)) = sites(address) {
+            found.extend(super::trace::functions(address).into_iter().map(|function| (from, to, function)));
+        }
+    }
+    let found: Vec<String> = found
+        .into_iter()
+        .map(|(from, to, function)| format!("[{from},{to},{}]", super::diagnostics::quoted(function)))
+        .collect();
+    format!("{{\"running\":[{}]}}", found.join(","))
+}
+
 /// Where each task is: at a statement, waiting, in C, or still running; the
 /// places of its frames, innermost first, each with the first and the last
 /// site of the code it runs, the program's or a patch's; and why they are not
 /// all there.
 fn report() -> String {
-    let first = FIRST_SITES.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let sites = |address: usize| {
-        let image = super::trace::image(address)?;
-        let from = image.checked_sub(1).map_or(Some(0), |patch| first.get(patch).copied())?;
-        Some((from, first.get(image).copied().unwrap_or_else(super::debugger::sites)))
-    };
+    let sites = sites_of();
     let stopped: Vec<(u64, i64)> =
         WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(id, site, _)| (*id, *site)).collect();
     let tasks: Vec<String> = super::tasks::snapshot(None, super::tasks::Others::Asked)

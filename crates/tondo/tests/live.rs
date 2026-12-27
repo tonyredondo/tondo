@@ -5984,6 +5984,35 @@ fn a_closure_numbered_otherwise_runs_its_new_body() {
     server.stop();
 }
 
+/// A closure that a reload numbered otherwise is led to the code of the one it is
+/// then. When the next has none like it, its calls still enter that code, and go on
+/// from there to what replaced it: that version stays known, though no frame runs
+/// it, however many reloads come after.
+#[test]
+fn a_closure_led_to_other_code_goes_on_to_the_newest() {
+    let dir = dir("live_lambda_led");
+    let file = dir.join("lambda.to");
+    std::fs::write(&file, LAMBDA).unwrap();
+    let mut server = Running::start(&dir, &["run", "lambda.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a");
+    let pid = server.pid();
+    let mut serves = |body: &str, answer: &str| {
+        let calls = format!("let bye = () {{ console.println(\"bye\") }}\nserve((line) {body})\nbye()");
+        save(&file, &LAMBDA.replace("serve((line) { \"v1 {line}\" })", &calls));
+        let (done, said) = reload(&dir, &pid);
+        assert!(done, "{said}");
+        assert_eq!(server.answer("b"), answer, "{said}");
+        said
+    };
+    serves("{ \"v2 {line}\" }", "v2 b");
+    for times in 2..=5 {
+        let body = format!("{{\n    let twice = line.repeat({times})\n    twice.toUpper()\n}}");
+        let said = serves(&body, &"B".repeat(times));
+        assert!(said.contains("its function's closures changed, and none of them now is it"), "{said}");
+    }
+    server.stop();
+}
+
 const RENAMED: &str = r#"import std.console
 
 enum Mode {
@@ -6133,6 +6162,110 @@ fn a_frame_moves_past_several_reloads() {
         assert!(done && said.contains("1 changed (main)"), "{said}");
     }
     assert_eq!(server.answer("b"), "v1 b 1 now 2");
+    server.stop();
+}
+
+/// The versions of functions that patches replaced and the manifest still has.
+fn replaced(dir: &Path, pid: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(manifest(dir, pid)).unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let versions = manifest["older"].as_array().unwrap().iter().flat_map(|version| version.as_object().unwrap().keys());
+    // Without a closure's place among its function's.
+    let name = |identity: &String| {
+        let name = identity.split('(').next().unwrap();
+        name.rsplit_once(' ').filter(|(_, place)| place.contains('/')).map_or(name, |(of, _)| of).to_string()
+    };
+    versions.map(name).collect()
+}
+
+/// A reload lets go of the versions that no frame runs, so that the next costs
+/// no more for the ones before it: of ten edits, only what still waits stays, and
+/// it goes to the newest code. One that moved only passes on what that returns.
+#[test]
+fn a_reload_lets_go_of_the_versions_that_nothing_runs() {
+    let dir = dir("live_versions");
+    let file = dir.join("versions.to");
+    std::fs::write(&file, GROWS.replace("{shown(state)}\"", "{shown(state)} loop 0\"")).unwrap();
+    let mut server = Running::start(&dir, &["run", "versions.to", "--live"]);
+    assert_eq!(server.answer("a"), "a v1 1 loop 0");
+    let pid = server.pid();
+    let edited = |round: usize| {
+        edit(&file, &format!("loop {}", round - 1), &format!("loop {round}"));
+        edit(&file, &format!("\"v{round} "), &format!("\"v{} ", round + 1));
+        let (done, said) = reload(&dir, &pid);
+        assert!(done && said.contains("2 changed (main, shown)"), "{said}");
+        replaced(&dir, &pid)
+    };
+    // `main` waits in the first, and what the last patch replaced goes with the next.
+    for round in 1..=10 {
+        let left = edited(round);
+        let expected: &[&str] = if round == 1 { &["main", "shown"] } else { &["main", "main", "shown"] };
+        assert_eq!(left, expected, "round {round}");
+    }
+    // The statement it waited in is the first's still, and the next of the newest.
+    assert_eq!(server.answer("b"), "b v11 1 loop 0");
+    assert_eq!(server.answer("c"), "c v11 1 loop 10");
+    // Its frame moved, and the versions it was in go too.
+    for round in 11..=13 {
+        assert_eq!(edited(round), ["main", "shown"], "round {round}");
+        assert_eq!(server.answer("d"), format!("d v{} 1 loop {}", round + 1, round - 1));
+        assert_eq!(server.answer("e"), format!("e v{} 1 loop {round}", round + 1));
+    }
+    server.stop();
+}
+
+const MADE_FIRST: &str = r#"import std.console
+
+fn maker(): fn(String): String {
+    (line) { "closure 0 {line}" }
+}
+
+fn named(line: String): String {
+    "named 0 {line}"
+}
+
+fn weighed(n: Int): Int {
+    1000 + n
+}
+
+fn main() {
+    let closure = maker()
+    let function: fn(String): String = named
+    let pointer: extern fn(Int): Int = weighed
+    for {
+        match console.readLine() {
+            some(line) => {
+                let given = unsafe { pointer(7) }
+                console.println("{closure(line)}, {function(line)}, {given}")
+            }
+            none => break
+        }
+    }
+}
+"#;
+
+/// A closure, a function's value and a pointer to C's convention, all made of the
+/// first version, run the newest after eighty edits that called none of them:
+/// what each keeps is where its code is told, and not the code, so none of the
+/// versions between has to stay.
+#[test]
+fn what_keeps_a_function_runs_its_newest_code_after_many_reloads() {
+    let dir = dir("live_kept");
+    let file = dir.join("kept.to");
+    std::fs::write(&file, MADE_FIRST).unwrap();
+    let mut server = Running::start(&dir, &["run", "kept.to", "--live"]);
+    assert_eq!(server.answer("a"), "closure 0 a, named 0 a, 1007");
+    let pid = server.pid();
+    for round in 1..=80 {
+        let text = MADE_FIRST.replace("closure 0", &format!("closure {round}"));
+        let text = text.replace("named 0", &format!("named {round}")).replace("1000 +", &format!("{} +", 1000 + round));
+        save(&file, &text);
+        let (done, said) = reload(&dir, &pid);
+        assert!(done && said.contains("3 changed"), "round {round}: {said}");
+        let left = replaced(&dir, &pid);
+        assert_eq!(left, ["closure in maker", "named", "weighed"], "round {round}");
+    }
+    assert_eq!(server.answer("b"), "closure 80 b, named 80 b, 1087");
     server.stop();
 }
 

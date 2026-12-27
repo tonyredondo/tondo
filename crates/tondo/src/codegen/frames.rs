@@ -172,8 +172,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         self.osr_params = Some(self.e.fb.ins().select(given, block, params));
         self.osr_arg = Some(state);
         // Stacks show the frame once, in its new code.
-        self.e.fb.set_srcloc(ir::SourceLoc::default());
+        self.e.fb.set_srcloc(ir::SourceLoc::new(MOVED));
         let value = self.call(Callee::Fn(id), args, result);
+        self.e.fb.set_srcloc(ir::SourceLoc::default());
         self.e.call_rt(Rt::LiveArgsDone, &[block]);
         value
     }

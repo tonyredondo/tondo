@@ -446,6 +446,15 @@ fn called(table: &Table, rest: &str) -> Result<String, String> {
     }
 }
 
+/// The code that the debugger calls by its address and not by its slot: the
+/// conditions of the breakpoints and a `call` not made yet.
+pub(crate) fn codes() -> Vec<u64> {
+    let mut codes: Vec<u64> =
+        state().breakpoints.iter().flat_map(|b| b.compiled.iter().map(|&(code, ..)| code)).collect();
+    codes.extend(CALL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|&(_, code, _)| code));
+    codes
+}
+
 /// An event the debugger hears once the answer to its command went.
 static TELL_AFTER: Mutex<Option<String>> = Mutex::new(None);
 

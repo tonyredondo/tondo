@@ -1017,6 +1017,11 @@ fn call_body_with<'t, G: Gen<'t> + ?Sized>(
     fb.ins().call_indirect(signature, code, args)
 }
 
+/// The place of the call that a frame of old code moves with, which only waits
+/// from then on to pass on what the new code returns: none of the source's, and
+/// not none either, as whoever lets go of old code asks which frames run it.
+const MOVED: u32 = 0x7fff_fffe;
+
 /// The line of the last logpoint site in a function and in each inlined
 /// call its code is in, by the call's scope.
 type LatentLines = Vec<(Option<u32>, usize)>;
@@ -1452,7 +1457,7 @@ fn compile_one(
         handlers,
         lines: sources
             .iter()
-            .map(|s| (s.start, if s.loc.as_abs().is_default() { 0 } else { s.loc.as_abs().bits() }))
+            .map(|s| (s.start, Some(s.loc.as_abs().bits()).filter(|&at| at < MOVED).unwrap_or(0)))
             .collect(),
         debug_slots: debug_slots(code.buffer.frame_layout()),
         blocks: (code.bb_starts.clone(), code.bb_edges.clone(), code.cold_start),

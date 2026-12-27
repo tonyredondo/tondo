@@ -33,6 +33,12 @@ impl Codegen<'_> {
             blob.extend_from_slice(function.name.as_bytes());
             pad(&mut blob);
             for &(offset, site) in &function.calls {
+                if site == MOVED {
+                    for value in [offset, 0, 0, u32::MAX, u32::MAX, u32::MAX] {
+                        blob.extend_from_slice(&value.to_le_bytes());
+                    }
+                    continue;
+                }
                 let (source, ty, scope) = function.sites[site as usize - 1];
                 let (file, line, column) = self.sources.position(source);
                 let file = name(&mut files, file);

@@ -980,7 +980,8 @@ fn patched(
     ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>,
     later: Option<u64>,
 ) -> Result<Reloaded, Refused> {
-    let (live, manifest) = manifest_of(pid, ask)?;
+    let (live, mut manifest) = manifest_of(pid, ask)?;
+    forget_replaced(&mut manifest, ask);
     let strings = |key: &str| -> Vec<String> {
         manifest[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
     };
@@ -1000,6 +1001,45 @@ fn patched(
         with_conditions(conditions, later, &mut |brought| patch(pid, ask, &manifest, &path, &options, &live, brought));
     let _ = std::env::set_current_dir(here);
     reloaded
+}
+
+/// Lets go of the versions that patches replaced and no frame runs, which none
+/// will again (`live::running` of the runtime): each reload maps every one left
+/// to the new code, and reads and writes its points, so a session of many edits
+/// would cost more at each. All stay where the program does not say.
+fn forget_replaced(manifest: &mut serde_json::Value, ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>) {
+    let some = |older: &serde_json::Value| older.as_array().is_some_and(|older| !older.is_empty());
+    if !some(&manifest["older"]) {
+        return;
+    }
+    let Ok(answer) = ask("running") else { return };
+    let Some(running) = answer["running"].as_array() else { return };
+    let running: Vec<(std::ops::Range<i64>, &str)> =
+        running.iter().filter_map(|one| Some((one[0].as_i64()?..one[1].as_i64()?, one[2].as_str()?))).collect();
+    let first = |entry: &serde_json::Value| {
+        entry["points"].as_array().into_iter().flatten().find_map(|point| point["site"].as_i64())
+    };
+    // A frame of a function that the manifest does not name may be any of its
+    // patch's; and one with no statement says not of which patch it is.
+    let known: HashSet<&str> = versions(manifest).map(|(identity, _)| osr::shown_name(identity)).collect();
+    let running: Vec<_> =
+        running.into_iter().map(|(sites, name)| (sites, Some(name).filter(|name| known.contains(name)))).collect();
+    let runs = |identity: &String, entry: &serde_json::Value| {
+        let (name, site) = (osr::shown_name(identity), first(entry));
+        running.iter().any(|(sites, function)| {
+            function.is_none_or(|function| function == name) && site.is_none_or(|site| sites.contains(&site))
+        })
+    };
+    let mut older = manifest["older"].clone();
+    for version in older.as_array_mut().into_iter().flatten() {
+        if let Some(functions) = version.as_object_mut() {
+            functions.retain(|identity, entry| runs(identity, entry));
+        }
+    }
+    if let Some(older) = older.as_array_mut() {
+        older.retain(|version| version.as_object().is_none_or(|functions| !functions.is_empty()));
+    }
+    manifest["older"] = older;
 }
 
 /// The conditions a patch brings, and that which its caller compiles after;
