@@ -231,14 +231,21 @@ fn violationsOf(value: __reflect.Value, info: __reflect.TypeInfo, at: String): A
         }
         __reflect.TypeKind.Applied(__reflect.AppliedKind.Map) => {
             for (key, element) in value.entries() {
-                found.extend(violationsOf(element, inner(1), under(at, "[{key}]")))
+                let path = under(at, "[{key}]")
+                found.extend(violationsOf(key, inner(0), path))
+                found.extend(violationsOf(element, inner(1), path))
             }
         }
         _ => {}
     }
     // What reflection leaves out: a tuple, a union or a collection of them, which
     // it carries whole, the `priv` fields of a record and what a `Ref` refers to.
-    for (step, part) in value.unseen().parts {
+    let unseen = value.unseen()
+    for (index, (step, part)) in unseen.parts.iter().enumerate() {
+        match unseen.keys.get(index) {
+            some(key) => found.extend(violationsOf(key, key.typeInfo(), under(at, step)))
+            none => {}
+        }
         found.extend(violationsOf(part, part.typeInfo(), under(at, step)))
     }
     // The type's own rules, `Rules`, under the value's path.

@@ -1,6 +1,6 @@
 // `validate.check` holds to their rules all that a value has, as `json.decode`
 // does what it reads: in a tuple, a union, a variant, a set, a deque, a result, a
-// `Ref`, a `priv` field, and in collections of them.
+// `Ref`, a `priv` field, the key of a map, and in collections of them.
 import std.console
 import std.json
 import std.validate
@@ -19,6 +19,18 @@ impl validate.Rules for Bound {
     fn violations(self): Array[validate.Violation] {
         if self.hi < self.lo {
             return [validate.Violation { path: "hi", message: "is below `lo`" }]
+        }
+        []
+    }
+}
+
+/// What a map may have for its keys.
+pub type Id = String
+
+impl validate.Rules for Id {
+    fn violations(self): Array[validate.Violation] {
+        if self.value.length() > 3 {
+            return [validate.Violation { path: "", message: "is too long" }]
         }
         []
     }
@@ -56,6 +68,8 @@ pub type All = {
     many: Array[(String, Bound)] = []
     maybe: (Point, Int)? = none
     named: Map[String, Point | Int] = [:]
+    byId: Map[Id, Point] = [:]
+    pairsById: Map[Id, (Point, Int)] = [:]
     shape: Shape = Shape.At(Point { x: 1 })
     set: Set[Point] = Set[]
     deque: Deque[Point]? = none
@@ -79,6 +93,8 @@ fn main() {
     told("array of tuples", All { many: [("a", Bound { lo: 1, hi: 2 }), ("b", low)] })
     told("optional tuple", All { maybe: (bad, 1) })
     told("map of unions", All { named: ["k": bad] })
+    told("key of a map", All { byId: [Id("long"): bad, Id("ok"): Point { x: 1 }] })
+    told("key of a map of tuples", All { pairsById: [Id("long"): (bad, 1)] })
     told("variant", All { shape: Shape.At(bad) })
     told("variant's fields", All { shape: Shape.Of { p: bad, name: "a" } })
     told("variant of two", All { shape: Shape.Two(bad, low) })
@@ -104,6 +120,8 @@ fn main() {
 // expect-stdout: array of tuples: many[1][1].hi: is below `lo`
 // expect-stdout: optional tuple: maybe[0].x: must be at least 1
 // expect-stdout: map of unions: named[k].x: must be at least 1
+// expect-stdout: key of a map: byId[Id("long")]: is too long; byId[Id("long")].x: must be at least 1
+// expect-stdout: key of a map of tuples: pairsById[Id("long")]: is too long; pairsById[Id("long")][0].x: must be at least 1
 // expect-stdout: variant: shape.x: must be at least 1
 // expect-stdout: variant's fields: shape.p.x: must be at least 1; shape.name: must have at least 2 characters
 // expect-stdout: variant of two: shape.x: must be at least 1; shape.hi: is below `lo`

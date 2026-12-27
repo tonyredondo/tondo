@@ -6825,7 +6825,8 @@ pub fn checkAs(value: reflect.Value, info: reflect.TypeInfo): !Invalid
   reflexión como del tipo que describe `info`, para el código que lee valores
   por reflexión antes de hacerlos, como `std.mcp`. En una tupla, el camino
   lleva el índice de la parte, `t[0].x`; dentro de una unión o de una
-  variante, sigue desde el valor.
+  variante, sigue desde el valor. De un mapa comprueba también las claves, con
+  el camino de su entrada: `byId[Id("long")]`.
 - Un record o un newtype que implementa `Rules` tiene reglas propias, las que
   las anotaciones de sus campos no dicen: entre campos, sobre cada elemento de
   una lista o cualquier otra. `violations` da las que rompe, con caminos desde
