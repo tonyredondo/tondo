@@ -213,6 +213,16 @@ task 1 stopped at src/main.to:11 in count (the first time `counts.length() > 2` 
 | `seek <probe>` | goes to any of the moments the others named |
 | `diff 120` | what changed since a probe, task by task |
 
+A replay changes nothing outside itself: what the program did to files, to
+other processes or over the network comes from the recording. A program
+with C of its own replays too. What that C does before `main`, after it or
+on threads of its own is in no recording, and it runs again: reading,
+printing and working in memory go on, and anything else, as writing a
+file or taking a port, ends the replay before it happens, with a line that
+names the call. So does a call that a recording does not have, as `popen`.
+Two things pass unseen: a function that C finds by name with `dlsym`, and
+what a shared library calls.
+
 `tondo run --record run.rec --last 5m` keeps only the end of a run, for a
 server whose failure comes after hours. Once the program maps a file, or
 memory that processes share, it keeps all that follows.
