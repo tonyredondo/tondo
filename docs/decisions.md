@@ -22426,14 +22426,21 @@ gave the terminal back, some ended the children, some delivered the output, and
 two called `exit` from Tondo code, where a dump being written waits for a stop of
 the world that does not come. One function does it for all now (`tasks::leave`),
 in this order: out of Tondo code for good; the terminal; the output; the open
-files, where the tasks are left as they are; the children; the report of the
-scheduler that began meanwhile; and `exit`, whose handlers finish the dumps and
-the answers to the tools.
+files, where the tasks are left as they are; those tasks, if there is a child to
+end; the children; the report of the scheduler that began meanwhile; and `exit`,
+whose handlers finish the dumps and the answers to the tools.
 
 - **The children end with `process.exit` and with a deadlock** too, as with a
   panic, but for those let go of with `detach()`; so does one that a task was
   starting as the program leaves, for which the end waits, five seconds at most,
   and none starts after. They end at once, with no `grace`.
+- **No task tells of what this end does to its child** as of a failure. One that
+  waited for it would be woken with the status of a kill, and print it or panic
+  with it before `exit` ended the process. So the tasks stop before the first child
+  ends, as they do once the time of the cleanups is over (below), and one that asks
+  for a process from then on stands there too, in place of an error. With no child
+  they go on until `exit`, as there is nothing that they could take for a failure.
+  What a task runs for a tool then gives no answer.
 - **The output goes before the children end**: one of them may be reading it, and
   the program would end with a failure of its console that is not its own. What
   that child has not read yet is lost: who writes to a pager closes its input and
@@ -22444,6 +22451,14 @@ the answers to the tools.
   still has its own. A task inside a function of C goes on, and so does a loop of
   a release build that only computes, up to its next safe point, which what it asks
   of the system is: it writes nothing more.
+- **But they go on where `exit` has taken five seconds**, at both of these ends. A
+  task may stand with a lock of C's that `exit` takes, as glibc's does that of every
+  `FILE`, or that a handler of `exit` takes. The runtime knows of none of them, and
+  the process would never end, where before it did. A thread lets the tasks go on,
+  and nothing waits for it: an end whose `exit` goes through is over before. One
+  that takes longer, by such a lock or by a slow disk, may run some more of a
+  cleanup, or tell of a child as of a failure. Either costs less than a program that
+  does not end.
 - **What a tool runs in the program then never ends**, and the end does not wait
   for its answer: an expression, or the `Display` of a value.
 - **A stream that the program put in the console has five seconds**, as the cleanups

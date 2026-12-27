@@ -285,6 +285,8 @@ static SEED: AtomicU64 = AtomicU64::new(0);
 /// every thread made over that point.
 static HOLD: std::sync::OnceLock<(Point, u64)> = std::sync::OnceLock::new();
 static HOLD_PASSES: AtomicU64 = AtomicU64::new(0);
+/// How many times the one that stands has looked for its file.
+static LOOKS_HELD: AtomicU64 = AtomicU64::new(0);
 /// How long a hold waits at most for its file to go: only the bound of a
 /// test that hangs.
 const HOLD_CAP: Duration = Duration::from_secs(60);
@@ -440,11 +442,17 @@ fn hold(point: Point) {
     }
     let since = Instant::now();
     while file.exists() && since.elapsed() < HOLD_CAP {
+        LOOKS_HELD.fetch_add(1, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(1));
     }
     if aside {
         step_back();
     }
+}
+
+/// Moves while a test holds a point.
+pub(crate) fn looks_held() -> u64 {
+    LOOKS_HELD.load(Ordering::Relaxed)
 }
 
 /// The stop a seed gives a thread at its `pass` over a point, as its

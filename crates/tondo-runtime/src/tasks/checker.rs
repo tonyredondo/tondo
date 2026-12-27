@@ -652,9 +652,10 @@ fn watched() -> Option<(Broken, Look)> {
         if stopping() {
             return None;
         }
-        // No task goes on, and nothing of the scheduler is promised.
+        // The program ends. No task goes on, or not before `exit` is late
+        // (`leave`), and nothing of the scheduler is promised from here on.
         if over() {
-            continue;
+            return None;
         }
         let look = looked();
         CHECKS.fetch_add(1, Ordering::Relaxed);

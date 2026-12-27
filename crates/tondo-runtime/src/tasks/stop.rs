@@ -283,13 +283,14 @@ pub(crate) fn out_of_tondo<R>(work: impl FnOnce() -> R) -> R {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Leaves {
     /// They stay where they are, with no cleanup, as `process.exit` and a
-    /// deadlock leave them: what their files have pending is written.
+    /// deadlock leave them: what their files have pending is written, and they stop
+    /// before the children end.
     AsTheyAre,
     /// They ran their cleanups, which closed their files, or nothing of theirs
     /// is to be trusted, as where the scheduler broke a rule.
     Ended,
-    /// Their time is over: none goes on, and the output is delivered only while
-    /// somebody takes it.
+    /// Their time is over: none goes on (but for `goes_on_if_late`), and the output is
+    /// delivered only while somebody takes it.
     Cut,
 }
 
@@ -316,8 +317,17 @@ pub(crate) fn leave(status: i32, tasks: Leaves) -> ! {
     if tasks == Leaves::AsTheyAre {
         crate::io::write_open_files();
     }
+    // One that goes on would tell of a child that this end is about to kill as of a
+    // failure. With no child there is nothing that it could take for one, and in a
+    // recorded run this thread, which runs them all, runs none again.
+    if crate::process::none_starts() && tasks == Leaves::AsTheyAre && !crate::replay::on() {
+        stop_for_good();
+    }
     crate::process::end_live();
     super::checker::reported_first();
+    if over() {
+        goes_on_if_late();
+    }
     std::process::exit(status)
 }
 
@@ -327,10 +337,10 @@ pub(crate) fn over() -> bool {
 }
 
 /// The program's time is over: its tasks stop at their next safe point, for
-/// good. It takes no turn (`take_turn`), so that a dump that began before still
-/// has its own, and stops the world as ever. While no collection runs, if the
-/// one that does is soon over: a task that stood with its lock would hold up
-/// that dump.
+/// good, or until `goes_on_if_late`. It takes no turn (`take_turn`), so that a
+/// dump that began before still has its own, and stops the world as ever. While
+/// no collection runs, if the one that does is soon over: a task that stood with
+/// its lock would hold up that dump.
 fn stop_for_good() {
     let stops = || {
         // Under the lock with which a stop ends, or that one would let them go.
@@ -356,10 +366,60 @@ fn stop_for_good() {
     }
 }
 
+/// Where `exit` takes too long, the tasks go on: one may stand with a lock of C's that
+/// `exit` takes, as glibc's does that of every `FILE`, or that a handler of it takes.
+/// Nothing here knows of those, and the process would never end. Nothing waits for
+/// the thread that lets them go on.
+fn goes_on_if_late() {
+    let stopped_by = OVER.load(Ordering::SeqCst);
+    let late = move || {
+        the_end_is_late();
+        goes_on_again(stopped_by);
+    };
+    if try_spawn_thread(Some(64 * 1024), late).is_err() {
+        goes_on_again(stopped_by);
+    }
+}
+
+/// Takes back the `stop_for_good` of the thread `of`, if no other came after.
+fn goes_on_again(of: usize) {
+    // Under the lock of the turns, as whoever has one keeps the world stopped.
+    let turns = STOPPER.lock().unwrap_or_else(|e| e.into_inner());
+    if OVER.compare_exchange(of, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        attend(false);
+        STOPPING.store(turns.taken, Ordering::SeqCst);
+        let _resumed = RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        RESUMED.notify_all();
+    }
+}
+
+/// Waits as long as `exit` has before the tasks go on all the same. A test that holds
+/// the end holds this too.
+fn the_end_is_late() {
+    loop {
+        let held = super::stalls::looks_held();
+        std::thread::sleep(super::PANIC_GRACE);
+        if super::stalls::looks_held() == held {
+            return;
+        }
+    }
+}
+
+/// This task asked for what is not to be had as the program leaves. It stands, out of
+/// Tondo code, until the end is late: an error now would be told of as a failure.
+pub(crate) fn stands_as_it_ends() {
+    let paused = pause_here(crate::trace::frame_pointer());
+    crate::diagnostics::none_comes();
+    the_end_is_late();
+    if paused {
+        go_on_here();
+    }
+}
+
 /// Where a line of a debug build lets a stop of the world, as a dump's or
 /// the collector's, take its thread: a loop that calls nothing stops at
 /// its next line. In any build, where a task asks something of the system
-/// (`out_of_tondo`, `io::host`).
+/// (`out_of_tondo`, `io::host`) or is to tell of its panic.
 #[inline(always)]
 pub(crate) fn stop_point() {
     if STOPPING.load(Ordering::Relaxed) {

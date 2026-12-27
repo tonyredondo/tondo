@@ -1,0 +1,60 @@
+// Once the time of the cleanups is over after a panic, no task goes on. One of them may
+// stand with a lock of C's that a handler of `exit` takes: after five seconds more they
+// go on, or the program would not end.
+//
+// expect-no-replay: the one thread that runs the tasks waits in the handler (docs/pending.md)
+// expect-no-schedule: the one thread that runs the tasks waits in the handler (docs/pending.md)
+import std.console
+import std.ffi
+import std.sync
+import std.time
+
+extern fn pthread_mutex_init(mutex: Pointer[Int], attributes: Pointer[ffi.Void]?): ffi.CInt
+
+extern fn pthread_mutex_lock(mutex: Pointer[Int]): ffi.CInt
+
+extern fn pthread_mutex_unlock(mutex: Pointer[Int]): ffi.CInt
+
+extern fn usleep(microseconds: ffi.CUInt): ffi.CInt
+
+extern fn __cxa_atexit(
+    handler: extern fn(Pointer[Int]),
+    argument: Pointer[Int],
+    image: Pointer[ffi.Void]?,
+): ffi.CInt
+
+/// Runs as the process ends, once the tasks stopped: says so in the first word, and
+/// takes the lock, which comes after it.
+unsafe fn handler(ends: Pointer[Int]) {
+    ends.write(1)
+    _ = pthread_mutex_lock(ends.offset(1))
+}
+
+/// Holds the lock until the handler runs, on one thread, as who takes it lets it go.
+fn holds(held: sync.Atomic[Bool]) {
+    unsafe {
+        // More than a lock takes on any system.
+        let ends = ffi.allocate[Int](32)
+        ends.write(0)
+        _ = pthread_mutex_init(ends.offset(1), none)
+        _ = __cxa_atexit(handler, ends, none)
+        _ = pthread_mutex_lock(ends.offset(1))
+        held.store(true)
+        for ends.read() == 0 {
+            _ = usleep(1000u32)
+        }
+        _ = pthread_mutex_unlock(ends.offset(1))
+    }
+}
+
+fn main() {
+    let held = sync.Atomic(false)
+    spawn detached holds(held)
+    for not held.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    // expect-stdout: panics
+    console.println("panics")
+    // expect-panic: P0008
+    panic("the program ends")
+}

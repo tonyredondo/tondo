@@ -2462,7 +2462,8 @@ fn the_end_does_not_wait_for_the_lock_of_a_file() {
 /// waits, one that computes and one that prints, each of which leaves a file once
 /// it is past that time; by `process.exit`, with its output compressed into a pipe
 /// that nobody reads, held by another task or by none, or with its errors there;
-/// with a child that reads the output; and with one that another task starts.
+/// with a child that reads the output; with one that another task starts; and with
+/// tasks that tell of a child that does not end well, or that does not start.
 const ENDS: &str = r#"import std.console
 import std.env
 import std.fs
@@ -2491,6 +2492,31 @@ fn goesOn(how: String, directory: String, started: Sender[Unit]) {
 fn flushes(output: Bool) {
     let stream = if output { console.stdout() } else { console.stderr() }
     _ = stream.flush()
+}
+
+/// Waits for a child, or starts one after another, and tells what goes wrong.
+fn tells(how: String, started: Sender[Unit]) {
+    started.send(())
+    for how == "starts" {
+        match process.command("true").start() {
+            ok(child) => _ = child.wait()
+            err(error) => panic("none started: {error}")
+        }
+    }
+    match process.command("sleep", "3600").stderr(process.Output.Null).start() {
+        ok(child) => {
+            started.send(())
+            let code = match child.wait() {
+                ok(status) => status.code
+                err(_) => -1
+            }
+            if how == "panics" {
+                panic("the child ended with {code}")
+            }
+            console.eprintln("the child ended with {code}")
+        }
+        err(error) => panic("none started: {error}")
+    }
 }
 
 fn startsOne() {
@@ -2530,6 +2556,16 @@ fn main(): !(process.ProcessError | io.IoError) {
             }
             // Written out as the program leaves, before its children end.
             console.println("leaves")
+            process.exit(3)
+        }
+        "tells" => {
+            for how in ["prints", "panics", "starts", "prints", "panics", "starts"] {
+                spawn detached tells(how, hold.copy())
+            }
+            // One of each, and another of the four that have a child each.
+            for _ in 0..10 {
+                _ = held.receive()
+            }
             process.exit(3)
         }
         "errors" => {
@@ -2574,6 +2610,15 @@ fn ends_built(dir: &Path) {
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
 }
 
+/// Asks `run` for a dump, which it writes in `here`.
+fn quits_with_a_dump(run: &std::process::Child, here: &Path) {
+    unsafe { libc::kill(run.id() as i32, libc::SIGQUIT) };
+    let dumped = |name: &std::ffi::OsStr| name.to_string_lossy().ends_with("-quit-1.dump.json.gz");
+    common::until("the dump", || {
+        std::fs::read_dir(here).unwrap().any(|file| dumped(&file.unwrap().file_name())).then_some(())
+    });
+}
+
 /// Once the time of the cleanups is over none of them goes on, however long the
 /// process takes to end: here the disk that holds the tools' socket. A dump asked
 /// for meanwhile stops them once more for itself, and is written whole.
@@ -2593,12 +2638,8 @@ fn no_cleanup_goes_on_once_its_time_is_over() {
         command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
         let run = command.spawn().unwrap();
         common::until("the end of the time", || held.exists().then_some(()));
-        let dumped = |name: &std::ffi::OsStr| name.to_string_lossy().ends_with("-quit-1.dump.json.gz");
         if dumps {
-            unsafe { libc::kill(run.id() as i32, libc::SIGQUIT) };
-            common::until("the dump", || {
-                std::fs::read_dir(&here).unwrap().any(|file| dumped(&file.unwrap().file_name())).then_some(())
-            });
+            quits_with_a_dump(&run, &here);
         }
         // Time is what is under test: longer than any cleanup has left.
         std::thread::sleep(std::time::Duration::from_secs(4));
@@ -2642,6 +2683,45 @@ fn a_process_that_starts_as_the_program_leaves_ends_too() {
     let (done, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || done.send(output.read_to_string(&mut said)));
     assert!(ended.recv_timeout(std::time::Duration::from_secs(20)).is_ok(), "the process went on");
+}
+
+/// `process.exit` ends the children of the program and lets none start, and no task
+/// tells of either as of a failure, by a line or by a panic, however long the process
+/// takes to end: here the disk that holds the tools' socket. A dump asked for
+/// meanwhile is written whole.
+#[test]
+fn no_task_tells_of_the_children_that_the_end_ends() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-ends-tells");
+    ends_built(&dir);
+    let run = |workers: &str, dumps: bool| {
+        let here = dir.join(format!("{workers}-{dumps}"));
+        let (notes, held) = (here.join("notes"), here.join("notes/socket"));
+        std::fs::create_dir_all(&notes).unwrap();
+        let mut command = common::command(dir.join("ends"));
+        command.args(["tells", "-"]).env("TONDO_WORKERS", workers).env("TONDO_DIAGNOSTICS", "1");
+        command.env("TONDO_CHECK_SCHEDULER", "1").env("TONDO_RT_STALLS_HOLD", "socket 1");
+        command.env("TONDO_RT_STALLS_NOTE", &notes);
+        command.env("TONDO_DUMP", if dumps { here.as_os_str() } else { "off".as_ref() });
+        command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        let run = command.spawn().unwrap();
+        common::until("the end of the children", || held.exists().then_some(()));
+        if dumps {
+            quits_with_a_dump(&run, &here);
+        }
+        // Time is what is under test: longer than one that goes on takes to tell.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::fs::remove_file(&held).unwrap();
+        let run = common::ended(run, "ends");
+        let told = String::from_utf8_lossy(&run.stderr).into_owned();
+        let dumped = |line: &&str| dumps && line.starts_with("tondo runtime: a dump of the program is in ");
+        let told: Vec<&str> = told.lines().filter(|line| !dumped(line)).collect();
+        assert_eq!((run.status.code(), told), (Some(3), vec![]), "with {workers} workers, a dump: {dumps}");
+    };
+    std::thread::scope(|scope| {
+        for (workers, dumps) in [("4", false), ("1", false), ("4", true)] {
+            scope.spawn(move || run(workers, dumps));
+        }
+    });
 }
 
 /// `process.exit` ends a program whose own output waits for one of its tasks,

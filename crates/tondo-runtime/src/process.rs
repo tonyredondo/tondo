@@ -929,12 +929,19 @@ pub(crate) fn cancel_live() {
     cancel(std::mem::take(&mut *LIVE.lock().unwrap_or_else(|e| e.into_inner())));
 }
 
-/// The program leaves: the processes still running end, those that a task was
-/// starting too, and none starts from here on. Those let go of with `detach` are
-/// not among them.
+/// The program leaves, on this thread: no process starts from here on. Whether
+/// there is one that `end_live` is to end.
+pub(crate) fn none_starts() -> bool {
+    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    // The first that leaves, if two do.
+    let _ = LEFT.compare_exchange(0, super::tasks::this_thread(), Ordering::Relaxed, Ordering::Relaxed);
+    !live.is_empty() || STARTING.load(Ordering::Relaxed) > 0
+}
+
+/// After `none_starts`: the processes still running end, and those that a task was
+/// starting too. Those let go of with `detach` are not among them.
 pub(crate) fn end_live() {
     let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    LEFT.store(true, Ordering::Relaxed);
     // The cap of a start that the disk of its program holds.
     let by = std::time::Instant::now() + super::tasks::PANIC_GRACE;
     loop {
@@ -947,10 +954,10 @@ pub(crate) fn end_live() {
     }
 }
 
-/// Whether the program leaves, and how many processes are being started, which
-/// `LIVE` does not have yet: written and read with it held. `STARTED` tells of
-/// one less.
-static LEFT: AtomicBool = AtomicBool::new(false);
+/// The thread on which the program leaves, or 0, and how many processes are being
+/// started, which `LIVE` does not have yet: written and read with it held.
+/// `STARTED` tells of one less.
+static LEFT: AtomicUsize = AtomicUsize::new(0);
 static STARTING: AtomicUsize = AtomicUsize::new(0);
 static STARTED: std::sync::Condvar = std::sync::Condvar::new();
 
@@ -958,24 +965,37 @@ static STARTED: std::sync::Condvar = std::sync::Condvar::new();
 struct Starting;
 
 impl Starting {
-    /// Refused once the program leaves, as nothing would end it.
+    /// None starts once the program leaves, as nothing would end it. The task that asks
+    /// stands before it is told, but not on the thread that leaves, whose handlers of
+    /// `exit` may be C's and call the program.
     fn begins() -> std::io::Result<Starting> {
-        let _live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-        if LEFT.load(Ordering::Relaxed) {
-            return Err(std::io::Error::other("the program is ending"));
+        let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        let leaves = LEFT.load(Ordering::Relaxed);
+        if leaves == 0 {
+            STARTING.fetch_add(1, Ordering::Relaxed);
+            return Ok(Starting);
         }
-        STARTING.fetch_add(1, Ordering::Relaxed);
-        Ok(Starting)
+        drop(live);
+        if leaves != super::tasks::this_thread() {
+            super::tasks::stands_as_it_ends();
+        }
+        Err(std::io::Error::other("the program is ending"))
     }
 
-    /// It runs.
+    /// It runs. Where the program leaves meanwhile, it ends, and the task that asked
+    /// for it stands.
     fn started(self, pid: u32, group: Option<u32>) {
         let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-        if LEFT.load(Ordering::Relaxed) {
-            // The end may have waited as long as it does.
-            kill_all(&[pid], group);
-        }
         live.push((pid, group));
+        if LEFT.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        // The end may have waited as long as it does.
+        kill_all(&[pid], group);
+        drop(live);
+        // Not counted while it stands, as the end waits for those that start.
+        drop(self);
+        super::tasks::stands_as_it_ends();
     }
 }
 

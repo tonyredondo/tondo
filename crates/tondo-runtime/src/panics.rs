@@ -1028,6 +1028,7 @@ fn end_told() -> ! {
 /// `end_in_panic` does: one after another that does, as in a cleanup that
 /// one runs, is reported as suppressed.
 fn tell_the_end(record: Box<Record>) {
+    crate::tasks::stop_point();
     let suppressed = PANICKING.fetch_add(1, Ordering::SeqCst) > 0;
     let left = record.owner.as_ref().is_some_and(|owner| owner.state().left);
     if !(suppressed && record.copy) || left {
@@ -1797,6 +1798,7 @@ pub(crate) fn raise(code: u32, message: &str, location: *const Str) {
 
 /// Reports a panic nothing recovers and ends the program.
 pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: *const Str) -> ! {
+    tasks::stop_point();
     // `testing.failNow` reports as a failed assertion, which no `recover` stops.
     if code == panics::FAIL_NOW {
         code = 7;
