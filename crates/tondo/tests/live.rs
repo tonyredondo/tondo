@@ -126,6 +126,32 @@ impl Running {
         self.child.id().to_string()
     }
 
+    /// What became of it: how it ended, once it does, and its error output.
+    fn became(&mut self) -> String {
+        let id = self.child.id();
+        // Not reaped until its group is ended: its ID is the group's.
+        let ended = || unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            libc::waitid(libc::P_PID, id, &mut info, options) == 0 && info.si_pid() != 0
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !ended() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let status = if ended() {
+            unsafe { libc::kill(-(id as i32), libc::SIGKILL) };
+            self.child.wait().unwrap().to_string()
+        } else {
+            "it runs on".to_string()
+        };
+        let mut said = Vec::new();
+        while let Ok(line) = self.errors.recv_timeout(Duration::from_secs(1)) {
+            said.push(line);
+        }
+        format!("{status}, and it said:\n{}", said.join("\n"))
+    }
+
     /// Ends it and what it started: dropping its `Group` does.
     fn stop(self) {}
 
@@ -1643,10 +1669,15 @@ impl Tool {
     }
 
     fn ask(&mut self, line: &str) -> serde_json::Value {
-        writeln!(self.0.get_mut(), "{line}").unwrap();
+        self.asked(line).unwrap_or_else(|why| panic!("{why}"))
+    }
+
+    /// The answer, or why there is none.
+    fn asked(&mut self, line: &str) -> Result<serde_json::Value, String> {
+        writeln!(self.0.get_mut(), "{line}").map_err(|e| format!("{line}: {e}"))?;
         let mut answer = String::new();
-        self.0.read_line(&mut answer).unwrap();
-        serde_json::from_str(&answer).unwrap_or_else(|e| panic!("{line}: {e}: {answer}"))
+        self.0.read_line(&mut answer).map_err(|e| format!("{line}: {e}"))?;
+        serde_json::from_str(&answer).map_err(|e| format!("{line}: {e}: {answer}"))
     }
 
     /// The tasks that the barrier holds at a statement, but for `main`, which
@@ -3319,7 +3350,8 @@ fn lets_go_beside(name: &str, keeps: &str) {
         assert_eq!(server.answer(&n.to_string()), format!("holds {n}"), "{name}");
         let mut tool = Tool::of(&server);
         common::until("the wait at the end", || {
-            let dump = tool.ask("dump");
+            let dump = tool.asked("dump");
+            let dump = dump.unwrap_or_else(|why| panic!("{name}, {n}: {why}: {}", server.became()));
             let mut frames = dump["frames"].as_object().unwrap().values();
             frames.any(|f| f["function"] == "waits" && f["line"] == line).then_some(())
         });

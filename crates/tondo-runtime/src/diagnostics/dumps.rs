@@ -361,7 +361,7 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
                 None => "[]".to_string(),
             })
             .collect();
-        // The objects of a debug build, read while nothing frees one: a
+        // The objects of a debug build, read while no task frees one: a
         // dump that could not stop the program, which may free an object
         // and give its memory back while it is read, goes without them.
         // At a fault this thread may hold their lock, as that of the tasks,

@@ -519,16 +519,38 @@ pub(crate) fn objects() -> Option<Objects> {
         return None;
     }
     TRACKING.with(|t| t.set(true));
+    let found = read(listed());
+    TRACKING.with(|t| t.set(false));
+    Some(found)
+}
+
+/// Every object by address, with its size and where it was made.
+fn listed() -> Vec<(usize, (usize, usize))> {
     let mut all: Vec<(usize, (usize, usize))> = Vec::new();
     for shard in &OBJECTS {
         all.extend(shard.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(&a, &v)| (a, v)));
     }
     all.sort_unstable_by_key(|&(address, _)| address);
+    all
+}
+
+/// What the objects of `all` hold. A stopped world stops the tasks and not the
+/// threads of the host, and one of those frees what a task made for it, as the
+/// job of a file it opens: each is read with its shard held, which a free takes
+/// before the memory goes back (`untrack`), and one freed since it was listed
+/// is said with nothing in it.
+fn read(all: Vec<(usize, (usize, usize))>) -> Objects {
     let index = |word: usize| all.binary_search_by_key(&word, |&(a, _)| a).ok();
     let mut edges = Vec::new();
     let mut list = Vec::with_capacity(all.len());
     let shown = !TEXTS_HIDDEN.load(Ordering::Relaxed) && super::diagnostics::values_shown();
     for (from, &(address, (size, site))) in all.iter().enumerate() {
+        let is_string = super::trace::describe(site).and_then(|d| d.ty) == Some("String");
+        let shard = shard(address);
+        if shard.get(&address) != Some(&(size, site)) {
+            list.push((address, size, site, None));
+            continue;
+        }
         for offset in (0..size / 8).map(|w| w * 8) {
             let word = unsafe { *((address + offset) as *const usize) };
             if let Some(to) = index(word).filter(|&to| to != from) {
@@ -536,13 +558,13 @@ pub(crate) fn objects() -> Option<Objects> {
             }
         }
         // A string's header is its count, length and room, then its bytes.
-        let is_string = super::trace::describe(site).and_then(|d| d.ty) == Some("String");
         let text = (is_string && shown).then(|| {
             let header = super::HEADER;
             let length = unsafe { *((address + 8) as *const usize) }.min(size.saturating_sub(header)).min(200);
             let bytes = unsafe { std::slice::from_raw_parts((address + header) as *const u8, length) };
             String::from_utf8_lossy(bytes).into_owned()
         });
+        drop(shard);
         list.push((address, size, site, text));
     }
     let mut roots = Vec::new();
@@ -556,12 +578,40 @@ pub(crate) fn objects() -> Option<Objects> {
     }
     roots.sort_unstable();
     roots.dedup();
-    TRACKING.with(|t| t.set(false));
-    Some(Objects { list, edges, roots })
+    Objects { list, edges, roots }
 }
 
 #[cfg(test)]
 mod tests {
+    /// An object that a thread of the host frees once a dump listed it, and
+    /// before the dump reads it, is said with nothing in it: its memory may be
+    /// gone. One that is there says what it points to.
+    #[test]
+    fn an_object_freed_since_it_was_listed_is_not_read() {
+        unsafe {
+            let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+            let (prot, flags) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON);
+            let pages = libc::mmap(std::ptr::null_mut(), 2 * page, prot, flags, -1, 0);
+            assert_ne!(pages, libc::MAP_FAILED);
+            let (gone, stays) = (pages as usize, pages as usize + page);
+            (gone as *mut usize).write(stays);
+            (stays as *mut usize).write(gone);
+            for object in [gone, stays] {
+                super::shard(object).insert(object, (56, 0));
+            }
+            let mut all = super::listed();
+            all.retain(|&(address, _)| address == gone || address == stays);
+            assert_eq!(all.len(), 2);
+            super::shard(gone).remove(&gone);
+            assert_eq!(libc::mprotect(pages, page, libc::PROT_NONE), 0);
+            let read = super::read(all);
+            super::shard(stays).remove(&stays);
+            assert_eq!(read.list, [(gone, 56, 0, None), (stays, 56, 0, None)]);
+            assert_eq!(read.edges, [(1, 0)]);
+            libc::munmap(pages, 2 * page);
+        }
+    }
+
     /// A shard of the objects is found, and named, by the address of its
     /// lock, as a copy that waits for it tells.
     #[test]
