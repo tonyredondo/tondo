@@ -580,6 +580,11 @@ pub(crate) trait Host: Send {
     fn room(&self) -> usize {
         usize::MAX
     }
+    /// How many bytes whoever reads them has not taken yet, or 0 where that is
+    /// not known.
+    fn untaken(&self) -> usize {
+        0
+    }
     /// That of a file, or -1.
     fn descriptor(&self) -> i32 {
         -1
@@ -812,6 +817,16 @@ impl Host for std::fs::File {
         // A pipe with room takes as many whole. A terminal says that it has
         // some, not how much.
         if kind.is_fifo() { libc::PIPE_BUF } else { 1 }
+    }
+    /// A pipe has no room until a whole page of it is free, and a reader may take
+    /// less. macOS counts what its writing end has to read, which is nothing.
+    fn untaken(&self) -> usize {
+        let mut count: libc::c_int = 0;
+        let fifo = self.metadata().is_ok_and(|file| file.file_type().is_fifo());
+        match fifo && unsafe { libc::ioctl(self.as_raw_fd(), libc::FIONREAD, &mut count) } == 0 {
+            true => count as usize,
+            false => 0,
+        }
     }
     fn descriptor(&self) -> i32 {
         self.as_raw_fd()
@@ -1102,6 +1117,12 @@ pub struct StreamObject {
     place: AtomicUsize,
     /// That of a file, for who finds `state` held (`on_disk`), or -1.
     descriptor: AtomicI32,
+    /// How many times it began to gather and wrote all that it had: odd while it
+    /// has some, or is writing it. The end of the program reads it with no lock,
+    /// as who writes has the state held. What the program was told that had been
+    /// taken shows in it: that task changed it first, and each change is stored
+    /// after what it tells.
+    owed: AtomicUsize,
     state: Mutex<StreamState>,
 }
 
@@ -1117,6 +1138,8 @@ pub(crate) struct StreamState {
     /// it, up to `READ_CHUNK`.
     chunk: usize,
     pending: Vec<u8>,
+    /// The `owed` of the stream it is the state of, which gathers.
+    owed: Option<&'static AtomicUsize>,
     /// Whether writes gather in `pending` before reaching the host.
     buffered: bool,
     /// The first failure of a console write nobody observed yet.
@@ -1186,51 +1209,67 @@ pub(crate) fn write_open_files() {
     }
 }
 
+/// A file that the end of the program writes, or whose task does.
+struct Left {
+    file: usize,
+    /// Its `owed` as the end found it: once that changes, all that the file had
+    /// then is written, and what tasks that go on write later is not waited for,
+    /// or the end would not come.
+    owed: usize,
+    /// How much of what it has gathered is still to write, once it was seen.
+    pending: Option<usize>,
+    /// What its reader had not taken (`Host::untaken`).
+    untaken: usize,
+}
+
+impl Left {
+    fn of(file: usize) -> Option<Left> {
+        let owed = unsafe { (*(file as *const StreamObject)).owed.load(Ordering::Acquire) };
+        (owed % 2 == 1).then_some(Left { file, owed, pending: None, untaken: 0 })
+    }
+}
+
 fn write_listed() {
-    // What each has pending now: what tasks that go on write later is not
-    // waited for, or the end would not come.
-    let mut left: Vec<(usize, Option<usize>)> = files().iter().map(|&file| (file, None)).collect();
+    let mut left: Vec<Left> = files().iter().filter_map(|&file| Left::of(file)).collect();
     let mut since = std::time::Instant::now();
-    loop {
+    while !left.is_empty() {
         // Taken with the list locked, as one freed is taken out of it first, and
         // held until written, which the one that frees it waits for (`Drop`):
         // the list is free meanwhile, for the tasks that open files.
-        let (mut held, mut written, mut disk) = (Vec::new(), false, false);
+        let (mut held, mut waits, mut goes, mut disk) = (Vec::new(), Vec::new(), false, false);
         let files = files();
         let open: BTreeSet<usize> = files.iter().copied().collect();
-        left.retain(|&(file, pending)| {
-            if !open.contains(&file) {
-                return false;
+        for file in left {
+            let stream = file.file as *const StreamObject;
+            if !open.contains(&file.file) || unsafe { (*stream).owed.load(Ordering::Acquire) } != file.owed {
+                continue;
             }
-            let stream = unsafe { &*(file as *const StreamObject) };
+            let stream = unsafe { &*stream };
             match stream.state.try_lock() {
-                Ok(state) => held.push((file, pending, state)),
-                Err(std::sync::TryLockError::Poisoned(_)) => return false,
+                Ok(state) => held.push((file, state)),
+                Err(std::sync::TryLockError::Poisoned(_)) => {}
                 // Its task writes it, or closes it.
                 Err(std::sync::TryLockError::WouldBlock) => {
                     disk |= stream.on_disk();
-                    return true;
+                    waits.push(file);
                 }
             }
-            false
-        });
+        }
         drop(files);
-        for (file, mut pending, mut state) in held {
-            let (done, wrote) = state.written(&mut pending);
-            written |= wrote;
+        left = waits;
+        for (mut file, mut state) in held {
+            let (done, went) = state.written(&mut file);
+            goes |= went;
             if !done {
-                left.push((file, pending));
+                left.push(file);
             }
         }
-        if left.is_empty() {
-            return;
-        }
-        if written || disk {
+        if goes || disk {
             since = std::time::Instant::now();
         } else if since.elapsed() >= super::tasks::LEAST {
             return;
         }
-        if !written {
+        if !goes {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
@@ -1274,22 +1313,53 @@ impl StreamState {
         self.host.as_mut().ok_or_else(closed)
     }
 
-    /// Writes as much as the host takes now of the first `left` bytes that are
+    /// Before `count` bytes go to `pending`: the stream has some to write. One
+    /// test for each write that only gathers, and the rest apart.
+    #[inline(always)]
+    fn gathers(&self, count: usize) {
+        if self.pending.is_empty() {
+            self.begins(count);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn begins(&self, count: usize) {
+        if count > 0 {
+            self.owes(1);
+        }
+    }
+
+    /// The first change of `owed` to an even or an odd count, as `odd` says.
+    fn owes(&self, odd: usize) {
+        if let Some(owed) = self.owed {
+            let count = owed.load(Ordering::Relaxed);
+            owed.store(count + usize::from(count % 2 != odd), Ordering::Release);
+        }
+    }
+
+    /// Writes as much as the host takes now of the bytes `left` to write of those
     /// pending, which are all of them at first. Says whether none of those is
-    /// left, or can be written, and whether it wrote some.
-    fn written(&mut self, left: &mut Option<usize>) -> (bool, bool) {
-        let left = left.get_or_insert(self.pending.len());
-        *left = self.pending.len().min(*left);
-        let Some(host) = self.host.as_mut().filter(|_| *left > 0) else { return (true, false) };
-        let count = host.room().min(*left);
+    /// left, or can be written, and whether somebody took some.
+    fn written(&mut self, left: &mut Left) -> (bool, bool) {
+        let pending = left.pending.get_or_insert(self.pending.len());
+        *pending = self.pending.len().min(*pending);
+        let Some(host) = self.host.as_mut().filter(|_| *pending > 0) else { return (true, false) };
+        let count = host.room().min(*pending);
         if count > 0 {
             if crate::indirect::write(&mut **host, &self.pending[..count]).is_err() {
                 return (true, false);
             }
             self.pending.drain(..count);
-            *left -= count;
+            *pending -= count;
         }
-        (*left == 0, count > 0)
+        let untaken = host.untaken();
+        let taken = untaken < std::mem::replace(&mut left.untaken, untaken);
+        let done = *pending == 0;
+        if self.pending.is_empty() {
+            self.owes(0);
+        }
+        (done, count > 0 || taken)
     }
 
     pub(crate) fn lock(&mut self, shared: bool, wait: bool) -> std::io::Result<bool> {
@@ -1300,7 +1370,9 @@ impl StreamState {
         if !self.pending.is_empty() {
             let pending = std::mem::take(&mut self.pending);
             super::tasks::stalls::here(super::tasks::stalls::Point::Write);
-            crate::indirect::write(&mut **self.host()?, &pending)?;
+            let written = self.host().and_then(|host| crate::indirect::write(&mut **host, &pending));
+            self.owes(0);
+            written?;
         }
         crate::indirect::flush(&mut **self.host()?)
     }
@@ -1434,6 +1506,7 @@ impl StreamState {
             return self.write_now(data);
         }
         self.host()?;
+        self.gathers(data.len());
         self.pending.extend_from_slice(data);
         if self.pending.len() >= WRITE_BUFFER {
             self.flush()?;
@@ -1500,6 +1573,7 @@ pub(crate) unsafe fn stream_in(
         filled: 0,
         chunk: FIRST_READ,
         pending: Vec::new(),
+        owed: None,
         buffered,
         failed: None,
         sized,
@@ -1508,9 +1582,21 @@ pub(crate) unsafe fn stream_in(
     };
     let place = AtomicUsize::new(NOT_LISTED);
     let rc = AtomicUsize::new(1);
-    let object = StreamObject { rc, mode, file: buffered, place, descriptor, state: Mutex::new(state) };
+    let object = StreamObject {
+        rc,
+        mode,
+        file: buffered,
+        place,
+        descriptor,
+        owed: AtomicUsize::new(0),
+        state: Mutex::new(state),
+    };
     let made = unsafe { crate::objects::make(region, object) };
     if buffered {
+        // The state goes nowhere without its stream.
+        let object = unsafe { &mut *made };
+        let owed = &raw const object.owed;
+        object.state.get_mut().unwrap_or_else(|e| e.into_inner()).owed = Some(unsafe { &*owed });
         let mut files = files();
         unsafe { (*made).place.store(files.len(), Ordering::Relaxed) };
         files.push(made as usize);
@@ -2222,6 +2308,7 @@ pub unsafe extern "C" fn tondo_rt_io_write_line(stream: *mut StreamObject, text:
     if let Ok(mut state) = unsafe { (*stream).state.try_lock() }
         && state.has_room(bytes.len() + 1)
     {
+        state.gathers(bytes.len() + 1);
         state.pending.reserve(bytes.len() + 1);
         state.pending.extend_from_slice(bytes);
         state.pending.push(b'\n');
@@ -2358,6 +2445,7 @@ pub unsafe extern "C" fn tondo_rt_io_reader(
         filled,
         chunk: FIRST_READ,
         pending: Vec::new(),
+        owed: None,
         buffered: false,
         failed: None,
         sized: false,
@@ -2373,6 +2461,7 @@ pub unsafe extern "C" fn tondo_rt_io_reader(
                 file: false,
                 place: AtomicUsize::new(NOT_LISTED),
                 descriptor: AtomicI32::new(-1),
+                owed: AtomicUsize::new(0),
                 state: Mutex::new(state),
             },
         )
@@ -2821,6 +2910,102 @@ mod tests {
             unsafe { super::tondo_rt_stream_release(stream) };
         }
         unsafe { crate::native::tondo_rt_native_release(ends) };
+    }
+
+    /// A file of a disk of its own, for a test alone in its process, and the
+    /// stream over it.
+    fn on_a_disk(name: &str) -> (std::path::PathBuf, &'static super::StreamObject) {
+        let path = std::env::temp_dir().join(format!("tondo-{name}-{}", std::process::id()));
+        let stream = super::stream(Box::new(std::fs::File::create(&path).unwrap()), super::Mode::Host, true);
+        (path, unsafe { &*stream })
+    }
+
+    /// Whether the end of the program is over with the open files; the cap only
+    /// bounds a hang.
+    fn ends(end: std::thread::JoinHandle<()>) {
+        let since = std::time::Instant::now();
+        while !end.is_finished() {
+            assert!(since.elapsed() < std::time::Duration::from_secs(20), "the end waits for the file");
+            std::thread::yield_now();
+        }
+        end.join().unwrap();
+    }
+
+    /// A file held by a task that has nothing of it to write, as one that reads
+    /// it, does not hold the end of the program.
+    #[test]
+    fn the_end_does_not_wait_for_who_reads_a_file() {
+        let path = "io::tests::the_end_does_not_wait_for_who_reads_a_file";
+        if !crate::alone_in_process(path, |status, _, err| assert!(status.success(), "{err}")) {
+            return;
+        }
+        let (path, stream) = on_a_disk("reads");
+        let mut state = stream.state.lock().unwrap();
+        ends(std::thread::spawn(super::write_listed));
+        // Nor once it wrote what it had, or wrote nothing.
+        state.write(b"some").unwrap();
+        state.flush().unwrap();
+        state.write(b"").unwrap();
+        ends(std::thread::spawn(super::write_listed));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// The end waits for the write that it found, and not for those that the task
+    /// goes on with after it.
+    #[test]
+    fn the_end_waits_for_no_later_write() {
+        let path = "io::tests::the_end_waits_for_no_later_write";
+        if !crate::alone_in_process(path, |status, _, err| assert!(status.success(), "{err}")) {
+            return;
+        }
+        let ((path, stream), (seen, other)) = (on_a_disk("writes"), on_a_disk("seen"));
+        let mut state = stream.state.lock().unwrap();
+        state.write(b"first").unwrap();
+        other.state.lock().unwrap().write(b"whole").unwrap();
+        let end = std::thread::spawn(super::write_listed);
+        // It has looked at both files once it wrote the one that nobody holds.
+        let since = std::time::Instant::now();
+        while std::fs::read(&seen).unwrap() != b"whole" {
+            assert!(since.elapsed() < std::time::Duration::from_secs(20), "the other file was not written");
+            std::thread::yield_now();
+        }
+        assert!(!end.is_finished(), "it left a file that is not written yet");
+        state.flush().unwrap();
+        state.write(b", and more").unwrap();
+        ends(end);
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        drop(state);
+        for path in [path, seen] {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    /// Who reads a pipe one byte at a time is taking what it holds, long before a
+    /// page of it is free, where the system tells of it: macOS does not. On both,
+    /// what makes room for more is seen.
+    #[test]
+    fn a_reader_of_a_few_bytes_is_taking() {
+        use std::io::{Read, Write};
+        use std::os::fd::OwnedFd;
+        let (mut read, write) = std::io::pipe().unwrap();
+        let mut full = std::fs::File::from(OwnedFd::from(write));
+        // As much as a pipe holds, which has no room then.
+        while super::Host::room(&full) > 0 {
+            full.write_all(&[b'.'; 512]).unwrap();
+        }
+        let stream = super::stream(Box::new(full), super::Mode::Host, true);
+        let mut state = unsafe { (*stream).state.lock().unwrap() };
+        state.write(b"text").unwrap();
+        let mut left = super::Left::of(stream as usize).unwrap();
+        assert_eq!(state.written(&mut left), (false, false));
+        read.read_exact(&mut [0]).unwrap();
+        assert_eq!(state.written(&mut left), (false, cfg!(target_os = "linux")), "one byte was taken");
+        assert_eq!(state.written(&mut left), (false, false), "nothing more was");
+        read.read_exact(&mut [0; 4096]).unwrap();
+        assert_eq!(state.written(&mut left), (true, true));
+        assert!(super::Left::of(stream as usize).is_none(), "all of it is written");
+        drop(state);
+        unsafe { super::tondo_rt_stream_release(stream) };
     }
 
     /// Pieces whose first poll wakes their waker as it gives nothing, as a

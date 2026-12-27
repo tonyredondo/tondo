@@ -22171,8 +22171,9 @@ empty, with a status that said nothing of it.
 Both write now what every open file has pending, whoever holds it: `main`,
 another task, a dead cycle, or the caller of a `defer` that calls
 `process.exit`. The runtime keeps the open files in a list, in place of the count
-it kept. Opening and closing a file does 76 instructions more, of the 2,300 that it
-does outside the system; one that is written between the two, 80 of 2,770.
+it kept. Opening and closing a file does 97 instructions more, of the 2,340 that it
+does outside the system; one that is written between the two, 122 of 2,800; and a
+short write into one that is open, 2 of 145.
 
 - **A disk is waited for as long as it takes**, as at `main`'s end: what the
   program wrote and was told had been taken is worth more than an end that comes
@@ -22182,6 +22183,17 @@ does outside the system; one that is written between the two, 80 of 2,770.
   them takes something, and what takes nothing for a second is lost, one second for
   all of them together, as the output has: a FIFO that nobody reads neither keeps
   the program nor the files opened after it. The status does not change.
+- **A reader is seen to take by what is left in the pipe** (`FIONREAD`), a byte at a
+  time: a pipe has room only once a whole page of it is free, and a reader of
+  fewer bytes a second lost its text while it was taking it. On macOS the end that
+  writes cannot ask that. By XNU's source, read and not run, a FIFO says there that it has
+  room once 2,048 bytes are free, and nothing tells of fewer: a reader that takes
+  fewer than that in a second counts there as one that takes nothing.
+- **Only what has text to write is waited for.** Each open file keeps a count that
+  is odd while it has some, which the end reads with no lock. One that a task only
+  reads does not hold the end, whatever it is; and once the count of one that was
+  being written changes, that write is over, and those that its task goes on with
+  are not waited for.
 - **A task that waits for a file's lock** (`File.lock`), which another process may
   keep for good, has that second too, and then its file loses what it had pending.
   The lock is not a reason to write first: a program may gather a record, take the
