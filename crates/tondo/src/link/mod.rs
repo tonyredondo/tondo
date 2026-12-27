@@ -554,3 +554,22 @@ fn link_macho(
     write_output(output, &bytes)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    /// `driver`'s test asks the runtime that is built, which is this system's. What only the
+    /// other has is held here, by the text.
+    #[test]
+    fn no_linker_takes_a_function_that_only_the_other_system_wraps() {
+        let calls = include_str!("../../../tondo-runtime/src/replay/calls.rs");
+        for (system, taken) in [("linux", super::macho::RECORDED), ("macos", super::elf::RECORDED)] {
+            let group = format!("#[cfg(target_os = \"{system}\")]\nleft_out! {{");
+            let (_, names) = calls.split_once(&group).expect("the group of what only that system has");
+            let names = names.split('}').next().unwrap_or_default().split_whitespace();
+            // One may be left out there and wrapped here, as `sendfile`.
+            let apart = |name: &str| calls.contains(&format!("{name}("));
+            let wrong: Vec<_> = names.filter(|name| taken.contains(name) && !apart(name)).collect();
+            assert!(wrong.is_empty(), "only {system} has a wrapper of {wrong:?}, which the other's linker takes");
+        }
+    }
+}

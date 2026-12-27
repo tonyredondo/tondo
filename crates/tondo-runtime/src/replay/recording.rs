@@ -291,6 +291,7 @@ pub(crate) fn replay_from(segment: u32, debugger: i32) {
     LAST.store(0, Ordering::Relaxed);
     DEBUGGER.store(debugger, Ordering::Relaxed);
     MODE.store(REPLAY, Ordering::Relaxed);
+    keeps_its_own();
     if ends {
         watch_the_end();
     }

@@ -2928,7 +2928,7 @@ pub(crate) fn stop_for_good(why: String) -> ! {
     // Straight to the descriptor: the program may be writing to its
     // standard error, whose lock it holds.
     let message = format!("tondo: {why}\n");
-    unsafe { libc::write(2, message.as_ptr().cast(), message.len()) };
+    unsafe { libc::write(crate::replay::own_error(), message.as_ptr().cast(), message.len()) };
     // Out of Tondo code for good, as `tasks::leave`, whose exit is Rust's.
     crate::tasks::pause_here(crate::trace::frame_pointer());
     crate::replay::ends_with_its_status(70);
@@ -2968,7 +2968,7 @@ pub(crate) fn stops_in_c(why: &str) -> bool {
 pub(crate) fn says(why: &str) {
     if attached() {
         let message = format!("tondo: {why}\n");
-        unsafe { libc::write(2, message.as_ptr().cast(), message.len()) };
+        unsafe { libc::write(crate::replay::own_error(), message.as_ptr().cast(), message.len()) };
     }
 }
 

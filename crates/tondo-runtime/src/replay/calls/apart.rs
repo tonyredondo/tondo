@@ -94,11 +94,11 @@ fn ends_as(apart: Apart, does: &str) -> ! {
     let why = format!("tondo: the replay ends here: the program {does}, which a recording does not have from {when}\n");
     if matches!(apart, Apart::Child) {
         // It may have the memory of the program, and leaves it as it is.
-        inside(|| unsafe { libc::write(2, why.as_ptr().cast(), why.len()) });
+        inside(|| unsafe { libc::write(own(2), why.as_ptr().cast(), why.len()) });
         inside(|| unsafe { libc::_exit(70) });
     }
     set_inside(true);
-    unsafe { libc::write(2, why.as_ptr().cast(), why.len()) };
+    unsafe { libc::write(own(2), why.as_ptr().cast(), why.len()) };
     if matches!(apart, Apart::Starting) {
         unsafe { libc::fflush(std::ptr::null_mut()) };
         unsafe { libc::_exit(70) }
@@ -194,6 +194,7 @@ const HARMLESS: &[&str] = &[
     "lseek64",
     "lstat",
     "lstat64",
+    "memfd_create",
     "nanosleep",
     "pathconf",
     "pause",

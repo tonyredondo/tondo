@@ -523,9 +523,33 @@ pub(crate) fn goes_on_from(tick: u64) {
     // The checkpoint made another copy of itself for it.
     is_the_program();
     SHOWN_FROM.store(tick, Ordering::Relaxed);
-    if replaying() && END_AT.load(Ordering::Relaxed) != u64::MAX {
-        watch_the_end();
+    if replaying() {
+        keeps_its_own();
+        if END_AT.load(Ordering::Relaxed) != u64::MAX {
+            watch_the_end();
+        }
     }
+}
+
+/// What this replay is given as its output and error stays its own, whatever the program
+/// makes of 1 and 2.
+fn keeps_its_own() {
+    #[cfg(all(tondo_staticlib, any(target_os = "linux", target_os = "macos")))]
+    calls::keeps_its_own();
+}
+
+/// Where the runtime says what is of the replay and not of the program: its own error.
+#[cfg_attr(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))), allow(dead_code))]
+pub(crate) fn own_error() -> i32 {
+    own(2)
+}
+
+/// The number of what is the process's own output, 1, or its error, 2.
+fn own(output: i32) -> i32 {
+    #[cfg(all(tondo_staticlib, any(target_os = "linux", target_os = "macos")))]
+    return calls::own(output);
+    #[cfg(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))))]
+    output
 }
 
 /// Whether what the runtime says for itself shows, as what the program writes
@@ -857,9 +881,9 @@ fn log_at_the_end() -> Option<std::sync::MutexGuard<'static, Log>> {
     const SAID: &[u8] = b"tondo: the run ended before its recording was written, and a replay of it ends sooner\n";
     // Not to a reader that takes nothing, nor to one that is gone, whose
     // `SIGPIPE` would end the program; and a file may be on the same disk.
-    if crate::console::polled(2) == libc::POLLOUT {
+    if crate::console::polled(own(2)) == libc::POLLOUT {
         let says = crate::tasks::try_spawn_thread(Some(64 * 1024), || {
-            unsafe { libc::write(2, SAID.as_ptr().cast(), SAID.len()) };
+            unsafe { libc::write(own(2), SAID.as_ptr().cast(), SAID.len()) };
         });
         let from = std::time::Instant::now();
         while says.as_ref().is_ok_and(|says| !says.is_finished()) && from.elapsed() < SOON {
@@ -872,7 +896,7 @@ fn log_at_the_end() -> Option<std::sync::MutexGuard<'static, Log>> {
 /// Whether one of `GOING` waits for no reader: its output takes more, or fails
 /// at once.
 fn print_goes() -> bool {
-    (0..2).any(|at| GOING[at].load(Ordering::SeqCst) > 0 && crate::console::polled(at as i32 + 1) != 0)
+    (0..2).any(|at| GOING[at].load(Ordering::SeqCst) > 0 && crate::console::polled(own(at as i32 + 1)) != 0)
 }
 
 impl Log {
@@ -1059,6 +1083,7 @@ pub(crate) fn start() -> bool {
         log.recorded = recorded;
         log.at = 0;
         MODE.store(REPLAY, Ordering::Relaxed);
+        keeps_its_own();
         look_for_shortages(&log);
         let from = config.shown_from.as_deref().and_then(|t| t.parse().ok()).unwrap_or(0);
         SHOWN_FROM.store(from, Ordering::Relaxed);

@@ -137,6 +137,7 @@ pub(super) const RECORDED: &[&str] = &[
     "epoll_ctl",
     "epoll_wait",
     "eventfd",
+    "memfd_create",
     "execv",
     "execve",
     "execvp",
@@ -2965,7 +2966,7 @@ mod tests {
         const HOW_IT_RUNS: &str = "alarm capset getitimer ioperm iopl personality prctl setfsgid setfsuid \
              setitimer setrlimit timer_create timer_delete timer_getoverrun timer_gettime timer_settime umask unshare";
         // Of what they only read or wait for, or a descriptor of its own: nothing outside changes.
-        const CHANGES_NOTHING: &str = "capget epoll_create getdents64 getpriority getrlimit inotify_init memfd_create readahead \
+        const CHANGES_NOTHING: &str = "capget epoll_create getdents64 getpriority getrlimit inotify_init readahead \
              sched_getattr sched_getparam sched_get_priority_max sched_get_priority_min sched_getscheduler sched_rr_get_interval signalfd sync timerfd_create timerfd_gettime \
              timerfd_settime ustat";
         // Of old kernels: they fail.

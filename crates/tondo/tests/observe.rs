@@ -9678,6 +9678,112 @@ void prints(void) {
     }
 }
 
+/// What the C library prints by itself, as `printf` does, shows in a replay where it showed
+/// in the run, and not where the program caught it. And a number that a call the recorder
+/// does not follow gives is no copy of the output, though one had it before.
+#[test]
+fn a_replay_shows_what_c_prints_by_itself_where_the_run_did() {
+    const CODE: &str = r#"#define _GNU_SOURCE
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static void says(int fd, const char *text) { write(fd, text, strlen(text)); }
+
+static int file(void) { return open("written", O_CREAT | O_APPEND | O_WRONLY, 0600); }
+
+static void prints_to(int to, FILE *stream, int number, const char *text) {
+    int kept = dup(number);
+    dup2(to, number);
+    fprintf(stream, "%s\n", text);
+    fflush(stream);
+    dup2(kept, number);
+    close(kept);
+}
+
+/* Sends `sent` through a socket, or receives what came. */
+static int by_socket(int socket, int sent) {
+    char byte = 'x', control[CMSG_SPACE(sizeof(int))] = {0};
+    struct iovec part = {&byte, 1};
+    struct msghdr message = {0};
+    message.msg_iov = &part;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof control;
+    struct cmsghdr *head = CMSG_FIRSTHDR(&message);
+    if (sent < 0) {
+        recvmsg(socket, &message, 0);
+        memcpy(&sent, CMSG_DATA(CMSG_FIRSTHDR(&message)), sizeof sent);
+        return sent;
+    }
+    head->cmsg_level = SOL_SOCKET;
+    head->cmsg_type = SCM_RIGHTS;
+    head->cmsg_len = CMSG_LEN(sizeof sent);
+    memcpy(CMSG_DATA(head), &sent, sizeof sent);
+    return sendmsg(socket, &message, 0);
+}
+
+void prints(void) {
+#ifdef __linux__
+    if (getenv("ENDS")) {
+        dup2(file(), 2);
+        int memory = memfd_create("memory", 0);
+        ftruncate(memory, 4096);
+        mmap(0, 4096, PROT_READ, MAP_SHARED, memory, 0);
+        return;
+    }
+#endif
+    puts("before");
+    fflush(stdout);
+    prints_to(file(), stdout, 1, "caught");
+    prints_to(open("/dev/null", O_WRONLY), stderr, 2, "silenced");
+    prints_to(1, stderr, 2, "error as output");
+    prints_to(2, stdout, 1, "output as error");
+    puts("after");
+    fflush(stdout);
+    fputs("error\n", stderr);
+    int pair[2], sent = file();
+    socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+    by_socket(pair[0], sent);
+    int copy = dup(1);
+    close(copy);
+    int came = by_socket(pair[1], -1);
+    says(came, came == copy ? "it came\n" : "another number\n");
+#ifdef __linux__
+    int live = dup(1);
+    for (int each = 0; each < 40; each++) says(memfd_create("memory", 0), "to memory\n");
+    dup2(memfd_create("memory", 0), 1);
+    says(1, "to memory\n");
+    dup2(live, 1);
+#endif
+    says(open("/dev/fd/1", O_WRONLY), "by its number\n");
+    puts("last");
+    fflush(stdout);
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "extern fn prints()\n\nfn main() {\n    unsafe { prints() }\n}\n";
+    let Some(dir) = built_with_c("replay-printf", CODE, program, &["--debug"]) else { return };
+    let run = ran_in(&dir, "TONDO_RT_RECORD", &dir, &[]);
+    let printed = "before\nerror as output\nafter\nby its number\nlast\n";
+    assert_eq!(run, (Some(0), printed.into(), "output as error\nerror\n".into()));
+    assert_eq!(std::fs::read_to_string(dir.join("written")).unwrap(), "caught\nit came\n");
+    assert_eq!(ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[]), run);
+    // What the replay says for itself goes to its own error, wherever the program has 2.
+    if cfg!(target_os = "linux") {
+        let ends = [("ENDS", "1")];
+        assert_eq!(ran_in(&dir, "TONDO_RT_RECORD", &dir, &ends), (Some(0), String::new(), String::new()));
+        let (status, _, said) = ran_in(&dir, "TONDO_RT_REPLAY", &dir, &ends);
+        assert!(status == Some(70) && said.contains("the replay ends here: the program maps"), "{status:?}: {said}");
+    }
+}
+
 /// A signal that C sends to its own program for a handler of C's: the handler runs before
 /// the call is over, in the run and in the replay, which has what it read. One that others
 /// get too, or that the thread holds back, may run anywhere: the replay ends there.
@@ -11678,7 +11784,8 @@ static ssize_t held(writes *real, int file, const void *bytes, size_t count) {
         waits(*when == 's' ? 8 : 300);
         return written;
     }
-    if (!when || file != 1 || count != 5 || memcmp(bytes, \"held\\n\", 5)) return real(file, bytes, count);
+    /* By its text: a replay shows by a number that it keeps aside. */
+    if (!when || count != 5 || memcmp(bytes, \"held\\n\", 5)) return real(file, bytes, count);
     ssize_t written = *when == 'b' ? 0 : real(file, bytes, count);
     real(2, \"holds\\n\", 6);
     if (!stores || *when == 'p') waits(*when == 'l' || *when == 'p' ? 8 : 3);

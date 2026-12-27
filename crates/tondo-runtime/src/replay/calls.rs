@@ -95,6 +95,7 @@ const NAMES: &[&str] = &[
     "lseek64",
     "lstat",
     "lstat64",
+    "memfd_create",
     "mkdir",
     "mkdirat",
     "mmap",
@@ -1048,17 +1049,58 @@ fn output(number: c_int) -> Option<c_int> {
 fn is_now(number: c_int, what: Option<i8>) {
     if let Some(at) = OUTPUTS.get(number as usize) {
         at.store(what.unwrap_or(0), Ordering::Relaxed);
+        if replaying() {
+            goes_there_too(number);
+        }
+    }
+}
+
+/// `/dev/null`, and what this replay has as its own output and error, by numbers that the
+/// program's do not move: 1 and 2 before it is one.
+static OWN: [AtomicI32; 3] = [AtomicI32::new(-1), AtomicI32::new(1), AtomicI32::new(2)];
+
+pub(super) fn own(output: c_int) -> c_int {
+    OWN[output as usize].load(Ordering::Relaxed)
+}
+
+/// This process is a replay from here on, with its output and error at 1 and 2.
+pub(super) fn keeps_its_own() {
+    inside(|| unsafe {
+        OWN[0].store(libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC), Ordering::Relaxed);
+        for number in 1..=2 {
+            let kept = libc::fcntl(number, libc::F_DUPFD_CLOEXEC, 3);
+            OWN[number as usize].store(if kept == -1 { number } else { kept }, Ordering::Relaxed);
+        }
+    });
+    // Where the run had them, in a copy of it.
+    (1..=2).for_each(goes_there_too);
+}
+
+/// The C library writes in 1 and 2 by itself, as `printf` does, which no recording has and a
+/// replay does again. So they are in the replay what the program made of them, and
+/// `/dev/null` where they are no output.
+fn goes_there_too(number: c_int) {
+    if (1..=2).contains(&number) {
+        let to = own(output(number).unwrap_or(0));
+        let error = unsafe { *errno() };
+        inside(|| unsafe { libc::dup2(to, number) });
+        unsafe { *errno() = error };
     }
 }
 
 /// What `open` of `path` gives.
 fn opened(path: *const c_char, number: i64) {
     if number >= 0 {
-        let what = match unsafe { std::ffi::CStr::from_ptr(path) }.to_bytes() {
+        let path = unsafe { std::ffi::CStr::from_ptr(path) }.to_bytes();
+        let numbered = path.strip_prefix(b"/dev/fd/").or(path.strip_prefix(b"/proc/self/fd/"));
+        let what = match path {
             b"/dev/stdout" => known(1),
             b"/dev/stderr" => known(2),
-            path if path.starts_with(b"/dev/tty") || path.starts_with(b"/dev/pts/") => None,
-            _ => Some(NO_OUTPUT),
+            _ if path.starts_with(b"/dev/tty") || path.starts_with(b"/dev/pts/") => None,
+            _ => match numbered.and_then(|n| std::str::from_utf8(n).ok()?.parse().ok()) {
+                Some(number) => known(number),
+                None => Some(NO_OUTPUT),
+            },
         };
         is_now(number as c_int, what);
     }
@@ -1075,6 +1117,7 @@ const GIVE_ONE: &[u32] = &[
     id("eventfd"),
     id("inotify_init1"),
     id("kqueue"),
+    id("memfd_create"),
     id("mkostemp"),
     id("mkostemps"),
     id("mkstemp"),
@@ -1085,6 +1128,12 @@ const GIVE_ONE: &[u32] = &[
     id("tmpfile"),
 ];
 const GIVE_TWO: &[u32] = &[id("pipe"), id("pipe2"), id("socketpair")];
+
+/// `first` to `last` were closed: what takes one of them by a call that is not here, as a
+/// descriptor that came by a socket, is no output.
+fn closed(first: c_uint, last: c_uint) {
+    (first..=last.min(OUTPUTS.len() as c_uint - 1)).for_each(|number| is_now(number as c_int, Some(NO_OUTPUT)));
+}
 
 /// A number that a call gives was closed until then, whatever closed it, so it is no output
 /// any more. A copy of one is (`duplicated`).
@@ -1109,7 +1158,7 @@ fn shown(fd: c_int, parts: impl IntoIterator<Item = (*mut u8, usize)>) {
     if !shows() {
         return;
     }
-    let Some(fd) = output(fd) else { return };
+    let Some(fd) = output(fd).map(own) else { return };
     let error = unsafe { *errno() };
     inside(|| {
         for (at, length) in parts {
@@ -1296,7 +1345,12 @@ wrap_variadic!("x3", openat64(dir: c_int, path: *const c_char, flags: c_int; mod
     opened(path, r);
     none(r)
 });
-wrap!(close(fd: c_int) -> c_int, |r| none(r));
+wrap!(close(fd: c_int) -> c_int, |r| {
+    if r == 0 {
+        closed(fd as c_uint, fd as c_uint);
+    }
+    none(r)
+});
 wrap!(stat(path: *const c_char, out: *mut libc::stat) -> c_int, |r| [of(out)]);
 #[cfg(target_os = "linux")]
 wrap!(stat64(path: *const c_char, out: *mut libc::stat) -> c_int, |r| [of(out)]);
@@ -1537,7 +1591,12 @@ wrap!(dup3(from: c_int, to: c_int, flags: c_int) -> c_int, |r| {
     none(r)
 });
 #[cfg(target_os = "linux")]
-wrap!(close_range(first: c_uint, last: c_uint, flags: c_int) -> c_int, |r| none(r));
+wrap!(close_range(first: c_uint, last: c_uint, flags: c_int) -> c_int, |r| {
+    if r == 0 && flags & libc::CLOSE_RANGE_CLOEXEC as c_int == 0 {
+        closed(first, last);
+    }
+    none(r)
+});
 /// What a question about a lock of a file writes: the lock that is in its way, or
 /// that none is, which SQLite asks before it opens the index of a WAL.
 fn held_lock(command: c_int, argument: usize, result: i64) -> Option<(*mut u8, usize)> {
@@ -1878,6 +1937,8 @@ wrap!(pipe2(fds: *mut [c_int; 2], flags: c_int) -> c_int, |r| [of(fds)]);
 #[cfg(target_os = "linux")]
 wrap!(eventfd(initial: c_uint, flags: c_int) -> c_int, |r| none(r));
 #[cfg(target_os = "linux")]
+wrap!(memfd_create(name: *const c_char, flags: c_uint) -> c_int, |r| none(r));
+#[cfg(target_os = "linux")]
 wrap!(epoll_create1(flags: c_int) -> c_int, |r| {
     if r >= 0 {
         let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
@@ -1992,7 +2053,7 @@ fn waits_again(name: &str) {
                  that came to the run from outside, as `SIGCHLD` as a child ends, does not come in a replay\n",
                 STUCK.as_secs()
             );
-            unsafe { libc::write(2, said.as_ptr().cast(), said.len()) };
+            unsafe { libc::write(own(2), said.as_ptr().cast(), said.len()) };
         }
     }
     unsafe { *errno() = error };

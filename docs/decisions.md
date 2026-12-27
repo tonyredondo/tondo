@@ -12564,14 +12564,26 @@ all of them are out.
 A replay took the numbers 1 and 2 for the output and the error, and no other. C that
 sends its output to a file for a while, by `dup(1)`, `dup2(file, 1)` and `dup2(copy, 1)`,
 replayed without what it wrote to the copy, and printed what the run had written to the
-file. The numbers are now followed: a copy of an output is one, and a number that a call
-gives for something new is none. No system gives a number that is open, so that also
-tells of a 1 that was closed, and `close` needs nothing. Of a number that the program was started with, or of `/dev/tty`,
-nothing is known: what is written to it does not show, as before, and with `dup2` in the
-place of 1 it does, as a program that finds its terminal prints there. The run follows
-them as its replay does, as that of `--last` begins from a copy of the run at its
-middle, and in a table of atomics: such a copy, or a handler of a signal, may come while
-another thread is in the middle of a change. The recording's format did not change.
+file. The numbers are now followed: a copy of an output is one, by `dup` and its kin or
+by `/dev/fd/1`, and a number that a call gives for something new is none, nor is one that
+was closed. Of a number that the program was started with, or of `/dev/tty`, nothing is
+known: what is written to it does not show, as before, and with `dup2` in the place of 1
+it does, as a program that finds its terminal prints there. The run follows them as its
+replay does, as that of `--last` begins from a copy of the run at its middle, and in a
+table of atomics: such a copy, or a handler of a signal, may come while another thread is
+in the middle of a change.
+
+- **What the C library prints by itself**, as `printf` does, goes to 1 and 2 past the
+  recorder, and a replay does it again. So a replay keeps aside the output and the error
+  that it was given, shows by those, and has at its own 1 and 2 what the program made of
+  them, or `/dev/null` where they are no output. What the replay says for itself, as that
+  it ends, goes to the error that it was given, wherever the program has 2.
+- **The number of a `memfd_create` is in the recording.** A replay made that memory again
+  and got a number of its own, which could be that of a live copy of the output: what the
+  run wrote to memory showed. A recording from before has no such call.
+- **A pipe is no output**, also one that ends in it. A program that prints through a pager,
+  by `popen`, replays without that text, as no child runs in a replay. By `write` it showed
+  before, as anything written to 1 did.
 
 The recording itself took the number 1 in a program started without its output, by
 `>&-`, and what the program printed went in it. Its files now take none of the three
