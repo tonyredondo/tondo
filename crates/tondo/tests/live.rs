@@ -81,18 +81,23 @@ impl Running {
                 .stderr(Stdio::piped()),
         );
         let child = &mut group.child;
-        let lines = |stream: Box<dyn std::io::Read + Send>| {
+        let lines = |stream: Box<dyn std::io::Read + Send>, shown: bool| {
             let (send, lines) = mpsc::channel();
             std::thread::spawn(move || {
                 for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                    // Of a test that fails, which may ask the program over its
+                    // socket alone, and find it gone.
+                    if shown {
+                        eprintln!("{line}");
+                    }
                     let _ = send.send(line);
                 }
             });
             lines
         };
         let input = child.stdin.take().unwrap();
-        let out = lines(Box::new(child.stdout.take().unwrap()));
-        let errors = lines(Box::new(child.stderr.take().unwrap()));
+        let out = lines(Box::new(child.stdout.take().unwrap()), false);
+        let errors = lines(Box::new(child.stderr.take().unwrap()), true);
         Running { child: group, input, lines: out, errors, answered: false }
     }
 
