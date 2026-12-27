@@ -1388,12 +1388,27 @@ test counts {
 /// failed on a runner whose workers start slowly, three brackets at its
 /// start and one near its end, took 27 rounds one character at a time,
 /// and the 30 seconds ended first. Put in the corpus, the search fails at
-/// once with a variant of it; the case counts the workers that replay
-/// candidates, which `TONDO_FUZZ_REPLAY` marks, and no clock: where the 30
-/// seconds end first, by what the rounds there were took out.
+/// once with a variant of it. A search that met the four brackets alone, as
+/// one did once, would leave nothing to reduce, so while it searches only a
+/// long text fails. The case counts the workers that replay candidates, which
+/// `TONDO_FUZZ_REPLAY` marks, and no clock: where the 30 seconds end first, by
+/// what the rounds there were took out.
 #[test]
 fn a_reduction_takes_out_runs_in_few_rounds() {
-    let dir = project("fuzz-runs", DEPTH_TESTS);
+    let tests = "\
+import std.env
+import std.testing
+
+test measuresDepth {
+    let reduces = env.get(\"TONDO_FUZZ_REPLAY\").isSome()
+    testing.fuzz(\"depth\", [\"[a]\", \"b\"], (text: String) {
+        if reduces or text.length() >= 20 {
+            assert(depth(text) >= 0)
+        }
+    })
+}
+";
+    let dir = project("fuzz-runs", tests);
     std::fs::write(dir.join("src/main.to"), DEPTH).unwrap();
     let corpus = dir.join("target/fuzz/unit/app/measuresDepth/depth");
     std::fs::create_dir_all(&corpus).unwrap();
