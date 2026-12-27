@@ -2750,12 +2750,11 @@ pub(crate) fn flushed() -> Option<std::io::ErrorKind> {
 }
 
 /// When the program ends: delivers what the console's output holds, and lets
-/// go of the streams that the program put, which closes those that only the
-/// console has, as a compressor that then writes the end of its data. A
-/// failure of the output nobody observed is the exit status. What other tasks
-/// print meanwhile goes where the program said, and once that stream is let go
-/// of, nowhere: never to the process's own output. The console's own streams stay
-/// (`end`), and so an end that comes while another delivers has nothing to do.
+/// go of the streams that the program put, closing its output and its errors,
+/// as a compressor writes the end of its data then. A failure of the output
+/// nobody observed is the exit status. What other tasks print meanwhile goes
+/// where the program said, and once that stream is let go of, nowhere: never to
+/// the process's own output. The console's own streams stay (`end`), and so an end that comes while another delivers has nothing to do.
 pub(crate) fn finish() -> Option<std::io::ErrorKind> {
     let output = {
         let mut console = CONSOLE.lock().unwrap_or_else(|e| e.into_inner());
@@ -2780,6 +2779,13 @@ pub(crate) fn finish() -> Option<std::io::ErrorKind> {
             }
             std::mem::replace(&mut streams[index], stream(Box::new(Discard), Mode::Inline, false))
         };
+        // Closed here: a task that prints may have it too, and the process
+        // ends before that task lets go of it. Not the input, which a read may
+        // hold for good, nor a connection, which delivers what it holds on its
+        // own (`free`).
+        if index != 2 && unsafe { (*theirs).mode } != Mode::Ready {
+            run(theirs, |s| drop(s.close()));
+        }
         unsafe { tondo_rt_stream_release(theirs) };
     }
     failed

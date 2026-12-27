@@ -4,6 +4,7 @@ import std.gzip
 import std.io
 import std.process
 import std.text
+import std.time
 
 /// The program's end waits for this task to read its output. What is printed
 /// meanwhile still goes where the program said, and not to the process's own
@@ -33,16 +34,30 @@ fn ends(prints: Bool) {
     process.exit(0)
 }
 
+/// Has the output for as long as the program runs.
+fn keeps(output: io.Writer): !io.IoError {
+    time.sleep(time.hours(1))
+    output.close()?
+}
+
 fn main(): !(process.ProcessError | gzip.GzipError | text.TextError) {
     match env.args().get(0) {
         // The end waits as it delivers the text.
         some("delivers") => ends(true)
         // With no text the compressor writes only as the end closes it.
         some("closes") => ends(false)
-        // Only the console has it: its end closes it.
+        // The end closes the compressor, which only the console has, or
+        // another task too.
         some("compresses") => {
             console.setOutput(gzip.writer(console.stdout()))
             console.println("all of it")
+            process.exit(0)
+        }
+        some("shares") => {
+            let output = gzip.writer(console.stdout())
+            console.setOutput(output)
+            _ = spawn detached keeps(output)
+            console.println("all of it, shared")
             process.exit(0)
         }
         _ => {}
@@ -50,10 +65,13 @@ fn main(): !(process.ProcessError | gzip.GzipError | text.TextError) {
     for how in ["delivers", "closes"] {
         console.print("{how}: {process.command(env.executable(), how).output()?.text()?}")
     }
-    let written = process.command(env.executable(), "compresses").output()?
-    console.print("{String.fromBytes(gzip.decompress(written.stdout)?)?}")
+    for how in ["compresses", "shares"] {
+        let written = process.command(env.executable(), how).output()?
+        console.print("{String.fromBytes(gzip.decompress(written.stdout)?)?}")
+    }
 }
 
 // expect-stdout: delivers: the errors have: late
 // expect-stdout: closes: the errors have: late
 // expect-stdout: all of it
+// expect-stdout: all of it, shared
