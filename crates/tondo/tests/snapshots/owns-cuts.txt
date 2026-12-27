@@ -90,11 +90,13 @@ cases	<std>/prelude.to	prelude.mergeSort[(String, (Int, Int))]	none
 cases	<std>/prelude.to	prelude.mergeSort[(String, (Int, Named))]	none
 cases	<std>/prelude.to	prelude.mergeSort[(String, (Int, Token))]	none
 cases	<std>/prelude.to	prelude.mergeSort[(String, (String, Int32))]	none
+cases	<std>/prelude.to	prelude.mergeSort[(String, Card)]	none
 cases	<std>/prelude.to	prelude.mergeSort[(String, Cell)]	none
 cases	<std>/prelude.to	prelude.mergeSort[(String, Int)]	none
 cases	<std>/prelude.to	prelude.mergeSort[(String, Named)]	none
 cases	<std>/prelude.to	prelude.mergeSort[(String, Person)]	none
 cases	<std>/prelude.to	prelude.mergeSort[(String, Token)]	none
+cases	<std>/prelude.to	prelude.mergeSort[Card]	none
 cases	<std>/prelude.to	prelude.mergeSort[Cell]	part
 cases	<std>/prelude.to	prelude.mergeSort[Float]	part
 cases	<std>/prelude.to	prelude.mergeSort[Int]	part
