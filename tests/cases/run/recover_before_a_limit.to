@@ -1,0 +1,88 @@
+// The panic of a task of a `recover` and the limit of a `within` that come at
+// once: the panic goes first, to its `recover` (language 15.9). With the
+// `within` around it, the block stops at its next wait after that; with the
+// `within` inside, it gives nothing. A cleanup with time of its own holds both
+// here, until both are there.
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+fn waits() {
+    time.sleep(time.milliseconds(1))
+}
+
+/// A wait that only what stops the task ends.
+fn forever() {
+    time.sleep(time.hours(1))
+}
+
+fn fails() {
+    panic("the task")
+}
+
+/// Outside of the `recover`, it tells when the task has ended.
+fn watches(job: Join[Unit], ended: sync.Barrier) {
+    _ = recover { job.wait() }
+    _ = ended.wait()
+}
+
+/// Comes back once the limit around it passed and the task panicked.
+fn both() {
+    let ended = sync.Barrier(2)
+    defer {
+        _ =
+            within time.hours(1) {
+                spawn detached watches(spawn fails(), ended)
+                _ = ended.wait()
+                for not tasks.cancelled() {
+                    waits()
+                }
+            }
+    }
+}
+
+fn limitAround() {
+    let done =
+        within time.milliseconds(1) {
+            let result =
+                recover {
+                    both()
+                    forever()
+                    console.println("not here: the block of the recover goes on")
+                }
+            match result {
+                ok(_) => console.println("not here: nobody panicked")
+                err(p) => console.println("the recover gives {p.message}")
+            }
+            forever()
+            console.println("not here: the block of the within goes on")
+        }
+    console.println("then the limit stops the block: {done.isErr()}")
+}
+
+fn limitInside() {
+    let result =
+        recover {
+            let done =
+                within time.milliseconds(1) {
+                    both()
+                    forever()
+                    console.println("not here: the block of the within goes on")
+                }
+            console.println("not here: the within gives {done.isErr()}")
+        }
+    match result {
+        ok(_) => console.println("not here: nobody panicked")
+        err(p) => console.println("only {p.message}")
+    }
+}
+
+fn main() {
+    limitAround()
+    limitInside()
+}
+
+// expect-stdout: the recover gives the task
+// expect-stdout: then the limit stops the block: true
+// expect-stdout: only the task

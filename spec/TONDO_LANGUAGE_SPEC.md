@@ -4376,15 +4376,15 @@ así una limpieza que necesita esperar, como el último envío de un tracer al
 recibir `SIGTERM`, dice cuánto tiempo tiene. Si la tarea a la que espera acabó
 cancelada sin un valor que dar, como al terminar el programa, la espera acaba
 también, y con ella ese `defer`; si la tarea da `Unit`, no le falta nada y la
-limpieza sigue. El pánico de una tarea de un `recover` que rodea a ese `within`
-no termina sus esperas: aguarda, como la cancelación, a que el `within`
-termine. El de un `recover` en el que se entra
-dentro del `within` sí las termina, como fuera de una limpieza (15.9): detiene
-la tarea en cuanto puede, a más tardar en su siguiente espera, que no da nada.
-En cualquier `defer`, también en el de una salida ordinaria, el pánico de una
-tarea de un `recover` que rodea a ese `defer` hace lo mismo que una cancelación,
-y sigue cuando el `defer` termina.
-Cuando `cancel()` regresa, la tarea ya terminó.
+limpieza sigue. Fuera de un `defer`, la tarea que espera se cancela también,
+porque no tiene un valor con que seguir. El pánico de una tarea de un `recover`
+que rodea a ese `within` no termina sus esperas: aguarda, como la cancelación,
+a que el `within` termine. El de un `recover` en el que se entra dentro del
+`within` sí las termina, como fuera de una limpieza (15.9): detiene la tarea en
+cuanto puede, a más tardar en su siguiente espera, que no da nada. En cualquier
+`defer`, también en el de una salida ordinaria, el pánico de una tarea de un
+`recover` que rodea a ese `defer` hace lo mismo que una cancelación, y sigue
+cuando el `defer` termina. Cuando `cancel()` regresa, la tarea ya terminó.
 
 En un `defer` de la tarea cancelada, `tasks.checkpoint()` no la detiene, pero
 sigue cediendo su worker como en cualquier otro sitio, y `tasks.cancelled()` da
@@ -6520,10 +6520,14 @@ expresión; en otro sitio es un nombre.
   ellas, pertenece al bloque. Su pánico detiene la tarea que ejecuta el bloque
   en cuanto puede, a más tardar en su siguiente espera o al final del bloque;
   al desenrollarse, cancela las demás tareas del bloque, y el `recover` vale
-  `err` con ese pánico. Si su `Join` salió del bloque y este ya terminó, el
-  pánico sigue en quien la espera. Una tarea `detached` pertenece solo a los
-  `recover` que ella misma ejecuta. Otra tarea que la espera tampoco recibe un
-  valor: el pánico sigue también en ella.
+  `err` con ese pánico. Si a la vez vence el plazo de un `within`, el pánico va
+  primero, hasta su `recover`. Si ese `within` rodea al `recover`, su bloque se
+  detiene después, en su siguiente espera. Si su `Join` salió del bloque y este
+  ya terminó, el pánico sigue en quien la espera. Una tarea `detached`
+  pertenece solo a los `recover` que ella misma ejecuta. Otra tarea que la
+  espera tampoco recibe un valor: el pánico sigue también en ella. Lo mismo
+  vale para las esperas de un `Group` y para un `select`: no dan un valor por
+  esa tarea, y el pánico sigue en quien espera.
 - Con varios `recover` anidados, un pánico del código del bloque se detiene en
   el más interno. El de una tarea se detiene en el del bloque al que pertenece:
   los `recover` que haya dentro de él se desenrollan como el resto del bloque y

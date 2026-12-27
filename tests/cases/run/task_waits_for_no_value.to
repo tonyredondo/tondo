@@ -1,0 +1,38 @@
+// A task that waits, outside of any `defer`, for one that was cancelled, and so
+// has no value to give, is cancelled too, as it has nothing to go on with
+// (language 11.15): its cleanups run, and neither a `recover` nor a `within`
+// around the wait goes on with that. The end of the program cancels every task
+// there is, and here a cleanup starts one after that, which waits for one of them.
+import std.console
+import std.env
+import std.process
+import std.time
+
+fn text(): String {
+    time.sleep(time.hours(1))
+    "computed"
+}
+
+fn waits(job: Join[String]) {
+    defer console.println("its cleanup ran")
+    let result =
+        recover {
+            let got = within time.hours(1) { job.wait() }
+            console.println("not here: the within gives {got ?? "nothing"}")
+        }
+    console.println("not here: it goes on, {result.isErr()}")
+}
+
+fn main() {
+    defer console.println("the end")
+    let job = spawn text()
+    defer {
+        _ = within time.hours(1) { (spawn waits(job)).wait() }
+    }
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-stdout: its cleanup ran
+// expect-stdout: the end
+// expect-exit: 143
