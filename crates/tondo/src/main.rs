@@ -3573,8 +3573,8 @@ fn pass_endings_on(child: &std::process::Child) {
 /// and, when its files change, reloads it; it runs the program again when
 /// it had ended or the change needs it, and goes on with the old code when
 /// the files do not compile. A change that what passes kept out, as another
-/// tool's patch, it brings again by itself. Ended by SIGTERM or SIGHUP, it ends the
-/// program first.
+/// tool's patch, it brings again by itself, and one that the program ended before
+/// it took runs it again. Ended by SIGTERM or SIGHUP, it ends the program first.
 fn watch(path: &Path, program_args: &[OsString], options: &BuildOptions) -> Result<ExitCode, String> {
     // The program it runs again may end while a change is written to it.
     tondo::serving();
@@ -3607,8 +3607,19 @@ fn watch(path: &Path, program_args: &[OsString], options: &BuildOptions) -> Resu
     // Read first: a change while it starts is a change.
     let mut seen = stamps();
     let mut child = start()?;
-    // Whether the last change waits for what passes, which it said.
+    // Whether the last change waits for what passes, which it said, or for the
+    // program to run again.
     let mut waits = false;
+    // Its socket closes a moment before it is seen to end.
+    let ended = |running: &mut std::process::Child| {
+        (0..50).any(|_| {
+            let over = !matches!(running.try_wait(), Ok(None));
+            if !over {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            over
+        })
+    };
     loop {
         std::thread::sleep(std::time::Duration::from_millis(200));
         // Asked to end: the program, which the signal reached, ends first,
@@ -3622,7 +3633,8 @@ fn watch(path: &Path, program_args: &[OsString], options: &BuildOptions) -> Resu
             return Ok(ExitCode::from(128 + signal as u8));
         }
         if let Some(status) = child.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
-            eprintln!("tondo: the program ended ({status}); a change to its files runs it again");
+            let then = if waits { "running it again with what changed" } else { "a change to its files runs it again" };
+            eprintln!("tondo: the program ended ({status}); {then}");
             // Its pid may be another process's now.
             RUNNING.store(0, std::sync::atomic::Ordering::SeqCst);
             child = None;
@@ -3658,6 +3670,10 @@ fn watch(path: &Path, program_args: &[OsString], options: &BuildOptions) -> Resu
                     let why = message.strip_suffix(tondo::live::AGAIN).unwrap_or(&message);
                     eprintln!("tondo: not reloaded yet: {why}");
                 }
+                continue;
+            }
+            Err(tondo::live::Refused::Failed(_)) if ended(running) => {
+                waits = true;
                 continue;
             }
             Err(refused) => eprintln!("tondo: {}", refused.message()),

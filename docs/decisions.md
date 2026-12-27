@@ -21938,13 +21938,14 @@ the values that had converted once as they were, and the program read past them.
   count keeps it from going on, and between its last look and its patch the program
   does: every patch adds the places where a breakpoint stops in the whole program,
   and the program refuses one made for fewer than it has.
-- **What passes is tried again by whoever has the change.** Another tool's patch
-  passes, and so does a collection that does not end in time, or a program that does
-  not answer, as one that a debugger has stopped. `tondo run --watch` says once that
-  the change waits, and brings it as soon as it can: whoever saved the file has
-  nothing else to do, and the next save may never come. Any other tool says why and
-  ends. It looks at the lock before it asks the program anything, as the program
-  answers nothing while it takes a patch in.
+- **What passes is tried again by whoever has the change.** Another tool's patch passes,
+  and so does a collection that does not end in time, or a program that does not answer,
+  as one that a debugger has stopped. `tondo run --watch` says once that the change
+  waits, and brings it as soon as it can: whoever saved the file has nothing else to do,
+  and the next save may never come. If the program ends before it took the change, the
+  watch runs it again with it. Any other tool says why and ends. It looks at the lock
+  before it asks the program anything, as the program answers nothing while it takes a
+  patch in.
 - **Each patch moves the frames that wait, of every function.** The runtime keeps the
   moves of the last patch alone, so one that left a function as it was took away
   those that the patch before had brought for it: a frame that waited meanwhile, as

@@ -3564,6 +3564,22 @@ fn a_watched_program_takes_what_is_saved_beside_another_tool() {
     signal(libc::SIGCONT);
     said(&server, "reloaded: 1 changed (shown)");
     assert_eq!(server.answer("c"), "c v4 1");
+    // Nor when the program ends as it is asked: it runs again with the change.
+    signal(libc::SIGSTOP);
+    edit(&file, "v4 {state.value.count}", "v5 {state.value.count}");
+    // Linux lists what connected to the program's socket: here, each time it is
+    // asked. Elsewhere it may end between two.
+    let asked = || {
+        let sockets = std::fs::read_to_string("/proc/net/unix").unwrap_or_default();
+        sockets.lines().filter(|line| line.ends_with(&format!("/{program}"))).count()
+    };
+    said(&server, "not reloaded yet: the program");
+    let before = asked();
+    common::until("the next time it is asked", || (asked() > before || !cfg!(target_os = "linux")).then_some(()));
+    signal(libc::SIGKILL);
+    assert_eq!(server.answer("d"), "d v5 1");
+    let told = server.errors.try_iter().collect::<Vec<_>>().join("\n");
+    assert!(told.contains("running it again with what changed") && !told.contains("not reloaded"), "{told}");
     server.stop();
 }
 
