@@ -121,9 +121,15 @@ impl Blocks {
     }
 
     /// The innermost block that holds what comes from outside it: the time of a
-    /// cleanup, or a function that C called.
-    fn holds(&self) -> Option<usize> {
-        self.own_time().max(self.0.iter().rposition(|&block| block == Block::C))
+    /// cleanup, or a function that C called, unless the program is `over`.
+    fn holds(&self, over: bool) -> Option<usize> {
+        let c = if over { None } else { self.0.iter().rposition(|&block| block == Block::C) };
+        self.own_time().max(c)
+    }
+
+    /// Whether C holds what the time of a cleanup would let through.
+    pub(super) fn held_by_c(&self) -> bool {
+        self.holds(false) != self.holds(true)
     }
 
     /// A `within` starts: whether a `defer` enters it, which so has its time.
@@ -271,8 +277,14 @@ fn own_time(blocks: &[Block]) -> Option<usize> {
 
 /// Whether a task inside of `blocks` stops where `place` asks, for the first of
 /// `reasons` that acts there. They come in their order: the cancel, the panics from
-/// the innermost, and the deadlines from the first that passed.
-pub(crate) fn stop_for(blocks: &[Block], reasons: impl IntoIterator<Item = Reason>, place: Place) -> Option<Stop> {
+/// the innermost, and the deadlines from the first that passed. The program is `over`
+/// once its end began.
+pub(crate) fn stop_for(
+    blocks: &[Block],
+    reasons: impl IntoIterator<Item = Reason>,
+    place: Place,
+    over: bool,
+) -> Option<Stop> {
     reasons.into_iter().find_map(|reason| {
         let (from, deadline) = match reason {
             Reason::Cancel => (None, false),
@@ -287,10 +299,11 @@ pub(crate) fn stop_for(blocks: &[Block], reasons: impl IntoIterator<Item = Reaso
         let inside = &blocks[first..];
         let panic = matches!(reason, Reason::Panic(_));
         // Nothing unwinds through C: a function that C called goes on, and its waits,
-        // until C has it back (11.15). Only the panic of another task ends a wait of
-        // its own, which has nothing to give it (15.9).
-        let ends = panic && matches!(place, Place::Wait | Place::Checkpoint);
-        if inside.contains(&Block::C) && !ends {
+        // until C has it back (11.15), or until the program ends, which waits for
+        // nobody. The panic of another task ends a wait of its own, which has nothing
+        // to give it (15.9).
+        let reaches = if panic { matches!(place, Place::Wait | Place::Checkpoint) } else { over };
+        if inside.contains(&Block::C) && !reaches {
             return None;
         }
         // In a cleanup only a wait stops.
@@ -326,13 +339,13 @@ impl Task {
     fn stops_for_one(&self, place: Place, late: Option<usize>) -> Option<Stop> {
         let cancel = self.cancelled.load(Ordering::Acquire).then_some(Reason::Cancel);
         let late = late.map(|level| self.deadline(level));
-        stop_for(&self.blocks.0, cancel.into_iter().chain(panics(self)).chain(late), place)
+        stop_for(&self.blocks.0, cancel.into_iter().chain(panics(self)).chain(late), place, ending::begun())
     }
 
     /// Whether one reason alone ends its wait. Another thread that brings one asks
     /// with `waiting_lock` held, and the task waiting.
     pub(super) fn wait_stops(&self, reason: Reason) -> Option<Stop> {
-        stop_for(&self.blocks.0, [reason], self.waits_at())
+        stop_for(&self.blocks.0, [reason], self.waits_at(), ending::begun())
     }
 
     /// Whether one of the panics that wait for it stops it where `place` asks.
@@ -344,7 +357,7 @@ impl Task {
     #[cold]
     #[inline(never)]
     fn stops_for_a_panic(&self, place: Place) -> Option<Reason> {
-        stop_for(&self.blocks.0, panics(self), place).map(|stop| stop.reason)
+        stop_for(&self.blocks.0, panics(self), place, ending::begun()).map(|stop| stop.reason)
     }
 
     /// Whether its cancel stops it after a call that brings something.
@@ -356,7 +369,7 @@ impl Task {
     #[cold]
     #[inline(never)]
     fn cancel_ends(&self, place: Place) -> bool {
-        self.is_cut() || stop_for(&self.blocks.0, [Reason::Cancel], place).is_some()
+        self.is_cut() || stop_for(&self.blocks.0, [Reason::Cancel], place, ending::begun()).is_some()
     }
 
     /// Whether its cancel takes it out of the block that it leaves: its cleanup has
@@ -401,14 +414,14 @@ impl Task {
 
     #[inline(never)]
     fn nearest_of_many(&self) -> Option<usize> {
-        self.nearest(self.blocks.holds().unwrap_or(0))
+        self.nearest(self.blocks.holds(ending::begun()).unwrap_or(0))
     }
 
     /// Whether what it lets go of here goes with what it unwinds from: in a cleanup
     /// that a panic or a deadline runs, unless something inside of that holds it.
     pub(super) fn drops(&self) -> bool {
         let unwinds = self.blocks.0.iter().rposition(|&block| block == Block::Unwinding);
-        unwinds.is_some() && self.blocks.holds() < unwinds
+        unwinds.is_some() && self.blocks.holds(false) < unwinds
     }
 
     /// Whether it was told to stop and has not left yet what that ends: its waits

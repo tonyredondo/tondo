@@ -1,0 +1,147 @@
+// The end of the program ends what a function that C called waits for (language
+// 11.15), where a cancel or a limit alone waits until C has returned. `main` returns,
+// it panics, or a signal comes; `main` returns, or panics, with the task cancelled
+// before, by another that waits for it, for which a cleanup of the panic waits too; and
+// `main` returns with the call of C in a cleanup that gives itself a limit, which then
+// ends the wait. The function runs its `defer`s, C has a zero of it and returns, and
+// the task runs its own. The function would wait for an hour: held by C, those that
+// return never ended, and the others left `defer`s out, their time over. The program
+// runs itself again, once for each.
+import std.console
+import std.env
+import std.ffi
+import std.process
+import std.sync
+import std.tasks
+import std.time
+
+extern fn bsearch(
+    key: Pointer[ffi.Void],
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+): Pointer[ffi.Void]?
+
+type Asked = {
+    /// The function runs, and was cancelled if it waits for that.
+    there: sync.Barrier
+    cancelled: Bool
+}
+
+/// C gives it the key first. It answers that no element is the key.
+unsafe fn called(key: Pointer[ffi.Void], _element: Pointer[ffi.Void]): ffi.CInt {
+    let asked = ffi.fromContext[Asked](key)
+    defer console.println("  the function's cleanup")
+    // Its waits go on, as C holds the cancel.
+    for asked.cancelled and not tasks.cancelled() {
+        time.sleep(time.milliseconds(1))
+    }
+    _ = asked.there.wait()
+    time.sleep(time.hours(1))
+    console.println("  not here: the wait went on")
+    1
+}
+
+fn asks(asked: Asked) {
+    defer console.println("  the task's cleanup")
+    callsC(asked)
+}
+
+fn cleansUp(asked: Asked) {
+    defer console.println("  the task's cleanup")
+    defer {
+        let limited = within time.milliseconds(200) { callsC(asked) }
+        console.println("  out of time: {limited.isErr()}")
+    }
+}
+
+fn callsC(asked: Asked) {
+    unsafe {
+        let key = ffi.context(asked)
+        defer ffi.freeContext[Asked](key)
+        let element = ffi.allocate[Int](1)
+        defer ffi.free(element)
+        let found = bsearch(key, element, 1u64, 8u64, called)
+        console.println("  C came back, with a zero: {found.isSome()}")
+    }
+}
+
+fn cancels(job: Join[Unit], done: sync.Barrier) {
+    job.cancel()
+    _ = done.wait()
+}
+
+fn ends(way: String): !process.ProcessError {
+    let (there, done) = (sync.Barrier(2), sync.Barrier(2))
+    let cancelled = way.startsWith("cancelled")
+    let asked = Asked { there, cancelled }
+    let job = if way == "limited" { spawn cleansUp(asked) } else { spawn asks(asked) }
+    if cancelled {
+        spawn detached cancels(job, done)
+        _ = there.wait()
+        if way == "cancelled, panics" {
+            defer {
+                _ = done.wait()
+                console.println("  main's cleanup")
+            }
+            panic("main's")
+        }
+        return
+    }
+    _ = there.wait()
+    match way {
+        "returns" | "limited" => job.detach()
+        "panics" => panic("main's")
+        _ => {
+            _ = process.command("kill", "-TERM", "{env.processId()}").output()?
+            time.sleep(time.hours(1))
+        }
+    }
+}
+
+fn runs(): !process.ProcessError {
+    for way in ["returns", "panics", "signal", "cancelled", "cancelled, panics", "limited"] {
+        let run =
+            process
+                .command(env.executable())
+                .env("PROBE_WAY", way)
+                .env("TONDO_DUMP", "off")
+                .output()?
+        console.println("{way}: {run.statuses[0].code}")
+        console.print(run.text()?)
+    }
+}
+
+fn main(): !process.ProcessError {
+    match env.get("PROBE_WAY") {
+        some(way) => ends(way)?
+        none => runs()?
+    }
+}
+
+// expect-stdout: returns: 0
+// expect-stdout:   the function's cleanup
+// expect-stdout:   C came back, with a zero: true
+// expect-stdout:   the task's cleanup
+// expect-stdout: panics: 101
+// expect-stdout:   the function's cleanup
+// expect-stdout:   C came back, with a zero: true
+// expect-stdout:   the task's cleanup
+// expect-stdout: signal: 143
+// expect-stdout:   the function's cleanup
+// expect-stdout:   C came back, with a zero: true
+// expect-stdout:   the task's cleanup
+// expect-stdout: cancelled: 0
+// expect-stdout:   the function's cleanup
+// expect-stdout:   C came back, with a zero: true
+// expect-stdout:   the task's cleanup
+// expect-stdout: cancelled, panics: 101
+// expect-stdout:   the function's cleanup
+// expect-stdout:   C came back, with a zero: true
+// expect-stdout:   the task's cleanup
+// expect-stdout:   main's cleanup
+// expect-stdout: limited: 0
+// expect-stdout:   the function's cleanup
+// expect-stdout:   out of time: true
+// expect-stdout:   the task's cleanup

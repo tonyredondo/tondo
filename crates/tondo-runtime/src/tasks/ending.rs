@@ -44,6 +44,8 @@ const LAST: u8 = 3;
 /// After it nothing runs that starts, for what is left: jobs of the last round
 /// that had begun when they were detached, which start the next as well.
 const NONE: u8 = LAST + 1;
+/// A panic ends the program: the cleanups of its task run, and no round began.
+const PANICS: u8 = 0x20;
 /// The task does not run its body.
 pub(super) const NEVER: u8 = 0x40;
 /// A panic or a signal had cancelled the tasks there were: what this one's
@@ -106,6 +108,21 @@ pub(super) fn begins() -> u8 {
     END.load(Ordering::SeqCst) & ROUND
 }
 
+/// Whether the end began: `main` returned, or a panic or a signal ends the program.
+/// From here on C holds no task: neither a cancel of it nor a deadline waits until C
+/// has returned (11.15), as nobody is left to use what it would give.
+pub(super) fn begun() -> bool {
+    END.load(Ordering::SeqCst) != 0
+}
+
+/// The end began: what C held until now ends or has its time. A task that starts to
+/// wait after this sees that it did.
+pub(super) fn frees_from_c(all: &All) {
+    for task in all.in_start_order() {
+        unsafe { free_from_c(task) };
+    }
+}
+
 /// The round after `round`, whose tasks have ended.
 pub(super) fn goes_on(round: u8) -> u8 {
     if round < NONE {
@@ -140,6 +157,7 @@ pub(super) fn library_stops() {
         return;
     }
     let round = goes_on(round);
+    frees_from_c(&all);
     for task in all.in_start_order() {
         if of(task, round) {
             unsafe { cancel_always(task) };
@@ -275,7 +293,9 @@ pub(crate) fn panics_for_good() {
 /// next, have their time (`count_down`).
 pub(crate) fn ends_in_panic() {
     panics_for_good();
+    END.fetch_or(PANICS, Ordering::SeqCst);
     count_down(crate::PANIC_EXIT_CODE);
+    frees_from_c(&tasks());
 }
 
 /// The program ends, with `status`: its cleanups have their time from here,
@@ -458,6 +478,7 @@ fn end_with(status: i32, cancels: unsafe fn(*mut Task)) {
     // With the lock of every shard held (`starts`).
     begins();
     END.fetch_or(NO_TIME, Ordering::SeqCst);
+    frees_from_c(&all);
     for task in all.in_start_order() {
         if task != me && unsafe { (*task).late.load(Ordering::SeqCst) } & NO_TIME == 0 {
             unsafe { cancels(task) };
@@ -525,6 +546,12 @@ pub(crate) fn ending() -> Option<i32> {
     }
     crate::testing::tell_unheard();
     Some(status as i32)
+}
+
+/// The program ends, or no more, for a test that goes on.
+#[cfg(test)]
+pub(super) fn is_over(over: bool) {
+    END.store(if over { PANICS } else { 0 }, Ordering::SeqCst);
 }
 
 #[cfg(test)]

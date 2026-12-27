@@ -479,6 +479,37 @@ pub(super) unsafe fn cancel_always(task: *mut Task) {
     }
 }
 
+/// The program ends, and C holds `task` no more: a wait of it in a function that C
+/// called ends now if a cancel or a passed deadline waited for C. Of a deadline to
+/// come, which its cleanup gave itself, nobody had set the timer.
+pub(super) unsafe fn free_from_c(task: *mut Task) {
+    unsafe {
+        let t = &mut *task;
+        if t.cancelled.load(Ordering::SeqCst) {
+            cancel_task(task);
+        }
+        touch_task(t);
+        lock_unseen(&t.waiting_lock);
+        let (mut woken, mut timer) = (None, None);
+        if !t.waiting.is_null()
+            && t.blocks.held_by_c()
+            && let Some(level) = t.nearest_to_stop()
+        {
+            let left = t.withins[level].at.saturating_duration_since(deadline_now(t.clock));
+            if left.is_zero() {
+                woken = (*t.waiting).claim(DEADLINE);
+            } else {
+                timer = Some((left, Wait::shared(t.waiting)));
+            }
+        }
+        unlock(&t.waiting_lock);
+        deliver_all(woken);
+        if let Some((left, wait)) = timer {
+            timers::goes_on(left, wait, DEADLINE);
+        }
+    }
+}
+
 /// Stops `task`, which runs a `recover` a task of which ended with a panic
 /// (language 15.9), as soon as it can: its wait ends as a cancellation's
 /// would, and it unwinds from there. Called while it runs the `recover`, which

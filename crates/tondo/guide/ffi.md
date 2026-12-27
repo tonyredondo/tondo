@@ -22,7 +22,10 @@ fn main() {
   cancel of its task, or a `within` around the call of C whose time is over,
   waits until C returns: the callback goes on, and its waits too. One that may
   take long asks `tasks.cancelled()`, which says so there as well, or gives its
-  wait a `within`: whoever cancels its task waits for it.
+  wait a `within`: whoever cancels its task waits for it. Once the program ends,
+  as `main` returns or for a panic or a signal, C holds neither: the cancel ends
+  its waits, or the `within` of a cleanup that called C, its `defer`s run and C
+  gets zeros from it.
 - `[native] libraries = ["sqlite3"]` in `tondo.toml`, or `--link`, links a
   library. `tondo bind header.h` writes the `extern` declarations of a
   header for you.

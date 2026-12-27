@@ -140,6 +140,14 @@ impl Wait {
         }
     }
 
+    /// Another reference to `wait`, which goes on: each is made in an `Arc` (`new`).
+    pub(super) unsafe fn shared(wait: *const Wait) -> Arc<Wait> {
+        unsafe {
+            Arc::increment_strong_count(wait);
+            Arc::from_raw(wait)
+        }
+    }
+
     /// The index of the operation that claimed the wait, or `NONE`.
     pub(super) fn index(&self) -> usize {
         match self.fired.load(Ordering::Acquire) {
@@ -194,24 +202,28 @@ impl Wait {
         }
         // A cancel ends it.
         touch_task(task);
+        // Whoever brings a reason from now on ends the wait, and the program's end
+        // sets the timer that C held (`free_from_c`); what came before is seen here.
+        // The panics are asked with no lock of the wait held: whoever gives one to a
+        // `recover` takes that lock inside the `recover`'s.
+        lock_unseen(&task.waiting_lock);
+        task.waiting = self;
+        unlock(&task.waiting_lock);
         // The deadline of a `within` ends the wait when it passes, as a
         // cancellation would, and the task unwinds to it (11.17).
         // One that passed already does too, unless whoever ends the wait came
         // first: what it handed over is the task's, as when the timer comes
         // second.
         let nearest = task.nearest_to_stop();
+        #[cfg(test)]
+        tests::looked_for_its_deadline(task);
         let (mut timed, mut late) = (false, None);
         if let Some(level) = nearest {
             takes_time();
             let now = deadline_now(task.clock);
             match task.withins[level].at.checked_duration_since(now).filter(|left| !left.is_zero()) {
                 Some(left) => {
-                    // Every wait is made in an `Arc` by `Wait::new`.
-                    let wait = unsafe {
-                        Arc::increment_strong_count(self as *const Wait);
-                        Arc::from_raw(self as *const Wait)
-                    };
-                    timed = add_timer(left, wait, DEADLINE);
+                    timed = add_timer(left, unsafe { Wait::shared(self) }, DEADLINE);
                 }
                 None => late = nearest,
             }
@@ -220,12 +232,6 @@ impl Wait {
         if late.is_some() {
             tests::past_the_deadline(self);
         }
-        // Whoever brings a reason from now on ends the wait; what came before is
-        // seen here. The panics are asked with no lock of the wait held: whoever
-        // gives one to a `recover` takes that lock inside the `recover`'s.
-        lock_unseen(&task.waiting_lock);
-        task.waiting = self;
-        unlock(&task.waiting_lock);
         let (told, place) = (task.is_told(), task.waits_at());
         let mut stop = if told { None } else { task.stops_at(place, late) };
         let stops = told || stop.is_some();
@@ -244,7 +250,8 @@ impl Wait {
         // reason comes from, or to the `defer` that runs inside of that. A reload
         // ends a wait with no reason, and the statement starts again.
         if !stops {
-            stop = task.stops_at(place, if fired == DEADLINE { nearest } else { late });
+            // The program may have ended since: the nearest is that of now.
+            stop = task.stops_at(place, if fired == DEADLINE { task.nearest_to_stop() } else { late });
         }
         if let Some(stop) = stop {
             task.is_told_to(stop);
@@ -621,6 +628,44 @@ mod tests {
             HELD.fetch_add(1, Ordering::SeqCst);
             until("the wait to be ended by another", || wait.index() != NONE);
         }
+    }
+
+    /// Whether the program ends as the next wait has looked for its deadline.
+    static ENDS: AtomicBool = AtomicBool::new(false);
+
+    /// Between a wait's looking for the deadline that may end it and its timer.
+    pub(super) fn looked_for_its_deadline(task: *mut Task) {
+        if ENDS.swap(false, Ordering::SeqCst) {
+            ending::is_over(true);
+            unsafe { free_from_c(task) };
+        }
+    }
+
+    unsafe extern "C" fn waits_as_the_program_ends() -> i32 {
+        let task = unsafe { &mut *current() };
+        // A cleanup gives itself a limit and calls C in it, which calls what waits.
+        defer_starts();
+        crate::contexts::tondo_rt_within_enter(20_000_000);
+        task.blocks.enter(Block::C);
+        ENDS.store(true, Ordering::SeqCst);
+        let fired = Wait::new().block();
+        let told = task.take_told();
+        ending::is_over(false);
+        task.blocks.leave(Block::C);
+        crate::contexts::tondo_rt_within_leave();
+        defer_ends();
+        i32::from((fired, told) != (CANCELLED, Some(Reason::Deadline(1))))
+    }
+
+    /// The program ends just as a wait that C holds has found no deadline that may
+    /// end it, and the end, which then lets the deadline through, finds the wait and
+    /// sets the timer. Were the wait shown only after it looked, neither would.
+    #[test]
+    fn the_end_finds_a_wait_that_begins() {
+        if !crate::passes_alone("tasks::waits::tests::the_end_finds_a_wait_that_begins", None) {
+            return;
+        }
+        assert_eq!(run_main(waits_as_the_program_ends), 0, "the wait did not end by its limit");
     }
 
     fn until(what: &str, came: impl Fn() -> bool) {

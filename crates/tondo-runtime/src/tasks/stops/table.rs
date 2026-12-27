@@ -31,10 +31,12 @@ use Layer::*;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Why {
     Cancel,
+    /// The same, and the program ends: C holds nothing any more.
+    End,
     Panic(usize),
     Deadline(usize),
 }
-use Why::{Cancel, Deadline, Panic};
+use Why::{Cancel, Deadline, End, Panic};
 
 /// Where the task is asked: before a call that brings something, after one that
 /// did not wait, by what it does, at `checkpoint()`, in a wait that is not ready,
@@ -169,7 +171,7 @@ fn lands(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
     let mut asked: Vec<(usize, usize, Why)> = Vec::new();
     for (order, &reason) in reasons.iter().enumerate() {
         asked.push(match reason {
-            Cancel => (0, 0, reason),
+            Cancel | End => (0, 0, reason),
             Panic(at) => (1, stack.len() - at, reason),
             Deadline(_) => (2, order, reason),
         });
@@ -177,7 +179,7 @@ fn lands(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
     asked.sort();
     for (_, _, reason) in asked {
         let (from, panic, deadline) = match reason {
-            Cancel => (None, false, false),
+            Cancel | End => (None, false, false),
             Panic(at) => (Some(at), true, false),
             Deadline(at) => (Some(at), false, true),
         };
@@ -186,7 +188,8 @@ fn lands(stack: &[Layer], reasons: &[Why], place: At, ways: u32) -> Goes {
             continue;
         }
         let cleanup = last_cleanup(inside);
-        if stack[inside..].contains(&C) {
+        let over = !panic && reasons.contains(&End);
+        if stack[inside..].contains(&C) && !over {
             // The function goes on until C has it back, but for a wait that the
             // panic of another task ends, which gives it nothing to go on with.
             let asks = place == At::Checkpoint && cleanup.is_none();
@@ -273,6 +276,11 @@ impl Brings {
         match self.reason {
             None => {}
             Some(Cancel) => unsafe { cancel_task(task) },
+            Some(End) => {
+                unsafe { cancel_task(task) };
+                ending::is_over(true);
+                unsafe { free_from_c(task) };
+            }
             Some(Panic(at)) => table::panics(&self.owners.iter().find(|(place, _)| *place == at).unwrap().1),
             Some(Deadline(at)) => {
                 passes(task, self.levels.iter().position(|&place| place == at).unwrap());
@@ -492,10 +500,11 @@ fn leaves() {
     if task.cancelled.swap(false, Ordering::SeqCst) {
         attend(false);
     }
+    ending::is_over(false);
 }
 
 /// Every set of at most three of the reasons that a stack may have, with two
-/// deadlines in either order.
+/// deadlines in either order, and where C holds a cancel, that of the program's end.
 fn sets(stack: &[Layer]) -> Vec<Vec<Why>> {
     let mut all = vec![Cancel];
     for (at, block) in stack.iter().enumerate() {
@@ -516,6 +525,9 @@ fn sets(stack: &[Layer]) -> Vec<Vec<Why>> {
     for at in 0..sets.len() {
         if sets[at].iter().filter(|reason| matches!(reason, Deadline(_))).count() > 1 {
             sets.push(sets[at].iter().rev().copied().collect());
+        }
+        if sets[at].contains(&Cancel) && stack.contains(&C) {
+            sets.push(sets[at].iter().map(|&reason| if reason == Cancel { End } else { reason }).collect());
         }
     }
     sets
@@ -598,13 +610,35 @@ fn a_task_stops_where_the_rule_says() {
     assert_eq!(run_main(compares), 0);
 }
 
+/// Once the program ends nothing holds a task that waits without a bound, whatever it
+/// is inside of: its cancel stops it, or the deadline that has the next timer will, the
+/// time that its cleanup gave itself.
+#[test]
+fn nothing_holds_a_task_once_the_program_ends() {
+    use super::{Block, Place, Reason, stop_for};
+    let kinds = [Block::Within, Block::Recover, Block::Defer(false), Block::Defer(true), Block::Unwinding, Block::C];
+    for length in 0..=6u32 {
+        for code in 0..kinds.len().pow(length) {
+            let blocks: Vec<Block> = (0..length).map(|at| kinds[code / kinds.len().pow(at) % kinds.len()]).collect();
+            for place in [Place::Wait, Place::Release] {
+                let stops = |reasons: &[Reason]| stop_for(&blocks, reasons.iter().copied(), place, true).is_some();
+                // Any of those that `nearest_to_stop` may have a timer for.
+                let first = Blocks(blocks.clone()).holds(true).unwrap_or(0);
+                let mut withins = (first..blocks.len()).filter(|&at| blocks[at] == Block::Within).peekable();
+                let bounded = withins.peek().is_some() && withins.all(|at| stops(&[Reason::Deadline(at as u32)]));
+                assert!(stops(&[Reason::Cancel]) || bounded, "{blocks:?} at {place:?}");
+            }
+        }
+    }
+}
+
 /// After a call that did not wait, each who asks gives only the reasons that may act
 /// there, so no case above tells what the function says of the others.
 #[test]
 fn a_call_that_did_not_wait_is_stopped_by_few() {
     use super::{Block, Place, Reason, stop_for};
     let blocks = [Block::Within, Block::Recover];
-    let stops = |reason, place| stop_for(&blocks, [reason], place).is_some();
+    let stops = |reason, place| stop_for(&blocks, [reason], place, false).is_some();
     let of = |place| [Reason::Cancel, Reason::Panic(1), Reason::Deadline(0)].map(|reason| stops(reason, place));
     assert_eq!(of(Place::Brought), [true, true, false]);
     assert_eq!(of(Place::Other), [false, true, false]);

@@ -20276,7 +20276,37 @@ A cancel, or a deadline that passed, of outside the function waits until C has
 returned too, and the function goes on with its waits (11.15), as the maintainer
 decided. Before, its next wait ended with nothing, and C got an answer that
 nobody gave. A wait for a task that ended with no value still ends the task
-there: there is nothing to go on with. Two cases wait for long, and stay so:
+there: there is nothing to go on with.
+
+Once the program ends, C holds nothing. A callback under an event loop of C may
+wait for good, and held it kept a program whose `main` had returned from ending at
+all, and one that a panic or a signal ended for its five seconds, after which the
+`defer`s left had not run. Nobody is left to use the answer that C would get. So from
+where `main` returned, or a panic or a signal ends the program, neither a cancel nor a
+deadline waits until C has returned: the function's waits end, it runs its `defer`s, C
+gets zeros from it, and the task goes on from there once C returns.
+
+It is one rule for both, as one alone leaves the program held. Where a cleanup gives
+itself a limit and calls C in it, the limit holds the cancel, as it does without C, and
+if C went on holding the limit neither would ever end the wait: that program did not
+end either, until the rule said so of the two. With both, every wait of a cancelled
+task ends by its cancel or by a deadline that has its timer:
+`nothing_holds_a_task_once_the_program_ends` asks it of every stack of up to six
+blocks.
+
+As the end begins it goes once through the tasks. A wait that C held ends there if the
+task was cancelled before, by another that waits for it, or if its deadline had
+passed; if that is still to come its timer is set, as nobody had set it. A task that
+begins to wait later sees that the program ends. Only a task inside of a function that
+C called asks, and a wait does as much as before.
+`ffi_end_does_not_wait_for_c.to` holds six ways.
+
+What this does not end is a callback that computes, or a call of C that waits by
+itself: nothing ends either but the program's time. And the program has not begun to
+end while `main` runs: its own `defer` that cancels a task held by C waits for it for
+as long as C takes, as any other code that cancels it does.
+
+Two cases wait for long, and stay so:
 
 - A loop that only reads what the task that panicked would have changed.
   Without C on the stack the panic ends it, at the check after the read. Below C

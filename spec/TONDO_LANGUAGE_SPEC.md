@@ -4396,7 +4396,10 @@ Una tarea cuyo `recover` tiene un pánico que transmitir (15.9) lo transmite en 
 aguarda a que el `defer` termine. `cancelled()` da `false` entonces: cancelada es
 una cancelación o un plazo vencido, nada más. Dentro de una función que C llamó,
 una cancelación o un plazo vencido de fuera de ella aguardan a que C regrese: la
-función sigue, y también sus esperas. `cancelled()` da `true` también ahí. Con
+función sigue, y también sus esperas. `cancelled()` da `true` también ahí. Desde
+que el programa empieza a terminar (11.11) ya no aguardan: la cancelación termina
+esas esperas o, en una limpieza que se dio su propio tiempo, el plazo de ese
+`within`; la función ejecuta sus `defer` y C recibe de ella ceros. Con
 `--schedules`, cada `checkpoint()`
 es un punto donde puede caer una cancelación y donde la tarea puede ceder el
 paso; un orden no la deja seguir más de mil pasos seguidos mientras otra tarea
