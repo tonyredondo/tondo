@@ -49,7 +49,6 @@ Rvalue::Select                cases/run/regions/tasks.to cases/run/regions/store
 Rvalue::Cancelled             - gives a Bool
 Rvalue::Started               - gives a Bool
 Rvalue::Unwinding             - gives a Bool
-Rvalue::UnwindingOwn          - gives a Bool
 Rvalue::Restart               - live builds only, which have no regions
 Rvalue::Transfer              - live builds only, which have no regions
 Rvalue::CallOsr               - live builds only, which have no regions
