@@ -461,6 +461,12 @@ pub(crate) fn objects_held(
     Ok(held.map(|guard| guard.expect("every shard is held")))
 }
 
+/// Whether nobody holds a shard of the objects.
+#[cfg(test)]
+pub(crate) fn objects_free() -> bool {
+    OBJECTS.iter().all(|shard| shard.try_lock().is_ok())
+}
+
 /// Which shard of the objects the lock at `address` is, if one is.
 pub(crate) fn objects_shard_at(address: usize) -> Option<usize> {
     OBJECTS.iter().position(|shard| {

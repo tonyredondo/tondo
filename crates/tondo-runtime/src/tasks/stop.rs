@@ -598,9 +598,9 @@ pub(crate) fn held_within<T>(lock: &'static Mutex<T>, waiting: Waiting) -> Optio
 /// Forks a copy of the process that goes on running, on this thread alone.
 /// What another thread is in the middle of stays so in the copy, with no
 /// one to end it: the scheduler's locks, those of the threads it knows, those
-/// of the objects a tool may follow, of the positions of long texts, of the
-/// chunks regions share and of the list of open files, are held across the
-/// fork, so that the copy has them free, and a stop of the world ends there.
+/// of the list of open files, of the positions of long texts, of the objects a
+/// tool may follow and of the chunks regions share, are held across the fork,
+/// so that the copy has them free, and a stop of the world ends there.
 /// When another thread keeps one of them longer than a fork waits, as on a
 /// machine too busy to run it, there is no copy, which would wait for it
 /// forever.
@@ -615,10 +615,14 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
             soon(&EVERY_KEPT)?,
             soon(&IN_TONDO)?,
             soon(crate::cycles::wanted())?,
+            crate::io::files_held()?,
+            // Any other lock comes before these. On some systems, as macOS, a
+            // `Mutex` allocates the first time it is taken, which a debug
+            // build follows in a shard of the objects: held already, this
+            // thread would wait for itself forever.
             crate::strings::positions_held(Waiting::Each).ok()?,
             crate::heap::objects_held(Waiting::Each).ok()?,
             crate::regions::shared_held(Waiting::Each).ok()?,
-            crate::io::files_held()?,
         ))
     })();
     let Some(mut held) = held else {
@@ -709,6 +713,17 @@ mod tests {
     #[test]
     fn a_fork_makes_no_copy_while_the_chunks_of_regions_are_held() {
         no_copy_while(|| crate::regions::shared_held(super::Waiting::Each).expect("the chunks' lock"));
+    }
+
+    /// The same while another thread opens or closes a file, whose list the
+    /// fork waits for with the objects free: what it allocates to take that
+    /// lock, as macOS does the first time, goes in a shard of them.
+    #[test]
+    fn a_fork_makes_no_copy_while_the_list_of_files_is_held() {
+        let (says, said) = std::sync::mpsc::channel();
+        super::once_waited(Duration::ZERO, move || says.send(crate::heap::objects_free()).unwrap());
+        no_copy_while(|| crate::io::files_held().expect("the list of the open files"));
+        assert_eq!(said.try_recv(), Ok(true), "the fork waits for the list with the objects held");
     }
 
     /// The same while another thread indexes or frees a long text: the copy
