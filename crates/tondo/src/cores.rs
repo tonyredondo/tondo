@@ -981,6 +981,10 @@ impl<'a> Unwinder<'a> {
             let row = entry.unwind_info_for_address(&self.frames, &self.bases, &mut context, place).ok()?;
             let gimli::CfaRule::RegisterAndOffset { register, offset } = row.cfa() else { return None };
             let frame = (*registers.get(register.0 as usize)?)?.wrapping_add_signed(*offset);
+            // Each is further out than the one before, or the tables are not right.
+            if registers[stack].is_some_and(|last| frame < last || !returns.is_empty() && frame == last) {
+                return None;
+            }
             let mut saved = registers;
             for (register, rule) in row.registers() {
                 if let (gimli::RegisterRule::Offset(offset), Some(slot)) = (rule, saved.get_mut(register.0 as usize)) {

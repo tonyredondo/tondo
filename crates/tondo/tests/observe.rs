@@ -1883,6 +1883,24 @@ fn a_running_task_shows_its_stack_through_c() {
     }
 }
 
+/// A fault in a function of libc's that the runtime called, in a program that nothing
+/// watches: no table of the executable says what called it, which the report says, and
+/// the calls are there by their frames.
+#[test]
+fn a_fault_in_libc_under_the_runtime_has_the_calls() {
+    let Some(dir) = built_with_c("under-the-runtime", CALLS_BACK, CALLED_BACK, &[]) else { return };
+    let mut command = common::command(dir.join("app"));
+    command.args(["kept", "3"]).env("TONDO_DUMP", "off").stdout(Stdio::piped()).stderr(Stdio::piped());
+    let output = common::ended(command.spawn().unwrap(), "under-the-runtime");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let names = stderr.lines().filter_map(|line| line.strip_prefix("  ")?.split(' ').next());
+    let named: Vec<&str> = names.filter(|name| ["back", "outer", "main"].contains(name)).collect();
+    assert_eq!(named, ["back", "outer", "main"], "{stderr}");
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        assert!(stderr.contains("no table says what called it; the calls known before it: "), "{stderr}");
+    }
+}
+
 /// Once a function that it called back has returned, C is C again: a fault
 /// there says so, and names what called it, also where that is itself a
 /// function that C called back.
@@ -17984,6 +18002,107 @@ fn a_stack_that_ends_in_the_allocator_has_the_program_s_calls() {
         let shown = |address: &Value| dump["frames"][address.as_str().unwrap()].to_string();
         let deepest: Vec<String> = stacks.max_by_key(|stack| stack.len()).unwrap().iter().take(40).map(shown).collect();
         assert!(deepest.iter().filter(|frames| frames.contains("down")).count() > 20, "{deepest:?}");
+    }
+}
+
+const EACH_ALLOCATES: &str = r#"import std.console
+import std.env
+
+fn down(n: Int): Int {
+    let taken = [n].repeat(100)
+    if n < 0 { 0 } else { down(n + 1) + taken[9] }
+}
+
+fn wider(k: Int, a: Int, b: Int): Int {
+    if k == 0 { down(1) } else { wider(k - 1, b, a) + k + a * b }
+}
+
+fn main() {
+    let k = Int.parse(env.args().get(0) ?? "0") ?? 0
+    let sum = spawn wider(k, k, k)
+    console.println("{sum.wait()}")
+}
+"#;
+
+/// The report of a fault in the allocator reads the unwind tables, which a stripped
+/// executable has too. Where they are not there, or are not what they were, it is whole
+/// all the same, with the calls it knows, and says that no table told the others.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fault_in_the_allocator_is_reported_with_no_table_or_a_damaged_one() {
+    use object::{Object, ObjectSection};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::ExitStatusExt;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("damaged-tables");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("each.to"), EACH_ALLOCATES).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "each.to", "--strip", "--output", "whole"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let whole = std::fs::read(dir.join("whole")).unwrap();
+    let file = object::File::parse(whole.as_slice()).unwrap();
+    let section = |name: &str| {
+        let (start, size) = file.section_by_name(name).unwrap().file_range().unwrap();
+        start as usize..(start + size) as usize
+    };
+    let (index, records) = (section(".eh_frame_hdr"), section(".eh_frame"));
+    // The segment that says where the index is, of type 0x6474e550.
+    let headers = u64::from_le_bytes(whole[32..40].try_into().unwrap()) as usize;
+    let mut segments = (headers..).step_by(56);
+    let segment = segments.find(|&at| whole[at..at + 4] == 0x6474_e550u32.to_le_bytes()).unwrap();
+    let damaged = |name: &str, damage: &dyn Fn(&mut [u8])| {
+        let mut bytes = whole.clone();
+        damage(&mut bytes);
+        std::fs::write(dir.join(name), bytes).unwrap();
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    damaged("absent", &|bytes| bytes[segment..segment + 4].fill(0));
+    damaged("counts-more", &|bytes| bytes[index.start + 8..index.start + 12].fill(0x7f));
+    damaged("points-out", &|bytes| {
+        bytes[index.clone()][12..].as_chunks_mut::<8>().0.iter_mut().for_each(|entry| entry[4..].fill(0x7f))
+    });
+    damaged("taken-out", &|bytes| bytes[segment + 32..segment + 48].fill(0));
+    // The word of each record that says how far back what it shares with others is.
+    let shared = |bytes: &[u8]| -> Vec<usize> {
+        let entries = bytes[index.clone()][12..].as_chunks::<8>().0;
+        let at = |entry: &[u8; 8]| i32::from_le_bytes(entry[4..].try_into().unwrap());
+        entries.iter().map(|entry| index.start.wrapping_add_signed(at(entry) as isize) + 4).collect()
+    };
+    damaged("shares-far", &|bytes| shared(bytes).into_iter().for_each(|at| bytes[at..at + 4].fill(0x7f)));
+    damaged("too-long", &|bytes| bytes[records.clone()].fill(0xff));
+    damaged("without-end", &|bytes| bytes[records.clone()].fill(0x80));
+    damaged("empty", &|bytes| bytes[records.clone()].fill(0));
+    damaged("changed", &|bytes| bytes[records.clone()].iter_mut().step_by(7).for_each(|byte| *byte ^= 0x5a));
+    let report = |name: &str, wider: usize| {
+        let ran = common::command(dir.join(name)).arg(wider.to_string()).env("TONDO_DUMP", "off").output().unwrap();
+        let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+        assert_eq!(ran.status.signal(), Some(11), "{name}: {said}");
+        assert_eq!(said.matches("fatal: ").count(), 1, "{name}: {said}");
+        assert!(said.contains("fatal: stack overflow: a task used all of its 8 MiB stack"), "{name}: {said}");
+        said
+    };
+    for wider in 3..6 {
+        let said = report("whole", wider);
+        assert!(said.contains("  down") && !said.contains("no table says"), "{said}");
+    }
+    for name in [
+        "absent",
+        "taken-out",
+        "counts-more",
+        "points-out",
+        "shares-far",
+        "too-long",
+        "without-end",
+        "empty",
+        "changed",
+    ] {
+        let said: Vec<String> = (3..6).map(|wider| report(name, wider)).collect();
+        // Not where the stack ended in `down` itself.
+        assert!(said.iter().any(|said| said.contains("no table says what called it")), "{name}: {said:?}");
     }
 }
 

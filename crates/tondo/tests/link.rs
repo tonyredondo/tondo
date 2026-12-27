@@ -1,11 +1,11 @@
 //! Tondo's own linker (H12): executables it links run, and `--strip`
-//! leaves out their symbol table.
+//! leaves out their symbol table and nothing else.
 
 #![cfg(target_os = "linux")]
 
 mod common;
 
-use object::{Object, ObjectSymbol};
+use object::{Object, ObjectSection, ObjectSymbol};
 use std::path::Path;
 
 fn build(dir: &Path, name: &str, strip: bool) -> Vec<u8> {
@@ -31,8 +31,14 @@ fn links_and_strips() {
     let stripped = build(&dir, "stripped", true);
     let file = object::File::parse(full.as_slice()).unwrap();
     assert!(file.symbols().any(|s| s.name() == Ok("tondo_main")));
+    let unwinding = |file: &object::File| {
+        [".eh_frame_hdr", ".eh_frame"].map(|name| file.section_by_name(name).unwrap().data().unwrap().to_vec())
+    };
+    let tables = unwinding(&file);
     let file = object::File::parse(stripped.as_slice()).unwrap();
     assert_eq!(file.symbols().count(), 0);
+    // The report of a fault reads the tables, which stay.
+    assert_eq!(unwinding(&file), tables);
     assert!(stripped.len() < full.len());
 }
 
@@ -54,7 +60,6 @@ fn builds_the_same_bytes_each_time() {
 /// statement, at the addresses its code has.
 #[test]
 fn debug_builds_have_their_lines_in_dwarf() {
-    use object::ObjectSection;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("link-dwarf");
     std::fs::create_dir_all(&dir).unwrap();
     let program = "import std.console\n\nfn square(n: Int): Int {\n    let result = n * n\n    result\n}\n\n\

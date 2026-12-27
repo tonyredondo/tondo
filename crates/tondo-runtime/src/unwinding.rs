@@ -34,13 +34,13 @@ pub(crate) fn restored(address: usize, fp: usize, registers: &Registers, bounds:
     if rules.frame_register != FRAME_REGISTER {
         return none;
     }
-    let frame = fp as i64 + rules.frame_offset;
+    let frame = (fp as i64).wrapping_add(rules.frame_offset);
     for (register, rule) in rules.saved.iter().enumerate() {
         let Some(offset) = rule else { continue };
         // The outermost frame's pointer is 0, and what it gives is no place.
-        let at = (frame + offset) as usize;
+        let at = frame.wrapping_add(*offset) as usize;
         let inside = at >= bounds.0 && at.checked_add(8).is_some_and(|end| end <= bounds.1);
-        out[register] = inside.then(|| unsafe { *(at as *const usize) });
+        out[register] = inside.then(|| unsafe { (at as *const usize).read_unaligned() });
     }
     out
 }
@@ -78,11 +78,15 @@ pub(crate) fn out_of(
     for (index, slot) in returns.iter_mut().enumerate() {
         let rules = rules_at(at)?;
         let frame = (*registers.get(rules.frame_register as usize)?)?.wrapping_add_signed(rules.frame_offset as isize);
+        // Each is further out than the one before, or the tables are not right.
+        if frame > bounds.1 || registers[stack].is_some_and(|last| frame < last || index > 0 && frame == last) {
+            return None;
+        }
         let saved = |register: usize| match rules.saved[register] {
             Some(offset) => {
                 let at = frame.wrapping_add_signed(offset as isize);
                 let inside = at >= bounds.0 && at.checked_add(8).is_some_and(|end| end <= bounds.1);
-                inside.then(|| unsafe { *(at as *const usize) })
+                inside.then(|| unsafe { (at as *const usize).read_unaligned() })
             }
             None => registers[register],
         };
@@ -124,52 +128,74 @@ struct Rules {
     saved: [Option<i64>; 32],
 }
 
-/// Reads the tables, which are the program's own and well formed.
-struct Reader(usize);
+/// Reads the tables, from an address up to the end of what is mapped with them:
+/// None past it, as a fault may have come of memory gone wrong, the tables' too.
+struct Reader {
+    at: usize,
+    end: usize,
+}
 
 impl Reader {
-    fn read<T: Copy>(&mut self) -> T {
-        let value = unsafe { (self.0 as *const T).read_unaligned() };
-        self.0 += size_of::<T>();
-        value
+    /// One at `address`, in what the program mapped to be read.
+    #[cfg(target_os = "linux")]
+    fn at(address: usize) -> Option<Reader> {
+        let (headers, base) = own_headers();
+        let mut mapped = headers.iter().filter(|h| h.p_type == libc::PT_LOAD && h.p_flags & libc::PF_R != 0);
+        let end = mapped.find_map(|h| {
+            let start = base.wrapping_add(h.p_vaddr as usize);
+            let end = start.wrapping_add(h.p_filesz as usize);
+            (start..end).contains(&address).then_some(end)
+        })?;
+        Some(Reader { at: address, end })
     }
 
-    fn unsigned(&mut self) -> u64 {
+    fn read<T: Copy>(&mut self) -> Option<T> {
+        let next = self.at.checked_add(size_of::<T>()).filter(|&next| next <= self.end)?;
+        let value = unsafe { (self.at as *const T).read_unaligned() };
+        self.at = next;
+        Some(value)
+    }
+
+    /// What is left of it up to `size` bytes from here on, which it goes past.
+    fn part(&mut self, size: usize) -> Option<Reader> {
+        let end = self.at.checked_add(size).filter(|&end| end <= self.end)?;
+        let part = Reader { at: self.at, end };
+        self.at = end;
+        Some(part)
+    }
+
+    /// The bits of a number in LEB128, how many it wrote, and its last byte.
+    fn number(&mut self) -> Option<(u64, u32, u8)> {
         let (mut value, mut shift) = (0u64, 0);
         loop {
-            let byte: u8 = self.read();
-            value |= u64::from(byte & 0x7f) << shift;
+            let byte: u8 = self.read()?;
+            value |= u64::from(byte & 0x7f).checked_shl(shift)?;
             shift += 7;
             if byte & 0x80 == 0 {
-                return value;
+                return Some((value, shift, byte));
             }
         }
     }
 
-    fn signed(&mut self) -> i64 {
-        let (mut value, mut shift) = (0i64, 0);
-        loop {
-            let byte: u8 = self.read();
-            value |= i64::from(byte & 0x7f) << shift;
-            shift += 7;
-            if byte & 0x80 == 0 {
-                if shift < 64 && byte & 0x40 != 0 {
-                    value |= -1 << shift;
-                }
-                return value;
-            }
-        }
+    fn unsigned(&mut self) -> Option<u64> {
+        self.number().map(|(value, ..)| value)
+    }
+
+    fn signed(&mut self) -> Option<i64> {
+        let (value, shift, last) = self.number()?;
+        let sign = if shift < 64 && last & 0x40 != 0 { -1 << shift } else { 0 };
+        Some(value as i64 | sign)
     }
 
     /// A pointer as `encoding` writes it, or a size without the base.
     fn pointer(&mut self, encoding: u8) -> Option<usize> {
-        let place = self.0;
+        let place = self.at;
         let value = match encoding & 0x0f {
-            0x00 | 0x04 | 0x0c => self.read::<u64>() as usize,
-            0x01 => self.unsigned() as usize,
-            0x03 => self.read::<u32>() as usize,
-            0x09 => self.signed() as usize,
-            0x0b => self.read::<i32>() as isize as usize,
+            0x00 | 0x04 | 0x0c => self.read::<u64>()? as usize,
+            0x01 => self.unsigned()? as usize,
+            0x03 => self.read::<u32>()? as usize,
+            0x09 => self.signed()? as usize,
+            0x0b => self.read::<i32>()? as isize as usize,
             _ => return None,
         };
         Some(if encoding & 0x70 == 0x10 { place.wrapping_add(value) } else { value })
@@ -195,11 +221,25 @@ fn own_headers() -> (&'static [libc::Elf64_Phdr], usize) {
     (headers, headers.as_ptr() as usize - own.unwrap_or(size_of::<libc::Elf64_Ehdr>()))
 }
 
-/// Where the index of the unwind tables is.
+/// Whether `address` is where a call in the executable's own code returns to, or
+/// could be: known with no look at the loader's list (`in_code`).
 #[cfg(target_os = "linux")]
-fn index() -> Option<usize> {
+pub(crate) fn in_own_code(address: usize) -> bool {
     let (headers, base) = own_headers();
-    headers.iter().find(|h| h.p_type == libc::PT_GNU_EH_FRAME).map(|h| base + h.p_vaddr as usize)
+    let mut code = headers.iter().filter(|h| h.p_type == libc::PT_LOAD && h.p_flags & libc::PF_X != 0);
+    code.any(|h| {
+        let start = base.wrapping_add(h.p_vaddr as usize);
+        let inside = (start..start.wrapping_add(h.p_memsz as usize)).contains(&address);
+        inside && (h.p_flags & libc::PF_R == 0 || after_a_call(address, start))
+    })
+}
+
+/// The index of the unwind tables: with no bytes where they were taken out.
+#[cfg(target_os = "linux")]
+fn index() -> Option<Reader> {
+    let (headers, base) = own_headers();
+    let segment = headers.iter().find(|h| h.p_type == libc::PT_GNU_EH_FRAME)?;
+    Reader::at(base.wrapping_add(segment.p_vaddr as usize))?.part(segment.p_memsz as usize)
 }
 
 /// The code of every object the program had loaded when `find_code`
@@ -350,24 +390,29 @@ pub(crate) fn find_code() {}
 /// The description of the code at `pc`: where it starts and its record.
 #[cfg(target_os = "linux")]
 fn described(pc: usize) -> Option<usize> {
-    let index = index()?;
-    let mut reader = Reader(index);
-    let [version, frame_encoding, count_encoding, table_encoding]: [u8; 4] = reader.read();
+    let mut reader = index()?;
+    let index = reader.at;
+    let [version, frame_encoding, count_encoding, table_encoding]: [u8; 4] = reader.read()?;
     // What linkers write: a sorted table of 32-bit offsets from the index.
     if version != 1 || table_encoding != 0x3b {
         return None;
     }
     reader.pointer(frame_encoding)?;
     let count = reader.pointer(count_encoding)?;
-    let table = unsafe { std::slice::from_raw_parts(reader.0 as *const [i32; 2], count) };
-    let target = (pc as i64 - index as i64) as i32;
+    let entries = reader.part(count.checked_mul(8)?)?.at as *const [i32; 2];
+    if !entries.is_aligned() {
+        return None;
+    }
+    let table = unsafe { std::slice::from_raw_parts(entries, count) };
+    let target = i32::try_from(pc as i64 - index as i64).ok()?;
     let found = table.partition_point(|entry| entry[0] <= target).checked_sub(1)?;
-    Some((index as isize + table[found][1] as isize) as usize)
+    Some(index.wrapping_add_signed(table[found][1] as isize))
 }
 
 #[cfg(target_os = "linux")]
 fn rules_at(pc: usize) -> Option<Rules> {
-    recorded(described(pc)?, pc)
+    let record = described(pc)?;
+    recorded(Reader::at(record)?, |at| Reader::at(at), pc)
 }
 
 /// What the image's compact tables say of the code at `pc`: the usual
@@ -384,7 +429,7 @@ fn rules_at(pc: usize) -> Option<Rules> {
     let section = |name: &std::ffi::CStr| {
         let mut size = 0;
         let at = unsafe { getsectiondata(header, c"__TEXT".as_ptr(), name.as_ptr(), &mut size) };
-        (!at.is_null()).then_some(at as usize)
+        (!at.is_null()).then_some((at as usize, at as usize + size as usize))
     };
     let encoding = compact(section(c"__unwind_info")?, u32::try_from(pc.checked_sub(header as usize)?).ok()?)?;
     let mut rules = Rules { frame_register: FRAME_REGISTER, frame_offset: 16, saved: [None; 32] };
@@ -412,7 +457,9 @@ fn rules_at(pc: usize) -> Option<Rules> {
             }
         }
         (true, 0x0300_0000) | (false, 0x0400_0000) => {
-            return recorded(section(c"__eh_frame")? + (encoding & 0x00ff_ffff) as usize, pc);
+            let (start, end) = section(c"__eh_frame")?;
+            let reader = |at| (start..end).contains(&at).then_some(Reader { at, end });
+            return recorded(reader(start + (encoding & 0x00ff_ffff) as usize)?, reader, pc);
         }
         _ => return None,
     }
@@ -422,95 +469,99 @@ fn rules_at(pc: usize) -> Option<Rules> {
 /// The compact encoding of the function at `offset` in the image, from
 /// its `__unwind_info`: an index of pages, each regular or compressed.
 #[cfg(target_os = "macos")]
-fn compact(info: usize, offset: u32) -> Option<u32> {
-    let word = |at: usize| unsafe { (at as *const u32).read_unaligned() };
-    let half = |at: usize| usize::from(unsafe { (at as *const u16).read_unaligned() });
-    if word(info) != 1 {
+fn compact((info, end): (usize, usize), offset: u32) -> Option<u32> {
+    let word = |at: usize| Reader { at, end }.read::<u32>();
+    let half = |at: usize| Reader { at, end }.read::<u16>().map(usize::from);
+    if word(info)? != 1 {
         return None;
     }
-    let (common, common_count) = (info + word(info + 4) as usize, word(info + 8));
-    let (index, count) = (info + word(info + 20) as usize, word(info + 24) as usize);
+    let (common, common_count) = (info + word(info + 4)? as usize, word(info + 8)?);
+    let (index, count) = (info + word(info + 20)? as usize, word(info + 24)? as usize);
+    if count > (end - info) / 12 {
+        return None;
+    }
+    // The last of `count` entries of `size` bytes from `first` on that starts at or
+    // before the code, as `start` says of one.
+    let last = |first: usize, size: usize, count: usize, start: &dyn Fn(usize) -> Option<u32>| {
+        let mut entries = (0..count).rev().map(|i| first + size * i);
+        entries.find(|&entry| start(entry).is_some_and(|start| start <= offset))
+    };
     // The index's last entry only says where the code ends.
-    let entry = (0..count.checked_sub(1)?).rev().map(|i| index + 12 * i).find(|&e| word(e) <= offset)?;
-    let page = match word(entry + 4) as usize {
+    let entry = last(index, 12, count.checked_sub(1)?, &word)?;
+    let page = match word(entry + 4)? as usize {
         0 => return None,
         page => info + page,
     };
-    let (entries, entry_count) = (page + half(page + 4), half(page + 6));
-    match word(page) {
-        2 => (0..entry_count).rev().map(|i| entries + 8 * i).find(|&e| word(e) <= offset).map(|e| word(e + 4)),
+    let (entries, entry_count) = (page + half(page + 4)?, half(page + 6)?);
+    match word(page)? {
+        2 => word(last(entries, 8, entry_count, &word)? + 4),
         3 => {
-            let start = word(entry);
-            let found =
-                (0..entry_count).rev().map(|i| word(entries + 4 * i)).find(|e| start + (e & 0x00ff_ffff) <= offset)?;
-            let which = found >> 24;
-            Some(match which < common_count {
+            let start = word(entry)?;
+            let from = |entry: usize| start.checked_add(word(entry)? & 0x00ff_ffff);
+            let which = word(last(entries, 4, entry_count, &from)?)? >> 24;
+            match which < common_count {
                 true => word(common + 4 * which as usize),
-                false => word(page + half(page + 8) + 4 * (which - common_count) as usize),
-            })
+                false => word(page + half(page + 8)? + 4 * (which - common_count) as usize),
+            }
         }
         _ => None,
     }
 }
 
-/// The rules of a record of `__eh_frame` for the code at `pc`.
-fn recorded(record: usize, pc: usize) -> Option<Rules> {
-    let mut reader = Reader(record);
-    let length = reader.read::<u32>() as usize;
-    let at_pointer = reader.0;
-    let common = at_pointer - reader.read::<u32>() as usize;
-    // The record all of a kind share.
-    let mut shared = Reader(common);
-    let shared_end = common + 4 + shared.read::<u32>() as usize;
-    let _id: u32 = shared.read();
-    let _version: u8 = shared.read();
-    let written = shared.0;
-    while shared.read::<u8>() != 0 {}
-    let augmentation = unsafe { std::slice::from_raw_parts(written as *const u8, shared.0 - 1 - written) };
-    let code_factor = shared.unsigned() as usize;
-    let data_factor = shared.signed();
-    let _return_register = shared.unsigned();
+/// The rules for the code at `pc` of the record of `.eh_frame` that `reader` is at,
+/// with `reader_at` for the one that all of a kind share.
+fn recorded(mut reader: Reader, reader_at: impl Fn(usize) -> Option<Reader>, pc: usize) -> Option<Rules> {
+    let length = reader.read::<u32>()? as usize;
+    let mut reader = reader.part(length)?;
+    let common = reader.at.checked_sub(reader.read::<u32>()? as usize)?;
+    let mut shared = reader_at(common)?;
+    let length = shared.read::<u32>()? as usize;
+    let mut shared = shared.part(length)?;
+    let _id: u32 = shared.read()?;
+    let _version: u8 = shared.read()?;
+    let written = shared.at;
+    while shared.read::<u8>()? != 0 {}
+    let augmentation = unsafe { std::slice::from_raw_parts(written as *const u8, shared.at - 1 - written) };
+    let code_factor = shared.unsigned()? as usize;
+    let data_factor = shared.signed()?;
+    let _return_register = shared.unsigned()?;
     let mut encoding = 0;
     if augmentation.first() == Some(&b'z') {
-        let size = shared.unsigned() as usize;
-        let after = shared.0 + size;
+        let size = shared.unsigned()? as usize;
+        let mut said = shared.part(size)?;
         for letter in &augmentation[1..] {
             match letter {
-                b'R' => encoding = shared.read::<u8>(),
-                b'L' => _ = shared.read::<u8>(),
+                b'R' => encoding = said.read::<u8>()?,
+                b'L' => _ = said.read::<u8>()?,
                 b'P' => {
-                    let personality = shared.read::<u8>();
-                    shared.pointer(personality)?;
+                    let personality = said.read::<u8>()?;
+                    said.pointer(personality)?;
                 }
                 _ => {}
             }
         }
-        shared.0 = after;
     }
     let start = reader.pointer(encoding)?;
     let range = reader.pointer(encoding & 0x0f)?;
-    if pc < start || pc >= start + range {
+    if pc.checked_sub(start)? >= range {
         return None;
     }
     if augmentation.first() == Some(&b'z') {
-        let size = reader.unsigned() as usize;
-        reader.0 += size;
+        let size = reader.unsigned()? as usize;
+        reader.part(size)?;
     }
     let mut rules = Rules { frame_register: u64::MAX, frame_offset: 0, saved: [None; 32] };
     let mut place = start;
-    run(&mut Reader(shared.0), shared_end, code_factor, data_factor, usize::MAX, &mut place, &mut rules, None)?;
+    run(shared, code_factor, data_factor, usize::MAX, &mut place, &mut rules, None)?;
     let initial = rules;
     place = start;
-    let end = at_pointer + length;
-    run(&mut reader, end, code_factor, data_factor, pc, &mut place, &mut rules, Some(&initial))?;
+    run(reader, code_factor, data_factor, pc, &mut place, &mut rules, Some(&initial))?;
     Some(rules)
 }
 
 /// Runs the instructions of a record up to `pc`.
-#[allow(clippy::too_many_arguments)]
 fn run(
-    reader: &mut Reader,
-    end: usize,
+    mut reader: Reader,
     code_factor: usize,
     data_factor: i64,
     pc: usize,
@@ -525,13 +576,13 @@ fn run(
             *rule = value;
         }
     };
-    while reader.0 < end {
-        let instruction: u8 = reader.read();
+    while reader.at < reader.end {
+        let instruction: u8 = reader.read()?;
         let (high, low) = (instruction >> 6, u64::from(instruction & 0x3f));
         let advance = match (high, instruction) {
             (1, _) => low as usize,
             (2, _) => {
-                let offset = reader.unsigned() as i64 * data_factor;
+                let offset = (reader.unsigned()? as i64).wrapping_mul(data_factor);
                 set(rules, low, Some(offset));
                 0
             }
@@ -540,22 +591,22 @@ fn run(
                 0
             }
             (_, 0x00) => 0,
-            (_, 0x02) => usize::from(reader.read::<u8>()),
-            (_, 0x03) => usize::from(reader.read::<u16>()),
-            (_, 0x04) => reader.read::<u32>() as usize,
+            (_, 0x02) => usize::from(reader.read::<u8>()?),
+            (_, 0x03) => usize::from(reader.read::<u16>()?),
+            (_, 0x04) => reader.read::<u32>()? as usize,
             (_, 0x05) => {
-                let register = reader.unsigned();
-                let offset = reader.unsigned() as i64 * data_factor;
+                let register = reader.unsigned()?;
+                let offset = (reader.unsigned()? as i64).wrapping_mul(data_factor);
                 set(rules, register, Some(offset));
                 0
             }
             (_, 0x06) => {
-                let register = reader.unsigned();
+                let register = reader.unsigned()?;
                 set(rules, register, initial.and_then(|rules| *rules.saved.get(register as usize)?));
                 0
             }
             (_, 0x07 | 0x08) => {
-                let register = reader.unsigned();
+                let register = reader.unsigned()?;
                 set(rules, register, None);
                 0
             }
@@ -570,27 +621,27 @@ fn run(
                 0
             }
             (_, 0x0c) => {
-                rules.frame_register = reader.unsigned();
-                rules.frame_offset = reader.unsigned() as i64;
+                rules.frame_register = reader.unsigned()?;
+                rules.frame_offset = reader.unsigned()? as i64;
                 0
             }
             (_, 0x0d) => {
-                rules.frame_register = reader.unsigned();
+                rules.frame_register = reader.unsigned()?;
                 0
             }
             (_, 0x0e) => {
-                rules.frame_offset = reader.unsigned() as i64;
+                rules.frame_offset = reader.unsigned()? as i64;
                 0
             }
             (_, 0x2e) => {
-                reader.unsigned();
+                reader.unsigned()?;
                 0
             }
             // What the runtime's code does not need, as expressions.
             _ => return None,
         };
         if advance != 0 {
-            *place += advance * code_factor;
+            *place = place.wrapping_add(advance.wrapping_mul(code_factor));
             if *place > pc {
                 return Some(());
             }

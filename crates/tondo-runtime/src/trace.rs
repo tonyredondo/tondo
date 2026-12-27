@@ -667,6 +667,19 @@ pub(crate) fn own(fp: usize, bounds: (usize, usize)) -> impl Iterator<Item = usi
     own_callers(fp, bounds).map(|caller| caller.address)
 }
 
+/// Whether a frame's record is at `fp`, or a number that a library's code left in the
+/// register: a frame's leads to the program's code or the runtime's, through those of
+/// the library.
+#[cfg(target_os = "linux")]
+fn framed(fp: usize, bounds: (usize, usize)) -> bool {
+    walk(fp, bounds).take(16).any(|back| function_at(back).is_some() || super::unwinding::in_own_code(back))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn framed(_: usize, _: (usize, usize)) -> bool {
+    true
+}
+
 /// The call of C that the running task is inside at `pc`, as a signal finds
 /// it: the frame of the code that made it, and where in it. The runtime's own
 /// code, which a function that C called back may have called, is in none. The
@@ -1674,6 +1687,11 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
             Some((count, fp, registers)) => (&returns[..count], fp, registers),
             None => (&[][..], fp, stopped_at.map(|value| compiled(pc).then_some(value))),
         };
+        // Where no table goes on, the pointer is that of a frame only if one is there:
+        // the walk starts at none it guessed, and the report says so. macOS's code
+        // always keeps it.
+        let lost = cfg!(target_os = "linux") && !in_c && !compiled(pc) && stepped.is_none();
+        let fp = if lost && !framed(fp, bounds) { 0 } else { fp };
         let walk = own(fp, bounds);
         // Compiled code has its caller in its frame, but at the first instruction,
         // which takes the frame and where the stack may end: the walk starts at the
@@ -1753,8 +1771,20 @@ pub(crate) extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context:
             None => crate::symbols::name(address.saturating_sub(1)).map(crate::profiling::demangled),
         };
         if !compiled(pc) {
-            let names: Vec<String> = frames.iter().take(8).filter_map(|&address| named(address)).collect();
-            let line = format!("tondo runtime: the fault is in {}\n", names.join(" < "));
+            let names = |frames: &[usize]| -> Vec<String> {
+                frames.iter().take(8).filter_map(|&address| named(address)).collect()
+            };
+            let line = match lost {
+                true => {
+                    let stopped = named(pc + 1).unwrap_or_else(|| format!("code with no name at {pc:#x}"));
+                    let known = match names(&frames[1..]) {
+                        known if known.is_empty() => String::new(),
+                        known => format!("; the calls known before it: {}", known.join(" < ")),
+                    };
+                    format!("tondo runtime: the fault is in {stopped}, and no table says what called it{known}\n")
+                }
+                false => format!("tondo runtime: the fault is in {}\n", names(&frames).join(" < ")),
+            };
             crate::console::tell_at_crash(line.as_bytes());
         }
         if freed.is_some() {
