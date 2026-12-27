@@ -278,6 +278,7 @@ pub unsafe extern "C" fn tondo_rt_main(
     let status = tasks::run_main(tondo_main);
     let status = end_main(status);
     tasks::reported_first();
+    tasks::exits_alone();
     status
 }
 

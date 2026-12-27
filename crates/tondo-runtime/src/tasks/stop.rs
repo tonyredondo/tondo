@@ -340,7 +340,27 @@ pub(crate) fn leave(status: i32, tasks: Leaves) -> ! {
     if over() {
         goes_on_if_late();
     }
+    exits_alone();
     std::process::exit(status)
+}
+
+/// The last step before every `exit` of the runtime's, and before `main` returns to C,
+/// which calls it: one thread goes on, whose status is the process's, and any other
+/// that comes here stands for good. Two may, as the main thread and the one that counts
+/// the time of its cleanups. Rust's `exit` sees to it on Linux alone. Elsewhere C's
+/// skips the handler that the first is in, as the one that waits for a dump, and ends
+/// the process under it. What comes before may wait for a reader, and then the
+/// other ends the program. Out of Tondo code and with no lock, as the handlers take
+/// theirs. Allocates nothing.
+pub(crate) fn exits_alone() {
+    static EXITS: AtomicUsize = AtomicUsize::new(0);
+    let me = this_thread();
+    // One of C's handlers may call the program, which ends again on this thread.
+    if EXITS.compare_exchange(0, me, Ordering::SeqCst, Ordering::SeqCst).is_err_and(|first| first != me) {
+        loop {
+            unsafe { libc::pause() };
+        }
+    }
 }
 
 /// Whether the program's time is over, and no task goes on.
@@ -851,6 +871,33 @@ static FORKED_ATTENTION: AtomicU32 = AtomicU32::new(0);
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
+
+    /// A second thread that ends the program while the first is in a handler of
+    /// `exit` waits: the handler runs to its end, and the status is the first's.
+    /// On Linux Rust's `exit` holds it too.
+    #[test]
+    fn a_second_end_waits_for_the_first() {
+        extern "C" fn waits(_: *mut u8) {
+            let (tells, comes) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tells.send(());
+                super::leave(8, super::Leaves::Ended)
+            });
+            let _ = comes.recv();
+            // Time is what is under test: nothing ends the process meanwhile.
+            std::thread::sleep(Duration::from_millis(500));
+            eprintln!("the handler ran to its end");
+        }
+        let read = |status: std::process::ExitStatus, _: &str, err: &str| {
+            assert_eq!(status.code(), Some(7), "{err}");
+            assert!(err.contains("the handler ran to its end"), "{err}");
+        };
+        if !crate::alone_in_process("tasks::stop::tests::a_second_end_waits_for_the_first", read) {
+            return;
+        }
+        crate::at_exit(waits);
+        super::leave(7, super::Leaves::Ended)
+    }
 
     /// A fork while another thread keeps the scheduler's queue longer than it
     /// waits makes no copy: the copy would wait for that lock forever, as a

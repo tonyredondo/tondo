@@ -19,6 +19,8 @@ static STEPS: AtomicI64 = AtomicI64::new(-1);
 
 fn over(what: &str) -> ! {
     let _ = writeln!(std::io::stderr(), "tondo meta: the {what} budget is spent");
+    super::tasks::pause_here(super::trace::frame_pointer());
+    super::tasks::exits_alone();
     std::process::exit(BUDGET_EXIT_CODE)
 }
 

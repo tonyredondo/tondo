@@ -673,6 +673,7 @@ fn end_as_the_run() -> ! {
     // As `stop_for_good` ends.
     let status = END_STATUS.load(Ordering::Relaxed);
     ends_with_its_status(status);
+    crate::tasks::exits_alone();
     unsafe { libc::exit(status) }
 }
 
