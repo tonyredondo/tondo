@@ -944,8 +944,8 @@ impl<'a> Unwinder<'a> {
         use gimli::UnwindSection;
         let mut context = gimli::UnwindContext::new();
         let at = address.wrapping_sub(self.bias).wrapping_sub(1);
-        let row =
-            self.frames.unwind_info_for_address(&self.bases, &mut context, at, gimli::EhFrame::cie_from_offset).ok()?;
+        let entry = self.frames.fde_for_address(&self.bases, at, gimli::EhFrame::cie_from_offset).ok()?;
+        let row = entry.unwind_info_for_address(&self.frames, &self.bases, &mut context, at).ok()?;
         // Frames keep their pointer, and the table says how far it is from
         // where what is saved counts from: on aarch64 not a fixed distance.
         // From anything else this frame says nothing certain.
@@ -953,13 +953,73 @@ impl<'a> Unwinder<'a> {
         if register.0 != self.frame_register {
             return None;
         }
-        let frame = fp.wrapping_add_signed(*offset);
-        for (register, rule) in row.registers() {
-            if let (gimli::RegisterRule::Offset(offset), Some(slot)) = (rule, registers.get_mut(register.0 as usize)) {
-                *slot = memory.word(frame.wrapping_add_signed(*offset));
-            }
-        }
+        registers[self.frame_register as usize] = Some(fp);
+        *registers = self.saved(row, entry.cie().encoding(), fp.wrapping_add_signed(*offset), registers, memory);
         Some(())
+    }
+
+    /// The registers of the caller of a frame, given its own: those that its row says
+    /// it saved, from where. Nothing is known of one it says in a way not read here.
+    fn saved(
+        &self,
+        row: &gimli::UnwindTableRow<usize>,
+        encoding: gimli::Encoding,
+        frame: u64,
+        registers: &[Option<u64>; 32],
+        memory: &Memory,
+    ) -> [Option<u64>; 32] {
+        let mut saved = *registers;
+        for (register, rule) in row.registers() {
+            let Some(slot) = saved.get_mut(register.0 as usize) else { continue };
+            let at = match rule {
+                gimli::RegisterRule::SameValue => continue,
+                gimli::RegisterRule::Offset(offset) => Some(frame.wrapping_add_signed(*offset)),
+                gimli::RegisterRule::Expression(said) => self.said(said, encoding, Some(frame), registers, memory),
+                _ => None,
+            };
+            *slot = at.and_then(|at| memory.word(at));
+        }
+        saved
+    }
+
+    /// The address that an expression of the tables says, as those of C that realigns
+    /// its stack do. For a register saved in a `frame`, one it goes by is in that frame:
+    /// at the end of a function it may be the caller's again.
+    fn said(
+        &self,
+        expression: &gimli::UnwindExpression<usize>,
+        encoding: gimli::Encoding,
+        frame: Option<u64>,
+        registers: &[Option<u64>; 32],
+        memory: &Memory,
+    ) -> Option<u64> {
+        let mut evaluation = expression.get(&self.frames).ok()?.evaluation(encoding);
+        evaluation.set_max_iterations(64);
+        if let Some(frame) = frame {
+            evaluation.set_initial_value(frame);
+        }
+        let mut next = evaluation.evaluate().ok()?;
+        loop {
+            next = match next {
+                gimli::EvaluationResult::RequiresRegister { register, .. } => {
+                    let held = (*registers.get(register.0 as usize)?)?;
+                    let stack = registers[if self.frame_register == 6 { 7 } else { 31 }].unwrap_or(0);
+                    if frame.is_some_and(|frame| !(stack..frame).contains(&held)) {
+                        return None;
+                    }
+                    evaluation.resume_with_register(gimli::Value::Generic(held)).ok()?
+                }
+                gimli::EvaluationResult::RequiresMemory { address, size: 8, .. } => {
+                    evaluation.resume_with_memory(gimli::Value::Generic(memory.word(address)?)).ok()?
+                }
+                gimli::EvaluationResult::Complete => break,
+                _ => return None,
+            };
+        }
+        match evaluation.as_result() {
+            [gimli::Piece { location: gimli::Location::Address { address }, .. }] => Some(*address),
+            _ => None,
+        }
     }
 
     /// The way out of the runtime's code a thread is in, up to the program's, by
@@ -979,18 +1039,18 @@ impl<'a> Unwinder<'a> {
             let (place, common) = (at.wrapping_sub(self.bias), gimli::EhFrame::cie_from_offset);
             let entry = self.frames.fde_for_address(&self.bases, place, common).ok()?;
             let row = entry.unwind_info_for_address(&self.frames, &self.bases, &mut context, place).ok()?;
-            let gimli::CfaRule::RegisterAndOffset { register, offset } = row.cfa() else { return None };
-            let frame = (*registers.get(register.0 as usize)?)?.wrapping_add_signed(*offset);
+            let encoding = entry.cie().encoding();
+            let frame = match row.cfa() {
+                gimli::CfaRule::RegisterAndOffset { register, offset } => {
+                    (*registers.get(register.0 as usize)?)?.wrapping_add_signed(*offset)
+                }
+                gimli::CfaRule::Expression(said) => self.said(said, encoding, None, &registers, memory)?,
+            };
             // Each is further out than the one before, or the tables are not right.
             if registers[stack].is_some_and(|last| frame < last || !returns.is_empty() && frame == last) {
                 return None;
             }
-            let mut saved = registers;
-            for (register, rule) in row.registers() {
-                if let (gimli::RegisterRule::Offset(offset), Some(slot)) = (rule, saved.get_mut(register.0 as usize)) {
-                    *slot = memory.word(frame.wrapping_add_signed(*offset));
-                }
-            }
+            let saved = self.saved(row, encoding, frame, &registers, memory);
             let back = saved[entry.cie().return_address_register().0 as usize]?;
             let pointer = saved[self.frame_register as usize];
             registers = [None; 32];
@@ -1655,5 +1715,69 @@ mod tests {
                 shown.iter().map(|v| (v["frame"].as_u64().unwrap(), v["value"].as_str().unwrap())).collect();
             assert_eq!(shown, [(0, "1"), (1, "2"), (2, "3"), (3, "4")][first..], "{pc:x}");
         }
+    }
+
+    /// C compiled for a processor with vectors realigns the stack where it spills them,
+    /// and the tables say its frame and its registers with expressions: a thread that
+    /// stopped in it leaves it with its caller's. Where its frame pointer is its
+    /// caller's again, and where a register is said by what is not read, nothing is
+    /// known, rather than what it holds itself.
+    #[test]
+    fn a_core_steps_out_of_a_function_that_realigns_its_stack() {
+        let code = Code { functions: vec![(0x1000, 256, 0, 0)], blob: &[], files: 0, words: None };
+        // The frame is at 0x7fd0; its pointer, at 0x7fa0, goes to the caller's, with
+        // r15, where the frame is and rbx below. Before the frame, where it returns to.
+        let mut stack = vec![0u8; 0x100];
+        for (address, value) in
+            [(0x7fc8, 0x1020u64), (0x7fa8, 0x1020), (0x7fa0, 0x7ff0), (0x7f98, 0xf), (0x7f90, 0x7fd0), (0x7f88, 0xb)]
+        {
+            stack[address - 0x7f00..][..8].copy_from_slice(&value.to_le_bytes());
+        }
+        let file = std::env::temp_dir().join(format!("tondo-cores-realigned-{}", std::process::id()));
+        std::fs::write(&file, &stack).unwrap();
+        let core = std::fs::File::open(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let kept = vec![Segment { address: 0x7f00, offset: 0, size: 0x100 }];
+        let memory = Memory { core: &core, kept, program: &[], loads: Vec::new(), bias: 0 };
+        // As gcc writes them, for the code from 0x2000 on.
+        let common = [&16u32.to_le_bytes()[..], &[0; 4], &[1, 0, 1, 0x78, 16, 0x0c, 7, 8, 0x90, 1, 0, 0]].concat();
+        let steps = [
+            &[0x45, 0x0c, 10, 0][..],           // 5: the frame is what r10 holds
+            &[0x4c, 0x10, 6, 2, 0x76, 0],       // 17: rbp, at what rbp holds
+            &[0x42, 0x10, 15, 2, 0x76, 0x78],   // 19: r15, 8 before
+            &[0x42, 0x0f, 3, 0x76, 0x70, 0x06], // 21: the frame, what is there 16 before
+            &[0x41, 0x10, 3, 2, 0x76, 0x68],    // 22: rbx, 24 before
+            &[0x50, 0x0c, 7, 8],                // 38: the frame by rsp again, to return
+            &[0x42, 0x0c, 6, 48],               // 40: the frame by rbp
+            &[0x16, 3, 2, 0x76, 0x68, 0, 0, 0], // and rbx as an address itself
+        ]
+        .concat();
+        let range = [0x2000u64.to_le_bytes(), 0x100u64.to_le_bytes()].concat();
+        let length = (4 + range.len() + steps.len()) as u32;
+        assert_eq!(length % 4, 0);
+        let table = [&common[..], &length.to_le_bytes(), &24u32.to_le_bytes(), &range, &steps, &[0; 4]].concat();
+        let unwinder = Unwinder {
+            frames: gimli::EhFrame::new(&table, gimli::LittleEndian),
+            bases: gimli::BaseAddresses::default().set_eh_frame(0),
+            bias: 0,
+            frame_register: 6,
+        };
+        let out = |pc: u64, sp: u64, fp: u64| {
+            let mut registers = [Some(1); 32];
+            registers[6] = Some(fp);
+            let thread = Thread { id: 1, pc, sp, fp, link: None, registers, left: None };
+            let left = unwinder.out_of(&thread, &code, &memory, &[3, 15])?;
+            Some((left.returns, left.fp, left.registers[3], left.registers[15]))
+        };
+        let caller = |rbx| Some((vec![0x1020], 0x7ff0, rbx, Some(0xf)));
+        assert_eq!(out(0x2016, 0x7f10, 0x7fa0), caller(Some(0xb)), "in the function");
+        assert_eq!(out(0x2016, 0x7f10, 0x9000), None, "with a frame pointer to nowhere");
+        assert_eq!(out(0x2026, 0x7fc8, 0x7ff0), None, "as it returns");
+        assert_eq!(out(0x2026, 0x7fc8, 0x7fa0), None, "as it returns, with any other");
+        assert_eq!(out(0x2028, 0x7f10, 0x7fa0), caller(None), "with a register said as a value");
+        // And from a frame that goes on in it.
+        let mut registers = [None; 32];
+        unwinder.restored(0x2029, 0x7fa0, &mut registers, &memory).unwrap();
+        assert_eq!((registers[3], registers[15]), (None, Some(0xf)));
     }
 }
