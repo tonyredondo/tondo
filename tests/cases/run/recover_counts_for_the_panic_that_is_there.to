@@ -2,7 +2,8 @@
 // these are counted while it is there (language 15.9): the panic that a `recover`
 // inside takes in each turn of a loop begins no new count, or the one around is never
 // heard; and those of a `recover` that is over are no part of the next one's, whose
-// first call would lose what it opened.
+// first call would lose what it opened, also in a cleanup that holds the panic of one
+// around it.
 import std.console
 import std.ffi
 import std.sync
@@ -100,19 +101,38 @@ fn closes(before: Int): Bool {
     closed.load()
 }
 
+/// The same in a cleanup, which holds the panic of a task of the `recover` around it.
+fn closesInCleanup(before: Int): Bool {
+    let closed = sync.Atomic(false)
+    _ =
+        recover {
+            let outer = flags()
+            spawn panics(outer)
+            defer {
+                _ = comes(outer)
+                closed.store(closes(before))
+            }
+            _ = 1
+        }
+    closed.load()
+}
+
 fn main() {
     console.println("ends: {turns(true) < 200}, {turns(false) < 200}")
-    var lost: Array[Int] = []
+    var (lost, inCleanup): (Array[Int], Array[Int]) = ([], [])
     for before in 0..22 {
         // A task of its own, which has counted nothing.
         if not (spawn closes(before)).wait() {
             lost.push(before)
         }
+        if not (spawn closesInCleanup(before)).wait() {
+            inCleanup.push(before)
+        }
     }
-    console.println("lost after {lost}")
+    console.println("lost after {lost}, in a cleanup {inCleanup}")
 }
 
 // expect-stdout: ends: true, true
-// expect-stdout: lost after []
+// expect-stdout: lost after [], in a cleanup []
 // expect-no-replay: a recorded run has one worker, which the loop keeps from the task that panics
 // expect-no-schedule: an order has one worker, which the loop keeps from the task that panics

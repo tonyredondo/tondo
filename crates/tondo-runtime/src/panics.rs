@@ -639,9 +639,14 @@ fn calm(task: &mut Task) {
 #[inline(never)]
 fn calm_down(task: &mut Task) {
     let states: Vec<_> = task.recovers.iter().flatten().map(|owner| owner.state()).collect();
-    if states.iter().all(|state| state.panic.is_none()) && task.alarm.swap(false, Ordering::AcqRel) {
-        drop(states);
+    let over = states.iter().all(|state| state.panic.is_none()) && task.alarm.swap(false, Ordering::AcqRel);
+    drop(states);
+    // The checks counted were for a panic that stops the task here, as one that waits
+    // for a cleanup to end does not.
+    if task.panic_stops_at(Place::Other).is_none() {
         task.put_off = 0;
+    }
+    if over {
         crate::tasks::attend(false);
         if matches!(task.told, Some(Reason::Panic(_))) {
             task.take_told();

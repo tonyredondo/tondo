@@ -103,9 +103,10 @@ fn main() {
   function of C, or after one of the library that gives something to close, is
   registered before it stops there, unless the task has made many such calls
   since that panic: it stops at one of them, so that a loop of them ends. A
-  `recover` inside that ends gives its value alike. A function of yours that opens something
-  and goes on working before it returns it makes a `sync.Atomic(false)` first,
-  sets it last, and closes in a `defer` what it opened if that is still false.
+  `recover` inside that ends gives its value alike. A function of yours that
+  opens something and goes on working before it returns it makes a
+  `sync.Atomic(false)` first, sets it last, and closes in a `defer` what it
+  opened if that is still false.
 
 A task that can fail is not dropped where it is made: nothing would read
 its failure. Keep its `Join` and wait for it, `job.wait()?`, or handle the
