@@ -351,12 +351,13 @@ pub(crate) fn leave(status: i32, tasks: Leaves) -> ! {
 /// skips the handler that the first is in, as the one that waits for a dump, and ends
 /// the process under it. What comes before may wait for a reader, and then the
 /// other ends the program. Out of Tondo code and with no lock, as the handlers take
-/// theirs. Allocates nothing.
+/// theirs, and with no answer to a tool begun, which `exit` waits for.
 pub(crate) fn exits_alone() {
     static EXITS: AtomicUsize = AtomicUsize::new(0);
     let me = this_thread();
     // One of C's handlers may call the program, which ends again on this thread.
     if EXITS.compare_exchange(0, me, Ordering::SeqCst, Ordering::SeqCst).is_err_and(|first| first != me) {
+        crate::diagnostics::none_comes();
         loop {
             unsafe { libc::pause() };
         }

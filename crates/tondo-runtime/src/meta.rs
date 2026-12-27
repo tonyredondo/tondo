@@ -18,6 +18,9 @@ pub const BUDGET_EXIT_CODE: i32 = 70;
 static STEPS: AtomicI64 = AtomicI64::new(-1);
 
 fn over(what: &str) -> ! {
+    // What the end allocates is past the budget too, and would come here again.
+    #[cfg(tondo_staticlib)]
+    LIMIT.store(usize::MAX, Ordering::Relaxed);
     let _ = writeln!(std::io::stderr(), "tondo meta: the {what} budget is spent");
     super::tasks::pause_here(super::trace::frame_pointer());
     super::tasks::exits_alone();

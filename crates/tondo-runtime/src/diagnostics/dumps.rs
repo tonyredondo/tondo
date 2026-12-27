@@ -1400,6 +1400,37 @@ pub(crate) fn quoted(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A second thread that ends the program as it answers a tool stands before
+    /// `exit`, and the first does not wait for its answer, which never comes.
+    #[test]
+    fn the_end_waits_for_no_answer_of_a_thread_that_ends_too() {
+        extern "C" fn says(_: *mut u8) {
+            eprintln!("still written: {}", WRITING.lock().unwrap_or_else(|e| e.into_inner()).now.len());
+        }
+        extern "C" fn answers(_: *mut u8) {
+            let (tells, comes) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _answer = Writing::start();
+                let _ = tells.send(());
+                crate::tasks::leave(8, crate::tasks::Leaves::Ended)
+            });
+            let _ = comes.recv();
+        }
+        let read = |status: std::process::ExitStatus, _: &str, err: &str| {
+            assert_eq!(status.code(), Some(7), "{err}");
+            assert!(err.contains("still written: 0"), "{err}");
+        };
+        let path = "diagnostics::dumps::tests::the_end_waits_for_no_answer_of_a_thread_that_ends_too";
+        if !crate::alone_in_process(path, read) {
+            return;
+        }
+        // The last registered runs first: `answers`, the wait of `finished`, `says`.
+        crate::at_exit(says);
+        drop(Writing::start());
+        crate::at_exit(answers);
+        crate::tasks::leave(7, crate::tasks::Leaves::Ended)
+    }
+
     /// What a dump says of a copy that its deadline ended, from what the
     /// system said of it, all or nothing of it.
     #[test]
