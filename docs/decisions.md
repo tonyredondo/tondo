@@ -22911,6 +22911,12 @@ the `defer` written there is registered. None of those programs lost anything th
 - Everywhere else it is heard at once, as before. A function of the program that opens
   something and works on with no such `defer` still loses it: 33 to 113 of 400.
   So does one that waits for a task of its own to give it, as the panic ends that wait.
+- What is let go of on the way may still lose it: where that may hold a task, as a
+  `Join`, a `Sender` of them, or a function value in a program with a closure that holds
+  one, the check after it hears the panic at once. A function that opened something and
+  gives it past a `defer` loses it every time then, as it did before this. To wait there
+  too was built and refused: a block whose own task had panicked before its end went on
+  past it, 179 times of 200, as that check is what stops it. `docs/pending.md` has it.
 - Compiled code asks another function of the runtime at these places, and only once
   something wants attention. A program with no `recover` has none of these checks. A
   loop of 200,000 `json.parse` in a `recover` takes 874 million instructions with it and
