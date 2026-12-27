@@ -456,6 +456,29 @@ fn a_test_run_says_what_it_did_not_try() {
     agent.stop();
 }
 
+/// A server runs for days: what cleans the temporary directory meanwhile takes what it
+/// has there, and the next call makes it again.
+#[test]
+fn a_server_goes_on_where_the_temporary_directory_was_cleaned() {
+    let dir = project("mcp_cleaned", &[("src/main.to", SHOP), ("src/main_test.to", SHOP_TESTS)]);
+    let temporary = dir.join("temporary");
+    std::fs::create_dir(&temporary).unwrap();
+    let mut agent = Agent::start_with(&dir, &[("TMPDIR", &temporary)]);
+    let works = || {
+        let there = std::fs::read_dir(&temporary).unwrap().map(|entry| entry.unwrap());
+        let works = there.filter(|entry| entry.file_name().to_string_lossy().starts_with("tondo-work-"));
+        works.map(|entry| entry.path()).collect::<Vec<_>>()
+    };
+    for _ in 0..2 {
+        let (tested, text) = agent.call("test", json!({ "filter": "pays" }));
+        assert!(tested["report"]["summary"].is_object(), "{text}");
+        let works = works();
+        assert_eq!(works.len(), 1, "{works:?}");
+        std::fs::remove_dir_all(&works[0]).unwrap();
+    }
+    agent.stop();
+}
+
 const PROFILED: &str = "import std.console
 
 fn fib(n: Int): Int {

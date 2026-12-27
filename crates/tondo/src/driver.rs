@@ -57,7 +57,6 @@ fn carried(name: &str, compressed: &[u8]) -> Result<PathBuf, String> {
 /// Removes the archives `name` of other compilers that no build used in a
 /// day: one that another version, as an editor's, still uses stays.
 fn forget_others(dir: &Path, name: &str, own: &str, now: std::time::SystemTime) {
-    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let file = entry.file_name();
         let hash = file.to_str().and_then(|f| f.strip_prefix(name)?.strip_prefix('-')?.strip_suffix(".a"));
@@ -106,6 +105,8 @@ fn forget_older(builds: &Path) {
     }
 }
 
+const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
 /// The builds this process holds, by the directory of their program.
 static HELD: std::sync::Mutex<std::collections::BTreeMap<PathBuf, std::fs::File>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -118,7 +119,7 @@ fn hold(entry: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let which = |m: std::fs::Metadata| (m.dev(), m.ino());
     loop {
-        let dir = std::fs::File::open(entry)?;
+        let dir = open_directory(entry)?;
         // A file system with no locks holds none.
         let _ = dir.lock_shared();
         // Removed as this waited for the lock, it is gone, or another's.
@@ -128,6 +129,13 @@ fn hold(entry: &Path) -> std::io::Result<()> {
             return Ok(());
         }
     }
+}
+
+/// Opens `dir` if it is a directory, and no link to one. Whatever else another user
+/// puts at that name is refused at once: a pipe would wait for who writes in it.
+fn open_directory(dir: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir)
 }
 
 /// Makes the directory of a new build, `entry`, and holds it (`hold`).
@@ -197,7 +205,6 @@ pub fn cache_limit() -> u64 {
 /// and `meta/` hold more than `limit` together. The dependencies fetched
 /// and the runtime do not count: a build makes the rest again.
 fn bound(cache: &Path, now: std::time::SystemTime, limit: u64) {
-    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
     let stamp = cache.join(".bounded");
     let recent = std::fs::metadata(&stamp)
         .and_then(|m| m.modified())
@@ -256,7 +263,6 @@ fn bound(cache: &Path, now: std::time::SystemTime, limit: u64) {
 /// the directories left empty, and the entries of the layout before them,
 /// `<program>-<key>`, which nothing looks up any more.
 fn sweep(cache: &Path, kind: &str, now: std::time::SystemTime) {
-    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
     // A time after `now`, as one this sweep just wrote, is no age.
     let age = |path: &Path| {
         let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
@@ -3731,9 +3737,110 @@ pub fn cache_dir() -> PathBuf {
     cache().unwrap_or_else(|why| {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| eprintln!("tondo: {why}"));
-        // Where nothing can be, and nobody can make it.
-        PathBuf::from("/dev/null/tondo")
+        PathBuf::from(NOWHERE)
     })
+}
+
+/// Where nothing can be, and nobody can make it.
+const NOWHERE: &str = "/dev/null/tondo";
+
+/// The directory where this process has its files for a while, once it had one.
+static WORK: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Where this process has a file or a directory of its own for a while, by a `name`
+/// that no two of its uses at once share. It is in a directory that this process made
+/// for itself: in the temporary one another user may guess a name, and have there
+/// first a link, which a write follows, or a directory, whose files `tondo` would run.
+/// It goes with `Temporaries`. Where it cannot be made it is said, and what is written
+/// there fails.
+pub fn temporary(name: &str) -> PathBuf {
+    let mut work = WORK.lock().unwrap_or_else(|e| e.into_inner());
+    let place = std::path::absolute(std::env::temp_dir()).unwrap_or_else(|_| "/tmp".into());
+    if let Err(why) = keep_work(&mut work, &place) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| eprintln!("tondo: {why}; set TMPDIR to a directory that it can write"));
+    }
+    work.as_deref().unwrap_or(Path::new(NOWHERE)).join(name)
+}
+
+/// Makes the directory that `work` is, in `place`, unless it is there and this user's
+/// alone: a server runs for days, and what cleans the temporary directory may take it.
+fn keep_work(work: &mut Option<PathBuf>, place: &Path) -> Result<(), String> {
+    // Each use counts for its age, by which it goes where there are no locks.
+    let used = |dir: &PathBuf| open_directory(dir).and_then(|dir| dir.set_modified(std::time::SystemTime::now()));
+    if !work.as_ref().is_some_and(|dir| crate::user_cache::alone(dir) && used(dir).is_ok()) {
+        *work = None;
+        *work = Some(make_work(place)?);
+    }
+    Ok(())
+}
+
+/// What the name of each such directory begins with, before a hash of chance.
+const WORK_NAME: &str = "tondo-work-";
+
+/// The file in each that says it is one: where anyone may rename what is in the
+/// temporary directory, another of the user's may be given such a name.
+const WORK_MARK: &str = ".tondo-work";
+
+/// Takes away `left`, a directory by the name of one for a while, if it is this user's
+/// and no process holds it, as one that was killed leaves its own.
+fn take_work(left: &Path) {
+    let Some(dir) = open_directory(left).ok().filter(|_| crate::user_cache::alone(left)) else { return };
+    let gone = match dir.try_lock() {
+        Ok(()) => true,
+        Err(std::fs::TryLockError::WouldBlock) => false,
+        // A file system with no locks: by its age.
+        Err(_) => dir.metadata().and_then(|m| m.modified()).is_ok_and(|m| m.elapsed().is_ok_and(|age| age > DAY)),
+    };
+    if gone {
+        // With no mark, only one that is empty, as one killed before it made it.
+        let marked = left.join(WORK_MARK).is_file();
+        let _ = if marked { std::fs::remove_dir_all(left) } else { std::fs::remove_dir(left) };
+    }
+}
+
+/// Makes one in `place`, which only its user may open, and holds it (`hold`), after
+/// those that no process holds are gone. Where `place` is not there, it is made too,
+/// for its user alone.
+fn make_work(place: &Path) -> Result<PathBuf, String> {
+    use std::hash::BuildHasher;
+    use std::io::ErrorKind::{AlreadyExists, NotFound};
+    use std::os::unix::fs::DirBuilderExt;
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(place);
+    let work = |name: &str| like(name, &format!("{WORK_NAME}{{hash}}"));
+    directories(place).filter(|(name, _)| work(name)).for_each(|(_, left)| take_work(&left));
+    loop {
+        let chance = std::hash::RandomState::new().hash_one(std::process::id());
+        let dir = place.join(format!("{WORK_NAME}{chance:016x}"));
+        match crate::user_cache::make(&dir) {
+            Err(e) if e.kind() == AlreadyExists => continue,
+            made => made.map_err(|e| format!("{} cannot be made ({e})", dir.display()))?,
+        }
+        if !crate::user_cache::alone(&dir) {
+            let _ = std::fs::remove_dir(&dir);
+            return Err(format!("the disk of {} does not keep a directory to its user", place.display()));
+        }
+        match hold(&dir) {
+            // Another took it for one left, before it was held.
+            Err(e) if e.kind() == NotFound => {}
+            Err(e) => return Err(format!("cannot open {}: {e}", dir.display())),
+            Ok(()) => {
+                let _ = std::fs::write(dir.join(WORK_MARK), "");
+                return Ok(dir);
+            }
+        }
+    }
+}
+
+/// Whoever has it takes away what `temporary` gave when it ends, however it does.
+pub struct Temporaries;
+
+impl Drop for Temporaries {
+    fn drop(&mut self) {
+        if let Some(dir) = WORK.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }
 
 /// As `cache_dir`, or why there is none.
@@ -4451,6 +4558,121 @@ mod tests {
         assert!(!old.exists() && recent.exists() && !alone.parent().unwrap().exists() && !before.exists());
         assert!(others.iter().all(|path| path.exists()) && elsewhere.exists());
         std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    /// A directory for a while is this user's alone and held: what a process that is gone
+    /// left goes, and neither what another holds nor what is not `tondo`'s.
+    #[test]
+    fn a_directory_for_a_while_goes_with_its_process() {
+        use std::os::unix::fs::PermissionsExt;
+        let place = std::env::temp_dir().join(format!("tondo-works-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).unwrap();
+        let [left, held, open, empty] = [1, 2, 3, 4].map(|n| place.join(format!("tondo-work-{}", hash(n))));
+        let others = [place.join("tondo-work-notes"), place.join(format!("my-tondo-work-{}", hash(1)))];
+        for dir in [&left, &held, &open].into_iter().chain(&others) {
+            crate::user_cache::make(dir).unwrap();
+            std::fs::write(dir.join("file"), "").unwrap();
+            std::fs::write(dir.join(super::WORK_MARK), "").unwrap();
+        }
+        crate::user_cache::make(&empty).unwrap();
+        // One of the user's own that another gave such a name.
+        let renamed = place.join(format!("tondo-work-{}", hash(5)));
+        crate::user_cache::make(&renamed).unwrap();
+        std::fs::write(renamed.join("file"), "").unwrap();
+        std::os::unix::fs::symlink(&others[0], place.join(format!("tondo-work-{}", hash(6)))).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let lock = std::fs::File::open(&held).unwrap();
+        lock.lock_shared().unwrap();
+        let made = super::make_work(&place).unwrap();
+        assert!(crate::user_cache::alone(&made) && std::fs::read_dir(&made).unwrap().count() == 1);
+        assert!(!left.exists() && !empty.exists() && held.join("file").exists() && open.join("file").exists());
+        assert!(renamed.join("file").exists());
+        assert!(others.iter().all(|dir| dir.join("file").exists()));
+        // Its own is held, and another process's look leaves it.
+        let next = super::make_work(&place).unwrap();
+        assert!(next != made && held.exists());
+        // A place that is not there is made, for the user alone.
+        std::fs::remove_dir_all(&place).unwrap();
+        assert!(super::make_work(&place.join("deep")).is_ok() && crate::user_cache::alone(&place));
+        std::fs::write(place.join("plain"), "").unwrap();
+        assert!(super::make_work(&place.join("plain")).unwrap_err().contains("cannot be made"));
+        std::fs::remove_dir_all(&place).unwrap();
+    }
+
+    /// What another user puts at the name of one meanwhile keeps nobody waiting.
+    #[test]
+    fn a_pipe_in_the_place_of_a_directory_is_passed_over() {
+        let pipe = std::env::temp_dir().join(format!("tondo-work-pipe-{}", std::process::id()));
+        let path = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let (done, waited) = std::sync::mpsc::channel();
+        let there = pipe.clone();
+        std::thread::spawn(move || {
+            super::take_work(&there);
+            done.send(super::hold(&there).is_err())
+        });
+        let refused = waited.recv_timeout(Duration::from_secs(60));
+        std::fs::remove_file(&pipe).unwrap();
+        assert_eq!(refused, Ok(true));
+    }
+
+    /// A process that runs for long makes another where its own went, or where what has
+    /// its name is not its user's alone; and what it uses is not old.
+    #[test]
+    fn a_directory_for_a_while_that_went_is_made_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let place = std::env::temp_dir().join(format!("tondo-works-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        let mut work = None;
+        let mut keep = || {
+            super::keep_work(&mut work, &place).unwrap();
+            work.clone().unwrap()
+        };
+        let first = keep();
+        std::fs::File::open(&first).unwrap().set_modified(SystemTime::now() - 2 * super::DAY).unwrap();
+        assert_eq!(keep(), first);
+        assert!(first.metadata().unwrap().modified().unwrap().elapsed().unwrap_or_default() < super::DAY);
+        std::fs::remove_dir_all(&first).unwrap();
+        let second = keep();
+        assert!(second != first && crate::user_cache::alone(&second));
+        std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let third = keep();
+        assert!(third != second && crate::user_cache::alone(&third));
+        std::fs::remove_dir_all(&place).unwrap();
+    }
+
+    /// Every file `tondo` has for a while goes through `temporary`: in the temporary
+    /// directory another user may have its name first. What asks for that directory
+    /// besides is named here, with why.
+    #[test]
+    fn no_name_in_the_temporary_directory_can_be_guessed() {
+        let allowed = [
+            // `temporary` itself, and the cache, both in a directory of the user's alone.
+            ("driver.rs", 2),
+            // What a replay is given, and no file.
+            ("debug.rs", 1),
+            // The tools' sockets, whose directory is checked, and what says where it is.
+            ("observe.rs", 1),
+            // A file that is made new or not at all.
+            ("runner/shared.rs", 1),
+        ];
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = std::collections::BTreeMap::new();
+        let mut paths = vec![source.clone()];
+        while let Some(path) = paths.pop() {
+            if path.is_dir() {
+                paths.extend(std::fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()));
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let uses = text.split("#[cfg(test)]\nmod ").next().unwrap().matches("temp_dir()").count();
+                if uses > 0 {
+                    found.insert(path.strip_prefix(&source).unwrap().to_str().unwrap().to_string(), uses);
+                }
+            }
+        }
+        let allowed = allowed.map(|(file, uses)| (file.to_string(), uses)).into_iter().collect();
+        assert_eq!(found, allowed, "write in what `driver::temporary` gives");
     }
 
     /// Each part of the cache is in `named`, by the sources that write there,

@@ -37,7 +37,7 @@ pub(super) fn campaign(run: &worker::Run, plan: &[u32], printer: &mut human::Pri
     // as `tondo test app` or `--fuzz-corpus corpus` gives it, is another.
     let corpus = fuzz.corpus.clone().unwrap_or_else(|| run.dir.join("target/fuzz"));
     let corpus = std::path::absolute(&corpus).unwrap_or(corpus);
-    let stops = std::env::temp_dir().join(format!("tondo-fuzz-stop-{}", std::process::id()));
+    let stops = crate::driver::temporary("fuzz-stop");
     let _ = std::fs::remove_dir_all(&stops);
     let _ = std::fs::create_dir_all(&stops);
     let mut targets = Vec::new();
@@ -311,7 +311,7 @@ fn apply(judged: &[Judged], attempt: &mut Attempt, again: &mut Vec<usize>) {
 /// What `json`, an input of a target's call, does when it runs alone in a
 /// new worker: how its attempt ended, if it ran.
 fn alone(run: &worker::Run, target: usize, json: &str) -> Option<Status> {
-    let file = std::env::temp_dir().join(format!("tondo-fuzz-again-{}", std::process::id()));
+    let file = crate::driver::temporary("fuzz-again");
     std::fs::write(&file, json).ok()?;
     let test = run.targets[target].test;
     let replay = Replay { test, call: run.targets[target].call.clone(), file: file.clone() };
@@ -503,7 +503,7 @@ fn reduce(run: &worker::Run, target: usize, input: &mut FuzzInput, failure: &Sta
     let mut in_time = 0;
     let original = input.json.len();
     let deadline = Instant::now() + Duration::from_secs(30);
-    let file = std::env::temp_dir().join(format!("tondo-fuzz-tried-{}", std::process::id()));
+    let file = crate::driver::temporary("fuzz-tried");
     // The input itself first: it fails again, as `json.encode` writes it.
     let mut candidates = vec![current.clone()];
     candidates.extend(smaller(&current));

@@ -1312,8 +1312,8 @@ fn a_signal_leaves_no_worktree() {
             .spawn()
             .unwrap();
         // Git has written the project there: the comparison goes on.
-        let made =
-            || std::fs::read_dir(&temporary).unwrap().flatten().find(|one| one.path().join("tondo.toml").exists());
+        let there = |one: &std::fs::DirEntry| one.path().join("worktree/tondo.toml").exists();
+        let made = || std::fs::read_dir(&temporary).unwrap().flatten().find(there);
         common::until("the worktree", made);
         assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
         let status = child.wait().unwrap();

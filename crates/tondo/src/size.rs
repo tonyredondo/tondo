@@ -72,7 +72,7 @@ pub fn weigh(path: &Path, options: Options) -> Result<Weighed, String> {
     let object = driver::object(&analysis, options.debug, options.target);
     let named = crate::codegen::name_functions(false);
     let object = object?;
-    let dir = std::env::temp_dir().join(format!("tondo-size-{}", std::process::id()));
+    let dir = crate::driver::temporary("size");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     // Without the symbols' names, the parts are those of the build with
     // them, which name the functions, and the size the stripped one's.

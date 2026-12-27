@@ -135,7 +135,7 @@ pub fn setup(vsix: Option<&Path>, json: bool) -> Result<(), String> {
         EDITORS.iter().filter_map(|editor| find_editor(editor, &home).map(|command| (editor, command))).collect();
     let mut readied = Vec::new();
     if !editors.is_empty() {
-        let download = std::env::temp_dir().join(format!("tondo-setup-vsix-{}", std::process::id()));
+        let download = crate::driver::temporary("setup-vsix");
         let extension = match vsix {
             Some(vsix) if vsix.is_file() => Ok(vsix.to_path_buf()),
             Some(vsix) => Err(format!("{} is not a file", vsix.display())),
@@ -208,7 +208,7 @@ pub fn setup(vsix: Option<&Path>, json: bool) -> Result<(), String> {
 /// Checks that `tondo` compiles and runs a program, and that its MCP
 /// server answers.
 fn check(tondo: &Path) -> Result<(), String> {
-    let dir = std::env::temp_dir().join(format!("tondo-setup-{}", std::process::id()));
+    let dir = crate::driver::temporary("setup");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot write {}: {e}", dir.display()))?;
     let program = dir.join("hello.to");
     let ran =

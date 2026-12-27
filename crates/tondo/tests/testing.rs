@@ -5869,6 +5869,29 @@ fn finds_the_commit_that_broke_a_test() {
     assert!(dir.join("src/main_test.to").exists());
     let worktrees = common::command("git").args(["worktree", "list"]).current_dir(&dir).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&worktrees.stdout).lines().count(), 1);
+    // Where another user made the directory of its worktree first, by its process,
+    // `git worktree add` would take it: then what is built and run there is theirs to
+    // write. Neither this nor the API's difference does.
+    let temporary = dir.join("target/temporary");
+    let bisect = ["test", "--bisect", &commits[0], "--filter", "doubles", "--json"];
+    for (args, name) in [(&bisect[..], "tondo-bisect-"), (&["api", "--diff", &commits[0]], "tondo-worktree-")] {
+        let _ = std::fs::remove_dir_all(&temporary);
+        let mut planted = PathBuf::new();
+        let output = common::known_before(
+            env!("CARGO_BIN_EXE_tondo"),
+            args,
+            |command| _ = command.current_dir(&dir).env("TMPDIR", &temporary),
+            |process| {
+                planted = temporary.join(format!("{name}{process}"));
+                std::fs::create_dir_all(&planted).unwrap();
+            },
+        );
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        // As it was left, with nothing beside it.
+        assert!(planted.is_dir() && std::fs::read_dir(&planted).unwrap().next().is_none(), "{args:?}: {output:?}");
+        let there = std::fs::read_dir(&temporary).unwrap().map(|entry| entry.unwrap().path());
+        assert!(!there.into_iter().any(|path| path.to_string_lossy().contains("tondo-work-")), "{args:?}");
+    }
 }
 
 /// `--bisect` with `--bench` finds the commit where a benchmark started to

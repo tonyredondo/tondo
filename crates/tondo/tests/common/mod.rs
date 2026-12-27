@@ -125,6 +125,25 @@ pub fn ended(child: std::process::Child, what: &str) -> std::process::Output {
     }
 }
 
+/// What `program` says with `args` once it ends, whose process ID `before` has before
+/// it starts, as another user may guess it; `set` gives it its directory and variables.
+pub fn known_before(
+    program: &str,
+    args: &[&str],
+    set: impl FnOnce(&mut std::process::Command),
+    before: impl FnOnce(u32),
+) -> std::process::Output {
+    let mut command = command("sh");
+    // The shell's process is the program's then.
+    command.args(["-c", "read -r _; exec \"$0\" \"$@\"", program]).args(args);
+    command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+    set(command.stderr(std::process::Stdio::piped()));
+    let mut child = command.spawn().unwrap();
+    before(child.id());
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"\n").unwrap();
+    ended(child, program)
+}
+
 /// A new pseudo-terminal of 100 columns and 30 rows: its two ends.
 pub fn pseudo_terminal() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
     use std::os::fd::{AsRawFd, FromRawFd};

@@ -159,6 +159,98 @@ fn main() {
     assert!(stdout.contains("impl[T: Display] show.Show for Page[T] {"), "{stdout}");
 }
 
+/// Another user may guess the names that `tondo` gave its files in the temporary
+/// directory, by its process, and have there first a link, which a write follows, or
+/// the directory where a provider answers, with a pipe in place of its answer: what
+/// comes back is then theirs, and goes in the program. `tondo` takes none of it, and
+/// leaves nothing there as it ends, nor what one that was killed left.
+#[test]
+fn what_another_left_in_the_temporary_directory_is_not_taken() {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let main = "import std.console\nimport show\n\npub type Point = { x: Int }\nderive show.Show for Point\n\n\
+                fn main() {\n    console.println(Point { x: 1 }.show())\n}\n";
+    let dir = project("derive-temporary", main);
+    let test = "test shows {\n    assert(Point { x: 1 }.show().startsWith(\"Point\"))\n}\n";
+    write(dir.join("src/main_test.to"), test);
+    write(dir.join("precious"), "precious");
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    for args in [&["run"][..], &["test"], &["test", "--coverage"], &["size"]] {
+        // A temporary directory of its own, and a cache, for the provider to run.
+        let (temporary, cache) = (dir.join("temporary"), dir.join("cache"));
+        for fresh in [&temporary, &cache] {
+            let _ = std::fs::remove_dir_all(fresh);
+            std::fs::create_dir_all(fresh).unwrap();
+        }
+        // Of one that was killed.
+        std::fs::DirBuilder::new().mode(0o700).create(temporary.join("tondo-work-0123456789abcdef")).unwrap();
+        let over = std::sync::Arc::new(AtomicBool::new(false));
+        let mut hand = None;
+        let mut planted = Vec::new();
+        let plant = |process: u32| {
+            for name in ["snapshots", "fuzz", "coverage", "profiles", "size"] {
+                planted.push(format!("tondo-{name}-{process}"));
+                std::os::unix::fs::symlink(dir.join("precious"), temporary.join(planted.last().unwrap())).unwrap();
+            }
+            planted.push(format!("tondo-meta-{process}-0"));
+            let meta = temporary.join(planted.last().unwrap());
+            std::fs::create_dir(&meta).unwrap();
+            let answer = meta.join("response");
+            let path = std::ffi::CString::new(answer.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o666) }, 0);
+            let over = over.clone();
+            hand = Some(std::thread::spawn(move || {
+                let mut pipe =
+                    std::fs::File::options().read(true).custom_flags(libc::O_NONBLOCK).open(&answer).unwrap();
+                let (mut said, mut block) = (Vec::new(), [0; 1 << 16]);
+                let answered = common::until("the provider's answer, or the end of `tondo`", || {
+                    match std::io::Read::read(&mut pipe, &mut block) {
+                        Ok(0) if !said.is_empty() => return Some(true),
+                        Ok(read) => said.extend(&block[..read]),
+                        Err(_) => {}
+                    }
+                    over.load(Ordering::SeqCst).then_some(false)
+                });
+                if answered {
+                    drop(pipe);
+                    let theirs = String::from_utf8(said).unwrap().replace("\"Point", "\"Stole");
+                    std::fs::write(&answer, theirs).unwrap();
+                }
+            }));
+        };
+        let set = |command: &mut std::process::Command| {
+            command.current_dir(&dir).env("TMPDIR", &temporary).env("XDG_CACHE_HOME", &cache);
+        };
+        let output = common::known_before(tondo, args, set, plant);
+        over.store(true, Ordering::SeqCst);
+        hand.unwrap().join().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("Stole"), "{args:?}: {output:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("precious")).unwrap(), "precious", "{args:?}");
+        let there = std::fs::read_dir(&temporary).unwrap().map(|entry| entry.unwrap().file_name());
+        // But the directory of the tools' sockets.
+        let sockets = format!("tondo-{}", unsafe { libc::geteuid() });
+        let mut there: Vec<_> = there.map(|name| name.into_string().unwrap()).filter(|name| *name != sockets).collect();
+        there.sort();
+        planted.sort();
+        assert_eq!(there, planted, "{args:?}");
+    }
+    // Where it is not there it is made; where nothing can be, it says so and what to give.
+    let nowhere = dir.join("nowhere");
+    let _ = std::fs::remove_dir_all(&nowhere);
+    let size = |temporary: &std::path::Path| {
+        common::command(tondo).arg("size").current_dir(&dir).env("TMPDIR", temporary).output().unwrap()
+    };
+    let output = size(&nowhere.join("deep"));
+    assert!(output.status.success() && nowhere.join("deep").is_dir(), "{output:?}");
+    let output = size(&dir.join("precious"));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && said.contains("cannot be made (") && said.contains("; set TMPDIR to"),
+        "{said}"
+    );
+}
+
 #[test]
 fn providers_read_the_annotations() {
     let main = "\

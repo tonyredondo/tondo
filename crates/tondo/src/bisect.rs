@@ -51,7 +51,7 @@ impl Worktree {
         let top = PathBuf::from(git(root, &["rev-parse", "--show-toplevel"])?);
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let inside = root.strip_prefix(&top).unwrap_or(Path::new("")).to_path_buf();
-        let dir = std::env::temp_dir().join(format!("tondo-worktree-{}", std::process::id()));
+        let dir = crate::driver::temporary("worktree");
         let shown = dir.to_string_lossy().into_owned();
         for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
             unsafe { libc::signal(signal, ending as *const () as libc::sighandler_t) };
@@ -73,6 +73,7 @@ impl Drop for Worktree {
         let dir = self.dir.to_string_lossy().into_owned();
         let _ = git(&self.repository, &["worktree", "remove", "--force", &dir]);
         if self.asked_to_end() {
+            drop(crate::driver::Temporaries);
             let signal = ENDING.load(Ordering::SeqCst);
             unsafe {
                 libc::signal(signal, libc::SIG_DFL);
@@ -188,7 +189,7 @@ pub fn bisect(
         .into_iter()
         .filter_map(|file| Some((file.clone(), std::fs::read(top.join(&file)).ok()?)))
         .collect();
-    let dir = std::env::temp_dir().join(format!("tondo-bisect-{}", std::process::id()));
+    let dir = crate::driver::temporary("bisect");
     let shown = dir.to_string_lossy().into_owned();
     git(&top, &["worktree", "add", "--quiet", "--detach", &shown, commits[commits.len() - 1]])?;
     let worktree = Worktree { repository: top, dir };

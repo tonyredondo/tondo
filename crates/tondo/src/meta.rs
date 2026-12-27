@@ -956,7 +956,7 @@ fn run(program: &PackageFile, entry: Entry, request: &str, budgets: Budgets) -> 
         true => Failure::Denied(why),
         false => Failure::Provider(why),
     })?;
-    let dir = std::env::temp_dir().join(format!("tondo-meta-{}-{}", std::process::id(), unique()));
+    let dir = crate::driver::temporary(&format!("meta-{}", unique()));
     std::fs::create_dir_all(&dir).map_err(|e| Failure::Provider(e.to_string()))?;
     let (request_file, response_file) = (dir.join("request.json"), dir.join("response"));
     std::fs::write(&request_file, request).map_err(|e| Failure::Provider(e.to_string()))?;

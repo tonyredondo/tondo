@@ -492,7 +492,7 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
     let (program, mut child) = match debugged {
         Debugged::Test(executable, node, environment, schedule) => {
             use std::os::unix::process::CommandExt;
-            let plan = std::env::temp_dir().join(format!("tondo-debug-plan-{}", std::process::id()));
+            let plan = crate::driver::temporary("debug-plan");
             std::fs::write(&plan, node.to_string()).map_err(|e| format!("cannot write {}: {e}", plan.display()))?;
             let mut child = starting(|| {
                 let child = std::process::Command::new(&executable)
@@ -1217,8 +1217,7 @@ impl Replaying {
         let (executable, mut command) = replayed(&self.dir)?;
         // One that only looks writes nothing, but for why it ended, if it
         // ends before the program does.
-        let report =
-            (shown == u64::MAX).then(|| std::env::temp_dir().join(format!("tondo-replay-{}", std::process::id())));
+        let report = (shown == u64::MAX).then(|| crate::driver::temporary("replay"));
         let report_file = || report.as_ref().and_then(|path| std::fs::File::create(path).ok());
         let output = || match (shown, self.piped || self.test.is_some()) {
             (u64::MAX, _) => std::process::Stdio::null(),
@@ -2029,7 +2028,7 @@ type Trail = std::collections::BTreeMap<u64, Vec<(u64, u64)>>;
 /// The lines each task of a recorded run ran, by a replay that looks.
 fn trail_of(dir: &Path) -> Result<Trail, String> {
     let replaying = Replaying::for_editor(dir.to_path_buf(), PathBuf::new());
-    let file = std::env::temp_dir().join(format!("tondo-trail-{}", std::process::id()));
+    let file = crate::driver::temporary("trail");
     let (running, mut scan) = replaying.start(None, u64::MAX, true)?;
     let done = (|| -> Result<(), String> {
         ask(&mut scan, &format!("trail {}", file.display()))?;

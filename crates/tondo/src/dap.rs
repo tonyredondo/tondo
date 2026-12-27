@@ -1151,7 +1151,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
             let Some(node) = ids.iter().position(|id| id == test) else {
                 return Err(format!("{program} has no test `{test}`: `tondo test --list {program}` lists them"));
             };
-            let file = std::env::temp_dir().join(format!("tondo-debug-plan-{}", std::process::id()));
+            let file = crate::driver::temporary("debug-plan");
             std::fs::write(&file, node.to_string()).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
             plan = Some(file);
             tested = Some(node as u32);

@@ -715,21 +715,20 @@ pub fn test(dir: &Path, executable: &Path, tree: &Tree, options: &Options) -> Re
         root: options.artifacts.clone().unwrap_or_else(|| dir.join("target/test-artifacts")),
         error: std::sync::Mutex::new(None),
     };
-    let entries = std::env::temp_dir().join(format!("tondo-snapshots-{}", std::process::id()));
+    let entries = crate::driver::temporary("snapshots");
     std::fs::write(&entries, snapshots.for_worker()).map_err(|e| Failure::Output(e.to_string()))?;
     // The inputs each call of `testing.fuzz` failed with before (10.6).
-    let fuzzed = std::env::temp_dir().join(format!("tondo-fuzz-{}", std::process::id()));
+    let fuzzed = crate::driver::temporary("fuzz");
     std::fs::write(&fuzzed, store::fuzz_inputs(dir, &package(dir))).map_err(|e| Failure::Output(e.to_string()))?;
     // With coverage, where the workers write their counts.
-    let counts =
-        options.counting().then(|| std::env::temp_dir().join(format!("tondo-coverage-{}", std::process::id())));
+    let counts = options.counting().then(|| crate::driver::temporary("coverage"));
     if let Some(counts) = &counts {
         let _ = std::fs::remove_dir_all(counts);
         std::fs::create_dir_all(counts).map_err(|e| Failure::Output(e.to_string()))?;
     }
     // With profiles, where the workers write what they collected.
     let collected = options.profile.map(|kind| {
-        let dir = std::env::temp_dir().join(format!("tondo-profiles-{}", std::process::id()));
+        let dir = crate::driver::temporary("profiles");
         let _ = std::fs::remove_dir_all(&dir);
         (kind, dir)
     });
@@ -1785,11 +1784,7 @@ pub fn schedule_seed(seed: u64, iteration: u32) -> u64 {
 pub fn test_environment(dir: &Path) -> Result<Vec<(&'static str, PathBuf)>, String> {
     let package = package(dir);
     let snapshots = store::Snapshots::read(dir, &package)?;
-    let id = std::process::id();
-    let (entries, fuzzed) = (
-        std::env::temp_dir().join(format!("tondo-debug-snapshots-{id}")),
-        std::env::temp_dir().join(format!("tondo-debug-fuzz-{id}")),
-    );
+    let [entries, fuzzed] = ["debug-snapshots", "debug-fuzz"].map(crate::driver::temporary);
     std::fs::write(&entries, snapshots.for_worker()).map_err(|e| e.to_string())?;
     std::fs::write(&fuzzed, store::fuzz_inputs(dir, &package)).map_err(|e| e.to_string())?;
     Ok(vec![("TONDO_TEST_SNAPSHOTS", entries), ("TONDO_TEST_FUZZ", fuzzed)])

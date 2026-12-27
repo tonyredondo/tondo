@@ -48,6 +48,7 @@ fn main() -> ExitCode {
         const SIG_DFL: usize = 0;
         unsafe { signal(SIGPIPE, SIG_DFL) };
     }
+    let _temporaries = driver::Temporaries;
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let Some(command) = args.first().and_then(|a| a.to_str()) else {
         eprintln!("{}", tondo::cli::usage());
@@ -734,7 +735,7 @@ fn tested(args: &[OsString], only_read: bool) -> Result<ExitCode, String> {
                 if given("--bench-time") {
                     arguments.extend(["--bench-time".to_string(), bench_time.to_string()]);
                 }
-                let baseline = std::env::temp_dir().join(format!("tondo-bisect-{}-baseline.json", std::process::id()));
+                let baseline = tondo::driver::temporary("bisect-baseline");
                 Some(tondo::bisect::Benching { arguments, baseline })
             }
             (true, None) => {
@@ -3778,6 +3779,8 @@ fn cached_executable(path: &Path, options: &BuildOptions) -> Result<Option<PathB
 #[cfg(unix)]
 fn exec(executable: &Path, args: &[OsString]) -> Result<ExitCode, String> {
     use std::os::unix::process::CommandExt;
+    // Nothing of this process ends by itself then.
+    drop(driver::Temporaries);
     let error = std::process::Command::new(executable).args(args).exec();
     Err(format!("cannot execute {}: {error}", executable.display()))
 }

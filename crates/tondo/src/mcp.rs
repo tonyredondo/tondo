@@ -1380,8 +1380,8 @@ fn command(name: &str, args: &Args) -> Result<Reply, String> {
     let mut timeout = None;
     // The tests' report, besides what `tondo test` prints for people, and
     // their coverage.
-    let report = std::env::temp_dir().join(format!("tondo-mcp-{}-report.json", std::process::id()));
-    let coverage = std::env::temp_dir().join(format!("tondo-mcp-{}-coverage.json", std::process::id()));
+    let report = crate::driver::temporary("mcp-report");
+    let coverage = crate::driver::temporary("mcp-coverage");
     match name {
         "format" => {
             push(&["fmt", "--json"]);
@@ -1833,7 +1833,7 @@ fn profile(args: &Args) -> Result<Reply, String> {
         let written = report["profiles"].as_array().cloned().unwrap_or_default();
         (written.iter().filter_map(|p| Some(dir.join(p["profile"].as_str()?))).collect(), dir)
     } else {
-        let output = std::env::temp_dir().join(format!("tondo-mcp-{}-{kind}.pprof", std::process::id()));
+        let output = crate::driver::temporary(&format!("mcp-{kind}")).with_extension("pprof");
         argv.extend([
             "profile".into(),
             format!("--{kind}"),

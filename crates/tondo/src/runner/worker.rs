@@ -286,9 +286,7 @@ fn worker(
             crate::debug::make_recording(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
             dir.join("plan")
         }
-        None => {
-            std::env::temp_dir().join(format!("tondo-plan-{}-{:?}", std::process::id(), std::thread::current().id()))
-        }
+        None => crate::driver::temporary(&format!("plan-{:?}", std::thread::current().id())),
     };
     let mut text: Vec<String> = given(remaining, alone).map(|t| t.to_string()).collect();
     // How long a test may take, which bounds the wait for the tasks it left.

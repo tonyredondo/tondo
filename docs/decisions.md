@@ -23096,3 +23096,40 @@ that spins. No place answers that question whole ([pending](pending.md)). Refuse
 gives the turn back then and orders are lost; and to answer as busy at once, which a
 program with one retry would fail on in every order.
 
+
+## What `tondo` writes for a while is in a directory of its process alone
+
+The plan of a test, its snapshots, coverage and profiles, what a `derive` or a
+generator is asked and answers, the worktree of `--bisect` and of `tondo api
+--diff`, and the extension that `tondo setup` downloads had names in the temporary
+directory that went by the process, and those can be guessed. Another user could have
+one first: as a link, which a write follows where the system does not refuse it, or as
+a directory, whose files `tondo` then took as its own. `git worktree add`
+takes an empty directory that is there, whoever made it.
+
+- **A command has one directory for all of it**, made the first time it needs one with
+  a name of chance, `tondo-work-<16 hex>`, and mode 700 (`driver::temporary`). Nobody
+  can have that name first: one that is there is passed over for another.
+- **It goes as the command ends**, by an error or a panic too, and before `tondo`
+  gives its process to the program. A command that is killed leaves it, and the next
+  one that needs a directory takes it away: each holds a lock on its own, which ends
+  with its process. Where the file system has no locks, it goes a day after it was last
+  used. A file in it, `.tondo-work`, says that it is one: where the temporary directory
+  has no sticky bit, another user may give that name to a directory of the user's.
+- **What is at such a name is opened as a directory or not at all**, as another user may
+  put a pipe there meanwhile, which would wait for ever.
+- **A server looks at its own each time**, as `tondo mcp` runs for days and what cleans
+  the temporary directory may take it: gone, or no longer the user's alone, it makes
+  another.
+- **A temporary directory that is not there is made**, mode 700, as before: only the
+  cache is not made there.
+- **Where none can be made** it is said, with `TMPDIR` as what to set, and the command
+  fails when it writes: it does not go back to a name that can be guessed.
+- **A test reads the sources** for a use of the temporary directory that goes by
+  another way.
+- What a command of `tondo mcp` leaves for the agent to read, as a profile, is there
+  while its server runs.
+
+Refused: the directory of the tools' sockets, `tondo-<uid>`. The tools and the program
+find it by its name, so there is one name, and another user who has it takes the
+sockets away; a build would stop with them.
