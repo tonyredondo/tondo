@@ -31,7 +31,7 @@ const STACK_AND_RETURN: (usize, usize) = (31, 30);
 pub(crate) fn restored(address: usize, fp: usize, registers: &Registers, bounds: (usize, usize)) -> Registers {
     let (mut out, none) = (*registers, [None; 32]);
     let Some(rules) = rules_at(address - 1) else { return none };
-    if rules.frame_register != FRAME_REGISTER || rules.frame_there {
+    if rules.frame_register != FRAME_REGISTER || rules.frame_there == Some(true) {
         return none;
     }
     let frame = (fp as i64).wrapping_add(rules.frame_offset);
@@ -42,6 +42,10 @@ pub(crate) fn restored(address: usize, fp: usize, registers: &Registers, bounds:
             Some(Saved::InFrame(offset)) => frame.wrapping_add(offset) as usize,
             Some(Saved::By(FRAME_REGISTER, offset)) => (fp as i64).wrapping_add(offset) as usize,
             Some(Saved::By(..)) => return none,
+            Some(Saved::Nowhere) => {
+                out[register] = None;
+                continue;
+            }
         };
         let inside = at >= bounds.0 && at.checked_add(8).is_some_and(|end| end <= bounds.1);
         out[register] = inside.then(|| unsafe { (at as *const usize).read_unaligned() });
@@ -89,7 +93,7 @@ pub(crate) fn out_of(
             Some((*registers.get(register as usize)?)?.wrapping_add_signed(offset as isize))
         };
         let mut frame = by(rules.frame_register, rules.frame_offset)?;
-        if rules.frame_there {
+        if rules.frame_there == Some(true) {
             frame = kept_at(frame)?;
         }
         // Each is further out than the one before, or the tables are not right.
@@ -98,12 +102,13 @@ pub(crate) fn out_of(
         }
         let saved = |register: usize| match rules.saved[register] {
             Some(Saved::InFrame(offset)) => kept_at(frame.wrapping_add_signed(offset as isize)),
-            // What a register of this frame holds is below the frame. At the end of a
+            // What a register of this frame holds is in the frame. At the end of a
             // function it may be the caller's again while the tables still go by it.
             Some(Saved::By(register, offset)) => {
-                let base = by(register, 0).filter(|&base| base < frame)?;
+                let base = by(register, 0).filter(|&base| Some(base) >= registers[stack] && base < frame)?;
                 kept_at(base.wrapping_add_signed(offset as isize))
             }
+            Some(Saved::Nowhere) => None,
             None => registers[register],
         };
         let back = saved(link)?;
@@ -135,22 +140,23 @@ pub(crate) fn out_of(
 }
 
 /// What the tables say of a place in the code: its canonical frame
-/// address, as a register and an offset, or as what is `there` in memory, and
-/// where each saved register is.
+/// address, as a register and an offset, and where each saved register is. Where
+/// an expression says the frame, whether it is what is `there` in memory.
 #[derive(Clone, Copy)]
 struct Rules {
     frame_register: u64,
     frame_offset: i64,
-    frame_there: bool,
+    frame_there: Option<bool>,
     saved: [Option<Saved>; 32],
 }
 
 /// Where a saved register is: at an offset from the frame's address, or from
-/// what another register holds in the same frame.
+/// what another register holds in the same frame; or nowhere, as it was not kept.
 #[derive(Clone, Copy)]
 enum Saved {
     InFrame(i64),
     By(u64, i64),
+    Nowhere,
 }
 
 /// Reads the tables, from an address up to the end of what is mapped with them:
@@ -472,7 +478,7 @@ fn rules_at(pc: usize) -> Option<Rules> {
         (!at.is_null()).then_some((at as usize, at as usize + size as usize))
     };
     let encoding = compact(section(c"__unwind_info")?, u32::try_from(pc.checked_sub(header as usize)?).ok()?)?;
-    let mut rules = Rules { frame_register: FRAME_REGISTER, frame_offset: 16, frame_there: false, saved: [None; 32] };
+    let mut rules = Rules { frame_register: FRAME_REGISTER, frame_offset: 16, frame_there: None, saved: [None; 32] };
     rules.saved[FRAME_REGISTER as usize] = Some(Saved::InFrame(-16));
     match (cfg!(target_arch = "aarch64"), encoding & 0x0f00_0000) {
         // Pairs from x19 and x20 on, as it says, below the frame's record.
@@ -590,7 +596,7 @@ fn recorded(mut reader: Reader, reader_at: impl Fn(usize) -> Option<Reader>, pc:
         let size = reader.unsigned()? as usize;
         reader.part(size)?;
     }
-    let mut rules = Rules { frame_register: u64::MAX, frame_offset: 0, frame_there: false, saved: [None; 32] };
+    let mut rules = Rules { frame_register: u64::MAX, frame_offset: 0, frame_there: None, saved: [None; 32] };
     let mut place = start;
     run(shared, code_factor, data_factor, usize::MAX, &mut place, &mut rules, None)?;
     let initial = rules;
@@ -645,9 +651,10 @@ fn run(
                 set(rules, register, initial.and_then(|rules| *rules.saved.get(register as usize)?));
                 0
             }
+            // Not kept, and as it was.
             (_, 0x07 | 0x08) => {
                 let register = reader.unsigned()?;
-                set(rules, register, None);
+                set(rules, register, (instruction == 0x07).then_some(Saved::Nowhere));
                 0
             }
             (_, 0x0a) => {
@@ -663,11 +670,11 @@ fn run(
             (_, 0x0c) => {
                 rules.frame_register = reader.unsigned()?;
                 rules.frame_offset = reader.unsigned()? as i64;
-                rules.frame_there = false;
+                rules.frame_there = None;
                 0
             }
-            // The register or the offset of a frame that an expression says.
-            (_, 0x0d | 0x0e) if rules.frame_there => return None,
+            // A register or an offset alone, where any expression said the frame.
+            (_, 0x0d | 0x0e) if rules.frame_there.is_some() => return None,
             (_, 0x0d) => {
                 rules.frame_register = reader.unsigned()?;
                 0
@@ -677,7 +684,9 @@ fn run(
                 0
             }
             (_, 0x0f) => {
-                (rules.frame_register, rules.frame_offset, rules.frame_there) = reader.expression()?;
+                let there;
+                (rules.frame_register, rules.frame_offset, there) = reader.expression()?;
+                rules.frame_there = Some(there);
                 0
             }
             (_, 0x10) => {
@@ -736,7 +745,8 @@ mod tests {
         });
     }
 
-    // As gcc starts and ends such a function, and one that it calls.
+    // As gcc starts and ends such a function, one that it calls, and one that says it
+    // does not keep a register, then that it returns nowhere.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     std::arch::global_asm!(
         ".pushsection .text.tondo_test_realigns,\"ax\",@progbits",
@@ -775,6 +785,15 @@ mod tests {
         ".cfi_startproc",
         "ret",
         ".cfi_endproc",
+        ".globl tondo_test_forgets",
+        ".hidden tondo_test_forgets",
+        "tondo_test_forgets:",
+        ".cfi_startproc",
+        ".cfi_undefined 3", // rbx
+        "nop",
+        ".cfi_undefined 16", // where it returns to
+        "ret",
+        ".cfi_endproc",
         ".popsection",
     );
 
@@ -791,6 +810,7 @@ mod tests {
         unsafe extern "C" {
             fn tondo_test_realigns();
             fn tondo_test_called();
+            fn tondo_test_forgets();
         }
         // As a fault gives them; the tables number the first three so too.
         const RBX: usize = 3;
@@ -858,6 +878,10 @@ mod tests {
             Some((returns[count - 1], count, frame, registers[RBX], registers[R15]))
         };
         let expected = |count, rbx, r15| Some((CALLER, count, called[FRAME], Some(rbx), Some(r15)));
+        // What a function says it did not keep is not known, though a register holds it.
+        let forgets = tondo_test_forgets as *const () as usize;
+        assert_eq!(out(&stopped, forgets), Some((CALLER, 1, called[FRAME], None, Some(0xf))), "with no rbx");
+        assert_eq!(out(&stopped, forgets + 1), None, "with nowhere to return to");
         let mut pc = tondo_test_realigns as *const () as usize;
         for (length, step) in steps {
             let at = pc - tondo_test_realigns as *const () as usize;
@@ -899,6 +923,9 @@ mod tests {
             pc += length;
         }
         assert_eq!(pc, called, "the end of the function");
+        // The caller's may be any number: below the stack pointer it is no frame either.
+        stopped.registers[FRAME] = stopped.registers[STACK] - 64;
+        assert_eq!(out(&stopped, pc - 1), None, "with a frame pointer below the stack");
     }
 
     /// An expression says what the reader knows, whole, or nothing.
@@ -930,19 +957,22 @@ mod tests {
     /// nothing that is known: the record says nothing then. Both together do.
     #[test]
     fn a_frame_said_by_an_expression_changes_whole_or_not_at_all() {
-        let run = |then: &[u8]| {
-            let bytes = [&[0x0f, 3, 0x76, 0x70, 0x06], then].concat();
+        let run = |said: &[u8], then: &[u8]| {
+            let bytes = [&[0x0f], said, then].concat();
             let at = bytes.as_ptr() as usize;
             let reader = super::Reader { at, end: at + bytes.len() };
-            let mut rules = super::Rules { frame_register: 7, frame_offset: 8, frame_there: false, saved: [None; 32] };
+            let mut rules = super::Rules { frame_register: 7, frame_offset: 8, frame_there: None, saved: [None; 32] };
             super::run(reader, 1, -8, usize::MAX, &mut 0, &mut rules, None)?;
             Some((rules.frame_register, rules.frame_offset, rules.frame_there))
         };
-        assert_eq!(run(&[]), Some((6, -16, true)));
-        assert_eq!(run(&[0x0d, 7]), None, "a register");
-        assert_eq!(run(&[0x0e, 16]), None, "an offset");
-        assert_eq!(run(&[0x0c, 7, 16]), Some((7, 16, false)), "both");
-        assert_eq!(run(&[0x0c, 7, 16, 0x0e, 8]), Some((7, 8, false)), "and then an offset");
+        // What is there 16 before what rbp holds, and 16 before it.
+        for (said, there) in [(&[3, 0x76, 0x70, 0x06][..], true), (&[2, 0x76, 0x70], false)] {
+            assert_eq!(run(said, &[]), Some((6, -16, Some(there))));
+            assert_eq!(run(said, &[0x0d, 7]), None, "a register");
+            assert_eq!(run(said, &[0x0e, 16]), None, "an offset");
+            assert_eq!(run(said, &[0x0c, 7, 16]), Some((7, 16, None)), "both");
+            assert_eq!(run(said, &[0x0c, 7, 16, 0x0e, 8]), Some((7, 8, None)), "and then an offset");
+        }
     }
 
     /// A return on arm64 follows a call: a `bl`, a `blr`, or one that
