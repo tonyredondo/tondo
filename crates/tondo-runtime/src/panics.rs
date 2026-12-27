@@ -2055,6 +2055,7 @@ pub fn check_leaks() -> Option<usize> {
     contexts::end();
     signals::end();
     terminal::end();
+    io::end();
     // Garbage cycles are not leaks: the collector frees them. A thread of
     // the runtime may still be letting go of an object, as a read of a
     // stream that a reply had and a client closed: it gets a second.

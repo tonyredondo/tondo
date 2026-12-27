@@ -2557,9 +2557,9 @@ pub unsafe extern "C" fn tondo_rt_io_buffer_release(buffer: *mut BufferObject) {
 // Console
 // ---------------------------------------------------------------------------
 
-/// The streams the console uses now: output, error and input, and which
-/// the program replaced.
-struct Console([*mut StreamObject; 3], [bool; 3]);
+/// The streams the console uses now: output, error and input, which of them
+/// the program replaced, and whether the program is ending (`finish`).
+struct Console([*mut StreamObject; 3], [bool; 3], bool);
 
 unsafe impl Send for Console {}
 
@@ -2575,6 +2575,7 @@ fn console() -> MutexGuard<'static, Option<Console>> {
                 stream(Box::<Stdin>::default(), Mode::Ready, false),
             ],
             [false; 3],
+            false,
         )
     });
     console
@@ -2748,18 +2749,49 @@ pub(crate) fn flushed() -> Option<std::io::ErrorKind> {
     flushed(0)
 }
 
-/// When the program ends: delivers what the console streams hold and lets
-/// them go. A failure of the output nobody observed is the exit status.
+/// When the program ends: delivers what the console's output holds, and lets
+/// go of the streams that the program put, which closes those that only the
+/// console has, as a compressor that then writes the end of its data. A
+/// failure of the output nobody observed is the exit status. What other tasks
+/// print meanwhile goes where the program said, and once that stream is let go
+/// of, nowhere: never to the process's own output. The console's own streams stay
+/// (`end`), and so an end that comes while another delivers has nothing to do.
 pub(crate) fn finish() -> Option<std::io::ErrorKind> {
-    let streams = CONSOLE.lock().unwrap_or_else(|e| e.into_inner()).take()?;
-    let failed = run(streams.0[0], |s| {
+    let output = {
+        let mut console = CONSOLE.lock().unwrap_or_else(|e| e.into_inner());
+        let console = console.as_mut().filter(|console| !console.2)?;
+        console.2 = true;
+        retain(console.0[0])
+    };
+    // With the lock let go: it may wait for who reads that output.
+    let failed = run(output, |s| {
         let flushed = s.flush();
         s.failed.take().or(flushed.err().map(|e| e.kind()))
     });
-    for stream in streams.0 {
-        unsafe { tondo_rt_stream_release(stream) };
+    unsafe { tondo_rt_stream_release(output) };
+    // One at a time, each in its place until then: the close may wait too.
+    for index in 0..3 {
+        let theirs = {
+            let mut console = console();
+            let Console(streams, replaced, _) = console.as_mut().unwrap();
+            // An output that the program put back is the console's own.
+            if !replaced[index] || unsafe { (*streams[index]).mode } == Mode::Console {
+                continue;
+            }
+            std::mem::replace(&mut streams[index], stream(Box::new(Discard), Mode::Inline, false))
+        };
+        unsafe { tondo_rt_stream_release(theirs) };
     }
     failed
+}
+
+/// Lets go of the console's streams, when a program that counts what it
+/// leaves has ended.
+pub(crate) fn end() {
+    let console = CONSOLE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    for stream in console.into_iter().flat_map(|console| console.0) {
+        unsafe { tondo_rt_stream_release(stream) };
+    }
 }
 
 #[cfg(test)]

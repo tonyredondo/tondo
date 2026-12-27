@@ -22222,3 +22222,21 @@ Refused:
 - **To say in the documentation that `flush()` comes first**, which is what it said:
   a program loses its log the day it forgets.
 - **To run the `defer`s of the tasks**, which `process.exit` promises not to do.
+
+## What is printed as the program ends goes where the program said
+
+`process.exit` delivers the console's output, which may wait for who reads it,
+and the other tasks run on meanwhile. The end took the console's streams first,
+so what those tasks printed went to streams made anew: the process's own output
+and errors, though the program had called `setOutput`, which replaces the stream
+for every task of the whole program (standard library 19.1).
+
+The end now delivers with the streams in their place, and only then lets go of
+those that the program put. They cannot just stay: that is what closes a
+compressor that only the console has, and writes the end of its data. That close
+may wait for the reader too, so each stream keeps its place until its own turn.
+What is printed to one from then on goes nowhere: nothing can follow the end of its
+data, and the process's own output is not what the program said. The console's own
+streams stay to the last.
+
+A second end that comes while the first delivers does not wait for it, as before.

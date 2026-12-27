@@ -1,0 +1,59 @@
+import std.console
+import std.env
+import std.gzip
+import std.io
+import std.process
+import std.text
+
+/// The program's end waits for this task to read its output. What is printed
+/// meanwhile still goes where the program said, and not to the process's own
+/// output and errors.
+fn reads(input: io.Reader, before: Int, errors: io.Buffer, own: io.Writer): !io.IoError {
+    // One more than came before the end: the end is at it.
+    for _ in 0..before + 1 {
+        _ = input.read(1)?
+    }
+    console.eprintln("late")
+    own.write("the errors have: {errors.text()?}")?
+    own.flush()?
+    _ = input.readBytes()?
+}
+
+fn ends(prints: Bool) {
+    let own = console.stdout()
+    let (writer, reader) = io.pipe(capacity: 1)
+    let errors = io.Buffer()
+    console.setOutput(gzip.writer(writer))
+    console.setError(errors.writer())
+    // The compressor writes the ten bytes of its header at the first text.
+    _ = spawn detached reads(reader, if prints { 10 } else { 0 }, errors, own)
+    if prints {
+        console.print("kept")
+    }
+    process.exit(0)
+}
+
+fn main(): !(process.ProcessError | gzip.GzipError | text.TextError) {
+    match env.args().get(0) {
+        // The end waits as it delivers the text.
+        some("delivers") => ends(true)
+        // With no text the compressor writes only as the end closes it.
+        some("closes") => ends(false)
+        // Only the console has it: its end closes it.
+        some("compresses") => {
+            console.setOutput(gzip.writer(console.stdout()))
+            console.println("all of it")
+            process.exit(0)
+        }
+        _ => {}
+    }
+    for how in ["delivers", "closes"] {
+        console.print("{how}: {process.command(env.executable(), how).output()?.text()?}")
+    }
+    let written = process.command(env.executable(), "compresses").output()?
+    console.print("{String.fromBytes(gzip.decompress(written.stdout)?)?}")
+}
+
+// expect-stdout: delivers: the errors have: late
+// expect-stdout: closes: the errors have: late
+// expect-stdout: all of it
