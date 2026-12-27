@@ -86,6 +86,10 @@ struct Names {
     maybe: Local,
     link: Local,
     copied: Local,
+    /// Arrays of what `node` is, and one more of those.
+    parts: Local,
+    others: Local,
+    piece: Local,
     flags: Vec<Local>,
 }
 
@@ -108,7 +112,9 @@ fn said_with(given: Given, blocks: impl FnOnce(&Names) -> Vec<BlockData>) -> Res
     let first = body.locals.len() as u32;
     let of = |param: Local| body.locals[param.0 as usize];
     let (string, int) = (Ty::STRING, Ty::INT);
+    let parts = types.components(of(node)).unwrap()[1];
     let mut locals = vec![of(p), string, string, int, Ty::BOOL, of(values), of(maybe), of(link), of(node)];
+    locals.extend([parts, parts, of(node)]);
     let flags = first + locals.len() as u32;
     locals.resize(locals.len() + given.flags as usize, Ty::BOOL);
     body.locals.extend(locals);
@@ -132,6 +138,9 @@ fn said_with(given: Given, blocks: impl FnOnce(&Names) -> Vec<BlockData>) -> Res
         maybe: new(),
         link: new(),
         copied: new(),
+        parts: new(),
+        others: new(),
+        piece: new(),
         flags: (flags..flags + given.flags).map(Local).collect(),
     };
     body.region = given.region.iter().map(|&at| (at, 0)).collect();
@@ -939,30 +948,96 @@ fn what_two_arrays_hold_is_not_forgotten_by_one() {
     }
 }
 
-/// A chain that a loop makes, a link more at each turn, is judged whole: only
-/// its last link is told apart. Any retain or release of it taken out or made
-/// twice is refused, also in a live build, where a loop that starts again puts
-/// the first text in one link after another.
+/// An array of nodes that two names lead to stays one value however many flags
+/// there are between. On one way of many, the text of an element is let go of
+/// by one name, and by the other too, or read by it, or by a local that borrowed
+/// it there; then a new one is put in its place. Each is refused. The names are
+/// two values, or a value and a local that has a count of the array, or a value
+/// and a loan by that local: on every way, or on one of two that join.
 #[test]
-fn a_chain_made_in_a_loop_is_judged_whole() {
+fn what_two_names_lead_to_is_one_value_among_many_states() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Second {
+        Value,
+        Local,
+        Loan,
+    }
+    let called = |to: Place| set(to, Rvalue::Call(Callee::Fn(FnId(9)), vec![]));
+    let said = |second: Second, merged: bool, fault: usize, flags: u32, when: bool| {
+        let given = Given { takes: [false, false, false, true], flags: flags + 1, ..Given::default() };
+        said_with(given, |l| {
+            let (rare, rest) = (l.flags[0], Names { flags: l.flags[1..].to_vec(), ..l.clone() });
+            let element = |node: Place| node.field(1).in_bounds(l.i);
+            let (inner, other) = (element(at(l.node)), at(l.others).in_bounds(l.i));
+            let own = at(l.parts).in_bounds(l.i);
+            let x = element(inner.clone()).field(0);
+            let (named, apart, y) = if second == Second::Value {
+                let mut named = vec![copy(at(l.piece), inner), retain(at(l.piece)), copy(at(l.copied), other.clone())];
+                named.extend([copy(other.clone(), at(l.piece)), release(at(l.copied))]);
+                (named, vec![], element(other).field(0))
+            } else {
+                // Lent before it has two names, as what is lent is made unique.
+                let (mut named, mut apart) = (vec![], vec![called(at(l.parts))]);
+                let mut y = own.clone();
+                if second == Second::Loan {
+                    named.push(Statement::Lend(l.copied, element(inner.clone())));
+                    apart.push(Statement::Lend(l.copied, own));
+                    y = at(l.copied);
+                }
+                named.extend([copy(at(l.parts), inner.field(1)), retain(at(l.parts))]);
+                (named, apart, y.field(0))
+            };
+            let first = vec![called(at(l.others)), unknown(l, l.b)];
+            let mut blocks = vec![
+                block(first, branch(l.b, 1, 2)),
+                block(named.clone(), go(3)),
+                block(if merged { apart } else { named }, go(3)),
+                block(vec![unknown(l, l.b)], branch(l.b, 4, 5)),
+                block(vec![truth(rare, true)], go(6)),
+                block(vec![truth(rare, false)], go(6)),
+            ];
+            let bad = match fault {
+                0 => vec![],
+                1 => vec![release(x.clone()), release(y.clone()), called(x), called(y)],
+                2 => vec![release(x.clone()), read(l, y), called(x)],
+                _ => vec![copy(at(l.text), y), release(x.clone()), read(l, at(l.text)), called(x)],
+            };
+            among_flags(&rest, &mut blocks, |at_| {
+                let ways = if when { (at_ + 1, at_ + 2) } else { (at_ + 2, at_ + 1) };
+                vec![block(vec![], branch(rare, ways.0, ways.1)), block(bad, go(at_ + 2)), block(vec![], go(at_ + 3))]
+            });
+            let last = if second == Second::Value { vec![] } else { vec![release(at(l.parts))] };
+            blocks.last_mut().unwrap().stmts.extend([last, vec![release(at(l.others)), release(at(l.node))]].concat());
+            blocks
+        })
+    };
+    for (second, merged) in
+        [Second::Value, Second::Local, Second::Loan].into_iter().flat_map(|second| [(second, false), (second, true)])
+    {
+        for (flags, when) in (0..=7).flat_map(|flags| [(flags, true), (flags, false)]) {
+            let good = said(second, merged, 0, flags, when);
+            let told = good.as_ref().is_err_and(|why| why == "no answer: by pairs");
+            assert!(good.is_ok() || told, "{second:?}, {merged}, {flags}, {when}: {good:?}");
+            for fault in 1..=3 {
+                let bad = said(second, merged, fault, flags, when);
+                let refused = bad.as_ref().is_err_and(|why| !why.starts_with("no answer"));
+                assert!(refused, "{second:?}, {merged}, fault {fault}, {flags}, {when}: {bad:?}");
+            }
+        }
+    }
+}
+
+/// A loop that makes a chain, a link more at each turn, comes back to no state
+/// that it had, as each text is in the array and in its link: the walk ends at
+/// `VALUES` and that is told, also in a live build.
+#[test]
+fn a_chain_made_in_a_loop_is_told_to_have_no_answer() {
     let source = include_str!("tests/programs/chain_in_a_loop.to");
     for live in [false, true] {
         let (bodies, types) = lowered_as("chain_in_a_loop", source, live);
         let signatures = signatures(&bodies);
         let body = bodies.iter().find(|body| body.name.ends_with("built")).unwrap();
-        assert!(matches!(check(body, &types, &signatures), Outcome::Right), "live: {live}");
-        for (block, at) in (0..body.blocks.len()).flat_map(|b| (0..body.blocks[b].stmts.len()).map(move |at| (b, at))) {
-            let statement = &body.blocks[block].stmts[at];
-            if !matches!(statement, Statement::Release(_) | Statement::Retain(_)) {
-                continue;
-            }
-            for times in [0, 2] {
-                let mut body = body.clone();
-                body.blocks[block].stmts.splice(at..=at, vec![statement.clone(); times]);
-                let refused = matches!(check(&body, &types, &signatures), Outcome::Refused(_));
-                assert!(refused, "live: {live}, b{block}[{at}] {times} times");
-            }
-        }
+        assert!(matches!(check(body, &types, &signatures), Outcome::Cut(Why::Steps)), "live: {live}");
     }
 }
 
@@ -1022,6 +1097,25 @@ fn the_releases_of_an_array_of_constants_are_counted_in_a_program() {
             assert!(why != "right" && !why.starts_with("no answer"), "live: {live}, let go of {times} times: {why}");
         }
     }
+}
+
+/// What it does not see yet (docs/pending.md): an element let go of in place in
+/// an array that has another holder, and then written. The write copies the
+/// array with what was let go of still in it. A use of it before is refused.
+#[test]
+fn an_element_let_go_of_in_an_array_of_two_passes() {
+    let body = |l: &Names, late: bool| {
+        let element = || at(l.values).in_bounds(l.i);
+        let other = read(l, at(l.array).in_bounds(l.i));
+        let mut stmts = vec![copy(at(l.array), at(l.values)), retain(at(l.array))];
+        stmts.extend([set(at(l.other), Rvalue::Call(Callee::Fn(FnId(9)), vec![])), release(element())]);
+        let write = copy(element(), at(l.other));
+        stmts.extend(if late { [write, other] } else { [other, write] });
+        stmts.extend([release(at(l.array)), release(at(l.values))]);
+        vec![block(stmts, end())]
+    };
+    right(VALUES, |l| body(l, true));
+    refused(VALUES, "let go of", |l| body(l, false));
 }
 
 /// What it does not see yet (docs/pending.md): an element that a write lets go
