@@ -49,4 +49,3 @@ fn main() {
 
 // expect-stdout: a recovered panic: err true, the process gone true
 // expect-stdout: a handle let go with no panic: waited for true, the process gone true
-// expect-no-replay: a recorded run has one worker, and runs a process's wait on it, where nothing ends it

@@ -77,4 +77,3 @@ fn main() {
 // expect-stdout: a send that waits: P0012, the process gone true
 // expect-stdout: a task: err true
 // expect-stdout: insert: P0001, the process gone true
-// expect-no-replay: a recorded run has one worker, and runs a process's wait on it, where nothing ends it

@@ -1444,7 +1444,8 @@ pub extern "C" fn tondo_rt_process_kill(pid: i64, tag: i64) -> i64 {
 /// Waits for the process, with `cancel` killing it first; a cancelled task
 /// ends it too and goes on once its stages have ended, and `give_up` does
 /// so at once. The job holds a count of the process until it ends, so a
-/// cancelled task may let go of its own.
+/// cancelled task may let go of its own. In a recorded run, and its replay,
+/// the task does the job itself, so what it gives up ends before.
 fn settle<R: Send + 'static>(
     process: *mut ProcessObject,
     cancel: bool,
@@ -1452,7 +1453,7 @@ fn settle<R: Send + 'static>(
     then: impl FnOnce(&mut Running) -> R + Send + 'static,
 ) -> Option<R> {
     let stop = unsafe { (*process).stop.clone() };
-    if cancel {
+    if cancel || give_up && super::replay::on() {
         stop.now();
     }
     unsafe { (*process).rc.fetch_add(1, Ordering::Relaxed) };
