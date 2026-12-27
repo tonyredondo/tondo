@@ -9209,6 +9209,13 @@ void sends(void) {
     union sigval sent = {.sival_int = 42};
     says("sigqueue", sigqueue(getpid(), SIGUSR1, sent));
 #endif
+#ifdef __APPLE__
+    // One for a single signal, which macOS leaves in place for this one.
+    action.sa_flags |= SA_RESETHAND;
+    sigaction(SIGTRAP, &action, 0);
+    says("trap", kill(getpid(), SIGTRAP));
+    says("trap", kill(getpid(), SIGTRAP));
+#endif
     // Nobody takes it, or it is only asked for.
     says("window", kill(getpid(), SIGWINCH));
     says("there", kill(getpid(), 0));
@@ -9229,8 +9236,8 @@ void sends(void) {
         (ended.status.code(), text(&ended.stdout), text(&ended.stderr))
     };
     let run = ran("TONDO_RT_RECORD", "abcdef", None);
-    let queued = if cfg!(target_os = "linux") { "sigqueue 0 c 1 42\n" } else { "" };
-    let said = format!("kill 0 a 1 0\nraise 0 b 0 0\n{queued}window 0 - 0 0\nthere 0 - 0 0\n");
+    let own = if cfg!(target_os = "linux") { "sigqueue 0 c 1 42\n" } else { "trap 0 c 1 0\ntrap 0 d 1 0\n" };
+    let said = format!("kill 0 a 1 0\nraise 0 b 0 0\n{own}window 0 - 0 0\nthere 0 - 0 0\n");
     assert_eq!(run, (Some(0), said, String::new()));
     assert_eq!(ran("TONDO_RT_REPLAY", "", None), run);
     for (sends, name) in [("held", "kill"), ("group", "killpg")] {
@@ -9500,6 +9507,7 @@ void waits(void) {
         while (came < 3) {
             if (!strcmp(way, "ticks-usleep")) usleep(1000);
             else if (!strcmp(way, "ticks-select")) select(0, 0, 0, 0, 0);
+            else if (!strcmp(way, "ticks-pselect-on")) pselect(ends[0] + 1, &reads, 0, 0, 0, &none);
             else select(ends[0] + 1, &reads, 0, 0, 0);
         }
         came = 1;
@@ -9549,12 +9557,15 @@ void waits(void) {
         assert_eq!(run, (Some(0), format!("{way} {said}\n"), String::new()));
         assert_eq!(ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[("WAITS", way)]), run);
     }
-    let run = ran_in(&dir, "TONDO_RT_RECORD", &dir, &[("WAITS", "ticks-on")]);
-    assert_eq!(run, (Some(0), "ticks-on 0 0 1 0\n".into(), String::new()));
-    let (status, stdout, stderr) = ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[("WAITS", "ticks-on")]);
-    let why = "the replay ends here: a signal ended a wait of the program's by `select`";
-    assert!(stderr.contains(why), "{stdout}{stderr}");
-    assert_eq!((status, stdout.as_str()), (Some(70), ""), "{stderr}");
+    // A tick that comes as the replay asks is not the run's.
+    for (way, name) in [("ticks-on", "select"), ("ticks-pselect-on", "pselect")] {
+        let run = ran_in(&dir, "TONDO_RT_RECORD", &dir, &[("WAITS", way)]);
+        assert_eq!(run, (Some(0), format!("{way} 0 0 1 0\n"), String::new()));
+        let (status, stdout, stderr) = ran_in(&dir, "TONDO_RT_REPLAY", &dir, &[("WAITS", way)]);
+        let why = format!("the replay ends here: a signal ended a wait of the program's by `{name}`");
+        assert!(stderr.contains(&why), "{stdout}{stderr}");
+        assert_eq!((status, stdout.as_str()), (Some(70), ""), "{stderr}");
+    }
 }
 
 /// A loop of C's until a signal from outside has no end in a replay, which starts no child:

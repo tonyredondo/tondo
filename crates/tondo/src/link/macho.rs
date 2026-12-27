@@ -1061,15 +1061,7 @@ impl<'a> Linker<'a> {
             2 => i32::from_le_bytes(sect.data.get(at..at + 4)?.try_into().ok()?) as i64,
             _ => return None,
         };
-        // In a difference, a section-relative minuend is the content plus
-        // the subtrahend's address.
-        let minus = match reloc.minus {
-            Some((true, symbol)) => inp.symbols.get(symbol as usize).map_or(0, |s| s.value as i64),
-            _ => 0,
-        };
-        let address = if reloc.minus.is_some() {
-            (content + minus) as u64
-        } else if reloc.pcrel {
+        let address = if reloc.pcrel {
             // x86_64: from the end of the field, and the bytes after it.
             let after = match reloc.kind {
                 k if k == X86_64_RELOC_SIGNED_1 => 1,
@@ -1079,6 +1071,7 @@ impl<'a> Linker<'a> {
             };
             (sect.addr as i64 + reloc.offset as i64 + 4 + after + content) as u64
         } else {
+            // In a difference too: the subtrahend is a symbol, and not in the content.
             content as u64
         };
         self.target(input, false, reloc.symbol, Some((section as u32, address)))
@@ -2776,10 +2769,15 @@ pub(crate) fn example(strip: bool) -> Vec<u8> {
         let (section, flags, kind) = (SymbolSection::Section(text), SymbolFlags::None, SymbolKind::Text);
         written.add_symbol(Symbol { name: name.into(), value, size: 4, kind, scope, weak: false, section, flags });
     }
-    let object = written.write().unwrap();
+    linked(Arch::Arm64, &written.write().unwrap(), strip)
+}
+
+/// The executable of one object, which starts at its `main`.
+#[cfg(test)]
+fn linked(arch: Arch, object: &[u8], strip: bool) -> Vec<u8> {
     link(Inputs {
-        arch: Arch::Arm64,
-        objects: vec![("example.o".into(), &object[..])],
+        arch,
+        objects: vec![("example.o".into(), object)],
         archives: Vec::new(),
         dylibs: Vec::new(),
         rpaths: Vec::new(),
@@ -2865,5 +2863,63 @@ mod tests {
         let stripped = super::example(true);
         let file = object::File::parse(&stripped[..]).unwrap();
         assert!(file.symbols().all(|s| s.name() != Ok("_helper")));
+    }
+
+    /// Clang makes of an array of literals, for Intel, a table of how far each is from the
+    /// table: the object has the address of the literal there, and the table to take away.
+    #[test]
+    fn a_table_of_differences_finds_its_literals() {
+        use object::macho::{X86_64_RELOC_SIGNED, X86_64_RELOC_UNSIGNED};
+        use object::write::{Object as Written, Relocation, StandardSection, Symbol, SymbolSection};
+        use object::{Architecture, BinaryFormat, Endianness, Object as _, ObjectSection as _};
+        use object::{RelocationFlags, SectionKind, SymbolFlags, SymbolKind, SymbolScope};
+        let mut written = Written::new(BinaryFormat::MachO, Architecture::X86_64, Endianness::Little);
+        written.set_mangling(object::write::Mangling::None);
+        let text = written.section_id(StandardSection::Text);
+        let literals = written.add_section(b"__TEXT".to_vec(), b"__cstring".to_vec(), SectionKind::ReadOnlyString);
+        let tables = written.add_section(b"__TEXT".to_vec(), b"__const".to_vec(), SectionKind::ReadOnlyData);
+        // lea rax, [rip + table]; ret
+        written.append_section_data(text, &[0x48, 0x8d, 0x05, 0, 0, 0, 0, 0xc3], 16);
+        written.append_section_data(literals, b"one\0two\0", 1);
+        // The literals are after the eight bytes of the code.
+        written.append_section_data(tables, &[8, 0, 0, 0, 12, 0, 0, 0], 4);
+        let mut named = |name: &str, section, kind, scope| {
+            let (section, flags) = (SymbolSection::Section(section), SymbolFlags::None);
+            written.add_symbol(Symbol {
+                name: name.into(),
+                value: 0,
+                size: 8,
+                kind,
+                scope,
+                weak: false,
+                section,
+                flags,
+            })
+        };
+        named("_main", text, SymbolKind::Text, SymbolScope::Dynamic);
+        let table = named("_table", tables, SymbolKind::Data, SymbolScope::Compilation);
+        let literal = written.section_symbol(literals);
+        let of = |r_type, r_pcrel| RelocationFlags::MachO { r_type, r_pcrel, r_length: 2 };
+        let read = Relocation { offset: 3, symbol: table, addend: -4, flags: of(X86_64_RELOC_SIGNED, true) };
+        written.add_relocation(text, read).unwrap();
+        for offset in [0, 4] {
+            let entry = Relocation { offset, symbol: literal, addend: 0, flags: of(X86_64_RELOC_UNSIGNED, false) };
+            written.add_relocation_with_subtractor(tables, entry, Some(table)).unwrap();
+        }
+        let object = written.write().unwrap();
+        let file = object::File::parse(&object[..]).unwrap();
+        assert_eq!(file.section_by_name("__cstring").unwrap().address(), 8);
+        assert_ne!(file.section_by_name("__const").unwrap().address(), 0);
+        let linked = super::linked(super::Arch::X86_64, &object, false);
+        let file = object::File::parse(&linked[..]).unwrap();
+        let bytes = |at: u64| {
+            let section = file.sections().find(|s| (s.address()..s.address() + s.size()).contains(&at)).unwrap();
+            &section.data().unwrap()[(at - section.address()) as usize..][..4]
+        };
+        let number = |at: u64| i32::from_le_bytes(bytes(at).try_into().unwrap()) as i64;
+        let main = file.section_by_name("__text").unwrap().address();
+        let table = (main as i64 + 7 + number(main + 3)) as u64;
+        let found = [0, 4].map(|entry| bytes((table as i64 + number(table + entry)) as u64));
+        assert_eq!(found, [b"one\0", b"two\0"]);
     }
 }

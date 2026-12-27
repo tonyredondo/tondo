@@ -1946,10 +1946,13 @@ fn interrupted(name: &str, mask: *const libc::sigset_t) {
             ) -> c_int;
         }
         let no = std::ptr::null_mut();
+        let mut there = unsafe { std::mem::zeroed() };
+        unsafe { libc::sigpending(&mut there) };
+        let let_in = |signal| unsafe { libc::sigismember(&there, signal) == 1 && libc::sigismember(mask, signal) == 0 };
         // The system looks for no signal in a wait whose time is over as it begins. One
-        // that is there ends this at once, and with none the replay ends.
+        // that is there ends this at once; one that comes later is not the run's.
         let most = libc::timespec { tv_sec: 1, tv_nsec: 0 };
-        unsafe { real(0, no, no, no, &most, mask) == -1 }
+        (1..32).any(let_in) && unsafe { real(0, no, no, no, &most, mask) == -1 }
     };
     if inside(|| (1..32).any(crate::signals::by_c)) && (mask.is_null() || !came()) {
         ended(&format!("a signal ended a wait of the program's by `{name}`, and a recording does not have which"));
@@ -2254,6 +2257,10 @@ fn relayed(pid: libc::pid_t, signal: c_int) {
     if action.sa_flags & libc::SA_SIGINFO == 0 {
         return;
     }
+    if action.sa_sigaction == relays as *const () as usize {
+        // Another thread sends it too, and its own has not come yet.
+        action = unsafe { (*RELAYED[signal as usize].load(Ordering::SeqCst)).0 };
+    }
     RELAYED[signal as usize].store(Box::into_raw(Box::new((action, pid))), Ordering::SeqCst);
     action.sa_sigaction = relays as *const () as usize;
     unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) };
@@ -2262,9 +2269,11 @@ fn relayed(pid: libc::pid_t, signal: c_int) {
 #[cfg(target_os = "macos")]
 extern "C" fn relays(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_void) {
     let (action, pid) = unsafe { *RELAYED[signal as usize].load(Ordering::SeqCst) };
-    // In place again before the handler runs, which may ask for it or change it. The
-    // system took out one that is for a single signal.
-    if action.sa_flags & libc::SA_RESETHAND == 0 {
+    // In place again before the handler runs, which may ask for it or change it, unless
+    // the system took it out, as one for a single signal: not of `SIGILL` nor `SIGTRAP`.
+    let mut now: libc::sigaction = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigaction(signal, std::ptr::null(), &mut now) };
+    if now.sa_sigaction == relays as *const () as usize {
         unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) };
     }
     unsafe { (*info).si_pid = pid };
