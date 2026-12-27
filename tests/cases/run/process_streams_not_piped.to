@@ -1,0 +1,28 @@
+import std.console
+import std.io
+import std.process
+
+fn said(done: !io.IoError): String {
+    match done {
+        ok(_) => "ok"
+        err(error) => "{error}"
+    }
+}
+
+/// The streams of a process that the plan did not pipe are closed.
+fn main(): !process.ProcessError {
+    let child = process.command("true").start()?
+    let (input, output) = (child.stdin(), child.stdout())
+    console.println("line {output.readLine()}")
+    console.println("bytes {output.read(4)}, rest {output.readBytes()}, text {output.readText()}")
+    console.println("write {said(input.write("a"))}, flush {said(input.flush())}")
+    console.println("close {said(input.close())} {said(output.close())}, again {output.readLine()}")
+    console.println("errors {child.stderr().readLine()}")
+    child.wait()?
+}
+
+// expect-stdout: line err(closed)
+// expect-stdout: bytes err(closed), rest err(closed), text err(closed)
+// expect-stdout: write closed, flush closed
+// expect-stdout: close ok ok, again err(closed)
+// expect-stdout: errors err(closed)
