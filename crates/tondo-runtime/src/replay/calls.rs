@@ -3698,7 +3698,7 @@ fn leaves(id: u32, name: &str) {
 
 left_out! {
     acct adjtime aio_fsync aio_read aio_write backtrace_symbols_fd clock_settime daemon dprintf
-    execl execle execlp forkpty initgroups lio_listio login login_tty logout mount msgctl msgget
+    execl execle execlp forkpty initgroups lio_listio login login_tty logout logwtmp mount msgctl msgget
     msgrcv msgsnd openpty posix_openpt ptrace pututxline quotactl reboot sem_open sem_unlink
     semctl semget semop sethostname setpriority settimeofday shm_open shm_unlink shmat shmctl shmget
     syslog vdprintf vsyslog wordexp
@@ -3708,7 +3708,7 @@ left_out! {
     __dprintf_chk __mq_open_2 __syslog_chk __vdprintf_chk __vsyslog_chk addmntent adjtimex
     aio_fsync64 aio_read64 aio_write64 clock_adjtime closefrom delete_module fanotify_init
     fanotify_mark fsconfig fsmount fsopen fspick getpt init_module klogctl lckpwdf lio_listio64
-    logwtmp mount_setattr move_mount mq_getattr mq_notify mq_open mq_receive mq_send mq_setattr
+    mount_setattr move_mount mq_getattr mq_notify mq_open mq_receive mq_send mq_setattr
     mq_timedreceive mq_timedsend mq_unlink name_to_handle_at ntp_adjtime open_by_handle_at open_tree
     openat2 pivot_root prlimit prlimit64 process_madvise process_mrelease process_vm_readv
     process_vm_writev pututline recvmmsg sched_setaffinity sched_setattr sched_setparam
