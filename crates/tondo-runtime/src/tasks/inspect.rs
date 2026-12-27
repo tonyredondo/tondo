@@ -776,9 +776,17 @@ pub(crate) fn hold_threads() -> impl Sized {
 /// A task that no thread, queue nor wait has at any look, as each is for a
 /// moment between two of them, for a test in a process of its own.
 #[cfg(test)]
-pub(crate) fn a_task_in_no_place() {
+pub(crate) fn a_task_in_no_place() -> usize {
     use std::ptr::{null, null_mut};
-    super::new_task(null_mut(), None, null_mut(), null(), super::ResultKind::Nothing, null_mut(), null_mut(), None);
+    super::new_task(null_mut(), None, null_mut(), null(), super::ResultKind::Nothing, null_mut(), null_mut(), None)
+        as usize
+}
+
+/// That task ended.
+#[cfg(test)]
+pub(crate) fn it_ended(task: usize) {
+    super::registry::unregister(task as *mut super::Task);
+    drop(unsafe { Box::from_raw(task as *mut super::Task) });
 }
 
 /// The runtime's lock at `address`, of those a copy of the process may wait

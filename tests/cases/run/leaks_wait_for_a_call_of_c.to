@@ -1,0 +1,49 @@
+// The check of leaks, which every case ends with, waits for a call from a
+// thread of C that `main` did not wait for: what the call holds is let go as it
+// returns. It waited a second for the call, one for its task and one for what is
+// alive, and then said "1 object(s) leaked" of what the call here had for longer.
+
+import std.console
+import std.ffi
+import std.sync
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn usleep(microseconds: UInt32): ffi.CInt
+
+type Shared = {
+    meeting: sync.Barrier
+    name: String
+}
+
+unsafe fn holds(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let shared = ffi.fromContext[Shared](argument?)
+    _ = shared.meeting.wait()
+    // Time is what is under test: longer than the three seconds there were.
+    _ = usleep(3500000)
+    // Held until here.
+    _ = shared.name.length()
+    none
+}
+
+fn main() {
+    let shared = Shared { meeting: sync.Barrier(2), name: "a thread of C" }
+    unsafe {
+        let context = ffi.context(shared)
+        let thread = ffi.allocate[UInt64](1)
+        _ = pthread_create(thread, none, holds, context)
+        _ = shared.meeting.wait()
+        ffi.freeContext[Shared](context)
+        ffi.free(thread)
+    }
+    console.println("main ends")
+}
+
+// expect-stdout: main ends
+// expect-no-schedule: exploring, a callback of C runs on a worker and not on its thread, which the case is about
+// expect-no-replay: a recorded run, too, runs a callback of C on a worker and not on its thread

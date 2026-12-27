@@ -105,14 +105,9 @@ fn waits_unknown(error: std::io::Error) {
 /// Calls from threads of C that have not returned.
 pub(super) static FOREIGN_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-/// Waits, up to a second, for the calls from threads of C still running:
-/// what they hold is not leaked when the program ends before them.
-pub fn wait_foreign_calls() {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    while (FOREIGN_CALLS.load(Ordering::SeqCst) > 0 || calls_on_their_stacks()) && std::time::Instant::now() < deadline
-    {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+/// Whether a call from a thread of C still runs.
+pub(crate) fn foreign_calls() -> bool {
+    FOREIGN_CALLS.load(Ordering::SeqCst) > 0 || calls_on_their_stacks()
 }
 
 /// Whether a call of C's runs on its thread, which each counts for itself:
@@ -201,15 +196,6 @@ impl Kept {
         {
             self.own_stack.set(bounds);
         }
-    }
-}
-
-/// Waits, up to a second, until every task is freed: a detached task that
-/// `main`'s end cancelled is done before its thread lets go of what it held.
-pub fn wait_tasks_freed() {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    while live_tasks() > 0 && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 

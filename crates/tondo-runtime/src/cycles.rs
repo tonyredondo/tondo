@@ -672,9 +672,10 @@ fn count_and_free(resumed: fn()) -> Option<(usize, Vec<usize>)> {
 }
 
 /// Collects until no garbage cycle remains, for the leak check at exit;
-/// gives up after a while if the workers never stop.
-pub(crate) fn collect_all() {
-    until_none(collect);
+/// gives up after a while if the workers never stop, and says whether none
+/// remained.
+pub(crate) fn collect_all() -> bool {
+    until_none(collect)
 }
 
 /// Collects in the running task, as `main` ends, once or with `all` until no
@@ -689,10 +690,10 @@ pub(crate) fn collect_here(all: bool) {
     super::tasks::go_on_here();
 }
 
-fn until_none(collect: impl Fn() -> Option<usize>) {
+fn until_none(collect: impl Fn() -> Option<usize>) -> bool {
     for _ in 0..200 {
         match collect() {
-            Some(0) => return,
+            Some(0) => return true,
             Some(_) => {}
             None => {
                 // Whether the world stopped in time is of each run.
@@ -701,6 +702,7 @@ fn until_none(collect: impl Fn() -> Option<usize>) {
             }
         }
     }
+    false
 }
 
 // ---------------------------------------------------------------------------

@@ -2068,13 +2068,57 @@ pub(crate) fn runtime_fault(message: &str) -> ! {
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub const LEAK_EXIT_CODE: i32 = 99;
 
+/// The objects alive once a program ended: leaked, or not known to be, as what
+/// is named was still under way and might have let go of them.
+#[derive(Debug, PartialEq)]
+pub enum Left {
+    Leaked(usize),
+    Unknown(usize, &'static str),
+}
+
+/// How long the check of leaks waits for what is under way: the cap of a hang.
+const LEAKS_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+impl std::fmt::Display for Left {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Left::Leaked(live) => write!(f, "{live} object(s) leaked"),
+            Left::Unknown(live, what) => write!(
+                f,
+                "{live} object(s) alive, and {what} still under way after {} seconds: whether they leaked is not known",
+                LEAKS_WAIT.as_secs()
+            ),
+        }
+    }
+}
+
+/// What the program left under way as it ended, which lets go of what it holds
+/// once it is over.
+fn under_way() -> Option<&'static str> {
+    match () {
+        _ if tasks::foreign_calls() => Some("a call from a thread of C"),
+        _ if tasks::live_tasks() > 0 => Some("a task"),
+        _ if io::works() => Some("work on the host"),
+        _ => None,
+    }
+}
+
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
-pub fn check_leaks() -> Option<usize> {
+pub fn check_leaks() -> Option<Left> {
     config::config().check_leaks.as_ref()?;
+    left_alive(LEAKS_WAIT)
+}
+
+fn left_alive(cap: std::time::Duration) -> Option<Left> {
     // How long these waits take is no part of a recording.
     let _outside = replay::Outside::enter();
-    tasks::wait_foreign_calls();
-    tasks::wait_tasks_freed();
+    let cap = std::time::Instant::now() + cap;
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(1));
+    // Before what they may use is let go. A detached task that `main`'s end
+    // cancelled is done before its thread lets go of what it held.
+    while (tasks::foreign_calls() || tasks::live_tasks() > 0) && std::time::Instant::now() < cap {
+        pause();
+    }
     server::end();
     http::end();
     // The contexts' initial values live as long as the program, and so do
@@ -2083,17 +2127,29 @@ pub fn check_leaks() -> Option<usize> {
     signals::end();
     terminal::end();
     io::end();
-    // Garbage cycles are not leaks: the collector frees them. A thread of
-    // the runtime may still be letting go of an object, as a read of a
-    // stream that a reply had and a client closed: it gets a second.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    // Garbage cycles are not leaks: the collector frees them. What is under way
+    // is waited for. A thread that nothing here counts, as the HTTP client's,
+    // may still be letting go of an object, as a read of a stream that a reply
+    // had and a client closed: it gets a second since anything was, and some
+    // looks, as all of the program may have stood for that second.
+    const LOOKS: u32 = 20;
+    let mut quiet = (std::time::Instant::now(), 0);
     loop {
-        cycles::collect_all();
+        // Before the collection and the count, which what ends meanwhile may miss.
+        let busy = under_way();
+        let busy = if cycles::collect_all() { busy } else { busy.or(Some("a thread that does not stop")) };
         let live = LIVE_OBJECTS.live();
-        if live == 0 || std::time::Instant::now() >= deadline {
-            return (live != 0).then_some(live);
+        let now = std::time::Instant::now();
+        match busy {
+            _ if live == 0 => return None,
+            Some(what) if now >= cap => return Some(Left::Unknown(live, what)),
+            Some(_) => quiet = (now, 0),
+            None if quiet.1 >= LOOKS && now - quiet.0 >= std::time::Duration::from_secs(1) => {
+                return Some(Left::Leaked(live));
+            }
+            None => quiet.1 += 1,
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        pause();
     }
 }
 
@@ -2103,6 +2159,30 @@ mod tests {
 
     fn owner(outer: Option<Arc<Owner>>) -> Arc<Owner> {
         Arc::new(Owner(Mutex::new(Stop { task: None, panic: None, put_off: 0, level: 0, outer, left: false })))
+    }
+
+    /// What a program left under way is waited for, however long it takes, and
+    /// what it holds is no leak; past the cap, whether it is is not known.
+    #[test]
+    fn what_is_under_way_as_a_program_ends_is_no_leak() {
+        if !crate::passes_alone("panics::tests::what_is_under_way_as_a_program_ends_is_no_leak", None) {
+            return;
+        }
+        use std::time::Duration;
+        let task = tasks::a_task_in_no_place();
+        LIVE_OBJECTS.made();
+        assert_eq!(left_alive(Duration::ZERO), Some(Left::Unknown(1, "a task")));
+        // Time is what is under test: longer than the second that a task had, and
+        // the one that what is alive had after it.
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2500));
+            LIVE_OBJECTS.gone();
+            tasks::it_ended(task);
+        });
+        assert_eq!(left_alive(LEAKS_WAIT), None);
+        ends.join().unwrap();
+        LIVE_OBJECTS.made();
+        assert_eq!(left_alive(LEAKS_WAIT), Some(Left::Leaked(1)));
     }
 
     /// A `Join` keeps the copy of a panic, and with it the `recover` that has

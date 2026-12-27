@@ -35,12 +35,24 @@ struct Pool {
     last_drained: bool,
 }
 
+impl Pool {
+    /// Whether nothing is queued nor running.
+    fn rests(&self) -> bool {
+        self.jobs.is_empty() && self.idle == self.threads && self.alone == 0
+    }
+}
+
 static POOL: Mutex<Pool> =
     Mutex::new(Pool { jobs: VecDeque::new(), idle: 0, threads: 0, starting: 0, alone: 0, last_drained: false });
 static WORK: Condvar = Condvar::new();
 /// Threads for short host work; work that may wait indefinitely, such as
 /// reading a terminal or a pipe, may always start another.
 const MOST_THREADS: usize = 64;
+
+/// Whether any work on the host is under way.
+pub(crate) fn works() -> bool {
+    HOST_WORK.load(Ordering::SeqCst) > 0 || !locked_pool().rests()
+}
 
 /// Runs a host operation on a thread of the pool while the current task
 /// waits; directly outside a task, and in a recorded run, whose calls are
@@ -410,7 +422,7 @@ pub(crate) fn drain(last: bool) {
     let (drain, mut noted, mut refused_since) = (if last { "last" } else { "first" }, false, None);
     loop {
         let mut pool = locked_pool();
-        if pool.jobs.is_empty() && pool.idle == pool.threads && pool.alone == 0 {
+        if pool.rests() {
             if last {
                 pool.last_drained = true;
             }

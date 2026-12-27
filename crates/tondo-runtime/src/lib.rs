@@ -305,8 +305,8 @@ fn end_main(mut status: i32) -> i32 {
     {
         status = failure;
     }
-    if let Some(live) = panics::check_leaks() {
-        let _ = writeln!(std::io::stderr(), "tondo runtime: {live} object(s) leaked");
+    if let Some(left) = panics::check_leaks() {
+        let _ = writeln!(std::io::stderr(), "tondo runtime: {left}");
         return panics::LEAK_EXIT_CODE;
     }
     status

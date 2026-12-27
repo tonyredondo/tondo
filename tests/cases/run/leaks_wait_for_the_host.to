@@ -1,0 +1,20 @@
+// The check of leaks, which every case ends with, waits for the work of the
+// host that a task let go of: a cut wait for a process goes on in a thread of
+// the pool, with a count of the process, until its output ends, which what the
+// shell started here keeps open after it. The check waited a second, and then
+// said "1 object(s) leaked" of the process.
+
+import std.console
+import std.process
+import std.time
+
+fn main(): !process.ProcessError {
+    // Time is what is under test: longer than the second there was.
+    let started = process.shell("sleep 2 & exec sleep 60").stdout(process.Output.Capture).start()?
+    let read = within time.milliseconds(200) { started.output() }
+    console.println("cut {read.isErr()}")
+}
+
+// expect-stdout: cut true
+// expect-no-replay: a recorded run has one worker, and runs a process's wait on it, where no deadline ends it
+// expect-no-schedule: the virtual clock of an order stands still while a task waits on the host, so no deadline passes
