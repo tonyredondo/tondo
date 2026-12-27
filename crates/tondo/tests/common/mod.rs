@@ -146,6 +146,20 @@ impl Started {
     pub fn take(mut self) -> std::process::Child {
         self.0.take().expect("a started program")
     }
+
+    /// How a program that stopped answering ended, and what it wrote to its
+    /// standard error, which the test gave a pipe: for the message of a test
+    /// that fails. One that still runs is ended here, by SIGKILL; one that
+    /// ends already keeps its own status.
+    pub fn words(&mut self) -> String {
+        let _ = self.kill();
+        let status = self.wait().unwrap();
+        let mut said = Vec::new();
+        if let Some(mut stderr) = self.stderr.take() {
+            std::io::Read::read_to_end(&mut stderr, &mut said).unwrap();
+        }
+        format!("it ended, {status}, and said {:?}", String::from_utf8_lossy(&said))
+    }
 }
 
 impl std::ops::Deref for Started {

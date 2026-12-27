@@ -19915,19 +19915,22 @@ fn a_directory_of_dumps_is_a_page_that_stays_up_to_date() {
             .args(["dump", "serve"])
             .arg(dir.join("dumps"))
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
     );
     let mut url = String::new();
     BufReader::new(server.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    assert!(url.starts_with("http://"), "the server printed {url:?}: {}", server.words());
     let address = url.trim().trim_start_matches("http://").trim_end_matches('/').to_string();
-    let get = |path: &str| {
-        let mut stream = std::net::TcpStream::connect(&address).unwrap();
-        write!(stream, "GET {path} HTTP/1.1\r\nHost: here\r\n\r\n").unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        answer
+    let mut get = |path: &str| {
+        let asked = || {
+            let mut stream = std::net::TcpStream::connect(&address)?;
+            write!(stream, "GET {path} HTTP/1.1\r\nHost: here\r\n\r\n")?;
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).map(|_| answer)
+        };
+        asked().unwrap_or_else(|error| panic!("the server did not answer {path}: {error}; {}", server.words()))
     };
     assert!(get("/").contains("0 failures in 0 dumps"));
     // A dump that comes is on the page, escaped, and opens its report.
