@@ -23186,8 +23186,10 @@ takes an empty directory that is there, whoever made it.
   gives its process to the program. A command that is killed leaves it, and the next
   one that needs a directory takes it away: each holds a lock on its own, which ends
   with its process. Where the file system has no locks, it goes a day after it was last
-  used. A file in it, `.tondo-work`, says that it is one: where the temporary directory
-  has no sticky bit, another user may give that name to a directory of the user's.
+  used. A file in it, `.tondo-work`, says that it is one, and goes last: where the
+  temporary directory has no sticky bit, another user may give that name to a directory
+  of the user's. One who does it between the look at that file and the deletion still
+  has it deleted: nothing in such a directory is safe from who may write there.
 - **One without that file is taken only when it is empty and a day old.** A command makes
   its directory, then holds it and then writes the file: at once with it, another took
   the new one for one left. One that is gone before it is held is made again, a hundred
@@ -23196,7 +23198,9 @@ takes an empty directory that is there, whoever made it.
   put a pipe there meanwhile, which would wait for ever.
 - **A server looks at its own each time**, as `tondo mcp` runs for days and what cleans
   the temporary directory may take it: gone, or no longer the user's alone, it makes
-  another. So does the editor.
+  another. So does the editor, which tells its own by what the disk showed when it was
+  made and not by its owner, as the disk of a container may show another; it tries three
+  times and then says it.
 - **A temporary directory that is not there is made**, mode 700, as before: only the
   cache is not made there.
 - **Where none can be made** it is said, with `TMPDIR` as what to set, and the command

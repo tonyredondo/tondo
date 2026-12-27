@@ -4392,6 +4392,32 @@ fn coverage_of_the_library_is_a_build_of_its_own() {
     assert!(files(true) > 1);
 }
 
+/// Where the time of a directory cannot be set, `tondo` still knows its own: one
+/// command has one, and leaves none.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_that_sets_no_times_leaves_no_directory() {
+    use std::os::unix::process::CommandExt;
+    let dir = project("coverage-times", "test signs {\n    assert(sign(5) == 1)\n}\n");
+    std::fs::write(dir.join("src/main.to"), COVERED).unwrap();
+    let temporary = dir.join("temporary");
+    std::fs::create_dir(&temporary).unwrap();
+    let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+    command.args(["test", "--coverage"]).current_dir(&dir).env("TMPDIR", &temporary);
+    unsafe { command.pre_exec(|| common::refuse_call(libc::SYS_utimensat, libc::EPERM)) };
+    let output = match command.output() {
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => {
+            eprintln!("skipped: no filter of system calls takes here: {error}");
+            return;
+        }
+        output => output.unwrap(),
+    };
+    assert!(output.status.success(), "{output:?}");
+    let there = std::fs::read_dir(&temporary).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let left: Vec<_> = there.filter(|name| name.starts_with("tondo-work-")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// Coverage: the lines, functions and ways of branches of the project's
 /// code that the tests ran, as JSON, LCOV and a summary; what no test
 /// calls counts as not run, and the tests themselves do not count.

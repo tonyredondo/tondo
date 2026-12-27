@@ -3787,9 +3787,12 @@ pub fn temporary(name: &str) -> PathBuf {
 /// Makes the directory that `work` is, in `place`, unless it is there and this user's
 /// alone: a server runs for days, and what cleans the temporary directory may take it.
 fn keep_work(work: &mut Option<PathBuf>, place: &Path) -> Result<(), String> {
-    // Each use counts for its age, by which it goes where there are no locks.
-    let used = |dir: &PathBuf| open_directory(dir).and_then(|dir| dir.set_modified(std::time::SystemTime::now()));
-    if !work.as_ref().is_some_and(|dir| crate::user_cache::alone(dir) && used(dir).is_ok()) {
+    let there = work.as_deref().filter(|dir| crate::user_cache::alone(dir));
+    if let Some(dir) = there.and_then(|dir| open_directory(dir).ok()) {
+        // Each use counts for its age, by which it goes where there are no locks; and
+        // where its time cannot be set, it is there all the same.
+        let _ = dir.set_modified(std::time::SystemTime::now());
+    } else {
         *work = None;
         *work = Some(make_work(place)?);
     }
@@ -3815,11 +3818,26 @@ fn take_work(left: &Path) {
         Err(_) => old(),
     };
     if gone && left.join(WORK_MARK).is_file() {
-        let _ = std::fs::remove_dir_all(left);
+        remove_work(left);
     } else if gone && old() {
         // With no mark, only one that is empty, as one killed before it made it; and not
         // a new one, whose process is about to hold it.
         let _ = std::fs::remove_dir(left);
+    }
+}
+
+/// Removes a directory for a while, and the mark once the rest is gone: who is killed
+/// before that leaves one that the next takes.
+fn remove_work(dir: &Path) {
+    let mut rest = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name() != WORK_MARK);
+    let gone = rest.all(|entry| {
+        let directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let removed =
+            if directory { std::fs::remove_dir_all(entry.path()) } else { std::fs::remove_file(entry.path()) };
+        removed.map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |()| true)
+    });
+    if gone {
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
@@ -3866,7 +3884,7 @@ pub struct Temporaries;
 impl Drop for Temporaries {
     fn drop(&mut self) {
         if let Some(dir) = WORK.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = std::fs::remove_dir_all(dir);
+            remove_work(&dir);
         }
     }
 }
@@ -4647,6 +4665,34 @@ mod tests {
         std::fs::remove_dir_all(&place).unwrap();
     }
 
+    /// What cleans the temporary directory may take one that is new: it is made again.
+    #[test]
+    fn a_directory_for_a_while_that_goes_as_it_is_made_is_made_again() {
+        let place = std::env::temp_dir().join(format!("tondo-works-cleaned-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        // Fewer for each than its tries, as each try that fails takes one.
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        let (over, left) = (AtomicBool::new(false), AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !over.load(SeqCst) {
+                    for (_, new) in super::directories(&place) {
+                        if left.load(SeqCst) > 0 && std::fs::remove_dir(new).is_ok() {
+                            left.fetch_sub(1, SeqCst);
+                        }
+                    }
+                }
+            });
+            let made = (0..3_000).try_for_each(|_| {
+                left.store(super::MAKES / 2, SeqCst);
+                super::make_work(&place).map(|dir| _ = std::fs::remove_dir_all(dir))
+            });
+            over.store(true, SeqCst);
+            made.unwrap();
+        });
+        let _ = std::fs::remove_dir_all(&place);
+    }
+
     /// The directory of a build is made though another process takes away that of its
     /// program, as empty, meanwhile; and where it cannot be, that is said.
     #[test]
@@ -4745,6 +4791,18 @@ mod tests {
         std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o777)).unwrap();
         let third = keep();
         assert!(third != second && crate::user_cache::alone(&third));
+        // While something of it is there, it says what it is, and the next takes it.
+        let shut = third.join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::write(shut.join("file"), "").unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o500)).unwrap();
+        super::remove_work(&third);
+        assert!(!third.exists() || third.join(super::WORK_MARK).exists());
+        if shut.exists() {
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        super::remove_work(&third);
+        assert!(!third.exists());
         std::fs::remove_dir_all(&place).unwrap();
     }
 
