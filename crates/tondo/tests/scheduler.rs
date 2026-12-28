@@ -2725,7 +2725,8 @@ fn a_dump_at_the_end_comes_after_one_in_the_run() {
 fn the_tools_hear_of_the_end_after_the_dump_under_way() {
     use std::io::Write;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-dump-first");
-    let takes = ": > began; while [ ! -e go ]; do sleep 0.05; done; : > taken";
+    // Within the cap of a hang, as nothing else ends it where the test fails.
+    let takes = ": > began; for n in $(seq 12000); do [ -e go ] && break; sleep 0.05; done; : > taken";
     let mut run = reads_a_line(&dir, takes);
     unsafe { libc::kill(run.id() as i32, libc::SIGQUIT) };
     common::until("the dump", || dir.join("began").exists().then_some(()));
