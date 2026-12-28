@@ -138,8 +138,9 @@ const PREALLOCATED: usize = 64 * 1024;
 
 /// The values a channel holds, first to last, as bytes in a ring: in the
 /// channel's own allocation when it is bounded and they fit there, as they
-/// then always do, or on the heap, where the ring grows as it needs. With
-/// the channel locked.
+/// then always do, or on the heap, where the ring grows as it needs. It has
+/// room for a whole number of them, so each is in one piece. With the
+/// channel locked.
 pub(crate) struct Ring {
     data: *mut u8,
     room: usize,
@@ -156,9 +157,9 @@ impl Ring {
         Ring { data: std::ptr::null_mut(), room: 0, start: 0, len: 0, owned: false }
     }
 
-    fn with_room(room: usize) -> Ring {
+    fn with_room(room: usize, size: usize) -> Ring {
         let mut ring = Ring::new();
-        ring.grow(room);
+        ring.grow(room, size);
         ring
     }
 
@@ -173,24 +174,23 @@ impl Ring {
         if at >= self.room { at - self.room } else { at }
     }
 
+    /// Where the value `offset` bytes after the first is.
+    fn place(&self, offset: usize) -> *mut u8 {
+        unsafe { self.data.add(self.at(offset)) }
+    }
+
     /// The byte `offset` bytes after the first.
     pub(crate) fn byte(&self, offset: usize) -> u8 {
         unsafe { *self.data.add(self.at(offset)) }
     }
 
-    /// Copies the `size` bytes `offset` bytes after the first to `out`.
+    /// Copies the value of `size` bytes that is `offset` bytes after the first
+    /// to `out`.
     pub(crate) fn read(&self, offset: usize, out: *mut u8, size: usize) {
         if size == 0 {
             return;
         }
-        let at = self.at(offset);
-        let first = size.min(self.room - at);
-        unsafe {
-            copy(self.data.add(at), out, first);
-            if first < size {
-                copy(self.data, out.add(first), size - first);
-            }
-        }
+        unsafe { copy(self.place(offset), out, size) };
     }
 
     /// Adds the `size` bytes at `value` after the last.
@@ -199,16 +199,9 @@ impl Ring {
             return;
         }
         if self.len + size > self.room {
-            self.grow(self.len + size);
+            self.grow(self.len + size, size);
         }
-        let at = self.at(self.len);
-        let first = size.min(self.room - at);
-        unsafe {
-            copy(value, self.data.add(at), first);
-            if first < size {
-                copy(value.add(first), self.data, size - first);
-            }
-        }
+        unsafe { copy(value, self.place(self.len), size) };
         self.len += size;
     }
 
@@ -222,17 +215,27 @@ impl Ring {
         self.start = if self.len == 0 { 0 } else { self.at(size) };
     }
 
-    /// Moves the bytes to a ring of its own with room for `needed`.
-    fn grow(&mut self, needed: usize) {
-        let room = needed.max(self.room * 2).max(64);
+    /// Moves the values, of `size` bytes, to a ring of its own with room for
+    /// `needed` bytes.
+    fn grow(&mut self, needed: usize, size: usize) {
+        let room = needed.max(self.room * 2).max(64).next_multiple_of(size);
         let layout = std::alloc::Layout::array::<u8>(room).unwrap();
         let data = unsafe { std::alloc::alloc(layout) };
         if data.is_null() {
             std::alloc::handle_alloc_error(layout);
         }
-        self.read(0, data, self.len);
+        self.unrolled(data);
         self.free();
         (self.data, self.room, self.start, self.owned) = (data, room, 0, true);
+    }
+
+    /// Copies its bytes to `out`, first to last.
+    fn unrolled(&self, out: *mut u8) {
+        let first = self.len.min(self.room - self.start);
+        unsafe {
+            copy(self.data.add(self.start), out, first);
+            copy(self.data, out.add(first), self.len - first);
+        }
     }
 
     fn free(&mut self) {
@@ -241,15 +244,15 @@ impl Ring {
         }
     }
 
-    /// Its bytes in a ring of its own, which may outlive the channel, and
-    /// it empty.
-    pub(crate) fn take(&mut self) -> Ring {
+    /// Its values, of `size` bytes, in a ring of its own, which may outlive the
+    /// channel, and it empty.
+    pub(crate) fn take(&mut self, size: usize) -> Ring {
         let taken = std::mem::replace(self, Ring::new());
         if taken.owned || taken.len == 0 {
             return taken;
         }
-        let mut own = Ring::with_room(taken.len);
-        taken.read(0, own.data, taken.len);
+        let mut own = Ring::with_room(taken.len, size);
+        taken.unrolled(own.data);
         own.len = taken.len;
         own
     }
@@ -314,7 +317,7 @@ pub unsafe extern "C" fn tondo_rt_channel_new(
     let buffer = if inline > 0 {
         Ring { data: unsafe { (channel as *mut u8).add(offset) }, room: inline, ..Ring::new() }
     } else if bounded != 0 && wanted > 0 {
-        Ring::with_room(PREALLOCATED)
+        Ring::with_room(PREALLOCATED / size * size, size)
     } else {
         Ring::new()
     };
@@ -365,7 +368,7 @@ pub(crate) unsafe fn clear_channel(channel: *mut u8) -> Option<Taken> {
     let c = unsafe { &mut *(channel as *mut ChannelObject) };
     let release = c.release?;
     // Releasing the values may free the channel, and the room after it.
-    let (mut buffer, count, size) = (c.buffer.take(), std::mem::take(&mut c.count), c.size);
+    let (mut buffer, count, size) = (c.buffer.take(c.size), std::mem::take(&mut c.count), c.size);
     Some(Box::new(move || {
         let mut value = vec![0u64; size.div_ceil(8).max(1)];
         for _ in 0..count {
@@ -1208,29 +1211,37 @@ pub(super) unsafe fn try_case(case: &mut Case, gave: &mut Gave) -> Option<Option
 mod tests {
     use super::{Few, Queue, Ring, Waiter};
 
-    /// A ring in room of another's keeps its values in order as they wrap
-    /// around it, also split at its end, and moves them to room of its own
-    /// when it grows past it, as it is wrapped, or is taken; values of no
-    /// bytes take none.
+    /// A ring in room of another's keeps its values in order as they go around it,
+    /// and moves them to room of its own when it grows past it, as its first is in the
+    /// middle, or is taken; each value is in one piece all the while, also of a size
+    /// that no power of two is a multiple of; values of no bytes take none.
     #[test]
     fn a_ring_keeps_its_values_in_order() {
+        type Value = [u32; 6];
         fn push(ring: &mut Ring, next: &mut u32) {
-            ring.push(next.to_le_bytes().as_ptr(), 4);
+            ring.push([*next; 6].as_ptr().cast(), 24);
             *next += 1;
         }
         fn pop(ring: &mut Ring, first: &mut u32) {
-            let mut out = [0u8; 4];
-            ring.pop(out.as_mut_ptr(), 4);
-            assert_eq!(u32::from_le_bytes(out), *first);
+            let mut out: Value = [0; 6];
+            ring.pop(out.as_mut_ptr().cast(), 24);
+            assert_eq!(out, [*first; 6]);
             *first += 1;
+        }
+        fn whole(ring: &Ring, values: std::ops::Range<u32>) {
+            assert_eq!(ring.len(), values.len() * 24);
+            for (n, value) in values.enumerate() {
+                assert_eq!(unsafe { *(ring.place(n * 24) as *const Value) }, [value; 6]);
+            }
         }
         let (mut next, mut first) = (0u32, 0u32);
         for take in [false, true] {
-            let mut room = [0u8; 10];
-            let mut ring = Ring { data: room.as_mut_ptr(), room: room.len(), ..Ring::new() };
+            let mut room = [0u32; 12];
+            let mut ring = Ring { data: room.as_mut_ptr().cast(), room: 48, ..Ring::new() };
             push(&mut ring, &mut next);
             for _ in 0..7 {
                 push(&mut ring, &mut next);
+                whole(&ring, first..next);
                 pop(&mut ring, &mut first);
             }
             ring.push([].as_ptr(), 0);
@@ -1238,7 +1249,7 @@ mod tests {
             let mut ring = match take {
                 false => ring,
                 true => {
-                    let taken = ring.take();
+                    let taken = ring.take(24);
                     assert!(ring.len() == 0 && !ring.owned);
                     taken
                 }
@@ -1247,16 +1258,25 @@ mod tests {
             for _ in 0..4 {
                 push(&mut ring, &mut next);
             }
-            assert!(ring.owned && ring.len() == 20);
-            let mut second = [0u8; 4];
-            ring.read(4, second.as_mut_ptr(), 4);
-            assert_eq!(u32::from_le_bytes(second), first + 1);
-            assert_eq!(ring.byte(4) as u32, first + 1);
+            assert!(ring.owned);
+            for _ in 0..9 {
+                push(&mut ring, &mut next);
+                whole(&ring, first..next);
+                pop(&mut ring, &mut first);
+            }
+            assert_eq!(ring.byte(24) as u32, first + 1);
             while ring.len() > 0 {
                 pop(&mut ring, &mut first);
             }
         }
-        assert_eq!(first, next);
+        // The first room of a ring of its own, which was of 64 bytes, and the next ones.
+        let mut ring = Ring::new();
+        for _ in 0..9 {
+            push(&mut ring, &mut next);
+            push(&mut ring, &mut next);
+            pop(&mut ring, &mut first);
+            whole(&ring, first..next);
+        }
     }
 
     /// The waiters of a queue leave it first to last, and one taken out
