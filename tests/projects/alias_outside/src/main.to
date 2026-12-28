@@ -1,0 +1,161 @@
+// The compiler writes `Encode`, `Decode` and `Reflect` through the aliases of
+// other modules and of the other files of its own, as through those beside
+// the type.
+import aliases.deep
+import aliases.other
+import scales
+import std.console
+import std.graphql
+import std.io
+import std.json
+import std.mcp
+import std.reflect
+import std.validate
+
+/// Not what `other.Weight` names.
+pub type Weight = {
+    tons: String
+}
+
+/// Not decoded, as it holds a set.
+pub type Kept = {
+    @validate.Max(3)
+    whole: other.Whole
+    @validate.Max(3)
+    small: other.Small
+    @validate.Max(3)
+    count: other.Count
+    @validate.Max(3)
+    near: Near
+    @validate.Max(3)
+    far: Far
+    @validate.Length(max: 1)
+    many: other.Many
+    held: other.Held
+    again: other.Again
+    theirs: other.Weight
+    ours: Weight
+    shown: deep.Shown
+    scales: scales.Scales
+    set: Set[Int]
+}
+
+pub type Sent = {
+    whole: other.Whole
+    small: other.Small
+    many: other.Many
+    held: other.Held
+    far: Far
+    theirs: other.Weight
+    ours: Weight
+    shown: deep.Shown
+    scales: scales.Scales
+}
+
+pub type Ask = {
+    whole: other.Whole
+    held: other.Held
+}
+
+pub type Desk = {}
+
+pub fn Desk.twice(self, whole: other.Whole): other.Whole {
+    whole * 2
+}
+
+pub fn Desk.held(self, grams: Far): other.Held {
+    deep.Weight { grams }
+}
+
+pub fn Desk.ask(self, ask: Ask): Int {
+    ask.whole + ask.held.grams
+}
+
+fn main(): !mcp.McpError {
+    let weight = deep.Weight { grams: 1 }
+    let kept = Kept {
+        whole: 4
+        small: 5i8
+        count: 6
+        near: 7
+        far: 8
+        many: [1, 2]
+        held: weight
+        again: weight
+        theirs: weight
+        ours: Weight { tons: "two" }
+        shown: deep.Shown { n: 9 }
+        scales: [scales.Scale { limit: 2 }]
+        set: [1].toSet()
+    }
+    match validate.check(kept) {
+        ok(_) => console.println("valid")
+        err(invalid) => console.println("{invalid}")
+    }
+    for field in reflect.typeInfo[Kept]().fields() {
+        console.println(
+            "{field.name()}: {field.typeInfo().kind()} {field.typeInfo().qualifiedName()}",
+        )
+    }
+    console.println("{reflect.valueOf(kept)}")
+
+    let sent =
+        json.encode(
+            Sent {
+                whole: 1
+                small: none
+                many: [2]
+                held: weight
+                far: 3
+                theirs: weight
+                ours: Weight { tons: "four" }
+                shown: deep.Shown { n: 5 }
+                scales: [scales.Scale { limit: 2 }]
+            },
+        ) ??
+            ""
+    console.println(sent)
+    let read: Sent ! json.JsonError = json.decode(sent)
+    console.println("{read}")
+
+    console.println("{reflect.typeInfo[Desk]().methods().map(method => method.name())}")
+    let schema = graphql.schema(Desk {})
+    console.println("{schema.execute("{{ twice(whole: 2) }}")}")
+    console.println("{schema.execute("{{ held(grams: 3) {{ grams }} }}")}")
+    console.println("{schema.execute("{{ ask(ask: {{whole: 4, held: {{grams: 1}}}}) }}")}")
+
+    let output = console.stdout()
+    let protocol = io.Buffer()
+    console.setOutput(protocol.writer())
+    console.setInput(
+        io.reader(
+            r"""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ask","arguments":{"whole":4,"held":{"grams":1}}}}""",
+        ),
+    )
+    mcp.serve(Desk {}, name: "desk")?
+    console.setOutput(output)
+    console.println((protocol.text() ?? "").trim())
+}
+
+// expect-stdout: whole: must be at most 3; small: must be at most 3; count: must be at most 3; near: must be at most 3; far: must be at most 3; many: must have at most 1 element
+// expect-stdout: whole: Primitive(Int) Int
+// expect-stdout: small: Applied(Option) Int8?
+// expect-stdout: count: Primitive(Int) Int
+// expect-stdout: near: Primitive(Int) Int
+// expect-stdout: far: Primitive(Int) Int
+// expect-stdout: many: Applied(Array) Array[Int]
+// expect-stdout: held: Record deep.Weight
+// expect-stdout: again: Applied(Option) deep.Weight?
+// expect-stdout: theirs: Record deep.Weight
+// expect-stdout: ours: Record Weight
+// expect-stdout: shown: Record deep.Kept
+// expect-stdout: scales: Applied(Array) Array[scales.internal.hidden.Scale]
+// expect-stdout: set: Applied(Set) Set[Int]
+// expect-stdout: Kept { whole: 4, small: some(5), count: 6, near: 7, far: 8, many: [1, 2], held: Weight { grams: 1 }, again: some(Weight { grams: 1 }), theirs: Weight { grams: 1 }, ours: Weight { tons: "two" }, shown: Kept { n: 9 }, scales: [Scale { limit: 2 }], set: Set[1] }
+// expect-stdout: {"whole":1,"small":null,"many":[2],"held":{"grams":1},"far":3,"theirs":{"grams":1},"ours":{"tons":"four"},"shown":{"n":5},"scales":[{"limit":2}]}
+// expect-stdout: ok(Sent { whole: 1, small: none, many: [2], held: Weight { grams: 1 }, far: 3, theirs: Weight { grams: 1 }, ours: Weight { tons: four }, shown: Kept { n: 5 }, scales: [Scale { limit: 2 }] })
+// expect-stdout: [twice, held, ask]
+// expect-stdout: {"data":{"twice":4}}
+// expect-stdout: {"data":{"held":{"grams":3}}}
+// expect-stdout: {"data":{"ask":5}}
+// expect-stdout: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"5"}],"structuredContent":{"result":5},"isError":false}}

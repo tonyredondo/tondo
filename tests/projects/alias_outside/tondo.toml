@@ -1,0 +1,6 @@
+[package]
+name = "aliases"
+version = "1.0.0"
+
+[dependencies]
+scales = { path = "libs/scales" }

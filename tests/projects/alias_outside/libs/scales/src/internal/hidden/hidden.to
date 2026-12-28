@@ -1,0 +1,4 @@
+/// No other package may import this module.
+pub type Scale = {
+    limit: Int
+}

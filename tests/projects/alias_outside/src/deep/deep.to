@@ -1,0 +1,13 @@
+/// Its fields are asked too.
+pub type Weight = {
+    grams: Int
+}
+
+type Kept = {
+    n: Int
+}
+
+pub alias Count = Int
+
+/// The type is this module's alone: only its alias names it outside.
+pub alias Shown = Kept

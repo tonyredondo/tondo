@@ -1,0 +1,5 @@
+import scales.internal.hidden
+
+pub alias Scale = hidden.Scale
+
+pub alias Scales = Array[Scale]

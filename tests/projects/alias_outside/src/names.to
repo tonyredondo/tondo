@@ -1,0 +1,6 @@
+// Names of the module of `main`, in another file of it.
+import aliases.other
+
+alias Near = Int
+
+alias Far = other.Count

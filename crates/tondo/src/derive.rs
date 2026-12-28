@@ -207,9 +207,8 @@ fn blocked(code: String) -> String {
 /// name a function that asks more, or a method.
 pub(crate) const COPIED: &str = "(copy)";
 
-/// What a written type is, through the aliases that `alias` knows: the one that
-/// what looks at how a type is written has to look at. Any other alias is left
-/// where it is, as is one that comes back to itself, which the checker refuses.
+/// What a written type is, through the aliases that `alias` knows, those of a
+/// module: another's is left where it is, as is one that comes back to itself.
 fn meant<'t>(
     alias: impl Fn(&str) -> Option<&'t ast::TypeExpr>,
     generics: &[String],
@@ -228,13 +227,78 @@ fn meant<'t>(
     meant
 }
 
-/// The aliases of a file, by name.
-fn aliases<'t>(file: &'t ast::Module) -> impl Fn(&str) -> Option<&'t ast::TypeExpr> {
-    move |name| {
-        file.items.iter().find_map(|item| match item {
-            ast::Item::Alias(a) if a.name.name == name => Some(&a.target),
-            _ => None,
-        })
+/// The modules of a program, for what a type is through the aliases that lead
+/// to it, in any file of its module or of one that it imports.
+struct Names<'a> {
+    modules: &'a [ModuleSource],
+    places: Places<'a>,
+}
+
+/// A type as a file writes it, whose names are those of the file and the type
+/// parameters in scope there.
+#[derive(Clone, Copy)]
+struct Typed<'a> {
+    ty: &'a ast::TypeExpr,
+    module: usize,
+    file: &'a ast::Module,
+    generics: &'a [String],
+}
+
+impl<'a> Typed<'a> {
+    fn optional(self) -> Option<Self> {
+        optional(self.ty).map(|ty| Typed { ty, ..self })
+    }
+
+    fn single(self) -> Option<&'a str> {
+        single(self.ty)
+    }
+}
+
+impl<'a> Names<'a> {
+    /// The module that a file of `module` imports as `alias`, with its path.
+    fn import(&self, module: usize, file: &'a ast::Module, alias: &str) -> Option<(Vec<&'a str>, Option<usize>)> {
+        let import = file.imports.iter().find(|i| i.alias.as_ref().unwrap_or(i.path.last().unwrap()).name == alias)?;
+        let path: Vec<&str> = import.path.iter().map(|i| i.name.as_str()).collect();
+        let target = self.places.imported(module, &path);
+        Some((path, target))
+    }
+
+    /// The alias that a type names, and what it stands for where it is
+    /// declared. One of the library is left where it is, as is what the
+    /// program may not name.
+    fn alias(&self, written: Typed<'a>) -> Option<(&'a ast::AliasDecl, Typed<'a>)> {
+        let ast::TypeKind::Path { segments, args } = &written.ty.kind else { return None };
+        let (module, name) = match &segments[..] {
+            [name] if !written.generics.contains(&name.name) => (written.module, name),
+            [module, name] => match self.import(written.module, written.file, &module.name)? {
+                (path, Some(target)) if path[0] != "std" => (target, name),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let named = |file: &'a ast::Module| {
+            file.items.iter().find_map(|item| match item {
+                ast::Item::Alias(a) if a.name.name == name.name && (a.public || module == written.module) => Some(a),
+                _ => None,
+            })
+        };
+        let (file, alias) =
+            self.modules[module].files.iter().find_map(|(file, _)| named(file).map(|alias| (file, alias)))?;
+        args.is_empty().then_some((alias, Typed { ty: &alias.target, module, file, generics: &[] }))
+    }
+
+    /// What a written type is, through its aliases: the one that what looks at
+    /// how a type is written has to look at. One that comes back to itself,
+    /// which the checker refuses, is left where it does.
+    fn meant(&self, written: Typed<'a>) -> Typed<'a> {
+        let (mut meant, mut through) = (written, Vec::new());
+        while let Some((alias, target)) = self.alias(meant)
+            && !through.contains(&alias.span)
+        {
+            through.push(alias.span);
+            meant = target;
+        }
+        meant
     }
 }
 
@@ -393,7 +457,7 @@ fn derive_kind(
             }
         }
     }
-    let places = Places::new(modules, packages);
+    let names = Names { modules, places: Places::new(modules, packages) };
     let find = |module: usize, name: &str| declared.iter().position(|d| d.module == module && d.name == name);
     // Which types qualify: all their parts do, computed as a greatest fixed
     // point so that recursive types qualify.
@@ -406,15 +470,13 @@ fn derive_kind(
             }
             let d = &declared[index];
             let file = &modules[d.module].files[d.file].0;
-            let context = Context { kind, module: d.module, file, generics: &d.generics, places: &places };
+            let context = Context { kind, module: d.module, file, generics: &d.generics, names: &names };
             let ok = parts(file, &d.name)
                 .iter()
                 .all(|ty| context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| qualifies[i])))
                 && (kind != Kind::Serialization
                     || fields(file, &d.name).iter().all(|f| {
-                        !ignored(f)
-                            || f.default.is_some()
-                            || optional(meant(aliases(file), &d.generics, &f.ty)).is_some()
+                        !ignored(f) || f.default.is_some() || names.meant(context.typed(&f.ty)).optional().is_some()
                     }));
             if !ok {
                 qualifies[index] = false;
@@ -449,23 +511,27 @@ fn derive_kind(
         .map(|d| match kind {
             Kind::Serialization => (Vec::new(), Vec::new()),
             Kind::Reflect => {
-                let allowed = |file: &ast::Module, ty: &ast::TypeExpr, of: &[bool]| {
-                    let context = Context { kind, module: d.module, file, generics: &d.generics, places: &places };
-                    context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| of[i]))
+                let allowed = |ty: Typed, of: &[bool]| {
+                    let context =
+                        Context { kind, module: ty.module, file: ty.file, generics: ty.generics, names: &names };
+                    context.allowed(ty.ty, &|m, n| find(m, n).is_some_and(|i| of[i]))
                 };
                 // Its arguments are built from values, and its result shown.
-                let built = |file: &ast::Module, ty: &ast::TypeExpr| allowed(file, ty, &complete);
-                let shown = |file: &ast::Module, ty: &ast::TypeExpr| allowed(file, ty, &qualifies);
-                let sure = |file: &ast::Module, ty: &ast::TypeExpr| allowed(file, ty, &sure);
-                callable(&modules[d.module], &d.name, &built, &shown, &sure, sources)
+                let built = |ty: Typed| allowed(ty, &complete);
+                let shown = |ty: Typed| allowed(ty, &qualifies);
+                let sure = |ty: Typed| allowed(ty, &sure);
+                callable(d, &names, &built, &shown, &sure, sources)
             }
         })
         .collect();
     let module_name = kind.module();
     let fallback = format!("__{module_name}");
-    for (module_index, module) in modules.iter_mut().enumerate() {
-        for (file_index, (file, _)) in module.files.iter_mut().enumerate() {
-            let mut text = String::new();
+    // The code of every file is made before any is added, as what a name is
+    // may be in any of them.
+    let mut texts: Vec<Vec<String>> = modules.iter().map(|m| vec![String::new(); m.files.len()]).collect();
+    for (module_index, module) in modules.iter().enumerate() {
+        for (file_index, (file, _)) in module.files.iter().enumerate() {
+            let text = &mut texts[module_index][file_index];
             let alias = alias_of(file, module_name).unwrap_or_else(|| fallback.clone());
             for (index, d) in declared.iter().enumerate() {
                 if d.module != module_index || d.file != file_index || !qualifies[index] {
@@ -482,32 +548,22 @@ fn derive_kind(
                 let displayed = implemented("Display");
                 let validate = alias_of(file, "validate");
                 let ruled = implemented("std.validate.Rules");
-                let shared: &ast::Module = file;
+                let context = Context { kind, module: d.module, file, generics: &d.generics, names: &names };
                 let opaque = |ty: &ast::TypeExpr| {
-                    let context =
-                        Context { kind, module: d.module, file: shared, generics: &d.generics, places: &places };
                     kind == Kind::Reflect && !context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| qualifies[i]))
                 };
                 let copies = |ty: &ast::TypeExpr| {
-                    let context =
-                        Context { kind, module: d.module, file: shared, generics: &d.generics, places: &places };
                     crosses(ty) || context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| sure[i]))
                 };
                 let reflects = |ty: &ast::TypeExpr| {
                     let ast::TypeKind::Path { segments, args } = &ty.kind else { return false };
-                    let context =
-                        Context { kind, module: d.module, file: shared, generics: &d.generics, places: &places };
                     // Neither a type of the library nor an alias finds one.
                     let found = std::cell::Cell::new(false);
                     let whole = context.allowed(ty, &|m, n| {
                         found.set(find(m, n).is_some());
                         found.get()
                     });
-                    let alias = segments.len() == 1
-                        && shared
-                            .items
-                            .iter()
-                            .any(|i| matches!(i, ast::Item::Alias(a) if a.name.name == segments[0].name));
+                    let alias = names.alias(context.typed(ty)).is_some();
                     whole && found.get() && args.is_empty() && !alias
                         || segments.len() == 1 && args.is_empty() && d.generics.contains(&segments[0].name)
                 };
@@ -516,7 +572,8 @@ fn derive_kind(
                     noted,
                     sources,
                     declared: d,
-                    file: shared,
+                    file,
+                    names: &names,
                     displayed,
                     validate,
                     ruled,
@@ -538,6 +595,10 @@ fn derive_kind(
                     });
                 }
             }
+        }
+    }
+    for (module, texts) in modules.iter_mut().zip(texts) {
+        for ((file, _), text) in module.files.iter_mut().zip(texts) {
             if text.is_empty() {
                 continue;
             }
@@ -598,18 +659,19 @@ fn derive_kind(
 /// with where it is and why. Of a type that is not `sure`, the checker says
 /// whether it has what this asks: its method is in both, with no reason.
 fn callable(
-    module: &ModuleSource,
-    name: &str,
-    built: &dyn Fn(&ast::Module, &ast::TypeExpr) -> bool,
-    shown: &dyn Fn(&ast::Module, &ast::TypeExpr) -> bool,
-    sure: &dyn Fn(&ast::Module, &ast::TypeExpr) -> bool,
+    declared: &Declared,
+    names: &Names,
+    built: &dyn Fn(Typed) -> bool,
+    shown: &dyn Fn(Typed) -> bool,
+    sure: &dyn Fn(Typed) -> bool,
     sources: &SourceMap,
 ) -> (Vec<Method>, Vec<ast::Unreflected>) {
     let (mut found, mut skipped) = (Vec::new(), Vec::new());
-    for (file, _) in &module.files {
+    for (file, _) in &names.modules[declared.module].files {
+        let typed = |ty| Typed { ty, module: declared.module, file, generics: &declared.generics };
         for item in &file.items {
             let ast::Item::Fn(f) = item else { continue };
-            if !f.public || f.owner.as_ref().is_none_or(|o| o.name != name) {
+            if !f.public || f.owner.as_ref().is_none_or(|o| o.name != declared.name) {
                 continue;
             }
             // A function of the type without a receiver is no method.
@@ -622,7 +684,7 @@ fn callable(
             } else if let Some(p) = params.iter().find(|p| p.mode != ast::Mode::Value) {
                 Some(format!("its parameter `{}` is a loan, and reflection passes values", p.name.name))
             } else if let Some((p, ty)) =
-                params.iter().find_map(|p| Some((p, p.ty.as_ref()?)).filter(|(_, ty)| !built(file, ty)))
+                params.iter().find_map(|p| Some((p, p.ty.as_ref()?)).filter(|(_, ty)| !built(typed(ty))))
             {
                 Some(format!(
                     "its parameter `{}` is `{}`, which reflection cannot build from a value: a type without `Reflect`, or one that holds such a part",
@@ -632,10 +694,10 @@ fn callable(
             } else {
                 f.result
                     .as_ref()
-                    .filter(|r| !shown(file, r))
+                    .filter(|r| !shown(typed(r)))
                     .map(|r| format!("its result is `{}`, which has no `Reflect`", text(r)))
             };
-            let known = params.iter().filter_map(|p| p.ty.as_ref()).chain(&f.result).all(|ty| sure(file, ty));
+            let known = params.iter().filter_map(|p| p.ty.as_ref()).chain(&f.result).all(|ty| sure(typed(ty)));
             if why.is_some() || !known {
                 skipped.push((f.name.name.clone(), f.name.span, why.clone()));
             }
@@ -646,13 +708,11 @@ fn callable(
             {
                 let variadic = params.last().is_some_and(|p| p.variadic);
                 let fixed = &params[..params.len() - usize::from(variadic)];
-                let reflected = alias_of(file, "reflect");
-                let value = |ty: &ast::TypeExpr| match &meant(aliases(file), &[], ty).kind {
-                    ast::TypeKind::Path { segments, args } => {
-                        args.is_empty()
-                            && matches!(segments.as_slice(), [m, v] if Some(&m.name) == reflected.as_ref() && v.name == "Value")
-                    }
-                    _ => false,
+                let value = |ty| {
+                    let meant = names.meant(typed(ty));
+                    let reflected = alias_of(meant.file, "reflect");
+                    matches!(&meant.ty.kind, ast::TypeKind::Path { segments, args } if args.is_empty()
+                        && matches!(&segments[..], [m, v] if Some(&m.name) == reflected.as_ref() && v.name == "Value"))
                 };
                 found.push(Method {
                     name: f.name.name.clone(),
@@ -660,8 +720,8 @@ fn callable(
                     params: params.iter().filter_map(|p| p.ty.as_ref()).map(text).collect(),
                     result: f.result.as_ref().map_or_else(|| "Unit".to_string(), text),
                     crosses: f.result.as_ref().is_none_or(crosses),
-                    copies: f.result.as_ref().is_none_or(|ty| crosses(ty) || sure(file, ty)),
-                    built: params.iter().filter_map(|p| p.ty.as_ref()).all(|ty| sure(file, ty)),
+                    copies: f.result.as_ref().is_none_or(|ty| crosses(ty) || sure(typed(ty))),
+                    built: params.iter().filter_map(|p| p.ty.as_ref()).all(|ty| sure(typed(ty))),
                     names: params.iter().map(|p| p.name.name.clone()).collect(),
                     required: fixed.iter().rposition(|p| p.default.is_none()).map_or(0, |i| i + 1),
                     variadic,
@@ -765,22 +825,37 @@ struct Context<'a> {
     module: usize,
     file: &'a ast::Module,
     generics: &'a [String],
-    places: &'a Places<'a>,
+    names: &'a Names<'a>,
 }
 
-impl Context<'_> {
+impl<'a> Context<'a> {
+    fn typed(&self, ty: &'a ast::TypeExpr) -> Typed<'a> {
+        Typed { ty, module: self.module, file: self.file, generics: self.generics }
+    }
+
     /// Whether values of the type have the implementations, given which
     /// declarations of the program do.
-    fn allowed(&self, ty: &ast::TypeExpr, declared: &dyn Fn(usize, &str) -> bool) -> bool {
+    fn allowed(&self, ty: &'a ast::TypeExpr, declared: &dyn Fn(usize, &str) -> bool) -> bool {
         self.allowed_in(ty, declared, &[])
     }
 
     /// The same of a type found within the aliases `through`. One that comes
     /// back to these has no end, and no implementation: the checker refuses
     /// it (`E1106`).
-    fn allowed_in(&self, ty: &ast::TypeExpr, declared: &dyn Fn(usize, &str) -> bool, through: &[&str]) -> bool {
-        let one = |ty: &ast::TypeExpr| self.allowed_in(ty, declared, through);
-        let each = |types: &[ast::TypeExpr]| types.iter().all(one);
+    fn allowed_in(
+        &self,
+        ty: &'a ast::TypeExpr,
+        declared: &dyn Fn(usize, &str) -> bool,
+        through: &[crate::source::Span],
+    ) -> bool {
+        // It goes on with the names of where it is declared.
+        if let Some((alias, target)) = self.names.alias(self.typed(ty)) {
+            let context = Context { module: target.module, file: target.file, generics: target.generics, ..*self };
+            return !through.contains(&alias.span)
+                && context.allowed_in(target.ty, declared, &[through, &[alias.span]].concat());
+        }
+        let one = |ty: &'a ast::TypeExpr| self.allowed_in(ty, declared, through);
+        let each = |types: &'a [ast::TypeExpr]| types.iter().all(one);
         match &ty.kind {
             ast::TypeKind::Optional(inner) => one(inner),
             // A tuple is a list, and a union the member it holds (14.6).
@@ -796,31 +871,16 @@ impl Context<'_> {
                     ([name], []) if self.generics.iter().any(|g| g == name) => true,
                     (["Map"], [key, _])
                         if self.kind == Kind::Serialization
-                            && single(meant(aliases(self.file), self.generics, key)) != Some("String") =>
+                            && self.names.meant(self.typed(key)).single() != Some("String") =>
                     {
                         false
                     }
                     ([name], args) if let Some(builtin) = self.kind.builtin(name, args) => builtin && each(args),
-                    ([name], args) => {
-                        if let Some(alias) = self.file.items.iter().find_map(|i| match i {
-                            ast::Item::Alias(a) if a.name.name == *name => Some(a),
-                            _ => None,
-                        }) {
-                            let through = [through, &[*name]].concat();
-                            return args.is_empty()
-                                && !through[..through.len() - 1].contains(name)
-                                && self.allowed_in(&alias.target, declared, &through);
-                        }
-                        declared(self.module, name) && each(args)
-                    }
+                    ([name], args) => declared(self.module, name) && each(args),
                     ([module, name], args) => {
-                        let import = self
-                            .file
-                            .imports
-                            .iter()
-                            .find(|i| i.alias.as_ref().unwrap_or(i.path.last().unwrap()).name == *module);
-                        let Some(import) = import else { return false };
-                        let path: Vec<&str> = import.path.iter().map(|i| i.name.as_str()).collect();
+                        let Some((path, target)) = self.names.import(self.module, self.file, module) else {
+                            return false;
+                        };
                         if let ["std", standard] = path.as_slice() {
                             // Reflection carries what `std.sync` shares as it is,
                             // and the collections of `std.model` as their items.
@@ -828,10 +888,7 @@ impl Context<'_> {
                             let holds = *standard == "model" && each(args);
                             return (args.is_empty() || opaque || holds) && self.kind.standard(standard, name);
                         }
-                        match self.places.imported(self.module, &path) {
-                            Some(target) => declared(target, name) && each(args),
-                            None => false,
-                        }
+                        target.is_some_and(|target| declared(target, name)) && each(args)
                     }
                     _ => false,
                 }
@@ -911,6 +968,7 @@ struct Generator<'a> {
     declared: &'a Declared,
     /// The type's file.
     file: &'a ast::Module,
+    names: &'a Names<'a>,
     /// Whether reflection carries a part of this type as it is, as it has
     /// no `Reflect`.
     opaque: &'a dyn Fn(&ast::TypeExpr) -> bool,
@@ -1270,7 +1328,7 @@ impl Generator<'_> {
             format!(
                 "match __field_{name} {{\n{indent}    some(__value) => __value\n{indent}    none => {default}\n{indent}}}"
             )
-        } else if single(self.meant(&field.ty)) == Some("Array") {
+        } else if self.meant(&field.ty).single() == Some("Array") {
             // A format may write an empty one as nothing.
             format!(
                 "match __field_{name} {{\n{indent}    some(__value) => __value\n{indent}    none => __input.missingList({})?\n{indent}}}",
@@ -1282,12 +1340,27 @@ impl Generator<'_> {
     }
 
     /// What a type written in the type's file is.
-    fn meant<'t>(&'t self, ty: &'t ast::TypeExpr) -> &'t ast::TypeExpr {
-        meant(aliases(self.file), &self.declared.generics, ty)
+    fn meant<'t>(&'t self, ty: &'t ast::TypeExpr) -> Typed<'t> {
+        let Declared { module, generics, .. } = self.declared;
+        self.names.meant(Typed { ty, module: *module, file: self.file, generics })
+    }
+
+    /// What a field holds, of an option what is in it, and its type as the
+    /// file of the declaration may write it: none where the option is an alias
+    /// of another file, whose names this one may not have, for what is no
+    /// number of the language.
+    fn held<'t>(&'t self, field: &'t ast::FieldDecl) -> (Typed<'t>, Option<String>) {
+        let ty = self.meant(&field.ty);
+        let Some(held) = ty.optional() else { return (ty, Some(self.text(&field.ty))) };
+        let name = match std::ptr::eq(held.file, self.file) {
+            true => Some(self.text(held.ty)),
+            false => self.names.meant(held).single().filter(|_| self.has_order(held)).map(str::to_string),
+        };
+        (held, name)
     }
 
     fn optional(&self, field: &ast::FieldDecl) -> bool {
-        optional(self.meant(&field.ty)).is_some()
+        self.meant(&field.ty).optional().is_some()
     }
 
     /// The checks of the rules of `std.validate` on the fields of a record or
@@ -1305,10 +1378,9 @@ impl Generator<'_> {
         let Some(validate) = &self.validate else { return String::new() };
         let mut out = String::new();
         for field in fields {
-            let ty = self.meant(&field.ty);
-            let held = optional(ty);
-            let optional = held.is_some();
-            let inner = single(self.meant(held.unwrap_or(ty))).unwrap_or_default();
+            let (held, held_name) = self.held(field);
+            let optional = self.optional(field);
+            let inner = self.names.meant(held).single().unwrap_or_default();
             let path = literal(&wire(field));
             let value = if optional { "__v".to_string() } else { format!("{place}{}", field.name.name) };
             let text = inner == "String";
@@ -1327,12 +1399,11 @@ impl Generator<'_> {
                 let source = |arg: &ast::Arg| self.sources.slice(arg.value.span).to_string();
                 let check = match name.name.as_str() {
                     "Min" | "Max" if !decoded => {
-                        let held = held.unwrap_or(ty);
+                        let Some(ty) = &held_name else { continue };
                         let Some(check) = self.compared(held, rule, &path, &value) else { continue };
                         if self.has_order(held) {
                             check
                         } else {
-                            let ty = self.text(held);
                             let held = |code: &str| format!("__callable[{ty}](__rules.bounded, {code})");
                             format!("(match true {{ _ if {} => {}, _ => none }})", held("true"), held(&check))
                         }
@@ -1380,15 +1451,13 @@ impl Generator<'_> {
     /// which is not each integer. As it was where the type has no order, or
     /// the bound is no value of it: `validate.check` compares as `Float` there.
     fn bounded(&self, field: &ast::FieldDecl, described: String) -> String {
-        let ty = self.meant(&field.ty);
-        let held = optional(ty).unwrap_or(ty);
-        if (self.opaque)(held) {
+        let (held, Some(ty)) = self.held(field) else { return described };
+        if (self.opaque)(&field.ty) {
             return described;
         }
         let bounds = field.uses.iter().filter(|rule| self.bound(rule).is_some());
         let checks: Option<Vec<String>> = bounds.map(|rule| self.compared(held, rule, "\"\"", "__v")).collect();
         let Some(checks) = checks.filter(|checks| !checks.is_empty()) else { return described };
-        let ty = self.text(held);
         let with = |field: &str| format!("__rules.bounded[{ty}]({field}, __v => [{}])", checks.join(", "));
         if self.has_order(held) {
             return with(&described);
@@ -1410,8 +1479,8 @@ impl Generator<'_> {
     }
 
     /// Whether `held` is a number of the language, which has an order.
-    fn has_order(&self, held: &ast::TypeExpr) -> bool {
-        let named = single(self.meant(held)).unwrap_or_default();
+    fn has_order(&self, held: Typed) -> bool {
+        let named = self.names.meant(held).single().unwrap_or_default();
         matches!(named, "Byte" | "Float" | "Float32" | "Float64") || crate::types::IntTy::from_name(named).is_some()
     }
 
@@ -1419,12 +1488,12 @@ impl Generator<'_> {
     /// type that may not be decoded. None where the bound is no value of it,
     /// which the code for `Decode` refuses. What has no order in the language
     /// goes in `__callable[held](__rules.bounded, …)`.
-    fn compared(&self, held: &ast::TypeExpr, rule: &ast::AnnotationUse, path: &str, value: &str) -> Option<String> {
+    fn compared(&self, held: Typed, rule: &ast::AnnotationUse, path: &str, value: &str) -> Option<String> {
         let (which, argument) = self.bound(rule)?;
-        let meant = self.meant(held);
-        let named = single(meant).unwrap_or_default();
+        let meant = self.names.meant(held);
+        let named = meant.single().unwrap_or_default();
         // Another number may hold no fraction, as `math.BigInt`.
-        let decimal = matches!(&meant.kind, ast::TypeKind::Path { segments, .. }
+        let decimal = matches!(&meant.ty.kind, ast::TypeKind::Path { segments, .. }
             if segments.last().is_some_and(|last| last.name == "Decimal"));
         let integer =
             if named == "Byte" { Some(crate::types::IntTy::U8) } else { crate::types::IntTy::from_name(named) };

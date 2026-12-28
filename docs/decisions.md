@@ -24167,9 +24167,6 @@ with the same code that `Decode` has, and `validate.check` asks that.
   fewer, and of a record with a `Length` alone 35 % fewer, as a field no more makes the
   text of its value for the rules that it has not.
 
-- A `Number` with no `Ordered`, and a field that a program describes by hand, are judged
-  as `Float` as before: there is nothing to compare them by.
-
 ## A `select` goes its short way beside a cancelled task
 
 A `select` that finds a value takes it with that channel alone locked, but it took the way that

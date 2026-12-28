@@ -1,0 +1,17 @@
+import aliases.deep
+
+pub alias Whole = Int
+
+pub alias Small = Int8?
+
+pub alias Many = Array[Whole]
+
+/// Through two modules.
+pub alias Count = deep.Count
+
+pub alias Held = deep.Weight
+
+pub alias Again = Held?
+
+/// The program has a type of this name too.
+pub alias Weight = deep.Weight
