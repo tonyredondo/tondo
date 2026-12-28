@@ -1,0 +1,88 @@
+// A read through gzip or zstd waits as the stream under it does: over a pipe
+// that says nothing a deadline ends it, and the next read goes on where the
+// data was, however it comes cut. Data that ends before its format does fails.
+// expect-stdout: gzip of nothing: timed out after 20ms
+// expect-stdout: gzip of a part: timed out after 20ms
+// expect-stdout: gzip a byte at a time: true
+// expect-stdout: gzip of much: true
+// expect-stdout: gzip cut short: invalid data
+// expect-stdout: zstd of nothing: timed out after 20ms
+// expect-stdout: zstd of a part: timed out after 20ms
+// expect-stdout: zstd a byte at a time: true
+// expect-stdout: zstd of much: true
+// expect-stdout: zstd cut short: invalid data
+
+import std.console
+import std.gzip
+import std.io
+import std.time
+import std.zstd
+
+fn main(): !io.IoError {
+    let small = "a few words, ".repeat(30).bytes()
+    var large: Array[Byte] = []
+    var seed = 42
+    for n in 0..300_000 {
+        seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+        large.push(Byte(if n % 7 < 3 { 120u8 } else { UInt8.wrapping(seed / 65_536) }))
+    }
+    for zstandard in [false, true] {
+        let name = if zstandard { "zstd" } else { "gzip" }
+        let (to, from) = io.pipe()
+        let reader = unpacked(from, zstandard)
+        console.println("{name} of nothing: {waited(reader)}")
+        let packed = compressed(small, zstandard)
+        to.writeBytes(packed.take(5))?
+        console.println("{name} of a part: {waited(reader)}")
+        var rest = packed.drop(5)
+        rest.extend(compressed(small, zstandard))
+        spawn detached sends(to, rest, 1)
+        console.println("{name} a byte at a time: {all(reader)? == twice(small)}")
+        let (out, input) = io.pipe()
+        spawn detached sends(out, compressed(large, zstandard), 1000)
+        console.println("{name} of much: {all(unpacked(input, zstandard))? == large}")
+        let (cut, short) = io.pipe()
+        spawn detached sends(cut, packed.take(packed.length() - 3), 7)
+        match all(unpacked(short, zstandard)) {
+            ok(_) => console.println("{name} cut short: unexpected")
+            err(error) => console.println("{name} cut short: {error}")
+        }
+    }
+}
+
+fn unpacked(from: io.Reader, zstandard: Bool): io.Reader {
+    if zstandard { zstd.reader(from) } else { gzip.reader(from) }
+}
+
+fn compressed(data: Array[Byte], zstandard: Bool): Array[Byte] {
+    if zstandard { zstd.compress(data) } else { gzip.compress(data) }
+}
+
+/// How a read ends that has nothing to give: time is what is under test.
+fn waited(reader: io.Reader): String {
+    match within time.milliseconds(20) { reader.read(100) } {
+        ok(_) => "unexpected"
+        err(error) => "{error}"
+    }
+}
+
+fn sends(to: io.Writer, data: Array[Byte], piece: Int) {
+    for sent in data.chunks(piece) {
+        _ = to.writeBytes(sent)
+    }
+    _ = to.close()
+}
+
+fn all(reader: io.Reader): Array[Byte] ! io.IoError {
+    var out: Array[Byte] = []
+    for {
+        out.extend(reader.read(4096)? ?? break)
+    }
+    out
+}
+
+fn twice(data: Array[Byte]): Array[Byte] {
+    var out = data
+    out.extend(data)
+    out
+}

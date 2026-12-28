@@ -665,9 +665,12 @@ pub(crate) fn other_end_gone(stream: *mut StreamObject) -> Option<Gone> {
 }
 
 /// What a `Mode::Ready` host waits for: a socket of the workers' poller,
-/// which takes no allocation, or another future.
+/// which takes no allocation, or another future; or nothing at all, but that
+/// others have a turn before the operation goes on, which false says that
+/// they have not had.
 pub(crate) enum Ready {
     Socket(super::poll::Ready),
+    Turn(bool),
     Other(std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>),
 }
 
@@ -677,6 +680,12 @@ impl std::future::Future for Ready {
     fn poll(self: std::pin::Pin<&mut Self>, context: &mut std::task::Context<'_>) -> std::task::Poll<()> {
         match self.get_mut() {
             Ready::Socket(socket) => std::pin::Pin::new(socket).poll(context),
+            Ready::Turn(had) if *had => std::task::Poll::Ready(()),
+            Ready::Turn(had) => {
+                *had = true;
+                context.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
             Ready::Other(future) => future.as_mut().poll(context),
         }
     }
@@ -1666,10 +1675,12 @@ pub(crate) fn stream(host: Box<dyn Host>, mode: Mode, buffered: bool) -> *mut St
 }
 
 /// A new stream over a `host` that holds `others` and lets go of them as it
-/// closes. It may wait on them for as long as they take, as on a pipe.
-pub(crate) fn stream_over(host: Box<dyn Host>, others: &[*mut StreamObject]) -> *mut StreamObject {
+/// closes. It may wait on them for as long as they take, as on a pipe: on a
+/// thread, as long work, or as `Mode::Ready`, when all of them do and `host`
+/// fails with `WouldBlock` where they would wait.
+pub(crate) fn stream_over(host: Box<dyn Host>, others: &[*mut StreamObject], mode: Mode) -> *mut StreamObject {
     let file = others.iter().any(|&other| unsafe { (*other).file });
-    let made = stream(host, Mode::Long, false);
+    let made = stream(host, mode, false);
     unsafe { (*made).file = file };
     made
 }
@@ -1819,6 +1830,13 @@ fn ready<R: Send + 'static>(
             (result, state.host.as_mut().and_then(|host| host.blocked()))
         };
         let Some(blocked) = blocked else { return result };
+        if matches!(blocked, Ready::Turn(_)) {
+            if super::tasks::gives_a_turn() {
+                super::panics::start_noted();
+                return shared.state().cut(ErrorKind::Interrupted, op);
+            }
+            continue;
+        }
         // A socket's readiness, with no deadline, needs no runtime's
         // context to wait for.
         let context = deadline.is_some() || !matches!(blocked, Ready::Socket(_));
@@ -1862,6 +1880,11 @@ fn ready<R: Send + 'static>(
 /// `attempt`.
 pub(crate) fn waits_without_a_thread(stream: *mut StreamObject) -> bool {
     matches!(unsafe { (*stream).mode }, Mode::Ready)
+}
+
+/// `Host::in_runtime` of a stream's host.
+pub(crate) fn in_runtime(stream: *mut StreamObject) -> bool {
+    Shared(stream).state().host.as_ref().is_some_and(|host| host.in_runtime())
 }
 
 /// One try of an operation on a `Mode::Ready` stream, from a future: its
@@ -3892,13 +3915,12 @@ mod tests {
 
     /// Lets a feeder read where a library's end is, and checks that the
     /// read the end stopped returned, with a failure no reader asks again
-    /// on, `stopped`, and left no read of the console begun nor work in
-    /// the pool.
-    fn reads_nothing_at_the_end((go, given): Feeder, stopped: std::io::ErrorKind, at: &str) {
+    /// on, and left no read of the console begun nor work in the pool.
+    fn reads_nothing_at_the_end((go, given): Feeder, at: &str) {
         set(&go);
         let read =
             given.recv_timeout(BOUND).unwrap_or_else(|_| panic!("the feeder's read {at} did not return within 10 s"));
-        assert_eq!(read.map_err(|error| error.kind()), Err(stopped), "the feeder's read {at} did not stop");
+        assert_eq!(read.map_err(|error| error.kind()), Err(super::STOPPED), "the feeder's read {at} did not stop");
         assert!(!super::console_input().reading, "the feeder {at} left a read of the console begun");
         let pool = super::locked_pool();
         assert_eq!((pool.jobs.len(), pool.threads - pool.idle), (0, 0), "the feeder {at} gave the pool a job");
@@ -3918,7 +3940,7 @@ mod tests {
         let fed = feeder(console);
         *crate::tasks::AFTER_DRAINS.lock().unwrap() = Some(Box::new(move || {
             crate::tasks::THREADS_REFUSE_NEXT.store(1, SeqCst);
-            reads_nothing_at_the_end(fed, super::STOPPED, "after the drains");
+            reads_nothing_at_the_end(fed, "after the drains");
         }));
         crate::tasks::stop_runtime();
         crate::tasks::THREADS_REFUSE_NEXT.store(0, SeqCst);
@@ -3985,13 +4007,13 @@ mod tests {
         let fed = feeder(console);
         *crate::tasks::BETWEEN_DRAINS.lock().unwrap() = Some(Box::new(move || {
             crate::tasks::THREADS_REFUSE_NEXT.store(1, SeqCst);
-            reads_nothing_at_the_end(fed, super::STOPPED, "between the drains");
+            reads_nothing_at_the_end(fed, "between the drains");
         }));
         crate::tasks::stop_runtime();
         crate::tasks::THREADS_REFUSE_NEXT.store(0, SeqCst);
         let fed = feeder(console);
         *crate::tasks::AFTER_DRAINS.lock().unwrap() =
-            Some(Box::new(move || reads_nothing_at_the_end(fed, super::STOPPED, "after the drains")));
+            Some(Box::new(move || reads_nothing_at_the_end(fed, "after the drains")));
         crate::tasks::stop_runtime();
         crate::LIBRARY.store(false, SeqCst);
     }
@@ -4027,13 +4049,12 @@ mod tests {
     }
 
     /// Lets each feeder read after a library's end drained the pool, and
-    /// checks that the stop returns, as the reads do, each with the failure
-    /// given beside it.
-    fn the_end_stops(feeders: Vec<(Feeder, std::io::ErrorKind)>) {
+    /// checks that the stop returns, as the reads do.
+    fn the_end_stops(feeders: Vec<Feeder>) {
         use std::sync::atomic::Ordering::SeqCst;
         *crate::tasks::AFTER_DRAINS.lock().unwrap() = Some(Box::new(move || {
-            for (feeder, stopped) in feeders {
-                reads_nothing_at_the_end(feeder, stopped, "after the drains");
+            for feeder in feeders {
+                reads_nothing_at_the_end(feeder, "after the drains");
             }
         }));
         crate::tasks::stop_runtime();
@@ -4041,17 +4062,15 @@ mod tests {
     }
 
     /// A feeder of zstd over the console, a frame begun and the input at
-    /// its end, reads at a library's end what the end stopped: the reader
-    /// of zstd asks again on an interrupted read, and a read that gave
-    /// that at once spun there for good. Stopped in a frame's header, it
-    /// gives the format's failure, as for any failure of what it reads.
+    /// its end, reads at a library's end what the end stopped, in a frame's
+    /// header too: the failure is the console's, not one of the format.
     #[test]
     fn a_librarys_end_stops_a_read_through_zstd_of_the_console() {
         if !in_own_process_reading("a_librarys_end_stops_a_read_through_zstd_of_the_console", &zstd_frame_begun()) {
             return;
         }
         let reader = hello_through(super::console_stream(2), 1);
-        the_end_stops(vec![(feeder(move || reader), std::io::ErrorKind::InvalidData)]);
+        the_end_stops(vec![feeder(move || reader)]);
     }
 
     /// The same of gzip, whose reader asks again on it as it reads a
@@ -4072,7 +4091,7 @@ mod tests {
         let reader = hello_through(super::console_stream(2), 0);
         let made_at_the_end =
             || unsafe { crate::compress::tondo_rt_unpack_reader(super::console_stream(2), 0) } as usize;
-        the_end_stops(vec![(feeder(move || reader), super::STOPPED), (feeder(made_at_the_end), super::STOPPED)]);
+        the_end_stops(vec![feeder(move || reader), feeder(made_at_the_end)]);
     }
 
     /// The same of zstd over a pipe whose writer stays open and silent,
@@ -4087,7 +4106,7 @@ mod tests {
         let bytes = zstd_frame_begun();
         super::run(writer, move |s| s.write(&bytes)).expect("the pipe was not written");
         let reader = hello_through(pipe, 1);
-        the_end_stops(vec![(feeder(move || reader), std::io::ErrorKind::InvalidData)]);
+        the_end_stops(vec![feeder(move || reader)]);
     }
 
     /// A read of the console that the end begins under after it delivered

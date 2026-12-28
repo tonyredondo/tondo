@@ -3,12 +3,13 @@
 //! streams. Data that is not of the format fails as `InvalidData`.
 
 use super::ArrayHeader;
-use super::io::{Host, StreamObject, retain, run, stream_over, tondo_rt_stream_release};
+use super::io::{Host, Mode, Ready, StreamObject, attempt, retain, run, stream_over, tondo_rt_stream_release};
 use super::native::{self, NativeObject};
 use crate::array_items;
 use flate2::Compression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
+use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use ruzstd::encoding::CompressionLevel;
 use std::io::{ErrorKind, Read, Write};
 
@@ -180,34 +181,80 @@ impl Inner {
     }
 }
 
-/// Reads an inner stream, keeping its errors apart from the format's.
+/// Reads an inner stream, keeping its errors apart from the format's. Over a
+/// stream that waits without a thread it fails with `WouldBlock` where that
+/// one would wait, and keeps what to wait for.
 struct Source {
     inner: Inner,
     failed: Option<std::io::Error>,
+    /// Whether `inner` waits without a thread.
+    ready: bool,
+    blocked: Option<Ready>,
+    /// How much was decompressed of it since the reader last gave way
+    /// (`TURN`), what the decoder has not given yet too.
+    made: usize,
+}
+
+/// How much a reader that waits without a thread decompresses before it
+/// lets others have the worker: a read of all there is is one operation,
+/// and a few kilobytes that came already may make it of any size.
+const TURN: usize = 1 << 20;
+
+impl Source {
+    fn new(from: *mut StreamObject) -> Source {
+        let ready = super::io::waits_without_a_thread(from);
+        Source { inner: Inner(retain(from)), failed: None, ready, blocked: None, made: 0 }
+    }
+
+    /// Whether others are to have a turn before more is decompressed.
+    fn due(&self) -> bool {
+        self.ready && self.made >= TURN
+    }
+
+    /// Fails as where the source would wait, for others to have their turn.
+    fn turn(&mut self) -> std::io::Error {
+        self.made = 0;
+        self.blocked = Some(Ready::Turn(false));
+        self.failed = Some(ErrorKind::WouldBlock.into());
+        ErrorKind::WouldBlock.into()
+    }
+
+    /// Up to `max` bytes, or none at the end.
+    fn more(&mut self, max: usize) -> std::io::Result<Option<Vec<u8>>> {
+        // What failed before says nothing of this read: gzip's decoder reads as
+        // it is made, and keeps to itself that it would have waited.
+        self.failed = None;
+        let read = if self.ready {
+            let (read, blocked) = attempt(self.inner.0, |s| s.read(max));
+            self.blocked = blocked;
+            read
+        } else {
+            run(self.inner.0, move |s| s.read(max))
+        };
+        read.map_err(|error| {
+            let kind = error.kind();
+            self.failed = Some(error);
+            kind.into()
+        })
+    }
 }
 
 impl Read for Source {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let max = buffer.len();
-        match run(self.inner.0, move |s| s.read(max)) {
-            Ok(Some(data)) => {
-                buffer[..data.len()].copy_from_slice(&data);
-                Ok(data.len())
-            }
-            Ok(None) => Ok(0),
-            Err(error) => {
-                let kind = error.kind();
-                self.failed = Some(error);
-                Err(kind.into())
-            }
-        }
+        let data = self.more(buffer.len())?.unwrap_or_default();
+        buffer[..data.len()].copy_from_slice(&data);
+        Ok(data.len())
     }
 }
 
 /// The stream's own error, or the format's as `InvalidData`.
-fn reading(failed: &mut Option<std::io::Error>, result: std::io::Result<usize>) -> std::io::Result<usize> {
-    match (result, failed.take()) {
-        (Ok(count), _) => Ok(count),
+fn reading(source: &mut Source, result: std::io::Result<usize>) -> std::io::Result<usize> {
+    match (result, source.failed.take()) {
+        (Ok(count), _) => {
+            // What was read is given, whatever the source said after it.
+            source.blocked = None;
+            Ok(count)
+        }
         (Err(_), Some(error)) => Err(error),
         (Err(_), None) => Err(ErrorKind::InvalidData.into()),
     }
@@ -299,57 +346,166 @@ enum Unpacking {
     /// made, which would wait for the source where the reader is made.
     Unread(Option<Source>),
     Gzip(Box<MultiGzDecoder<Source>>),
-    /// The frame being read, or the source between frames, and whether a
-    /// frame came.
-    Zstd(Option<ZstdFrames>, bool),
+    Zstd(Box<Frames>),
 }
 
-enum ZstdFrames {
-    Reading(Box<ruzstd::decoding::StreamingDecoder<Ahead, ruzstd::decoding::FrameDecoder>>),
-    Between(Ahead),
-}
-
-/// A source that can tell whether more comes before reading it.
-struct Ahead {
+/// The frames of Zstandard of a source. The decoder cannot stop in the
+/// middle of a block, so each header and each block is gathered whole
+/// before it has it, and what came of one that is not whole stays here
+/// while the reader waits for the rest.
+struct Frames {
     source: Source,
-    peeked: Option<u8>,
+    decoder: FrameDecoder,
+    /// What came of the header or the block to be decoded next: a block at
+    /// most, as no more is asked of the source.
+    gathered: Vec<u8>,
+    /// Within a frame, whether a checksum ends it.
+    frame: Option<bool>,
+    /// Whether a frame came.
+    any: bool,
 }
 
-impl Ahead {
-    fn more(&mut self) -> std::io::Result<bool> {
-        if self.peeked.is_some() {
-            return Ok(true);
+/// What a frame begins with.
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+
+/// The most that a block holds, as the format bounds it.
+const ZSTD_BLOCK: usize = 128 * 1024;
+
+/// The size of a frame's header, by its fifth byte, the descriptor.
+fn header_size(descriptor: u8) -> usize {
+    let whole = descriptor >> 5 & 1;
+    let window = usize::from(1 - whole);
+    let dictionary = [0, 1, 2, 4][usize::from(descriptor & 3)];
+    let content = [usize::from(whole), 2, 4, 8][usize::from(descriptor >> 6)];
+    5 + window + dictionary + content
+}
+
+/// The size of a block with its header, whose three bytes `header` begins
+/// with, and that of the frame's checksum after the last one, when it is
+/// `checked`; and how much the block may make. Of one that the format
+/// refuses, the size of the header, for the decoder to refuse it.
+fn block_size(header: &[u8], checked: bool) -> (usize, usize) {
+    let header = u32::from_le_bytes([header[0], header[1], header[2], 0]);
+    let (last, kind, size) = (header & 1 == 1, header >> 1 & 3, (header >> 3) as usize);
+    let (body, made) = match kind {
+        _ if kind == 3 || size > ZSTD_BLOCK => (0, 0),
+        0 => (size, size),
+        // One byte, `size` times.
+        1 => (1, size),
+        _ => (size, ZSTD_BLOCK),
+    };
+    (3 + body + if last && checked { 4 } else { 0 }, made)
+}
+
+impl Frames {
+    /// Gathers `size` bytes; false when the source ends with none.
+    fn gather(&mut self, size: usize) -> std::io::Result<bool> {
+        while self.gathered.len() < size {
+            match self.source.more(size - self.gathered.len())? {
+                Some(data) => self.gathered.extend_from_slice(&data),
+                None if self.gathered.is_empty() => return Ok(false),
+                None => return Err(ErrorKind::UnexpectedEof.into()),
+            }
         }
-        let mut byte = [0u8];
-        let count = self.source.read(&mut byte)?;
-        self.peeked = (count == 1).then_some(byte[0]);
-        Ok(count == 1)
+        Ok(true)
+    }
+
+    /// Begins the next frame; false at the end, after one at least.
+    fn begin(&mut self) -> std::io::Result<bool> {
+        if !self.gather(ZSTD_MAGIC.len())? {
+            return if self.any { Ok(false) } else { Err(ErrorKind::InvalidData.into()) };
+        }
+        if self.gathered[..ZSTD_MAGIC.len()] != ZSTD_MAGIC {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        self.gather(ZSTD_MAGIC.len() + 1)?;
+        let descriptor = self.gathered[ZSTD_MAGIC.len()];
+        self.gather(header_size(descriptor))?;
+        self.decoder.init(&self.gathered[..]).map_err(invalid)?;
+        self.gathered.clear();
+        self.frame = Some(descriptor >> 2 & 1 == 1);
+        self.any = true;
+        Ok(true)
+    }
+
+    /// Decodes the next block of a frame, whose data the decoder keeps.
+    fn block(&mut self, checked: bool) -> std::io::Result<()> {
+        if !self.gather(3)? {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        let (size, made) = block_size(&self.gathered, checked);
+        self.gather(size)?;
+        self.decoder.decode_blocks(&self.gathered[..], BlockDecodingStrategy::UptoBlocks(1)).map_err(invalid)?;
+        self.gathered.clear();
+        self.source.made += made;
+        Ok(())
+    }
+
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let Some(checked) = self.frame else {
+                if !self.begin()? {
+                    return Ok(0);
+                }
+                continue;
+            };
+            // The decoder keeps a window of up to 100 MiB before it gives any.
+            while !self.decoder.is_finished() && self.decoder.can_collect() < buffer.len() {
+                if self.source.due() {
+                    if self.decoder.can_collect() > 0 {
+                        break;
+                    }
+                    return Err(self.source.turn());
+                }
+                match self.block(checked) {
+                    // What there is, rather than wait for more.
+                    Err(error) if error.kind() == ErrorKind::WouldBlock && self.decoder.can_collect() > 0 => {
+                        self.source.failed = None;
+                        break;
+                    }
+                    block => block?,
+                }
+            }
+            let count = self.decoder.read(buffer)?;
+            if count > 0 {
+                return Ok(count);
+            }
+            self.frame = None;
+        }
     }
 }
 
-impl Read for Ahead {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if buffer.is_empty() {
-            return Ok(0);
+impl Unpacking {
+    /// Its source, but while its decoder is made.
+    fn source(&mut self) -> Option<&mut Source> {
+        match self {
+            Unpacking::Unread(source) => source.as_mut(),
+            Unpacking::Gzip(decoder) => Some(decoder.get_mut()),
+            Unpacking::Zstd(frames) => Some(&mut frames.source),
         }
-        if let Some(byte) = self.peeked.take() {
-            buffer[0] = byte;
-            return Ok(1);
-        }
-        self.source.read(buffer)
+    }
+
+    fn inner(&self) -> Option<*mut StreamObject> {
+        let source = match self {
+            Unpacking::Unread(source) => source.as_ref()?,
+            Unpacking::Gzip(decoder) => decoder.get_ref(),
+            Unpacking::Zstd(frames) => &frames.source,
+        };
+        Some(source.inner.0)
     }
 }
 
 impl Host for Unpacking {
     fn over(&self, things: &mut Vec<usize>) {
-        let source = match self {
-            Unpacking::Unread(source) => source.as_ref(),
-            Unpacking::Gzip(decoder) => Some(decoder.get_ref()),
-            Unpacking::Zstd(Some(ZstdFrames::Reading(decoder)), _) => Some(&decoder.get_ref().source),
-            Unpacking::Zstd(Some(ZstdFrames::Between(ahead)), _) => Some(&ahead.source),
-            Unpacking::Zstd(None, _) => None,
-        };
-        things.extend(source.map(|source| super::io::things(source.inner.0)).unwrap_or_default());
+        things.extend(self.inner().map(super::io::things).unwrap_or_default());
+    }
+
+    fn blocked(&mut self) -> Option<Ready> {
+        self.source()?.blocked.take()
+    }
+
+    fn in_runtime(&self) -> bool {
+        self.inner().is_some_and(super::io::in_runtime)
     }
 
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
@@ -358,42 +514,23 @@ impl Host for Unpacking {
         {
             *self = Unpacking::Gzip(Box::new(MultiGzDecoder::new(source)));
         }
-        match self {
-            Unpacking::Unread(_) => Ok(0),
+        if let Some(source) = self.source()
+            && source.due()
+        {
+            return Err(source.turn());
+        }
+        let read = match self {
+            Unpacking::Unread(_) => return Ok(0),
             Unpacking::Gzip(decoder) => {
                 let read = decoder.read(buffer);
-                reading(&mut decoder.get_mut().failed, read)
+                decoder.get_mut().made += read.as_ref().map_or(0, |&count| count);
+                read
             }
-            Unpacking::Zstd(frames, any) => loop {
-                match frames.take() {
-                    None => return Ok(0),
-                    Some(ZstdFrames::Between(mut ahead)) => {
-                        let more = ahead.more();
-                        let more = reading(&mut ahead.source.failed, more.map(usize::from))?;
-                        match (more, *any) {
-                            (0, true) => return Ok(0),
-                            (0, false) => return Err(ErrorKind::InvalidData.into()),
-                            _ => *any = true,
-                        }
-                        match ruzstd::decoding::StreamingDecoder::new(ahead) {
-                            Ok(decoder) => *frames = Some(ZstdFrames::Reading(Box::new(decoder))),
-                            Err(_) => return Err(ErrorKind::InvalidData.into()),
-                        }
-                    }
-                    Some(ZstdFrames::Reading(mut decoder)) => {
-                        let read = decoder.read(buffer);
-                        let read = reading(&mut decoder.get_mut().source.failed, read)?;
-                        *frames = Some(if read == 0 {
-                            ZstdFrames::Between(decoder.into_inner())
-                        } else {
-                            ZstdFrames::Reading(decoder)
-                        });
-                        if read > 0 {
-                            return Ok(read);
-                        }
-                    }
-                }
-            },
+            Unpacking::Zstd(frames) => frames.read(buffer),
+        };
+        match self.source() {
+            Some(source) => reading(source, read),
+            None => read,
         }
     }
 }
@@ -405,18 +542,26 @@ pub unsafe extern "C" fn tondo_rt_pack_writer(to: *mut StreamObject, zstd: u8, c
         0 => Packer::Gzip(Box::new(GzEncoder::new(Vec::new(), level(compression)))),
         _ => Packer::Zstd { pending: Vec::new(), frames: false },
     };
-    stream_over(Box::new(Packing { inner: Inner(retain(to)), packer: Some(packer) }), &[to])
+    stream_over(Box::new(Packing { inner: Inner(retain(to)), packer: Some(packer) }), &[to], Mode::Long)
 }
 
-/// `gzip.reader` (`zstd` 0) or `zstd.reader` (1).
+/// `gzip.reader` (`zstd` 0) or `zstd.reader` (1). It waits as `from` does:
+/// without a thread, or on one of the pool, as what reads a disk.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_unpack_reader(from: *mut StreamObject, zstd: u8) -> *mut StreamObject {
-    let source = Source { inner: Inner(retain(from)), failed: None };
+    let source = Source::new(from);
+    let mode = if source.ready { Mode::Ready } else { Mode::Long };
     let host = match zstd {
         0 => Unpacking::Unread(Some(source)),
-        _ => Unpacking::Zstd(Some(ZstdFrames::Between(Ahead { source, peeked: None })), false),
+        _ => Unpacking::Zstd(Box::new(Frames {
+            source,
+            decoder: FrameDecoder::new(),
+            gathered: Vec::new(),
+            frame: None,
+            any: false,
+        })),
     };
-    stream_over(Box::new(host), &[from])
+    stream_over(Box::new(host), &[from], mode)
 }
 
 #[cfg(test)]
@@ -460,6 +605,143 @@ mod tests {
             crc.update(&data);
             assert_eq!(end[..4], crc.sum().to_le_bytes());
             assert_eq!(end[4..], (data.len() as u32).to_le_bytes());
+        }
+    }
+
+    /// A source that never blocks its reader: it gives `piece` bytes at a
+    /// time and, when it `halts`, would block before each piece.
+    struct Drips {
+        data: Vec<u8>,
+        at: usize,
+        piece: usize,
+        halts: bool,
+        halted: bool,
+        in_runtime: bool,
+    }
+
+    impl Host for Drips {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.halts && !self.halted {
+                self.halted = true;
+                return Err(ErrorKind::WouldBlock.into());
+            }
+            self.halted = false;
+            let count = self.piece.min(buffer.len()).min(self.data.len() - self.at);
+            buffer[..count].copy_from_slice(&self.data[self.at..self.at + count]);
+            self.at += count;
+            Ok(count)
+        }
+
+        fn blocked(&mut self) -> Option<Ready> {
+            self.halted.then(|| Ready::Other(Box::pin(std::future::ready(()))))
+        }
+
+        fn in_runtime(&self) -> bool {
+            self.in_runtime
+        }
+    }
+
+    fn dripping(data: &[u8], piece: usize, halts: bool, in_runtime: bool) -> *mut StreamObject {
+        let host = Drips { data: data.to_vec(), at: 0, piece, halts, halted: false, in_runtime };
+        super::super::io::stream(Box::new(host), Mode::Ready, false)
+    }
+
+    /// A reader through gzip or zstd over `from`, which goes with it.
+    fn over(from: *mut StreamObject, zstd: u8) -> *mut StreamObject {
+        let reader = unsafe { tondo_rt_unpack_reader(from, zstd) };
+        unsafe { tondo_rt_stream_release(from) };
+        reader
+    }
+
+    /// All that a reader gives, tried again after each time that it would
+    /// block, with how many of those gave a turn to others.
+    fn all(reader: *mut StreamObject) -> (std::io::Result<Vec<u8>>, usize) {
+        let mut turns = 0;
+        loop {
+            let (read, blocked) = attempt(reader, |s| s.read_rest());
+            match blocked {
+                Some(Ready::Turn(_)) => turns += 1,
+                Some(_) => {}
+                None => {
+                    unsafe { tondo_rt_stream_release(reader) };
+                    return (read, turns);
+                }
+            }
+        }
+    }
+
+    /// `hello` as the `zstd` tool writes it, with its checksum and without.
+    const CHECKED: &str = "28b52ffd045829000068656c6c6fa36d9f88";
+    const UNCHECKED: &str = "28b52ffd005829000068656c6c6f";
+
+    /// What comes a byte at a time, with a wait before each, reads as what
+    /// comes whole, a last block whose checksum is still to come too: decoded
+    /// without it, that block came twice. Cut anywhere, it fails, and never
+    /// gives part of it as all.
+    #[test]
+    fn what_comes_in_pieces_is_read_once_and_whole() {
+        let gzip = |data: &[u8]| {
+            let mut encoder = GzEncoder::new(Vec::new(), level(6));
+            encoder.write_all(data).unwrap();
+            encoder.finish().unwrap()
+        };
+        let two = |one: Vec<u8>, other: Vec<u8>| [one, other].concat();
+        for (zstd, first, data, text) in [
+            (1, usize::MAX, bytes(CHECKED), "hello"),
+            (1, usize::MAX, bytes(UNCHECKED), "hello"),
+            (1, bytes(CHECKED).len(), two(bytes(CHECKED), bytes(UNCHECKED)), "hellohello"),
+            (0, usize::MAX, gzip(b"hello"), "hello"),
+            (0, gzip(b"hello").len(), two(gzip(b"hello"), gzip(b"hello")), "hellohello"),
+        ] {
+            for halts in [false, true] {
+                let (read, _) = all(over(dripping(&data, 1, halts, false), zstd));
+                assert_eq!(String::from_utf8(read.unwrap()).unwrap(), text, "zstd {zstd}, halts {halts}");
+            }
+            for cut in 0..data.len() {
+                let (read, _) = all(over(dripping(&data[..cut], 1, true, false), zstd));
+                // The end of the first of two is an end.
+                let expected = if cut == first { Ok(b"hello".to_vec()) } else { Err(ErrorKind::InvalidData) };
+                assert_eq!(read.map_err(|error| error.kind()), expected, "{cut} bytes of zstd {zstd}");
+            }
+        }
+    }
+
+    /// A read of all there is gives others a turn each time that it made
+    /// `TURN` bytes, however few came: here some kilobytes, whole. So does a
+    /// read of one byte that has a whole window made before it. A reader whose
+    /// source needs the runtime of HTTP says so, through another too.
+    #[test]
+    fn a_read_that_grows_gives_others_their_turns() {
+        let zeros = vec![0; 8 * TURN];
+        let mut encoder = GzEncoder::new(Vec::new(), level(9));
+        encoder.write_all(&zeros).unwrap();
+        let packed =
+            [encoder.finish().unwrap(), ruzstd::encoding::compress_to_vec(&zeros[..], CompressionLevel::Fastest)];
+        for (zstd, packed) in packed.iter().enumerate() {
+            assert!(packed.len() < 16 * 1024, "{} bytes", packed.len());
+            let (read, turns) = all(over(dripping(packed, usize::MAX, false, false), zstd as u8));
+            assert_eq!(read.unwrap().len(), zeros.len());
+            assert!((6..=8).contains(&turns), "{turns} turns for zstd {zstd}");
+        }
+        // A window of 8 MiB, and 80 blocks of 128 KiB that repeat a byte.
+        let mut wide = [&ZSTD_MAGIC[..], &[0, 13 << 3]].concat();
+        for n in 1..=80 {
+            let header = (ZSTD_BLOCK as u32) << 3 | 1 << 1 | u32::from(n == 80);
+            wide.extend([&header.to_le_bytes()[..3], &[0]].concat());
+        }
+        let reader = over(dripping(&wide, usize::MAX, false, false), 1);
+        let mut turns = 0;
+        while let (_, Some(blocked)) = attempt(reader, |s| s.read(1)) {
+            assert!(matches!(blocked, Ready::Turn(_)));
+            turns += 1;
+        }
+        assert_eq!(turns, 8);
+        let (rest, _) = all(reader);
+        assert_eq!(rest.unwrap().len(), 80 * ZSTD_BLOCK - 1);
+        for needs in [false, true] {
+            let reader = over(over(dripping(&packed[0], usize::MAX, false, needs), 0), 1);
+            assert_eq!(super::super::io::in_runtime(reader), needs);
+            unsafe { tondo_rt_stream_release(reader) };
         }
     }
 }

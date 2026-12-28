@@ -230,5 +230,5 @@ impl Host for Tee {
 /// take, as a pipe's reader does.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_tee(first: *mut StreamObject, second: *mut StreamObject) -> *mut StreamObject {
-    stream_over(Box::new(Tee(Inner(retain(first)), Inner(retain(second)))), &[first, second])
+    stream_over(Box::new(Tee(Inner(retain(first)), Inner(retain(second)))), &[first, second], Mode::Long)
 }

@@ -23878,3 +23878,28 @@ for that read, a task or a library's end, with it.
 
 Refused: to start threads for the queue only as a library ends, which frees that
 end and leaves a program that keeps running as it was.
+
+## A reader of gzip or zstd waits as the stream under it does
+
+`gzip.reader` and `zstd.reader` read on a thread of the I/O pool, whatever they
+read from. Over a connection or a pipe that says nothing each held a thread and
+its stack for as long as that lasted, no cancel or deadline ended the read, though
+11.15 of the language says that they do, and a library's end waited for it.
+
+- **Over a stream that waits without a thread the reader does too.** Its decoder is
+  given what there is, and the task waits for more as it would for the stream
+  itself. The body of a reply that reads through one takes no thread either. Over a
+  file it reads on the pool, as before.
+- **zstd gathers a block whole, and decodes one at a time.** Its decoder cannot stop
+  in the middle of one. The last block comes with the frame's checksum: without it the
+  decoder gave the block, failed, and gave it again at the next try. Refused:
+  `decode_from_to`, which stops by itself where data is short, as it decodes every
+  block that it is handed, and a few kilobytes of them may make a gigabyte.
+- **Each mebibyte it makes, the reader gives others a turn**, as `tasks.checkpoint()`
+  does, and a cancel or a deadline ends it there. To read all there is is one
+  operation, and a few kilobytes that came already may make it of any size. What the
+  decoder keeps counts as it is made: zstd may make a window of 100 MiB before it
+  gives the first byte.
+
+Writers of gzip and zstd, and `Tee`, are on threads still: what the stream under them
+did not take would have to be kept.

@@ -395,6 +395,18 @@ pub extern "C" fn tondo_rt_tasks_checkpoint() {
     }
 }
 
+/// `tasks.checkpoint()` in the middle of an operation that has all it needs
+/// for long: whether the task is to stop there instead of going on, as after a
+/// wait that was cut.
+#[cold]
+#[inline(never)]
+pub(crate) fn gives_a_turn() -> bool {
+    let told = || unsafe { current().as_ref() }.is_some_and(|task| task.told.is_some());
+    let before = told();
+    tondo_rt_tasks_checkpoint();
+    (!before && told()) || stops()
+}
+
 #[cold]
 #[inline(never)]
 fn stops_at_checkpoint(task: &mut Task, late: Option<usize>) {

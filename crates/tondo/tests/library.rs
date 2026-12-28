@@ -1165,9 +1165,12 @@ fn a_body_read_from_a_thread_of_the_host_lets_the_library_unload() {
 /// The library of `the_end_of_a_library_ends_the_host_futures_it_left`,
 /// with its certificate and key in place of `@@CERT@@` and `@@KEY@@`, which
 /// neither base64 nor the armour of PEM can hold.
-const LIVES: &str = r#"import std.http
+const LIVES: &str = r#"import std.gzip
+import std.http
+import std.io
 import std.net
-import std.zstd
+import std.sync
+import std.time
 
 fn double(n: Int64): Int64 {
     n * 2
@@ -1179,10 +1182,34 @@ pub extern fn lives_twice(n: Int64): Int64 {
     task.wait()
 }
 
-/// Serves two replies read on the pool's threads, both through zstd, which
-/// reads nothing as it is made: `/plain` from a connection to `source`,
-/// and `/tls` from a connection of TLS that a listener of its own takes.
-/// Its port and that listener's, as port * 65536 + listener's, or 0.
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[io.Writer]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[io.Writer]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+/// Lets go of a writer of gzip over `to` from a collection, on no task: its
+/// close writes the end of the format, on a thread that the pool counts.
+fn letsGo(to: io.Writer) {
+    let kept = ring([gzip.writer(to)])
+    for kept.get().isSome() {
+        for _ in 0..500 {
+            _ = ring([])
+        }
+        time.sleep(time.nanoseconds(1))
+    }
+}
+
+/// Serves two requests that let go of such a writer: `/plain` over a
+/// connection to `source`, with more to send than a socket takes, and `/tls`
+/// over a connection of TLS that a listener of its own takes. Its port and
+/// that listener's, as port * 65536 + listener's, or 0.
 pub extern fn lives_serve(source: Int64): Int64 {
     let tls = net.Tls.pem("@@CERT@@", "@@KEY@@")
     let listener = match net.listen("127.0.0.1", 0, tls: tls) {
@@ -1192,15 +1219,23 @@ pub extern fn lives_serve(source: Int64): Int64 {
     var app = http.App()
     app.get("/plain", (_) {
         match net.connect("127.0.0.1", source) {
-            ok(stream) => http.Reply.stream(zstd.reader(stream.reader()))
+            ok(stream) => {
+                // The connection keeps what the socket does not take.
+                _ = stream.writer().write("a few words, ".repeat(1_000_000))
+                letsGo(stream.writer())
+                http.Reply.text("let go")
+            }
             err(_) => http.Reply.text("no source", status: 502)
         }
     })
-    // Its client sends nothing: the reply's read waits for a handshake
-    // that goes on by itself, at the workers' turns.
+    // Its client sends nothing: the close waits for a handshake that goes
+    // on by itself, at the workers' turns.
     app.get("/tls", (_) {
         match listener.accept() {
-            ok(connection) => http.Reply.stream(zstd.reader(connection.reader()))
+            ok(connection) => {
+                letsGo(connection.writer())
+                http.Reply.text("let go")
+            }
             err(_) => http.Reply.text("no connection", status: 502)
         }
     })
@@ -1287,14 +1322,15 @@ static void ask(int client, const char *path, char *head, size_t room) {
 }
 
 static int source = -1, source_port, source_peer, tls_port, tls_client_port, ended = 0;
+static long received = 0;
 
-/* Ends the plain reply's source once the end has let the TLS connection
-   go and waits for the pool, where that reply's read waits, as the
-   runtime notes in the directory of `TONDO_RT_STALLS_NOTE`: an end that
-   did not wait would let the workers go before, and the read, whose wake
-   is theirs, would wait for good. Marked before: the read the end waits
-   for ends only with the source, so an end that waits for it always sees
-   the mark; one that did not returns as it notes, before this thread,
+/* Reads what the plain connection sends once the end has let the TLS
+   connection go and waits for the pool, which counts the close that writes
+   there, as the runtime notes in the directory of `TONDO_RT_STALLS_NOTE`:
+   an end that did not wait would let the workers go before, and the close,
+   whose wake is theirs, would wait for good. Marked before: the close the
+   end waits for ends only as this reads, so an end that waits for it always
+   sees the mark; one that did not returns as it notes, before this thread,
    which looks each millisecond, gets to the mark. */
 static void *ending(void *unused) {
     char draining[4096];
@@ -1314,12 +1350,9 @@ static void *ending(void *unused) {
         usleep(1000);
     }
     __atomic_store_n(&ended, 1, __ATOMIC_SEQ_CST);
-    /* Its writes alone, which end that read: the library closed its own
-       already, and macOS then refuses to shut both, and ends nothing. */
-    if (shutdown(source, SHUT_WR) != 0) {
-        perror("the plain reply's source did not end");
-        _exit(6);
-    }
+    static char sent[65536];
+    ssize_t n;
+    while ((n = read(source, sent, sizeof sent)) > 0) received += n;
     return NULL;
 }
 
@@ -1346,11 +1379,12 @@ int main(int argc, char **argv) {
     pthread_t thread;
     pthread_create(&thread, NULL, ending, NULL);
     stop_watched(stop);
-    printf("stopped after the source: %s\n", __atomic_load_n(&ended, __ATOMIC_SEQ_CST) ? "yes" : "no");
+    printf("stopped after the reads: %s\n", __atomic_load_n(&ended, __ATOMIC_SEQ_CST) ? "yes" : "no");
     char drained[4096];
     snprintf(drained, sizeof drained, "%s/drained-first", getenv("TONDO_RT_STALLS_NOTE"));
     printf("drained to nothing: %s\n", access(drained, F_OK) == 0 ? "yes" : "no");
     pthread_join(thread, NULL);
+    printf("sent whole: %s\n", received > 13000000 ? "yes" : "no");
     printf("let go by the stop: %s\n", !holds(tls_port, tls_client_port) && !holds(source_peer, source_port) ? "yes" : "no");
     printf("again %lld\n", twice(2));
     stop_watched(stop);
@@ -1360,16 +1394,16 @@ int main(int argc, char **argv) {
 
 /// A library's end ends the futures of the host that its runtime left and
 /// waits for the pool's jobs, while their runtime and the workers' poll
-/// still run. Two replies read on the pool wait when the stop begins: one
-/// for a TLS handshake that its client never makes, which the end of its
-/// future fails, as nothing else would; the other on a socket, which the
-/// host ends once the first went and the end waits for the pool, and
-/// whose wake comes from the workers' poll, so that the end, which waits
-/// for it, must not have let them go; it returns with nothing left in the
-/// pool, which its first drain notes (`draining-first`, `drained-first`),
-/// so that one that returned while the read still waited fails whatever
-/// the order of the threads, as does an end whose first drain did not wait
-/// for it.
+/// still run. Two closes that the pool counts, of writers of gzip that a
+/// collection let go, wait when the stop begins: one for a TLS handshake
+/// that its client never makes, which the end of its future fails, as
+/// nothing else would; the other on a socket, which the host reads once the
+/// first went and the end waits for the pool, and whose wake comes from the
+/// workers' poll, so that the end, which waits for it, must not have let
+/// them go; it returns with nothing left in the pool, which its first drain
+/// notes (`draining-first`, `drained-first`), so that one that returned
+/// while the close still waited fails whatever the order of the threads, as
+/// does an end whose first drain did not wait for it.
 /// The library's end of both connections is closed once the stop returns,
 /// and the library's next life runs a task.
 #[test]
@@ -1401,8 +1435,8 @@ fn the_end_of_a_library_ends_the_host_futures_it_left() {
     let run = common::ended(child, "a host whose library's end waits for the pool");
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "tls answered HTTP/1.1 200\nplain answered HTTP/1.1 200\nheld: yes\nstopped after the source: yes\n\
-         drained to nothing: yes\nlet go by the stop: yes\nagain 4\n",
+        "tls answered HTTP/1.1 200\nplain answered HTTP/1.1 200\nheld: yes\nstopped after the reads: yes\n\
+         drained to nothing: yes\nsent whole: yes\nlet go by the stop: yes\nagain 4\n",
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
@@ -1573,9 +1607,8 @@ static struct sockaddr_in at(int port) {
 
 static int sources[64];
 
-/* Ends the replies' sources once the end waits for the pool, where their
-   reads wait: the end of the host's futures does not end those reads, so
-   that only an end that never gets to the pool waits for good. */
+/* Ends the replies' sources once the end waits for the pool, for reads that
+   wait there: then only an end that never gets to the pool waits for good. */
 static void *ending(void *unused) {
     char draining[4096];
     snprintf(draining, sizeof draining, "%s/draining-first", getenv("TONDO_RT_STALLS_NOTE"));
@@ -1627,9 +1660,11 @@ int main(int argc, char **argv) {
     /* The task's question waits in the pool's queue, behind the reads. */
     printf("asked: %lld\n", ask());
     usleep(200000);
-    pthread_t thread;
-    pthread_create(&thread, NULL, ending, NULL);
-    pthread_detach(thread);
+    if (argc > 2) {
+        pthread_t thread;
+        pthread_create(&thread, NULL, ending, NULL);
+        pthread_detach(thread);
+    }
     stop_watched(stop);
     printf("stopped\n");
     dlclose(library);
@@ -1638,33 +1673,50 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// A library whose I/O pool reads the bodies of 64 replies that wait ends
-/// a task that has short work of the pool, and unloads. The reads are long
-/// work: counted among the 64 threads of short work, they kept the task's
-/// `fs.exists` in the queue, and the end waited for the task, whose cancel
-/// does not end short work, before it got to the pool, whose wait the host
-/// answers by ending the replies' sources.
+/// A library that serves 64 replies read through zstd from connections that
+/// send nothing ends a task that has short work of the I/O pool, and unloads.
+/// Counted among the 64 threads of short work, the replies' reads kept the
+/// task's `fs.exists` in the queue, and the end waited for the task, whose
+/// cancel does not end short work, before it got to the pool, whose wait the
+/// host answers by ending the replies' sources.
 #[test]
 fn a_library_ends_a_task_whose_short_work_waits_behind_64_replies() {
-    let dir = project("crowded", CROWDED);
+    crowded("crowded", &["ends"]);
+}
+
+/// So does one whose host never ends those sources: a read through zstd of a
+/// connection waits as the connection's does, without a thread, and goes with
+/// the reply. On a thread of the pool, it held the end for good.
+#[test]
+fn a_library_ends_with_replies_whose_sources_never_do() {
+    crowded("silent", &[]);
+}
+
+fn crowded(name: &str, arguments: &[&str]) {
+    let dir = project(name, CROWDED);
     let built = tondo(&dir, &["build", "--library", "--output", "out"]);
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    std::fs::write(dir.join("host.c"), format!("{WATCHED_STOP}{CROWDED_HOST}")).unwrap();
+    std::fs::write(
+        dir.join("host.c"),
+        format!("{WATCHED_STOP}{CROWDED_HOST}").replace("crowded_stop", &format!("{name}_stop")),
+    )
+    .unwrap();
     let compiled =
         common::command("cc").args(["host.c", "-o", "host", "-lpthread"]).current_dir(&dir).output().unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
-    let shared = dir.join(if cfg!(target_os = "macos") { "out/libcrowded.dylib" } else { "out/libcrowded.so" });
+    let extension = if cfg!(target_os = "macos") { "dylib" } else { "so" };
     let notes = dir.join("notes");
     let _ = std::fs::remove_dir_all(&notes);
     std::fs::create_dir_all(&notes).unwrap();
     let child = common::command(dir.join("host"))
-        .arg(&shared)
+        .arg(dir.join(format!("out/lib{name}.{extension}")))
+        .args(arguments)
         .env("TONDO_RT_STALLS_NOTE", &notes)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let run = common::ended(child, "a host whose library's pool reads 64 replies that wait");
+    let run = common::ended(child, "a host whose library serves 64 replies that wait");
     // As in `a_library_that_tondo_built_ends_and_unloads`.
     let kept = cfg!(any(target_os = "macos", target_env = "musl"));
     let unloaded = if kept { "loaded" } else { "unloaded" };
