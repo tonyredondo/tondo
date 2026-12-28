@@ -56,6 +56,8 @@ counts: Map[String, Int] = ["to": 1, "be": 1, "or": 1, "not": 1]
   arithmetic, comparisons, `and`, `or`, `not`, and methods that only read,
   as `length()`, `isEmpty()`, `contains()` and `startsWith()`. Conditions
   and `print` read values and never run the program's code.
+  One of over 5,000 names, numbers and signs, or with over 50 parentheses,
+  brackets, `not` or `-` one inside another, is refused with a message.
 - Steps go over the standard library's code unless `steps all` says
   otherwise, and a step that leaves a function says what it returned.
 
@@ -693,9 +695,10 @@ and may call the program's functions, also those that wait. One that waits
 for good ends when its breakpoint is deleted, or the debugger leaves, and its
 task goes on as if it did not hold; one that computes for good, with no wait,
 does not end. While a run is
-recorded or replayed, a condition that waits, or that starts a task or a
-process, fails: the other tasks would run meanwhile, in an order that the
-recording does not have. `reload` compiles the condition for the new code,
+recorded or replayed, a condition fails that waits, prints, takes the
+terminal, uses the network, or a file or a database that is open, or starts
+or signals a task or a process: its calls are not of the recording, and would
+leave the run another. `reload` compiles the condition for the new code,
 which comes in with it, so that no task passes the breakpoint meanwhile; when
 one no longer compiles, `reload` says so, and that breakpoint does not stop in
 the new code.
