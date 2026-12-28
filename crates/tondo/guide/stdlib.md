@@ -559,6 +559,8 @@ fn main(): !net.NetError {
 }
 ```
 
+- A server goes over its listener with `for`: with no descriptors left in the
+  process it rests and goes on, where `accept()` fails at every call.
 - `spawn detached` serves each connection in a task nobody waits for; a
   plain `spawn` in the loop would wait for each before the next (`W1013`).
 - `connect` resolves the name and tries each address; `connectTls(host,

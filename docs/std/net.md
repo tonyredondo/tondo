@@ -666,9 +666,10 @@ pub type Listener = {
 }
 ```
 
-Accepts TCP connections. Iterating it gives each new connection until
-it is closed; `spawn detached handle(connection)` serves each in a task
-of its own.
+Accepts TCP connections. A server iterates it, which gives each new
+connection until it is closed and goes on after one that could not be
+accepted; `spawn detached handle(connection)` serves each in a task of
+its own.
 
 ```tondo
 import std.console
@@ -708,7 +709,11 @@ The address and port it accepts connections at.
 pub fn Listener.accept(self, timeout: time.Duration? = none): Stream ! NetError
 ```
 
-The next connection.
+The next connection, or why it could not be accepted, for a program that
+wants to hear of it: with no descriptors left in the process, each call
+fails at once until one is closed. A server goes over its listener
+instead, `for connection in listener`, which rests after such a failure
+and goes on.
 
 #### Listener.close
 
