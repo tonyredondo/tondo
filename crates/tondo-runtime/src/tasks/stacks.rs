@@ -134,26 +134,41 @@ pub(crate) const MAIN_STACK: usize = 64 * 1024 * 1024;
 pub(super) const TASK_STACK: usize = 8 * 1024 * 1024;
 
 /// A stack mapped on demand, with an inaccessible guard region below it so
-/// that an overflow faults instead of corrupting memory.
+/// that an overflow faults instead of corrupting memory. With no addresses left
+/// to map, it is a block of the heap, which keeps those it has when what was in
+/// them is freed.
 pub(super) struct Stack {
     pub(super) base: *mut u8,
     pub(super) size: usize,
+    of_heap: bool,
 }
 
 impl Stack {
     pub(super) fn new(size: usize) -> Stack {
         unsafe {
-            let base = mmap(std::ptr::null_mut(), size, PROT_READ_WRITE, MAP_FLAGS, -1, 0);
-            if base as isize == -1 {
+            let of_heap = std::cell::Cell::new(false);
+            let base = crate::meta::room(size, || {
+                let base = mmap(std::ptr::null_mut(), size, PROT_READ_WRITE, MAP_FLAGS, -1, 0);
+                of_heap.set(base as isize == -1);
+                if of_heap.get() { crate::meta::uncounted_alloc(Stack::block(size)) } else { base }
+            });
+            if base.is_null() {
                 runtime_fault("cannot map a task stack");
             }
             mprotect(base, GUARD, PROT_NONE);
             // A task uses a few pages of its stack: a huge page for the top
-            // would hold 2 MiB.
+            // would hold 2 MiB. A block is as the heap has it.
             #[cfg(target_os = "linux")]
-            libc::madvise(base.cast(), size, libc::MADV_NOHUGEPAGE);
-            Stack { base, size }
+            if !of_heap.get() {
+                libc::madvise(base.cast(), size, libc::MADV_NOHUGEPAGE);
+            }
+            Stack { base, size, of_heap: of_heap.get() }
         }
+    }
+
+    /// The block of the heap that a stack of `size` takes: its guard is of whole pages.
+    fn block(size: usize) -> std::alloc::Layout {
+        std::alloc::Layout::from_size_align(size, GUARD).expect("a stack's size")
     }
 
     pub(super) fn top(&self) -> *mut u8 {
@@ -163,7 +178,14 @@ impl Stack {
 
 impl Drop for Stack {
     fn drop(&mut self) {
-        unsafe { munmap(self.base, self.size) };
+        unsafe {
+            if !self.of_heap {
+                munmap(self.base, self.size);
+            // With its guard still there the heap could not use it, and it is left.
+            } else if mprotect(self.base, GUARD, PROT_READ_WRITE) == 0 {
+                crate::meta::uncounted_dealloc(self.base, Stack::block(self.size));
+            }
+        }
     }
 }
 

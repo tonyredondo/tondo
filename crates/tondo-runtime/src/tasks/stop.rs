@@ -31,7 +31,7 @@ static STOPPED_BY: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether the stop there is finds standing a thread that waits for memory
 /// (`Runner::SHORT`): the collector's, which gives it that memory, and a fault's
-/// dump, which waits for no lock without a deadline.
+/// dump, which saw before its stop that the locks it takes come (`come`).
 static FINDS_SHORT: AtomicBool = AtomicBool::new(false);
 
 /// Whether a thread still ran Tondo code when the time to stop was over, and
@@ -107,8 +107,8 @@ impl Runner {
     /// back: what a fault or a sample of a profile asks (`c_frame`).
     pub(super) const IN_C: u8 = 2;
     /// It waits for memory where it allocates, maybe with a lock of the runtime
-    /// held: it stands for a stop that takes no such lock (`FINDS_SHORT`), and any
-    /// other waits for it as for one that runs.
+    /// held: it stands for some stops (`FINDS_SHORT`), and any other waits for it as
+    /// for one that runs.
     pub(super) const SHORT: u8 = 3;
 
     /// Whether it runs Tondo code, which a stop of the world waits for.
@@ -252,13 +252,13 @@ pub(super) fn leave_for_c() {
     running_here().running.store(Runner::IN_C, Ordering::SeqCst);
 }
 
-/// Takes this thread out of Tondo code where it is, as when it waits for
-/// its debugger; whether it was in, to
-/// `go_on_here` again. Its task stands at `frame`, a frame of its that lives
-/// until then, and not where it last switched out: a dump, a profile and a
-/// stop of the debugger's find it there. Allocates nothing. The task does not
-/// switch out until then (`none_paused`): what may run the program's code, as
-/// letting go of what a collection freed, is not done in a pause.
+/// Takes this thread out of Tondo code where it is, as when it waits for its
+/// debugger; whether it was in, to `go_on_here` again. Its task stands at
+/// `frame`, a frame of its that lives until then, and not where it last switched
+/// out: a dump, a profile and a stop of the debugger's find it there. Allocates
+/// nothing. The task does not switch out until then (`none_paused`): what may run
+/// the program's code, as letting go of what a collection freed, is not done in a
+/// pause.
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(crate) fn pause_here(frame: usize) -> bool {
     pauses(frame).is_some()
@@ -697,8 +697,8 @@ pub(crate) fn hold_still(timeout: Duration) -> Still {
     }
 }
 
-/// `hold_still` for who takes no lock of the runtime without a deadline, the
-/// collector and the dump of a fault: a thread that waits for memory stands for it.
+/// `hold_still` for the collector and the dump of a fault: a thread that waits for
+/// memory stands for it (`FINDS_SHORT`).
 pub(crate) fn hold_still_even_short(timeout: Duration) -> Still {
     let _outside = crate::replay::Outside::enter();
     holds(Instant::now() + timeout, true).unwrap_or(Still { held: false })

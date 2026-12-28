@@ -12312,12 +12312,18 @@ fn main() {
 /// and what it wrote.
 #[cfg(target_os = "linux")]
 fn ran_with(dir: &Path, limit: &str, mode: &str, calls: &str) -> (Option<i32>, String, String) {
+    ran_under(dir, limit, &[("TONDO_RT_SCHEDULE", "1"), (mode, dir.join(calls).to_str().unwrap())])
+}
+
+/// How `app` ended with no more addresses than `limit`, in KB, and what it printed.
+#[cfg(target_os = "linux")]
+fn ran_under(dir: &Path, limit: &str, env: &[(&str, &str)]) -> (Option<i32>, String, String) {
     use std::os::unix::process::ExitStatusExt;
     let mut app = common::command("sh");
     app.args(["-c", &format!("ulimit -c 0; ulimit -v {limit}; exec ./app")]).current_dir(dir);
-    app.env(mode, dir.join(calls)).env("TONDO_RT_SCHEDULE", "1").env("TONDO_DUMP", "off");
+    app.envs(env.iter().copied()).env("TONDO_DUMP", "off");
     let app = app.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let ended = common::ended(app, mode);
+    let ended = common::ended(app, &format!("{env:?}"));
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     (ended.status.signal(), text(&ended.stdout), text(&ended.stderr))
 }
@@ -12400,6 +12406,80 @@ fn main() {
     let (_, shown, said) = ran("unlimited", "TONDO_RT_REPLAY", "refused");
     assert!(said.starts_with("memory allocation") && said.contains("the replay ends here"), "{shown}{said}");
     assert!(printed.starts_with(&shown) && !shown.contains("the garbage went"), "{shown}");
+}
+
+/// A task's stack that finds no room has the garbage collected first, as a block of
+/// the heap does, in a plain run and in a recorded one, whose replay has it collected
+/// there too. The program ended with "cannot map a task stack", with 400 MB of garbage
+/// to collect: under this limit the allocator has no room for an arena of a gigabyte,
+/// and a block of that size is mapped by itself, and unmapped when it is freed. The
+/// smaller blocks of `turns.to` are in arenas, whose addresses stay the allocator's, so
+/// the stacks go there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stack_that_finds_no_room_has_the_garbage_collected() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stack-short");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console
+import std.sync
+
+type Blob = {
+    data: Array[Int]
+    next: sync.Mutex[Ref[Blob]?]
+}
+
+/// Makes garbage in a cycle.
+fn waste() {
+    let blob = Ref(Blob { data: [1].repeat(50_000_000), next: sync.Mutex(none) })
+    blob.value.next.set(blob)
+}
+
+fn waits(here: Sender[Int], end: Receiver[Unit], n: Int) {
+    here.send(n)
+    _ = end.receive()
+}
+
+fn main() {
+    waste()
+    console.println(\"the garbage is made\")
+    let (here, came) = channel[Int](40)
+    let (ends, end) = channel[Unit](1)
+    let tasks = for n in 0..40 {
+        let (each, last) = (here.copy(), end)
+        spawn waits(each, last, n)
+    }
+    // Each has a stack of its own once all have come, 320 MB.
+    var sum = 0
+    for _ in 0..40 {
+        sum += came.receive() ?? 0
+    }
+    console.println(\"{sum}\")
+    ends.close()
+    _ = tasks.wait()
+}
+";
+    // 16 MB of garbage before each task, 640 MB in all.
+    let turns = source
+        .replace("50_000_000", "2_000_000")
+        .replace("    waste()\n", "")
+        .replace("        let (each", "        waste()\n        let (each");
+    let calls = dir.join("calls");
+    let (calls, one) = (calls.to_str().unwrap(), ("TONDO_RT_SCHEDULE", "1"));
+    for (name, source) in [("stacks.to", source), ("turns.to", &turns)] {
+        std::fs::write(dir.join(name), source).unwrap();
+        let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+        let built = build.args(["build", "--debug", "-o", "app", name]).current_dir(&dir).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        for (limit, env) in [
+            ("900000", [("TONDO_WORKERS", "4")].as_slice()),
+            ("900000", &[one, ("TONDO_RT_RECORD", calls)]),
+            ("unlimited", &[one, ("TONDO_RT_REPLAY", calls)]),
+        ] {
+            let (ended, printed, said) = ran_under(&dir, limit, env);
+            assert_eq!((ended, &*printed), (None, "the garbage is made\n780\n"), "{name} {env:?}: {said}");
+        }
+    }
 }
 
 /// Which of two allocations of one size in one statement found no memory is in

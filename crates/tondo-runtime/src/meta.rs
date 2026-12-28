@@ -90,7 +90,8 @@ unsafe extern "C" {
 
 /// Memory none of the hooks counts, for the chunks of regions: what a
 /// region holds is counted by value, apart from the heap, and a chunk is
-/// no allocation of the program's.
+/// no allocation of the program's. And for a task's stack that finds no
+/// room outside the heap.
 pub(crate) unsafe fn uncounted_alloc(layout: Layout) -> *mut u8 {
     #[cfg(tondo_staticlib)]
     return unsafe { Heap.alloc(layout) };
@@ -412,6 +413,25 @@ fn again(size: usize, get: impl Fn() -> *mut u8) -> *mut u8 {
     let block = if collected { get() } else { std::ptr::null_mut() };
     super::replay::ran_short(size, collected, !block.is_null());
     block
+}
+
+/// What `map` gives for the `size` bytes of a task's stack, or none: where there is no
+/// room, once the garbage was collected, as for a block of the program's.
+pub(crate) fn room(size: usize, map: impl Fn() -> *mut u8) -> *mut u8 {
+    #[cfg(tondo_staticlib)]
+    {
+        use super::diagnostics::{SHORT, hooks};
+        if hooks() & SHORT != 0 && short(size) {
+            return std::ptr::null_mut();
+        }
+        let room = map();
+        if room.is_null() { again(size, map) } else { room }
+    }
+    #[cfg(not(tondo_staticlib))]
+    {
+        let _ = size;
+        map()
+    }
 }
 
 /// In a replay, whether this allocation of `size` has no block, as in the recorded run.
