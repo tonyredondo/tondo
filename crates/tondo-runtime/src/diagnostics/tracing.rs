@@ -2,6 +2,7 @@
 //! gets the runtime's events and the frames they name.
 
 use super::*;
+use std::time::Duration;
 
 /// The tool that traces the program, the addresses it knows the frames of, and
 /// what it has not read yet.
@@ -14,14 +15,20 @@ pub(super) struct Session {
     /// The piece that is being written, and how much of it has gone.
     piece: Vec<u8>,
     gone: usize,
-    /// Since when the tool takes nothing of it.
-    unread: Option<Instant>,
+    /// When the tool was last found to take nothing of it, and for how long it
+    /// has taken nothing.
+    looked: Option<Instant>,
+    unread: Duration,
 }
 
 /// The events of a piece of the trace, at most: about a megabyte.
 const PIECE: usize = 1 << 12;
 /// How long a tool may take nothing of a piece.
-const PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+const PATIENCE: Duration = Duration::from_secs(1);
+/// What passes between two looks at most, for that: a turn of `serve` that waits.
+/// In more than that the program answered other tools, or stood, as one stopped
+/// together with its tool, which then had no time to read either.
+pub(super) const TURN: Duration = Duration::from_millis(100);
 
 impl Session {
     fn new(client: &UnixStream) -> std::io::Result<Session> {
@@ -32,7 +39,8 @@ impl Session {
             taken: Default::default(),
             piece: Vec::new(),
             gone: 0,
-            unread: None,
+            looked: None,
+            unread: Duration::ZERO,
         })
     }
 
@@ -74,10 +82,15 @@ impl Session {
             }
             match self.stream.write(&self.piece[self.gone..]) {
                 Ok(0) => break false,
-                Ok(count) => (self.gone, self.unread) = (self.gone + count, None),
+                Ok(count) => {
+                    self.gone += count;
+                    (self.looked, self.unread) = (None, Duration::ZERO);
+                }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    break self.unread.get_or_insert_with(Instant::now).elapsed() < PATIENCE;
+                    let before = self.looked.replace(Instant::now());
+                    self.unread += before.map_or(Duration::ZERO, |before| before.elapsed().min(TURN));
+                    break self.unread < PATIENCE;
                 }
                 Err(_) => break false,
             }
@@ -146,13 +159,9 @@ pub(super) fn give_up(session: &mut Option<Session>) {
 }
 
 /// Sends the tool what it has room for of what was recorded, a piece at most, so
-/// that the other tools are answered between two of them. The time it took to
-/// answer them, `answering`, is none that this one did not read.
-pub(super) fn push(session: &mut Option<Session>, answering: std::time::Duration) {
+/// that the other tools are answered between two of them.
+pub(super) fn push(session: &mut Option<Session>) {
     let Some(tracer) = session.as_mut() else { return };
-    if let Some(unread) = &mut tracer.unread {
-        *unread += answering;
-    }
     if !tracer.waits() {
         tracer.next();
     }
@@ -409,18 +418,18 @@ mod tests {
         }
         client.set_nonblocking(false).unwrap();
         // The time it takes to see that nobody reads.
-        client.set_write_timeout(Some(std::time::Duration::from_millis(10))).unwrap();
+        client.set_write_timeout(Some(Duration::from_millis(10))).unwrap();
         end_trace(&mut Some(Session::new(&client).unwrap()), "stop");
         // The cap of a tool that would wait for good.
-        tool.set_read_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
+        tool.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         let mut read = Vec::new();
         tool.read_to_end(&mut read).expect("the end of the connection");
         assert!(read.len() >= unread, "{} of {unread}", read.len());
     }
 
     /// What was recorded goes in pieces, with room for the answers of other tools
-    /// between them, and a tool that does not read holds up nobody: its trace waits,
-    /// but for the time in which nobody else was answered.
+    /// between them, and a tool that does not read holds up nobody: its trace waits
+    /// for a second of looks, and not of the clock, on which both may have stood.
     #[test]
     fn a_trace_goes_in_pieces_that_wait_for_nobody() {
         const PATH: &str = "diagnostics::tracing::tests::a_trace_goes_in_pieces_that_wait_for_nobody";
@@ -429,19 +438,21 @@ mod tests {
         }
         let (client, tool) = UnixStream::pair().unwrap();
         // Of pushes that would wait for one that never reads.
-        client.set_write_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
+        client.set_write_timeout(Some(Duration::from_secs(60))).unwrap();
         for _ in 0..3 * PIECE {
             crate::recorder::record(crate::recorder::Event::Pause { took: 1 });
         }
-        let none = std::time::Duration::ZERO;
         let mut session = Some(Session::new(&client).unwrap());
-        push(&mut session, none);
-        push(&mut session, none);
+        push(&mut session);
+        push(&mut session);
         assert!(session.as_ref().is_some_and(|tracer| tracer.waits() && tracer.has_more()));
-        // Two seconds unread, in which another tool was answered.
-        let two = std::time::Duration::from_secs(2);
-        session.as_mut().unwrap().unread = Some(Instant::now() - two);
-        push(&mut session, two);
+        // Ten seconds between two looks count as a turn, and nine turns are no second.
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(10));
+        session.as_mut().unwrap().unread = Duration::ZERO;
+        for _ in 0..9 {
+            session.as_mut().unwrap().looked = long_ago;
+            push(&mut session);
+        }
         assert!(session.is_some());
         let read = std::thread::spawn(move || {
             std::io::BufRead::lines(std::io::BufReader::new(tool)).map(Result::unwrap).collect::<Vec<_>>()
@@ -452,16 +463,20 @@ mod tests {
         let events: Vec<usize> = lines.iter().map(|line| line.matches("[\"pause\"").count()).collect();
         assert_eq!(events, [PIECE, PIECE, PIECE, 0, 0], "{:.300}", lines.join("\n"));
         assert!(lines[4].starts_with("{\"end\":\"stop\""), "{}", lines[4]);
-        // Two seconds unread, in which nobody was.
+        // Ten turns are.
         let (client, _tool) = UnixStream::pair().unwrap();
         let mut session = Some(Session::new(&client).unwrap());
         for _ in 0..3 * PIECE {
             crate::recorder::record(crate::recorder::Event::Pause { took: 1 });
         }
-        push(&mut session, none);
-        push(&mut session, none);
-        session.as_mut().unwrap().unread = Some(Instant::now() - two);
-        push(&mut session, none);
+        push(&mut session);
+        push(&mut session);
+        session.as_mut().unwrap().unread = Duration::ZERO;
+        for _ in 0..10 {
+            assert!(session.is_some());
+            session.as_mut().unwrap().looked = long_ago;
+            push(&mut session);
+        }
         assert!(session.is_none());
     }
 }

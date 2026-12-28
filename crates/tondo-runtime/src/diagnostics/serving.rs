@@ -205,10 +205,11 @@ pub(super) fn serve(listener: UnixListener) {
     loop {
         // While a tool traces, what was recorded goes to it ten times a second, and
         // the rest of a piece, or of what was taken, as soon as it has room for it.
+        let turn = TURN.as_millis() as i32;
         let (writes, timeout) = match &*SESSION.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(tracer) if tracer.waits() => (Some(tracer.fd), 100),
+            Some(tracer) if tracer.waits() => (Some(tracer.fd), turn),
             Some(tracer) if tracer.has_more() => (None, 0),
-            Some(_) => (None, 100),
+            Some(_) => (None, turn),
             None => (None, -1),
         };
         let descriptors = std::iter::once(listener.as_raw_fd()).chain(clients.iter().map(|(c, _)| c.as_raw_fd()));
@@ -225,7 +226,6 @@ pub(super) fn serve(listener: UnixListener) {
         if crate::tasks::stopping() {
             return;
         }
-        let answering = Instant::now();
         let mut ready = polled[1..].iter().map(|p| p.revents & !libc::POLLOUT != 0);
         clients.retain_mut(|(client, pending)| {
             let kept = !ready.next().unwrap_or(false) || answer(client, pending);
@@ -244,7 +244,7 @@ pub(super) fn serve(listener: UnixListener) {
             kept
         });
         crate::recorder::sample_new_threads();
-        push(&mut SESSION.lock().unwrap_or_else(|e| e.into_inner()), answering.elapsed());
+        push(&mut SESSION.lock().unwrap_or_else(|e| e.into_inner()));
         if polled[0].revents != 0 {
             while let Ok((client, _)) = listener.accept() {
                 let _ = client.set_nonblocking(false);

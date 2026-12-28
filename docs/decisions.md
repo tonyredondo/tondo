@@ -23996,9 +23996,11 @@ waiting for the tool to take it: until then it answered no other.
   more is taken: a tool that reads slowly loses events, and the program's memory does not
   grow.
 - **A piece is written as the tool has room for it**, and the other tools are answered
-  meanwhile. One that takes nothing for a second ends its trace, as before, but the time
-  that others took to be answered does not count: `tondo profile --memory` asks for the
-  memory on another connection while it reads none of its trace.
+  meanwhile. One that takes nothing for a second ends its trace, as before, but of what
+  passes between two looks no more than a turn of the wait counts, a tenth of a second:
+  not the time in which others were answered, as `tondo profile --memory` asks for the
+  memory on another connection while it reads none of its trace, nor that in which the
+  program stood, as when a container is paused with both in it.
 - **The end waits**, as the program's exit does: what is left goes whole, and then the
   end. It is twice the room at most.
 
