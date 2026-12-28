@@ -425,7 +425,11 @@ fn the_parts_of_the_tests_are_the_whole() {
 /// each system CI has, and holds up no other.
 #[test]
 fn a_binary_that_hangs_says_where_it_stands() {
-    let has = |tool: &str| common::command(tool).arg("--version").output().is_ok();
+    // Under qemu glibc says that a program that is not there started, which then
+    // ends with 127. BusyBox's `setsid`, which serves, does not know `--version`.
+    let has = |tool: &str| {
+        common::command(tool).arg("--version").output().is_ok_and(|output| output.status.code() != Some(127))
+    };
     if !has("jq") || (cfg!(target_os = "linux") && !has("setsid")) {
         return;
     }
