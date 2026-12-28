@@ -22859,13 +22859,14 @@ whose handlers finish the dumps and the answers to the tools.
   that takes longer, by such a lock or by a slow disk, may run some more of a
   cleanup, which costs less than a program that does not end. This accepted at
   first that a task told then of a child as of a failure.
-- **The wait for a child that this end took ends as a cancelled one**, so that none
+- **The wait for a child that this end took ends as a cancelled one**, so that no wait
   tells of its kill, however late `exit` is. On a loaded machine it is late with no
   lock at all: a run of `tondo test` left in a test's files that their children had
   ended with 137. The task unwinds, and who waits for it hears that it ended, as a
   handler of `exit` may be the one that waits. So does the task whose `run` asked for a
   process as the program left; one that asked with `start()` is still told that the
-  program is ending, as no check follows that call. Who leaves is told all the
+  program is ending, as no check follows that call, and one that reads or writes the
+  child's pipes still finds them closed. Who leaves is told all the
   same: a handler of `exit` that waits for a child has its status. That is the task, and
   not its thread, which runs others while the handler waits. A second signal
   ends the process at once, as ever, and a recorded run and its replay do the same as
