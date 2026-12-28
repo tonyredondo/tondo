@@ -1,0 +1,93 @@
+// A context of more than 64 fields: a `with` says which of them it set each by
+// its own number, so that one it did not set has its initial value.
+
+import std.console
+
+fn load(n: Int): Array[Int] {
+    [n, n + 1]
+}
+
+context Many = {
+    f0: Array[Int] = load(0)
+    f1: Array[Int] = load(1)
+    f2: Array[Int] = load(2)
+    f3: Array[Int] = load(3)
+    f4: Array[Int] = load(4)
+    f5: Array[Int] = load(5)
+    f6: Array[Int] = load(6)
+    f7: Array[Int] = load(7)
+    f8: Array[Int] = load(8)
+    f9: Array[Int] = load(9)
+    f10: Array[Int] = load(10)
+    f11: Array[Int] = load(11)
+    f12: Array[Int] = load(12)
+    f13: Array[Int] = load(13)
+    f14: Array[Int] = load(14)
+    f15: Array[Int] = load(15)
+    f16: Array[Int] = load(16)
+    f17: Array[Int] = load(17)
+    f18: Array[Int] = load(18)
+    f19: Array[Int] = load(19)
+    f20: Array[Int] = load(20)
+    f21: Array[Int] = load(21)
+    f22: Array[Int] = load(22)
+    f23: Array[Int] = load(23)
+    f24: Array[Int] = load(24)
+    f25: Array[Int] = load(25)
+    f26: Array[Int] = load(26)
+    f27: Array[Int] = load(27)
+    f28: Array[Int] = load(28)
+    f29: Array[Int] = load(29)
+    f30: Array[Int] = load(30)
+    f31: Array[Int] = load(31)
+    f32: Array[Int] = load(32)
+    f33: Array[Int] = load(33)
+    f34: Array[Int] = load(34)
+    f35: Array[Int] = load(35)
+    f36: Array[Int] = load(36)
+    f37: Array[Int] = load(37)
+    f38: Array[Int] = load(38)
+    f39: Array[Int] = load(39)
+    f40: Array[Int] = load(40)
+    f41: Array[Int] = load(41)
+    f42: Array[Int] = load(42)
+    f43: Array[Int] = load(43)
+    f44: Array[Int] = load(44)
+    f45: Array[Int] = load(45)
+    f46: Array[Int] = load(46)
+    f47: Array[Int] = load(47)
+    f48: Array[Int] = load(48)
+    f49: Array[Int] = load(49)
+    f50: Array[Int] = load(50)
+    f51: Array[Int] = load(51)
+    f52: Array[Int] = load(52)
+    f53: Array[Int] = load(53)
+    f54: Array[Int] = load(54)
+    f55: Array[Int] = load(55)
+    f56: Array[Int] = load(56)
+    f57: Array[Int] = load(57)
+    f58: Array[Int] = load(58)
+    f59: Array[Int] = load(59)
+    f60: Array[Int] = load(60)
+    f61: Array[Int] = load(61)
+    f62: Array[Int] = load(62)
+    f63: Array[Int] = load(63)
+    f64: Array[Int] = load(64)
+    f65: Array[Int] = load(65)
+    f66: Array[Int] = load(66)
+    f67: Array[Int] = load(67)
+    f68: Array[Int] = load(68)
+    f69: Array[Int] = load(69)
+}
+
+fn main() {
+    with Many { f69: [1], f63: [2], f3: [3] }
+    console.println("{Many.f3} {Many.f63} {Many.f69}")
+    console.println("{Many.f4} {Many.f62} {Many.f64} {Many.f68}")
+    with Many { f64: [4] }
+    console.println("{Many.f64} {Many.f65} {Many.f69}")
+}
+
+// expect-stdout: [3] [2] [1]
+// expect-stdout: [4, 5] [62, 63] [64, 65] [68, 69]
+// expect-stdout: [4] [65, 66] [1]

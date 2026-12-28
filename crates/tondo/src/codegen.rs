@@ -2494,7 +2494,7 @@ impl Emit<'_, Codegen<'_>> {
     /// record (11.16). In a live build they are called through their slots.
     fn register_contexts(&mut self) {
         for (at, (fns, record)) in (0u32..).zip(self.cg.contexts.clone()) {
-            let (index, _) = self.context_numbers(at, 0);
+            let index = self.context_number(at);
             let address = |e: &mut Self, id: Option<FnId>| match id {
                 Some(id) => {
                     let function = e.cg.closure_code(id);
@@ -2583,14 +2583,9 @@ impl<'a, G: ?Sized> Emit<'a, G> {
 }
 
 impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
-    /// The number of a context in the program's tables, and the `fields` of
-    /// it, a bit each, by their numbers there.
-    fn context_numbers(&self, index: u32, fields: u64) -> (u32, u64) {
-        let Some((number, places)) = self.cg.contexts().map(|contexts| &contexts[index as usize]) else {
-            return (index, fields);
-        };
-        let set = places.iter().enumerate().filter(|(at, _)| fields & 1 << at.min(&63) != 0);
-        (*number, set.fold(0, |set, (_, place)| set | 1 << place.min(&63)))
+    /// The number of a context in the program's tables.
+    fn context_number(&self, index: u32) -> u32 {
+        self.cg.contexts().map_or(index, |contexts| contexts[index as usize].0)
     }
 
     /// The number of a field of a context in the program's tables.

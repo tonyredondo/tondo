@@ -203,27 +203,37 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 self.e.call_rt(Rt::PanicUnwind, &values)
             }
             Callee::Std(StdFn::ContextGet(index)) => {
-                let (index, _) = self.e.context_numbers(index, 0);
+                let index = self.e.context_number(index);
                 let index = self.e.fb.ins().iconst(types::I64, i64::from(index));
                 self.e.call_rt(Rt::ContextGet, &[index])
             }
             Callee::Std(StdFn::ContextField(index, field)) => {
                 let field = self.e.context_field(index, field);
-                let (index, _) = self.e.context_numbers(index, 0);
+                let index = self.e.context_number(index);
                 let index = self.e.fb.ins().iconst(types::I64, i64::from(index));
                 let field = self.e.fb.ins().iconst(types::I64, i64::from(field));
                 let location = self.location(self.span);
                 self.e.call_rt(Rt::ContextField, &[index, field, location])
             }
-            Callee::Std(StdFn::ContextSet(index, fields)) => {
-                let (index, fields) = self.e.context_numbers(index, fields);
+            Callee::Std(StdFn::ContextSet(index, near)) => {
+                let far = args[1..].iter().map(|field| match field {
+                    Operand::Const(Const::Int(field, _)) => *field as u32,
+                    _ => unreachable!("a field's number"),
+                });
+                let fields = (0..64).filter(|field| near & 1 << field != 0).chain(far);
+                let numbers: Vec<u32> = fields.map(|field| self.e.context_field(index, field)).collect();
+                let (near, far): (Vec<u32>, Vec<u32>) = numbers.into_iter().partition(|&number| number < 64);
+                let near = near.iter().fold(0u64, |set, number| set | 1 << number);
+                let near = self.e.fb.ins().iconst(types::I64, near as i64);
+                let far = far.iter().map(u32::to_string).collect::<Vec<String>>().join(",");
+                let far = self.e.string_ptr(&far);
+                let index = self.e.context_number(index);
                 let index = self.e.fb.ins().iconst(types::I64, i64::from(index));
-                let fields = self.e.fb.ins().iconst(types::I64, fields as i64);
                 // Where it is, for the tools that show which `with` set a
                 // field (toolchain 7.6).
                 let at = format!("{} in {}", self.e.cg.sources().location(self.span), self.body.name);
                 let at = self.e.string_ptr(&at);
-                self.e.call_rt(Rt::ContextSet, &[index, values[0], fields, at])
+                self.e.call_rt(Rt::ContextSet, &[index, values[0], near, far, at])
             }
             Callee::Std(StdFn::ContextRestore) => self.e.call_rt(Rt::ContextRestore, &values),
             Callee::Std(StdFn::RecoverEnter) => self.e.call_rt(Rt::RecoverEnter, &[]),

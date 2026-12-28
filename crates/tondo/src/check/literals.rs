@@ -1240,8 +1240,9 @@ impl<'a> Checker<'a> {
             if let Some(at) =
                 self.record_fields(ty, field.span).and_then(|f| f.iter().position(|(n, _)| *n == field.name))
             {
-                let bit = 1u64 << at.min(63);
-                let set = cx.withs.iter().rev().find(|&&(c, fields, _)| c == context && fields & bit != 0).map(|w| w.2);
+                let sets =
+                    |&&(c, ref fields, _): &&(u32, Vec<u32>, Span)| c == context && fields.contains(&(at as u32));
+                let set = cx.withs.iter().rev().find(sets).map(|w| w.2);
                 if let Some(index) = self.index.as_mut() {
                     index.contexts.push((field.span, set));
                 }

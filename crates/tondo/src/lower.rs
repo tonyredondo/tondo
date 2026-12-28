@@ -3513,7 +3513,11 @@ impl Builder<'_> {
             hir::Stmt::ContextSet { context, value, fields, span } => {
                 let made = self.expr(value);
                 let saved = self.new_local(Ty::int(crate::types::IntTy::U64));
-                let set = Rvalue::Call(hir::Callee::Std(hir::StdFn::ContextSet(*context, *fields)), vec![made]);
+                let (near, far): (Vec<u32>, Vec<u32>) = fields.iter().partition(|&&field| field < 64);
+                let near = near.iter().fold(0u64, |set, field| set | 1 << field);
+                let far = far.into_iter().map(|field| Operand::Const(Const::Int(field.into(), Ty::INT)));
+                let operands = std::iter::once(made).chain(far).collect();
+                let set = Rvalue::Call(hir::Callee::Std(hir::StdFn::ContextSet(*context, near)), operands);
                 self.assign(Place::local(saved), set, *span);
                 self.scopes.last_mut().unwrap().push(Exit::Restore(saved));
             }

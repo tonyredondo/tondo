@@ -693,7 +693,7 @@ impl Rt {
             Rt::ContextComputed => ("tondo_rt_context_computed", &[I64, I64, I64, I64], &[]),
             Rt::ContextShows => ("tondo_rt_context_shows", &[I64, I64, I64, I64, I64], &[]),
             Rt::ContextsRegistered => ("tondo_rt_contexts_registered", &[], &[]),
-            Rt::ContextSet => ("tondo_rt_context_set", &[I64, I64, I64, I64], &[I64]),
+            Rt::ContextSet => ("tondo_rt_context_set", &[I64, I64, I64, I64, I64], &[I64]),
             Rt::ContextRestore => ("tondo_rt_context_restore", &[I64], &[]),
             Rt::JoinWaitTimeout => ("tondo_rt_join_wait_timeout", &[I64, I64, I64], &[I8]),
             Rt::JoinCancel => ("tondo_rt_join_cancel", &[I64], &[]),

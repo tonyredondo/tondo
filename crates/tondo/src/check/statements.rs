@@ -604,8 +604,8 @@ impl<'a> Checker<'a> {
                 let value = Self::mk(hir::ExprKind::TaskOp(hir::TaskOp::RefNew, vec![value]), reference, stmt.span);
                 let names = self.record_fields(ty, stmt.span).unwrap_or_default();
                 let changed = fields.iter().filter_map(|f| names.iter().position(|(name, _)| *name == f.name.name));
-                let fields = changed.fold(0u64, |set, index| set | 1 << index.min(63));
-                cx.withs.push((context, fields, stmt.span));
+                let fields: Vec<u32> = changed.map(|index| index as u32).collect();
+                cx.withs.push((context, fields.clone(), stmt.span));
                 Some(hir::Stmt::ContextSet { context, value, fields, span: stmt.span })
             }
             // `with captured` gives back the contexts of a `Contexts`.

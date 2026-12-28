@@ -408,8 +408,8 @@ pub enum Stmt {
     ContextSet {
         context: u32,
         value: Expr,
-        /// The fields it changes, a bit each, which the tools show it set.
-        fields: u64,
+        /// The fields it changes, which the tools show it set.
+        fields: Vec<u32>,
         span: Span,
     },
     /// `with captured`: `activate` gives the task the contexts a
@@ -1191,6 +1191,8 @@ pub enum StdFn {
     LimitLeave,
     /// The `Ref` of a context's value where the code runs; a new value of
     /// it, which gives what to restore; and that restored (11.16).
+    /// Which fields a `with` changes is a bit each for the first 64, and the
+    /// numbers of the others, which it takes after the value.
     ContextGet(u32),
     ContextSet(u32, u64),
     ContextRestore,
