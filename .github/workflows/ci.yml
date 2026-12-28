@@ -95,9 +95,9 @@ jobs:
         include:
           # A build asks for the glibc of where it is built, and so does what
           # it compiles: an old system, for what is published to run on most.
-          - { os: ubuntu-22.04, target: x86_64-linux-gnu, run: workspace clippy }
+          - { os: ubuntu-22.04, target: x86_64-linux-gnu, run: workspace clippy, owns: 'on' }
           - { os: ubuntu-22.04, target: x86_64-linux-gnu, run: system-cc static debug replay }
-          - { os: ubuntu-22.04, target: x86_64-linux-gnu, run: live no-cc }
+          - { os: ubuntu-22.04, target: x86_64-linux-gnu, run: live no-cc, owns: 'on' }
           - { os: ubuntu-22.04-arm, target: aarch64-linux-gnu, run: workspace clippy }
           - { os: ubuntu-22.04-arm, target: aarch64-linux-gnu, run: system-cc static debug replay }
           - { os: ubuntu-22.04-arm, target: aarch64-linux-gnu, run: live no-cc }
@@ -112,6 +112,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     # A test that hangs fails the job instead of holding a runner for hours.
     timeout-minutes: 150
+    # Who owns each value of the MIR (crates/tondo/src/owns.rs) is judged on one
+    # system, in a plain, a live and a debug build: the others compile nearly the
+    # same MIR, and the Nightly judges what is macOS's alone.
+    env:
+      TONDO_OWNS: ${{ matrix.owns || 'off' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Every build of the cases does not fit in what the runner leaves free.
@@ -138,9 +143,6 @@ jobs:
       - uses: ./.github/actions/runtime
         with:
           label: ${{ matrix.os }}-${{ matrix.target }}
-      - uses: ./.github/actions/judged
-        with:
-          label: ${{ matrix.target }}
       # Where a test or a case that hangs leaves its dump, for every step,
       # which a failure uploads.
       - run: |
@@ -172,11 +174,6 @@ jobs:
       # What `cargo test --workspace` runs, two test binaries at a time.
       - if: contains(matrix.run, 'workspace')
         run: .github/scripts/tests.sh 2 ${{ matrix.part }}
-      - if: ${{ !cancelled() && contains(matrix.run, 'workspace') && matrix.part != '1/2' }}
-        uses: ./.github/actions/judged
-        with:
-          label: ${{ matrix.target }}
-          save: true
       # Linking with the system's C compiler, as `TONDO_CC` asks.
       - if: contains(matrix.run, 'system-cc')
         run: cargo test --workspace --test cases cases
@@ -192,6 +189,7 @@ jobs:
         run: cargo test --workspace --test cases
         env:
           TONDO_CASES_DEBUG: 1
+          TONDO_OWNS: ${{ matrix.target == 'x86_64-linux-gnu' && 'on' || 'off' }}
       # Every case recorded and replayed, which must end the same.
       - if: contains(matrix.run, 'replay')
         run: cargo test --workspace --test cases cases
@@ -208,7 +206,7 @@ jobs:
         run: |
           cases=$(cargo test --workspace --test cases --no-run 2>&1 | grep -o 'target/debug/deps/cases-[0-9a-f]*')
           .github/scripts/image.sh debian:stable-slim
-          run="docker run --rm --pull never -u $(id -u):$(id -g) -e HOME=/tmp -v $PWD:$PWD -w $PWD -e TONDO_CI_DUMPS -v $TONDO_CI_DUMPS:$TONDO_CI_DUMPS"
+          run="docker run --rm --pull never -u $(id -u):$(id -g) -e HOME=/tmp -e TONDO_OWNS=off -v $PWD:$PWD -w $PWD -e TONDO_CI_DUMPS -v $TONDO_CI_DUMPS:$TONDO_CI_DUMPS"
           $run debian:stable-slim sh -c "! command -v cc && $cases cases projects"
           $run -e TONDO_CASES_STATIC=1 debian:stable-slim sh -c "! command -v cc && $cases cases"
       # What hung says so by Tondo's own tools: the failures in the summary of
@@ -430,7 +428,7 @@ jobs:
       - run: >
           .github/scripts/image.sh rust:alpine &&
           mkdir -p ~/.cargo/registry ~/.cargo/git &&
-          docker run --rm --pull never -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_OPT_LEVEL=1 -e TONDO_CI_DUMPS=/work/target/ci-dumps
+          docker run --rm --pull never -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_OPT_LEVEL=1 -e TONDO_OWNS=off -e TONDO_CI_DUMPS=/work/target/ci-dumps
           -v "$HOME/.cargo/registry:/usr/local/cargo/registry" -v "$HOME/.cargo/git:/usr/local/cargo/git"
           rust:alpine sh -c
           "rm -rf target/tmp &&
@@ -444,7 +442,7 @@ jobs:
       - if: contains(matrix.run, 'no-cc')
         run: |
           .github/scripts/image.sh alpine
-          run="docker run --rm --pull never -v $PWD:/work -w /work -e TONDO_CI_DUMPS=/work/target/ci-dumps"
+          run="docker run --rm --pull never -v $PWD:/work -w /work -e TONDO_OWNS=off -e TONDO_CI_DUMPS=/work/target/ci-dumps"
           $run alpine sh -c "! command -v cc && $(cat target/cases) cases projects"
           $run -e TONDO_CASES_STATIC=1 alpine sh -c "! command -v cc && $(cat target/cases) cases"
       # What the containers wrote as root, for the cache to clean and keep.

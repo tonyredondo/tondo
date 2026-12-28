@@ -24406,6 +24406,11 @@ wrong in another way.
   longer see is written, and `TONDO_OWNS=full` judges here as the Nightly does. Of the
   cases, the projects and the examples, a first run with nothing remembered takes 1.6
   times the instructions of one that judges nothing, and the next ones 4 % more.
+- **CI judges on x86-64 Linux alone**, in the plain cases, those of a debug build and
+  those of a live one. Another system's build is of the same MIR but for what its library
+  has under its own `target`, which the Nightly's `owners` judges on macOS, and the rest
+  run with `TONDO_OWNS=off`. What was judged is not carried from one run to the next: a
+  change of the check, or a new target, starts with nothing, so a run has to fit without.
 - **What was judged is kept** in `tondo-owns` of the directory cargo builds in, by a
   hash of the body, of what its callees take and of what its types are made of, under a
   hash of the check's own sources. The numbers of functions and the places in the source
