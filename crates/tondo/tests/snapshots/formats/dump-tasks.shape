@@ -9,6 +9,7 @@
 .tasks[].frames[]
 .tasks[].frames[].at: string
 .tasks[].frames[].bindings[]
+.tasks[].frames[].bindings[].hash: string
 .tasks[].frames[].bindings[].name: string
 .tasks[].frames[].bindings[].parts[]
 .tasks[].frames[].bindings[].parts[].name: string

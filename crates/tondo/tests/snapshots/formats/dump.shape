@@ -77,6 +77,7 @@
 .values[]
 .values[].at: string
 .values[].frame: number
+.values[].hash: string
 .values[].name: string
 .values[].parts[]
 .values[].parts[].name: string

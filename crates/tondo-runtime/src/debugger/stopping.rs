@@ -1280,11 +1280,12 @@ pub(super) fn render(
         }
         let text = crate::indirect::text(text);
         let line = format!(
-            "{{\"task\":{task},\"frame\":{frame},\"at\":{},\"name\":{},\"type\":{},\"value\":{},\"parts\":{}}}\n",
+            "{{\"task\":{task},\"frame\":{frame},\"at\":{},\"name\":{},\"type\":{},\"value\":{}{},\"parts\":{}}}\n",
             quoted(place),
             quoted(name),
             quoted(ty),
             quoted(&clipped(&text)),
+            hashed(&text),
             dumped_parts(&text, DUMPED_DEPTH),
         );
         match condition.is_some() {

@@ -1,6 +1,7 @@
 .format: string
 .locals.at: string
 .locals.bindings[]
+.locals.bindings[].hash: string
 .locals.bindings[].name: string
 .locals.bindings[].parts[]
 .locals.bindings[].parts[].name: string

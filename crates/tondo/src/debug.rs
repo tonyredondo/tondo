@@ -2052,11 +2052,16 @@ fn changes(before: &Value, after: &Value, from: u64, to: u64) -> Value {
     serde_json::json!({ "from": from, "to": to, "bindings": bindings, "started": started, "ended": ended, "memory": memory })
 }
 
+/// A binding whose value changed after the start that is shown of it, in words.
+pub(crate) fn past_text(change: &Value) -> String {
+    format!("changed past the start that is shown of it, {}", change["after"].as_str().unwrap_or_default())
+}
+
 /// A binding that `changes` found, in words: its value before and after.
 fn change_text(change: &Value) -> String {
     let shown = |value: &Value| value.as_str().unwrap_or("nothing").to_string();
     match change["past"] == true {
-        true => format!("changed past the start that is shown of it, {}", shown(&change["after"])),
+        true => past_text(change),
         false => format!("{} → {}", shown(&change["before"]), shown(&change["after"])),
     }
 }

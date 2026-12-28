@@ -3148,6 +3148,11 @@ pub fn diff(first: &std::path::Path, second: &std::path::Path, json: bool) -> Re
     Ok(())
 }
 
+/// Whether a dump keeps only the start of a binding's value: 4 KiB of its text.
+fn cut(binding: &Value) -> bool {
+    binding["value"].as_str().is_some_and(|text| text.len() >= 4096 && text.ends_with("..."))
+}
+
 fn dumps_differ(a: &Value, b: &Value) -> Value {
     // The counters that moved.
     let before = |name: &Value| a["counters"].as_array()?.iter().find(|c| c["name"] == *name)?["value"].as_f64();
@@ -3216,12 +3221,27 @@ fn dumps_differ(a: &Value, b: &Value) -> Value {
             let Some(then) = then else { continue };
             for binding in frame["bindings"].as_array().into_iter().flatten() {
                 let same = then["bindings"].as_array().into_iter().flatten().find(|b| b["name"] == binding["name"]);
-                if let Some(same) = same.filter(|same| same["value"] != binding["value"]) {
-                    bindings.push(json!({
-                        "task": task["id"], "at": frame["at"], "name": binding["name"], "before": same["value"],
-                        "after": binding["value"],
-                    }));
+                let Some(same) = same else { continue };
+                // What only the hashes of the whole tell, and what a dump without them does not.
+                let past = match same["value"] != binding["value"] {
+                    true => None,
+                    false if same["hash"].is_string() && binding["hash"].is_string() => {
+                        match same["hash"] != binding["hash"] {
+                            true => Some("past"),
+                            false => continue,
+                        }
+                    }
+                    false if cut(binding) => Some("unknown"),
+                    false => continue,
+                };
+                let mut changed = json!({
+                    "task": task["id"], "at": frame["at"], "name": binding["name"], "before": same["value"],
+                    "after": binding["value"],
+                });
+                if let Some(past) = past {
+                    changed[past] = true.into();
                 }
+                bindings.push(changed);
             }
         }
     }
@@ -3276,12 +3296,25 @@ fn diff_text(found: &Value) -> String {
         let name = request["request"].as_str().unwrap_or_default();
         out.push_str(&format!("  {name}: {} -> {}\n", ms("before_ms"), ms("after_ms")));
     }
-    if !list("bindings").is_empty() {
+    let (unknown, changed): (Vec<&Value>, Vec<&Value>) =
+        list("bindings").iter().partition(|binding| binding["unknown"] == true);
+    if !changed.is_empty() {
         out.push_str("bindings that changed:\n");
     }
-    for binding in list("bindings") {
+    for binding in changed {
         let text = |key: &str| binding[key].as_str().unwrap_or_default().to_string();
-        out.push_str(&format!("  {} in {}: {} -> {}\n", text("name"), text("at"), text("before"), text("after")));
+        let change = match binding["past"] == true {
+            true => crate::debug::past_text(binding),
+            false => format!("{} -> {}", text("before"), text("after")),
+        };
+        out.push_str(&format!("  {} in {}: {change}\n", text("name"), text("at")));
+    }
+    if !unknown.is_empty() {
+        out.push_str("bindings that may have changed past the start that the dumps keep, which is the same:\n");
+    }
+    for binding in unknown {
+        let text = |key: &str| binding[key].as_str().unwrap_or_default().to_string();
+        out.push_str(&format!("  {} in {}\n", text("name"), text("at")));
     }
     if !list("counters").is_empty() {
         out.push_str("counters:\n");
@@ -3410,9 +3443,13 @@ fn tasks(dump: &Value) -> Vec<Value> {
                 frames.push(json!({ "frame": value["frame"], "at": value["at"], "bindings": [] }));
             }
             if let Some(bindings) = frames.last_mut().and_then(|last| last["bindings"].as_array_mut()) {
-                bindings.push(json!({
+                let mut binding = json!({
                     "name": value["name"], "type": value["type"], "value": value["value"], "parts": value["parts"],
-                }));
+                });
+                if let Some(hash) = value.get("hash") {
+                    binding["hash"] = hash.clone();
+                }
+                bindings.push(binding);
             }
         }
         // Its last waits and wakes, under `TONDO_WAKES=1`: where it parked

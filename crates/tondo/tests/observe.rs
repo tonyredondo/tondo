@@ -18977,6 +18977,73 @@ fn memory_in_regions_has_its_places_too() {
     }
 }
 
+/// A dump keeps the start of a long value and a hash of the whole: the comparison
+/// of two names the one that changed only after that start, and not one that did
+/// not change. Of dumps from before the hashes it says that it cannot tell.
+#[test]
+fn two_dumps_tell_what_changed_past_the_start_of_a_value() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dump-long-apart");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "import std.console\n\nfn main() {\n    var items = [0].repeat(3000)\n    \
+        var still = [1].repeat(3000)\n    var few = [0]\n    for round in 0..2 {\n        \
+        items[2900] = round\n        few[0] = round\n        console.println(\"{round}\")\n        \
+        _ = console.readLine()\n    }\n    still[0] = 2\n    console.println(\"{items} {still} {few}\")\n}\n";
+    std::fs::write(dir.join("apart.to"), program).unwrap();
+    let tondo = |args: &[&str]| {
+        let output = common::command(env!("CARGO_BIN_EXE_tondo")).args(args).current_dir(&dir).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    tondo(&["build", "apart.to", "--output", "apart", "--debug"]);
+    let mut child = Started::new(
+        common::command(dir.join("apart"))
+            .env("TONDO_DIAGNOSTICS", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = child.id().to_string();
+    let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
+    for round in ["0", "1"] {
+        // It changed them, and waits for its input.
+        assert_eq!(said.next().unwrap().unwrap(), round);
+        tondo(&["dump", &pid, "--output", &format!("{round}.json")]);
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"\n").unwrap();
+    }
+    assert!(said.next().unwrap().unwrap().starts_with("[0, 0, "));
+    assert!(child.wait().unwrap().success());
+    let compared = || -> (Vec<(String, bool, bool)>, String) {
+        let found: Value = serde_json::from_str(&tondo(&["dump", "diff", "0.json", "1.json", "--json"])).unwrap();
+        let bindings = found["bindings"].as_array().unwrap().iter();
+        let told = |b: &Value| (b["name"].as_str().unwrap().to_string(), b["past"] == true, b["unknown"] == true);
+        (bindings.map(told).collect(), tondo(&["dump", "diff", "0.json", "1.json"]))
+    };
+    let named = |name: &str, past: bool, unknown: bool| (name.to_string(), past, unknown);
+    let (told, words) = compared();
+    assert!(told.contains(&named("items", true, false)) && told.contains(&named("few", false, false)), "{told:?}");
+    assert!(!told.iter().any(|(name, ..)| name == "still"), "{told:?}");
+    assert!(words.contains(": changed past the start that is shown of it, [0, 0, "), "{words}");
+    // As a dump of before, with no hash.
+    for round in ["0", "1"] {
+        let path = dir.join(format!("{round}.json"));
+        let mut dump: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for value in dump["values"].as_array_mut().unwrap() {
+            value.as_object_mut().unwrap().remove("hash");
+        }
+        std::fs::write(&path, dump.to_string()).unwrap();
+    }
+    let (told, words) = compared();
+    for expected in [named("items", false, true), named("still", false, true), named("few", false, false)] {
+        assert!(told.contains(&expected), "{expected:?}: {told:?}");
+    }
+    assert!(words.contains("may have changed past the start that the dumps keep"), "{words}");
+}
+
 /// A program tells it is up before its `main` starts, as with its socket: a
 /// `kill -QUIT` then asks for a dump as at any other time, and the program
 /// goes on.

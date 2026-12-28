@@ -24544,5 +24544,8 @@ gives a hash of the whole beside it, and both compare that too.
   `before` and `after` are the same text; in words, and in the editor, it `changed past the
   start that is shown of it`.
 - The hash is of the value as text, and the same in two replays of one build.
+- A dump keeps the same start of each value, and since the same day the same `hash` beside
+  it, which `tondo dump diff` compares. Where a dump has none, as one from before, and the
+  starts are the same, it gives the binding with `"unknown": true`: it cannot tell.
 - Refused: to ask for the whole of each value. A moment has every binding of every frame
   of every task, and two are compared to name the few that differ.

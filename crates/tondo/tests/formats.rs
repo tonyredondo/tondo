@@ -30,7 +30,7 @@ fn total(order: Order): Int {
 
 fn main() {
     with Request { id: \"r-7\" }
-    let order = Order { id: 42, items: [\"a\", \"b\", \"c\"] }
+    let order = Order { id: 42, items: [\"a\".repeat(5000), \"b\", \"c\"] }
     let job = spawn total(order)
     console.println(\"{job.wait()}\")
 }
