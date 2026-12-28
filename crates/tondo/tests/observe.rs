@@ -17414,6 +17414,42 @@ fn blocked_says_what_each_kind_of_wait_is_for() {
     assert!(ended.success(), "{ended}");
 }
 
+/// A program that waits for its debugger before `main`, and goes on as none came, says
+/// so in one line, and how to reach it: a breakpoint that it ran past would tell nothing.
+#[test]
+fn a_program_whose_debugger_does_not_come_says_so() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-debugger-came");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("alone.to"), "import std.console\n\nfn main() {\n    console.println(\"runs\")\n}\n")
+        .unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "alone.to", "--debug", "--output", "alone"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // Time is what is under test: the whole of the program's wait for one.
+    let child = common::command(dir.join("alone"))
+        .env("TONDO_DEBUG", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let run = common::ended(child, "a program whose debugger does not come");
+    assert_eq!((run.status.code(), &*String::from_utf8_lossy(&run.stdout)), (Some(0), "runs\n"));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        format!(
+            "tondo runtime: no debugger came in 5 s: the program goes on without one; \
+             `tondo debug {pid}` reaches it as it runs\n"
+        )
+    );
+}
+
 /// A signal that comes before `main`'s task exists cancels it as it starts:
 /// its first wait ends, and its `defer`s run. The program stands still there
 /// for a debugger, which holds it until the signal was sent. So does one that
@@ -21368,25 +21404,35 @@ fn main() {
 "#;
 
 /// A view that waits as the debugger shows its value, in a task that was
-/// cancelled, gives none: the debugger says so, and the program goes on.
+/// cancelled, gives none: the debugger says so, and the program goes on. On a
+/// machine so slow that the program goes on before its debugger comes, which it
+/// says, it ran past the breakpoint: nothing was asked of the view, so again.
 #[test]
 fn debugger_shows_a_view_that_waits_in_a_cancelled_task() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-waiting-view");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("waiting.to"), WAITING_VIEW).unwrap();
-    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
-        .args(["debug", "--json", "waiting.to"])
-        .current_dir(&dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let script = "break waiting.to:20\ncontinue\nlocals\ncontinue\n";
-    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
-    drop(child.stdin.take());
-    let output = child.wait_with_output().unwrap();
-    let (text, told) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let debugged = || {
+        let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["debug", "--json", "waiting.to"])
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let script = "break waiting.to:20\ncontinue\nlocals\ncontinue\n";
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+        drop(child.stdin.take());
+        let output = child.wait_with_output().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (text(&output.stdout), text(&output.stderr))
+    };
+    let started = std::time::Instant::now();
+    let (mut text, mut told) = debugged();
+    while told.contains("no debugger came in") && started.elapsed() < common::CAP {
+        (text, told) = debugged();
+    }
     assert!(text.contains("its view waits, and its task is cancelled"), "{text}\n{told}");
     assert!(text.contains("cleans up 8") && text.contains("ends") && !told.contains("SIGSEGV"), "{text}\n{told}");
 }

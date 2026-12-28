@@ -24022,3 +24022,14 @@ Refused: a room of each thread's own, a part of the whole. It loses the events o
 program with one busy thread while the rest is empty. Refused too: the last
 events rather than the first, which would have the tool keep them all until the end, and
 the timeline start in the middle of what the program does.
+
+## A program that goes on without its debugger says so
+
+A program started for a debugger waits for it before `main`, for 5 s, and then went on
+and said nothing. A debugger that came later found it past the breakpoints it was to set,
+or ended, and nothing told why. Now the program says it in one line of its error output,
+with the command that reaches it as it runs. `tondo trace` needs no such line: the
+program records from its start, and a tool that comes late has all of it.
+
+The test that met it on a busy machine runs its program again when the program said
+that line, and only then: nothing was asked of what it tests. Any other failure stands.

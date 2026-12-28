@@ -50,12 +50,23 @@ fn hold_before_main() {
 }
 
 /// Waits for the debugger for `most` at most, then for as long as it holds
-/// the program before `main`.
+/// the program before `main`. Where none came the program says so: one that
+/// comes later finds it past the breakpoints it was to set.
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(super) fn wait_before_main(most: std::time::Duration) {
-    let (mut state, _) =
+    let (mut state, waited) =
         RESUMED.wait_timeout_while(state(), most, |_| !CAME.load(Ordering::Relaxed)).unwrap_or_else(|e| e.into_inner());
     BEFORE_MAIN.store(false, Ordering::Relaxed);
+    if waited.timed_out() {
+        drop(state);
+        let (seconds, pid) = (most.as_secs_f64(), std::process::id());
+        let said = format!(
+            "tondo runtime: no debugger came in {seconds} s: the program goes on without one; \
+             `tondo debug {pid}` reaches it as it runs\n"
+        );
+        crate::console::tell(said.as_bytes());
+        return;
+    }
     while state.stopped.as_ref().is_some_and(|stop| stop.site == usize::MAX) {
         state = RESUMED.wait(state).unwrap_or_else(|e| e.into_inner());
     }
