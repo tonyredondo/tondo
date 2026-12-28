@@ -244,10 +244,11 @@ server whose failure comes after hours. Once the program maps a file, or
 memory that processes share, it keeps all that follows.
 
 When a run recorded with `--last` fails, `report.txt` in the recording says
-where it ended, what its frames held and where each value came from, or that
-this is not known. There is none when what was kept took the processor for
-more than twice `--last` and more than ten seconds, as writing it would take
-as long again: a line says so, and how to replay it.
+where it ended, what its frames held, and where up to five of the values that
+its last line reads came from, an index first, or that this is not known.
+There is none when what was kept took the processor for more than twice
+`--last` and more than ten seconds, as writing it would take as long again: a
+line says so, and how to replay it.
 
 `tondo debug --compare a.rec b.rec` takes two recordings of the same build, as
 one that passed and one that failed, and says where they part.
@@ -257,7 +258,10 @@ left its dump, and leaves no other.
 
 In a session that is not a replay, `record` starts keeping each line the
 tasks run, with its bindings, and `back` and `forward` go through them
-while the program is stopped.
+while the program is stopped. Of a value whose text is longer than 4 KiB it
+keeps the start: `why` and `timeline` find the lines that changed it, and
+what asks for one of its parts, or for its length, says that a replay knows
+it.
 
 ## What a panic says
 
