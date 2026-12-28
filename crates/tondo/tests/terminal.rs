@@ -35,6 +35,7 @@ fn main(): Unit ! (cli.TerminalError | fs.FsError | io.IoError) {
         "again" => again()?
         "cancelled" => cancelled()?
         "interrupted" => interrupted()
+        "opened" => opened()?
         "behind" => behind()
         "back" => back()?
         "computes" => computes()?
@@ -276,6 +277,18 @@ fn interrupted() {
     console.println("read {console.readLine()}")
 }
 
+/// The same with the terminal opened by the program.
+fn opened(): !fs.FsError {
+    spawn detached draws(cli.redraws())
+    _ = unsafe { siginterrupt(28, 1) }
+    var input = fs.open("/dev/tty", fs.OpenMode.Read)?
+    console.println("reading")
+    match input.readLine() {
+        ok(line) => console.println("read {line}")
+        err(error) => console.println("read nothing: {error}")
+    }
+}
+
 extern fn signal(signal: ffi.CInt, handler: extern fn(ffi.CInt): ffi.CInt): Pointer[ffi.Void]?
 
 extern fn abs(value: ffi.CInt): ffi.CInt
@@ -469,6 +482,13 @@ impl Terminal {
     /// What it wrote, with the terminal's line ends as the program wrote them.
     fn text(&self) -> String {
         String::from_utf8_lossy(&self.written.lock().unwrap()).replace("\r\n", "\n")
+    }
+
+    /// The first whole line that it wrote with that start.
+    fn line(&self, start: &str) -> Option<String> {
+        let text = self.text();
+        let whole = text.split_inclusive('\n').filter(|line| line.ends_with('\n'));
+        whole.map(str::trim_end).find(|line| line.starts_with(start)).map(str::to_string)
     }
 
     /// Waits for the program to write `text` after what the last call saw.
@@ -779,37 +799,50 @@ fn ctrl_z_leaves_a_screen_that_waits_for_its_output() {
     assert_eq!(terminal.status(), 0);
 }
 
-/// A read that a signal interrupts is made again: it is no end of the input.
-/// macOS interrupts one so at each Ctrl-Z; here a handler that asks for it does,
-/// once the read waits.
+/// A read of the terminal that a signal interrupts is made again: it is no end of the
+/// input. macOS interrupts one so at each Ctrl-Z; here a handler that asks for it does,
+/// once the read waits. That of the console's input, and that of the terminal opened by
+/// the program.
 #[test]
 #[cfg(target_os = "linux")]
 fn a_read_that_a_signal_interrupts_goes_on() {
-    let mut terminal = Terminal::start("interrupted", false);
+    for (argument, input) in [("interrupted", "/dev/pts/"), ("opened", "/dev/tty")] {
+        let mut terminal = Terminal::start(argument, false);
+        terminal.expect("reading\n");
+        let program = terminal.child.id();
+        // `read`, by its number on x86-64 or on arm64: under an emulator it is the
+        // host's.
+        let waits = |thread: &std::fs::DirEntry| {
+            let call = std::fs::read_to_string(thread.path().join("syscall")).unwrap_or_default();
+            let descriptor = call.strip_prefix("0 0x").or_else(|| call.strip_prefix("63 0x"))?;
+            let descriptor = u32::from_str_radix(descriptor.split(' ').next()?, 16).ok()?;
+            let open = std::fs::read_link(format!("/proc/{program}/fd/{descriptor}")).ok()?;
+            open.to_str()?.starts_with(input).then(|| thread.file_name().to_str()?.parse::<i32>().ok())?
+        };
+        let reader = common::until("the read of the terminal", || {
+            std::fs::read_dir(format!("/proc/{program}/task")).unwrap().flatten().find_map(|thread| waits(&thread))
+        });
+        assert_eq!(unsafe { libc::syscall(libc::SYS_tgkill, program, reader, libc::SIGWINCH) }, 0);
+        // The handler ran, so the read was interrupted.
+        let first = common::until("what the signal does", || terminal.line("read ").or_else(|| terminal.line("drawn")));
+        assert_eq!(first, "drawn", "{argument}: the read ended with no line typed");
+        terminal.send("a line\r");
+        assert_eq!(common::until("what it read", || terminal.line("read ")), "read some(a line)", "{argument}");
+        assert_eq!(terminal.status(), 0);
+    }
+}
+
+/// A Ctrl-Z while the program reads a terminal that it opened leaves the read waiting
+/// for the line typed after `fg`: macOS ends the call as the shell takes the terminal.
+#[test]
+fn ctrl_z_leaves_the_read_of_a_terminal_opened_by_the_program() {
+    let mut terminal = Terminal::start("opened", true);
     terminal.expect("reading\n");
-    let program = terminal.child.id();
-    // `read` of descriptor 0, by its number on x86-64 or on arm64: under an
-    // emulator it is the host's.
-    let waits = |thread: &std::fs::DirEntry| {
-        let call = std::fs::read_to_string(thread.path().join("syscall")).unwrap_or_default();
-        call.starts_with("0 0x0 ") || call.starts_with("63 0x0 ")
-    };
-    let reader = common::until("the read of the terminal", || {
-        let mut threads = std::fs::read_dir(format!("/proc/{program}/task")).unwrap().flatten();
-        threads.find(waits)?.file_name().to_str()?.parse::<i32>().ok()
-    });
-    assert_eq!(unsafe { libc::syscall(libc::SYS_tgkill, program, reader, libc::SIGWINCH) }, 0);
-    let line = |start: &str| {
-        let text = terminal.text();
-        let whole = text.split_inclusive('\n').filter(|line| line.ends_with('\n'));
-        whole.map(str::trim_end).find(|line| line.starts_with(start)).map(str::to_string)
-    };
-    // The handler ran, so the read was interrupted.
-    let first = common::until("what the signal does", || line("read ").or_else(|| line("drawn")));
-    assert_eq!(first, "drawn", "the read ended with no line typed");
+    terminal.send("\x1a");
+    // Back, by `fg`.
+    terminal.expect("drawn\n");
     terminal.send("a line\r");
-    assert_eq!(common::until("what it read", || line("read ")), "read some(a line)");
-    assert_eq!(terminal.status(), 0);
+    assert_eq!(common::until("what it read", || terminal.line("read ")), "read some(a line)");
 }
 
 /// In the background of a shell, a program whose C code handles the signal that
