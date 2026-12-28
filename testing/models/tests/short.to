@@ -1,0 +1,217 @@
+// A thread that finds no memory as it allocates with a lock held that a dump takes
+// (crates/tondo-runtime/src/cycles.rs: collect_for_memory, gives_way,
+// without_collections; tasks/stop.rs: short_of_memory, holds, hold_still,
+// resume_world). It waits for a collection, for which it stands. A dump keeps the
+// collections away and stops the world, and then takes that lock with no deadline:
+// it may not find the thread standing, and lets the collection come first. The dump
+// must come, the thread must have its memory, and nothing may run in a stop.
+//
+// What it assumes of the code, read against it on 2026-12-28:
+// - Whose stop finds the thread standing (`FINDS_SHORT`) is written with the turn
+//   taken, before the threads are looked at, and taken back before the turn is let go.
+// - The loads and stores of that, of the count of those short and of where a thread is
+//   are sequentially consistent, each a step of its own here.
+// - The thread is counted before it says that it waits, and is no longer once it said
+//   that it is back.
+// - No wait runs out: that of a second for the collection would end the program for
+//   lack of memory, and the dump's for the threads goes on without the one that runs.
+// - The collection takes no lock that the thread holds.
+import std.model
+
+/// Where the thread is. It says that it runs in every place but `Waits`, `Stands` and
+/// `Out`, and is counted from `Counted` to `Back`.
+enum At {
+    Allocates
+    Counted
+    Waits
+    /// It said that it is back, and looks whether a stop found it standing.
+    Looks
+    Stands
+    Back
+    /// With its memory, or none, and still with its lock.
+    Holds
+    Runs
+    Out
+}
+
+enum Stop {
+    Idle
+    /// It has the lock of the collections.
+    Ready
+    /// It has the turn, and looks at the thread.
+    Looks
+    /// It saw the thread run, or not, and looks at the count.
+    SawRun
+    SawNone
+    Inside
+    /// The dump let the lock of the collections go.
+    Gives
+    Done
+}
+
+type Rule = {
+    /// The thread is out of Tondo code for every stop, and stands for each.
+    out: Bool
+    /// The dump lets the collection come first.
+    gives: Bool
+    /// The thread's wait runs out.
+    late: Bool
+}
+
+type World = {
+    at: At
+    /// The lock that it holds as it allocates.
+    list: Bool
+    /// Whether a collection ended for it.
+    memory: Bool
+    /// Who keeps the collections' lock and who has the turn: the dump, 0, or the collector, 1.
+    keeps: Int?
+    turn: Int?
+    findsShort: Bool
+    dump: Stop
+    collector: Stop
+}
+
+fn now(): Rule {
+    Rule { out: false, gives: true, late: false }
+}
+
+/// Whether the thread runs, for who has the turn.
+fn inside(world: World, rule: Rule): Bool {
+    match world.at {
+        At.Out => false
+        At.Waits | At.Stands => not rule.out and not world.findsShort
+        _ => true
+    }
+}
+
+fn counted(world: World): Bool {
+    [At.Counted, At.Waits, At.Looks, At.Stands, At.Back].contains(world.at)
+}
+
+fn thread(world: World, rule: Rule): Array[model.Step[World]] {
+    let to = (name: String, after: World) { [model.step("thread {name}", after)] }
+    let stands = if rule.out { world.turn.isSome() } else { world.findsShort }
+    match world.at {
+        At.Allocates => to("counts itself", world with { at: At.Counted })
+        At.Counted => to("waits", world with { at: At.Waits })
+        At.Waits if world.memory or rule.late => to("comes back", world with { at: At.Looks })
+        At.Looks => to("looks", world with { at: if stands { At.Stands } else { At.Back } })
+        At.Stands if not stands => to("goes on", world with { at: At.Looks })
+        At.Back => to("is counted no more", world with { at: At.Holds })
+        At.Holds => to("lets go", world with { at: At.Runs, list: false })
+        At.Runs => to("leaves", world with { at: At.Out })
+        _ => []
+    }
+}
+
+fn collector(world: World, rule: Rule): Array[model.Step[World]] {
+    let to = (name: String, after: World) { [model.step("collector {name}", after)] }
+    let resumed = world with { turn: none, findsShort: false, keeps: none }
+    match world.collector {
+        Stop.Idle if world.at == At.Waits and world.keeps.isNone() => to(
+            "comes",
+            world with { collector: Stop.Ready, keeps: 1 },
+        )
+        Stop.Ready if world.turn.isNone() => to(
+            "takes the turn",
+            world with { collector: Stop.Looks, turn: 1, findsShort: true },
+        )
+        // It gives up soon, and tries again later.
+        Stop.Looks if inside(world, rule) => to("gives up", resumed with { collector: Stop.Idle })
+        Stop.Looks => to("is inside", world with { collector: Stop.Inside })
+        Stop.Inside => to("ends", resumed with { collector: Stop.Done, memory: true })
+        _ => []
+    }
+}
+
+fn dump(world: World, rule: Rule): Array[model.Step[World]] {
+    let to = (name: String, after: World) { [model.step("dump {name}", after)] }
+    let asks = not rule.out and rule.gives and counted(world)
+    match world.dump {
+        Stop.Idle if world.keeps.isNone() => to("comes", world with { dump: Stop.Ready, keeps: 0 })
+        Stop.Ready if world.turn.isNone() => to(
+            "takes the turn",
+            world with { dump: Stop.Looks, turn: 0 },
+        )
+        Stop.Looks => to(
+            "looks",
+            world with { dump: if inside(world, rule) { Stop.SawRun } else { Stop.SawNone } },
+        )
+        Stop.SawRun | Stop.SawNone if asks => to(
+            "gives way",
+            world with { dump: Stop.Gives, turn: none, keeps: none },
+        )
+        Stop.SawRun => to("looks again", world with { dump: Stop.Looks })
+        Stop.SawNone => to("is inside", world with { dump: Stop.Inside })
+        Stop.Gives if (world.memory or not counted(world)) and world.keeps.isNone() => to(
+            "comes back",
+            world with { dump: Stop.Ready, keeps: 0 },
+        )
+        Stop.Inside if not world.list => to(
+            "ends",
+            world with { dump: Stop.Done, turn: none, keeps: none },
+        )
+        _ => []
+    }
+}
+
+fn check(rule: Rule): model.Checked ! model.Violation {
+    let start = World {
+        at: At.Allocates
+        list: true
+        memory: false
+        keeps: none
+        turn: none
+        findsShort: false
+        dump: Stop.Idle
+        collector: Stop.Idle
+    }
+    let quiet = model.always(
+        (world: World) {
+            let stopped = world.dump == Stop.Inside or world.collector == Stop.Inside
+            let runs = [At.Allocates, At.Counted, At.Back, At.Holds, At.Runs].contains(world.at)
+            not stopped or not runs
+        },
+        name: "nothing runs in a stop",
+    )
+    let dumped = model.eventually(
+        (world: World) { world.dump == Stop.Done },
+        name: "the dump comes",
+    )
+    let goesOn = model.eventually(
+        (world: World) { world.at == At.Out and world.memory },
+        name: "the thread has its memory",
+    )
+    model.check(
+        start,
+        world => thread(world, rule).concat(collector(world, rule)).concat(dump(world, rule)),
+        holds: [quiet, dumped, goesOn],
+        fair: ["thread", "dump", "collector"].map(who => model.weak(who, each: true)),
+        ends: some((world: World) { world.at == At.Out and world.dump == Stop.Done }),
+    )
+}
+
+test theDumpAndTheMemoryCome {
+    let checked = model.expect(check(now()))
+    assert(checked.vacuous.isEmpty())
+    assert(checked.states == 53, "{checked.states} states")
+}
+
+// The rule before: the thread was out for every stop, and once its wait ran out it
+// stood with its lock in the dump's, which waits for that lock.
+test aThreadThatStandsWithItsLockKeepsTheDump {
+    match check(Rule { out: true, gives: false, late: true }) {
+        ok(_) => panic("a dump that never comes went unseen")
+        err(broken) => assert(broken.property.isNone(), "{broken}")
+    }
+}
+
+// A dump that waits for the thread as for one that runs, and keeps the collections away
+// meanwhile, waits for what waits for it.
+test aDumpThatDoesNotGiveWayKeepsTheMemory {
+    match check(now() with { gives: false }) {
+        ok(_) => panic("a thread that never has its memory went unseen")
+        err(broken) => { assert(broken.property.isNone() or not broken.loop.isEmpty(), "{broken}") }
+    }
+}

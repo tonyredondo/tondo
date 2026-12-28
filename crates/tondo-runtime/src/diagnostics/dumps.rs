@@ -411,7 +411,11 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
     // Only what runs the program's code is here, as that code may switch the
     // task to another thread: what reads thread-locals after it is `written`.
     let gather = |collects: bool| {
-        let still = wait.map(crate::tasks::hold_still);
+        // Those that wait for memory as the program ends for lack of it stand.
+        let still = wait.map(match fault {
+            true => crate::tasks::hold_still_even_short,
+            false => crate::tasks::hold_still,
+        });
         let stopped = still.as_ref().is_some_and(crate::tasks::Still::whole);
         let current = here.is_some();
         let others = match (wait, reason) {

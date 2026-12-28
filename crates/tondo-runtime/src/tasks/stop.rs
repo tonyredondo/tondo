@@ -29,6 +29,11 @@ struct Stopper {
 /// a dump shows, does not wait for its own stop, which would never end.
 static STOPPED_BY: AtomicUsize = AtomicUsize::new(0);
 
+/// Whether the stop there is finds standing a thread that waits for memory
+/// (`Runner::SHORT`): the collector's, which gives it that memory, and a fault's
+/// dump, which waits for no lock without a deadline.
+static FINDS_SHORT: AtomicBool = AtomicBool::new(false);
+
 /// Whether a thread still ran Tondo code when the time to stop was over, and
 /// the stop there is goes on without it (`hold_still`).
 static RAN_ON: AtomicBool = AtomicBool::new(false);
@@ -75,7 +80,7 @@ pub(super) static RESUMED_LOCK: Mutex<()> = Mutex::new(());
 /// Tondo code and taken back once it is in again, so that whoever stopped
 /// the world finds the place of each task that did not switch out.
 pub(super) struct Runner {
-    /// `Runner::IN`, `Runner::OUT` or `Runner::IN_C`.
+    /// `Runner::IN`, `Runner::OUT`, `Runner::IN_C` or `Runner::SHORT`.
     pub(super) running: AtomicU8,
     pub(super) task: std::sync::atomic::AtomicPtr<Task>,
     pub(super) frame: AtomicUsize,
@@ -101,10 +106,18 @@ impl Runner {
     /// It runs a function of C that Tondo code called, and none that C called
     /// back: what a fault or a sample of a profile asks (`c_frame`).
     pub(super) const IN_C: u8 = 2;
+    /// It waits for memory where it allocates, maybe with a lock of the runtime
+    /// held: it stands for a stop that takes no such lock (`FINDS_SHORT`), and any
+    /// other waits for it as for one that runs.
+    pub(super) const SHORT: u8 = 3;
 
     /// Whether it runs Tondo code, which a stop of the world waits for.
     pub(super) fn inside(&self) -> bool {
-        self.running.load(Ordering::SeqCst) == Self::IN
+        match self.running.load(Ordering::SeqCst) {
+            Self::IN => true,
+            Self::SHORT => !FINDS_SHORT.load(Ordering::SeqCst),
+            _ => false,
+        }
     }
 
     /// Says where this thread's task stands, before it leaves Tondo code:
@@ -240,7 +253,7 @@ pub(super) fn leave_for_c() {
 }
 
 /// Takes this thread out of Tondo code where it is, as when it waits for
-/// memory inside an allocation or for its debugger; whether it was in, to
+/// its debugger; whether it was in, to
 /// `go_on_here` again. Its task stands at `frame`, a frame of its that lives
 /// until then, and not where it last switched out: a dump, a profile and a
 /// stop of the debugger's find it there. Allocates nothing. The task does not
@@ -251,14 +264,43 @@ pub(crate) fn pause_here(frame: usize) -> bool {
     pauses(frame).is_some()
 }
 
+/// Runs `wait`, which waits for a collection inside an allocation, in a pause of
+/// its own (`Runner::SHORT`): whoever allocates may hold a lock that a dump or the
+/// end of the program takes, and this thread goes on past their stops, to stand
+/// once it holds none.
+#[cfg_attr(not(tondo_staticlib), allow(dead_code))]
+pub(crate) fn short_of_memory<R>(wait: impl FnOnce() -> R) -> R {
+    let runner = pauses_as(crate::trace::frame_pointer(), Runner::SHORT);
+    let waited = wait();
+    let Some(runner) = runner else { return waited };
+    // It says that it is in, and then looks, as `enters`.
+    runner.running.store(Runner::IN, Ordering::SeqCst);
+    while FINDS_SHORT.load(Ordering::SeqCst) {
+        runner.running.store(Runner::SHORT, Ordering::SeqCst);
+        let mut resumed = RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        while FINDS_SHORT.load(Ordering::SeqCst) {
+            resumed = RESUMED.wait(resumed).unwrap_or_else(|e| e.into_inner());
+        }
+        drop(resumed);
+        runner.running.store(Runner::IN, Ordering::SeqCst);
+    }
+    runner.task.store(std::ptr::null_mut(), Ordering::SeqCst);
+    waited
+}
+
 /// `pause_here`, which gives this thread's state to go on with, as the task goes
 /// on on the thread that it paused on.
 #[inline]
 fn pauses(frame: usize) -> Option<&'static Runner> {
+    pauses_as(frame, Runner::OUT)
+}
+
+#[inline]
+fn pauses_as(frame: usize, how: u8) -> Option<&'static Runner> {
     // Only this thread writes it. One out already keeps the place it said.
     let runner = worker(|w| w.runner.get()).filter(|runner| runner.inside())?;
     runner.stands_at(frame);
-    runner.running.store(Runner::OUT, Ordering::SeqCst);
+    runner.running.store(how, Ordering::SeqCst);
     Some(runner)
 }
 
@@ -588,7 +630,15 @@ fn take_turn(deadline: Instant, #[cfg(test)] registered: Option<&dyn Fn()>) -> b
 /// Stops every thread at its next safe point. Waiting for the previous
 /// stopper and waiting for the threads share one deadline.
 pub(crate) fn stop_world(timeout: Duration) -> bool {
-    let still = hold_still(timeout);
+    whole_until_resumed(hold_still(timeout))
+}
+
+/// `stop_world` for the collector.
+pub(crate) fn stop_world_to_collect(timeout: Duration) -> bool {
+    whole_until_resumed(hold_still_even_short(timeout))
+}
+
+fn whole_until_resumed(still: Still) -> bool {
     let whole = still.whole();
     if whole {
         // Until `resume_world`.
@@ -626,28 +676,63 @@ impl Drop for Still {
 /// Stops every thread at its next safe point, as `stop_world`, and keeps
 /// standing those that stopped when another did not in time. A thread stands
 /// with no lock that whoever stopped it may need, so this waits for none of
-/// them, and holds none when another stop does not end in time.
+/// them, and holds none when another stop does not end in time. One that waits
+/// for memory may have such a lock: the collection that it waits for comes first.
 pub(crate) fn hold_still(timeout: Duration) -> Still {
     // It reads the clock for as long as the others take, which is of each run:
     // a profile and a collection come here on the program's own thread.
     let _outside = crate::replay::Outside::enter();
-    let deadline = Instant::now() + timeout;
+    let mut deadline = Instant::now() + timeout;
+    loop {
+        if let Some(still) = holds(deadline, false) {
+            return still;
+        }
+        // A dump keeps the collections away, and would wait here for what waits
+        // for it: it gives way, and has its time again.
+        if cycles::gives_way(deadline) {
+            deadline = Instant::now() + timeout;
+        } else if Instant::now() >= deadline {
+            return Still { held: false };
+        }
+    }
+}
+
+/// `hold_still` for who takes no lock of the runtime without a deadline, the
+/// collector and the dump of a fault: a thread that waits for memory stands for it.
+pub(crate) fn hold_still_even_short(timeout: Duration) -> Still {
+    let _outside = crate::replay::Outside::enter();
+    holds(Instant::now() + timeout, true).unwrap_or(Still { held: false })
+}
+
+/// One stop, by `deadline`: none where a thread waits for memory, unless this stop
+/// finds it standing.
+fn holds(deadline: Instant, finds_short: bool) -> Option<Still> {
     if !take_turn(
         deadline,
         #[cfg(test)]
         None,
     ) {
-        return Still { held: false };
+        return Some(Still { held: false });
     }
+    let still = Still { held: true };
+    // Before the threads are looked at, as one that goes on looks after it says so.
+    FINDS_SHORT.store(finds_short, Ordering::SeqCst);
     let threads = IN_TONDO.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    while threads.iter().any(|runner| runner.inside()) {
+    loop {
+        let runs = threads.iter().any(|runner| runner.inside());
+        if !finds_short && cycles::any_short() {
+            return None;
+        }
+        if !runs {
+            break;
+        }
         if Instant::now() >= deadline {
             RAN_ON.store(true, Ordering::SeqCst);
             break;
         }
         std::thread::yield_now();
     }
-    Still { held: true }
+    Some(still)
 }
 
 /// Whether this thread stopped the world, which stands still until it lets
@@ -858,6 +943,7 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
         STOPPING.store(false, Ordering::SeqCst);
         (0..stops).for_each(|_| attend(false));
         STOPPED_BY.store(0, Ordering::SeqCst);
+        FINDS_SHORT.store(false, Ordering::SeqCst);
         crate::cycles::forked();
     }
     Ok(pid)
@@ -865,6 +951,7 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
 
 pub(crate) fn resume_world() {
     let mut turns = STOPPER.lock().unwrap_or_else(|e| e.into_inner());
+    FINDS_SHORT.store(false, Ordering::SeqCst);
     STOPPING.store(over(), Ordering::SeqCst);
     // Before those that wait look, as one that collects asks whose stop it is.
     STOPPED_BY.store(0, Ordering::SeqCst);

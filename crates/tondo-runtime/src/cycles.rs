@@ -169,16 +169,24 @@ pub(crate) fn assist() {
         collect_then(super::tasks::go_on_here);
         return;
     }
+    one_ends(Duration::from_millis(100), || (), || true);
+}
+
+/// Waits until a collection ends, `most` at most and while `waits` says so; whether
+/// one did. `first` asks for it, once this looks.
+fn one_ends(most: Duration, first: impl FnOnce(), waits: impl Fn() -> bool) -> bool {
     let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
     let seen = *done;
-    let deadline = std::time::Instant::now() + Duration::from_millis(100);
-    while *done == seen {
+    first();
+    let deadline = std::time::Instant::now() + most;
+    while *done == seen && waits() {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
-            return;
+            break;
         }
         done = CAUGHT_UP.wait_timeout(done, left).unwrap_or_else(|e| e.into_inner()).0;
     }
+    *done != seen
 }
 
 /// Collections finished, which `assist` waits for.
@@ -346,15 +354,15 @@ static COLLECTS: AtomicUsize = AtomicUsize::new(0);
 /// The lock, held to collect or to reload, and said to be this thread's for as
 /// long.
 struct Collects {
-    _one: MutexGuard<'static, ()>,
+    _one: Keeps,
 }
 
 impl Collects {
     /// Never inlined, as `Busy::enter`.
     #[inline(never)]
-    fn here(_one: MutexGuard<'static, ()>) -> Collects {
+    fn here(one: MutexGuard<'static, ()>) -> Collects {
         COLLECTS.store(super::tasks::this_thread(), Ordering::Relaxed);
-        Collects { _one }
+        Collects { _one: Keeps::here(one) }
     }
 }
 
@@ -384,14 +392,65 @@ pub(crate) fn rest() {
 /// and tries again later.
 const STOP_TIMEOUT: Duration = Duration::from_millis(2);
 
+/// The lock as a dump or a reload has it, where a stop of its own that finds a
+/// thread short of memory lets it go for a while (`gives_way`).
+struct Kept(std::cell::UnsafeCell<Option<MutexGuard<'static, ()>>>);
+/// Only who has the lock touches it.
+unsafe impl Sync for Kept {}
+static KEPT: Kept = Kept(std::cell::UnsafeCell::new(None));
+/// The thread that has it so, or 0.
+static KEEPS: AtomicUsize = AtomicUsize::new(0);
+
+struct Keeps;
+
+impl Keeps {
+    /// Never inlined, as `Busy::enter`.
+    #[inline(never)]
+    fn here(one: MutexGuard<'static, ()>) -> Keeps {
+        unsafe { *KEPT.0.get() = Some(one) };
+        KEEPS.store(super::tasks::this_thread(), Ordering::Relaxed);
+        Keeps
+    }
+}
+
+impl Drop for Keeps {
+    fn drop(&mut self) {
+        KEEPS.store(0, Ordering::Relaxed);
+        drop(unsafe { (*KEPT.0.get()).take() });
+    }
+}
+
 /// Runs `f` while no collection does, as a dump that stops the workers
-/// itself.
+/// itself: none but one that a thread short of memory waits for, before `f` has
+/// stopped them.
 pub(crate) fn without_collections<R>(f: impl FnOnce() -> R) -> R {
     if collects_here() {
         return f();
     }
-    let _one = COLLECTING.lock().unwrap_or_else(|e| e.into_inner());
+    let _keeps = Keeps::here(COLLECTING.lock().unwrap_or_else(|e| e.into_inner()));
     f()
+}
+
+/// For a stop that found a thread short of memory, once it let the world go on:
+/// waits for the collection that this one waits for, until `deadline`, or, where
+/// this thread keeps the collections away, for as long as that one does, with their
+/// lock let go; whether it kept them.
+pub(crate) fn gives_way(deadline: std::time::Instant) -> bool {
+    let keeps = KEEPS.load(Ordering::Relaxed) == super::tasks::this_thread();
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    // As one that reloads: the collection says so of its own thread meanwhile.
+    let collects = collects_here();
+    if keeps {
+        drop(Keeps);
+    }
+    one_ends(if keeps { most_for_memory() } else { left }, || (), any_short);
+    if keeps {
+        std::mem::forget(Keeps::here(COLLECTING.lock().unwrap_or_else(|e| e.into_inner())));
+        if collects {
+            COLLECTS.store(super::tasks::this_thread(), Ordering::Relaxed);
+        }
+    }
+    keeps
 }
 
 /// `without_collections` for the dump of a fault, which waits for no lock
@@ -593,7 +652,7 @@ fn count_and_free(resumed: fn()) -> Option<(usize, Vec<usize>)> {
         }
     }
     // Stopped workers are never inside `forget`, which waits for the lock.
-    if !super::tasks::stop_world(STOP_TIMEOUT) {
+    if !super::tasks::stop_world_to_collect(STOP_TIMEOUT) {
         return None;
     }
     let stopped = super::replay::clock();
@@ -715,6 +774,20 @@ thread_local! {
     static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// How many threads wait for memory (`collect_for_memory`).
+static SHORT: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether any does.
+pub(crate) fn any_short() -> bool {
+    SHORT.load(Ordering::SeqCst) != 0
+}
+
+/// How long such a thread waits for its collection. A replay waits longer: its run
+/// collected (`replay::short_here`).
+fn most_for_memory() -> Duration {
+    Duration::from_secs(if super::replay::replaying() { 60 } else { 1 })
+}
+
 /// Whether this thread collects, which may then go past a memory budget
 /// to free memory.
 pub(crate) fn collecting_here() -> bool {
@@ -743,9 +816,10 @@ impl Drop for Busy {
 /// For an allocation that failed, or a budget exceeded: frees the garbage
 /// cycles before memory counts as exhausted (16.7), and tells whether one
 /// collection finished. The collector's thread collects while this one
-/// waits out of Tondo code, so that no lock this thread holds stops it;
-/// not for long, since a task that runs long without a safe point holds it
-/// back. A replay waits longer: its run collected (`replay::short_here`).
+/// waits, which stands meanwhile for the collector alone: no lock that this
+/// thread holds stops the collection, nor a dump beside it
+/// (`tasks::short_of_memory`). Not for long, since a task that runs long without
+/// a safe point holds it back.
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(crate) fn collect_for_memory() -> bool {
     // One worker collects at its safe points, maybe with no thread of the
@@ -760,24 +834,13 @@ pub(crate) fn collect_for_memory() -> bool {
     if !try_start_collector() {
         return false;
     }
-    let paused = super::tasks::pause_here(super::trace::frame_pointer());
-    let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
-    let seen = *done;
-    wake_collector();
-    let most = if super::replay::replaying() { 60 } else { 1 };
-    let deadline = std::time::Instant::now() + Duration::from_secs(most);
-    while *done == seen {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        done = CAUGHT_UP.wait_timeout(done, left).unwrap_or_else(|e| e.into_inner()).0;
-    }
-    let collected = *done != seen;
-    drop(done);
-    if paused {
-        super::tasks::go_on_here();
-    }
+    // Before a stop may find it so, and until it is back.
+    SHORT.fetch_add(1, Ordering::SeqCst);
+    let collected = super::tasks::short_of_memory(|| one_ends(most_for_memory(), wake_collector, || true));
+    let _done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+    SHORT.fetch_sub(1, Ordering::SeqCst);
+    // For whoever gives way to it (`gives_way`).
+    CAUGHT_UP.notify_all();
     collected
 }
 
@@ -830,6 +893,8 @@ pub(crate) fn wanted() -> &'static Mutex<bool> {
 /// In a copy of the process, which has no collector's thread.
 pub(crate) fn forked() {
     COLLECTOR.store(false, Ordering::SeqCst);
+    // Nor any that waits for it.
+    SHORT.store(0, Ordering::SeqCst);
 }
 
 /// Asks the collector's thread to collect.
@@ -917,6 +982,77 @@ mod tests {
         done.recv().unwrap();
         collects.join().unwrap();
         assert_eq!((lets_go, stands), (true, true));
+    }
+
+    /// An allocation refused under a lock that a dump takes, as one of the program's
+    /// makes its list grow, waits for a collection, which the dump keeps away: the
+    /// dump lets it come first, and the thread goes on with its memory and lets go of
+    /// the lock. It stood with it, for good, and found no memory with garbage there.
+    #[test]
+    fn a_dump_lets_a_thread_short_of_memory_go_on_with_its_lock() {
+        use crate::{process::LIVE, tasks};
+        let path = "cycles::tests::a_dump_lets_a_thread_short_of_memory_go_on_with_its_lock";
+        if !crate::alone_in_process(path, |status, out, err| assert!(status.success(), "{out}\n{err}")) {
+            return;
+        }
+        // There from the first cell on.
+        start_collector();
+        // The caps of a hang.
+        let cap = Duration::from_secs(20);
+        let (says, holds) = std::sync::mpsc::channel();
+        let (whole, lets_go, short) = without_collections(|| {
+            let short = std::thread::spawn(move || {
+                tasks::kept();
+                tasks::enter_tondo();
+                let lock = LIVE.lock().unwrap();
+                says.send(()).unwrap();
+                let collected = collect_for_memory();
+                drop(lock);
+                tasks::stop_point();
+                tasks::leave_tondo();
+                collected
+            });
+            holds.recv().unwrap();
+            let still = tasks::hold_still(cap);
+            let lets_go = tasks::soon_until(&LIVE, std::time::Instant::now() + cap).is_some();
+            (still.whole(), lets_go, short)
+        });
+        assert_eq!((whole, lets_go, short.join().unwrap()), (true, true, true));
+    }
+
+    /// The program's time ends as a thread waits for memory with such a lock held: it
+    /// goes on until it holds none, as the end takes them too (`stop_for_good`).
+    #[test]
+    fn the_end_leaves_no_thread_short_of_memory_with_its_lock() {
+        use crate::{process::LIVE, tasks};
+        let path = "cycles::tests::the_end_leaves_no_thread_short_of_memory_with_its_lock";
+        if !crate::alone_in_process(path, |status, out, err| assert!(status.success(), "{out}\n{err}")) {
+            return;
+        }
+        start_collector();
+        // The collection that it waits for does not end.
+        let cells = registry();
+        let short = std::thread::spawn(|| {
+            tasks::kept();
+            tasks::enter_tondo();
+            let lock = LIVE.lock().unwrap();
+            let collected = collect_for_memory();
+            drop(lock);
+            tasks::stop_point();
+            tasks::leave_tondo();
+            collected
+        });
+        while COLLECTING.try_lock().is_ok() {
+            std::thread::yield_now();
+        }
+        tasks::stop_for_good();
+        // The cap of a hang.
+        let cap = Duration::from_secs(20);
+        let lets_go = tasks::soon_until(&LIVE, std::time::Instant::now() + cap).is_some();
+        let stands = tasks::hold_still(cap).whole() && !short.is_finished();
+        tasks::goes_on_again(tasks::this_thread());
+        drop(cells);
+        assert_eq!((lets_go, stands, short.join().unwrap()), (true, true, false));
     }
 
     /// What a patch converts in place may be what a collection is freeing: it
