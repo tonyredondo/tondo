@@ -1,0 +1,76 @@
+// A task is cancelled between two pieces of a value that it decodes from a reader which
+// another shares: the reader says that it cannot go on, where it gave the rest of that
+// value as one of its own. A read for each event is not in the middle of anything, and
+// the next one goes on from there.
+// The task computes until it is cancelled, so no time holds the case.
+import std.console
+import std.io
+import std.json
+import std.serialization
+import std.sync
+import std.tasks
+
+type Slow = {
+    numbers: Array[Int]
+}
+
+impl serialization.Decode for Slow {
+    fn decode[S: serialization.Source](
+        input: S,
+        first: serialization.Event,
+    ): Slow ! serialization.Error {
+        input.beginList(first, "Slow")?
+        let one = serialization.Decode.decode[Int](input, input.value()?)?
+        _ = Pieces.read.wait()
+        late()
+        let two = serialization.Decode.decode[Int](input, input.value()?)?
+        input.endList()?
+        Slow { numbers: [one, two] }
+    }
+}
+
+fn late() {
+    for not tasks.cancelled() {}
+}
+
+context Pieces = {
+    read: sync.Barrier = sync.Barrier(2)
+}
+
+fn decodes(input: json.Reader) {
+    match serialization.Source.next(input) {
+        ok(some(first)) => {
+            let slow: Slow ! serialization.Error = serialization.Decode.decode(input, first)
+            console.println("not one: {slow.isOk()}")
+        }
+        _ => {}
+    }
+}
+
+fn asks(input: json.Reader) {
+    _ = input.next()
+    _ = Pieces.read.wait()
+    late()
+    console.println("not one: {input.next()}")
+}
+
+fn main() {
+    with Pieces { read: sync.Barrier(2) }
+    let input = json.readerFrom(io.reader("[[1, 2], 3]"))
+    _ = input.next()
+    let job = spawn decodes(input)
+    _ = Pieces.read.wait()
+    job.cancel()
+    // expect-stdout: err(cannot read the stream: a cancel or a `within` cut an earlier read of this reader, which cannot go on (open the stream again for a new one) at $[0][0] (line 1, column 4))
+    console.println("{input.next()}")
+
+    let events = json.readerFrom(io.reader("[1, 2]"))
+    let other = spawn asks(events)
+    _ = Pieces.read.wait()
+    other.cancel()
+    // expect-stdout: ok(some(Number(1)))
+    console.println("{events.next()}")
+}
+
+// expect-no-replay: a recorded run has one worker, which the computation keeps from the task that cancels it
+// expect-no-schedule: an order has one worker, which the computation keeps from the task that cancels it

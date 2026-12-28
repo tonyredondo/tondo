@@ -24074,6 +24074,11 @@ not made, takes the stream back to where the item began.
 - **A live build's reload takes nothing back**: it ends the wait of one read, which starts
   again and goes on with the item.
 - **An item of one read costs no call**: a record of one line is given as it was.
+- **A JSON reader goes on failing**, as it did where a wait was cut: the values that it was
+  inside of are in the code that decodes them, which is gone. So it does too where a cancel
+  stops the task between two pieces of a value; also where that task is not the one that
+  reads the value, as to tell them apart would cost each event. After an event that the
+  program asked for itself, the next one goes on.
 - **`take` and `skip` count what came.** They counted before they asked. `zip` still drops
   the first iterator's value where the wait for the second's is cut: to keep it took some 40
   instructions more for each pair, over arrays too, three times a loop that only adds.

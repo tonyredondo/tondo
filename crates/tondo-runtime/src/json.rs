@@ -171,6 +171,10 @@ struct Reader {
     pieces: Option<OpenPieces>,
 }
 
+/// What a reader says to each read after one that was cut.
+const CUT: &str = "cannot read the stream: a cancel or a `within` cut an earlier read of this reader, which cannot \
+    go on (open the stream again for a new one)";
+
 /// The most room a block of texts takes: a text kept keeps its block.
 const PIECES_ROOM: usize = 512;
 
@@ -389,9 +393,7 @@ impl Reader {
                     // `Io` in the library, by how it begins.
                     self.fail(match error.kind() {
                         // It may have stopped inside a token, whose start is lost.
-                        std::io::ErrorKind::Interrupted => "cannot read the stream: a cancel or a `within` cut \
-                            an earlier read of this reader, which cannot go on (open the stream again for a new one)"
-                            .into(),
+                        std::io::ErrorKind::Interrupted => CUT.into(),
                         _ => format!("cannot read the stream: {error}"),
                     });
                 }
@@ -775,6 +777,24 @@ impl Reader {
         self.source.is_some() && crate::tasks::refused()
     }
 
+    /// The same, asked for a piece of a value that a decoder reads. What it had read is
+    /// lost with it, so inside one the reader does not go on: who reads next would have
+    /// the rest of that value for a whole one.
+    #[inline]
+    fn stops_midway(&mut self) -> bool {
+        self.stops() && self.stopped_midway()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn stopped_midway(&mut self) -> bool {
+        if !self.frames.is_empty() {
+            self.exhausted = true;
+            self.fail(CUT);
+        }
+        true
+    }
+
     /// Skips the rest of the value whose first event was `event`.
     fn skip(&mut self, event: i64) -> i64 {
         if event != BEGIN_ARRAY && event != BEGIN_OBJECT {
@@ -862,7 +882,7 @@ pub unsafe extern "C" fn tondo_rt_json_next(object: *mut ReaderObject) -> i64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_json_next_event(object: *mut ReaderObject) -> i64 {
     let Some(mut reader) = reader(object) else { return ERROR };
-    if reader.stops() {
+    if reader.stops_midway() {
         return ERROR;
     }
     match reader.next() {
@@ -907,7 +927,7 @@ pub unsafe extern "C" fn tondo_rt_json_text(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_json_skip(object: *mut ReaderObject, event: i64) -> i64 {
     let Some(mut reader) = reader(object) else { return ERROR };
-    if matches!(event, BEGIN_ARRAY | BEGIN_OBJECT) && reader.stops() {
+    if matches!(event, BEGIN_ARRAY | BEGIN_OBJECT) && reader.stops_midway() {
         return ERROR;
     }
     reader.skip(event)
@@ -930,7 +950,7 @@ pub unsafe extern "C" fn tondo_rt_json_field(
     reject: u8,
 ) -> i64 {
     let Some(mut r) = reader(object) else { return ERROR };
-    if r.stops() {
+    if r.stops_midway() {
         return ERROR;
     }
     match r.next() {
@@ -970,7 +990,7 @@ pub unsafe extern "C" fn tondo_rt_json_raw(
     region: *mut crate::regions::Region,
 ) -> *mut Str {
     let Some(mut r) = reader(object) else { return crate::strings::str_in(region, b"") };
-    if matches!(event, BEGIN_ARRAY | BEGIN_OBJECT) && r.stops() {
+    if matches!(event, BEGIN_ARRAY | BEGIN_OBJECT) && r.stops_midway() {
         return crate::strings::str_in(region, b"");
     }
     let begin = r.start;
