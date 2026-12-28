@@ -1,0 +1,63 @@
+// Types that count in binary: `Zero` and `One` are digits, and each turn
+// adds one, so an argument gains a level only as the count doubles. The
+// depth of a type never tells it, and how many calls lead there does.
+
+trait Counts {
+    fn next[K: Then](self, then: K)
+}
+
+trait Then {
+    fn run[N: Counts](self, value: N)
+}
+
+type End = {}
+
+type Zero[T] = {
+    rest: T
+}
+
+type One[T] = {
+    rest: T
+}
+
+type WithZero[K] = {
+    then: K
+}
+
+type Again = {}
+
+impl Counts for End {
+    fn next[K: Then](self, then: K) {
+        then.run(One { rest: self })
+    }
+}
+
+impl[T: Counts] Counts for Zero[T] {
+    fn next[K: Then](self, then: K) {
+        then.run(One { rest: self.rest })
+    }
+}
+
+impl[T: Counts] Counts for One[T] {
+    fn next[K: Then](self, then: K) {
+        self.rest.next(WithZero { then })
+    }
+}
+
+impl[K: Then] Then for WithZero[K] {
+    fn run[N: Counts](self, value: N) {
+        self.then.run(Zero { rest: value })
+    }
+}
+
+impl Then for Again {
+    fn run[N: Counts](self, value: N) {
+        value.next(self)
+    }
+}
+
+fn main() {
+    Again {}.run(End {})
+}
+
+// expect-error: E1112 `WithZero.run` is instantiated with ever larger type arguments, `WithZero[Again], One[End]` after `Again, One[End]`

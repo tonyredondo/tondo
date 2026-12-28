@@ -20,6 +20,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 /// thousand waiting.
 const MANY_WAITING: usize = 10_000;
 
+/// How many instances may lead from `main` to one before it is asked whether
+/// the type arguments grow on the way. Types can count, as an odometer does:
+/// an argument that gains a level each time the count doubles is some 2^39
+/// instances away from the bound on its depth. Where nothing grows, as in a
+/// line of functions each calling the next, it is asked again at twice as many.
+const LONGEST_CHAIN: usize = 50_000;
+
 pub fn monomorphize(program: Program, diags: &mut Diagnostics) -> Option<Program> {
     monomorphize_with(program, &[], false, diags)
 }
@@ -71,6 +78,7 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], views: bool, diags: &
         out: Vec::new(),
         display: HashMap::new(),
         shown_parts: HashMap::new(),
+        longest: LONGEST_CHAIN,
         runaway: None,
         conversions: Vec::new(),
         held: None,
@@ -141,7 +149,10 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], views: bool, diags: &
     }
     let viewless = view.is_some() && !views;
     if let Some(runaway) = mono.runaway.take() {
-        let (span, message) = mono.growth(&runaway);
+        let (span, message) = mono.growth(&runaway).unwrap_or_else(|| {
+            let name = &mono.functions[runaway.id.0 as usize].name;
+            (runaway.site.map(|(_, span)| span), nested(name, mono.types.too_deep(&runaway.args)))
+        });
         // What the compiler wrote for a union has no place.
         match span.filter(|&span| span != Span::default()) {
             Some(span) => diags.error("E1112", span, message),
@@ -411,11 +422,15 @@ struct Mono<'a> {
     queue: VecDeque<(FnId, Vec<Ty>, FnId, usize)>,
     out: Vec<Option<Function>>,
     /// The function being made and the place in it that needs an instance,
-    /// and the first place that needed each one.
+    /// and the first place that needed each one, with how many instances led
+    /// there.
     site: Option<(FnId, Span)>,
-    origins: HashMap<FnId, (FnId, Span)>,
-    /// The first function whose type arguments passed the bound, with them
-    /// and the place that gives them. Nothing more is made after it.
+    origins: HashMap<FnId, (FnId, Span, usize)>,
+    /// How many instances may lead to one before `growth` is asked.
+    longest: usize,
+    /// The first function whose type arguments passed the bound, or that a
+    /// long line in which they grow led to, with them and the place that
+    /// gives them. Nothing more is made after it.
     runaway: Option<Runaway>,
     /// The calls of `reflect.convert`, from and to which type, checked once
     /// every instance is known.
@@ -506,11 +521,20 @@ impl<'a> Mono<'a> {
             );
         }
         let instance = FnId(self.out.len() as u32);
-        if self.runaway.is_none() && args.iter().any(|&a| self.types.passes_bound(a, 1)) {
-            self.runaway = Some(Runaway { id, args, site: self.site });
-            return instance;
+        let origin = self.origin();
+        if self.runaway.is_none() {
+            let long = origin.is_some_and(|(.., before)| before > self.longest);
+            let deep = args.iter().any(|&a| self.types.passes_bound(a, 1));
+            if long || deep {
+                let runaway = Runaway { id, args: args.clone(), site: self.site };
+                if deep || self.growth(&runaway).is_some() {
+                    self.runaway = Some(runaway);
+                    return instance;
+                }
+                self.longest *= 2;
+            }
         }
-        self.origins.extend(self.site.map(|site| (instance, site)));
+        self.origins.extend(origin.map(|origin| (instance, origin)));
         let mut function = Function {
             name: name.clone(),
             generics: Vec::new(),
@@ -537,7 +561,7 @@ impl<'a> Mono<'a> {
             let clone = FnId(self.out.len() as u32);
             self.out.push(None);
             self.clone_of.insert(instance, clone);
-            self.origins.extend(self.site.map(|site| (clone, site)));
+            self.origins.extend(origin.map(|origin| (clone, origin)));
             self.queue.push_back((id, args.clone(), clone, 1));
         }
         self.queue.push_back((id, args, instance, 0));
@@ -1431,7 +1455,7 @@ impl<'a> Mono<'a> {
                 span,
             }
         };
-        self.origins.extend(self.site.map(|site| (instance, site)));
+        self.origins.extend(self.origin().map(|origin| (instance, origin)));
         self.made.push((function, instance));
         instance
     }
@@ -1499,6 +1523,13 @@ impl<'a> Mono<'a> {
         self.site = None;
     }
 
+    /// The function being made and its place, for what it needs there, with
+    /// how many instances led to it.
+    fn origin(&self) -> Option<(FnId, Span, usize)> {
+        let (caller, span) = self.site?;
+        Some((caller, span, self.origins.get(&caller).map_or(0, |origin| origin.2) + 1))
+    }
+
     /// Notes the place of the function being made that needs what follows.
     fn at(&mut self, span: Span) {
         if let Some((_, at)) = &mut self.site {
@@ -1507,8 +1538,9 @@ impl<'a> Mono<'a> {
     }
 
     /// Where the type arguments that passed the bound grow, and what
-    /// `E1112` says of them.
-    fn growth(&self, runaway: &Runaway) -> (Option<Span>, String) {
+    /// `E1112` says of them. None where no function on the way was given more
+    /// than the time before.
+    fn growth(&self, runaway: &Runaway) -> Option<(Option<Span>, String)> {
         let mut made: HashMap<FnId, (FnId, &[Ty])> =
             self.instances.iter().map(|((id, args), &instance)| (instance, (*id, args.as_slice()))).collect();
         for (instance, &clone) in &self.clone_of {
@@ -1522,9 +1554,9 @@ impl<'a> Mono<'a> {
             let site = self.origins.get(&caller);
             // One the compiler wrote for a union is not among them.
             if let Some(&(id, args)) = made.get(&caller) {
-                chain.push((id, args, site.map(|&(_, span)| span)));
+                chain.push((id, args, site.map(|&(_, span, _)| span)));
             }
-            from = site.map(|&(caller, _)| caller);
+            from = site.map(|&(caller, ..)| caller);
         }
         chain.reverse();
         let parts = |args: &[Ty]| args.iter().map(|&arg| self.types.measure(arg).parts as u64).sum::<u64>();
@@ -1537,11 +1569,8 @@ impl<'a> Mono<'a> {
             turns.entry(call.0).or_default().push(at);
         }
         let grows = |turn: &&[usize]| parts(chain[turn[0]].1) < parts(chain[turn[1]].1);
-        let Some(turn) =
-            chain.iter().rev().find_map(|call| turns.remove(&call.0)?.windows(2).find(grows).map(<[usize]>::to_vec))
-        else {
-            return (chain[chain.len() - 1].2, nested(name(runaway.id), self.types.too_deep(&runaway.args)));
-        };
+        let turn =
+            chain.iter().rev().find_map(|call| turns.remove(&call.0)?.windows(2).find(grows).map(<[usize]>::to_vec))?;
         // In it, a call that takes a closure and the closure's own call add
         // to the arguments and take off again. The one that makes them grow
         // comes after the last with the fewest.
@@ -1563,7 +1592,7 @@ impl<'a> Mono<'a> {
             shown(larger),
             shown(before)
         );
-        (span, message)
+        Some((span, message))
     }
 
     fn mark(&self) -> Mark {

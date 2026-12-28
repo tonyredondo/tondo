@@ -19111,6 +19111,16 @@ program counts as one, whatever it holds.
   it.
 - A type written out more than 40 levels deep is refused too, and is told to
   name its inner part: no program seen writes one.
+- Types can count, as an odometer does: two traits whose methods are generic
+  give a digit to each type, and an argument gains a level only as the count
+  doubles, some 2^39 functions before the bound. So past 50,000 instances
+  that lead from `main` to one, it is asked whether a function on the way got
+  more than the time before, and that is refused too; where nothing grows, as
+  in a line of functions each calling the next, it goes on. The longest chain
+  of the
+  examples is 15 and that of the models 19. It is long in a right program
+  only where types lead to one another in a line: 2,000 records, each with
+  the next in an array, take 6,006 through `json.encode`.
 
 ## What a thread of C prints is delivered by a worker that the monitor wakes
 
