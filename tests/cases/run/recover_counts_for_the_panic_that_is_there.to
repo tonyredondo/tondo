@@ -100,8 +100,11 @@ fn closes(before: Int): Bool {
             defer closed.store(opened > 0)
             time.sleep(time.hours(1))
         }
+    // None of them outlives this, or its panic would end the program: `came` says that
+    // its wait ended, and it may still run. In a `within`, as a cleanup that holds a
+    // panic ends at any other wait (11.15); the deadline only bounds a hang.
     for job in kept {
-        job.detach()
+        _ = within time.seconds(60) { recover { job.wait() } }
     }
     closed.load()
 }
