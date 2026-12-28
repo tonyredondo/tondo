@@ -293,6 +293,8 @@ struct Reaped {
     stages: AtomicUsize,
     /// The first stage of a group, once it ended; 0 before, and without a group.
     leader: AtomicU32,
+    /// The end of the program took one of the stages, to end it.
+    taken: AtomicBool,
     done: AtomicBool,
     waiting: Mutex<Vec<Arc<Wait>>>,
 }
@@ -302,6 +304,15 @@ impl Reaped {
     /// name another process.
     fn left<'a>(&self, pids: &'a [u32]) -> &'a [u32] {
         &pids[self.stages.load(Ordering::Acquire)..]
+    }
+
+    /// Whether there is something to tell of how the run ended, to a wait that was
+    /// asked for where the program `leaves` or not. Of a child that the end of the
+    /// program took there is nothing, or a task would tell of its kill as of a failure
+    /// where `exit` is late and the tasks go on (`tasks::goes_on_if_late`): its wait ends
+    /// as a cancelled one (`given_nothing`), and who waits for that task hears so.
+    fn tells(&self, leaves: bool) -> bool {
+        leaves || !self.taken.load(Ordering::Acquire)
     }
 
     /// The job's, once it reaped every stage.
@@ -962,7 +973,9 @@ pub(crate) fn cancel_live() {
 pub(crate) fn none_starts() -> bool {
     let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     // The first that leaves, if two do.
-    let _ = LEFT.compare_exchange(0, super::tasks::this_thread(), Ordering::Relaxed, Ordering::Relaxed);
+    if LEFT.compare_exchange(0, super::tasks::this_thread(), Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        LEAVER.store(super::tasks::current() as usize, Ordering::Relaxed);
+    }
     !live.is_empty() || STARTING.load(Ordering::Relaxed) > 0
 }
 
@@ -989,13 +1002,27 @@ static LEFT: AtomicUsize = AtomicUsize::new(0);
 static STARTING: AtomicUsize = AtomicUsize::new(0);
 static STARTED: std::sync::Condvar = std::sync::Condvar::new();
 
+/// The task that leaves, on that thread, or 0 where none does, as after `main`.
+static LEAVER: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether who asks is who leaves. A handler of `exit`, which may be C's, may call the
+/// program there, and what it waits for is told whole, as the end waits for it. By the
+/// task and not by the thread, which runs others while that handler waits; where no task
+/// leaves, the call of a handler is one that stays on its thread. Asked before the job
+/// of a wait goes to a thread of the pool.
+fn leaves_here() -> bool {
+    match LEAVER.load(Ordering::Relaxed) {
+        0 => LEFT.load(Ordering::Relaxed) == super::tasks::this_thread() && super::tasks::stays_here(),
+        leaver => leaver == super::tasks::current() as usize,
+    }
+}
+
 /// A process being started.
 struct Starting;
 
 impl Starting {
     /// None starts once the program leaves, as nothing would end it. The task that asks
-    /// stands before it is told, but not on the thread that leaves, whose handlers of
-    /// `exit` may be C's and call the program.
+    /// stands, and is not told where the tasks go on; who leaves is told.
     fn begins() -> std::io::Result<Starting> {
         let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
         let leaves = LEFT.load(Ordering::Relaxed);
@@ -1004,8 +1031,12 @@ impl Starting {
             return Ok(Starting);
         }
         drop(live);
-        if leaves != super::tasks::this_thread() {
-            super::tasks::stands_as_it_ends();
+        if !leaves_here() {
+            // On the thread that leaves others run as its handler waits, for them maybe.
+            if leaves != super::tasks::this_thread() {
+                super::tasks::stands_as_it_ends();
+            }
+            super::tasks::given_nothing();
         }
         Err(std::io::Error::other("the program is ending"))
     }
@@ -1014,8 +1045,8 @@ impl Starting {
     /// for it stands.
     fn started(self, pid: u32, group: Option<u32>) {
         let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-        live.push((pid, group));
         if LEFT.load(Ordering::Relaxed) == 0 {
+            live.push((pid, group));
             return;
         }
         // The end may have waited as long as it does.
@@ -1069,7 +1100,13 @@ fn finish(running: &mut Running) -> Vec<(i64, bool)> {
             running.reaped.stages.fetch_add(1, Ordering::Release);
             // At once: its number may be another process's from here on, and the
             // output of the stages may take long to end.
-            LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|&(live, _)| live != pid || leads);
+            let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+            // Nothing else takes one that was not reaped yet nor let go of.
+            if !running.detached && LEFT.load(Ordering::Relaxed) != 0 && !live.iter().any(|&(live, _)| live == pid) {
+                running.reaped.taken.store(true, Ordering::Release);
+            }
+            live.retain(|&(live, _)| live != pid || leads);
+            drop(live);
             match status {
                 Ok(status) => match (status.code(), status.signal()) {
                     (Some(code), _) => (code as i64, code == 0),
@@ -1229,6 +1266,19 @@ fn ended(running: &mut Running, failed_only: bool) -> Ended {
     (statuses, captured)
 }
 
+/// What the task that waited for a run goes on with: nothing where the wait was cut, or
+/// where the run has nothing to tell (`Reaped::tells`), and then the task stops as the
+/// call returns.
+fn told<R>(gave: Option<R>, reaped: &Reaped, leaves: bool) -> Option<R> {
+    if gave.is_none() {
+        super::panics::start_noted();
+    } else if !reaped.tells(leaves) {
+        super::tasks::given_nothing();
+        return None;
+    }
+    gave
+}
+
 /// Writes a `ProcessOutput` as four words, then the overall status as two:
 /// stdout, stderr, combined, statuses, code and success; nothing without
 /// `captured`. The task makes its arrays, not the thread that waited.
@@ -1277,10 +1327,10 @@ pub unsafe extern "C" fn tondo_rt_process_run(plan: *mut PlanObject, quiet: u8, 
         Ok(running) => running,
         Err(error) => return error_status(&error),
     };
-    let stop = Stop::of(&running);
-    let Some(statuses) = host_cancellable(move || finish(&mut running), || stop.ended(), false) else {
+    let (stop, leaves) = (Stop::of(&running), leaves_here());
+    let gave = host_cancellable(move || finish(&mut running), || stop.ended(), false);
+    let Some(statuses) = told(gave, &stop.reaped, leaves) else {
         unsafe { std::ptr::write_bytes(out, 0, 2) };
-        super::panics::start_noted();
         return 0;
     };
     let (code, success) = overall(&statuses);
@@ -1314,12 +1364,10 @@ pub unsafe extern "C" fn tondo_rt_process_output(
         Ok(running) => running,
         Err(error) => return error_status(&error),
     };
-    let stop = Stop::of(&running);
+    let (stop, leaves) = (Stop::of(&running), leaves_here());
     unsafe { std::ptr::write_bytes(out, 0, 6) };
-    let Some((statuses, captured)) = host_cancellable(move || ended(&mut running, run), || stop.ended(), false) else {
-        super::panics::start_noted();
-        return 0;
-    };
+    let gave = host_cancellable(move || ended(&mut running, run), || stop.ended(), false);
+    let Some((statuses, captured)) = told(gave, &stop.reaped, leaves) else { return 0 };
     let success = overall(&statuses).1;
     if check < 3 || !success {
         unsafe { write_output(&statuses, captured, layout, out) };
@@ -1485,9 +1533,9 @@ fn settle<R: Send + 'static>(
 /// `wait()` and `cancel()` (`cancel` 1): the overall status into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_process_wait(process: *mut ProcessObject, cancel: u8, out: *mut i64) -> i64 {
-    let Some(statuses) = settle(process, cancel != 0, false, finish) else {
+    let (reaped, leaves) = (unsafe { &(*process).stop.reaped }, leaves_here());
+    let Some(statuses) = told(settle(process, cancel != 0, false, finish), reaped, leaves) else {
         unsafe { std::ptr::write_bytes(out, 0, 2) };
-        super::panics::start_noted();
         return 0;
     };
     let (code, success) = overall(&statuses);
@@ -1506,10 +1554,9 @@ pub unsafe extern "C" fn tondo_rt_process_collect(
 ) -> i64 {
     let layout = StatusLayout { size: size as usize, success: success_offset as usize };
     unsafe { std::ptr::write_bytes(out, 0, 6) };
-    let Some((statuses, captured)) = settle(process, false, false, |running| ended(running, false)) else {
-        super::panics::start_noted();
-        return 0;
-    };
+    let (reaped, leaves) = (unsafe { &(*process).stop.reaped }, leaves_here());
+    let gave = settle(process, false, false, |running| ended(running, false));
+    let Some((statuses, captured)) = told(gave, reaped, leaves) else { return 0 };
     unsafe { write_output(&statuses, captured, layout, out) };
     if check != 0 && !overall(&statuses).1 { FAILED } else { 0 }
 }
@@ -1613,10 +1660,14 @@ pub unsafe extern "C" fn tondo_rt_process_release(process: *mut ProcessObject) {
         let dropped = super::panics::cleaning_up() || super::panics::unwinds();
         // No count is left, and no job runs: `settle` gives its job the
         // only one, whose end lets go of the process.
+        let (reaped, leaves) = ((*process).stop.reaped.clone(), leaves_here());
         let gave = settle(process, false, dropped, finish);
+        if dropped {
+            return;
+        }
         // In a recorded run the job waits in the task itself, and gives what
         // it has after a cut too.
-        if !dropped && (gave.is_none() || super::replay::on() && super::tasks::cancelled()) {
+        if told(gave, &reaped, leaves).is_some() && super::replay::on() && super::tasks::cancelled() {
             super::panics::start_noted();
         }
     }

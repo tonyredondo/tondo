@@ -1,0 +1,40 @@
+// A handler of `exit` that waits for a child of the program has its status: the end took
+// the child before, and waits for the handler. The wait does not hold the end.
+import std.console
+import std.ffi
+import std.process
+
+extern fn __cxa_atexit(
+    handler: extern fn(Pointer[ffi.Void]),
+    argument: Pointer[ffi.Void],
+    image: Pointer[ffi.Void]?,
+): ffi.CInt
+
+type Held = {
+    child: Receiver[process.Process]
+}
+
+/// Runs as the process ends, on the thread that leaves.
+unsafe fn handler(held: Pointer[ffi.Void]) {
+    match ffi.fromContext[Held](held).child.receive() {
+        some(child) => match child.wait() {
+            // expect-stderr: the child ended with 137
+            ok(status) => console.eprintln("the child ended with {status.code}")
+            err(error) => console.eprintln("{error}")
+        }
+        none => console.eprintln("no child")
+    }
+}
+
+fn main(): !process.ProcessError {
+    let child = process.command("sleep", "3600").stderr(process.Output.Null).start()?
+    let (to, from) = channel[process.Process](1)
+    to.send(child)
+    unsafe {
+        _ = __cxa_atexit(handler, ffi.context(Held { child: from }), none)
+    }
+    // expect-stdout: leaves
+    console.println("leaves")
+    // expect-exit: 3
+    process.exit(3)
+}

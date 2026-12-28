@@ -1,0 +1,66 @@
+// `process.exit` ends a child of the program. Where `exit` takes over five seconds, as
+// under a handler of C's that waits for the tasks, they go on, and none tells of that
+// child as of a failure: the wait of one for it ends as a cancelled one, and so does
+// that of one that starts another. The handler hears that both ended.
+//
+// expect-no-replay: what runs as the handler waits needs the runtime of the host's futures, which is gone (docs/pending.md)
+import std.console
+import std.ffi
+import std.process
+
+extern fn _exit(status: ffi.CInt)
+
+extern fn __cxa_atexit(
+    handler: extern fn(Pointer[ffi.Void]),
+    argument: Pointer[ffi.Void],
+    image: Pointer[ffi.Void]?,
+): ffi.CInt
+
+type Held = {
+    told: Receiver[String]
+}
+
+/// Runs as the process ends, on the thread that leaves, until no task has a sender.
+unsafe fn handler(held: Pointer[ffi.Void]) {
+    for told in ffi.fromContext[Held](held).told {
+        console.eprintln("told: {told}")
+        _exit(9i32)
+    }
+}
+
+fn waits(started: Sender[Unit], to: Sender[String]): !process.ProcessError {
+    let child = process.command("sleep", "3600").stderr(process.Output.Null).start()?
+    started.send(())
+    match child.wait() {
+        ok(status) => to.send("a child ended with {status.code}")
+        err(error) => to.send("{error}")
+    }
+}
+
+/// Starts one after another, until it cannot.
+fn starts(to: Sender[String]) {
+    for {
+        match process.command("true").run() {
+            ok(_) => {}
+            err(error) => {
+                to.send("{error}")
+                break
+            }
+        }
+    }
+}
+
+fn main() {
+    let (to, told) = channel[String](2)
+    unsafe {
+        _ = __cxa_atexit(handler, ffi.context(Held { told }), none)
+    }
+    let (started, begins) = channel[Unit](1)
+    _ = spawn detached waits(started, to.copy())
+    spawn detached starts(to)
+    _ = begins.receive()
+    // expect-stdout: leaves
+    console.println("leaves")
+    // expect-exit: 3
+    process.exit(3)
+}
