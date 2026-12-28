@@ -7,7 +7,7 @@ use super::native::{self, NativeObject};
 use super::{ArrayHeader, Str, str_bytes};
 use crate::array_items;
 use crate::regions::Region;
-use crate::strings::str_in;
+use crate::strings::{str_in, str_text};
 use hmac::{HmacReset, KeyInit};
 use sha2::digest::DynDigest;
 use std::sync::Mutex;
@@ -364,40 +364,39 @@ pub extern "C" fn tondo_rt_random_bytes(
     crate::arrays::byte_array_in(region, &out)
 }
 
-/// The fields of one CSV record (RFC 4180) that may span lines, or where it
-/// is wrong: `Err(None)` while a quoted field has not ended, or the scalar
-/// index of a character out of place.
-fn csv_record(record: &str, separator: char) -> Result<Vec<String>, Option<usize>> {
-    let (mut fields, mut field) = (Vec::new(), String::new());
+/// Gives each character of the fields of one CSV record (RFC 4180) that may span
+/// lines, and `None` where a field ends; or where it is wrong: `Err(None)` while a
+/// quoted field has not ended, or the scalar index of a character out of place.
+fn csv_record(record: &str, separator: char, mut give: impl FnMut(Option<char>)) -> Result<(), Option<usize>> {
     // Inside quotes; after a closing quote; at the start of a field.
     let (mut quoted, mut closed, mut start) = (false, false, true);
     let mut chars = record.chars().enumerate().peekable();
     while let Some((index, c)) = chars.next() {
         if quoted {
             if c != '"' {
-                field.push(c);
+                give(Some(c));
             } else if chars.next_if(|&(_, next)| next == '"').is_some() {
-                field.push('"');
+                give(Some('"'));
             } else {
                 (quoted, closed) = (false, true);
             }
         } else if c == separator {
-            fields.push(std::mem::take(&mut field));
+            give(None);
             (closed, start) = (false, true);
         } else if c == '"' && start {
             (quoted, start) = (true, false);
         } else if closed || c == '"' {
             return Err(Some(index));
         } else {
-            field.push(c);
+            give(Some(c));
             start = false;
         }
     }
     if quoted {
         return Err(None);
     }
-    fields.push(field);
-    Ok(fields)
+    give(None);
+    Ok(())
 }
 
 /// `-1` for a whole record, `-2` while a quoted field has not ended, or the
@@ -405,8 +404,8 @@ fn csv_record(record: &str, separator: char) -> Result<Vec<String>, Option<usize
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_csv_check(record: *const Str, separator: u32) -> i64 {
     let separator = char::from_u32(separator).unwrap_or(',');
-    match csv_record(&String::from_utf8_lossy(text(&record)), separator) {
-        Ok(_) => -1,
+    match csv_record(unsafe { str_text(&record) }, separator, |_| {}) {
+        Ok(()) => -1,
         Err(None) => -2,
         Err(Some(index)) => index as i64,
     }
@@ -419,7 +418,12 @@ pub unsafe extern "C" fn tondo_rt_csv_fields(
     region: *mut crate::regions::Region,
 ) -> *mut ArrayHeader {
     let separator = char::from_u32(separator).unwrap_or(',');
-    let fields = csv_record(&String::from_utf8_lossy(text(&record)), separator).unwrap_or_default();
+    let (mut fields, mut field) = (Vec::new(), String::new());
+    // A record that `tondo_rt_csv_check` found whole.
+    let _ = csv_record(unsafe { str_text(&record) }, separator, |c| match c {
+        Some(c) => field.push(c),
+        None => fields.push(std::mem::take(&mut field)),
+    });
     crate::arrays::string_array_in(region, &fields)
 }
 
