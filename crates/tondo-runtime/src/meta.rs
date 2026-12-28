@@ -146,10 +146,15 @@ pub(crate) fn usable(_: *const u8, asked: usize) -> usize {
 /// the room a region gives a text, so that it grows by the steps it would
 /// on the heap and allocates as often. A region makes a text often, so
 /// what mimalloc says of each size up to 4 KiB is kept, a word at a time,
-/// as its size classes are: they do not change while a program runs.
+/// as its size classes are: they do not change while a program runs. With
+/// the heap's checks a block holds exactly what was asked for, as mimalloc
+/// guards the bytes past it, and its `mi_good_size` counts those too.
 #[cfg(tondo_staticlib)]
 #[inline]
 pub(crate) fn good(asked: usize) -> usize {
+    if cfg!(feature = "heap-checks") {
+        return asked;
+    }
     match GOOD.get((asked + 7) >> 3).map(|known| known.load(Ordering::Relaxed)) {
         Some(known) if known != 0 => known as usize,
         _ => good_now(asked),
