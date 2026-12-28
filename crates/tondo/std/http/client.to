@@ -342,9 +342,8 @@ impl Iterator[Event ! HttpError] for Events {
             if line.startsWith(":") {
                 continue
             }
-            let colon = line.find(":") ?? line.length()
-            let field = line.slice(0, colon) ?? ""
-            let value = (line.slice(colon + 1, line.length()) ?? "").removePrefix(" ")
+            let (field, rest) = line.splitOnce(":") ?? (line, "")
+            let value = rest.removePrefix(" ")
             if field == "event" {
                 kind = value
             } else if field == "data" {
