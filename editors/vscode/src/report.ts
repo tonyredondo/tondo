@@ -1153,8 +1153,8 @@ export interface Diff {
   from: number;
   to: number;
   bindings: { frame: string; name: string; before: string | null; after: string | null }[];
-  started: { task: number; at: string }[];
-  ended: { task: number; at: string }[];
+  started: { task: number; at: string; why: string }[];
+  ended: { task: number; at: string; why: string }[];
   memory: { at: string; objects: number; bytes: number }[];
 }
 
@@ -1213,9 +1213,10 @@ export function diffMarkdown(diff: Diff): string {
     lines.push(`- \`${change.name}\`: \`${change.before ?? 'nothing'}\` → \`${change.after ?? 'nothing'}\``);
   }
   const sign = (n: number) => (n > 0 ? `+${n}` : `${n}`);
+  // One that was nowhere yet is told by why.
   const rest = [
-    ...diff.started.map((task) => `- task ${task.task} started, now at \`${task.at}\``),
-    ...diff.ended.map((task) => `- task ${task.task} ended, last at \`${task.at}\``),
+    ...diff.started.map(({ task, at, why }) => `- task ${task} ${at ? `started, now at \`${at}\`` : `spawned, ${why}`}`),
+    ...diff.ended.map(({ task, at, why }) => `- task ${task} ended, last ${at ? `at \`${at}\`` : `seen ${why}`}`),
     ...diff.memory.map((place) => `- memory made at \`${place.at}\`: ${sign(place.objects)} objects, ${sign(place.bytes)} bytes`),
   ];
   if (rest.length > 0) {

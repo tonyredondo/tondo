@@ -636,8 +636,8 @@ test('what changed between two moments shows frame by frame, then the tasks and 
       { frame: 'task 1, main (0 from the bottom)', name: 'total', before: '0', after: '47' },
       { frame: 'task 1, main (0 from the bottom)', name: 'got', before: null, after: '28' },
     ],
-    started: [],
-    ended: [{ task: 2, at: 'chan.to:7 in produce' }],
+    started: [{ task: 3, at: '', why: 'not begun: it waits for a worker' }],
+    ended: [{ task: 2, at: 'chan.to:7 in produce', why: 'waits' }],
     memory: [{ at: 'chan.to:20 in main', objects: -3, bytes: -336 }],
   });
   assert.equal(
@@ -652,6 +652,7 @@ test('what changed between two moments shows frame by frame, then the tasks and 
       '',
       '## Tasks and memory',
       '',
+      '- task 3 spawned, not begun: it waits for a worker',
       '- task 2 ended, last at `chan.to:7 in produce`',
       '- memory made at `chan.to:20 in main`: -3 objects, -336 bytes',
       '',

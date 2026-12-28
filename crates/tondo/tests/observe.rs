@@ -2321,6 +2321,14 @@ fn a_diff_goes_over_a_task_that_has_not_begun() {
     let diff = lines.iter().find_map(|line| line.get("diff")).unwrap_or_else(|| panic!("{lines:?}"));
     assert_eq!(diff["started"][0]["task"], tasks[1]["task"], "{diff}");
     assert!(diff["bindings"].as_array().unwrap().iter().any(|binding| binding["name"] == "n"), "{diff}");
+    // In words, by why it is nowhere.
+    let mut replay = common::command(env!("CARGO_BIN_EXE_tondo"));
+    replay.args(["debug", "--replay", "run"]).current_dir(&dir);
+    let mut replay = replay.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut replay.stdin.take().unwrap(), script.as_bytes()).unwrap();
+    let text = String::from_utf8(replay.wait_with_output().unwrap().stdout).unwrap();
+    let line = format!("task {} spawned, not begun: it waits for a worker", tasks[1]["task"]);
+    assert!(text.lines().any(|shown| shown == line), "{text}");
 }
 
 const CLOSED: &str = r#"fn total(items: Array[Int]): Array[Int] {

@@ -1979,7 +1979,8 @@ fn moment(here: Asking) -> Result<Value, String> {
             *sum = serde_json::json!([sum[0].as_i64().unwrap_or(0) + objects, sum[1].as_i64().unwrap_or(0) + bytes]);
             places
         });
-    let tasks: Vec<Value> = tasks.iter().map(|t| serde_json::json!({ "task": t["task"], "at": t["at"] })).collect();
+    let kept = |t: &Value| serde_json::json!({ "task": t["task"], "at": t["at"], "why": t["why"] });
+    let tasks: Vec<Value> = tasks.iter().map(kept).collect();
     Ok(serde_json::json!({ "tasks": tasks, "frames": frames, "memory": memory }))
 }
 
@@ -2788,11 +2789,16 @@ impl Session {
                     shown(&change["after"])
                 );
             }
+            // One that was nowhere yet is told by why.
+            let told = |task: &Value, at: &str, nowhere: &str| match task["at"].as_str().unwrap_or_default() {
+                "" => println!("task {} {nowhere} {}", task["task"], task["why"].as_str().unwrap_or_default()),
+                place => println!("task {} {at} {place}", task["task"]),
+            };
             for task in diff["started"].as_array().into_iter().flatten() {
-                println!("task {} started, now at {}", task["task"], task["at"].as_str().unwrap_or_default());
+                told(task, "started, now at", "spawned,");
             }
             for task in diff["ended"].as_array().into_iter().flatten() {
-                println!("task {} ended, last at {}", task["task"], task["at"].as_str().unwrap_or_default());
+                told(task, "ended, last at", "ended, last seen");
             }
             for place in diff["memory"].as_array().into_iter().flatten() {
                 println!(
