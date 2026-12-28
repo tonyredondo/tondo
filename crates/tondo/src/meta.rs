@@ -10,9 +10,10 @@
 
 use crate::ast;
 use crate::deps::PackageFile;
-use crate::diag::Diagnostics;
+use crate::diag::{Diagnostics, Unread};
 use crate::modules::{ModuleSource, PackageInfo};
 use crate::source::{SourceMap, Span};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -569,7 +570,7 @@ fn annotations(uses: &[ast::AnnotationUse], at: &Place, problems: &mut Vec<(Span
         let mut members = Vec::new();
         for (field, value) in fields.iter().zip(values) {
             let Some((expr, place)) = value else { continue };
-            match constant(expr, &place, 0) {
+            match constant(expr, &place, &[]) {
                 Some(value) => members.push(format!("{}:{value}", json(&field.name.name))),
                 None => {
                     let why = format!(
@@ -607,10 +608,128 @@ fn annotation_fields<'a>(names: &[&str], at: &Place<'a>) -> Option<(Place<'a>, &
     })
 }
 
+/// The value of the `const` that a path names, and where it is written: one of
+/// this module or of its types, or of a module the file imports.
+fn named_constant<'a>(path: &[ast::Ident], at: &Place<'a>) -> Option<(&'a ast::ConstDecl, Place<'a>)> {
+    let names: Vec<&str> = path.iter().map(|s| s.name.as_str()).collect();
+    let (name, before) = names.split_last()?;
+    let find = |module: usize, owner: &[&str]| {
+        let owner = (!owner.is_empty()).then(|| owner.join("."));
+        at.modules[module].files.iter().enumerate().find_map(|(file, (source, _))| {
+            source.items.iter().find_map(|item| match item {
+                ast::Item::Const(c)
+                    if c.name.name.rsplit('.').next() == Some(*name)
+                        && c.owner.as_ref().map(|o| &o.name) == owner.as_ref() =>
+                {
+                    Some((c, Place { module, file, ..*at }))
+                }
+                _ => None,
+            })
+        })
+    };
+    let other = before.split_first().and_then(|(qualifier, owner)| {
+        let (package, path) = imported(at.modules, at.packages, at.module, at.file, qualifier)?;
+        find(at.modules.iter().position(|m| m.package == package && m.path == path)?, owner)
+    });
+    other.or_else(|| find(at.module, before))
+}
+
+/// The values of the constants that the annotations of types and traits name,
+/// for what reads an annotation before the program is checked, as the code that
+/// `std.protobuf` asks for.
+pub(crate) struct Constants {
+    /// By the argument that names one, with where each `const` on the way to
+    /// the value is.
+    values: HashMap<Span, (ast::Expr, Vec<Span>)>,
+    /// What had no value to read, by where it starts.
+    unread: std::cell::RefCell<BTreeMap<u32, Unread>>,
+}
+
+impl Constants {
+    pub fn new(modules: &[ModuleSource], packages: &[PackageInfo], sources: &SourceMap) -> Self {
+        let mut values = HashMap::new();
+        for (module, source) in modules.iter().enumerate() {
+            for (file, (parsed, _)) in source.files.iter().enumerate() {
+                let mut read = |uses: &[ast::AnnotationUse]| {
+                    for arg in uses.iter().flat_map(|used| &used.args) {
+                        let mut found = (&arg.value, Place { modules, packages, module, file, sources });
+                        let mut through = Vec::new();
+                        while let ast::ExprKind::Path(path) = &found.0.kind
+                            && let Some((named, place)) = named_constant(path, &found.1)
+                        {
+                            let span = named.name.span.to(named.value.span);
+                            // One that comes round again is E1902.
+                            if through.contains(&span) {
+                                break;
+                            }
+                            through.push(span);
+                            found = (&named.value, place);
+                        }
+                        if !through.is_empty() {
+                            values.insert(arg.value.span, (found.0.clone(), through));
+                        }
+                    }
+                };
+                for item in &parsed.items {
+                    match item {
+                        ast::Item::Type(t) => {
+                            read(&t.uses);
+                            if let ast::TypeBody::Record(fields) = &t.body {
+                                fields.iter().for_each(|field| read(&field.uses));
+                            }
+                        }
+                        ast::Item::Enum(e) => {
+                            read(&e.uses);
+                            for variant in &e.variants {
+                                read(&variant.uses);
+                                if let ast::VariantPayload::Record(fields) = &variant.payload {
+                                    fields.iter().for_each(|field| read(&field.uses));
+                                }
+                            }
+                        }
+                        ast::Item::Trait(t) => read(&t.uses),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Constants { values, unread: Default::default() }
+    }
+
+    /// What an argument of an annotation is: itself, or the value of the
+    /// `const` it names.
+    pub fn read<'e>(&'e self, argument: &'e ast::Expr) -> &'e ast::Expr {
+        self.values.get(&argument.span).map_or(argument, |(value, _)| value)
+    }
+
+    /// Notes that `reader` found no value it can read in an argument, for which
+    /// it takes any other: the checker tells what is wrong with it, or that it
+    /// is not read (`Diagnostics::tell_unread`).
+    pub fn miss(&self, reader: &str, argument: &ast::Expr, sources: &SourceMap) {
+        let message = format!(
+            "`{reader}` reads `{}` before the program is checked, so it is a literal, a variant or a `const` that is one: write its value there",
+            sources.slice(argument.span)
+        );
+        let through = self.values.get(&argument.span).map_or(Vec::new(), |(_, through)| through.clone());
+        self.unread.borrow_mut().insert(argument.span.start, Unread { span: argument.span, through, message });
+    }
+
+    /// Whether an argument that starts there was missed.
+    pub fn missed(&self, start: u32) -> bool {
+        self.unread.borrow().contains_key(&start)
+    }
+
+    /// Leaves what was missed for the checker to tell.
+    pub fn leave(self, diags: &mut Diagnostics) {
+        diags.unread.extend(self.unread.into_inner().into_values());
+    }
+}
+
 /// A constant as JSON, as a provider reads it before the program is
 /// checked: a literal, `none`, a variant, an array of them, or a `const`
-/// that is one.
-fn constant(expr: &ast::Expr, at: &Place, depth: u32) -> Option<String> {
+/// that is one. It is `within` the values of others, where one that comes
+/// round again has none.
+fn constant(expr: &ast::Expr, at: &Place, within: &[Span]) -> Option<String> {
     match &expr.kind {
         ast::ExprKind::Int { value, .. } => Some(value.to_string()),
         ast::ExprKind::Float { text, .. } => Some(text.replace('_', "")),
@@ -627,43 +746,28 @@ fn constant(expr: &ast::Expr, at: &Place, depth: u32) -> Option<String> {
         ast::ExprKind::Unary(ast::UnaryOp::Neg, inner)
             if matches!(inner.kind, ast::ExprKind::Int { .. } | ast::ExprKind::Float { .. }) =>
         {
-            Some(format!("-{}", constant(inner, at, depth)?))
+            Some(format!("-{}", constant(inner, at, within)?))
         }
         ast::ExprKind::Array(items) => {
-            let items: Option<Vec<String>> = items.iter().map(|item| constant(item, at, depth)).collect();
+            let items: Option<Vec<String>> = items.iter().map(|item| constant(item, at, within)).collect();
             Some(format!("[{}]", items?.join(",")))
         }
         ast::ExprKind::Call { callee, args } => match (&callee.kind, args.as_slice()) {
             (ast::ExprKind::Path(path), [arg]) if path.len() == 1 && path[0].name == "some" => {
-                constant(&arg.value, at, depth)
+                constant(&arg.value, at, within)
             }
             _ => None,
         },
         ast::ExprKind::Path(path) => {
+            if let Some((named, place)) = named_constant(path, at) {
+                let round = within.contains(&named.value.span);
+                return (!round).then(|| constant(&named.value, &place, &[within, &[named.value.span]].concat()))?;
+            }
             let names: Vec<&str> = path.iter().map(|s| s.name.as_str()).collect();
             match names.as_slice() {
                 ["none"] => Some("null".to_string()),
                 // A variant, as `Level.High` or `levels.Level.High`.
                 [.., owner, variant] if owner.starts_with(char::is_uppercase) => Some(json(variant)),
-                // A `const` of this module, or of one the file imports.
-                [name] | [_, name] if depth < 16 => {
-                    let module = match names.as_slice() {
-                        [qualifier, _] => imported(at.modules, at.packages, at.module, at.file, qualifier).and_then(
-                            |(package, path)| at.modules.iter().position(|m| m.package == package && m.path == path),
-                        )?,
-                        _ => at.module,
-                    };
-                    at.modules[module].files.iter().enumerate().find_map(|(file, (source, _))| {
-                        source.items.iter().find_map(|item| match item {
-                            ast::Item::Const(c)
-                                if c.owner.is_none() && c.name.name.rsplit('.').next() == Some(*name) =>
-                            {
-                                constant(&c.value, &Place { module, file, ..*at }, depth + 1)
-                            }
-                            _ => None,
-                        })
-                    })
-                }
                 _ => None,
             }
         }

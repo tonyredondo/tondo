@@ -18,6 +18,20 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// The `id` that a trait's `@ffi.Interface` gives, if it is right.
+    fn identity(&self, id: TraitId) -> Option<String> {
+        let (_, values) = self.annotation_values.iter().find(|(at, _)| *at == Annotated::Trait(id))?;
+        values.iter().filter(|value| self.types.display(value.ty) == "ffi.Interface").find_map(|value| {
+            match &value.kind {
+                hir::ExprKind::Record(fields) => match &fields.first()?.1.kind {
+                    hir::ExprKind::Str(text) => Some(text.clone()),
+                    _ => None,
+                },
+                _ => None,
+            }
+        })
+    }
+
     /// What every interface may be (16.16, rule 1): no type parameters, at
     /// most one interface it requires, its identity a GUID, which one that
     /// reaches `ffi.Unknown` has, and methods that take `self` and values
@@ -67,17 +81,8 @@ impl<'a> Checker<'a> {
         }
         // Its identity, a GUID, which `queryInterface` asks for: one that
         // reaches `ffi.Unknown` has one.
-        let written = self.interface_use(decl).and_then(|annotation| {
-            annotation.args.iter().find(|a| a.name.as_ref().is_some_and(|n| n.name == "id")).map(|a| &a.value)
-        });
-        let id_text = written.and_then(|value| match &value.kind {
-            ast::ExprKind::Str(segments) => match segments.as_slice() {
-                [ast::StrSegment::Text(text)] => Some(text.clone()),
-                [] => Some(String::new()),
-                _ => None,
-            },
-            _ => None,
-        });
+        let written = self.interface_use(decl).and_then(|annotation| annotation.args.first()).map(|arg| &arg.value);
+        let id_text = self.identity(id);
         match (written, id_text.as_deref()) {
             (Some(value), Some(text)) if !text.is_empty() && crate::interfaces::guid(text).is_none() => {
                 let message = format!(
@@ -85,7 +90,7 @@ impl<'a> Checker<'a> {
                 );
                 self.diags.error("E1708", value.span, message);
             }
-            (_, None | Some("")) if self.reaches_unknown(id) => {
+            (None, _) | (_, Some("")) if self.reaches_unknown(id) => {
                 let message = format!(
                     "the interface `{name}` requires `ffi.Unknown`, so `queryInterface` asks for it by its identity: write it, `@ffi.Interface(id: \"...\")`, as its header gives it"
                 );

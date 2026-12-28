@@ -460,6 +460,11 @@ impl Written {
         self.integer.map(|value| format!("{}{value}.0", if self.negative { "-" } else { "" }))
     }
 
+    /// Whether it is an integer that one of this type may be.
+    fn fits(&self, ty: crate::types::IntTy) -> bool {
+        self.integer.is_some_and(|value| value <= if self.negative { ty.min().unsigned_abs() } else { ty.max() })
+    }
+
     /// The integer with its sign, if it is one that an `Int` holds.
     pub fn int(&self) -> Option<i64> {
         let value = i128::try_from(self.integer?).ok()?;
@@ -570,6 +575,7 @@ fn derive_kind(
     let traits: &[&str] = if kind == Kind::Serialization { &["Encode", "Decode"] } else { &[] };
     let written = impls(modules, traits);
     let names = Names { modules, places: Places::new(modules, packages), written: &written };
+    let constants = crate::meta::Constants::new(modules, packages, sources);
     let find = |module: usize, name: &str| declared.iter().position(|d| d.module == module && d.name == name);
     // Which types qualify: all their parts do, computed as a greatest fixed
     // point so that recursive types qualify.
@@ -680,6 +686,7 @@ fn derive_kind(
                         || segments.len() == 1 && args.is_empty() && d.generics.contains(&segments[0].name)
                 };
                 let generator = Generator {
+                    kind,
                     alias: &alias,
                     noted,
                     sources,
@@ -689,6 +696,7 @@ fn derive_kind(
                     displayed,
                     validate,
                     ruled,
+                    constants: &constants,
                     opaque: &opaque,
                     copies: &copies,
                     reflects: &reflects,
@@ -752,6 +760,7 @@ fn derive_kind(
             file.items.extend(generated.items);
         }
     }
+    constants.leave(diags);
     // The methods reflection cannot call, on their type's declaration, for
     // what serves its methods to say so (`std.mcp`).
     for (d, unreflected) in declared.iter().zip(unreflected).filter(|(_, u)| !u.is_empty()) {
@@ -1096,8 +1105,19 @@ fn omits_none(field: &ast::FieldDecl, record: bool) -> bool {
 /// (standard library 14.7).
 const NOTED: &[&str] = &["xml"];
 
+/// The integer of the language that a type is, by its name.
+fn integer(name: &str) -> Option<crate::types::IntTy> {
+    if name == "Byte" { Some(crate::types::IntTy::U8) } else { crate::types::IntTy::from_name(name) }
+}
+
+/// Whether a type is one of the numbers of `std.math`, by its name.
+fn math(ty: &ast::TypeExpr, name: &str) -> bool {
+    matches!(&ty.kind, ast::TypeKind::Path { segments, .. } if segments.last().is_some_and(|last| last.name == name))
+}
+
 /// Writes the source of the implementations for one declaration.
 struct Generator<'a> {
+    kind: Kind,
     /// The alias of the standard module in the type's file.
     alias: &'a str,
     /// The formats of `NOTED` the type's file imports, and their aliases.
@@ -1111,6 +1131,8 @@ struct Generator<'a> {
     /// Whether the type implements `validate.Rules`, which `Decode` checks
     /// after its fields' rules, and reflection gives.
     ruled: bool,
+    /// The values of the constants that annotations name.
+    constants: &'a crate::meta::Constants,
     sources: &'a SourceMap,
     declared: &'a Declared,
     /// The type's file.
@@ -1267,12 +1289,11 @@ impl Generator<'_> {
             .filter_map(|annotation| {
                 let [module, name] = &annotation.path[..] else { return None };
                 let (format, _) = self.noted.iter().find(|(_, alias)| *alias == module.name)?;
-                let value = annotation.args.first().map_or(String::new(), |arg| match &arg.value.kind {
-                    ast::ExprKind::Str(segments) => match &segments[..] {
-                        [ast::StrSegment::Text(text)] => text.clone(),
-                        _ => String::new(),
-                    },
-                    _ => self.sources.slice(arg.value.span).to_string(),
+                let value = annotation.args.first().map_or(String::new(), |arg| {
+                    self.constants.read(&arg.value).literal_text().unwrap_or_else(|| {
+                        self.constants.miss(&format!("std.{format}"), &arg.value, self.sources);
+                        String::new()
+                    })
                 });
                 Some(format!("{s}.Note {{ format: {format:?}, name: {:?}, value: {} }}", name.name, literal(&value)))
             })
@@ -1532,7 +1553,7 @@ impl Generator<'_> {
             let value = if optional { "__v".to_string() } else { format!("{place}{}", field.name.name) };
             let text = inner == "String";
             let counted = text || matches!(inner, "Array" | "Map" | "Set");
-            let integer = crate::types::IntTy::from_name(inner).is_some() || inner == "Byte";
+            let integer = integer(inner);
             let float = matches!(inner, "Float" | "Float32" | "Float64");
             for rule in &field.uses {
                 let [module, name] = &rule.path[..] else { continue };
@@ -1557,18 +1578,41 @@ impl Generator<'_> {
                     }
                     "Length" if counted => {
                         let min = argument("min", 0).map_or("0".to_string(), source);
-                        let max = argument("max", 1).map_or("none".to_string(), |a| format!("some({})", source(a)));
+                        let max = argument("max", 1).map_or("none".to_string(), source);
                         let unit = if text { "character" } else { "element" };
                         format!("__rules.length({path}, {value}.length(), {min}, {max}, {unit:?})")
                     }
-                    "Min" | "Max" if integer || float || !(text || counted || inner == "Bool") => {
+                    "Min" | "Max" if integer.is_some() || float || !(text || counted || inner == "Bool") => {
                         let Some(argument) = argument("value", 0) else { continue };
-                        let number = written(&argument.value);
-                        if integer && number.as_ref().is_some_and(|number| number.integer.is_none()) {
+                        let read = self.constants.read(&argument.value);
+                        let number = written(read);
+                        // A type with no `Decode` may have any constant there:
+                        // it is compared as a `Float`, as `validate` does.
+                        let decoded = self.kind == Kind::Serialization;
+                        let held = self.names.meant(held);
+                        let compared = match (number, integer) {
+                            (Some(number), Some(integer)) if number.fits(integer) => {
+                                Some((value.clone(), self.sources.slice(read.span).to_string()))
+                            }
+                            // The checker refuses it (E1908) decoded or not.
+                            (_, Some(_)) if written(&argument.value).is_some() => None,
+                            (Some(number), None) if float || number.integer.is_some() || math(held.ty, "Decimal") => {
+                                let whole = number.whole().filter(|_| float);
+                                Some((
+                                    value.clone(),
+                                    whole.unwrap_or_else(|| self.sources.slice(read.span).to_string()),
+                                ))
+                            }
+                            (_, Some(_)) if !decoded => Some((format!("Float({value})"), source(argument))),
+                            _ if inner == "Float32" && !decoded => Some((format!("Float({value})"), source(argument))),
+                            (None, None) if float && inner != "Float32" => Some((value.clone(), source(argument))),
+                            _ => None,
+                        };
+                        // The checker says what is wrong with it (E1908).
+                        let Some((value, bound)) = compared else {
+                            self.constants.miss("std.validate", &argument.value, self.sources);
                             continue;
-                        }
-                        let whole = number.filter(|_| float).and_then(|number| number.whole());
-                        let bound = whole.unwrap_or_else(|| source(argument));
+                        };
                         let which = if name.name == "Min" { "atLeast" } else { "atMost" };
                         format!("__rules.{which}({path}, {value}, {bound})")
                     }
@@ -1639,25 +1683,26 @@ impl Generator<'_> {
         let (which, argument) = self.bound(rule)?;
         let meant = self.names.meant(held);
         let named = meant.single().unwrap_or_default();
-        // Another number may hold no fraction, as `math.BigInt`.
-        let decimal = matches!(&meant.ty.kind, ast::TypeKind::Path { segments, .. }
-            if segments.last().is_some_and(|last| last.name == "Decimal"));
-        let integer =
-            if named == "Byte" { Some(crate::types::IntTy::U8) } else { crate::types::IntTy::from_name(named) };
-        let mut bound = self.sources.slice(argument.span).to_string();
-        match (written(argument), integer, named) {
+        let integer = integer(named);
+        let read = self.constants.read(argument);
+        let number = written(read);
+        let mut bound = self.sources.slice(if number.is_some() { read.span } else { argument.span }).to_string();
+        match (number, integer, named) {
             (_, _, "String" | "Bool" | "Array" | "Map" | "Set") => return None,
-            (Some(Written { integer: Some(value), negative }), Some(int), _) => {
-                let least = int.min().unsigned_abs();
-                if value > if negative { least } else { int.max() } {
+            (Some(number), Some(int), _) if number.integer.is_some() => {
+                if !number.fits(int) {
                     return None;
                 }
             }
             (Some(number), None, "Float" | "Float32" | "Float64") => bound = number.whole().unwrap_or(bound),
             (Some(Written { integer: Some(value), .. }), None, _) if value <= i64::MAX as u128 => {}
-            (Some(Written { integer: None, .. }), None, _) if decimal => {}
+            (Some(Written { integer: None, .. }), None, _) if math(meant.ty, "Decimal") => {}
             // The type of a constant's, as that of the annotation's bound.
             (None, None, "Float" | "Float64") => {}
+            // One that `Decode` does not compare with is a `Float` still.
+            _ if written(argument).is_none() && (integer.is_some() || named == "Float32") => {
+                return Some(format!("__rules.{which}({path}, Float({value}), {})", self.sources.slice(argument.span)));
+            }
             _ => return None,
         }
         Some(format!("__rules.{which}({path}, {value}, {bound})"))

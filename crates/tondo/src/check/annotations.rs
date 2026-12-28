@@ -234,7 +234,7 @@ impl<'a> Checker<'a> {
             if self.module_paths.get(decl.module as usize).is_some_and(|p| p == &["std", "validate"])
                 && let Some(field) = self.annotated_field(annotated)
             {
-                self.check_rule(&decl.name.name, annotation, field);
+                self.check_rule(&decl.name.name, annotation, &value, field);
             }
             values.push(value);
         }
@@ -261,10 +261,11 @@ impl<'a> Checker<'a> {
     }
 
     /// A rule of `std.validate` on a field it does not go with: on a type
-    /// it does not apply to, with a `min` above its `max`, a fraction as the
-    /// bound of an integer, or a pattern that does not compile (standard
-    /// library 14.35).
-    pub(super) fn check_rule(&mut self, rule: &str, annotation: &ast::AnnotationUse, field: Ty) {
+    /// it does not apply to, with a `min` above its `max`, a bound that is no
+    /// number of the field's, or a pattern that does not compile (standard
+    /// library 14.35). `value` is the rule's, evaluated: an argument may be a
+    /// `const`.
+    fn check_rule(&mut self, rule: &str, annotation: &ast::AnnotationUse, value: &hir::Expr, field: Ty) {
         let rule = rule.rsplit('.').next().unwrap_or(rule);
         let inner = match *self.types.kind(field) {
             TyKind::Option(inner) => inner,
@@ -272,15 +273,22 @@ impl<'a> Checker<'a> {
         };
         let text = inner == Ty::STRING;
         let counted = text || matches!(self.types.kind(inner), TyKind::Array(_) | TyKind::Map(..) | TyKind::Set(_));
-        let integer = self.types.as_int(inner).is_some() || inner == Ty::BYTE;
+        let integer = if inner == Ty::BYTE { Some(crate::types::IntTy::U8) } else { self.types.as_int(inner) };
         let float = matches!(self.types.kind(inner), TyKind::Float(_));
-        let number = integer || float || self.number.is_some_and(|n| self.satisfies(inner, n, &[]));
-        let argument = |name: &str, position: usize| {
-            let named = annotation.args.iter().find(|a| a.name.as_ref().is_some_and(|n| n.name == name));
-            named.or_else(|| annotation.args.iter().filter(|a| a.name.is_none()).nth(position))
+        let number = integer.is_some() || float || self.number.is_some_and(|n| self.satisfies(inner, n, &[]));
+        let argument = |at: u32| match &value.kind {
+            hir::ExprKind::Record(fields) => {
+                fields.iter().find(|(field, _)| *field == at).map(|(_, value)| &value.kind)
+            }
+            _ => None,
         };
-        let integer_of = |arg: Option<&ast::Arg>| match arg.map(|a| &a.value.kind) {
-            Some(ast::ExprKind::Int { value, .. }) => Some(*value),
+        // An `Int`, or one in `some`.
+        let integer_of = |arg: Option<&hir::ExprKind>| match arg {
+            Some(hir::ExprKind::Int(value)) => Some(*value),
+            Some(hir::ExprKind::Variant(_, held)) => match held.as_slice() {
+                [(_, hir::Expr { kind: hir::ExprKind::Int(value), .. })] => Some(*value),
+                _ => None,
+            },
             _ => None,
         };
         let shown = self.display(field);
@@ -288,7 +296,7 @@ impl<'a> Checker<'a> {
             "Length" if !counted => Some(format!(
                 "`@validate.Length` counts the characters of a `String` or the elements of an `Array`, a `Map` or a `Set`, not {shown}: bound a number with `@validate.Min` and `@validate.Max`"
             )),
-            "Length" => match (integer_of(argument("min", 0)), integer_of(argument("max", 1))) {
+            "Length" => match (integer_of(argument(0)), integer_of(argument(1))) {
                 (Some(min), Some(max)) if min > max => Some(format!(
                     "`@validate.Length(min: {min}, max: {max})` allows no length: its `min` is above its `max`"
                 )),
@@ -297,33 +305,19 @@ impl<'a> Checker<'a> {
             "Min" | "Max" if !number => Some(format!(
                 "`@validate.{rule}` bounds a number, not {shown}: count a text or a collection with `@validate.Length(min: ..., max: ...)`"
             )),
-            "Min" | "Max" if integer => argument("value", 0).and_then(|argument| {
-                let fraction = crate::derive::written(&argument.value).is_some_and(|number| number.integer.is_none());
-                // A sign may have the parentheses after it, as `-(1.5)`.
-                let bound = self.sources.slice(argument.value.span).replace(['(', ')'], "");
-                fraction.then(|| {
-                    format!(
-                        "the bound of {shown} is an integer, and `{bound}` is not: write `@validate.{rule}({})`",
-                        bound.split(['.', 'e', 'E']).next().unwrap_or("0")
-                    )
-                })
-            }),
-            "Matches" | "Email" if !text => Some(format!("`@validate.{rule}` checks a `String`, not {shown}")),
-            "Matches" => match argument("pattern", 0).map(|a| &a.value.kind) {
-                Some(ast::ExprKind::Str(segments)) => {
-                    let pattern: String = segments
-                        .iter()
-                        .map(|s| match s {
-                            ast::StrSegment::Text(text) => text.as_str(),
-                            ast::StrSegment::Expr(..) => "",
-                        })
-                        .collect();
-                    regex_syntax::Parser::new().parse(&pattern).err().map(|error| {
-                        let text = error.to_string();
-                        let why = text.lines().last().unwrap_or_default().trim_start_matches("error: ").to_string();
-                        format!("the pattern of `@validate.Matches` does not compile: {why}")
-                    })
+            "Min" | "Max" => match (argument(0), annotation.args.first()) {
+                (Some(&hir::ExprKind::Float(bound)), Some(written)) => {
+                    self.check_bound(rule, bound, &written.value, inner, integer)
                 }
+                _ => None,
+            },
+            "Matches" | "Email" if !text => Some(format!("`@validate.{rule}` checks a `String`, not {shown}")),
+            "Matches" => match argument(0) {
+                Some(hir::ExprKind::Str(pattern)) => regex_syntax::Parser::new().parse(pattern).err().map(|error| {
+                    let text = error.to_string();
+                    let why = text.lines().last().unwrap_or_default().trim_start_matches("error: ").to_string();
+                    format!("the pattern of `@validate.Matches` does not compile: {why}")
+                }),
                 _ => None,
             },
             _ => None,
@@ -331,6 +325,64 @@ impl<'a> Checker<'a> {
         if let Some(problem) = problem {
             self.diags.error("E1908", annotation.span, problem);
         }
+    }
+
+    /// What is wrong with the bound of a rule for a number of the type `ty`,
+    /// and the one that keeps the rule. What is derived for the type compares
+    /// in it, and left as unread what is no literal of it; elsewhere the bound
+    /// is compared as a `Float`, but for a fraction written for an integer.
+    fn check_bound(
+        &mut self,
+        rule: &str,
+        bound: f64,
+        written: &ast::Expr,
+        ty: Ty,
+        integer: Option<crate::types::IntTy>,
+    ) -> Option<String> {
+        let literal = crate::derive::written(written);
+        let fraction = literal.as_ref().is_some_and(|number| number.integer.is_none());
+        if !self.diags.is_unread(written.span) && !(fraction && integer.is_some()) {
+            return None;
+        }
+        let shown = self.display(ty);
+        let mut text = self.sources.slice(written.span).to_string();
+        if literal.is_some() {
+            // A sign may have the parentheses after it, as `-(1.5)`.
+            text = text.replace(['(', ')'], "");
+        }
+        let endless =
+            format!("the bound of {shown} is a finite number, and `{text}` is not: write one, or leave the rule out");
+        if integer.is_none() && shown == "`math.Decimal`" || matches!(self.types.kind(ty), TyKind::Float(_)) {
+            if !bound.is_finite() {
+                return Some(endless);
+            }
+            return Some(format!(
+                "the bound of {shown} is a number of that type, and `{text}` is a `Float`: write `@validate.{rule}({bound})`"
+            ));
+        }
+        // The integer that keeps the rule; not -0.
+        let nearest = if rule == "Min" { bound.ceil() } else { bound.floor() } + 0.0;
+        if let Some(integer) = integer {
+            // From 2^128 on, the conversion stays at the greatest.
+            let over = nearest > 0.0 && (nearest >= 2f64.powi(128) || nearest as u128 > integer.max());
+            if nearest < integer.min() as f64 || over {
+                let (every, side) = if rule == "Min" { (!over, "least") } else { (over, "most") };
+                let (none, then) = match every {
+                    true => ("every", "the rule asks nothing: leave it out"),
+                    false => ("no", "the rule lets none by"),
+                };
+                return Some(format!("{none} {shown} is at {side} `{text}`, so {then}"));
+            }
+        }
+        if !bound.is_finite() {
+            return Some(endless);
+        }
+        // Another type may keep fractions, but its bound is read from an integer.
+        let is = if integer.is_some() { "is" } else { "is written as" };
+        // Every digit: the shortest text of a `Float` may be another integer.
+        Some(format!(
+            "the bound of {shown} {is} an integer, and `{text}` is not: write `@validate.{rule}({nearest:.0})`"
+        ))
     }
 
     /// `reflect.annotationsOf[T](place, index, part, method)`, which the

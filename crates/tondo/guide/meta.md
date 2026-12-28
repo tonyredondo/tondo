@@ -115,6 +115,9 @@ lowercase: they are the language's.
 
 A `derive` provider or a generator reads them too, before the program is
 checked: `field.annotations` in `std.meta`, and `annotation.to()` decodes
-one into a record the provider declares with the fields it reads. A
-generator's root can be a public function, with its `parameters()`,
-`result()` and `annotations()`: that is how a library writes a router.
+one into a record the provider declares with the fields it reads. What is
+read then, as `@protobuf.Field(1)` and the `id` of `@ffi.Interface` are, is
+a literal, a variant or a `const` that is one; of one made of others, as
+`Base + 1`, write the value (`E1619`). A generator's root can be a public
+function, with its `parameters()`, `result()` and `annotations()`: that is
+how a library writes a router.

@@ -1,0 +1,15 @@
+pub const Full: String = "shop.Order"
+
+pub const Number: Int = Base
+
+const Base = 7
+
+pub const Least: Int = 3
+
+pub const Half: Float = 1.5
+
+pub type Held = {
+    count: Int
+}
+
+pub const Held.Title: String = "label"

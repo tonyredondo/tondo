@@ -1,0 +1,326 @@
+// An argument of an annotation of the library may be a `const` (language
+// 27.13): of the module, of a type of it, or one that names another. What
+// reads the annotation before the program is checked has its value, as the
+// code of `Message`, `Decode` and an interface's object do.
+import std.console
+import std.ffi
+import std.json
+import std.math
+import std.protobuf
+import std.validate
+import std.xml
+
+const Number = 0x3
+
+const Third = Number
+
+const Flat = false
+
+const Often = protobuf.Encoding.ZigZag
+
+const Title = "label"
+
+const Least = 3
+
+const Half = 1.5
+
+const Three = Half * 2.0
+
+const Word = r"[a-z]+"
+
+const Identity = "6B29FC40-CA47-1067-B31D-00DD010662DA"
+
+/// An `Int?`, as the argument is.
+const Most: Int? = 4
+
+const N1 = N2
+
+const N2 = N3
+
+const N3 = N4
+
+const N4 = N5
+
+const N5 = N6
+
+const N6 = N7
+
+const N7 = N8
+
+const N8 = N9
+
+const N9 = N10
+
+const N10 = N11
+
+const N11 = N12
+
+const N12 = N13
+
+const N13 = N14
+
+const N14 = N15
+
+const N15 = N16
+
+const N16 = N17
+
+const N17 = N18
+
+const N18 = N19
+
+const N19 = N20
+
+const N20 = 5
+
+const T1 = T2
+
+const T2 = T3
+
+const T3 = T4
+
+const T4 = T5
+
+const T5 = T6
+
+const T6 = T7
+
+const T7 = T8
+
+const T8 = T9
+
+const T9 = T10
+
+const T10 = T11
+
+const T11 = T12
+
+const T12 = T13
+
+const T13 = T14
+
+const T14 = T15
+
+const T15 = T16
+
+const T16 = T17
+
+const T17 = T18
+
+const T18 = T19
+
+const T19 = T20
+
+const T20 = "far"
+
+const F1 = F2
+
+const F2 = F3
+
+const F3 = F4
+
+const F4 = F5
+
+const F5 = F6
+
+const F6 = F7
+
+const F7 = F8
+
+const F8 = F9
+
+const F9 = F10
+
+const F10 = F11
+
+const F11 = F12
+
+const F12 = F13
+
+const F13 = F14
+
+const F14 = F15
+
+const F15 = F16
+
+const F16 = F17
+
+const F17 = F18
+
+const F18 = F19
+
+const F19 = F20
+
+const F20 = 2.0
+
+type Names = {
+    held: Int
+}
+
+const Names.Full = "shop.Order"
+
+@protobuf.Name(Names.Full)
+pub type Order = {
+    @protobuf.Field(2, packed: Flat)
+    items: Array[Int] = []
+    @protobuf.Field(Third, protobuf.Encoding.Default, true, Title)
+    note: String = ""
+    @protobuf.Field(4, encoding: Often)
+    change: Int = 0
+    @protobuf.Field(N1, name: T1)
+    far: Int = 0
+    @protobuf.Field(encoding: Often, name: "later", 6)
+    after: Int = 0
+    @protobuf.Field(7, name: "last", protobuf.Encoding.ZigZag)
+    between: Int = 0
+}
+
+pub enum Level {
+    @protobuf.Value(0)
+    Low
+    @protobuf.Value(Number)
+    High
+    @protobuf.Value(N1)
+    Far
+}
+
+/// Its `impl` gives the numbers, so nothing reads them here.
+pub enum Own {
+    @protobuf.Value(1 + 1)
+    One
+}
+
+/// No message holds it, so nothing reads its numbers either.
+pub enum Unheld {
+    @protobuf.Field(20 + 1)
+    Text(String)
+}
+
+/// Nor here, as the message that holds it writes itself.
+pub enum Written {
+    @protobuf.Field(20 + 1)
+    Text(String)
+}
+
+pub type Itself = {
+    held: Written
+}
+
+impl protobuf.Message for Itself {
+    fn writeTo(self, out: protobuf.Writer) {
+        match self.held {
+            Text(text) => out.string(1, text)
+        }
+    }
+
+    fn readFrom(input: protobuf.Reader): Itself ! protobuf.ProtobufError {
+        input.skip()?
+        Itself { held: Written.Text("") }
+    }
+
+    fn protobufName(): String {
+        "Itself"
+    }
+}
+
+impl protobuf.Enum for Own {
+    fn number(self): Int32 {
+        7
+    }
+
+    fn fromNumber(_number: Int32): Self? {
+        none
+    }
+}
+
+@xml.Name(Title)
+pub type Item = {
+    @xml.Name(T1)
+    far: Int
+    @xml.Name(Names.Full)
+    title: String
+}
+
+pub type Reading = {
+    @validate.Length(min: Least)
+    @validate.Matches(Word)
+    name: String
+    @validate.Min(Half)
+    value: Float
+    @validate.Max(-Half)
+    below: Float
+    @validate.Max(Half)
+    small: Float32
+    @validate.Max(F1)
+    far: Float32
+    @validate.Min(F1)
+    exact: math.Decimal
+    @validate.Length(max: some(Least))
+    some: String
+    @validate.Length(max: Most)
+    most: String
+}
+
+/// Is not decoded, so its bounds may be of any constant and are compared as
+/// `Float`s, that of a field `validate` does not see too.
+pub type Kept = {
+    set: Set[Int]
+    @validate.Max(Half)
+    seen: Int
+    @validate.Max(Three)
+    small: Float32
+    @validate.Max(Half)
+    priv count: Int
+    @validate.Max(Three)
+    priv byte: Byte
+    @validate.Max(Three)
+    priv single: Float32
+}
+
+@ffi.Interface(Identity)
+pub trait Counter: ffi.Unknown {
+    fn add(self, amount: Int32): Int32
+}
+
+type Adds = {
+    base: Int32
+}
+
+impl Counter for Adds {
+    fn add(self, amount: Int32): Int32 {
+        self.base + amount
+    }
+}
+
+fn main(): !protobuf.ProtobufError {
+    let order = Order { items: [1, 2], note: "a", change: -1, far: 1, after: -1, between: -1 }
+    console.println("{protobuf.encode(order)} {protobuf.toJson(order)?}")
+    console.println("{protobuf.Message.protobufName[Order]()} {protobuf.Enum.number(Level.High)} {protobuf.Enum.number(Level.Far)} {protobuf.Enum.number(Own.One)}")
+    let itself = Itself { held: Written.Text("b") }
+    console.println("{protobuf.encode(itself)}")
+    console.println(xml.encode(Item { far: 1, title: "a" }))
+    match json.decode[Reading](r"""{"name":"A1","value":1.0,"below":0.0,"small":2.0,"far":2.5,"exact":1.5,"some":"four","most":"fives"}""") {
+        ok(_) => console.println("read")
+        err(error) => console.println("{error}")
+    }
+    let kept = Kept { set: [1].toSet(), seen: 2, small: 4.0, count: 2, byte: 4, single: 4.0 }
+    match validate.check(kept) {
+        ok(_) => console.println("valid")
+        err(invalid) => console.println("{invalid}")
+    }
+    let unheld = Unheld.Text("kept")
+    match unheld {
+        Text(text) => console.println(text)
+    }
+    console.println("{CounterObject.Id}")
+}
+
+// expect-warning: W1021 `some` is not needed here
+// expect-stdout: [16, 1, 16, 2, 26, 1, 97, 32, 1, 40, 1, 48, 1, 56, 1] {"items":["1","2"],"label":"a","change":"-1","far":"1","later":"-1","last":"-1"}
+// expect-stdout: shop.Order 3 5 7
+// expect-stdout: [10, 1, 98]
+// expect-stdout: <label><far>1</far><shop.Order>a</shop.Order></label>
+// expect-stdout: name: must have at least 3 characters; name: must match `[a-z]+`; value: must be at least 1.5; below: must be at most -1.5; small: must be at most 1.5; far: must be at most 2.0; exact: must be at least 2; some: must have at most 3 characters; most: must have at most 4 characters at $ (line 1, column 101)
+// expect-stdout: seen: must be at most 1.5; small: must be at most 3.0; count: must be at most 1.5; byte: must be at most 3.0; single: must be at most 3.0
+// expect-stdout: kept
+// expect-stdout: 6b29fc40-ca47-1067-b31d-00dd010662da

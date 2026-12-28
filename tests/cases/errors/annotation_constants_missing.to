@@ -1,0 +1,58 @@
+// A name that is nothing, in an argument that is read before the program is
+// checked, is told as one, and nothing else is said of it.
+import std.ffi
+import std.protobuf
+import std.validate
+import std.xml
+
+type Held = {
+    count: Int
+}
+
+@protobuf.Name(Held.Full)
+pub type Order = {
+    @protobuf.Field(Held.Missing)
+    third: Int = 0
+    @protobuf.Field(nothing.Missing)
+    fourth: Int = 0
+    @protobuf.Field(5, packed: Nope)
+    fifth: Array[Int] = []
+    choice: Choice? = none
+}
+
+pub enum Choice {
+    @protobuf.Field(30, name: Lost)
+    Count(Int)
+}
+
+pub enum Level {
+    @protobuf.Value(Held.Lost)
+    Low
+}
+
+pub type Item = {
+    @xml.Name(Nowhere)
+    a: Int
+    @validate.Min(Nothing)
+    b: Int
+}
+
+@ffi.Interface(id: Unwritten)
+pub trait First: ffi.Unknown {
+    fn go(self): ffi.CInt
+}
+
+fn main() {
+    let order = Order {}
+    let _ = protobuf.encode(order)
+}
+
+// expect-error: E1102 `Held` is not an enum
+// expect-error: E1102 `Held` is not an enum
+// expect-error: E1001 unknown name `nothing`; `nothing` is declared by `std.plugin`: write `plugin.nothing`, after `import std.plugin`
+// expect-error: E1001 unknown name `Nope`
+// expect-error: E1001 unknown name `Lost`
+// expect-error: E1102 `Held` is not an enum
+// expect-error: E1001 unknown name `Nowhere`
+// expect-error: E1001 unknown name `Nothing`; Tondo writes `none`, the `T?` without a value
+// expect-error: E1001 unknown name `Unwritten`

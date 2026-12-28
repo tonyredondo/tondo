@@ -1,9 +1,9 @@
 // A type that need not be decoded may have a bound that `json.decode` would
-// refuse: a constant on what is no `Float`, a fraction on a whole number, or
-// any on a number with no order. It compiles in a generic type that writes its
-// own `Reflect` too, where a value with none is not asked such a bound, and is
-// asked the others. Where the type has a `Reflect`, the bound is compared as a
-// `Float`.
+// refuse: a constant on a whole number, compared as a `Float`, a fraction on a
+// `math.BigInt`, or any on a number with no order. It compiles in a generic
+// type that writes its own `Reflect` too, where a value with none is not asked
+// the last two, and is asked the others. Where the type has a `Reflect`, the
+// bound is compared as a `Float`.
 
 import std.console
 import std.math
@@ -60,9 +60,9 @@ pub type Bounded[T] = {
     /// Is not decoded, so neither is what holds it.
     set: Set[Int]
     @validate.Max(Most)
-    single: Float32 = 3.0
+    single: Float32 = 2.0
     @validate.Max(Most)
-    int: Int = 3
+    int: Int = 2
     @validate.Max(Most)
     decimal: math.Decimal
     @validate.Max(0.5)
@@ -132,7 +132,14 @@ fn main() {
     told("bounds", Holder { pair })
     told(
         "past those asked",
-        Holder { pair: pair with { exact: decimal + decimal, asked: 9007199254740994 } },
+        Holder {
+            pair: pair with {
+                single: 3.0
+                int: 3
+                exact: decimal + decimal
+                asked: 9007199254740994
+            }
+        },
     )
     told("under", Holder { pair: pair with { asked: 0 } })
     told("of a number", Holder { of: Of { set, number: 4 } })
@@ -140,7 +147,7 @@ fn main() {
 }
 
 // expect-stdout: bounds: valid
-// expect-stdout: past those asked: pair.exact: must be at most 0.1; pair.asked: must be at most 9007199254740993
+// expect-stdout: past those asked: pair.single: must be at most 2.5; pair.int: must be at most 2.5; pair.exact: must be at most 0.1; pair.asked: must be at most 9007199254740993
 // expect-stdout: under: pair.asked: must be at least 1
 // expect-stdout: of a number: valid
 // expect-stdout: plain: plain.single: must be at most 2.5; plain.int: must be at most 2.5; plain.big: must be at most 0.5; plain.half: must be at most 3

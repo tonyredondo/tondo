@@ -329,6 +329,7 @@ impl<'a> Checker<'a> {
             let message = "the library publishes no function: C calls a `pub extern fn name(...) { ... }` of the package by its name";
             self.diags.error_without_span("E1807", message);
         }
+        self.diags.tell_unread();
         if self.diags.has_errors() {
             return None;
         }

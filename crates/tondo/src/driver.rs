@@ -1457,7 +1457,7 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
         // After errors that stop a build, checking still finds what names
         // refer to; its own errors would only follow from them.
         let earlier = diags.has_errors();
-        let mut checked = Diagnostics::default();
+        let mut checked = Diagnostics { unread: std::mem::take(&mut diags.unread), ..Default::default() };
         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             check::check_indexed(&module, &sources, &mut checked, public)
         }))

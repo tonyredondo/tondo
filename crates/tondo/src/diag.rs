@@ -32,9 +32,20 @@ pub struct Fix {
     pub edits: Vec<(Span, String)>,
 }
 
+/// An argument of an annotation that what reads it before the program is
+/// checked could not read.
+pub struct Unread {
+    pub span: Span,
+    /// The constants it goes through.
+    pub through: Vec<Span>,
+    pub message: String,
+}
+
 #[derive(Default)]
 pub struct Diagnostics {
     pub list: Vec<Diagnostic>,
+    /// What `tell_unread` tells of.
+    pub unread: Vec<Unread>,
     /// The warnings a `// tondo: allow` comment took out of the list (22.8).
     pub silenced: Vec<Diagnostic>,
     /// The codes of the profiles this check asked for.
@@ -51,6 +62,24 @@ impl Diagnostics {
             fixes: Vec::new(),
             related: Vec::new(),
         });
+    }
+
+    /// Whether what reads the argument at `span` before the check could not.
+    pub fn is_unread(&self, span: Span) -> bool {
+        self.unread.iter().any(|unread| unread.span == span)
+    }
+
+    /// Tells (E1619) of the arguments that were not read, once the program is
+    /// checked: of those with an error already, there or in a constant they
+    /// name, that one says what is wrong.
+    pub fn tell_unread(&mut self) {
+        for Unread { span, through, message } in std::mem::take(&mut self.unread) {
+            let places = || through.iter().chain([&span]);
+            let told = self.list.iter().filter(|d| d.severity == Severity::Error).filter_map(|d| d.span);
+            if !told.into_iter().any(|at| places().any(|place| at.start < place.end && place.start < at.end)) {
+                self.error("E1619", span, message);
+            }
+        }
     }
 
     /// Points the diagnostic reported last to another place it concerns.

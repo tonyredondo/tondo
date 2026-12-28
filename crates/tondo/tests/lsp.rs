@@ -569,6 +569,23 @@ fn diagnostics_follow_the_edits() {
     editor.stop();
 }
 
+/// What is read of an annotation before the check has one error in the editor
+/// as in a build: the checker's, or that it was not read.
+#[test]
+fn annotations_not_read_are_told_once() {
+    let text = "import std.protobuf\n\npub type Order = {\n    @protobuf.Field(1 + 1)\n    a: Int = 0\n    \
+                @protobuf.Field(2, name: 5)\n    b: Int = 0\n}\n\nfn main() {}\n";
+    let dir = project("lsp-unread", &[("main.to", text)]);
+    let mut editor = Editor::start();
+    let uri = editor.open(&dir.join("main.to"));
+    let told = editor.receive_diagnostics(&uri);
+    let mut codes: Vec<_> =
+        told.as_array().unwrap().iter().map(|d| (&d["code"], &d["range"]["start"]["line"])).collect();
+    codes.sort_by_key(|(_, line)| line.as_u64());
+    assert_eq!(codes, [(&json!("E1619"), &json!(3)), (&json!("E1102"), &json!(5))], "{told}");
+    editor.stop();
+}
+
 /// The editor sees each state of a file as it is written, and in one a type
 /// may contain itself with ever larger type arguments (language 9.10): the
 /// server says so and goes on.

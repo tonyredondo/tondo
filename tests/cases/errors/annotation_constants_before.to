@@ -1,0 +1,132 @@
+// What reads an annotation before the program is checked cannot read a
+// constant made of others: it says so there, and does not take its name. Of
+// an argument that is wrong for the checker, only the checker tells.
+import std.ffi
+import std.math
+import std.protobuf
+import std.xml
+
+const Base = 3
+
+const Sum = Base + 1
+
+const Off = not true
+
+const Round = Again
+
+const Again = Round
+
+const Text = "x"
+
+const Fixed = 1
+
+type Held = {
+    count: Int
+}
+
+const Held.Number = 6
+
+alias Kept = Held
+
+pub type Order = {
+    @protobuf.Field(Sum)
+    first: Int = 0
+    @protobuf.Field(2, packed: Off)
+    second: Array[Int] = []
+    @protobuf.Field(5, name: 5)
+    fifth: Int = 0
+    @protobuf.Field(6, encoding: Fixed)
+    sixth: Int = 0
+    @protobuf.Field(Text)
+    seventh: Int = 0
+    @protobuf.Field(Round)
+    eighth: Int = 0
+    @protobuf.Field(9, nome: "x")
+    ninth: Int = 0
+    @protobuf.Field(Kept.Number)
+    eleventh: Int = 0
+    @protobuf.Field(math.Pi)
+    twelfth: Int = 0
+}
+
+@protobuf.Name(math.Pi)
+pub type Named = {
+    @protobuf.Field(1)
+    a: Int = 0
+}
+
+pub enum Level {
+    @protobuf.Value(0)
+    Low
+    @protobuf.Value(Sum)
+    High
+    @protobuf.Value(1 + 1)
+    Higher
+    @protobuf.Value(-(-(5)))
+    Highest
+    @protobuf.Value(Text)
+    Worded
+}
+
+/// The numbers of a `oneof` are read where a message holds it, and what is
+/// wrong with them is told where they are, once.
+pub enum Choice {
+    @protobuf.Field(20 + 1)
+    Text(String)
+    @protobuf.Field(Base)
+    Count(Int)
+    @protobuf.Field(31, name: 5)
+    Fifth(Int)
+    @protobuf.Field(32, packed: 5)
+    Sixth(Int)
+    @protobuf.Field(33, encoding: 5)
+    Seventh(Int)
+}
+
+pub alias Chosen = Choice
+
+pub type Holder = {
+    choice: Choice? = none
+}
+
+pub type Other = {
+    @protobuf.Field(1)
+    a: Int = 0
+    choice: Chosen? = none
+}
+
+pub type Item = {
+    @xml.Name(5)
+    a: Int
+}
+
+@ffi.Interface(id: math.Pi)
+pub trait First: ffi.Unknown {
+    fn go(self): ffi.CInt
+}
+
+fn main() {
+    let order = Order {}
+    let _ = protobuf.encode(order)
+}
+
+// expect-error: E1902 the constant `Round` depends on itself
+// expect-error: E1619 `std.protobuf` reads `Sum` before the program is checked, so it is a literal, a variant or a `const` that is one: write its value there
+// expect-error: E1619 `std.protobuf` reads `Off` before the program is checked, so it is a literal, a variant or a `const` that is one: write its value there
+// expect-error: E1102 expected `String`, found `Int`
+// expect-error: E1102 expected `protobuf.Encoding`, found `Int`
+// expect-error: E1102 expected `Int`, found `String`
+// expect-error: E1102 `protobuf.Field` has no field `nome`; did you mean `name`?
+// expect-error: E1102 `Kept` is not an enum
+// expect-error: E1102 expected `Int`, found `Float`, which may not fit: convert it with `Int(math.Pi)?`, or handle the error with `match`
+// expect-error: E1102 expected `String`, found `Float`
+// expect-error: E1619 `std.protobuf` reads `Sum` before the program is checked, so it is a literal, a variant or a `const` that is one: write its value there
+// expect-error: E1619 `std.protobuf` reads `1 + 1` before the program is checked, so it is a literal, a variant or a `const` that is one: write its value there
+// expect-error: E1619 `std.protobuf` reads `-(-(5))` before the program is checked, so it is a literal, a variant or a `const` that is one: write its value there
+// expect-error: E1102 expected `Int`, found `String`
+// expect-error: E1619 `std.protobuf` reads `20 + 1` before the program is checked, so it is a literal, a variant or a `const` that is one: write its value there
+// expect-error: E1102 expected `String`, found `Int`
+// expect-error: E1102 expected `Bool`, found `Int`
+// expect-error: E1102 expected `protobuf.Encoding`, found `Int`
+// expect-error: E1102 expected `String`, found `Int`
+// expect-error: E1102 expected `String`, found `Float`

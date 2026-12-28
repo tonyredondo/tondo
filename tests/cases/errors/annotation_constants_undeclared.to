@@ -1,0 +1,26 @@
+// A name that a module does not declare, in an argument that is read before
+// the program is checked, is told as one, and nothing else is said of it.
+import std.math
+import std.protobuf
+
+pub type Order = {
+    @protobuf.Field(1, name: math.Missing)
+    first: Int = 0
+    @protobuf.Field(2, math.Lost)
+    second: Int = 0
+    choice: Choice? = none
+}
+
+pub enum Choice {
+    @protobuf.Field(math.Gone)
+    Flag(Bool)
+}
+
+fn main() {
+    let order = Order {}
+    let _ = protobuf.encode(order)
+}
+
+// expect-error: E1001 module `std.math` declares no `Missing`: `tondo api std.math` shows what it declares
+// expect-error: E1001 module `std.math` declares no `Lost`: `tondo api std.math` shows what it declares
+// expect-error: E1001 module `std.math` declares no `Gone`: `tondo api std.math` shows what it declares

@@ -56,7 +56,9 @@ pub fn derive(
     sources: &mut SourceMap,
     diags: &mut Diagnostics,
 ) {
-    let found = interfaces(modules, packages);
+    let constants = crate::meta::Constants::new(modules, packages, sources);
+    let found = interfaces(modules, packages, sources, &constants);
+    constants.leave(diags);
     if found.is_empty() {
         return;
     }
@@ -199,7 +201,12 @@ fn implementations(
 
 /// The traits with `@ffi.Interface` before them, as written, in the shape
 /// an interface has; the checker says what is wrong with the others.
-fn interfaces(modules: &[ModuleSource], packages: &[PackageInfo]) -> Vec<Interface> {
+fn interfaces(
+    modules: &[ModuleSource],
+    packages: &[PackageInfo],
+    sources: &SourceMap,
+    constants: &crate::meta::Constants,
+) -> Vec<Interface> {
     let mut found = Vec::new();
     for (module, source) in modules.iter().enumerate() {
         let own = source.path.join(".") == "std.ffi";
@@ -233,17 +240,12 @@ fn interfaces(modules: &[ModuleSource], packages: &[PackageInfo]) -> Vec<Interfa
                     Some(_) => continue,
                 };
                 let Some(methods) = decl.methods.iter().map(method).collect::<Option<Vec<Method>>>() else { continue };
-                let id =
-                    marked.args.iter().find(|a| a.name.as_ref().is_some_and(|n| n.name == "id")).and_then(|a| match &a
-                        .value
-                        .kind
-                    {
-                        ast::ExprKind::Str(segments) => match segments.as_slice() {
-                            [ast::StrSegment::Text(text)] => Some(text.clone()),
-                            _ => None,
-                        },
-                        _ => None,
-                    });
+                let id = marked.args.first().map(|arg| {
+                    constants.read(&arg.value).literal_text().unwrap_or_else(|| {
+                        constants.miss("ffi.Interface", &arg.value, sources);
+                        "00000000-0000-0000-0000-000000000000".to_string()
+                    })
+                });
                 let name = decl.name.name.rsplit('.').next().unwrap_or(&decl.name.name).to_string();
                 found.push(Interface { module, file: at, name, methods, base, id });
             }

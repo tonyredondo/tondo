@@ -1,0 +1,130 @@
+// An annotation is judged by the value of its argument, a `const` or what is
+// made of them, as if it were written there.
+import std.ffi
+import std.math
+import std.validate
+
+const Base = 3
+
+const Sum = Base + 1
+
+const Less = 2
+
+const Few: Int? = 2
+
+const Whole = 3.0
+
+const Half = 1.5
+
+const Twice = Half * 2.0
+
+const Lowest = -9223372036854775808.0
+
+const Large = 4611686018427387904.0
+
+const Past = 340282366920938463463374607431768211456.0
+
+const Endless = 1.0 / 0.0
+
+const Neither = 0.0 / 0.0
+
+const Open = r"[a-z"
+
+const Wrong = "not a GUID"
+
+@ffi.Interface(id: Wrong)
+pub trait First {
+    fn go(self): ffi.CInt
+}
+
+@ffi.Interface(id: Sum)
+pub trait Second {
+    fn go(self): ffi.CInt
+}
+
+pub type Bounds = {
+    @validate.Length(min: Base, max: Less)
+    text: String
+    @validate.Min(Whole)
+    count: Int
+    @validate.Max(Half)
+    depth: Int
+    @validate.Max(Float(Base))
+    turned: Int
+    @validate.Max(-(2.5e1))
+    power: Int
+    @validate.Min(Twice)
+    small: Float32
+    @validate.Min(Twice)
+    fine: Float
+    @validate.Min(Half)
+    big: math.BigInt
+    @validate.Min(2.5)
+    bigger: math.BigInt
+    @validate.Min(Half)
+    exact: math.Decimal
+    @validate.Min(Twice)
+    decimal: math.Decimal
+    @validate.Matches(Open)
+    slug: String
+    @validate.Min(1e-3)
+    tiny: Int
+    @validate.Max(1e300)
+    huge: Int
+    @validate.Max(300)
+    byte: Byte
+    @validate.Min(300)
+    over: Byte
+    @validate.Min(-2.5)
+    under: Byte
+    @validate.Max(-1)
+    minus: UInt
+    @validate.Length(min: 5, max: Few)
+    counted: String
+    @validate.Min(Lowest)
+    lowest: Int
+    @validate.Max(Large)
+    large: Int
+    @validate.Max(Past)
+    past: UInt128
+    @validate.Max(Endless)
+    endless: Int
+    @validate.Max(Endless)
+    open: Float32
+    @validate.Min(Neither)
+    neither: Int
+}
+
+pub type Part[T: Fractional + Ordered + Display] = {
+    @validate.Min(1.5)
+    part: T
+}
+
+fn main() {}
+
+// expect-error: E1708 `not a GUID` is not a GUID
+// expect-error: E1102 expected `String`, found `Int`
+// expect-error: E1908 `@validate.Length(min: 3, max: 2)` allows no length: its `min` is above its `max`
+// expect-error: E1908 the bound of `Int` is an integer, and `Whole` is not: write `@validate.Min(3)`
+// expect-error: E1908 the bound of `Int` is an integer, and `Half` is not: write `@validate.Max(1)`
+// expect-error: E1908 the bound of `Int` is an integer, and `Float(Base)` is not: write `@validate.Max(3)`
+// expect-error: E1908 the bound of `Int` is an integer, and `-2.5e1` is not: write `@validate.Max(-25)`
+// expect-error: E1908 the bound of `Float32` is a number of that type, and `Twice` is a `Float`: write `@validate.Min(3)`
+// expect-error: E1908 the bound of `math.BigInt` is written as an integer, and `Half` is not: write `@validate.Min(2)`
+// expect-error: E1908 the bound of `math.BigInt` is written as an integer, and `2.5` is not: write `@validate.Min(3)`
+// expect-error: E1908 the bound of `math.Decimal` is a number of that type, and `Twice` is a `Float`: write `@validate.Min(3)`
+// expect-error: E1908 the pattern of `@validate.Matches` does not compile: unclosed character class
+// expect-error: E1908 the bound of `Int` is an integer, and `1e-3` is not: write `@validate.Min(1)`
+// expect-error: E1908 every `Int` is at most `1e300`, so the rule asks nothing: leave it out
+// expect-error: E1908 every `Byte` is at most `300`, so the rule asks nothing: leave it out
+// expect-error: E1908 no `Byte` is at least `300`, so the rule lets none by
+// expect-error: E1908 every `Byte` is at least `-2.5`, so the rule asks nothing: leave it out
+// expect-error: E1908 no `UInt` is at most `-1`, so the rule lets none by
+// expect-error: E1908 `@validate.Length(min: 5, max: 2)` allows no length: its `min` is above its `max`
+// expect-error: E1908 the bound of `Int` is an integer, and `Lowest` is not: write `@validate.Min(-9223372036854775808)`
+// expect-error: E1908 the bound of `Int` is an integer, and `Large` is not: write `@validate.Max(4611686018427387904)`
+// expect-error: E1908 every `UInt128` is at most `Past`, so the rule asks nothing: leave it out
+// expect-error: E1908 every `Int` is at most `Endless`, so the rule asks nothing: leave it out
+// expect-error: E1908 the bound of `Float32` is a finite number, and `Endless` is not: write one, or leave the rule out
+// expect-error: E1908 the bound of `Int` is a finite number, and `Neither` is not: write one, or leave the rule out
+// expect-error: E1908 the bound of `T` is written as an integer, and `1.5` is not: write `@validate.Min(2)`

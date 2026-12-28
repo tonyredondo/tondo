@@ -65,6 +65,9 @@ enum Shape {
     Unknown,
 }
 
+/// The numbers from here down stand for those that could not be read.
+const MISSED: i64 = -1;
+
 /// Where a type is declared: its module and file.
 struct Found<'a> {
     module: usize,
@@ -81,14 +84,23 @@ pub fn derive(
     diags: &mut Diagnostics,
 ) {
     let places = Places::new(modules, packages);
+    let constants = crate::meta::Constants::new(modules, packages, sources);
     let mut texts: Vec<Vec<String>> = modules.iter().map(|m| vec![String::new(); m.files.len()]).collect();
     for (module_index, module) in modules.iter().enumerate() {
         let implemented = crate::derive::implemented(module);
         let implemented = |of: &str, ty: &ast::Ident| implemented.contains(&(of.into(), ty.name.clone()));
         for (file_index, (file, _)) in module.files.iter().enumerate() {
             let Some(alias) = alias_of(file, "protobuf") else { continue };
-            let generator =
-                Generator { modules, places: &places, module: module_index, file, alias: &alias, sources, within: &[] };
+            let generator = Generator {
+                modules,
+                places: &places,
+                constants: &constants,
+                module: module_index,
+                file,
+                alias: &alias,
+                sources,
+                within: &[],
+            };
             let mut text = String::new();
             for item in &file.items {
                 match item {
@@ -106,11 +118,11 @@ pub fn derive(
                             text.push_str(&code);
                         }
                     }
-                    ast::Item::Enum(e)
+                    ast::Item::Enum(e) => {
                         if e.variants.iter().any(|v| annotation(&v.uses, &alias, "Value").is_some())
-                            && !implemented("std.protobuf.Enum", &e.name) =>
-                    {
-                        if let Some(code) = generator.enumeration(e, diags) {
+                            && !implemented("std.protobuf.Enum", &e.name)
+                            && let Some(code) = generator.enumeration(e, diags)
+                        {
                             text.push_str(&code);
                         }
                     }
@@ -120,6 +132,7 @@ pub fn derive(
             texts[module_index][file_index] = text;
         }
     }
+    constants.leave(diags);
     for (module_index, module) in modules.iter_mut().enumerate() {
         for (file_index, (file, _)) in module.files.iter_mut().enumerate() {
             let text = std::mem::take(&mut texts[module_index][file_index]);
@@ -138,6 +151,8 @@ pub fn derive(
 struct Generator<'a> {
     modules: &'a [ModuleSource],
     places: &'a Places<'a>,
+    /// The values of the constants that annotations name.
+    constants: &'a crate::meta::Constants,
     module: usize,
     file: &'a ast::Module,
     /// The alias of `std.protobuf` in the file.
@@ -153,32 +168,49 @@ impl Generator<'_> {
         self.sources.slice(span).to_string()
     }
 
-    /// The text that an annotation gives.
-    fn literal_text(&self, value: &ast::Expr) -> String {
-        value.literal_text().unwrap_or_else(|| self.text(value.span))
-    }
-
-    /// The number, encoding and packing an annotation gives.
+    /// The number, encoding, packing and name an annotation gives. One that
+    /// cannot be read is missed, with a value that breaks nothing in its place:
+    /// for a number one that no other has, as `missed` finds.
     fn annotated(&self, uses: &[ast::AnnotationUse], name: &str) -> Option<Annotated> {
         let found = annotation(uses, self.alias, name)?;
         let mut annotated = Annotated { number: 0, encoding: "Default".into(), packed: true, name: None };
+        // Those without a name are the fields in their order, whatever has one between.
+        let mut fields = ["number", "encoding", "packed", "name"].into_iter();
         for arg in &found.args {
-            match arg.name.as_ref().map(|n| n.name.as_str()) {
-                None | Some("number") => {
-                    annotated.number = crate::derive::written(&arg.value).and_then(|n| n.int()).unwrap_or(-1)
+            let field = arg.name.as_ref().map_or_else(|| fields.next(), |name| Some(name.name.as_str()));
+            let value = self.constants.read(&arg.value);
+            match (field, &value.kind) {
+                (Some("number"), _) => {
+                    let number = crate::derive::written(value).and_then(|number| number.int());
+                    annotated.number = number.unwrap_or_else(|| {
+                        self.miss(&arg.value);
+                        MISSED - i64::from(arg.value.span.start)
+                    });
                 }
-                Some("encoding") => {
-                    annotated.encoding = match &arg.value.kind {
-                        ast::ExprKind::Path(path) => path.last().unwrap().name.clone(),
-                        _ => self.text(arg.value.span),
-                    }
+                (Some("encoding"), ast::ExprKind::Path(path))
+                    if path.iter().rev().nth(1).is_some_and(|owner| owner.name == "Encoding")
+                        || not_an_encoding(&path.last().unwrap().name).is_none() =>
+                {
+                    annotated.encoding = path.last().unwrap().name.clone();
                 }
-                Some("packed") => annotated.packed = !matches!(arg.value.kind, ast::ExprKind::Bool(false)),
-                Some("name") => annotated.name = Some(self.literal_text(&arg.value)),
+                (Some("packed"), ast::ExprKind::Bool(packed)) => annotated.packed = *packed,
+                (Some("name"), ast::ExprKind::None) => {}
+                (Some("name"), _) if let Some(text) = value.literal_text() => annotated.name = Some(text),
+                (Some("encoding" | "packed" | "name"), _) => self.miss(&arg.value),
+                // The checker says that it is none of the annotation's.
                 _ => {}
             }
         }
         Some(annotated)
+    }
+
+    fn miss(&self, argument: &ast::Expr) {
+        self.constants.miss("std.protobuf", argument, self.sources);
+    }
+
+    /// Whether a number is in the place of one that could not be read.
+    fn missed(&self, number: i64) -> bool {
+        u32::try_from(MISSED - number).is_ok_and(|start| self.constants.missed(start))
     }
 
     /// The declaration a type names, in this module or one it imports.
@@ -502,6 +534,9 @@ impl Generator<'_> {
                 _ => vec![annotated.number],
             };
             for number in owned {
+                if self.missed(number) {
+                    continue;
+                }
                 if !(1..=536_870_911).contains(&number) || (19_000..=19_999).contains(&number) {
                     diags.error("E1910", field.name.span, format!("the field `{fname}` has the number {number}: a field number goes from 1 to 536870911, without 19000 to 19999, which protobuf keeps"));
                     failed = true;
@@ -849,10 +884,15 @@ impl Generator<'_> {
 
     /// The full name of a message: `@protobuf.Name`, or its own.
     fn full_name(&self, uses: &[ast::AnnotationUse], name: &str) -> String {
-        annotation(uses, self.alias, "Name")
-            .and_then(|found| found.args.first())
-            .map(|arg| self.literal_text(&arg.value))
-            .unwrap_or_else(|| name.to_string())
+        let found = annotation(uses, self.alias, "Name").and_then(|found| found.args.first());
+        let given = found.and_then(|arg| {
+            let text = self.constants.read(&arg.value).literal_text();
+            if text.is_none() {
+                self.miss(&arg.value);
+            }
+            text
+        });
+        given.unwrap_or_else(|| name.to_string())
     }
 
     fn enumeration(&self, e: &ast::EnumDecl, diags: &mut Diagnostics) -> Option<String> {

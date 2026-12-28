@@ -1,0 +1,39 @@
+// The arguments of the library's annotations may be constants of another
+// module, by its name, by an alias of it, and of one of its types.
+import annotation_constants.names
+import annotation_constants.names as other
+import std.console
+import std.json
+import std.protobuf
+import std.validate
+import std.xml
+
+@protobuf.Name(names.Full)
+@xml.Name(names.Held.Title)
+pub type Order = {
+    @protobuf.Field(other.Number, name: other.Held.Title)
+    note: String = ""
+}
+
+pub type Reading = {
+    @validate.Length(min: names.Least)
+    name: String
+    @validate.Min(other.Half)
+    value: Float32
+}
+
+fn main(): !protobuf.ProtobufError {
+    let order = Order { note: "a" }
+    console.println(
+        "{protobuf.encode(order)} {protobuf.toJson(order)?} {protobuf.Message.protobufName[Order]()}",
+    )
+    console.println(xml.encode(order))
+    match json.decode[Reading](r"""{"name":"A","value":1.0}""") {
+        ok(_) => console.println("read")
+        err(error) => console.println("{error}")
+    }
+}
+
+// expect-stdout: [58, 1, 97] {"label":"a"} shop.Order
+// expect-stdout: <label><note>a</note></label>
+// expect-stdout: name: must have at least 3 characters; value: must be at least 1.5 at $ (line 1, column 25)
