@@ -23706,3 +23706,26 @@ Refused: to lock the directory, which others do for as long as they like, as who
 under another name and then link it to the path. That has no moment of refusal, but the
 removal of what was left there still races with who has just come, clients see the other
 name as the address, and it has to fit in the 108 bytes that a path may take.
+
+## The keys of a terminal are read without waiting
+
+The task that reads the keys of a `cli.Terminal` asks how many there are and reads
+them, with the lock of the terminal's modes, so that a question that comes after takes
+what is typed after it. A Ctrl-Z discards what was typed and not read, as the system
+has it: between the two it left the read waiting, and the stop of the program, which
+gives the terminal back first, waiting for that lock until the next key.
+
+- **They are read through an opening of the terminal of the runtime's own**, whose flag
+  not to wait no other process shares: standard input's is that of the shell too. It is
+  there while a level that reads keys may be, and where the system does not let it be
+  opened, as a terminal of another user, the read is of standard input, as before.
+- **A read that the system refuses is made again after a tenth of a second.** In the
+  background, with `SIGTTIN` ignored or no shell that would bring the program back, each
+  fails at once while the key stays there, and the task took a whole processor. Nothing
+  says when the terminal is the program's again, as whoever gives it back may send
+  nothing.
+
+Refused: to have the terminal keep what was typed at a Ctrl-Z or a Ctrl-C, with its
+`NOFLSH`: what the program did not read would then be the shell's, which may run it. And
+to set it so that no read waits, with `VMIN` at 0: another that reads it would take the
+lack of a key for the end of the input.

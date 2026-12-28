@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Thirty-two places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Thirty-three places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -35,8 +35,9 @@
 //! that it has to wait, before it asks what it waits for, the first that
 //! needs the runtime of the host's futures, before it builds it, a patch,
 //! before each function that it leads the program to, whoever sets a timer,
-//! before it takes the lock that the timers are under, and the monitor, once
-//! it said what it waits until, before it does.
+//! before it takes the lock that the timers are under, the monitor, once
+//! it said what it waits until, before it does, and the task that reads the
+//! terminal's keys, once it saw some, before it reads them.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -195,10 +196,14 @@ pub(crate) enum Point {
     /// let the lock go, before it parks: a timer may be set meanwhile, which
     /// ends that park at once (`foreign::waits`).
     Parks,
+    /// The task that reads the terminal's keys, once it saw that there are some,
+    /// before it reads them, with the lock of the terminal's modes: a Ctrl-Z may
+    /// discard them meanwhile (`terminal::take_bytes`).
+    Typed,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 32] = [
+const POINTS: [Point; 33] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -231,6 +236,7 @@ const POINTS: [Point; 32] = [
     Point::Slot,
     Point::Sets,
     Point::Parks,
+    Point::Typed,
 ];
 
 impl Point {
@@ -252,8 +258,8 @@ impl Point {
     /// out what it gathered or a process starts now and then, a program opens its
     /// socket, builds the runtime of the host's futures and ends once, a
     /// read or a write waits now and then, a patch sets a few functions, a task
-    /// sets a timer often, and the monitor falls asleep with nothing to watch now
-    /// and then.
+    /// sets a timer often, the monitor falls asleep with nothing to watch now
+    /// and then, and keys are typed now and then.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -288,6 +294,7 @@ impl Point {
             Point::Slot => 8,
             Point::Sets => 32,
             Point::Parks => 8,
+            Point::Typed => 8,
         }
     }
 
@@ -326,6 +333,7 @@ impl Point {
             Point::Slot => "slot",
             Point::Sets => "sets",
             Point::Parks => "parks",
+            Point::Typed => "typed",
         }
     }
 }

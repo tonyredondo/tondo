@@ -807,7 +807,7 @@ fn write_ready(fd: i32, bytes: &[u8], asking: bool) -> usize {
         return 0;
     }
     let kind = if is_null(&about) { libc::S_IFREG } else { about.st_mode & libc::S_IFMT };
-    let mut own = (kind == libc::S_IFCHR).then(|| opened_again(fd)).flatten();
+    let mut own = (kind == libc::S_IFCHR).then(|| opened_again(fd, libc::O_WRONLY)).flatten();
     if asking && cfg!(not(target_os = "linux")) && kind != libc::S_IFREG && own.is_none() {
         return write_asking(fd, bytes);
     }
@@ -829,7 +829,7 @@ fn write_ready(fd: i32, bytes: &[u8], asking: bool) -> usize {
                 std::io::ErrorKind::WouldBlock => break,
                 // A pipe on a system older than that write for pipes.
                 _ if kind == libc::S_IFIFO && own.is_none() => {
-                    own = opened_again(fd);
+                    own = opened_again(fd, libc::O_WRONLY);
                     if own.is_none() {
                         break;
                     }
@@ -894,10 +894,10 @@ fn send_ready(fd: i32, bytes: &[u8]) -> isize {
     write_alone_ready(fd, bytes)
 }
 
-/// The pipe or terminal of `fd` opened again, with a flag of its own not to
-/// wait: by its descriptor's path on Linux, and elsewhere, where that path
+/// The pipe or terminal of `fd` opened again for `access`, with a flag of its own
+/// not to wait: by its descriptor's path on Linux, and elsewhere, where that path
 /// gives the same opening, a terminal by its name.
-fn opened_again(fd: i32) -> Option<std::os::fd::OwnedFd> {
+pub(crate) fn opened_again(fd: i32, access: i32) -> Option<std::os::fd::OwnedFd> {
     use std::os::fd::FromRawFd;
     #[cfg(target_os = "linux")]
     let path = std::ffi::CString::new(format!("/proc/self/fd/{fd}")).ok()?;
@@ -909,7 +909,7 @@ fn opened_again(fd: i32) -> Option<std::os::fd::OwnedFd> {
         }
         unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_owned()
     };
-    let flags = libc::O_WRONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let flags = access | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
     let own = unsafe { libc::open(path.as_ptr(), flags) };
     (own >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(own) })
 }

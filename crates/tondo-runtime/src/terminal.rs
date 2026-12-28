@@ -13,6 +13,7 @@ use super::native::{self, NativeObject};
 use super::tasks::out_of_tondo;
 use super::tasks::{ChannelObject, SenderObject, tondo_rt_channel_new, tondo_rt_sender_new, tondo_rt_sender_release};
 use std::collections::VecDeque;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::Notify;
@@ -126,6 +127,9 @@ struct Stack {
     /// How many levels have ended whose text still goes to that screen, which
     /// stays for it (`release`).
     leaving: usize,
+    /// The terminal opened again to read its keys without waiting, while a level
+    /// may read them, where the system lets it be (`take_bytes`).
+    own: Option<OwnedFd>,
     next: u64,
     /// The program is ending, with the terminal given back: the levels its
     /// cleanups end take nothing again.
@@ -133,7 +137,7 @@ struct Stack {
 }
 
 static STACK: Mutex<Stack> =
-    Mutex::new(Stack { bottom: None, levels: Vec::new(), screen: false, leaving: 0, next: 1, ended: false });
+    Mutex::new(Stack { bottom: None, levels: Vec::new(), screen: false, leaving: 0, own: None, next: 1, ended: false });
 
 fn stack() -> MutexGuard<'static, Stack> {
     STACK.lock().unwrap_or_else(|e| e.into_inner())
@@ -189,8 +193,9 @@ impl Stack {
     }
 
     /// Once nothing holds the terminal, Ctrl-Z is the system's again.
-    fn left(&self) {
+    fn left(&mut self) {
         if !self.held() {
+            self.own = None;
             unsafe { libc::signal(libc::SIGTSTP, libc::SIG_DFL) };
         }
     }
@@ -296,6 +301,9 @@ fn take(keys: Arc<Keys>, echo: bool, lines: bool, screen: bool, signals: i64, pr
         started();
         // Ctrl-Z gives the terminal back before the program stops.
         super::signals::catch(libc::SIGTSTP);
+    }
+    if !lines && stack.own.is_none() {
+        stack.own = super::console::opened_again(0, libc::O_RDONLY);
     }
     let id = stack.next;
     stack.next += 1;
@@ -597,20 +605,31 @@ fn available() -> usize {
     }
 }
 
-/// Reads what standard input has, for the level that wants keys: under the
-/// stack's lock, so that a question that comes after takes what is typed
-/// after it.
-fn take_bytes(pending: &mut Vec<u8>) -> Option<Arc<Keys>> {
+/// How often the task that reads the keys asks again for those that the system
+/// refuses it.
+const REFUSED_PACE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Reads what standard input has, for the level that wants keys, and says whether
+/// the system refused it: under the stack's lock, so that a question that comes
+/// after takes what is typed after it. So the read does not wait: a Ctrl-Z may have
+/// discarded what there was, and needs that lock to stop the program. The flag for
+/// that is of an opening of our own, as every process with this input shares its.
+fn take_bytes(pending: &mut Vec<u8>) -> Option<(Arc<Keys>, bool)> {
+    use std::io::ErrorKind::{Interrupted, WouldBlock};
     let stack = stack();
     let keys = top_wanting(&stack)?;
     let count = available();
-    if count > 0 {
-        let start = pending.len();
-        pending.resize(start + count, 0);
-        let read = unsafe { libc::read(0, pending[start..].as_mut_ptr().cast(), count) };
-        pending.truncate(start + read.max(0) as usize);
+    if count == 0 {
+        return Some((keys, false));
     }
-    Some(keys)
+    super::tasks::stalls::here(super::tasks::stalls::Point::Typed);
+    let input = stack.own.as_ref().map_or(0, AsRawFd::as_raw_fd);
+    let start = pending.len();
+    pending.resize(start + count, 0);
+    let read = unsafe { libc::read(input, pending[start..].as_mut_ptr().cast(), count) };
+    let refused = read < 0 && !matches!(std::io::Error::last_os_error().kind(), Interrupted | WouldBlock);
+    pending.truncate(start + read.max(0) as usize);
+    Some((keys, refused))
 }
 
 async fn read_keys() {
@@ -634,7 +653,7 @@ async fn read_keys() {
         let changed = WANTED.notified();
         tokio::pin!(changed);
         changed.as_mut().enable();
-        let Some(keys) = take_bytes(&mut pending) else {
+        let Some((keys, refused)) = take_bytes(&mut pending) else {
             pending.clear();
             changed.await;
             continue;
@@ -648,6 +667,13 @@ async fn read_keys() {
             }
         };
         deliver(codes);
+        if refused {
+            // In the background, where the signal that would stop the program is
+            // ignored or no shell would bring it back: the keys stay there, and
+            // nothing says when the program may read them.
+            _ = tokio::time::timeout(REFUSED_PACE, changed).await;
+            continue;
+        }
         if !pending.is_empty() {
             // A sequence cut short: the rest comes at once, or a lone
             // Escape is told from the start of one by the pause after it.

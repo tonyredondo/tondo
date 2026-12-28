@@ -599,6 +599,91 @@ fn ctrl_z_gives_the_terminal_back_until_fg() {
     assert_eq!(terminal.status(), 0);
 }
 
+/// How many bytes are typed that a job of `terminal`'s shell did not read.
+#[cfg(target_os = "linux")]
+fn unread(terminal: &Terminal) -> i32 {
+    use std::os::unix::fs::OpenOptionsExt;
+    let input = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+        .open(format!("/proc/{}/fd/0", terminal.child.id()))
+        .unwrap();
+    let mut count = 0;
+    assert_eq!(unsafe { libc::ioctl(input.as_raw_fd(), libc::FIONREAD, &mut count) }, 0);
+    count
+}
+
+/// A Ctrl-Z discards what was typed and not read, as the terminal does, also
+/// between the look at how many keys there are and their read, which then found none
+/// and waited with the lock that the stop needs.
+#[test]
+#[cfg(target_os = "linux")]
+fn ctrl_z_that_discards_the_keys_seen_stops_the_program() {
+    let program = program();
+    let notes = program.with_file_name("discards");
+    let _ = std::fs::remove_dir_all(&notes);
+    std::fs::create_dir_all(&notes).unwrap();
+    let mut terminal = Terminal::start(
+        &format!(
+            "none; TONDO_CHECK_SCHEDULER=1 TONDO_RT_STALLS_HOLD='typed 1' TONDO_RT_STALLS_NOTE='{}' '{}' keys",
+            notes.display(),
+            program.display()
+        ),
+        true,
+    );
+    terminal.expect("taken\n");
+    terminal.send("a");
+    let seen = notes.join("typed");
+    common::until("the look at the keys", || seen.exists().then_some(()));
+    terminal.send("\x1a");
+    common::until("the end of the key", || (unread(&terminal) == 0).then_some(()));
+    std::fs::remove_file(&seen).unwrap();
+    terminal.expect_mode(true, true);
+    terminal.expect("drawn at");
+    terminal.expect_mode(false, false);
+    terminal.send("b");
+    terminal.expect("key Char(b)\n");
+}
+
+/// In the background, with the signal ignored that would stop it, a program is refused
+/// the keys: they stay for when it has the terminal, and it asks for them now and then.
+#[test]
+#[cfg(target_os = "linux")]
+fn keys_refused_in_the_background_are_asked_for_now_and_then() {
+    let program = program();
+    let front = program.with_file_name("front");
+    let _ = std::fs::remove_file(&front);
+    let mut terminal = Terminal::start(
+        &format!(
+            "none; sh -c \"trap '' TTIN TTOU; exec '{}' keys\" & echo \"job $!.\"; \
+             until [ -e '{}' ]; do sleep 0.1; done",
+            program.display(),
+            front.display()
+        ),
+        true,
+    );
+    terminal.expect("taken\n");
+    terminal.expect_mode(false, false);
+    let text = terminal.text();
+    let job = text.split_once("job ").and_then(|(_, rest)| rest.split_once('.')).unwrap().0.to_string();
+    // The reads that it has made, those that failed too.
+    let reads = || {
+        let io = std::fs::read_to_string(format!("/proc/{job}/io")).unwrap();
+        io.lines().find_map(|line| line.strip_prefix("syscr: ")).unwrap().parse::<u64>().unwrap()
+    };
+    let before = reads();
+    terminal.send("a");
+    common::until("the reads that are refused", || (reads() >= before + 3).then_some(()));
+    let (from, since) = (reads(), std::time::Instant::now());
+    // Time is what is under test: how often it asks. A slow machine asks less.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let (made, tenths) = (reads() - from, since.elapsed().as_millis() as u64 / 100);
+    assert!(made <= 10 * tenths, "{made} reads in {tenths} tenths of a second");
+    assert_eq!(unread(&terminal), 1);
+    std::fs::write(&front, "").unwrap();
+    terminal.expect("key Char(a)\n");
+}
+
 #[test]
 fn a_panic_shows_on_the_main_screen() {
     let mut terminal = Terminal::start("screen", false);
