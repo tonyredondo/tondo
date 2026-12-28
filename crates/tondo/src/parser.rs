@@ -23,9 +23,9 @@ pub fn parse_written(file: &SourceFile, diags: &mut Diagnostics) -> Module {
     module
 }
 
-/// The module and the spans of the expressions written in parentheses,
-/// which the formatter keeps.
-pub fn parse_with_parens(file: &SourceFile, diags: &mut Diagnostics) -> (Module, Vec<Span>) {
+/// The module and each expression written in parentheses, which the
+/// formatter keeps: its span, which holds them, and that of what is in them.
+pub fn parse_with_parens(file: &SourceFile, diags: &mut Diagnostics) -> (Module, Vec<(Span, Span)>) {
     let before = diags.list.len();
     let tokens = lexer::lex(file, None, diags);
     let mut parser =
@@ -176,7 +176,7 @@ struct Parser<'a> {
     /// parentheses (11.8).
     no_arrow: bool,
     /// Expressions written in parentheses.
-    parens: Vec<Span>,
+    parens: Vec<(Span, Span)>,
 }
 
 type PResult<T> = Result<T, ()>;
@@ -3023,7 +3023,7 @@ impl Parser<'_> {
                 return Err(());
             }
             let span = start.to(self.prev_span());
-            self.parens.push(span);
+            self.parens.push((span, first.span));
             return Ok(Expr { kind: first.kind, span });
         }
         let mut items = vec![first];

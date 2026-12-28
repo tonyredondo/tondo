@@ -9,6 +9,7 @@ use crate::ast::*;
 use crate::diag::Diagnostics;
 use crate::source::{SourceFile, Span};
 use crate::{lexer, parser};
+use std::collections::HashMap;
 
 const WIDTH: usize = 100;
 
@@ -47,6 +48,7 @@ pub fn format(file: &SourceFile, diags: &mut Diagnostics) -> Option<String> {
     }
     let (_, comments) = lexer::lex_with_comments(file, None, &mut Diagnostics::default());
     let taken = vec![false; comments.len()];
+    let parens = parens.into_iter().collect();
     let mut formatter = Formatter { file, comments, taken, next: 0, floor: 0, ceiling: u32::MAX, parens };
     let doc = formatter.module(&module);
     let mut text = render(&doc);
@@ -178,8 +180,9 @@ struct Formatter<'a> {
     floor: u32,
     /// Where they close: a comment after it is of what follows.
     ceiling: u32,
-    /// Expressions written in parentheses.
-    parens: Vec<Span>,
+    /// The span of each expression written in parentheses, which holds them,
+    /// and that of what is in them.
+    parens: HashMap<Span, Span>,
 }
 
 /// A top-level unit in source order.
@@ -1097,7 +1100,7 @@ impl Formatter<'_> {
             base = inner;
         }
         if let ExprKind::Str(_) | ExprKind::Command(_) = base.kind {
-            return self.source(base.span).contains('\n');
+            return self.written(base).contains('\n');
         }
         !self.parenthesized(expr)
             && matches!(
@@ -1121,7 +1124,16 @@ impl Formatter<'_> {
     // ---- expressions -----------------------------------------------------
 
     fn parenthesized(&self, expr: &Expr) -> bool {
-        !matches!(expr.kind, ExprKind::Tuple(_) | ExprKind::Unit) && self.parens.contains(&expr.span)
+        !matches!(expr.kind, ExprKind::Tuple(_) | ExprKind::Unit) && self.parens.contains_key(&expr.span)
+    }
+
+    /// An expression as the source has it, without the parentheses around it.
+    fn written(&self, expr: &Expr) -> &str {
+        let mut span = expr.span;
+        while let Some(inner) = self.parens.get(&span) {
+            span = *inner;
+        }
+        self.source(span)
     }
 
     fn expr(&mut self, expr: &Expr) -> Doc {
@@ -1137,7 +1149,7 @@ impl Formatter<'_> {
             | ExprKind::Char(_)
             | ExprKind::Str(_)
             // A command keeps its text as written.
-            | ExprKind::Command(_) => text(self.source(expr.span).to_string()),
+            | ExprKind::Command(_) => text(self.written(expr).to_string()),
             ExprKind::Bool(value) => text(value.to_string()),
             ExprKind::Unit => text("()"),
             ExprKind::None => text("none"),
@@ -1825,6 +1837,12 @@ mod tests {
                 "let double=(n:Int):Int{n*2}\nlet larger=if a>b{a}else{b}\n",
                 "let double = (n: Int): Int { n * 2 }\nlet larger = if a > b { a } else { b }\n",
             ),
+            // A literal keeps its parentheses as any other expression, and no more.
+            (
+                "let a=(3)\nlet b=(('c'))\nlet c=[(2.5),(\"t{(d)}\")]\nlet d=($(ls))\nlet e=-(1).max((2))\n",
+                "let a = (3)\nlet b = ('c')\nlet c = [(2.5), (\"t{(d)}\")]\nlet d = ($(ls))\nlet e = -(1).max((2))\n",
+            ),
+            ("let a=(\n// why\n7)\nlet b=1\n", "let a = (7)\n// why\nlet b = 1\n"),
             // A comment above an `else` goes into the branch that follows.
             (
                 "let sign=if n>0{\"positive\"}\n// Below zero.\nelse{\"zero\"}\n",

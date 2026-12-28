@@ -1,0 +1,28 @@
+// A literal in parentheses, which the formatter leaves in as many as it was
+// written in: a number, a character, a text, one of several lines, a command.
+import std.console
+import std.process
+
+fn main() {
+    let whole = (3)
+    let nested = ((0xff))
+    let part = (2.5)
+    let letter = ('q')
+    let title = ("t")
+    let shown = ("{(whole)} and {(4)}")
+    let command = ($(echo hello))
+    let said = command.text() ?? ""
+    let lines = ("""
+        one
+        two
+        """)
+    let commented = (
+        // Seven, of all.
+        7
+    )
+    console.println("{whole} {nested} {part} {letter} {title} {shown} {said.trim()}")
+    console.println("{lines.length()} {commented} {-(1)} {(5).max(4)} {[(1), (2)]}")
+}
+
+// expect-stdout: 3 255 2.5 q t 3 and 4 hello
+// expect-stdout: 7 7 -1 5 [1, 2]
