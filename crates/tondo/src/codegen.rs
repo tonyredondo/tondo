@@ -370,6 +370,15 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
     }
 }
 
+/// The most that a function's values may take in its frame, which the code
+/// generator holds to 1 GiB with what it saves there beside them.
+const FRAME_LIMIT: u64 = (1 << 30) - (1 << 20);
+
+/// What a function's values take in its frame.
+fn frame(function: &ir::Function) -> u64 {
+    function.sized_stack_slots.values().map(|slot| u64::from(slot.size).next_multiple_of(8)).sum()
+}
+
 fn generate(program: &Program, bodies: &[Body], sources: &SourceMap, options: Options) -> Result<Vec<u8>, String> {
     let building = crate::times::part("IR");
     let Options { meta, debug, target, cpu, mut live, coverage, fuzz, roots, logpoints } = options;
@@ -784,21 +793,44 @@ fn generate(program: &Program, bodies: &[Body], sources: &SourceMap, options: Op
         }
     }
     let asking = keeping_code();
-    let mut shown: HashMap<FuncId, String> = HashMap::new();
+    let mut glues: HashMap<FuncId, (Glue, Ty)> = HashMap::new();
     while let Some((kind, ty, id)) = cg.pending_glue.pop() {
         context.func.signature = cg.glue_signature(kind);
         context.func.name = UserFuncName::user(2, id.as_u32());
         cg.made_for(Some(Callable::Glue(id)));
         define_glue(&mut cg, kind, ty, &mut context.func, &mut builder_context);
         job(id, &mut context, None, (Vec::new(), Latent::default()), None, 0, 0);
-        if asking {
-            shown.insert(id, glue::shown(&cg, kind, ty));
-        }
+        glues.insert(id, (kind, ty));
         cg.module.clear_context(&mut context);
     }
     drop(building);
-    for job in jobs.iter_mut().filter(|job| job.traced.is_none()) {
-        job.shown = shown.remove(&job.id);
+    if let Some(job) = jobs.iter().find(|job| frame(&job.func) > FRAME_LIMIT) {
+        let (what, holds) = match glues.get(&job.id) {
+            Some(&(kind, ty)) => (format!("the {}", glue::shown(&cg, kind, ty)), Some(ty)),
+            None => match (&bodies[job.body], job.declaration) {
+                (body, Some(at)) => {
+                    let largest = body.locals.iter().copied().max_by_key(|&ty| cg.layout(ty).size);
+                    (format!("`{}` ({})", body.name, sources.location(at)), largest)
+                }
+                _ => ("a function that calls another".to_string(), None),
+            },
+        };
+        let values = holds.map_or(String::new(), |ty| {
+            format!(
+                ", with values of `{}`, of {} MiB each",
+                program.types.display(ty),
+                cg.layout(ty).size.div_ceil(1 << 20)
+            )
+        });
+        return Err(format!(
+            "{what} needs {} MiB of stack, which none has{values}: a type stores its fields in itself, so keep what they hold in an `Array`, which holds its elements apart",
+            frame(&job.func).div_ceil(1 << 20)
+        ));
+    }
+    if asking {
+        for job in jobs.iter_mut().filter(|job| job.traced.is_none()) {
+            job.shown = glues.get(&job.id).map(|&(kind, ty)| glue::shown(&cg, kind, ty));
+        }
     }
     let compiling = crate::times::part("Cranelift");
     if crate::times::keeping() {

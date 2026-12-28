@@ -3044,6 +3044,35 @@ fn a_type_too_large_is_named() {
     assert!(stderr.contains("a value of `A26?`") && stderr.contains("takes more than 2 GiB"), "{stderr}");
 }
 
+/// Under that size a function's frame, which may hold several such values, is
+/// over what the code generator holds it to: the build names the function and
+/// the type, where the code generator said that it had a limit, or panicked.
+#[test]
+fn a_frame_too_large_is_named() {
+    let dir = scratch("frame-too-large");
+    let mut types = String::from("type A0 = {\n    a: Int\n    b: Int\n}\n");
+    for depth in 1..27 {
+        let part = depth - 1;
+        types += &format!("\ntype A{depth} = {{\n    a: A{part}?\n    b: A{part}?\n}}\n");
+    }
+    std::thread::scope(|scope| {
+        for depth in [24, 25] {
+            let (dir, types) = (&dir, &types);
+            scope.spawn(move || {
+                let source = format!(
+                    "{types}\nfn main() {{\n    let held = A{depth} {{ a: none, b: none }}\n    _ = held\n}}\n"
+                );
+                let file = format!("deep{depth}.to");
+                std::fs::write(dir.join(&file), source).unwrap();
+                let (_, stderr, status) = tondo(dir, &["build", &file]);
+                assert_ne!(status, 0, "{stderr}");
+                let named = [format!("`main` ({file}:"), " MiB of stack".into(), format!("values of `A{depth}`, of ")];
+                assert!(named.iter().all(|named| stderr.contains(named.as_str())), "{stderr}");
+            });
+        }
+    });
+}
+
 /// Types that hold one another in a long line: the compiler goes from each to
 /// the next by calling itself, on the main thread and on its workers. Where a
 /// limit on addresses leaves no room for deep stacks, it takes what there is.
