@@ -251,7 +251,9 @@ impl Point {
     /// values seldom, a tool asks for a dump or brings a patch seldom, a file writes
     /// out what it gathered or a process starts now and then, a program opens its
     /// socket, builds the runtime of the host's futures and ends once, a
-    /// read or a write waits now and then, and a patch sets a few functions.
+    /// read or a write waits now and then, a patch sets a few functions, a task
+    /// sets a timer often, and the monitor falls asleep with nothing to watch now
+    /// and then.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,

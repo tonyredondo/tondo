@@ -12967,8 +12967,8 @@ of a server whose workers are all busy while a timer waits, two
 switches of a thread each, which workers_timer_wakes.to counts; read
 so, it is woken once for each timer. A monitor parked until a later
 timer's end is told too: told only when it parks with no end, it slept
-past the timer (testing/models/tests/timer_monitor.to, whose third test
-holds that, and whose second the code before).
+past the timer. A model of that code held it, until one thread watched the
+clock (below), whose model is testing/models/tests/timers.to.
 
 A worker at a pick, with tasks in the queue, holds the network's wait too
 and looks at its events, back at once, with no end among those that keep
