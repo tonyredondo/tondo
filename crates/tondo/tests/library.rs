@@ -1349,6 +1349,88 @@ fn a_library_that_heard_signals_gives_the_host_its_handlers() {
     assert!(run.status.success());
 }
 
+/// Counts the keys of POSIX threads that the process has left before and after lives of the
+/// library of `HEARD`, each with the runtime of HTTP and the thread that hears signals. It
+/// has a key of its own that holds 1 on every thread from its beginning, as a tool's may.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const KEYS_HOST: &str = r#"#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static pthread_key_t mine;
+static int (*creates)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+struct begins { void *(*what)(void *); void *with; };
+
+static void *marked(void *given) {
+    struct begins begins = *(struct begins *)given;
+    free(given);
+    pthread_setspecific(mine, (void *)1);
+    return begins.what(begins.with);
+}
+
+/* In the place of C's, for the library too. */
+int pthread_create(pthread_t *thread, const pthread_attr_t *how, void *(*what)(void *), void *with) {
+    struct begins *begins = malloc(sizeof *begins);
+    *begins = (struct begins){what, with};
+    int status = creates(thread, how, marked, begins);
+    if (status) free(begins);
+    return status;
+}
+
+static int left(void) {
+    static pthread_key_t keys[2048];
+    int count = 0;
+    while (count < 2048 && !pthread_key_create(&keys[count], 0)) count++;
+    for (int each = 0; each < count; each++) pthread_key_delete(keys[each]);
+    return count;
+}
+
+int main(int count, char **arguments) {
+    (void)count;
+    creates = (int (*)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *))dlsym(RTLD_NEXT, "pthread_create");
+    pthread_key_create(&mine, 0);
+    for (int life = 0; life < 6; life++) {
+        int before = left();
+        void *library = dlopen(arguments[1], RTLD_NOW | RTLD_LOCAL);
+        /* Of HTTP alone, of signals alone, or of both; and once more after its end. */
+        for (int turn = 0; turn < 2; turn++) {
+            if (life % 3 != 1) ((long long (*)(void))dlsym(library, "keys_serve"))();
+            if (life % 3 != 0) ((long long (*)(void))dlsym(library, "keys_signal"))();
+            ((void (*)(void))dlsym(library, "keys_stop"))();
+        }
+        dlclose(library);
+        /* It says so of a key that somebody deleted. */
+        const char *is = pthread_setspecific(mine, (void *)1) ? "deleted" : "kept";
+        printf("%d gone, mine %s, ", before - left(), is);
+        puts(dlopen(arguments[1], RTLD_NOW | RTLD_NOLOAD) ? "loaded" : "unloaded");
+    }
+    return 0;
+}
+"#;
+
+/// A library leaves no key of POSIX threads behind as it is unloaded, of which a process has
+/// 1024: not its runtime's, nor mimalloc's, nor the one of Rust's std; and takes none of the
+/// host's.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_library_leaves_no_key_of_threads() {
+    let dir = project("keys", &HEARD.replace("heard_", "keys_"));
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), KEYS_HOST).unwrap();
+    let compiled = common::command("cc")
+        .args(["-rdynamic", "host.c", "-o", "host", "-lpthread"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let run = common::command(dir.join("host")).arg(dir.join("out/libkeys.so")).output().unwrap();
+    assert!(run.status.success(), "{:?}: {}", run.status, String::from_utf8_lossy(&run.stderr));
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "0 gone, mine kept, unloaded\n".repeat(6));
+}
+
 /// The library of `a_library_that_let_go_of_a_connection_with_bytes_to_send_ends_it`.
 const KEEPS: &str = r#"import std.net
 

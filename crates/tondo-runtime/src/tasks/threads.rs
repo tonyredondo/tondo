@@ -420,6 +420,8 @@ fn start_boxed(stack: Option<usize>, body: Box<dyn FnOnce() + Send>) -> Result<R
         let start = unsafe { Box::from_raw(start as *mut Start) };
         start.number.store(thread_id(), Ordering::SeqCst);
         let _running = Running(start.number);
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        crate::unloading::std_key::find();
         (start.body)();
         std::ptr::null_mut()
     }

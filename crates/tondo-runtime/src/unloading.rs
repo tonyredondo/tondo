@@ -127,3 +127,51 @@ pub extern "C" fn tondo_rt_library_stop() {
         unsafe { libc::dlclose(held as *mut libc::c_void) };
     }
 }
+
+/// The key of POSIX threads that Rust's std makes in each copy of a library, at the first
+/// thread it starts or gives a handle of, for what a thread drops as it ends: std never
+/// deletes it, and a process has 1024. Only glibc unloads a library with thread-local
+/// variables, so elsewhere a process has the one.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub(crate) mod std_key {
+    use super::{AtomicBool, Ordering, STARTED};
+    use std::sync::atomic::AtomicU32;
+
+    /// The key and one more, or 0.
+    static KEY: AtomicU32 = AtomicU32::new(0);
+    static LOOKED: AtomicBool = AtomicBool::new(false);
+    /// `PTHREAD_KEYS_MAX`.
+    const KEYS: usize = 1024;
+
+    /// Finds it, on the first thread that a library's runtime starts: the one that comes to
+    /// hold 1 as std gives the thread its handle. One that held it before is another's, as
+    /// that of a tool in the process that marks each new thread, or of its own std; and where
+    /// not one alone is new, none is taken, as a key left is better than another's deleted.
+    /// What other threads do meanwhile does not show here: each has values of its own.
+    pub(crate) fn find() {
+        if !crate::library() || LOOKED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let holds = |key: usize| unsafe { libc::pthread_getspecific(key as u32) } as usize == 1;
+        let before: [bool; KEYS] = std::array::from_fn(holds);
+        drop(std::thread::current());
+        let mut new = (0..KEYS).filter(|&key| holds(key) && !before[key]);
+        if let (Some(key), None) = (new.next(), new.next()) {
+            KEY.store(key as u32 + 1, Ordering::Release);
+        }
+    }
+
+    /// Deletes it as the copy goes, and not at the stop, as std would go on using it in the
+    /// next life of the copy.
+    #[cfg_attr(tondo_staticlib, used, unsafe(link_section = ".fini_array"))]
+    #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
+    static GOES: extern "C" fn() = goes;
+
+    extern "C" fn goes() {
+        if let Some(key) = KEY.load(Ordering::Acquire).checked_sub(1)
+            && !STARTED.load(Ordering::SeqCst)
+        {
+            unsafe { libc::pthread_key_delete(key) };
+        }
+    }
+}

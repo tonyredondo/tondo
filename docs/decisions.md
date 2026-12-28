@@ -6799,6 +6799,17 @@ without it leaves the library where its threads and handlers still run, as the m
 it registered for the process's end is registered under its own image, and `__cxa_finalize` of
 that image runs it at the stop and forgets it.
 
+Rust's std makes a key of POSIX threads of its own, one for each copy of a library, at the first
+thread it starts or gives a handle of, and never deletes it. A process has 1024, so a host that
+loaded and ended a library with HTTP in it, or one that hears signals, was aborted after about a
+thousand lives, "out of TLS keys". std does not say which key it is, so the first thread that the
+runtime starts looks at its keys before and after it asks std for its own handle, and a destructor
+of the copy deletes the one that came to hold 1, once its runtime has stopped. One that held 1
+before is another's, as that of a tool that marks each thread as it begins, and where not one alone
+is new none is deleted: a key left behind costs less than another's taken. To do without std's
+threads would have been to do without the libraries that start them. A plain library has that key
+too now, for as long as it is loaded.
+
 Each copy of a library that was loaded keeps, after it is unloaded, the memory its mimalloc took:
 about 4 MB and a reservation of a gigabyte of addresses. mimalloc can give it all back as its copy
 ends (`mi_option_destroy_on_exit`), but 3.3 does it safely only on the thread that loaded the
