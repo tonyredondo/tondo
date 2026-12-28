@@ -304,6 +304,10 @@ pub(crate) fn ends_in_panic() {
     frees_from_c(&tasks());
 }
 
+/// Whether a thread counts the time of the cleanups, which ends the program as it
+/// runs out and says who was left (`watch`). In a replay none does.
+static WATCHED: AtomicBool = AtomicBool::new(false);
+
 /// The program ends, with `status`: its cleanups have their time from here,
 /// the first call, and the process ends anyway at `cleaned_by`. A panic calls
 /// it before the cleanups of its own task, which come before `end_all`: until
@@ -325,7 +329,11 @@ fn count_down(status: i32) -> bool {
     let _outside = crate::replay::Outside::enter();
     let own = unsafe { current().as_ref() }.map(graces::of);
     let from = Instant::now();
+    WATCHED.store(true, Ordering::SeqCst);
     let started = try_spawn_thread(Some(64 * 1024), move || watch(status, own, from)).is_ok();
+    if !started {
+        WATCHED.store(false, Ordering::SeqCst);
+    }
     COUNTS_DOWN.store(started, Ordering::SeqCst);
     started
 }
@@ -371,6 +379,8 @@ fn watch(status: i32, own: Option<&'static graces::Word>, from: Instant) {
     let done = || CLEANED.load(Ordering::SeqCst) || (MAIN_DONE.load(Ordering::SeqCst) && live_tasks() == 0);
     wait_until(&mut held, PACE, || cleaned_by(from).max(graces::last() + before), done);
     if done() {
+        // A thread of C may start another task yet: the main thread counts for it.
+        WATCHED.store(false, Ordering::SeqCst);
         return;
     }
     let ending = ENDING.load(Ordering::SeqCst);
@@ -612,7 +622,13 @@ pub(crate) fn ending() -> Option<i32> {
     // How long this takes is no part of a recording.
     let _outside = crate::replay::Outside::enter();
     let (from, cleaned) = (Instant::now(), || live_tasks() == 0);
-    wait_until(&mut Duration::default(), Duration::from_millis(1), || cleaned_by(from), cleaned);
+    // `watch` counts from a little sooner and looks for who is left before it ends
+    // the program: this thread would end it meanwhile, in silence.
+    let by = || match WATCHED.load(Ordering::SeqCst) {
+        true => Instant::now() + PACE,
+        false => cleaned_by(from),
+    };
+    wait_until(&mut Duration::default(), Duration::from_millis(1), by, cleaned);
     if cleaned() {
         super::stalls::here(super::stalls::Point::Cleaned);
         CLEANED.store(true, Ordering::SeqCst);

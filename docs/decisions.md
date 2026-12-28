@@ -15712,6 +15712,11 @@ not ended, and where one was. The exit status does not change.
   not come by then, or no thread is to be had for the look, the line has the
   number alone. With nobody to read stderr it is not written: `SIGPIPE` would end
   the program with another status.
+- The thread that counts the time says it and ends the program. The first thread,
+  which waits for the tasks of a `main` that ended, counted five seconds too, from
+  a little later, and ended it in silence if the look took longer: 10 of 20 ends. It
+  now waits for the tasks or for the other, and counts by itself only in a replay,
+  where there is no other.
 - The line comes after the output that was left and once the terminal is given
   back, as the alternate screen would take it along (`leave`). The look comes
   before the tasks are stopped. The dump is written after, as the children are

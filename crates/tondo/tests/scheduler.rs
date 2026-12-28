@@ -2673,6 +2673,29 @@ fn no_cleanup_goes_on_once_its_time_is_over() {
     });
 }
 
+/// Every program whose cleanups run out of time says who was left and leaves the dump
+/// asked for, also where `main` ended as that time began: the thread that waits for
+/// its tasks and the one that counts their time come to the end at once.
+#[test]
+fn every_end_by_the_time_of_the_cleanups_says_who_was_left() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-ends-said");
+    ends_built(&dir);
+    let ends = |number: usize| {
+        let here = dir.join(number.to_string());
+        std::fs::create_dir(&here).unwrap();
+        let mut command = common::command(dir.join("ends"));
+        command.arg("panic").arg(&here).env("TONDO_DUMP", &here).env("TONDO_WORKERS", ["1", "4"][number % 2]);
+        command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        let run = common::ended(command.spawn().unwrap(), "ends");
+        let told = String::from_utf8_lossy(&run.stderr).into_owned();
+        assert_eq!(run.status.code(), Some(101), "{told}");
+        assert!(told.contains("tondo: the cleanups ran out of time with "), "{number}: {told}");
+        let mut left = std::fs::read_dir(&here).unwrap().map(|file| file.unwrap().file_name());
+        assert!(left.any(|name| name.to_string_lossy().contains("-cleanups.")), "{number} left no dump: {told}");
+    };
+    std::thread::scope(|scope| (0..10).for_each(|number| _ = scope.spawn(move || ends(number))));
+}
+
 /// A hold of the end holds its tasks from before the file it leaves is there, which
 /// a busy disk makes late: here a FIFO, which opens for whoever reads it.
 #[test]
