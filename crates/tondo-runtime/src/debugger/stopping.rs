@@ -208,12 +208,12 @@ impl Breakpoint {
 }
 
 /// A breakpoint, the code of its compiled condition at a line, and where the
-/// bindings that it reads are.
-type Asked = (u32, u64, Vec<u64>);
+/// bindings that it reads are, or why it cannot be asked there.
+type Asked = (u32, Result<(u64, Vec<u64>), String>);
 
 /// The compiled conditions that a task asks at a line, or none where it is to be held
 /// there, which asks nothing. One that reads a binding that is not there yet is left
-/// out, for the evaluator to say.
+/// out where the evaluator reads it too, which says so.
 fn asked(table: &Table, here: &Stop) -> Option<Vec<Asked>> {
     let _outside = crate::replay::Outside::enter();
     let _quiet = crate::heap::Quiet::enter();
@@ -226,11 +226,14 @@ fn asked(table: &Table, here: &Stop) -> Option<Vec<Asked>> {
     let address = |name: &String| {
         let frames = frames.get_or_init(|| self::frames(table, here));
         let bound: &Vec<_> = bound.get_or_init(|| visible(table, frames, 0));
-        bound.iter().find(|(b, ..)| b.name == *name).map(|(_, a, _)| *a as u64)
+        let found = bound.iter().find(|(b, ..)| b.name == *name);
+        found.map(|(_, a, _)| *a as u64).ok_or_else(|| missing(name, bound))
     };
     let asks = state.breakpoints.iter().filter(|b| b.reaches(here.site, here.task)).filter_map(|breakpoint| {
         let (code, names, _) = breakpoint.compiled.iter().find(|(.., sites)| sites.contains(&here.site))?;
-        Some((breakpoint.id, *code, names.iter().map(address).collect::<Option<_>>()?))
+        let addresses = names.iter().map(address).collect::<Result<_, _>>();
+        let left_out = addresses.is_err() && breakpoint.unparsed.is_none();
+        (!left_out).then(|| (breakpoint.id, addresses.map(|addresses| (*code, addresses))))
     });
     Some(asks.collect())
 }
@@ -599,7 +602,11 @@ fn at_line(site: usize, frame: usize, addresses: *const usize, alive: *const u64
         unasked = asked.is_none();
         if let Some(asked) = asked.filter(|asked| !asked.is_empty()) {
             drop(table);
-            said.extend(asked.into_iter().map(|(id, code, addresses)| (id, compiled_holds(id, code, &addresses))));
+            said.extend(
+                asked
+                    .into_iter()
+                    .map(|(id, asked)| (id, asked.and_then(|(code, addresses)| compiled_holds(id, code, &addresses)))),
+            );
             let Some(again) = self::table() else { return Some(0) };
             table = again;
         }

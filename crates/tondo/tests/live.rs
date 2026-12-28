@@ -4509,6 +4509,29 @@ fn answers(name: &str, program: &str, commands: &[(&str, &str)]) -> Vec<String> 
     lines
 }
 
+/// A condition that only its compiled code can ask, as it calls the program's, says once
+/// that a binding it reads has no value yet at the line, and holds where all have one.
+#[test]
+fn a_condition_that_calls_says_which_binding_has_no_value() {
+    let program = "import std.console\n\nfn two(n: Int): Bool {\n    n == 2\n}\n\nfn doubles(i: Int) {\n    \
+        console.println(\"before {i}\")\n    let twice = i * 2\n    console.println(\"{twice}\")\n}\n\n\
+        fn main() {\n    doubles(0)\n    doubles(1)\n    doubles(2)\n}\n";
+    let commands = [
+        ("break work.to:8 if two(twice)", "compiled"),
+        ("break work.to:10 if two(twice)", "compiled"),
+        ("continue", "stopped"),
+        ("print twice", "value"),
+        ("continue", "exited"),
+    ];
+    let said = answers("live_condition_unready", program, &commands);
+    let logged: Vec<&String> = said.iter().filter(|line| line.contains("\"logged\"")).collect();
+    assert_eq!(logged.len(), 1, "{said:?}");
+    let why = "the condition of breakpoint 1 failed: no binding `twice` holds a value here; these do: i";
+    assert!(logged[0].contains(why), "{logged:?}");
+    let stops: Vec<&String> = said.iter().filter(|line| line.contains("breakpoint 2")).collect();
+    assert!(stops.len() == 1 && said.iter().any(|line| line.contains("\"value\":\"2\"")), "{said:?}");
+}
+
 const TOGETHER: &str = r#"import std.console
 
 fn fails(n: Int) {
