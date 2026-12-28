@@ -2113,11 +2113,13 @@ impl std::fmt::Display for Left {
     }
 }
 
+const A_CALL: &str = "a call from a thread of C";
+
 /// What the program left under way as it ended, which lets go of what it holds
 /// once it is over.
 fn under_way() -> Option<&'static str> {
     match () {
-        _ if tasks::foreign_calls() => Some("a call from a thread of C"),
+        _ if tasks::foreign_calls() => Some(A_CALL),
         _ if tasks::live_tasks() > 0 => Some("a task"),
         _ if io::works() => Some("work on the host"),
         _ => None,
@@ -2134,12 +2136,31 @@ fn left_alive(cap: std::time::Duration) -> Option<Left> {
     // How long these waits take is no part of a recording.
     let _outside = replay::Outside::enter();
     let cap = std::time::Instant::now() + cap;
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(1));
-    // Before what they may use is let go. A detached task that `main`'s end
-    // cancelled is done before its thread lets go of what it held.
-    while (tasks::foreign_calls() || tasks::live_tasks() > 0) && std::time::Instant::now() < cap {
-        pause();
+    those_here_end(cap);
+    let mut settles = std::time::Duration::from_millis(10);
+    loop {
+        // What goes from here on is what a call uses, and one that began would make
+        // the contexts' values again.
+        let held = hold_calls(cap)?;
+        if let Some(left) = alive_while_held(cap, settles) {
+            return left;
+        }
+        // One that waits may be the one that lets go of what is alive, as of a
+        // message that C was given for it: those that wait go on, and it begins
+        // again. With calls that never stop, it does until the cap.
+        // They have as long as they were held at least, as one may start the next.
+        drop(held);
+        let until = std::time::Instant::now() + settles;
+        while_any_is_alive(cap, || !tasks::a_call_waits() && std::time::Instant::now() >= until);
+        settles *= 2;
     }
+}
+
+/// What is alive with the calls held, once what they may use is let go of; or
+/// nothing where one waits, after `settles`, in which threads that nothing counts
+/// may let go of what they hold.
+fn alive_while_held(cap: std::time::Instant, settles: std::time::Duration) -> Option<Option<Left>> {
+    let since = std::time::Instant::now();
     server::end();
     http::end();
     // The contexts' initial values live as long as the program, and so do
@@ -2158,19 +2179,79 @@ fn left_alive(cap: std::time::Duration) -> Option<Left> {
     loop {
         // Before the collection and the count, which what ends meanwhile may miss.
         let busy = under_way();
+        let waits = tasks::a_call_waits();
+        let busy = busy.or(waits.then_some(A_CALL));
         let busy = if cycles::collect_all() { busy } else { busy.or(Some("a thread that does not stop")) };
         let live = LIVE_OBJECTS.live();
         let now = std::time::Instant::now();
         match busy {
-            _ if live == 0 => return None,
-            Some(what) if now >= cap => return Some(Left::Unknown(live, what)),
+            _ if live == 0 => return Some(None),
+            Some(what) if now >= cap => return Some(Some(Left::Unknown(live, what))),
+            Some(_) if waits && now - since >= settles => return None,
             Some(_) => quiet = (now, 0),
             None if quiet.1 >= LOOKS && now - quiet.0 >= std::time::Duration::from_secs(1) => {
-                return Some(Left::Leaked(live));
+                return Some(Some(Left::Leaked(live)));
             }
             None => quiet.1 += 1,
         }
-        pause();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Waits until the tasks and the calls of C that are alive now have ended, before
+/// what they may use is let go: a detached task that `main`'s end cancelled is
+/// done before its thread lets go of what it held. Not those that begin
+/// meanwhile, as a thread of C may call with no pause; and none is held yet, as
+/// a task here may wait for a call that comes.
+fn those_here_end(cap: std::time::Instant) {
+    let here = tasks::every_id();
+    while_any_is_alive(cap, || here.is_disjoint(&tasks::every_id()));
+}
+
+/// Holds the calls of threads of C that begin, with none under way, nor a task,
+/// unless `cap` comes first. None once no object is alive.
+///
+/// One under way may wait for one that is held, as where C hands work to a thread
+/// of its own that calls back. So they are held at a moment with none, looked for
+/// during a second. Where none comes, as with calls with no pause, they are held
+/// until those under way end, for a while that doubles, and let go in between.
+/// With a thread that calls with no pause and waits for another call in each, every
+/// while may find one that waits: then whether the program leaks is not known.
+fn hold_calls(cap: std::time::Instant) -> Option<tasks::HeldCalls> {
+    use std::time::{Duration, Instant};
+    let moments = Instant::now() + Duration::from_secs(1);
+    let mut round = Duration::ZERO;
+    loop {
+        let held = tasks::HeldCalls::new();
+        let until = Instant::now() + round;
+        loop {
+            // While they are held. The calls first, as one may leave a task.
+            let none = !tasks::foreign_calls() && tasks::live_tasks() == 0;
+            let now = Instant::now();
+            if LIVE_OBJECTS.live() == 0 {
+                return None;
+            }
+            if none || now >= cap {
+                return Some(held);
+            }
+            if now >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(held);
+        std::thread::sleep(Duration::from_millis(1).max(round / 4));
+        if Instant::now() >= moments {
+            round = Duration::from_millis(50).max(round * 2);
+        }
+    }
+}
+
+/// Waits until `over`, for as long as an object is alive, as with none there is
+/// no leak whatever goes on, and until `cap` at most.
+fn while_any_is_alive(cap: std::time::Instant, over: impl Fn() -> bool) {
+    while LIVE_OBJECTS.live() > 0 && !over() && std::time::Instant::now() < cap {
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
@@ -2204,6 +2285,165 @@ mod tests {
         ends.join().unwrap();
         LIVE_OBJECTS.made();
         assert_eq!(left_alive(LEAKS_WAIT), Some(Left::Leaked(1)));
+    }
+
+    /// A thread of C that calls with no pause does not hold the end for as long
+    /// as it may be held: the calls that there were are waited for.
+    #[test]
+    fn calls_with_no_pause_do_not_hold_the_check_of_leaks() {
+        if !crate::passes_alone("panics::tests::calls_with_no_pause_do_not_hold_the_check_of_leaks", None) {
+            return;
+        }
+        static ENOUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        LIVE_OBJECTS.made();
+        let mut call = tasks::a_task_in_no_place();
+        let calls = std::thread::spawn(move || {
+            while !ENOUGH.load(Ordering::SeqCst) {
+                // The next begins before this one ends, so there is always one.
+                let next = tasks::a_task_in_no_place();
+                tasks::it_ended(std::mem::replace(&mut call, next));
+            }
+            tasks::it_ended(call);
+        });
+        let cap = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        those_here_end(cap);
+        let held = std::time::Instant::now() >= cap;
+        ENOUGH.store(true, Ordering::SeqCst);
+        calls.join().unwrap();
+        assert!(!held, "it waited for a moment with no call");
+    }
+
+    /// The calls of threads of C are held with none under way, also where one waits
+    /// for another, as where C hands work to a thread of its own, and where they
+    /// come with no pause; and one that is held does not look like a call.
+    #[test]
+    fn calls_are_held_with_none_under_way() {
+        if !crate::passes_alone("panics::tests::calls_are_held_with_none_under_way", None) {
+            return;
+        }
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+        LIVE_OBJECTS.made();
+        for (hands, threads) in [(true, 8), (false, 50)] {
+            let enough = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                for _ in 0..threads {
+                    scope.spawn(|| {
+                        while !enough.load(Ordering::SeqCst) {
+                            tasks::a_call(|| {
+                                if hands {
+                                    std::thread::spawn(|| tasks::a_call(|| ())).join().unwrap();
+                                }
+                            });
+                            if hands {
+                                // Time is what is under test: calls with a pause.
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                        }
+                    });
+                }
+                let mut wrong = None;
+                for _ in 0..10 {
+                    let cap = Instant::now() + Duration::from_secs(60);
+                    let held = hold_calls(cap);
+                    if held.is_none() || Instant::now() >= cap {
+                        wrong = Some("not held with none under way");
+                        break;
+                    }
+                    // Each looks like one once at most, if it read before the hold
+                    // that there was none.
+                    let mut before = false;
+                    let began = |now: bool| !std::mem::replace(&mut before, now) && now;
+                    let looks = std::iter::repeat_with(tasks::foreign_calls).take(200_000);
+                    if looks.map(began).filter(|&began| began).count() > threads {
+                        wrong = Some("a thread that waits looks like a call");
+                        break;
+                    }
+                }
+                enough.store(true, Ordering::SeqCst);
+                assert_eq!(wrong, None, "hands: {hands}");
+            });
+        }
+    }
+
+    /// A call that comes once the calls are held may be the one that lets go of
+    /// what is alive, as of a message given to C for it: it is no leak.
+    #[test]
+    fn a_call_that_waits_may_let_go_of_what_is_alive() {
+        if !crate::passes_alone("panics::tests::a_call_that_waits_may_let_go_of_what_is_alive", None) {
+            return;
+        }
+        LIVE_OBJECTS.made();
+        // They are held before the check holds them, so that the call waits then,
+        // however slow its thread is.
+        std::mem::forget(tasks::HeldCalls::new());
+        let call = std::thread::spawn(|| tasks::a_call(|| LIVE_OBJECTS.gone()));
+        while !tasks::a_call_waits() {
+            std::thread::yield_now();
+        }
+        assert_eq!(left_alive(LEAKS_WAIT), None);
+        call.join().unwrap();
+    }
+
+    /// A call that came is seen as one that waits or one that runs until it ends, also
+    /// where the calls are held again just as it was let go.
+    #[test]
+    fn a_call_that_came_is_always_seen() {
+        if !crate::passes_alone("panics::tests::a_call_that_came_is_always_seen", None) {
+            return;
+        }
+        for round in 0..200 {
+            let mut held = tasks::HeldCalls::new();
+            let ran = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| tasks::a_call(|| ran.store(true, Ordering::SeqCst)));
+                while !tasks::a_call_waits() {
+                    std::thread::yield_now();
+                }
+                let mut seen = true;
+                while seen && !ran.load(Ordering::SeqCst) {
+                    // For less than the pace at which one that waits looks.
+                    drop(held);
+                    let since = std::time::Instant::now();
+                    while since.elapsed() < std::time::Duration::from_micros(100) {
+                        std::hint::spin_loop();
+                    }
+                    held = tasks::HeldCalls::new();
+                    for _ in 0..1000 {
+                        seen &= tasks::foreign_calls() || tasks::a_call_waits() || ran.load(Ordering::SeqCst);
+                    }
+                }
+                drop(held);
+                assert!(seen, "round {round}: a call that came is in neither");
+            });
+        }
+    }
+
+    /// With calls that come with no pause, any that waits may yet let go of what
+    /// is alive: it is never said to have leaked.
+    #[test]
+    fn what_is_alive_beside_calls_with_no_pause_is_not_known_to_leak() {
+        if !crate::passes_alone("panics::tests::what_is_alive_beside_calls_with_no_pause_is_not_known_to_leak", None) {
+            return;
+        }
+        LIVE_OBJECTS.made();
+        let enough = std::sync::atomic::AtomicBool::new(false);
+        let called = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    while !enough.load(Ordering::SeqCst) {
+                        tasks::a_call(|| _ = called.fetch_add(1, Ordering::SeqCst));
+                    }
+                });
+            }
+            while called.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            let left = left_alive(std::time::Duration::from_secs(5));
+            enough.store(true, Ordering::SeqCst);
+            assert_eq!(left, Some(Left::Unknown(1, A_CALL)));
+        });
     }
 
     /// A `Join` keeps the copy of a panic, and with it the `recover` that has

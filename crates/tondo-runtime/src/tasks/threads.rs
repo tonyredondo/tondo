@@ -114,7 +114,67 @@ pub(crate) fn foreign_calls() -> bool {
 /// most are in no other count (`Task::native`).
 fn calls_on_their_stacks() -> bool {
     let every = EVERY_KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    every.iter().any(|&kept| unsafe { &*(kept as *const Kept) }.calling.load(Ordering::Acquire))
+    every.iter().any(|&kept| unsafe { &*(kept as *const Kept) }.calling.load(Ordering::SeqCst))
+}
+
+/// Whether the calls from threads of C that begin wait (`HeldCalls`), and how
+/// many do.
+static CALLS_HELD: AtomicBool = AtomicBool::new(false);
+static CALLS_THAT_WAIT: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether a call from a thread of C waits for the calls to be let go. One that
+/// came is seen here, or in `foreign_calls` by who looks there first.
+pub(crate) fn a_call_waits() -> bool {
+    CALLS_THAT_WAIT.load(Ordering::SeqCst) > 0
+}
+
+/// While it lives, a call from a thread of C that begins waits: the check of
+/// leaks lets go of what such a call would use, or make again. Not in a recorded
+/// run, whose calls come in their order.
+pub(crate) struct HeldCalls;
+
+impl HeldCalls {
+    pub(crate) fn new() -> HeldCalls {
+        CALLS_HELD.store(true, Ordering::SeqCst);
+        HeldCalls
+    }
+}
+
+impl Drop for HeldCalls {
+    fn drop(&mut self) {
+        CALLS_HELD.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A call begins on this thread of C, in a program whose leaks are checked. It
+/// says that it runs before it reads whether the calls are held, and who holds
+/// them says so before it looks for one that runs (`foreign_calls`), all
+/// sequentially consistent: one of the two sees the other. While it waits it does
+/// not say that it runs, or it would look like a call under way, but that it waits
+/// (`a_call_waits`), before it takes the other back.
+pub(super) fn begins_unless_held(kept: &Kept) {
+    kept.calling.store(true, Ordering::SeqCst);
+    if !CALLS_HELD.load(Ordering::SeqCst) {
+        return;
+    }
+    CALLS_THAT_WAIT.fetch_add(1, Ordering::SeqCst);
+    while CALLS_HELD.load(Ordering::SeqCst) {
+        kept.calling.store(false, Ordering::SeqCst);
+        while CALLS_HELD.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        kept.calling.store(true, Ordering::SeqCst);
+    }
+    CALLS_THAT_WAIT.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// `work` as a call of this thread of C, in a program whose leaks are checked.
+#[cfg(test)]
+pub(crate) fn a_call(work: impl FnOnce()) {
+    let kept = kept();
+    begins_unless_held(kept);
+    work();
+    kept.calling.store(false, Ordering::SeqCst);
 }
 
 /// Whether one of those calls has something to do: it computes, or is in a

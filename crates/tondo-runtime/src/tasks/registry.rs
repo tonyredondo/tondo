@@ -218,6 +218,12 @@ pub(crate) fn live_tasks() -> usize {
     tasks().len()
 }
 
+/// The numbers of every task alive now, the calls of C and those that serve the
+/// standard library too.
+pub(crate) fn every_id() -> std::collections::HashSet<u64> {
+    tasks().iter().map(|&task| unsafe { (*(task as *mut Task)).id }).collect()
+}
+
 /// Whether none of those alive is `one`, or a shard is another thread's now,
 /// which this one does not wait for.
 pub(super) fn none_or_busy(one: impl Fn(&Task) -> bool) -> bool {

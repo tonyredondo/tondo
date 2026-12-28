@@ -1,0 +1,61 @@
+// The check of leaks, which every case ends with, ends while threads of C call
+// with no pause, here eight at a time, each once it started the next: the calls
+// that begin wait until the check is done. It waited 30 seconds for a moment with
+// no call, and one that began once the contexts' values were let go of made them
+// again, which it then said were alive.
+
+import std.console
+import std.env
+import std.ffi
+import std.sync
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_self(): UInt64
+
+extern fn pthread_detach(thread: UInt64): ffi.CInt
+
+context Request = {
+    id: String = "none of {env.args().length()}"
+}
+
+unsafe fn calls(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    _ = pthread_detach(pthread_self())
+    let thread = ffi.allocate[UInt64](1)
+    _ = pthread_create(thread, none, calls, none)
+    ffi.free(thread)
+    if Request.id.isEmpty() {
+        console.println("a call read no context")
+    }
+    match argument {
+        some(first) => _ = ffi.fromContext[sync.Barrier](first).wait()
+        none => {}
+    }
+    none
+}
+
+fn main() {
+    let meeting = sync.Barrier(2)
+    unsafe {
+        let context = ffi.context(meeting)
+        let thread = ffi.allocate[UInt64](1)
+        _ = pthread_create(thread, none, calls, context)
+        // So many that there is always one.
+        for _ in 1..8 {
+            _ = pthread_create(thread, none, calls, none)
+        }
+        _ = meeting.wait()
+        ffi.freeContext[sync.Barrier](context)
+        ffi.free(thread)
+    }
+    console.println("main ends")
+}
+
+// expect-stdout: main ends
+// expect-no-schedule: exploring, a callback of C runs on a worker and not on its thread, which the case is about
+// expect-no-replay: a recorded run, too, runs a callback of C on a worker and not on its thread

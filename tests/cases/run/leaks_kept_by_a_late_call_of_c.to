@@ -1,0 +1,50 @@
+// What no call lets go of leaked, also where calls of threads of C still come once
+// the check of leaks holds those that begin: here a message goes from call to call
+// long after `main` ended, and the last one keeps it.
+
+import std.console
+import std.env
+import std.ffi
+import std.sync
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_self(): UInt64
+
+extern fn pthread_detach(thread: UInt64): ffi.CInt
+
+type Message = {
+    text: String
+    calls: sync.Atomic[Int]
+}
+
+unsafe fn hands(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    _ = pthread_detach(pthread_self())
+    if ffi.fromContext[Message](argument?).calls.add(1) < 500 {
+        start(argument)
+    }
+    none
+}
+
+unsafe fn start(argument: Pointer[ffi.Void]?) {
+    let thread = ffi.allocate[UInt64](1)
+    _ = pthread_create(thread, none, hands, argument)
+    ffi.free(thread)
+}
+
+fn main() {
+    let message = Message { text: "a message {env.args().length()}", calls: sync.Atomic(0) }
+    unsafe { start(ffi.context(message)) }
+    console.println("main ends")
+}
+
+// expect-stdout: main ends
+// expect-exit: 99
+// expect-stderr: tondo runtime: 2 object(s) leaked
+// expect-no-schedule: exploring, a callback of C runs on a worker and not on its thread, which the case is about
+// expect-no-replay: a recorded run, too, runs a callback of C on a worker and not on its thread

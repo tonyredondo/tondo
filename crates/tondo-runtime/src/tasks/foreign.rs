@@ -791,6 +791,9 @@ pub unsafe extern "C" fn tondo_rt_callback(
     // tasks leave the threads of the program that loaded it, which keep
     // nothing of it, so that it unloads (`leave_host_thread`).
     if exploring().is_none() && !crate::library() {
+        if crate::config::config().check_leaks.is_some() {
+            super::threads::begins_unless_held(kept);
+        }
         unsafe { run_here(inner, frame, kept) };
         crate::replay::left();
         if library.is_some() {
