@@ -68,13 +68,34 @@ enum Home {
     In(Id),
 }
 
+/// What is known of the count that the runtime has of one that has none here:
+/// it is at least this, and whether it is just this.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Shared {
-    /// Its count is one.
-    No,
-    /// It is more than one.
-    Yes,
-    Unknown,
+struct Counts {
+    least: u8,
+    just: bool,
+}
+
+impl Counts {
+    const SOME: Counts = Counts { least: 1, just: false };
+    const ONE: Counts = Counts { least: 1, just: true };
+
+    /// With one more. Past three it says no more, as a loop may take one a turn.
+    fn more(self) -> Counts {
+        match self.least < 3 {
+            true => Counts { least: self.least + 1, ..self },
+            false => Counts { just: false, ..self },
+        }
+    }
+
+    /// With one less, but for the last, which stays of one of a region.
+    fn less(self) -> Counts {
+        Counts { least: (self.least - 1).max(1), ..self }
+    }
+
+    fn several(self) -> bool {
+        self.least > 1
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -96,9 +117,9 @@ struct Info {
     /// once, which is right of both.
     sure: bool,
     holds: bool,
-    /// The count that the runtime has of one of a region, as far as it is known,
-    /// by which a change of it is in place or in a copy.
-    shared: Shared,
+    /// The runtime's count of one that is `loose`, by which a change of it is in
+    /// place or in a copy.
+    counts: Counts,
     /// Whether one of a region holds something with a count of the frame's.
     lent: bool,
     /// Whether it was met inside another value, and not made by a statement.
@@ -110,17 +131,26 @@ impl Info {
     /// Whether two are held alike, and end alike.
     fn held_as(&self, other: &Info) -> bool {
         let flags = |info: &Info| (info.loose, info.data, info.region, info.sure, info.holds, info.found);
-        (self.shared, self.lent) == (other.shared, other.lent)
+        (self.counts, self.lent) == (other.counts, other.lent)
             && self.count == other.count
             && self.homes == other.homes
             && flags(self) == flags(other)
     }
 
-    /// The count of one that has none here, which only the runtime has.
-    fn shared_is(&mut self, shared: Shared) {
+    fn counts_are(&mut self, counts: Counts) {
         if self.loose {
-            self.shared = shared;
+            self.counts = counts;
         }
+    }
+
+    /// Something else may have taken a count of it.
+    fn counted_by_more(&mut self) {
+        self.counts_are(Counts { just: false, ..self.counts });
+    }
+
+    /// A count of it went to something else, that may let go of it.
+    fn given_on(&mut self) {
+        self.counts_are(Counts { just: false, ..self.counts.less() });
     }
 }
 
@@ -519,7 +549,7 @@ impl Walk<'_> {
             region: false,
             sure: false,
             holds: false,
-            shared: Shared::Unknown,
+            counts: Counts::SOME,
             lent: false,
             found: false,
             made: self.at,
@@ -534,8 +564,7 @@ impl Walk<'_> {
         let loose = count > 0 && self.in_region.contains(&self.at);
         let id = state.new_id();
         let region = loose && self.own_region.contains(&self.at);
-        let shared = if loose { Shared::No } else { Shared::Unknown };
-        state.ids.insert(id, Info { region, sure: loose, shared, ..self.info(ty, count, homes, loose) });
+        state.ids.insert(id, Info { region, sure: loose, ..self.info(ty, count, homes, loose) });
         Node::Object(id)
     }
 
@@ -580,14 +609,12 @@ impl Walk<'_> {
             && matches!(self.types.kind(self.types.repr(info.ty)), TyKind::Result(..))
             && !self.made_by_a_function(info.made)
         {
-            (info.loose, info.region, info.sure, info.shared) = (false, false, false, Shared::Unknown);
+            (info.loose, info.region, info.sure) = (false, false, false);
         }
         let mut made = Vec::new();
         let parts = self.parts(info.ty, variant)?;
-        // Two parts may be the same value.
-        if parts.iter().filter(|&&part| self.types.needs_drop(part)).count() > 1 {
-            info.shared_is(Shared::Unknown);
-        }
+        // A part may be something else's too.
+        info.counts = Counts::SOME;
         for part in parts {
             let boxed = self.types.is_boxed(self.types.repr(info.ty), part);
             made.push(match boxed || self.types.needs_drop(part) {
@@ -744,7 +771,7 @@ impl Walk<'_> {
         if !info.loose && !Self::shared(&info) {
             return Ok(id);
         }
-        if info.loose && info.shared == Shared::No && (given || !grows) {
+        if info.loose && info.counts == Counts::ONE && (given || !grows) {
             state.ids.get_mut(&id).unwrap().region = region;
             return Ok(id);
         }
@@ -752,13 +779,20 @@ impl Walk<'_> {
             if info.lent {
                 return refused(state, "copies in a region, which lets go of nothing, what is counted in");
             }
+            // In place or a copy: what is written there may be under the other
+            // names of it too, and is taken to be.
+            if info.loose && !info.counts.several() {
+                state.ids.get_mut(&id).unwrap().region = region;
+                self.counted_more(state, &Node::Object(id), false);
+                return Ok(id);
+            }
             return self.copied(state, loc, id, Info { holds: info.holds, ..there });
         }
         if held {
             return refused(state, "may put on the heap, in what lets go of nothing,");
         }
         // The copy of a shared one counts all that it holds.
-        let copied = info.loose && info.shared == Shared::Yes;
+        let copied = info.loose && info.counts.several();
         if info.lent && !copied {
             return refused(state, "may let go on the heap of what the frame holds in");
         }
@@ -767,10 +801,48 @@ impl Walk<'_> {
         self.copied(state, loc, id, made)
     }
 
-    /// Something was written in it, so nothing else has it.
+    /// A count of one of a value is given, and with the last goes what it holds.
+    fn may_let_go_of_all(&self, state: &mut State, id: Id) {
+        if state.ids.values().all(|info| info.counts == Counts::SOME) {
+            return;
+        }
+        let mut gone = vec![id];
+        let mut at = 0;
+        while at < gone.len() {
+            let holder = gone[at];
+            at += 1;
+            state.ids.get_mut(&holder).unwrap().given_on();
+            let held = state.ids.iter().filter(|(_, info)| info.homes.contains(&Home::In(holder)));
+            let held: Vec<Id> = held.map(|(&id, _)| id).filter(|id| !gone.contains(id)).collect();
+            gone.extend(held);
+        }
+    }
+
+    /// Something was written in it by one of its names, so nothing else has the
+    /// one that this name has from then on.
     fn wrote(&self, state: &mut State, id: Id) {
-        if let Some(info) = state.ids.get_mut(&id).filter(|info| info.sure) {
-            info.shared_is(Shared::No);
+        if state.ids[&id].sure && Self::named_once(state, id) {
+            state.ids.get_mut(&id).unwrap().counts_are(Counts::ONE);
+        }
+    }
+
+    /// Something may have taken a count of what a value holds, however deep, and
+    /// of the value itself if `whole`.
+    fn counted_more(&self, state: &mut State, node: &Node, whole: bool) {
+        let (first, mut seen) = (objects(node), Vec::new());
+        let mut next = first.clone();
+        while let Some(id) = next.pop() {
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+            if let Some(info) = state.ids.get_mut(&id).filter(|_| whole || !first.contains(&id)) {
+                info.counted_by_more();
+            }
+            if let Some(contents) = state.contents.get(&id) {
+                next.extend(contents.whole.iter().flat_map(objects));
+                next.extend(contents.elements.iter().flat_map(|(_, node)| objects(node)));
+            }
         }
     }
 
@@ -780,21 +852,21 @@ impl Walk<'_> {
         match &loc.root {
             Root::Local(_) => self.spend(state, &Node::Object(id), "copies to write")?,
             Root::In(holder, _) => {
-                let homes = &mut state.ids.get_mut(&id).unwrap().homes;
-                if let Some(at) = homes.iter().position(|home| *home == Home::In(*holder)) {
-                    homes.remove(at);
+                let info = state.ids.get_mut(&id).unwrap();
+                if let Some(at) = info.homes.iter().position(|home| *home == Home::In(*holder)) {
+                    info.homes.remove(at);
                 }
+                info.given_on();
                 (made.count, made.homes) = (!self.lets_go(state, *holder) as i32, vec![Home::In(*holder)]);
             }
         }
-        state.ids.get_mut(&id).unwrap().shared_is(Shared::Unknown);
         state.ids.insert(new, made);
         if let Some(contents) = state.contents.get(&id).cloned() {
             for node in contents.whole.iter().chain(contents.elements.iter().map(|(_, node)| node)) {
                 for leaf in objects(node) {
                     if let Some(info) = state.ids.get_mut(&leaf) {
                         info.homes.push(Home::In(new));
-                        info.shared_is(Shared::Unknown);
+                        info.counted_by_more();
                     }
                 }
             }
@@ -1031,6 +1103,7 @@ impl Walk<'_> {
     fn spend(&self, state: &mut State, node: &Node, what: &str) -> Go<()> {
         for id in objects(node) {
             state.add(id, -1);
+            self.may_let_go_of_all(state, id);
             let info = &state.ids[&id];
             if !info.loose && info.count < 0 {
                 return Err(Stop::Refused(format!("{what} {}, which it does not own", self.tell(state, id))));
@@ -1076,7 +1149,7 @@ impl Walk<'_> {
         let mut lent = false;
         for id in objects(node) {
             if let Some(info) = state.ids.get_mut(&id) {
-                info.shared_is(Shared::Unknown);
+                info.counted_by_more();
                 lent |= !info.loose || info.lent;
             }
         }
@@ -1099,6 +1172,7 @@ impl Walk<'_> {
                 state.add(id, -1);
             }
             if let Some(info) = state.ids.get_mut(&id) {
+                info.given_on();
                 info.homes.push(Home::In(holder));
             }
         }
@@ -1187,23 +1261,24 @@ impl Walk<'_> {
         Ok(variant.map_or_else(|| Node::Parts(parts.clone()), |variant| Node::Variant(variant, parts.clone())))
     }
 
-    /// What a call or an operation is given may be held by what it gives, or by
-    /// what it is lent, with a count more. What holds it by its own account says
-    /// so itself (`shares`), and a text holds nothing else.
+    /// What a call or an operation is given may be held with a count more, by what
+    /// it gives or by another task. What only reads it and gives a text, or what
+    /// has no count, holds nothing; and what puts it somewhere that is followed
+    /// says so there (`shares`, and `counted_more` for the source of a slice).
     fn may_be_kept(&self, state: &mut State, ty: Ty, rvalue: &Rvalue, given: &[Place]) {
         let known = match rvalue {
             Rvalue::Use(_) | Rvalue::Aggregate(_) | Rvalue::Variant(..) | Rvalue::Array(..) => true,
             Rvalue::Mutate(..) | Rvalue::AssignSlice(..) => true,
-            Rvalue::Call(..) | Rvalue::CallIndirect(..) => false,
-            _ => !self.types.needs_drop(ty) || self.types.repr(ty) == Ty::STRING,
+            Rvalue::Unary(..) | Rvalue::Binary(..) | Rvalue::Discriminant(_) | Rvalue::Length(_) => true,
+            Rvalue::StrOp(..) | Rvalue::ArrayOp(..) | Rvalue::MapOp(..) | Rvalue::Concat(_) => {
+                !self.types.needs_drop(ty) || self.types.repr(ty) == Ty::STRING
+            }
+            _ => false,
         };
         for place in given.iter().filter(|_| !known) {
             let Ok(loc) = self.resolve(state, place, false) else { continue };
-            for id in objects(&state.get(&loc)) {
-                if let Some(info) = state.ids.get_mut(&id) {
-                    info.shared_is(Shared::Unknown);
-                }
-            }
+            let node = state.get(&loc);
+            self.counted_more(state, &node, true);
         }
     }
 
@@ -1319,6 +1394,9 @@ impl Walk<'_> {
                     }
                     self.keep(&mut state, holder, &node);
                 }
+                // What a call gives may be an array of the program's data, or
+                // one that something else has, but not this one.
+                self.wrote(&mut state, holder);
                 made
             }
             Rvalue::Erase(operand, _, counted) | Rvalue::Spawn(operand, counted, _) => {
@@ -1450,6 +1528,9 @@ impl Walk<'_> {
                         // Each element is counted for the array it is written into.
                         let counted = objects(&source).into_iter().find(|&id| !itself && self.counts(&state, id));
                         let into = self.unique(&mut state, &loc, id)?;
+                        if !itself {
+                            self.counted_more(&mut state, &source, false);
+                        }
                         if state.ids[&into].sure {
                             if let Some(from) = counted {
                                 let (from, into) = (self.tell(&state, from), self.tell(&state, into));
@@ -1460,7 +1541,7 @@ impl Walk<'_> {
                             if !itself {
                                 self.lets_go_of_none(&state, into)?;
                             }
-                            self.forget(&mut state, into);
+                            self.forget(&mut state, into, !itself);
                         } else {
                             self.rewritten(&mut state, target)?;
                         }
@@ -1696,15 +1777,15 @@ impl Walk<'_> {
         }
     }
 
-    /// Which elements a collection has after a change is not known.
-    fn forget(&self, state: &mut State, id: Id) {
-        let Some(contents) = state.contents.remove(&id) else { return };
-        for leaf in contents.elements.iter().flat_map(|(_, node)| objects(node)) {
-            if let Some(info) = state.ids.get_mut(&leaf)
-                && let Some(at) = info.homes.iter().position(|home| *home == Home::In(id))
-            {
-                info.homes.remove(at);
+    /// Which elements a collection has after a change is not known, and what it
+    /// had may be let go of. It may be there still, if they did not `all` go.
+    fn forget(&self, state: &mut State, id: Id, all: bool) {
+        state.contents.remove(&id);
+        for info in state.ids.values_mut().filter(|info| info.homes.contains(&Home::In(id))) {
+            if all {
+                info.homes.retain(|home| *home != Home::In(id));
             }
+            info.given_on();
         }
     }
 
@@ -1714,27 +1795,25 @@ impl Walk<'_> {
     fn emptied(&self, state: &mut State, loc: &Loc, id: Id) -> Go<()> {
         let info = state.ids[&id].clone();
         let live = self.body.osr.is_some();
-        let shared = match info.loose {
-            true => info.shared,
-            false if Self::shared(&info) => Shared::Yes,
-            false => Shared::No,
-        };
         if info.data && !live {
             return Ok(());
         }
-        if shared != Shared::Yes {
+        let (several, one) = match info.loose {
+            true => (info.counts.several(), info.counts == Counts::ONE),
+            false => (Self::shared(&info), !Self::shared(&info)),
+        };
+        if !several {
             self.lets_go_of_none(state, id)?;
         }
-        let id = match shared {
-            Shared::No => id,
-            Shared::Unknown if !live => id,
-            Shared::Unknown => self.unique_of_a_region(state, loc, id, true)?,
-            Shared::Yes => {
+        let id = match several {
+            true => {
                 let empty = Info { data: !live, ..self.info(info.ty, 1, Vec::new(), !live) };
                 self.copied(state, loc, id, empty)?
             }
+            false if one || !live => id,
+            false => self.unique_of_a_region(state, loc, id, true)?,
         };
-        self.forget(state, id);
+        self.forget(state, id, true);
         Ok(())
     }
 
@@ -1770,7 +1849,7 @@ impl Walk<'_> {
                 taken_of_a_region = state.ids[&id].sure;
                 if taken_of_a_region {
                     self.lets_go_of_none(&state, id)?;
-                    self.forget(&mut state, id);
+                    self.forget(&mut state, id, false);
                 } else {
                     self.rewritten(&mut state, target)?;
                 }
@@ -1888,7 +1967,7 @@ impl Walk<'_> {
                 for &id in &leaves {
                     state.add(id, 1);
                     if let Some(info) = state.ids.get_mut(&id) {
-                        info.shared_is(Shared::Yes);
+                        info.counts_are(info.counts.more());
                     }
                 }
                 if let Some(&id) = leaves.iter().find(|&&id| {
@@ -1919,9 +1998,11 @@ impl Walk<'_> {
                     }
                     // The count of another value goes with that one, which
                     // may have more holders than this way has met.
-                    self.spend(&mut state, &Node::Object(id), "lets go of")?;
-                    if let Some(info) = state.ids.get_mut(&id).filter(|info| info.shared == Shared::Yes) {
-                        info.shared_is(Shared::Unknown);
+                    // One of a region lets go of nothing it holds.
+                    let info = state.ids.get_mut(&id).unwrap();
+                    match info.loose && info.sure {
+                        true => info.counts = info.counts.less(),
+                        false => self.spend(&mut state, &Node::Object(id), "lets go of")?,
                     }
                 }
             }
@@ -2615,7 +2696,8 @@ impl Walk<'_> {
                     | (info.found as i64) << 4
                     | (info.data as i64) << 5
                     | (info.lent as i64) << 6
-                    | (info.shared as i64) << 7;
+                    | (info.counts.just as i64) << 7
+                    | (info.counts.least as i64) << 8;
                 key.out.extend([info.count as i64, flags, info.homes.len() as i64]);
                 for home in &info.homes {
                     match home {

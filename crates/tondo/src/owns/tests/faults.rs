@@ -396,6 +396,6 @@ fn a_text_stored_in_what_a_call_left_in_a_region() {
         ];
         vec![block(stmts, end())]
     };
-    told(said_with(Given { called: &[(0, 0)], ..Given::default() }, body), "holding");
+    told(said_with(Given { called: &[(0, 0)], ..Given::default() }, body), "gives a count of");
     right(NONE, body);
 }

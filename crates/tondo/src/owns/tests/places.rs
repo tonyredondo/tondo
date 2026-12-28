@@ -34,6 +34,11 @@ fn slice(l: &Names, of: Local, from: Local) -> Statement {
     set(at(l.n), Rvalue::AssignSlice(at(of), [None, None, None], Operand::local(from), Span::default()))
 }
 
+/// A new array, whose count is known to be one.
+fn listed(l: &Names, place: Local) -> Statement {
+    set(at(place), Rvalue::Array(vec![Operand::local(l.was)], vec![false]))
+}
+
 /// Another name of the array, which is counted.
 fn name_more(l: &Names) -> [Statement; 2] {
     [copy(at(l.values), at(l.array)), retain(at(l.values))]
@@ -97,7 +102,7 @@ fn right_an_array_that_grows_in_a_region_is_of_it() {
 fn right_what_is_taken_out_of_an_array_of_a_region_is_not_counted() {
     let body = |let_go: bool| {
         move |l: &Names| {
-            let mut stmts = vec![made(l.array), change(Mutation::Pop, l.array, l.maybe, vec![])];
+            let mut stmts = vec![listed(l, l.array), change(Mutation::Pop, l.array, l.maybe, vec![])];
             stmts.extend(let_go.then(|| release(at(l.maybe))));
             stmts.push(release(at(l.array)));
             stmts
@@ -141,7 +146,7 @@ fn right_a_collection_of_a_region_that_is_emptied_is_not_copied() {
         let body = |shared: bool, pushed: bool, let_go: bool| {
             move |l: &Names| {
                 let nothing = || unknown(l, l.b);
-                let mut stmts = vec![made(l.array), release(at(l.values))];
+                let mut stmts = vec![listed(l, l.array), release(at(l.values))];
                 stmts.extend(if shared { name_more(l) } else { [nothing(), nothing()] });
                 stmts.push(change(emptied, l.array, l.n, vec![]));
                 stmts.extend(if pushed { [made(l.text), push(l, l.array)] } else { [nothing(), nothing()] });
@@ -168,7 +173,7 @@ fn right_a_collection_of_a_region_that_is_emptied_is_not_copied() {
     // `x = []` after `x` was given away.
     let given_away = |l: &Names| {
         let emptied = change(Mutation::Empty, l.array, l.n, vec![]);
-        vec![made(l.array), Statement::Moved(at(l.array)), emptied, made(l.text), push(l, l.array)]
+        vec![listed(l, l.array), Statement::Moved(at(l.array)), emptied, made(l.text), push(l, l.array)]
     };
     assert_eq!(at_regions(&[(0, 0), (0, 3), (0, 4)], given_away), Ok(()));
     told(at_regions(&[(0, 0)], given_away), "still holding");
@@ -180,7 +185,7 @@ fn right_a_collection_of_a_region_that_is_emptied_is_not_copied() {
 fn right_an_array_of_a_region_whose_slice_is_written_is_of_it() {
     let body = |shared: bool, let_go: bool| {
         move |l: &Names| {
-            let mut stmts = vec![made(l.array), release(at(l.values))];
+            let mut stmts = vec![listed(l, l.array), release(at(l.values))];
             stmts.extend(if shared { name_more(l) } else { [unknown(l, l.b), unknown(l, l.b)] });
             stmts.push(slice(l, l.array, l.array));
             stmts.extend(let_go.then(|| release(at(l.array))));
@@ -273,7 +278,7 @@ fn wrong_an_array_of_a_region_that_grows_on_the_heap() {
     for grown in grown {
         let released = |times: usize| {
             move |l: &Names| {
-                let mut stmts = vec![made(l.array), made(l.text), grown(l)];
+                let mut stmts = vec![listed(l, l.array), made(l.text), grown(l)];
                 stmts.resize(3 + times, release(at(l.array)));
                 stmts
             }
@@ -282,7 +287,7 @@ fn wrong_an_array_of_a_region_that_grows_on_the_heap() {
         assert_eq!(at_regions(both, released(1)), Ok(()));
         told(at_regions(both, released(2)), "lets go twice");
         let returned = |l: &Names| {
-            vec![block(vec![made(l.array), made(l.text), grown(l)], Terminator::Return(Operand::local(l.array)))]
+            vec![block(vec![listed(l, l.array), made(l.text), grown(l)], Terminator::Return(Operand::local(l.array)))]
         };
         told(said_with(Given { region: both, ..Given::default() }, returned), "whose region ends here");
         // Given one it is right with no release.
@@ -290,7 +295,7 @@ fn wrong_an_array_of_a_region_that_grows_on_the_heap() {
     }
     // What the frame put there with no count of its own the heap lets go of.
     let stored = |l: &Names| {
-        let first = vec![made(l.array), copy(at(l.text), at(l.p).field(1))];
+        let first = vec![listed(l, l.array), copy(at(l.text), at(l.p).field(1))];
         let last = vec![change(Mutation::Reserve, l.array, l.n, vec![number(40)]), release(at(l.array))];
         [first, put(at(l.array).in_bounds(l.i), l.text, l.was).to_vec(), last].concat()
     };
@@ -330,10 +335,13 @@ fn wrong_a_count_given_to_an_array_of_a_region() {
         };
         told(at_regions(&[(0, 0)], popped), "gives a count of");
     }
-    told(at_regions(&[(0, 0), (0, 2)], |l| vec![made(l.array), made(l.text), push(l, l.array)]), "gives a count of");
+    told(
+        at_regions(&[(0, 0), (0, 2)], |l| vec![listed(l, l.array), made(l.text), push(l, l.array)]),
+        "gives a count of",
+    );
     // Stored with no count, the frame's own, it comes out as nobody's.
     let stored = |l: &Names| {
-        let first = vec![made(l.array), copy(at(l.text), at(l.p).field(1))];
+        let first = vec![listed(l, l.array), copy(at(l.text), at(l.p).field(1))];
         let popped = vec![change(Mutation::Pop, l.array, l.maybe, vec![]), release(at(l.maybe))];
         [first, put(at(l.array).in_bounds(l.i), l.text, l.was).to_vec(), popped].concat()
     };
@@ -346,11 +354,11 @@ fn wrong_a_count_given_to_an_array_of_a_region() {
 #[test]
 fn wrong_a_slice_of_what_is_counted_written_in_a_region() {
     let why = "lets go of nothing";
-    let written = |l: &Names| vec![made(l.array), slice(l, l.array, l.values)];
+    let written = |l: &Names| vec![listed(l, l.array), slice(l, l.array, l.values)];
     told(at_regions(&[(0, 0)], written), why);
     told(at_regions(&[(0, 0), (0, 1)], written), why);
     told(at_regions(&[(0, 1)], |l| vec![data(l), slice(l, l.array, l.values)]), why);
-    assert_eq!(at_regions(&[(0, 0)], |l| vec![made(l.array), slice(l, l.array, l.array)]), Ok(()));
+    assert_eq!(at_regions(&[(0, 0)], |l| vec![listed(l, l.array), slice(l, l.array, l.array)]), Ok(()));
     let on_the_heap = |l: &Names| [written(l), vec![release(at(l.array))]].concat();
     assert_eq!(at_regions(&[], on_the_heap), Ok(()));
 }
@@ -362,7 +370,7 @@ fn wrong_a_slice_of_what_is_counted_written_in_a_region() {
 fn wrong_a_copy_where_the_names_say_there_is_none() {
     let counted = |changed: fn(&Names) -> Vec<Statement>, let_go: bool| {
         at_regions(&[(0, 0)], move |l| {
-            let first = vec![made(l.array), retain(at(l.array))];
+            let first = vec![listed(l, l.array), retain(at(l.array))];
             [first, changed(l), if let_go { vec![release(at(l.array))] } else { vec![] }].concat()
         })
     };
@@ -404,6 +412,92 @@ fn wrong_a_copy_after_a_change_that_did_nothing() {
     assert_eq!(at_regions(&[(0, 1), (0, 2)], body(false)), Ok(()));
 }
 
+/// The count of an array is known to be one only until something may have taken
+/// another: a slice that is written counts each element of its source.
+#[test]
+fn wrong_a_copy_of_an_element_that_a_slice_counted() {
+    let element = |l: &Names| at(l.others).in_bounds(l.i).field(1);
+    let body = |sliced: bool| {
+        move |l: &Names| {
+            let pushed = vec![Operand::local(l.piece)];
+            let push = Rvalue::Mutate(Mutation::Push, element(l), pushed, vec![false], Span::default());
+            let itself = Operand::Copy(element(l));
+            vec![
+                made(l.others),
+                made(l.piece),
+                set(at(l.n), push),
+                made(l.parts),
+                if sliced { slice(l, l.parts, l.others) } else { unknown(l, l.b) },
+                set(at(l.n), Rvalue::AssignSlice(element(l), [None, None, None], itself, Span::default())),
+                release(at(l.parts)),
+            ]
+        }
+    };
+    let region: &[_] = &[(0, 0), (0, 1), (0, 2)];
+    told(at_regions(region, body(true)), "in what lets go of nothing");
+    assert_eq!(at_regions(region, body(false)), Ok(()));
+}
+
+/// Nor is it known of what a call gives, which may be an array of the program's
+/// data though the call is given a region: a change with none may copy it.
+#[test]
+fn wrong_a_copy_of_what_a_call_gave() {
+    let body = |new: fn(&Names) -> Statement, let_go: bool| {
+        move |l: &Names| {
+            let mut stmts = vec![new(l), change(Mutation::Pop, l.array, l.maybe, vec![])];
+            stmts.extend(let_go.then(|| release(at(l.array))));
+            stmts
+        }
+    };
+    let called: fn(&Names) -> Statement = |l| made(l.array);
+    told(at_regions(&[(0, 0)], body(called, false)), "still holding");
+    assert_eq!(at_regions(&[(0, 0)], body(called, true)), Ok(()));
+    assert_eq!(at_regions(&[(0, 0), (0, 1)], body(called, false)), Ok(()));
+    assert_eq!(at_regions(&[(0, 0)], body(|l| listed(l, l.array), false)), Ok(()));
+}
+
+/// An element of an array of a region that the frame has a count of too is
+/// counted twice, so its change is a copy of the heap, which may be given what
+/// has a count. It is so after a third count comes and goes, and no more once
+/// the frame's own has gone, or the array that had the other lets go of it.
+#[test]
+fn right_an_element_counted_twice_is_copied_on_the_heap() {
+    let body = |between: fn(&Names) -> Statement, counts: usize| {
+        move |l: &Names| {
+            let mut stmts = vec![made(l.others), copy(at(l.parts), at(l.others).in_bounds(l.i).field(1))];
+            stmts.resize(2 + counts, retain(at(l.parts)));
+            let pushed = vec![Operand::local(l.piece)];
+            let grown = change(Mutation::Push, l.parts, l.n, pushed);
+            stmts.extend([between(l), made(l.piece), grown, release(at(l.parts))]);
+            stmts
+        }
+    };
+    let nothing: fn(&Names) -> Statement = |l| unknown(l, l.b);
+    let one_gone: fn(&Names) -> Statement = |l| release(at(l.parts));
+    let emptied: fn(&Names) -> Statement = |l| change(Mutation::Clear, l.others, l.n, vec![]);
+    assert_eq!(at_regions(&[(0, 0)], body(nothing, 1)), Ok(()));
+    assert_eq!(at_regions(&[(0, 0)], body(one_gone, 2)), Ok(()));
+    for (between, counts) in [(nothing, 0), (one_gone, 1), (emptied, 1)] {
+        told(at_regions(&[(0, 0)], body(between, counts)), "gives a count of");
+    }
+}
+
+/// Under two names of one that may be shared, what is written by one is there by
+/// the other if it was not.
+#[test]
+fn wrong_what_the_frame_holds_let_go_of_by_another_name() {
+    let body = |stored: bool| {
+        move |l: &Names| {
+            let named = vec![made(l.array), release(at(l.values)), copy(at(l.values), at(l.array))];
+            let text = vec![copy(at(l.text), at(l.p).field(1)), unknown(l, l.b)];
+            let store = if stored { copy(at(l.values).in_bounds(l.i), at(l.text)) } else { unknown(l, l.b) };
+            [named, text, vec![store, change(Mutation::Clear, l.array, l.n, vec![])]].concat()
+        }
+    };
+    told(at_regions_of(&[(0, 0), (0, 5)], body(true)), "what the frame holds");
+    assert_eq!(at_regions_of(&[(0, 0), (0, 5)], body(false)), Ok(()));
+}
+
 /// What the frame stored in an array of a region is its own still, and a change
 /// that empties the array, or writes all of it, lets go of it there: so it does
 /// after another change, when which elements it has is not known any more.
@@ -425,7 +519,7 @@ fn wrong_what_the_frame_holds_let_go_of_in_a_region() {
         for between in between {
             let body = |stored: bool| {
                 move |l: &Names| {
-                    let mut stmts = vec![made(l.array), release(at(l.values)), copy(at(l.text), at(l.p).field(1))];
+                    let mut stmts = vec![listed(l, l.array), release(at(l.values)), copy(at(l.text), at(l.p).field(1))];
                     if stored {
                         stmts.extend(put(at(l.array).in_bounds(l.i), l.text, l.was));
                     } else {
@@ -441,13 +535,45 @@ fn wrong_what_the_frame_holds_let_go_of_in_a_region() {
     }
 }
 
+/// An array put in another is there still after a change of that one, and has
+/// what was stored in it by its own name.
+#[test]
+fn wrong_what_the_frame_holds_let_go_of_through_the_holder() {
+    let inner = |l: &Names| at(l.others).in_bounds(l.i).field(1);
+    let changes: [fn(&Names) -> Statement; 3] = [
+        |l| change(Mutation::Pop, l.others, l.maybe, vec![]),
+        |l| slice(l, l.others, l.others),
+        |l| change(Mutation::Reserve, l.others, l.n, vec![number(9)]),
+    ];
+    for changed in changes {
+        let body = |stored: bool| {
+            move |l: &Names| {
+                let text = copy(at(l.text), at(l.p).field(1));
+                let store = copy(at(l.parts).in_bounds(l.j).field(0), at(l.text));
+                vec![
+                    set(at(l.others), Rvalue::Array(vec![Operand::local(l.piece)], vec![false])),
+                    made(l.parts),
+                    copy(inner(l), at(l.parts)),
+                    changed(l),
+                    text,
+                    if stored { store } else { unknown(l, l.b) },
+                    change_at(Mutation::Clear, inner(l), l.n),
+                ]
+            }
+        };
+        let region: &[_] = &[(0, 0), (0, 1), (0, 3), (0, 5)];
+        told(at_regions(region, body(true)), "what the frame holds");
+        assert_eq!(at_regions(region, body(false)), Ok(()));
+    }
+}
+
 /// An array of a region from which something was taken has room, and what grows
 /// with no region given stays in it: a count that it is given there is lost.
 #[test]
 fn wrong_a_count_given_to_an_array_of_a_region_with_room() {
     let body = |l: &Names| {
         vec![
-            made(l.array),
+            listed(l, l.array),
             change(Mutation::Pop, l.array, l.maybe, vec![]),
             made(l.text),
             push(l, l.array),
@@ -466,7 +592,11 @@ fn wrong_a_copy_on_the_heap_in_an_array_of_a_region() {
     let body = |retained: bool, changed: Mutation| {
         move |l: &Names| {
             let empty = set(at(l.parts), Rvalue::Array(vec![], vec![]));
-            let mut stmts = vec![made(l.others), empty, copy(inner(l), at(l.parts))];
+            let mut stmts = vec![
+                set(at(l.others), Rvalue::Array(vec![Operand::local(l.piece)], vec![false])),
+                empty,
+                copy(inner(l), at(l.parts)),
+            ];
             stmts.push(if retained { retain(inner(l)) } else { unknown(l, l.b) });
             let given = if changed == Mutation::Reserve { vec![number(9)] } else { vec![] };
             stmts.push(set(at(l.n), Rvalue::Mutate(changed, inner(l), given, vec![], Span::default())));
@@ -485,11 +615,11 @@ fn wrong_a_copy_on_the_heap_in_an_array_of_a_region() {
 fn passes_what_comes_out_of_an_array_of_a_region_and_leaves() {
     let given = Given { region: &[(0, 0)], ..Given::default() };
     let read = |l: &Names| {
-        let stmts = vec![made(l.array), copy(at(l.text), at(l.array).in_bounds(l.i))];
+        let stmts = vec![listed(l, l.array), copy(at(l.text), at(l.array).in_bounds(l.i))];
         vec![block(stmts, Terminator::Return(Operand::local(l.text)))]
     };
     let popped = |l: &Names| {
-        let stmts = vec![made(l.array), change(Mutation::Pop, l.array, l.maybe, vec![])];
+        let stmts = vec![listed(l, l.array), change(Mutation::Pop, l.array, l.maybe, vec![])];
         vec![block(stmts, Terminator::Return(Operand::local(l.maybe)))]
     };
     assert_eq!(said_with(given, read), Ok(()));
@@ -506,7 +636,7 @@ fn passes_an_array_of_the_heap_that_goes_in_a_region() {
     };
     let taken = Given { takes: [false, true, false, false], region: &[(0, 0)], ..Given::default() };
     assert_eq!(said_with(taken, copied), Ok(()));
-    let grown = |l: &Names| vec![made(l.array), made(l.text), push(l, l.array), release(at(l.array))];
+    let grown = |l: &Names| vec![listed(l, l.array), made(l.text), push(l, l.array), release(at(l.array))];
     assert_eq!(at_regions(&[(0, 2)], grown), Ok(()));
 }
 

@@ -838,7 +838,7 @@ fn two_that_hold_each_other_keep_neither_alive() {
         region: false,
         sure: false,
         holds: false,
-        shared: Shared::Unknown,
+        counts: Counts::SOME,
         lent: false,
         found: false,
         made: (0, 0),

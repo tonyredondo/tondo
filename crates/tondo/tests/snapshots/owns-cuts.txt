@@ -41,7 +41,6 @@ cases	<std>/crypto.to	crypto.timeOf	part	part
 cases	<std>/environment.to	environment.build	part	part
 cases	<std>/figlet.to	cli.lettered	part	part
 cases	<std>/figlet.to	cli.smushed	part	part
-cases	<std>/files.to	files.glob	part	part
 cases	<std>/format.to	format.currency[Float]	part	part
 cases	<std>/format.to	format.currency[Int]	part	part
 cases	<std>/format.to	format.number[Float]	part	part
@@ -301,4 +300,5 @@ projects	<std>/template.to	template.parsedOf	part	part
 projects	<std>/timetext.to	timetext.iso	part	part
 projects	<std>/timetext.to	timetext.strptime	none	part
 projects	<std>/validate.to	validate.rulesOf	part	part
+projects	<std>/validate.to	validate.violationsOf	part	whole
 projects	src/kinds/kinds.to	kinds.report	part	part

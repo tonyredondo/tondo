@@ -24413,13 +24413,16 @@ wrong in another way.
   - it is given a region, and nothing in the collection has a count of the frame's; or
   - it does not grow, and the runtime's count of the collection is known to be one, so that
     it is changed in place. The names of a collection say nothing of its count, by which the
-    runtime decides. It is known from the statement that made the value until something may
-    have taken a count of it.
+    runtime decides. It is one after a literal, or after a write that copies what is shared,
+    until something may have taken a count of it. What a call gives may be an array of the
+    program's data, so its count is not known.
 
-  After any other change it may be in the region or on the heap. The frame lets go of it
-  once, which does nothing to one of a region, and it leaves only as one of the region may.
-  Where that is not right of both places the body is refused: when it holds something with a
-  count, is given it, or is in what a region holds.
+  Where the count is known to be more than one, the change is a copy on the heap. The check
+  keeps how many it knows of, as one of three may go. After any other change the collection
+  may be in the region or on the heap. The frame lets go of it once, which does nothing to
+  one of a region, and it leaves only as one of the region may. Where that is not right of
+  both places the body is refused: when it holds something with a count, is given it, or is
+  in what a region holds.
 - **A region lets go of nothing, so nothing goes in it with a count.** Refused are a value
   that a collection of a region is given with its count, a copy made there of a shared one
   of the heap, and a slice of one written there, as each counts elements that nobody lets
