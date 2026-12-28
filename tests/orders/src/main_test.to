@@ -253,6 +253,21 @@ test aPoolThatShutsDownHearsAPanic {
     assert(not after.load())
 }
 
+fn shuts(pool: executor.Pool, ended: sync.Atomic[Int]) {
+    pool.shutdown()
+    _ = ended.add(1)
+}
+
+test twoTasksShutAPoolDown {
+    let pool = executor.pool(2, 0)?
+    let ended = sync.Atomic(0)
+    let first = spawn shuts(pool, ended)
+    let second = spawn shuts(pool, ended)
+    first.wait()
+    second.wait()
+    assert(ended.load() == 2)
+}
+
 test aReceiverHearsTheEnd {
     let (out, input) = channel[Int]()
     let job = spawn waits(input)

@@ -144,6 +144,7 @@ pub type Pool = {
     priv admission: __sync.Semaphore
     priv workers: __sync.Semaphore
     priv closed: __sync.Atomic[Bool]
+    priv closing: __sync.Semaphore
     priv size: Int
 }
 
@@ -161,6 +162,7 @@ pub fn pool(workers: Int, capacity: Int): Pool ! ExecutorError {
         admission: __sync.Semaphore(workers + capacity)
         workers: __sync.Semaphore(workers)
         closed: __sync.Atomic(false)
+        closing: __sync.Semaphore(1)
         size: workers + capacity
     }
 }
@@ -194,6 +196,8 @@ pub fn Pool.trySubmit[T: Send](self, job: fn(): T): Join[T] ! SubmitError {
 /// `submit` that waited for room fails with `SubmitError.Closed`.
 pub fn Pool.shutdown(self) {
     self.closed.store(true)
+    // One at a time: two that took a part of the places each would wait for ever.
+    let _alone = self.closing.acquire()
     var held: Array[__sync.Permit] = []
     for _ in 0..self.size {
         held.push(self.admission.acquire())
