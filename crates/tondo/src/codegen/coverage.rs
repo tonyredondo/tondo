@@ -4,14 +4,34 @@ use super::*;
 
 impl<'a, 'b> FnCodegen<'a, 'b> {
     /// In a debug build, notes whether a binding holds a value: a probe
-    /// shows only those that do, and none whose value went away.
+    /// shows only those that do, and none whose value went away. One that is
+    /// given a value takes the place of the others of its name, as those of
+    /// two loops one after the other: no binding shadows another (language
+    /// 7.4), so where it is given one the scopes of the others are over.
     pub(super) fn mark(&mut self, local: Local, holds: bool) {
         let Some(debug) = &self.debug else { return };
         let Some(index) = debug.shown.iter().position(|(l, _)| *l == local) else { return };
-        let (alive, offset, bit) = (debug.alive, (index / 64) as i32 * 8, 1i64 << (index % 64));
-        let word = self.e.fb.ins().stack_load(POINTER, types::I64, alive, offset);
-        let word = if holds { self.e.fb.ins().bor_imm_s(word, bit) } else { self.e.fb.ins().band_imm_s(word, !bit) };
-        self.e.fb.ins().stack_store(POINTER, word, alive, offset);
+        let (alive, name) = (debug.alive, &self.body.names[local.0 as usize]);
+        // Each word of bits that changes, with those it loses.
+        let mut lost = std::collections::BTreeMap::from([(index / 64, i64::from(!holds) << (index % 64))]);
+        if holds {
+            let others = debug
+                .shown
+                .iter()
+                .enumerate()
+                .filter(|&(at, (l, _))| at != index && self.body.names[l.0 as usize] == *name);
+            others.for_each(|(at, _)| *lost.entry(at / 64).or_default() |= 1 << (at % 64));
+        }
+        for (at, lost) in lost {
+            let mut word = self.e.fb.ins().stack_load(POINTER, types::I64, alive, at as i32 * 8);
+            if lost != 0 {
+                word = self.e.fb.ins().band_imm_s(word, !lost);
+            }
+            if holds && at == index / 64 {
+                word = self.e.fb.ins().bor_imm_s(word, 1 << (index % 64));
+            }
+            self.e.fb.ins().stack_store(POINTER, word, alive, at as i32 * 8);
+        }
     }
 
     /// With coverage, one more run of what a counter counts.

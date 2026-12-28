@@ -5846,6 +5846,139 @@ fn a_call_past_a_deadline_says_so_and_cuts_no_line() {
     assert_eq!(printed, ["first", "second", "true"]);
 }
 
+const ONE_NAME: &str = r#"import std.console
+
+fn half(n: Int): Int? {
+    if n % 2 == 0 {
+        return n / 2
+    }
+    none
+}
+
+fn work(limit: Int): Int {
+    var total = 0
+    let more = (n: Int): Int {
+        n + 1 // in the closure
+    }
+    for n in 0..100 {
+        total += n
+    }
+    for n in 0..limit {
+        let seen = n * 2
+        total += seen // in the second
+    }
+    for (word, n) in [("a", 7), ("b", 8)] {
+        let seen = word
+        total += seen.length() + n // in the pattern
+    }
+    for turn in 0..2 {
+        for n in 30..32 {
+            total += n + turn // in the first of a turn
+        }
+        for n in 40..42 {
+            total += n // in the second of a turn
+        }
+    }
+    match half(12) {
+        some(n) => {
+            total += n // in the arm
+        }
+        none => {}
+    }
+    var lists = [[60], [61]]
+    for var n in lists {
+        n.push(7) // before a list is written
+        total += n.length() // in a list
+    }
+    for var n in lists {
+        n = [62] // before a list is replaced
+    }
+    for _ in 0..40 {
+        lists.push([0])
+    }
+    total += lists.length() // after the lists
+    var n = 1
+    total += more(50)
+    n += 1
+    console.println("{n}") // after the closure
+    total
+}
+
+fn main() {
+    console.println("{work(5)}")
+}
+"#;
+
+/// Of the variables of two loops that have one name, the one in scope is what
+/// a debugger shows, compares in a condition and looks for in the history,
+/// live and in a replay; and so is that of a pattern, of an arm, of a loop
+/// that begins again in another, and of a closure, after which the binding of
+/// the function that called it is there with what it is given.
+#[test]
+fn a_name_that_two_loops_have_is_the_one_in_scope() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-one-name");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("loops.to"), ONE_NAME).unwrap();
+    let run = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "--record", "rec", "loops.to"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    // Each place, what holds of its `n` there, and that `n`.
+    let stops = [
+        ("// in the second", "n == 3", "3"),
+        ("// in the pattern", "n == 8", "8"),
+        ("// in the first of a turn", "n == 31 and turn == 1", "31"),
+        ("// in the second of a turn", "n == 40 and turn == 1", "40"),
+        ("// in the arm", "n == 6", "6"),
+        ("// before a list is written", "n[0] == 60", "[60]"),
+        ("// in a list", "n[0] == 61", "[61, 7]"),
+        ("// before a list is replaced", "n[0] == 60", "[60, 7]"),
+        ("// in the closure", "n == 50", "50"),
+        ("// after the closure", "n == 2", "2"),
+    ];
+    let mut script = String::from("record\n");
+    for (text, condition, _) in stops {
+        script += &format!("break loops.to:{} if {condition}\n", line_of(ONE_NAME, text));
+    }
+    script += &"continue\nprint n\nlocals\ntimeline n\n".repeat(stops.len());
+    for how in [["--live", "loops.to"], ["--replay", "rec"]] {
+        let (told, _) = debugged(&dir, &how, "1", &script);
+        let at: Vec<&str> = told.iter().filter_map(|l| l["stopped"]["at"].as_str()).skip(1).collect();
+        let lines = stops.map(|(text, ..)| format!("loops.to:{} in ", line_of(ONE_NAME, text)));
+        assert_eq!(at.len(), lines.len(), "{how:?}: {told:?}");
+        assert!(at.iter().zip(&lines).all(|(at, line)| at.starts_with(line)), "{how:?}: {at:?}");
+        let values = stops.map(|(.., value)| value);
+        let printed: Vec<&str> = told.iter().filter(|l| l["path"] == "n").filter_map(|l| l["value"].as_str()).collect();
+        assert_eq!(printed, values, "{how:?}: {told:?}");
+        let locals: Vec<&Vec<Value>> = told.iter().filter_map(|l| l["locals"].as_array()).collect();
+        assert_eq!(locals.len(), values.len(), "{how:?}: {told:?}");
+        for (locals, value) in locals.iter().zip(values) {
+            let of = |name: &str| locals.iter().filter(|l| l["name"] == name).collect::<Vec<_>>();
+            assert_eq!(of("n").iter().map(|l| l["value"].as_str().unwrap()).collect::<Vec<_>>(), [value], "{how:?}");
+            assert!(of("seen").len() < 2, "{how:?}: {locals:?}");
+        }
+        let last: Vec<&str> = told
+            .iter()
+            .filter_map(|l| l["timeline"].as_array())
+            .map(|changes| changes.last().map_or("", |last| last["value"].as_str().unwrap()))
+            .collect();
+        assert_eq!(last, values, "{how:?}: {told:?}");
+        // Past the loops over lists, whose elements have moved, and before the next `n`.
+        let past = line_of(ONE_NAME, "// after the lists");
+        let script =
+            format!("break loops.to:{past}\nbreak loops.to:{past} if n == 2\ncontinue\nprint n\nlocals\ncontinue\n");
+        let (told, printed) = debugged(&dir, &how, "1", &script);
+        assert_eq!(told.iter().filter(|l| l["stopped"].is_object()).count(), 2, "{how:?}: {told:?}");
+        assert!(told.iter().any(|l| l["error"].is_string()), "{how:?}: {told:?}");
+        let mut listed = told.iter().filter_map(|l| l["locals"].as_array()).flatten();
+        assert!(!listed.any(|l| l["name"] == "n"), "{how:?}: {told:?}");
+        assert!(printed.len() == 2, "{how:?}: {printed:?}");
+    }
+}
+
 const REFERRING: &str = r#"import std.console
 import std.sync
 

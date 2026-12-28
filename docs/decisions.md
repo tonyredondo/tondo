@@ -24513,3 +24513,21 @@ shows before its first write too, and none from where its scope ends: at its end
   the element stays where it is, as a loop holds what it lends until it ends (`E1403`).
 - Refused: to show none of these at all, which needs nothing at the ways out and leaves a
   loop's own variable out of its body.
+
+## A name that two loops have is that of the last given a value
+
+A debug build notes of each binding whether it holds a value, and a number's stayed noted
+to the end of its function, so with two loops over an `n` one after the other the debugger
+found the first loop's: `print`, `set`, `why`, `timeline` and a breakpoint's condition took
+it, and `locals` and a dump listed both. Since 2026-12-28 a binding that is given a value
+takes the place of the others of its name in its function.
+
+- No binding shadows another (language 7.4), so where one is given a value the scopes of
+  the others of its name are over, and none of them comes back but by being given one: that
+  of an arm, of a pattern, or of a loop that begins again in another. One that refers to an
+  element counts as given a value where it is lent. A closure has a frame of its own, and
+  its parameter takes nothing from the function that calls it.
+- The table that the debugger reads is as it was, and only a debug build has it.
+- Refused: to end a number's binding with its scope, which would also take it away after
+  its loop. A debug build would need code for it at each way out of a block, as a value
+  that is released has. Until another of its name is given a value, the last one stays.
