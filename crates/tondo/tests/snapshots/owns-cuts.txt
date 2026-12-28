@@ -27,11 +27,13 @@ cases	<std>/cli.to	cli.tableOfArrays[Account]	part	part
 cases	<std>/cli.to	cli.tableOfArrays[Array[Int]]	part	part
 cases	<std>/cli.to	cli.tableOfArrays[Array[String]]	part	part
 cases	<std>/cli.to	cli.tableOfArrays[Login]	part	part
+cases	<std>/cli.to	cli.tableOfArrays[Row]	part	part
 cases	<std>/cli.to	cli.tableOfArrays[User]	part	part
 cases	<std>/cli.to	cli.table[Account]	part	part
 cases	<std>/cli.to	cli.table[Array[Int]]	part	part
 cases	<std>/cli.to	cli.table[Array[String]]	part	part
 cases	<std>/cli.to	cli.table[Login]	part	part
+cases	<std>/cli.to	cli.table[Row]	part	part
 cases	<std>/cli.to	cli.table[User]	part	part
 cases	<std>/cli.to	closure in cli.bordered	part	part
 cases	<std>/crypto.to	crypto.alternativeNames	part	part
@@ -51,6 +53,7 @@ cases	<std>/format.to	format.symbolsOf	part	part
 cases	<std>/graphql.to	graphql.tokens	part	part
 cases	<std>/grpc/server.to	grpc.serve	part	part
 cases	<std>/http/app.to	http.listingPage	part	part
+cases	<std>/http/client.to	http.Events.next	part	part
 cases	<std>/http/server.to	closure in http.proxy	part	part
 cases	<std>/math.to	math.BigInt.modPow	part	part
 cases	<std>/math.to	math.BigInt.pow	part	part
@@ -121,23 +124,35 @@ cases	<std>/prelude.to	prelude.mergeSort[(String, Room)]	none	none
 cases	<std>/prelude.to	prelude.mergeSort[(String, Token)]	none	none
 cases	<std>/prelude.to	prelude.mergeSort[Card]	none	none
 cases	<std>/prelude.to	prelude.mergeSort[Cell]	part	part
+cases	<std>/prelude.to	prelude.mergeSort[Float32]	part	part
 cases	<std>/prelude.to	prelude.mergeSort[Float]	part	part
+cases	<std>/prelude.to	prelude.mergeSort[Int128]	part	part
+cases	<std>/prelude.to	prelude.mergeSort[Int16]	part	part
+cases	<std>/prelude.to	prelude.mergeSort[Int32]	part	part
+cases	<std>/prelude.to	prelude.mergeSort[Int8]	part	part
 cases	<std>/prelude.to	prelude.mergeSort[Int]	part	part
 cases	<std>/prelude.to	prelude.mergeSort[String]	none	none
 cases	<std>/prelude.to	prelude.mergeSort[UInt128]	part	part
+cases	<std>/prelude.to	prelude.mergeSort[UInt16]	part	part
+cases	<std>/prelude.to	prelude.mergeSort[UInt32]	part	part
+cases	<std>/prelude.to	prelude.mergeSort[UInt8]	part	part
+cases	<std>/prelude.to	prelude.mergeSort[UInt]	part	part
 cases	<std>/prelude.to	prelude.mergeSort[Version]	part	part
 cases	<std>/prelude.to	prelude.mergeSort[uuid.Uuid]	none	none
 cases	<std>/processes.to	processes.commandPieces	part	part
 cases	<std>/processes.to	processes.commandStage	part	part
+cases	<std>/reflect.to	reflect.carried[Bounded[(Int, Int)]]	part	part
 cases	<std>/reflect.to	reflect.dispatch[All]	part	part
 cases	<std>/reflect.to	reflect.dispatch[Args]	part	part
 cases	<std>/reflect.to	reflect.dispatch[Everything]	part	part
 cases	<std>/reflect.to	reflect.dispatch[Page]	part	part
 cases	<std>/reflect.to	reflect.dispatch[Signup]	part	part
+cases	<std>/reflect.to	reflect.dispatch[Whole]	part	part
 cases	<std>/reflect.to	reflect.dispatch[model.Bag[Token]]	none	none
 cases	<std>/reflect.to	reflect.dispatch[time.DateTime]	part	part
 cases	<std>/reflect.to	reflect.dispatch[time.ZonedDateTime]	part	part
 cases	<std>/reflect.to	reflect.dispatch[url.Url]	part	part
+cases	<std>/reflect.to	what reflection does not see of Bounded[(Int, Int)]	part	part
 cases	<std>/reflect.to	what reflection does not see of time.DateTime	part	part
 cases	<std>/reflect.to	what reflection does not see of time.ZonedDateTime	part	part
 cases	<std>/reflect.to	what reflection does not see of url.Url	part	part
@@ -162,7 +177,6 @@ cases	<std>/timetext.to	timetext.strptime	none	part
 cases	<std>/timetext.to	timetext.write	part	part
 cases	<std>/url.to	url.Url.display	part	part
 cases	<std>/url.to	url.parse	part	part
-cases	<std>/validate.to	validate.rulesOf	part	part
 cases	<std>/validate.to	validate.violationsOf	part	whole
 cases	<std>/yaml.to	yaml.Document.added	part	part
 cases	<std>/yaml.to	yaml.Document.find	part	part
@@ -217,6 +231,7 @@ cases	tensor_definitions.to	broadcast	part	part
 cases	tensor_definitions.to	main	part	part
 cases	tool_errors_without_values.to	main	part	part
 cases	unrolled_loops.to	main	part	part
+cases	validate_exact.to	main	part	part
 cases	workers_timer_wakes.to	switches	part	part
 examples	<derived>	decode[json.Reader]	part	part
 examples	<derived>	reflectFields	part	part
@@ -269,7 +284,6 @@ examples	<std>/template.to	template.opOf	part	part
 examples	<std>/template.to	template.parsedOf	part	part
 examples	<std>/url.to	url.Url.display	part	part
 examples	<std>/url.to	url.parse	part	part
-examples	<std>/validate.to	validate.rulesOf	part	part
 examples	<std>/validate.to	validate.violationsOf	part	whole
 examples	src/content/content.to	content.html	part	part
 examples	src/text/text.to	distance	part	part
@@ -301,6 +315,5 @@ projects	<std>/template.to	template.opOf	part	part
 projects	<std>/template.to	template.parsedOf	part	part
 projects	<std>/timetext.to	timetext.iso	part	part
 projects	<std>/timetext.to	timetext.strptime	none	part
-projects	<std>/validate.to	validate.rulesOf	part	part
 projects	<std>/validate.to	validate.violationsOf	part	whole
 projects	src/kinds/kinds.to	kinds.report	part	part
