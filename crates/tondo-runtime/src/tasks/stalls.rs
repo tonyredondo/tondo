@@ -206,10 +206,13 @@ pub(crate) enum Point {
     /// a panic, an error or an event, before it takes the lock of the stops: another
     /// may stop meanwhile, whose stop is the one told (`debugger::stopping`).
     Stops,
+    /// The monitor with a thread for a worker more, before it tells it what it is: that
+    /// thread waits meanwhile, for nothing that a task may hold (`work::Spare`).
+    Spare,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 34] = [
+const POINTS: [Point; 35] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -244,6 +247,7 @@ const POINTS: [Point; 34] = [
     Point::Parks,
     Point::Typed,
     Point::Stops,
+    Point::Spare,
 ];
 
 impl Point {
@@ -266,7 +270,7 @@ impl Point {
     /// socket, builds the runtime of the host's futures and ends once, a
     /// read or a write waits now and then, a patch sets a few functions, a task
     /// sets a timer often, the monitor falls asleep with nothing to watch now
-    /// and then, and keys are typed now and then.
+    /// and then, keys are typed now and then, and a worker is added now and then.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -303,6 +307,7 @@ impl Point {
             Point::Parks => 8,
             Point::Typed => 8,
             Point::Stops => 8,
+            Point::Spare => 8,
         }
     }
 
@@ -343,6 +348,7 @@ impl Point {
             Point::Parks => "parks",
             Point::Typed => "typed",
             Point::Stops => "stops",
+            Point::Spare => "spare",
         }
     }
 }

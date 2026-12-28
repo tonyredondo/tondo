@@ -1669,6 +1669,118 @@ fn with_c(name: &str, code: &str, program: &str) -> Option<(Option<i32>, String,
     Some((output.status.signal(), text(&output.stdout), text(&output.stderr)))
 }
 
+/// A library of C whose unload calls the program back, which waits there for a task that
+/// only a worker more can run, as every other computes: that worker comes, though
+/// `dlclose` holds the loader's lock meanwhile, which glibc takes for whatever registers a
+/// destructor for its thread. The monitor is held between the thread that it starts for
+/// it and what it tells it, until that thread waits. With one worker nothing else can run
+/// the task; with two, a thread for the one that computes may, once the hold ends.
+#[test]
+fn a_worker_comes_while_a_library_is_unloaded() {
+    if !cfg!(all(target_os = "linux", target_env = "gnu")) {
+        return;
+    }
+    let code = r#"
+#include <dlfcn.h>
+#include <stdio.h>
+
+typedef void (*fn)(void *);
+
+void unloads(fn f, void *given) {
+    void *library = dlopen("./libleaves.so", RTLD_NOW);
+    if (!library) { fprintf(stderr, "%s\n", dlerror()); return; }
+    ((void (*)(fn, void *))dlsym(library, "arm"))(f, given);
+    dlclose(library);
+}
+"#;
+    let leaves = r#"
+typedef void (*fn)(void *);
+
+static fn calls;
+static void *given;
+
+void arm(fn f, void *p) {
+    calls = f;
+    given = p;
+}
+
+__attribute__((destructor)) static void leaves(void) {
+    calls(given);
+}
+"#;
+    let program = r#"import std.console
+import std.env
+import std.ffi
+import std.sync
+
+extern fn unloads(run: extern fn(Pointer[ffi.Void]), given: Pointer[ffi.Void])
+
+fn computes(began: Sender[Unit], over: Ref[sync.Atomic[Bool]]) {
+    began.send(())
+    for not over.value.load() {}
+}
+
+unsafe fn leaves(given: Pointer[ffi.Void]) {
+    let over = ffi.fromContext[Ref[sync.Atomic[Bool]]](given)
+    let (to, from) = channel[Int]()
+    spawn detached to.send(7)
+    console.println("received {from.receive() ?? 0}")
+    over.value.store(true)
+}
+
+fn main() {
+    let over = Ref(sync.Atomic(false))
+    let (began, started) = channel[Unit]()
+    for _ in 1..env.workers() {
+        spawn detached computes(began.copy(), over)
+        _ = started.receive()
+    }
+    unsafe { unloads(leaves, ffi.context(over)) }
+    console.println("unloaded")
+}
+"#;
+    let Some(dir) = built_with_c("worker-in-an-unload", code, program, &[]) else { return };
+    std::fs::write(dir.join("leaves.c"), leaves).unwrap();
+    let mut compiles = common::command("cc");
+    let compiled = compiles.args(["-shared", "-fPIC", "leaves.c", "-o", "libleaves.so"]).current_dir(&dir).output();
+    let compiled = compiled.unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    for workers in [1, 2] {
+        let notes = dir.join(format!("notes-{workers}"));
+        std::fs::create_dir(&notes).unwrap();
+        let mut child = common::command(dir.join("app"))
+            .current_dir(&dir)
+            .env("TONDO_WORKERS", workers.to_string())
+            .env("TONDO_CHECK_SCHEDULER", "1")
+            .env("TONDO_RT_STALLS_HOLD", "spare 1")
+            .env("TONDO_RT_STALLS_NOTE", &notes)
+            .env("TONDO_DUMP", "off")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let tasks = format!("/proc/{}/task", child.id());
+        let note = notes.join("spare");
+        // Whatever does not compute waits: so does the thread that was started.
+        common::until("the thread started for a worker waiting, or the end", || {
+            if child.try_wait().unwrap().is_some() {
+                return Some(());
+            }
+            let runs = |thread: std::io::Result<std::fs::DirEntry>| {
+                let stat = std::fs::read_to_string(thread.ok()?.path().join("stat")).ok()?;
+                stat.rsplit_once(") ")?.1.starts_with('R').then_some(())
+            };
+            let running = std::fs::read_dir(&tasks).ok()?.filter_map(runs).count();
+            (note.exists() && running < workers).then_some(())
+        });
+        let _ = std::fs::remove_file(&note);
+        let run = common::ended_in(Duration::from_secs(120), child, "a program that waits in an unload");
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{workers} workers: {said}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "received 7\nunloaded\n", "{workers} workers: {said}");
+    }
+}
+
 /// A fault at the program's exit, in a destructor of C, which musl runs
 /// with the dynamic linker's lock held, ends with its report and its
 /// dump: the copy that reads the values takes no lock of libc's, where

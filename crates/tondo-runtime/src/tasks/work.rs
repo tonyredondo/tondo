@@ -1149,13 +1149,28 @@ pub(super) fn start_worker(started: Started, seeks: Option<usize>) {
 /// A thread for a worker more, which waits to be told what it is and ends if it
 /// never is. The monitor has it before it marks or counts a worker for it, as
 /// the system may refuse it, and a mark taken back could have been read already.
-pub(super) struct Spare(std::sync::mpsc::SyncSender<(Started, Option<usize>)>);
+///
+/// It waits with nothing that registers a destructor for its thread, as a channel of
+/// std does: glibc takes the loader's lock for that, and a task inside a `dlclose` may
+/// hold it as it waits for what only this worker will run.
+pub(super) struct Spare(Arc<(Mutex<Tells>, Condvar)>);
+
+/// What a `Spare` tells its thread: nothing yet, then what `start_worker` takes, or
+/// that it never will.
+type Tells = Option<Option<(Started, Option<usize>)>>;
 
 impl Spare {
     pub(super) fn start() -> Option<Spare> {
-        let (tells, told) = std::sync::mpsc::sync_channel(1);
+        let told = Arc::new((Mutex::new(None), Condvar::new()));
+        let tells = told.clone();
         let waits = move || {
-            if let Ok((started, seeks)) = told.recv() {
+            let (says, said) = &*told;
+            let says = says.lock().unwrap_or_else(|e| e.into_inner());
+            let mut says = said.wait_while(says, |says| says.is_none()).unwrap_or_else(|e| e.into_inner());
+            let what = says.take().flatten();
+            drop(says);
+            drop(told);
+            if let Some((started, seeks)) = what {
                 work_from(false, None, started, seeks);
             }
         };
@@ -1164,7 +1179,15 @@ impl Spare {
 
     /// Makes a worker of it, as `start_worker` starts one.
     pub(super) fn works(self, started: Started, seeks: Option<usize>) {
-        let _ = self.0.send((started, seeks));
+        super::stalls::here(super::stalls::Point::Spare);
+        *self.0.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some((started, seeks)));
+    }
+}
+
+impl Drop for Spare {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(None);
+        self.0.1.notify_one();
     }
 }
 
