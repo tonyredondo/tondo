@@ -2693,7 +2693,11 @@ fn main(): !http.HttpError {
     // More than it may have open: the rest wait to be accepted.
     let held: Vec<TcpStream> = (0..80).map(|_| connect()).collect();
     answers(&held[0]);
-    let descriptors = || std::fs::read_dir(format!("/proc/{}/fd", child.id())).unwrap().count();
+    // Those under its limit: it may have others from who runs this test, as in CI.
+    let descriptors = || {
+        let all = std::fs::read_dir(format!("/proc/{}/fd", child.id())).unwrap();
+        all.filter(|fd| fd.as_ref().unwrap().file_name().to_string_lossy().parse::<u32>().unwrap() < 64).count()
+    };
     common::until("the server has no descriptors left", || (descriptors() == 64).then_some(()));
     // Its processor time, in hundredths of a second.
     let worked = || {

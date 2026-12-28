@@ -11370,7 +11370,7 @@ fn a_panic_is_told_after_the_error_that_another_task_writes() {
         before > 0 && held() == before
     });
     std::fs::write(dir.join("full"), "").unwrap();
-    // Longer than the moment that a crash's report waits.
+    // Time is what is under test: longer than the moment that a crash's report waits.
     std::thread::sleep(Duration::from_millis(500));
     let mut said = String::new();
     errors.read_to_string(&mut said).unwrap();
