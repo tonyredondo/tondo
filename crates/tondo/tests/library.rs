@@ -1534,7 +1534,7 @@ const NAPS: &str = r#"import std.diagnostics
 import std.time
 
 /// Gives `n` back after `n` milliseconds: the call waits, and a worker
-/// ends it.
+/// ends it, unless they passed before it came to wait.
 pub extern fn naps_nap(n: Int64): Int64 {
     time.sleep(time.milliseconds(n))
     n
@@ -1560,8 +1560,13 @@ int main(int argc, char **argv) {
     void (*stop)(void) = (void (*)(void))dlsym(library, "naps_stop");
     for (int life = 0; life < 2; life++) {
         printf("life %d: %lld\n", life, nap(1));
-        // The worker asleep, having judged as it went: then the end.
-        while (idle() < 1) usleep(100);
+        // The worker asleep, having judged as it went: then the end. A call
+        // whose millisecond passed before it waited started none, so another
+        // is made, until one waits.
+        while (idle() < 1) {
+            if (nap(1) != 1) return 1;
+            usleep(100);
+        }
         stop();
     }
     return 0;
@@ -1570,15 +1575,19 @@ int main(int argc, char **argv) {
 
 /// A library's runtime starts every worker it is given, as the thread of
 /// its host that calls it is none of them: with one, a call that waits
-/// ends, in each life of the runtime. The worker then goes to sleep, and
-/// the end of the life waits for it to: as it went, it judged whether the
-/// program can go on, which in a library, whose host may call it at any
-/// time, is never a deadlock (`stalled`). Natively, judged as a program's,
-/// it was one whenever the worker judged: the host's thread, counted as the
-/// runtime's first, left no thread unknown that could call back, whether or
-/// not it still counted among the threads that wait for a call. Under an
-/// emulator, whose own threads count as threads of C that may call back, it
-/// is not one, and the test shows the call's end alone.
+/// ends, in each life of the runtime. The workers start when a call first
+/// waits, and on a busy machine a sleep of a millisecond may be over before
+/// it does, as the runtime's monitor ends it: that call returns on its
+/// host's thread, with no worker started, so the host calls until one is
+/// there. The worker then goes to sleep, and the end of the life waits for
+/// it to: as it went, it judged whether the program can go on, which in a
+/// library, whose host may call it at any time, is never a deadlock
+/// (`stalled`). Natively, judged as a program's, it was one whenever the
+/// worker judged: the host's thread, counted as the runtime's first, left
+/// no thread unknown that could call back, whether or not it still counted
+/// among the threads that wait for a call. Under an emulator, whose own
+/// threads count as threads of C that may call back, it is not one, and the
+/// test shows the call's end alone.
 #[test]
 fn a_library_given_one_worker_ends_a_call_that_waits() {
     let dir = project("naps", NAPS);
