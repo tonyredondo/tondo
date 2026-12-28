@@ -17,7 +17,7 @@
 # init, is what brings races out. STRESS_ONLY=<name> runs only the tests whose
 # names hold it, and not the cases, and STRESS_CPUS=<n> only on n cores: one
 # test that fails now and then, run until it does. `sweep` runs the tools over every case, as the
-# Nightly does; `heap` the cases, the examples' tests and the models' with
+# Nightly does; `heap` the cases, the tests of `tondo test`, the examples' and the models' with
 # mimalloc's own checks in the runtime, the models with their regions'
 # lifetimes checked, and the cases under the heap's check, as the Nightly
 # does too, and as the gate does for a change to the passes that decide counts; and `editor` the extension in a real VS Code, in a container, so
@@ -166,7 +166,8 @@ heap() {
   export TONDO_RUNTIME_HEAP_CHECKS=1 CARGO_TARGET_DIR=$S/heap-target
   local status=0
   cargo test --workspace --test cases cases || status=1
-  cargo test -p tondo --test examples --test terminal || status=1
+  # Those of `tondo test` count what a program allocates, which these checks must not change.
+  cargo test -p tondo --test testing --test examples --test terminal || status=1
   # The models ten times: a count released twice that the compiler made
   # broke their heap in about half the runs (db420526), and ten catch it.
   cargo build -q -p tondo && (cd testing/models && "$CARGO_TARGET_DIR/debug/tondo" test --models --repeat 10) || status=1

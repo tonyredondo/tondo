@@ -267,10 +267,10 @@ jobs:
           echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c
           .github/scripts/models.sh "$RUNNER_TEMP/tla2tools.jar" target/release/tondo "$GITHUB_RUN_NUMBER"
 
-  # The cases, the examples' tests and the models' with mimalloc's own
-  # checks in the runtime (TONDO_RUNTIME_HEAP_CHECKS): a block freed twice or
-  # written after it was freed shows where it happens, which a run without
-  # them may never show. Then the models with the memory of each region that
+  # The cases, the tests of `tondo test`, the examples' and the models' with
+  # mimalloc's own checks in the runtime (TONDO_RUNTIME_HEAP_CHECKS): a block
+  # freed twice or written after it was freed shows where it happens, which a
+  # run without them may never show. Then the models with the memory of each region that
   # ends made unreadable (TONDO_CHECK_LIFETIMES), and the cases under the
   # heap's check (TONDO_HEAP_CHECK), where the first touch of a block freed
   # ends the program with the stack that freed it. Each part runs, whatever
@@ -301,9 +301,11 @@ jobs:
           save: true
       - name: The cases
         run: cargo test --locked --workspace --test cases cases
-      - name: The examples' tests and the terminal's
+      # Those of `tondo test` too, as they count what a program allocates,
+      # which these checks must not change.
+      - name: The tests of tondo test, the examples' and the terminal's
         if: ${{ !cancelled() }}
-        run: cargo test --locked -p tondo --test examples --test terminal
+        run: cargo test --locked -p tondo --test testing --test examples --test terminal
       # Ten times: a count released twice that the compiler made broke
       # their heap in about half the runs (db420526), and ten catch it.
       - name: The models' tests
