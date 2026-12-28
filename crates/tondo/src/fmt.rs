@@ -1614,7 +1614,7 @@ impl Formatter<'_> {
                 if *rest {
                     items.push((Span::new(pattern.span.end, pattern.span.end), text("..")));
                 }
-                concat(vec![text(format!("{} ", path_text(path))), self.record_body(items)])
+                concat(vec![text(format!("{} ", path_text(path))), self.record_items(items, *rest)])
             }
             PatternKind::Path(path) => text(path_text(path)),
             PatternKind::Array { items, rest } => {
@@ -1670,6 +1670,12 @@ impl Formatter<'_> {
 
     /// `{ a, b }` on one line, or one field per line without commas.
     fn record_body(&mut self, items: Vec<(Span, Doc)>) -> Doc {
+        self.record_items(items, false)
+    }
+
+    /// The same, for a pattern whose last item may be `..`: a line that begins
+    /// with it goes on from the one before (5.2), which ends with a comma then.
+    fn record_items(&mut self, items: Vec<(Span, Doc)>, rest: bool) -> Doc {
         if items.is_empty() {
             return text("{}");
         }
@@ -1680,7 +1686,8 @@ impl Formatter<'_> {
             body.push(self.leading(span.start));
             body.push(doc);
             if index + 1 < count {
-                body.push(if_break(concat(Vec::new()), text(",")));
+                let comma = rest && index + 2 == count;
+                body.push(if comma { text(",") } else { if_break(concat(Vec::new()), text(",")) });
                 body.push(self.trailing(span.end));
                 body.push(Doc::Softline);
             } else {
@@ -1802,6 +1809,40 @@ mod tests {
             assert_eq!(format(input), output, "{input}");
             assert_eq!(format(output), output, "{output}");
         }
+    }
+
+    /// A list that ends in dots is one that parses when it takes several
+    /// lines too: only a record's pattern has no comma between its lines, and
+    /// one that begins with `..` goes on from the line before.
+    #[test]
+    fn lists_that_end_in_dots() {
+        let long = "a_name_that_is_rather_long, another_name_that_is_long, one_more_of_these_names, the_last_of_them";
+        let fields = "a_name_that_is_rather_long: 1, another_name_that_is_long: ref other, one_more_of_these_names";
+        let types = "a_name_that_is_rather_long: Int32, another_name_that_is_long: Int32, one_more: Int32";
+        let sources = [
+            format!(
+                "match v {{\n    Shape {{ {fields}, .. }} => 1\n    Shape {{ {long}, // the rest\n    .. }} => 2\n}}\n"
+            ),
+            format!("let Shape {{ {long}, .. }} = v\nfor Shape {{ {long}, .. }} in vs {{}}\n"),
+            format!(
+                "match v {{\n    [{long}, ..] => 1\n    [{long}, ..rest] => 2\n    [{long}, ..ref rest] => 3\n}}\n"
+            ),
+            format!("match v {{\n    Kind.Shape(Shape {{ {long}, .. }}, [{long}, ..]) => 1\n}}\n"),
+            format!("f({long}, ...rest)\n"),
+            format!("fn f({types}, the_last_of_them: ...Int) {{}}\n"),
+            format!("extern fn f({types}, the_last_of_them: Int32, ...): Int32\n"),
+            format!("type F = extern fn({}...): Int32\n", "Int32, ".repeat(12)),
+        ];
+        for source in sources {
+            // What does not parse, `format` refuses.
+            let once = format(&source);
+            assert!(once.lines().count() > source.lines().count() + 2, "in several lines: {once}");
+            assert_eq!(format(&once), once, "{source}");
+        }
+        assert_eq!(
+            format(&format!("let Shape {{ {long}, .. }} = v\nlet Shape {{ a, .. }} = v\n")),
+            "let Shape {\n    a_name_that_is_rather_long\n    another_name_that_is_long\n    one_more_of_these_names\n    the_last_of_them,\n    ..\n} =\n    v\nlet Shape { a, .. } = v\n"
+        );
     }
 
     /// The pairs of 21.7.
