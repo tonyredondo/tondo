@@ -165,7 +165,9 @@ the program read: the autopsy of a failure. `first total > 100` and
 `diff 120` says what changed since probe 120, task by task.
 A value longer than 4 KiB shows its start, with a `hash` of the whole beside it:
 two with one start and another `hash` are not the same value. Where `diff` and
-`debug_compare` find such a pair, the binding has `"past": true`.
+`debug_compare` find such a pair, the binding has `"past": true`. A value too
+deep to be written whole ends in `<more>` and its `hash` is null: where what is
+shown of it is the same, the binding has `"unknown": true`.
 With `last`, as `5m`, `run` keeps only the end of what `record` records, held
 for an hour on this machine when the run fails.
 `debug_compare` takes two recordings of the same build, as one that passed

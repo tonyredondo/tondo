@@ -980,7 +980,8 @@ on its stack.
 as the editor does when it opens a dump. `tondo dump diff <a> <b>` says what
 changed between two dumps of a program. A dump keeps the first 4 KiB of a value and a
 `hash` of the whole: one that changed after that start is among them, with `past` in the
-JSON, and with `unknown` where a dump is from before the hashes. With `TONDO_DUMP_WHEN=every=5m`, or
+JSON, and with `unknown` where nobody can tell, as of a value too deep to be written whole
+or of a dump from before the hashes. With `TONDO_DUMP_WHEN=every=5m`, or
 `memory=512m`, `memory=90%` of its cgroup's limit, which the kernel kills it at
 without a dump, `stall=30s` with work and nothing moving, `request=5s` for a slow
 request, `cpu=90`, `keep=10` and `size=1g`, with room for one more while it is written, a program dumps by itself,

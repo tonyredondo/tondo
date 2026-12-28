@@ -3231,7 +3231,13 @@ fn dumps_differ(a: &Value, b: &Value) -> Value {
                             false => continue,
                         }
                     }
-                    false if cut(binding) => Some("unknown"),
+                    // Null is the hash of one that is not written whole.
+                    false
+                        if cut(binding)
+                            || [same, binding].iter().any(|b| b.get("hash").is_some_and(Value::is_null)) =>
+                    {
+                        Some("unknown")
+                    }
                     false => continue,
                 };
                 let mut changed = json!({
@@ -3310,7 +3316,7 @@ fn diff_text(found: &Value) -> String {
         out.push_str(&format!("  {} in {}: {change}\n", text("name"), text("at")));
     }
     if !unknown.is_empty() {
-        out.push_str("bindings that may have changed past the start that the dumps keep, which is the same:\n");
+        out.push_str("bindings that may have changed past what the dumps keep of them, which is the same:\n");
     }
     for binding in unknown {
         let text = |key: &str| binding[key].as_str().unwrap_or_default().to_string();

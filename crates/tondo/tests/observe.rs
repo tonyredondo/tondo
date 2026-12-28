@@ -5023,10 +5023,26 @@ fn main() {
 }
 ";
 
+/// A chain too deep to be written whole, whose last link has `last`.
+const CHAINED: &str = "enum Chain {
+    End
+    Link(Int, Chain)
+}
+
+fn chained(last: Int): Chain {
+    var chain = Chain.Link(last, Chain.End)
+    for i in 0..10000 {
+        chain = Chain.Link(0, chain)
+    }
+    chain
+}
+";
+
 /// A value longer than what is shown of it that changed only after that start
 /// is one that changed: `diff` in a replay names it, and the comparison of two
 /// recorded runs gives it as what the line where they part read, with where it
-/// came from. Both say that the change is not in what they show.
+/// came from. Both say that the change is not in what they show. Of a value too
+/// deep to be written whole, `diff` says that it may have changed.
 #[test]
 fn a_comparison_names_what_changed_past_what_is_shown() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -5067,6 +5083,20 @@ fn a_comparison_names_what_changed_past_what_is_shown() {
     assert!(cause["name"] == "items" && cause["causes"].to_string().contains("\"name\":\"given\""), "{found}");
     let words = tondo(&["debug", "--compare", "few", "many"]);
     assert!(words.contains("held: changed past the start that is shown of it, [0, 0, "), "{words}");
+    let deep = format!(
+        "import std.console\n\n{CHAINED}\nfn main() {{\n    var deep = chained(0)\n    deep = chained(1) // again\n    \
+         match deep {{\n        Chain.End => console.println(\"end\")\n        \
+         Chain.Link(n, _) => console.println(\"{{n}}\")\n    }}\n}}\n"
+    );
+    std::fs::write(dir.join("deep.to"), &deep).unwrap();
+    assert_eq!(tondo(&["run", "--record", "deep", "deep.to"]), "0\n");
+    let script = format!("break deep.to:{}\ncontinue\ntick\n", line_of(&deep, "// again"));
+    let (told, _) = debugged(&dir, &["--replay", "deep"], "1", &script);
+    let tick = told.iter().find_map(|l| l["tick"].as_u64()).unwrap_or_else(|| panic!("{told:?}"));
+    let (told, _) = debugged(&dir, &["--replay", "deep"], "1", &format!("{script}next\ndiff {tick}\n"));
+    let diff = told.iter().find_map(|l| l.get("diff")).unwrap_or_else(|| panic!("{told:?}"));
+    let deep = diff["bindings"].as_array().unwrap().iter().find(|b| b["name"] == "deep");
+    assert!(deep.is_some_and(|deep| deep["unknown"] == true && deep["past"].is_null()), "{diff}");
 }
 
 const JUMPED: &str = r#"import std.console
@@ -19463,7 +19493,8 @@ fn memory_in_regions_has_its_places_too() {
 
 /// A dump keeps the start of a long value and a hash of the whole: the comparison
 /// of two names the one that changed only after that start, and not one that did
-/// not change. Of dumps from before the hashes it says that it cannot tell.
+/// not change. Of a value too deep to be written whole, and of dumps from before the
+/// hashes, it says that it cannot tell.
 #[test]
 fn two_dumps_tell_what_changed_past_the_start_of_a_value() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -19472,11 +19503,13 @@ fn two_dumps_tell_what_changed_past_the_start_of_a_value() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dump-long-apart");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let program = "import std.console\n\nfn main() {\n    var items = [0].repeat(3000)\n    \
-        var still = [1].repeat(3000)\n    var few = [0]\n    for round in 0..2 {\n        \
-        items[2900] = round\n        few[0] = round\n        console.println(\"{round}\")\n        \
-        _ = console.readLine()\n    }\n    still[0] = 2\n    console.println(\"{items} {still} {few}\")\n}\n";
-    std::fs::write(dir.join("apart.to"), program).unwrap();
+    let program = "fn main() {\n    var items = [0].repeat(3000)\n    \
+        var still = [1].repeat(3000)\n    var few = [0]\n    var deep = chained(0)\n    for round in 0..2 {\n        \
+        items[2900] = round\n        few[0] = round\n        deep = chained(round)\n        \
+        console.println(\"{round}\")\n        _ = console.readLine()\n    }\n    still[0] = 2\n    \
+        match deep {\n        Chain.End => console.println(\"end\")\n        \
+        Chain.Link(_, _) => console.println(\"{items} {still} {few}\")\n    }\n}\n";
+    std::fs::write(dir.join("apart.to"), format!("import std.console\n\n{CHAINED}\n{program}")).unwrap();
     let tondo = |args: &[&str]| {
         let output = common::command(env!("CARGO_BIN_EXE_tondo")).args(args).current_dir(&dir).output().unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -19509,7 +19542,9 @@ fn two_dumps_tell_what_changed_past_the_start_of_a_value() {
     };
     let named = |name: &str, past: bool, unknown: bool| (name.to_string(), past, unknown);
     let (told, words) = compared();
-    assert!(told.contains(&named("items", true, false)) && told.contains(&named("few", false, false)), "{told:?}");
+    for expected in [named("items", true, false), named("few", false, false), named("deep", false, true)] {
+        assert!(told.contains(&expected), "{expected:?}: {told:?}");
+    }
     assert!(!told.iter().any(|(name, ..)| name == "still"), "{told:?}");
     assert!(words.contains(": changed past the start that is shown of it, [0, 0, "), "{words}");
     // As a dump of before, with no hash.
@@ -19525,7 +19560,7 @@ fn two_dumps_tell_what_changed_past_the_start_of_a_value() {
     for expected in [named("items", false, true), named("still", false, true), named("few", false, false)] {
         assert!(told.contains(&expected), "{expected:?}: {told:?}");
     }
-    assert!(words.contains("may have changed past the start that the dumps keep"), "{words}");
+    assert!(words.contains("may have changed past what the dumps keep of them"), "{words}");
 }
 
 /// A program tells it is up before its `main` starts, as with its socket: a

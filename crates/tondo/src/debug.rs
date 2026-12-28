@@ -2000,7 +2000,8 @@ fn moment(here: Asking) -> Result<Value, String> {
 
 /// What changed from one moment to another: the bindings that took
 /// another value, came or went, frame by frame, with `past` where what is
-/// shown of both is the same and the rest is not; the tasks that started or
+/// shown of both is the same and the rest is not, and `unknown` where nobody
+/// can tell whether the rest is; the tasks that started or
 /// ended; and the objects by place, as many more or fewer.
 fn changes(before: &Value, after: &Value, from: u64, to: u64) -> Value {
     let empty = serde_json::Map::new();
@@ -2010,15 +2011,18 @@ fn changes(before: &Value, after: &Value, from: u64, to: u64) -> Value {
         let was = old.get(frame).and_then(Value::as_object);
         for (name, value) in now.as_object().unwrap_or(&empty) {
             let earlier = was.and_then(|w| w.get(name));
-            let shown = earlier != Some(value);
-            if shown || before["hashes"][frame][name] != after["hashes"][frame][name] {
-                let mut binding =
-                    serde_json::json!({ "frame": frame, "name": name, "before": earlier, "after": value });
-                if !shown {
-                    binding["past"] = true.into();
-                }
-                bindings.push(binding);
+            let [one, other] = [before, after].map(|moment| moment["hashes"][frame].get(name));
+            let beyond = match earlier != Some(value) {
+                true => None,
+                false if [one, other].into_iter().flatten().any(Value::is_null) => Some("unknown"),
+                false if one != other => Some("past"),
+                false => continue,
+            };
+            let mut binding = serde_json::json!({ "frame": frame, "name": name, "before": earlier, "after": value });
+            if let Some(beyond) = beyond {
+                binding[beyond] = true.into();
             }
+            bindings.push(binding);
         }
     }
     // Those that went, with their frames or not.
@@ -2062,6 +2066,9 @@ fn change_text(change: &Value) -> String {
     let shown = |value: &Value| value.as_str().unwrap_or("nothing").to_string();
     match change["past"] == true {
         true => past_text(change),
+        false if change["unknown"] == true => {
+            format!("may have changed past what is shown of it, {}", shown(&change["after"]))
+        }
         false => format!("{} → {}", shown(&change["before"]), shown(&change["after"])),
     }
 }
@@ -2274,7 +2281,7 @@ pub fn compared(first: &Path, second: &Path) -> Result<Value, String> {
             binding["read"] = (binding["name"].as_str().is_some_and(|name| read.iter().any(|r| r == name))).into();
         }
         after = Some(at);
-        let decided = differs.iter().filter(|binding| binding["read"] == true);
+        let decided = differs.iter().filter(|binding| binding["read"] == true && binding["unknown"] != true);
         for name in decided.filter_map(|binding| binding["name"].as_str()).take(FOLLOWED) {
             let (Some(there_a), Some(there_b)) =
                 (origins_at(first, tick_a, task, name), origins_at(second, tick_b, task, name))

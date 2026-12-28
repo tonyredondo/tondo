@@ -249,9 +249,11 @@ pub(super) fn no_part(root: &str, path: &str, text: &str) -> String {
 }
 
 /// Beside the value that `clipped` gives of a text, a hash of the whole where it is
-/// longer, for who compares it with another.
+/// longer, for who compares it with another. It is null where the text has not all
+/// of the value, as of one too deep: what changed there nobody can tell.
 pub(super) fn hashed(text: &str) -> String {
     match text.len() > SHOWN {
+        _ if !crate::shown::whole(text) => ",\"hash\":null".to_string(),
         true => format!(",\"hash\":\"{:016x}\"", hash_of(text)),
         false => String::new(),
     }

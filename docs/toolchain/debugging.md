@@ -656,8 +656,9 @@ which is a defect of Tondo's to report with the dump
 
 A dump keeps the first 4 KiB of each value, and a hash of the whole.
 `tondo dump diff` names a value that changed only after that start, and says
-that the change is not in what it shows. Of a dump from an older `tondo`,
-which has no hash, it says that the value may have changed.
+that the change is not in what it shows. Of a value too deep to be written
+whole, and of a dump from an older `tondo`, which has no hash, it says that
+the value may have changed.
 
 A field marked `@secret` shows as `<secret>` in dumps and in the debugger.
 

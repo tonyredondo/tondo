@@ -3206,7 +3206,7 @@ a running program, or of `command`, which it starts.",
         name: "dump_diff",
         description: "What changed from one dump of a program to a later one: its memory by where it was made, \
 its tasks, the bindings of the frames both have, and its counters. A binding with `past` changed after the start \
-that a dump keeps of a long value, and one with `unknown` may have.",
+that a dump keeps of a long value, and one with `unknown` may have, as one too deep to be written whole.",
         kind: Kind::Reads,
         params: &[("first", "string!", "The earlier dump."), ("second", "string!", "The later dump.")],
     },

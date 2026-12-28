@@ -1156,9 +1156,14 @@ export interface BindingChange {
   before: string | null;
   after: string | null;
   past?: boolean;
+  /** Nobody can tell whether the rest is the same, as of one too deep. */
+  unknown?: boolean;
 }
 
-function changeLine({ name, before, after, past }: BindingChange): string {
+function changeLine({ name, before, after, past, unknown }: BindingChange): string {
+  if (unknown) {
+    return `- \`${name}\` may have changed past what is shown of it, \`${after}\``;
+  }
   return past
     ? `- \`${name}\` changed past the start that is shown of it, \`${after}\``
     : `- \`${name}\`: \`${before ?? 'nothing'}\` → \`${after ?? 'nothing'}\``;
