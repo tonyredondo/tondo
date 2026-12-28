@@ -21246,7 +21246,7 @@ fn main() {
     // Deeper than the stack of the thread that answers, which goes on after them.
     has("nested: Nested = Nested { n: 20000, within: [Nested { n: 19999, ".into());
     has("named: Named = Named { n: 20000, within: [\"k\": Named { n: 19999, ".into());
-    has("`nested.within[0].n` is not a part of what is shown of `nested`, which goes on past it (`<more>`)".into());
+    has("`nested.within[0].n`: the value goes too deep for its parts to be read".into());
     has("Expr.Neg(Expr.Neg(Expr.Neg(Expr.Num(7))))".into());
     for changed in ["exprs[1900] =", "hundred = made(100, 2)", "thousands = made(3000, 2)"] {
         has(format!("on this line, at large.to:{} in main", line(changed)));

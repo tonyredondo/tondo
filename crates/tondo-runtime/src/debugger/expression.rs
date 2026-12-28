@@ -805,6 +805,8 @@ mod tests {
         assert!(evaluate("count && true").unwrap_err().contains("`and`"));
         assert!(evaluate("count == \"3\"").unwrap_err().contains("an Int and a String"));
         assert!(evaluate("items[5]").unwrap_err().contains("not a part"));
+        let past = super::super::bindings::no_part("a", ".b", "A { c: <more> }");
+        assert_eq!(past, "`a.b` is not a part of what is shown of `a`, which goes on past it (`<more>`)");
         assert!(evaluate("count +").is_err() && evaluate("(count").is_err() && evaluate("").is_err());
     }
 
@@ -824,7 +826,7 @@ mod tests {
         };
         let asked = move || {
             for text in deep(45) {
-                let said = evaluate(&text).map_or_else(|error| error, |value| value);
+                let said = evaluate(&text).unwrap_or_else(|error| error);
                 assert!(!said.contains("too deep") && !said.contains("too long"), "{said}");
             }
             for text in deep(2_000) {
