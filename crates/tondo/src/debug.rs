@@ -1034,6 +1034,11 @@ pub(crate) fn resumed(
     given(&stream, &format!("resume {shown} {}\n", std::process::id()), &fds).map_err(gone)?;
     let mut line = String::new();
     std::io::BufReader::new(&stream).read_line(&mut line).map_err(gone)?;
+    // One that ends as it is asked closes the connection, which some systems give
+    // as an error and others as an end with no word.
+    if !line.ends_with('\n') {
+        return Err(gone(std::io::Error::other("it ended before it answered")));
+    }
     let mut answer = line.split_whitespace();
     let pid: u32 =
         answer.next().and_then(|pid| pid.parse().ok()).ok_or(format!("the checkpoint {checkpoint} did not fork"))?;
@@ -3170,17 +3175,28 @@ mod tests {
     /// it answered, is told of as one that was not there.
     #[test]
     fn a_copy_that_ends_as_it_is_asked_is_gone() {
+        for took_the_word in [false, true] {
+            ends_as_it_is_asked(took_the_word);
+        }
+    }
+
+    fn ends_as_it_is_asked(took_the_word: bool) {
         use std::os::fd::AsRawFd;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(observe::directory()).unwrap();
         let checkpoint = std::process::id();
         let path = observe::directory().join(format!("{checkpoint}.checkpoint"));
         let _ = std::fs::remove_file(&path);
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        // It has the connection and ends with it, never taken.
+        // It has the connection and ends with it, never taken or with its word read.
         let ends = std::thread::spawn(move || {
             let mut reached = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
             // The cap of a hang.
-            unsafe { libc::poll(&mut reached, 1, 60_000) }
+            let reached = unsafe { libc::poll(&mut reached, 1, 60_000) };
+            if took_the_word && reached == 1 {
+                let (stream, _) = listener.accept().unwrap();
+                std::io::BufReader::new(&stream).read_line(&mut String::new()).unwrap();
+            }
+            reached
         });
         let why = resumed((5, checkpoint), u64::MAX, false, None).map(|_| ()).unwrap_err();
         assert_eq!(ends.join().unwrap(), 1);
