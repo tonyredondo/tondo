@@ -7878,6 +7878,45 @@ test aTimeoutWins {
     assert!(stdout.contains("again in that order"), "{stdout}");
 }
 
+/// A `select` that finds a value and one that comes before it are two orders,
+/// and both are tried, whichever is first: each of these tests holds in one of
+/// them alone. A `select` that took the value without telling what it looked at
+/// would come to the runner as one that nothing else touches.
+#[test]
+fn a_select_that_finds_a_value_is_a_step_of_an_order() {
+    let tests = "fn gives(out: Sender[Int]) {
+    out.send(1)
+}
+
+fn finds(): Bool {
+    let (out, input) = channel[Int](1)
+    let (_other, idle) = channel[Int](1)
+    let job = spawn gives(out)
+    let found = select {
+        let value = input.receive() => value.isSome()
+        let value = idle.receive() => value.isSome()
+        else => false
+    }
+    job.wait()
+    found
+}
+
+test itComesFirst {
+    assert(finds())
+}
+
+test itComesLater {
+    assert(not finds())
+}
+";
+    let dir = project("every-order-select", tests);
+    for test in ["itComesFirst", "itComesLater"] {
+        let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", test, "--schedules", "all"]);
+        assert_eq!(status, 1, "{test} held in every order that was tried: {stdout}{stderr}");
+        assert!(stdout.contains("again in that order"), "{stdout}{stderr}");
+    }
+}
+
 /// An order takes the same task, or the same arm of a `select`, a thousand
 /// times in a row at most while another can go, as a scheduler does: a
 /// `select` that keeps finding a closed channel ends when the other has

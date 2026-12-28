@@ -995,8 +995,13 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
         // the first in its order that has one is taken with that channel
         // alone locked, and the senders of the others do not wait for it. A
         // channel locked meanwhile, or a case of another kind, leaves the
-        // rest to the way below, as does a tool that watches.
-        if !super::attended() && !crate::race::on() && !crate::replay::on() {
+        // rest to the way below, as does a run that explores orders or that a
+        // tool watches, whose steps are told there. What else asks for
+        // attention is no reason for it, as another task that is cancelled:
+        // that this one goes on `stops` has said, and a value that is there is
+        // taken in either way.
+        let explores = super::attended() && exploring().is_some();
+        if !explores && !crate::race::on() && !crate::replay::on() {
             for &index in order.iter() {
                 let case = &mut cases[index];
                 if case.kind != RECEIVE {
@@ -1285,6 +1290,44 @@ mod tests {
             queue.remove(at[3]);
             assert_eq!(drained(&mut queue), [0, 2]);
             assert!(queue.first.is_null() && queue.last.is_null());
+        }
+    }
+
+    /// A value that waits is taken with its channel alone locked also while
+    /// something asks for attention, as another task that is cancelled does: the
+    /// other channel, locked here as by a sender in the middle of a send, is not
+    /// waited for. In a process of its own, as what asks is one count for all.
+    #[test]
+    fn a_waiting_value_is_taken_alone_while_another_task_is_asked() {
+        use super::*;
+        const PATH: &str = "tasks::channels::tests::a_waiting_value_is_taken_alone_while_another_task_is_asked";
+        if !crate::alone_in_process(PATH, |ended, out, errors| assert!(ended.success(), "{out}{errors}")) {
+            return;
+        }
+        let taken = || unsafe {
+            let made = || tondo_rt_channel_new(1, 1, 1, 1, None, None, std::ptr::null(), 0);
+            let (ready, locked) = (made(), made());
+            let (mut sent, mut first, mut second) = (7u8, 0u8, 0u8);
+            assert!(try_send(&mut *ready, &mut sent).is_some());
+            assert!(!(*locked).lock.swap(true, Ordering::Acquire));
+            let case = |channel: *mut ChannelObject, value: &mut u8| Case {
+                kind: RECEIVE,
+                found: 0,
+                handle: channel as *mut u8,
+                value,
+                nanos: 0,
+            };
+            let mut cases = [case(locked, &mut first), case(ready, &mut second)];
+            let won = select(&mut cases, true, std::ptr::null());
+            (won, cases[1].found, second)
+        };
+        crate::tasks::attend(true);
+        let (told, tells) = std::sync::mpsc::channel();
+        // Both orders of the two come within these turns.
+        std::thread::spawn(move || (0..64).for_each(|_| told.send(taken()).unwrap()));
+        for _ in 0..64 {
+            let taken = tells.recv_timeout(Duration::from_secs(60)).expect("it waited for the other channel's lock");
+            assert_eq!(taken, (1, 1, 7));
         }
     }
 

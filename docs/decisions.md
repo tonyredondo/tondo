@@ -24147,3 +24147,22 @@ with the same code that `Decode` has, and `validate.check` asks that.
   does 62 % more instructions, one function for each. `validate.check` of it does 1.7 %
   fewer, and of a record with a `Length` alone 35 % fewer, as a field no more makes the
   text of its value for the rules that it has not.
+
+- A `Number` with no `Ordered`, and a field that a program describes by hand, are judged
+  as `Float` as before: there is nothing to compare them by.
+
+## A `select` goes its short way beside a cancelled task
+
+A `select` that finds a value takes it with that channel alone locked, but it took the way that
+locks every channel of its cases whenever anything asked for the runtime's attention, as one
+cancelled task that is still there does for the whole program. A send and a `select` of two
+receives took some 1,010 instructions then, where they take 500 with nothing asked. Since
+2026-12-28 they take some 770: only a run that explores orders, looks for races, records or
+replays goes the long way, as the steps of the tasks are told there.
+
+- Nothing else that asks for attention needs it. `stops` has said before that this task goes on,
+  which holds in a cleanup too. A cancel that comes after that, or a deadline that passes, stops
+  neither way from taking a value that is there: it stops the task at its next check or wait.
+- The arms are drawn in the same order in both ways, and the first with a value is taken. The
+  short way passes over a channel that another task has locked at that moment, where the long
+  one waits for it, as it already did with nothing asked.

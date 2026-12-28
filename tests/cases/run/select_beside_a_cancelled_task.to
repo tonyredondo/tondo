@@ -1,0 +1,85 @@
+// While a cancelled task is still there, as one that waits in the time of its
+// own cleanup, the `select`s of the others go on as ever: of two channels that
+// both have a value each is taken about as often as the other, a value that
+// waits goes before an `else` and before a time, and a closed channel gives
+// none. The cancelled task itself takes in its cleanup what is there.
+import std.console
+import std.time
+
+fn stays(ready: Sender[Int], began: Sender[Int], hold: Receiver[Int], never: Receiver[Int]) {
+    let (own, kept) = channel[Int](1)
+    let (_other, idle) = channel[Int](1)
+    own.send(5)
+    defer {
+        let there = select {
+            let value = idle.receive() => value ?? 0
+            let value = kept.receive() => value ?? 0
+        }
+        began.send(there)
+        _ =
+            within time.hours(1) {
+                _ = hold.receive()
+            }
+    }
+    // Only now, with its cleanup registered, is it cancelled.
+    ready.send(0)
+    _ = never.receive()
+}
+
+fn main() {
+    let (began, begun) = channel[Int](1)
+    let (go, hold) = channel[Int](1)
+    let (_open, never) = channel[Int](1)
+    let job = spawn stays(began.copy(), began, hold, never)
+    _ = begun.receive()
+    let ending = spawn job.cancel()
+    console.println("in its cleanup it took {begun.receive() ?? 0}")
+
+    let (left, fromLeft) = channel[Int](1)
+    let (right, fromRight) = channel[Int](1)
+    var lefts = 0
+    left.send(0)
+    right.send(0)
+    for _ in 0..1000 {
+        select {
+            fromLeft.receive() => {
+                lefts += 1
+                left.send(0)
+            }
+            fromRight.receive() => right.send(0)
+        }
+    }
+    console.println("both arms: {lefts > 300 and lefts < 700}")
+
+    var found = 0
+    for _ in 0..100 {
+        let first = select {
+            fromLeft.receive() => 1
+            else => 0
+        }
+        let second = select {
+            fromRight.receive() => 1
+            time.sleep(time.hours(1)) => 0
+        }
+        found += first + second
+        left.send(0)
+        right.send(0)
+    }
+    console.println("found: {found}")
+
+    let (closing, closed) = channel[Int](1)
+    closing.close()
+    let (_quiet, idle) = channel[Int](1)
+    let nothing = select {
+        let value = closed.receive() => value.isNone()
+        let value = idle.receive() => value.isNone()
+    }
+    console.println("closed: {nothing}")
+    go.send(0)
+    ending.wait()
+}
+
+// expect-stdout: in its cleanup it took 5
+// expect-stdout: both arms: true
+// expect-stdout: found: 200
+// expect-stdout: closed: true
