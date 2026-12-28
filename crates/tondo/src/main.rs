@@ -28,13 +28,22 @@ fn main() -> ExitCode {
     tondo::parallel::deep(command)
 }
 
+/// `eprintln!` for what is said once the work is done, whose result does not wait on it:
+/// the terminal may be gone by then, as when its window was closed.
+macro_rules! tell {
+    ($($text:tt)*) => {{
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}\n", format_args!($($text)*)));
+    }};
+}
+
 fn command() -> ExitCode {
     // A panic of `tondo` itself says so, and what to give whoever looks at it.
     let panicked = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         panicked(info);
         let arguments: Vec<String> = std::env::args().skip(1).collect();
-        eprintln!(
+        // Another panic here, as where nothing can be written, would abort.
+        tell!(
             "tondo: this is a bug of tondo {}, not of your program: `tondo {}` failed here, and \
              RUST_BACKTRACE=1 shows how it got there",
             driver::VERSION,
@@ -3497,7 +3506,9 @@ fn record_run(
         .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
     // Ctrl-C and Ctrl-\ are the program's to handle; the recording ends with
     // it, and with SIGTERM or SIGHUP of `tondo`, which reach the program too.
-    for signal in [libc::SIGINT, libc::SIGQUIT] {
+    // An error output whose reader has gone, as `head`, leaves the status and
+    // the report as they are.
+    for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGPIPE] {
         unsafe { libc::signal(signal, libc::SIG_IGN) };
     }
     pass_endings_on(&child);
@@ -3509,12 +3520,12 @@ fn record_run(
     use tondo::debug::Kept;
     let shown = dir.display();
     match last.map_or(Kept::Whole, |_| tondo::debug::end_held(dir, status.success())) {
-        Kept::Copies => eprintln!(
+        Kept::Copies => tell!(
             "tondo: the end of the run is held in {shown} for {}, on this machine: `tondo debug --replay {shown}` runs it again",
             hold.map_or("an hour".to_string(), |(_, text)| text)
         ),
-        Kept::Whole => eprintln!("tondo: the run is recorded in {shown}: `tondo debug --replay {shown}` runs it again"),
-        Kept::Nothing => eprintln!("tondo: the run went well, and nothing of its end is kept"),
+        Kept::Whole => tell!("tondo: the run is recorded in {shown}: `tondo debug --replay {shown}` runs it again"),
+        Kept::Nothing => tell!("tondo: the run went well, and nothing of its end is kept"),
     }
     // What it can tell lasts longer than the copies: on disk, for CI.
     // It replays all that was recorded, which is long for a run that took no
@@ -3522,14 +3533,14 @@ fn record_run(
     if let (Some(last), false) = (last, status.success()) {
         let repeated = tondo::debug::to_repeat(dir, total);
         if repeated > std::time::Duration::from_millis(last.saturating_mul(2)).max(std::time::Duration::from_secs(10)) {
-            eprintln!(
+            tell!(
                 "tondo: no report of the end of the run, as what is kept of it took {} s of processor, more than twice what --last says: `tondo debug --replay {shown}` runs it again",
                 repeated.as_secs()
             );
         } else {
             match tondo::debug::write_report(dir) {
-                Ok(report) => eprintln!("tondo: what the end of the run held is in {}", report.display()),
-                Err(message) => eprintln!("tondo: no report of the end of the run: {message}"),
+                Ok(report) => tell!("tondo: what the end of the run held is in {}", report.display()),
+                Err(message) => tell!("tondo: no report of the end of the run: {message}"),
             }
         }
     }

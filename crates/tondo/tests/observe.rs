@@ -23292,3 +23292,29 @@ fn debug_adapter_takes_an_order_of_tasks() {
         let _ = child.wait();
     }
 }
+
+/// A recorded run ends with its program's status also where `tondo` can write nothing any
+/// more, as once its terminal is closed or the reader of a pipe has gone, and its recording
+/// is whole.
+#[test]
+fn a_recorded_run_ends_well_with_nobody_to_tell() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nobody-to-tell");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source =
+        "import std.console\nimport std.process\n\nfn main() {\n    console.println(\"ran\")\n    process.exit(7)\n}\n";
+    std::fs::write(dir.join("ends.to"), source).unwrap();
+    let mut deaf: Vec<(&str, Stdio)> = vec![("gone", std::io::pipe().unwrap().1.into())];
+    if cfg!(target_os = "linux") {
+        deaf.push(("full", std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap().into()));
+    }
+    for (calls, errors) in deaf {
+        let mut tondo = common::command(env!("CARGO_BIN_EXE_tondo"));
+        tondo.args(["run", "--record", calls, "ends.to"]).current_dir(&dir).stdin(Stdio::null());
+        let ended = common::ended(tondo.stdout(Stdio::piped()).stderr(errors).spawn().unwrap(), "a recorded run");
+        let printed = String::from_utf8_lossy(&ended.stdout);
+        assert_eq!((ended.status.code(), printed.as_ref()), (Some(7), "ran\n"), "{calls}");
+        let (told, replayed) = debugged(&dir, &["--replay", calls], "1", "continue\n");
+        assert_eq!(replayed, ["ran"], "{calls}: {told:?}");
+    }
+}
