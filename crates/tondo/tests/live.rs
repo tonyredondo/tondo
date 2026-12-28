@@ -168,15 +168,20 @@ impl Running {
     }
 }
 
-/// Reloads the program, and what the reload said. A reload gives a task 2 s to
-/// come to a statement, which one of a busy machine does not always do, and says
-/// to reload again: that is no answer of the reload under test.
+/// Whether a reload found a task that did not come to a statement in the 2 s it has,
+/// which one of a busy machine does not always do, and says to reload again: that is no
+/// answer of the reload under test.
+fn busy(said: &str) -> bool {
+    said.contains("did not stop at a statement for the reload: reload again")
+}
+
+/// Reloads the program, and what the reload said, once its tasks were not `busy`.
 fn reload(dir: &Path, pid: &str) -> (bool, String) {
     common::until("the program's tasks at a statement", || {
         let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
         let output = command.args(["reload", pid]).current_dir(dir).output().unwrap();
         let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
-        let busy = text.contains("did not stop at a statement for the reload: reload again");
+        let busy = busy(&text);
         // One that a signal ends says nothing.
         let text = if text.is_empty() { format!("`tondo reload` said nothing: {}", output.status) } else { text };
         (!busy).then_some((output.status.success(), text))
@@ -3645,13 +3650,20 @@ fn passes_as_a_patch_goes_in(what: &str) {
         }
         let line = PASSES.lines().position(|line| line == "    more").unwrap() + 1;
         let mut debugger = Running::start(&dir, &["debug", "--json", &pid]);
-        writeln!(debugger.input, "break passes.to:{line} if rare(n)").unwrap();
-        debugger.input.flush().unwrap();
+        let mut asks = || {
+            writeln!(debugger.input, "break passes.to:{line} if rare(n)").unwrap();
+            debugger.input.flush().unwrap();
+        };
+        asks();
         if what == "condition" {
             release();
         }
         let answer = common::until("the answer to `break`", || {
             let line = debugger.lines.recv_timeout(BUILDING).unwrap();
+            if busy(&line) {
+                asks();
+                return None;
+            }
             (line.contains("\"compiled\"") || line.contains("the condition: ")).then_some(line)
         });
         assert_eq!(answer.contains("may not fit"), what == "refused", "{answer}");
