@@ -14006,7 +14006,7 @@ fn a_busy_programs_trace_goes_in_pieces() {
     std::fs::create_dir_all(&dir).unwrap();
     let starts = "import std.time\n\nfn one(n: Int): Int {\n    n + 1\n}\n\nfn main() {\n    \
         let start = time.now()\n    var sum = 0\n    \
-        for start.elapsed() < time.seconds(60) {\n        let made = spawn one(sum)\n        \
+        for start.elapsed() < time.seconds(600) {\n        let made = spawn one(sum)\n        \
         sum = made.wait() % 1000\n    }\n}\n";
     std::fs::write(dir.join("starts.to"), starts).unwrap();
     let built = common::command(env!("CARGO_BIN_EXE_tondo"))
