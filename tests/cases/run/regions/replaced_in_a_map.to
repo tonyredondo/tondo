@@ -1,0 +1,32 @@
+// What `insert` gives back, the value that a map had at the key, is of the
+// map's region when the map is: a queue in that region may count it as often
+// as it holds it, and nobody lets go of it. The check of who owns each value
+// took it for one of the heap, and refused this program.
+import std.console
+
+fn long(n: Int): String {
+    "a text that is long enough to lie on the heap whatever happens, {n}"
+}
+
+fn made(n: Int): Map[String, Map[String, String]] {
+    ["a": ["a": long(n), "b": long(n + 1)], "b": ["a": long(n + 2)]]
+}
+
+fn queued[T](first: T, second: T): Deque[T] {
+    var all = Deque[T]()
+    all.push(first)
+    all.push(second)
+    all
+}
+
+fn main() {
+    var held = made(1)
+    let was = held.insert("a", ["c": long(4)]) ?? ["c": long(5)]
+    var both = queued(was, was)
+    let last = both.pop() ?? ["c": long(6)]
+    console.println("{last.length()} {both.length()} {held.length()}")
+    console.println("{last["b"] ?? "none"}")
+}
+
+// expect-stdout: 2 1 2
+// expect-stdout: a text that is long enough to lie on the heap whatever happens, 2

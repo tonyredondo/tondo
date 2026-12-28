@@ -1882,7 +1882,8 @@ impl Walk<'_> {
                     true => self.unique_of_a_region(&mut state, &loc, id, true)?,
                     false => self.unique(&mut state, &loc, id)?,
                 };
-                if state.ids[&id].sure {
+                taken_of_a_region = state.ids[&id].sure;
+                if taken_of_a_region {
                     let kept = given.iter().enumerate().filter(|(index, _)| kept.contains(index));
                     kept.map(|(_, node)| node).try_for_each(|node| self.uncounted(&state, id, node))?;
                     // What a map had at the key is let go of.
@@ -1907,7 +1908,8 @@ impl Walk<'_> {
             _ => return Err(Stop::Unknown(Why::Changed)),
         }
         // The region a change is given is for the room of the collection. What it
-        // takes out of one of a region is nobody's to count, as what is read.
+        // takes out of one of a region, as what a map had at a key, is nobody's
+        // to count, as what is read.
         let node = match self.types.needs_drop(ty) {
             true => {
                 let info = self.info(ty, 1, Vec::new(), taken_of_a_region);

@@ -24429,8 +24429,9 @@ wrong in another way.
   that a collection of a region is given with its count, a copy made there of a shared one
   of the heap, and a slice of one written there, as each counts elements that nobody lets
   go of. What the frame stores there with no count is the frame's still, so no change may
-  let go of it, and it is known by its place until a change moves the elements.
-  The region of the caller is the same. The region that a call is given is
+  let go of it, and it is known by its place until a change moves the elements. What a
+  change gives back, as a `pop` or an `insert` over what a map had, is of the region like
+  what is read there. The region of the caller is the same. The region that a call is given is
   for what it returns, not for the copy of what it is lent.
 - **What is refused by mistake and what passes by mistake are held in one file**,
   `owns/tests/places.rs`: the shapes of the random programs that were refused, the bodies
