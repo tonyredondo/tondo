@@ -375,12 +375,18 @@ fn watch(status: i32, own: Option<&'static graces::Word>, from: Instant) {
     // now, but it is of a `within` that one of them was in.
     let (from, before) = (from + held, std::mem::take(&mut held));
     // With no task left the main thread ends the program, which waits for
-    // whoever reads its output. A library has no such thread.
-    let done = || CLEANED.load(Ordering::SeqCst) || (MAIN_DONE.load(Ordering::SeqCst) && live_tasks() == 0);
-    wait_until(&mut held, PACE, || cleaned_by(from).max(graces::last() + before), done);
-    if done() {
-        // A thread of C may start another task yet: the main thread counts for it.
-        WATCHED.store(false, Ordering::SeqCst);
+    // whoever reads its output, and says so first. A look that finds none does not
+    // say it: a thread of C may call the program next, and the main thread wait for
+    // that task too, with nobody else to count.
+    let cleaned = || CLEANED.load(Ordering::SeqCst);
+    wait_until(&mut held, PACE, || cleaned_by(from).max(graces::last() + before), cleaned);
+    // Past the time a task that is there ends the program. With none the main thread
+    // is about to say so, or delivers the output of one that ended before a signal. A
+    // library has no such thread.
+    while !cleaned() && MAIN_DONE.load(Ordering::SeqCst) && live_tasks() == 0 {
+        std::thread::sleep(PACE);
+    }
+    if cleaned() {
         return;
     }
     let ending = ENDING.load(Ordering::SeqCst);

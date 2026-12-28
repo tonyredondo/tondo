@@ -115,14 +115,20 @@ pub fn until_showing<T>(what: &str, mut check: impl FnMut() -> Option<T>, shown:
 /// The output of `child` once it ends, which a thread of its own waits for;
 /// the cap only bounds a hang, which it ends.
 pub fn ended(child: std::process::Child, what: &str) -> std::process::Output {
+    ended_in(CAP, child, what)
+}
+
+/// `ended`, for a hang that `cap` tells soon, as of a program that ends itself in
+/// seconds.
+pub fn ended_in(cap: Duration, child: std::process::Child, what: &str) -> std::process::Output {
     let pid = child.id();
     let (done, output) = std::sync::mpsc::channel();
     std::thread::spawn(move || done.send(child.wait_with_output()));
-    match output.recv_timeout(CAP) {
+    match output.recv_timeout(cap) {
         Ok(output) => output.unwrap(),
         Err(_) => {
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-            panic!("{what} never ended in {} s", CAP.as_secs())
+            panic!("{what} never ended in {} s", cap.as_secs())
         }
     }
 }

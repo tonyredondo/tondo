@@ -2696,6 +2696,70 @@ fn every_end_by_the_time_of_the_cleanups_says_who_was_left() {
     std::thread::scope(|scope| (0..10).for_each(|number| _ = scope.spawn(move || ends(number))));
 }
 
+/// Threads of C that start one another, each from the call that it makes to the
+/// program, one in forty of which stays.
+const CALLED_ON: &str = r#"import std.ffi
+import std.time
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn rand(): ffi.CInt
+
+extern fn sleep(seconds: ffi.CUInt): ffi.CUInt
+
+extern fn usleep(micros: ffi.CUInt): ffi.CInt
+
+fn starts() {
+    unsafe {
+        let thread = ffi.allocate[UInt64]()
+        _ = pthread_create(thread, none, link, none)
+    }
+}
+
+fn link(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    _ = unsafe { usleep(500u32) }
+    if unsafe { rand() } % 40 == 0 {
+        _ = unsafe { sleep(3600u32) }
+    }
+    starts()
+    argument
+}
+
+fn main() {
+    starts()
+    time.sleep(time.milliseconds(1))
+    panic("the first")
+}
+"#;
+
+/// A program ends as the time of its cleanups runs out though threads of C go on
+/// calling it: a call that comes as no task was left, and that stays, is counted too.
+#[test]
+fn a_call_of_c_that_stays_holds_no_end() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-called-on");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("called.to"), CALLED_ON).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "called.to", "--output", "called"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let ends = |workers: &str| {
+        let mut command = common::command(dir.join("called"));
+        command.env("TONDO_WORKERS", workers).env("TONDO_DUMP", "off");
+        command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        let cap = std::time::Duration::from_secs(120);
+        let run = common::ended_in(cap, command.spawn().unwrap(), "a program that C calls");
+        assert_eq!(run.status.code(), Some(101), "{}", String::from_utf8_lossy(&run.stderr));
+    };
+    std::thread::scope(|scope| (0..16).for_each(|run| _ = scope.spawn(move || ends(["1", "4"][run % 2]))));
+}
+
 /// A hold of the end holds its tasks from before the file it leaves is there, which
 /// a busy disk makes late: here a FIFO, which opens for whoever reads it.
 #[test]
