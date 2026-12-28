@@ -1,0 +1,389 @@
+//! Where each value is after a statement: in a region, on the heap or in the
+//! program's data. The check has been wrong here in both ways, and what mended
+//! one brought the other: it refused programs made at random that were right,
+//! and then let pass bodies that lose a value or let go of one twice. So both
+//! are here, for each change of the check to run over: `right_…`, the shapes
+//! of those programs, and `wrong_…`, those bodies. The programs themselves are
+//! in `tests/cases/run/regions/stored_once_grown.to`. `passes_…` are wrong too
+//! and not refused yet (docs/pending.md).
+//!
+//! In the names of the bodies `@R` is a statement given the function's region,
+//! `v` an array of texts that the caller lends and `t` a text of its.
+
+use super::*;
+
+/// A value that a call makes.
+fn made(place: Local) -> Statement {
+    set(at(place), Rvalue::Call(Callee::Fn(FnId(9)), vec![]))
+}
+
+fn change(change: Mutation, of: Local, to: Local, given: Vec<Operand>) -> Statement {
+    let counted = vec![false; given.len()];
+    set(at(to), Rvalue::Mutate(change, at(of), given, counted, Span::default()))
+}
+
+fn push(l: &Names, of: Local) -> Statement {
+    change(Mutation::Push, of, l.n, vec![Operand::local(l.text)])
+}
+
+fn slice(l: &Names, of: Local, from: Local) -> Statement {
+    set(at(l.n), Rvalue::AssignSlice(at(of), [None, None, None], Operand::local(from), Span::default()))
+}
+
+fn number(value: i128) -> Operand {
+    Operand::Const(Const::Int(value, Ty::INT))
+}
+
+fn data(l: &Names) -> Statement {
+    set(at(l.array), Rvalue::Array(vec![Operand::Const(Const::Str("a".into()))], vec![false]))
+}
+
+/// What the check says of the statements, the ones at `region` given it, in a
+/// function that owns no parameter.
+fn at_regions(region: &'static [(u32, u32)], stmts: impl Fn(&Names) -> Vec<Statement>) -> Result<(), String> {
+    said_with(Given { region, ..Given::default() }, |l| vec![block(stmts(l), end())])
+}
+
+/// With `values` taken, to be another name of the array.
+fn at_regions_of(region: &'static [(u32, u32)], stmts: impl Fn(&Names) -> Vec<Statement>) -> Result<(), String> {
+    let given = Given { takes: [false, true, false, false], region, ..Given::default() };
+    said_with(given, |l| vec![block(stmts(l), end())])
+}
+
+/// An empty array is the program's data until what goes in it makes it one of
+/// the region that the change is given, and it is of it still once something is
+/// taken out. It leaves with nobody to let go of it, and may not leave the
+/// function; one that grows on the heap is the other way around.
+#[test]
+fn right_an_array_that_grows_in_a_region_is_of_it() {
+    for taken_out in [false, true] {
+        let body = |end: fn(&Names) -> (Vec<Statement>, Terminator)| {
+            move |l: &Names| {
+                let empty = set(at(l.array), Rvalue::ArrayOp(ArrayOp::New, vec![], Span::default()));
+                let mut stmts = vec![made(l.text), empty, push(l, l.array)];
+                if taken_out {
+                    stmts.extend([change(Mutation::Pop, l.array, l.maybe, vec![]), release(at(l.maybe))]);
+                }
+                let (last, terminator) = end(l);
+                stmts.extend(last);
+                vec![block(stmts, terminator)]
+            }
+        };
+        let kept = body(|_| (vec![], end()));
+        let let_go = body(|l| (vec![release(at(l.array))], end()));
+        let leaves = body(|l| (vec![], Terminator::Return(Operand::local(l.array))));
+        let region = Given { region: &[(0, 0), (0, 2)], ..Given::default() };
+        assert_eq!(said_with(region, kept), Ok(()), "{taken_out}");
+        assert_eq!(said_with(region, let_go), Ok(()), "{taken_out}");
+        told(said_with(region, leaves), "whose region ends here");
+        told(said_with(Given::default(), kept), "returns still holding");
+        right(NONE, let_go);
+        right(NONE, leaves);
+    }
+}
+
+/// What is taken out of an array of a region is nobody's to let go of, as what is
+/// read of one is not; what is taken out of one of the heap is.
+#[test]
+fn right_what_is_taken_out_of_an_array_of_a_region_is_not_counted() {
+    let body = |let_go: bool| {
+        move |l: &Names| {
+            let mut stmts = vec![made(l.array), change(Mutation::Pop, l.array, l.maybe, vec![])];
+            stmts.extend(let_go.then(|| release(at(l.maybe))));
+            stmts.push(release(at(l.array)));
+            stmts
+        }
+    };
+    assert_eq!(at_regions(&[(0, 0)], body(false)), Ok(()));
+    assert_eq!(at_regions(&[(0, 0)], body(true)), Ok(()));
+    told(at_regions(&[], body(false)), "returns still holding");
+    assert_eq!(at_regions(&[], body(true)), Ok(()));
+}
+
+/// The copy that a write makes of an array of a region is where the write is
+/// given, and on the heap where it is given none: what is stored in it is lost
+/// in a region, and only there.
+#[test]
+fn right_the_copy_of_an_array_of_a_region_is_where_its_write_is_given() {
+    let body = |l: &Names| {
+        let shared = vec![
+            made(l.array),
+            release(at(l.values)),
+            copy(at(l.values), at(l.array)),
+            retain(at(l.values)),
+            copy(at(l.text), at(l.p).field(1)),
+            retain(at(l.text)),
+        ];
+        let stored = put(at(l.values).in_bounds(l.i), l.text, l.was).to_vec();
+        let last = vec![release(at(l.values)), release(at(l.array))];
+        [shared, stored, last].concat()
+    };
+    assert_eq!(at_regions_of(&[(0, 0)], body), Ok(()));
+    told(at_regions_of(&[(0, 0), (0, 7)], body), "still holding");
+    assert_eq!(at_regions_of(&[], body), Ok(()));
+}
+
+/// A collection that is emptied is so in place, or becomes the program's empty
+/// one when something else has it: neither is the frame's to let go of where it
+/// was a region's. What goes in it next is where that change puts it.
+#[test]
+fn right_a_collection_of_a_region_that_is_emptied_is_not_copied() {
+    for emptied in [Mutation::Clear, Mutation::Empty] {
+        let body = |shared: bool, pushed: bool, let_go: bool| {
+            move |l: &Names| {
+                let nothing = || unknown(l, l.b);
+                let mut stmts = vec![made(l.array), release(at(l.values))];
+                stmts.push(if shared { copy(at(l.values), at(l.array)) } else { nothing() });
+                stmts.push(change(emptied, l.array, l.n, vec![]));
+                stmts.extend(if pushed { [made(l.text), push(l, l.array)] } else { [nothing(), nothing()] });
+                stmts.extend(let_go.then(|| release(at(l.array))));
+                stmts
+            }
+        };
+        let grown: &[_] = &[(0, 0), (0, 4), (0, 5)];
+        for (shared, let_go) in [(false, false), (false, true), (true, false), (true, true)] {
+            let said = at_regions_of(&[(0, 0)], body(shared, false, let_go));
+            assert_eq!(said, Ok(()), "{emptied:?} {shared} {let_go}");
+            assert_eq!(at_regions_of(grown, body(shared, true, let_go)), Ok(()), "{emptied:?} {shared} {let_go}");
+        }
+        // The one of the heap that grows after it is, and one that was there.
+        told(at_regions_of(&[(0, 0)], body(true, true, false)), "still holding");
+        assert_eq!(at_regions_of(&[(0, 0)], body(true, true, true)), Ok(()));
+        told(at_regions_of(&[], body(false, false, false)), "still holding");
+        assert_eq!(at_regions_of(&[], body(false, false, true)), Ok(()));
+    }
+    // `x = []` after `x` was given away.
+    let given_away = |l: &Names| {
+        let emptied = change(Mutation::Empty, l.array, l.n, vec![]);
+        vec![made(l.array), Statement::Moved(at(l.array)), emptied, made(l.text), push(l, l.array)]
+    };
+    assert_eq!(at_regions(&[(0, 0), (0, 3), (0, 4)], given_away), Ok(()));
+    told(at_regions(&[(0, 0)], given_away), "still holding");
+}
+
+/// One whose slice is written, as `sort()` does, is where it was, and its copy,
+/// when something else has it, where the statement is given.
+#[test]
+fn right_an_array_of_a_region_whose_slice_is_written_is_of_it() {
+    let body = |shared: bool, let_go: bool| {
+        move |l: &Names| {
+            let mut stmts = vec![made(l.array), release(at(l.values))];
+            stmts.push(if shared { copy(at(l.values), at(l.array)) } else { unknown(l, l.b) });
+            stmts.push(slice(l, l.array, l.array));
+            stmts.extend(let_go.then(|| release(at(l.array))));
+            stmts
+        }
+    };
+    for let_go in [false, true] {
+        assert_eq!(at_regions_of(&[(0, 0)], body(false, let_go)), Ok(()));
+        assert_eq!(at_regions_of(&[(0, 0), (0, 3)], body(true, let_go)), Ok(()));
+    }
+    told(at_regions_of(&[(0, 0)], body(true, false)), "still holding");
+    assert_eq!(at_regions_of(&[(0, 0)], body(true, true)), Ok(()));
+    told(at_regions_of(&[], body(false, false)), "still holding");
+    assert_eq!(at_regions_of(&[], body(false, true)), Ok(()));
+}
+
+/// What the program's data holds is of the data: a write into an array of it
+/// copies the array, and lets go of nothing that was there.
+#[test]
+fn right_what_an_array_of_the_data_holds_is_of_the_data() {
+    let body = |of_the_heap: bool| {
+        move |l: &Names| {
+            let first = vec![
+                set(at(l.array), Rvalue::ArrayOp(ArrayOp::New, vec![], Span::default())),
+                copy(at(l.text), at(l.p).field(1)),
+            ];
+            let mut stmts = [first, put(at(l.array).in_bounds(l.i), l.text, l.was).to_vec()].concat();
+            if of_the_heap {
+                stmts.insert(2, retain(at(l.text)));
+                stmts.push(release(at(l.array)));
+            }
+            stmts
+        }
+    };
+    assert_eq!(at_regions(&[(0, 3)], body(false)), Ok(()));
+    assert_eq!(at_regions(&[], body(true)), Ok(()));
+    told(at_regions(&[], body(false)), "held once too often");
+}
+
+/// The region that a call is given is for what it returns: the copy of a shared
+/// array of a region, made to lend an element of it to the call, is of the heap.
+#[test]
+fn right_the_region_of_a_call_is_not_for_what_it_is_lent() {
+    let body = |let_go: bool| {
+        move |l: &Names| {
+            let mut operands = vec![number(0); 9];
+            operands[3] = Operand::Copy(at(l.others).in_bounds(l.i));
+            let mut stmts = vec![
+                made(l.others),
+                copy(at(l.parts), at(l.others)),
+                set(at(l.n), Rvalue::Call(Callee::Fn(FnId(0)), operands)),
+            ];
+            stmts.extend(let_go.then(|| release(at(l.others))));
+            vec![block(stmts, end())]
+        }
+    };
+    let given = Given { lent: true, region: &[(0, 0)], called: &[(0, 2)], ..Given::default() };
+    assert_eq!(said_with(given, body(true)), Ok(()));
+    told(said_with(given, body(false)), "still holding");
+}
+
+/// The region that a caller gives lets go of nothing either: what is read of an
+/// array made in it is of it, and may be put in another of the same with no
+/// count, and leave with it.
+#[test]
+fn right_what_the_region_of_a_caller_holds_is_not_counted() {
+    let body = |l: &Names| {
+        let empty = set(at(l.array), Rvalue::ArrayOp(ArrayOp::New, vec![], Span::default()));
+        let read = copy(at(l.text), at(l.values).in_bounds(l.i));
+        let stmts = vec![release(at(l.values)), made(l.values), empty, read, push(l, l.array)];
+        vec![block(stmts, Terminator::Return(Operand::local(l.array)))]
+    };
+    let given = Given { takes: [false, true, false, false], ..Given::default() };
+    assert_eq!(said_with(Given { by_caller: &[(0, 1), (0, 4)], ..given }, body), Ok(()));
+    told(said_with(Given { by_caller: &[(0, 4)], ..given }, body), "gives");
+}
+
+/// An array of a region that grows with no region given goes on the heap, and
+/// stays where there was room: it is let go of once, and may not leave. The
+/// compiler writes it so where another change keeps the array out of a region.
+#[test]
+fn wrong_an_array_of_a_region_that_grows_on_the_heap() {
+    let both: &[_] = &[(0, 0), (0, 1)];
+    let grown: [fn(&Names) -> Statement; 3] = [
+        |l| push(l, l.array),
+        |l| change(Mutation::InsertAt, l.array, l.n, vec![number(0), Operand::local(l.text)]),
+        |l| change(Mutation::Reserve, l.array, l.n, vec![number(40)]),
+    ];
+    for grown in grown {
+        let released = |times: usize| {
+            move |l: &Names| {
+                let mut stmts = vec![made(l.array), made(l.text), grown(l)];
+                stmts.resize(3 + times, release(at(l.array)));
+                stmts
+            }
+        };
+        told(at_regions(both, released(0)), "still holding");
+        assert_eq!(at_regions(both, released(1)), Ok(()));
+        told(at_regions(both, released(2)), "lets go twice");
+        let returned = |l: &Names| {
+            vec![block(vec![made(l.array), made(l.text), grown(l)], Terminator::Return(Operand::local(l.array)))]
+        };
+        told(said_with(Given { region: both, ..Given::default() }, returned), "whose region ends here");
+        // Given one it is right with no release.
+        assert_eq!(at_regions(&[(0, 0), (0, 1), (0, 2)], released(0)), Ok(()));
+    }
+    // What the frame put there with no count of its own the heap lets go of.
+    let stored = |l: &Names| {
+        let first = vec![made(l.array), copy(at(l.text), at(l.p).field(1))];
+        let last = vec![change(Mutation::Reserve, l.array, l.n, vec![number(40)]), release(at(l.array))];
+        [first, put(at(l.array).in_bounds(l.i), l.text, l.was).to_vec(), last].concat()
+    };
+    told(at_regions(&[(0, 0)], stored), "lets go of what the frame holds");
+}
+
+/// The copy that a write makes in a region of a shared array of the heap counts
+/// each element, and the region lets go of none.
+#[test]
+fn wrong_a_copy_in_a_region_of_what_the_heap_counts() {
+    let why = "for a copy in a region";
+    for releases in 0..3 {
+        let popped = |l: &Names| {
+            let mut stmts = vec![retain(at(l.values)), change(Mutation::Pop, l.values, l.maybe, vec![])];
+            stmts.resize(2 + releases, release(at(l.maybe)));
+            stmts
+        };
+        told(at_regions(&[(0, 1)], popped), why);
+    }
+    let shared = |l: &Names| vec![retain(at(l.values)), made(l.text)];
+    told(at_regions(&[(0, 1), (0, 2)], |l| [shared(l), vec![push(l, l.values)]].concat()), why);
+    let stored = |l: &Names| [shared(l), put(at(l.values).in_bounds(l.i), l.text, l.was).to_vec()].concat();
+    told(at_regions(&[(0, 1), (0, 3)], stored), why);
+    told(at_regions(&[(0, 1)], |l| vec![retain(at(l.values)), slice(l, l.values, l.values)]), why);
+}
+
+/// What is given to an array of a region with a count is lost, and what comes out
+/// of one again is let go of by who still has it.
+#[test]
+fn wrong_a_count_given_to_an_array_of_a_region() {
+    let given = |l: &Names| set(at(l.array), Rvalue::Array(vec![Operand::Copy(at(l.p).field(1))], vec![true]));
+    for releases in 0..3 {
+        let popped = |l: &Names| {
+            let mut stmts = vec![given(l), change(Mutation::Pop, l.array, l.maybe, vec![])];
+            stmts.resize(2 + releases, release(at(l.maybe)));
+            stmts
+        };
+        told(at_regions(&[(0, 0)], popped), "gives a count of");
+    }
+    told(at_regions(&[(0, 0), (0, 2)], |l| vec![made(l.array), made(l.text), push(l, l.array)]), "gives a count of");
+    // Stored with no count, the frame's own, it comes out as nobody's.
+    let stored = |l: &Names| {
+        let first = vec![made(l.array), copy(at(l.text), at(l.p).field(1))];
+        let popped = vec![change(Mutation::Pop, l.array, l.maybe, vec![]), release(at(l.maybe))];
+        [first, put(at(l.array).in_bounds(l.i), l.text, l.was).to_vec(), popped].concat()
+    };
+    told(at_regions(&[(0, 0)], stored), "what has a count");
+}
+
+/// A slice that is written counts each element of what it is given, which a
+/// region that has the array lets go of no more; what the array itself holds is
+/// let go of as it is counted.
+#[test]
+fn wrong_a_slice_of_what_is_counted_written_in_a_region() {
+    let why = "lets go of nothing";
+    let written = |l: &Names| vec![made(l.array), slice(l, l.array, l.values)];
+    told(at_regions(&[(0, 0)], written), why);
+    told(at_regions(&[(0, 0), (0, 1)], written), why);
+    told(at_regions(&[(0, 1)], |l| vec![data(l), slice(l, l.array, l.values)]), why);
+    assert_eq!(at_regions(&[(0, 0)], |l| vec![made(l.array), slice(l, l.array, l.array)]), Ok(()));
+    let on_the_heap = |l: &Names| [written(l), vec![release(at(l.array))]].concat();
+    assert_eq!(at_regions(&[], on_the_heap), Ok(()));
+}
+
+/// What is read out of an array of a region, or taken out of it, and leaves.
+#[test]
+fn passes_what_comes_out_of_an_array_of_a_region_and_leaves() {
+    let given = Given { region: &[(0, 0)], ..Given::default() };
+    let read = |l: &Names| {
+        let stmts = vec![made(l.array), copy(at(l.text), at(l.array).in_bounds(l.i))];
+        vec![block(stmts, Terminator::Return(Operand::local(l.text)))]
+    };
+    let popped = |l: &Names| {
+        let stmts = vec![made(l.array), change(Mutation::Pop, l.array, l.maybe, vec![])];
+        vec![block(stmts, Terminator::Return(Operand::local(l.maybe)))]
+    };
+    assert_eq!(said_with(given, read), Ok(()));
+    assert_eq!(said_with(given, popped), Ok(()));
+}
+
+/// An array of the heap that its change moves into a region: a copy, if it was
+/// shared, that then leaves, and what it held with a count.
+#[test]
+fn passes_an_array_of_the_heap_that_goes_in_a_region() {
+    let copied = |l: &Names| {
+        let popped = change(Mutation::Pop, l.values, l.maybe, vec![]);
+        vec![block(vec![popped, release(at(l.maybe))], Terminator::Return(Operand::local(l.values)))]
+    };
+    let taken = Given { takes: [false, true, false, false], region: &[(0, 0)], ..Given::default() };
+    assert_eq!(said_with(taken, copied), Ok(()));
+    let grown = |l: &Names| vec![made(l.array), made(l.text), push(l, l.array), release(at(l.array))];
+    assert_eq!(at_regions(&[(0, 2)], grown), Ok(()));
+}
+
+/// The index is a loan of a number that is written between the two reads.
+#[test]
+fn passes_a_lent_number_that_is_an_index() {
+    let (body, types) = super::made();
+    let mut body = body.clone();
+    let [_, values, _, _, _, _, i, ..] = body.params[..] else { panic!("nine parameters") };
+    let index = Local(body.locals.len() as u32);
+    body.locals.extend([Ty::INT; 2]);
+    body.names.extend([None, None]);
+    let element = || Place { local: values, path: vec![Proj::Index(index, Span::default())] };
+    let read = || set(at(Local(index.0 + 1)), Rvalue::Length(Operand::Copy(element())));
+    let written = set(at(i), Rvalue::Use(number(1)));
+    body.blocks = vec![block(vec![Statement::Lend(index, at(i)), read(), written, read()], end())];
+    let asked = before::asked(&body, types, &signatures(std::slice::from_ref(&body)));
+    assert!(asked.contains(&((0, 4), before::bounds_of(&element(), 0))));
+}

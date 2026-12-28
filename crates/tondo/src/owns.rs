@@ -81,7 +81,8 @@ struct Info {
     /// Whether it lives in a region that ends with the function, and whether
     /// something in it does.
     region: bool,
-    /// Whether it was surely made there, and so lets go of nothing it holds.
+    /// Whether it was surely made in a region, that one or one its caller gave,
+    /// and so lets go of nothing it holds.
     sure: bool,
     holds: bool,
     /// Whether it was met inside another value, and not made by a statement.
@@ -505,7 +506,7 @@ impl Walk<'_> {
         let loose = count > 0 && self.in_region.contains(&self.at);
         let id = state.new_id();
         let region = loose && self.own_region.contains(&self.at);
-        state.ids.insert(id, Info { region, sure: region, ..self.info(ty, count, homes, loose) });
+        state.ids.insert(id, Info { region, sure: loose, ..self.info(ty, count, homes, loose) });
         Node::Object(id)
     }
 
@@ -631,6 +632,30 @@ impl Walk<'_> {
         state.env.iter().chain(held).flat_map(objects).filter(|&other| other == id).count() <= 1
     }
 
+    /// Whether something a collection holds has a count, as far as is known.
+    /// One of a region holds what is of a region, or of what outlives it, but
+    /// for what the frame put there.
+    fn counts(&self, state: &State, id: Id) -> bool {
+        let info = &state.ids[&id];
+        let known = || {
+            let contents = state.contents.get(&id);
+            let nodes =
+                contents.into_iter().flat_map(|held| held.whole.iter().chain(held.elements.iter().map(|e| &e.1)));
+            nodes.flat_map(objects).any(|held| state.ids.get(&held).is_some_and(|info| !info.loose))
+        };
+        self.elements(info.ty).is_some_and(|counted| counted) && (!info.loose || known())
+    }
+
+    /// Whether the elements of a collection have something to let go of, and
+    /// none of what is no collection.
+    fn elements(&self, ty: Ty) -> Option<bool> {
+        match self.types.kind(self.types.repr(ty)) {
+            TyKind::Array(of) | TyKind::Deque(of) | TyKind::Set(of) => Some(self.types.needs_drop(*of)),
+            TyKind::Map(key, value) => Some(self.types.needs_drop(*key) || self.types.needs_drop(*value)),
+            _ => None,
+        }
+    }
+
     /// Before a write into a collection at a place: a shared one is copied.
     fn unique(&self, state: &mut State, loc: &Loc, id: Id) -> Go<Id> {
         let info = state.ids[&id].clone();
@@ -661,12 +686,19 @@ impl Walk<'_> {
         };
         // The copy goes in the region that the write is given, or else on the
         // heap, wherever the other is. A call writes what it is lent, and its
-        // region is for what it returns.
-        let regional = self.in_region.contains(&self.at) && !self.called_in.contains(&self.at);
+        // region is for what it returns, and a box is always of the heap.
+        let given = self.in_region.contains(&self.at) && !self.called_in.contains(&self.at);
+        let regional = given && self.elements(info.ty).is_some();
         let own = regional && self.own_region.contains(&self.at);
+        if regional && self.counts(state, id) {
+            let copied = self.tell(state, id);
+            return Err(Stop::Refused(format!(
+                "counts what is in {copied} for a copy in a region, which lets go of nothing"
+            )));
+        }
         // One that was emptied may be there still, in the room it had.
         let region = own || info.data && info.region;
-        let mine = Info { region, sure: own, holds: info.holds, ..self.info(info.ty, count, homes, regional) };
+        let mine = Info { region, sure: regional, holds: info.holds, ..self.info(info.ty, count, homes, regional) };
         state.ids.insert(new, mine);
         if let Some(contents) = state.contents.get(&id).cloned() {
             for node in contents.whole.iter().chain(contents.elements.iter().map(|(_, node)| node)) {
@@ -1147,6 +1179,9 @@ impl Walk<'_> {
                 }
                 for (index, operand) in operands.iter().enumerate() {
                     let node = self.give(&mut state, operand, counted.get(index) == Some(&true))?;
+                    if state.ids[&holder].sure {
+                        self.uncounted(&state, holder, &node)?;
+                    }
                     self.keep(&mut state, holder, &node);
                 }
                 made
@@ -1263,18 +1298,29 @@ impl Walk<'_> {
                 self.object(&mut state, Info { data: true, ..self.info(ty, 1, Vec::new(), true) })
             }
             Rvalue::AssignSlice(target, bounds, from, _) => {
-                for operand in bounds.iter().flatten().chain([from]) {
+                for operand in bounds.iter().flatten() {
                     self.borrow(&mut state, operand)?;
                 }
+                let source = self.borrow(&mut state, from)?;
                 self.borrow(&mut state, &Operand::Copy(target.clone()))?;
                 let loc = self.resolve(&mut state, target, true)?;
                 if state.get(&loc) == Node::Static {
                     let data = self.object(&mut state, Info { data: true, ..self.info(loc.ty, 1, Vec::new(), true) });
                     state.set(&loc, data);
                 }
-                match state.get(&loc) {
+                let (before, counted) =
+                    (state.get(&loc), objects(&source).into_iter().find(|&id| self.counts(&state, id)));
+                match before {
                     Node::Object(id) => self.changed(&mut state, target, &loc, id, false).map(|_| ())?,
                     _ => self.rewritten(&mut state, target)?,
+                }
+                // Each element is counted for the array it is written into.
+                let regional = objects(&state.get(&loc)).into_iter().find(|id| state.ids[id].sure);
+                if let (Some(into), Some(from)) = (regional, counted.filter(|_| source != before)) {
+                    let (from, into) = (self.tell(&state, from), self.tell(&state, into));
+                    return Err(Stop::Refused(format!(
+                        "counts what is in {from} for {into}, whose region lets go of nothing"
+                    )));
                 }
                 state.plain()
             }
@@ -1423,6 +1469,18 @@ impl Walk<'_> {
     }
 
     /// What an element put in a value is held by it.
+    /// What a collection of a region is given with a count is lost: the region
+    /// lets go of nothing that was in it.
+    fn uncounted(&self, state: &State, holder: Id, node: &Node) -> Go<()> {
+        match objects(node).into_iter().find(|id| !state.ids[id].loose) {
+            Some(id) => {
+                let (given, holder) = (self.tell(state, id), self.tell(state, holder));
+                Err(Stop::Refused(format!("gives a count of {given} to {holder}, whose region lets go of nothing")))
+            }
+            None => Ok(()),
+        }
+    }
+
     fn keep(&self, state: &mut State, holder: Id, node: &Node) {
         self.held_in(state, holder, node);
         for id in objects(node) {
@@ -1489,6 +1547,21 @@ impl Walk<'_> {
         Ok(sure)
     }
 
+    /// One of a region that grows where its change is given none: it goes on the
+    /// heap, or stays where there was room. So it is the frame's to let go of,
+    /// which does nothing to one of a region, and may leave only as that may. On
+    /// the heap it lets go of what it holds too.
+    fn grown(&self, state: &mut State, place: &Place, loc: &Loc, id: Id, region: bool) -> Go<Id> {
+        if self.counts(state, id) {
+            let grown = self.tell(state, id);
+            return Err(Stop::Refused(format!("grows {grown} on the heap, which lets go of what the frame holds")));
+        }
+        self.rewritten(state, place)?;
+        let Node::Object(id) = state.get(loc) else { return Err(Stop::Unknown(Why::Changed)) };
+        state.ids.get_mut(&id).unwrap().region |= region;
+        Ok(id)
+    }
+
     fn mutated(&self, mut state: State, place: &Place, ty: Ty, rvalue: &Rvalue) -> Go<Vec<State>> {
         let Rvalue::Mutate(mutation, target, operands, counted, _) = rvalue else {
             return Err(Stop::Unknown(Why::Changed));
@@ -1515,9 +1588,25 @@ impl Walk<'_> {
         }
         let mut of_a_region = false;
         match state.get(&loc) {
-            Node::Object(id) if removes => of_a_region = self.changed(&mut state, target, &loc, id, empties)?,
+            Node::Object(id) if removes => {
+                let counted = state.ids[&id].loose && self.counts(&state, id);
+                of_a_region = self.changed(&mut state, target, &loc, id, empties)?;
+                if of_a_region && counted && self.types.needs_drop(ty) {
+                    let from = self.tell(&state, id);
+                    return Err(Stop::Refused(format!("takes out of {from} what has a count, and may be the frame's")));
+                }
+            }
             Node::Object(id) => {
                 let id = self.unique(&mut state, &loc, id)?;
+                let Info { region, sure, .. } = state.ids[&id];
+                let id = match sure && !self.in_region.contains(&self.at) {
+                    true => self.grown(&mut state, target, &loc, id, region)?,
+                    false => id,
+                };
+                if state.ids[&id].sure {
+                    let kept = given.iter().enumerate().filter(|(index, _)| kept.contains(index));
+                    kept.map(|(_, node)| node).try_for_each(|node| self.uncounted(&state, id, node))?;
+                }
                 if let Some(contents) = state.contents.get_mut(&id) {
                     *contents = Contents { whole: contents.whole.take(), ..Contents::default() };
                 }
