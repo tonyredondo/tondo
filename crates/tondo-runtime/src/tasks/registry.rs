@@ -219,8 +219,9 @@ pub(crate) fn live_tasks() -> usize {
 }
 
 /// The numbers of every task alive now, the calls of C and those that serve the
-/// standard library too.
-pub(crate) fn every_id() -> std::collections::HashSet<u64> {
+/// standard library too. In a set with no hash, whose keys are a thread-local's: the
+/// program's end takes them beside calls that may switch a task.
+pub(crate) fn every_id() -> std::collections::BTreeSet<u64> {
     tasks().iter().map(|&task| unsafe { (*(task as *mut Task)).id }).collect()
 }
 
