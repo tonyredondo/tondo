@@ -516,7 +516,10 @@ fn apply(bytes: &[u8], conditions: &[&str], stays: bool) -> Result<String, Strin
     let staged = match stage(&kept, &held) {
         Ok(staged) => staged,
         Err((why, object)) => {
-            for (slot, address) in before {
+            // A task that went on meanwhile may be in a function that the patch
+            // changed, which calls the ones that it added: those stay. No other
+            // patch takes their slots, as `USED` counts them.
+            for (slot, address) in before.into_iter().filter(|&(_, address)| address != 0) {
                 slot_at(slot).store(address, Ordering::Release);
             }
             if let Some(before) = contexts {
@@ -814,6 +817,7 @@ pub(crate) fn barrier() -> bool {
 pub(crate) fn park(site: i64) {
     let wait = super::tasks::Wait::new();
     WAITING.lock().unwrap_or_else(|e| e.into_inner()).push((super::tasks::current_id(), site, wait.clone()));
+    super::tasks::stalls::note_now("parked");
     if BARRIER.load(Ordering::Acquire) {
         wait.block_fully();
     } else {

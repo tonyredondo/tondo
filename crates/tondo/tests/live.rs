@@ -3507,6 +3507,98 @@ fn passes_as_a_patch_goes_in(what: &str) {
     program.stop();
 }
 
+const ENTERS: &str = r#"import std.console
+
+type Kept = { count: Int }
+
+fn one(n: Int): Int {
+    let more = n + 1
+    more
+}
+
+fn eats(sender: Sender[Int]): Int {
+    sender.close()
+    0
+}
+
+fn main() {
+    let kept = Ref(Kept { count: 300 })
+    for {
+        let (sender, _receiver) = channel[Int](1)
+        let got = one(eats(sender) + (Int.parse(console.readLine() ?? "0") ?? 0))
+        console.println("got {got}")
+        if got == 1 {
+            break
+        }
+    }
+    console.println("{kept.value.count}")
+}
+"#;
+
+/// A task whose wait ends as a patch converts what values hold may enter a function
+/// that the patch changed. The patch refused then, as one does not convert, the task
+/// goes on there, and calls the functions that the patch added, which stay: held
+/// before the first conversion (`stalls::Point::Convert`), it called address 0. Nor
+/// does it call what a later patch adds in their place.
+#[test]
+fn a_task_in_the_code_of_a_refused_patch_goes_on() {
+    std::thread::scope(|all| {
+        for later in [false, true] {
+            all.spawn(move || enters_what_is_refused(later));
+        }
+    });
+}
+
+fn enters_what_is_refused(later: bool) {
+    let dir = dir(&format!("live_enters_refused_{later}"));
+    let file = dir.join("enters.to");
+    std::fs::write(&file, ENTERS).unwrap();
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let environment = [
+        ("TONDO_CHECK_SCHEDULER", "1"),
+        ("TONDO_RT_STALLS_HOLD", "convert 1"),
+        ("TONDO_RT_STALLS_NOTE", notes.to_str().unwrap()),
+        ("TONDO_WORKERS", "2"),
+    ];
+    let mut program = Running::with(&dir, &["run", "enters.to", "--live"], &environment);
+    assert_eq!(program.answer("1"), "got 2");
+    let pid = program.pid();
+    let text = ENTERS.replace("let more = n + 1", "let more = next(n, read())");
+    let text = text.replace("{ count: Int }", "{ count: UInt8 }").replace("{ count: 300 }", "{ count: 3 }");
+    let added = "fn read(): Int {\n    Int.parse(console.readLine() ?? \"0\") ?? 0\n}\n\nfn next(n: Int, by: Int): Int {\n    n + by * 10\n}\n\n";
+    save(&file, &text.replace("fn main()", &format!("{added}fn main()")));
+    let held = notes.join("convert");
+    let (done, said) = std::thread::scope(|both| {
+        let reloads = both.spawn(|| reload(&dir, &pid));
+        common::until("the hold, or the reload's end", || (held.exists() || reloads.is_finished()).then_some(()));
+        assert!(held.exists(), "the reload ended with no hold: {}", reloads.join().unwrap().1);
+        writeln!(program.input, "5").unwrap();
+        program.input.flush().unwrap();
+        // It stands in the new `one`, at the first statement, until the patch is over.
+        common::until("the task in the new code", || notes.join("parked").exists().then_some(()));
+        std::fs::remove_file(&held).unwrap();
+        reloads.join().unwrap()
+    });
+    assert!(!done && said.contains("may not fit in a `UInt8`"), "{said}");
+    if later {
+        let other = |n| {
+            format!(
+                "fn other{n}(left: String, right: String): Int {{\n    if left == right {{ 1 }} else {{ 0 }}\n}}\n\n"
+            )
+        };
+        let others: String = (1..=8).map(other).collect();
+        let calls: Vec<String> = (1..=8).map(|n| format!("other{n}(\"a\", \"b\")")).collect();
+        let text = ENTERS.replace("sender.close()\n    0", &format!("sender.close()\n    {}", calls.join(" + ")));
+        save(&file, &text.replace("fn main()", &format!("{others}fn main()")));
+        let (done, said) = reload(&dir, &pid);
+        assert!(done && said.contains("8 added"), "{said}");
+    }
+    assert_eq!(program.answer("2"), "got 25", "{later}");
+    assert_eq!(program.answer("7"), "got 8", "{later}");
+    program.stop();
+}
+
 const GROWS: &str = r#"import std.console
 
 type State = { count: Int }

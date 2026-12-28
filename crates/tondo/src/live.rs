@@ -249,11 +249,13 @@ pub(crate) fn line_hash(line: &str) -> u64 {
 }
 
 /// What a patch builds on: the types whose identity the running program
-/// holds, and the number of its debugger's sites.
+/// holds, the number of its debugger's sites, and that of the slots it ever set:
+/// those of a patch it refused too, whose code a task may still be in.
 #[derive(Clone)]
 pub struct Base {
     pub data: Vec<String>,
     pub sites: u32,
+    pub used: u32,
     pub code: HashMap<String, u64>,
 }
 
@@ -1518,6 +1520,7 @@ fn patch(
         patch: Some(Base {
             data: data.clone(),
             sites: live["sites"].as_u64().unwrap_or(0) as u32,
+            used: live["used"].as_u64().unwrap_or(0) as u32,
             code: known.clone(),
         }),
         holds: HashMap::new(),

@@ -56,7 +56,8 @@
 //! `draining-last` as its first or last drain first waits for the pool's
 //! jobs, and `drained-first` or `drained-last` as that drain returns, with
 //! none left (`io::drain`). So does the end of a program that waits for a dump
-//! or for an answer to a tool: `end-waits` (`diagnostics::Writing`).
+//! or for an answer to a tool: `end-waits` (`diagnostics::Writing`). So does a task
+//! that stops at a statement for a reload: `parked` (`live::park`).
 
 use super::*;
 use std::cell::Cell;

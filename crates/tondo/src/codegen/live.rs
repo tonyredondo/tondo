@@ -114,7 +114,8 @@ impl LiveCodegen {
         if build.capacity == 0 {
             build.capacity = crate::live::capacity(bodies.len());
         }
-        let mut next = build.slots.values().max().map_or(0, |&slot| slot + 1);
+        let used = build.patch.as_ref().map_or(0, |base| base.used);
+        let mut next = build.slots.values().max().map_or(0, |&slot| slot + 1).max(used);
         let mut seen: HashMap<String, u32> = HashMap::new();
         let (mut slot_of, mut identities) = (Vec::new(), Vec::new());
         // A closure is its function's n-th of so many: an edit that adds
