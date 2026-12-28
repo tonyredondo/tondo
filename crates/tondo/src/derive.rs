@@ -232,6 +232,37 @@ fn meant<'t>(
 struct Names<'a> {
     modules: &'a [ModuleSource],
     places: Places<'a>,
+    /// The implementations of `Encode` and `Decode` that it writes.
+    written: &'a [Impl<'a>],
+}
+
+/// An `impl` of a trait, by its name, that a file of a module writes.
+struct Impl<'a> {
+    of: &'static str,
+    module: usize,
+    file: &'a ast::Module,
+    decl: &'a ast::ImplDecl,
+    generics: Vec<String>,
+}
+
+/// The implementations of these traits of `std.serialization` that the
+/// program writes.
+fn impls<'a>(modules: &'a [ModuleSource], traits: &[&'static str]) -> Vec<Impl<'a>> {
+    let mut found = Vec::new();
+    for (module, source) in modules.iter().enumerate().filter(|_| !traits.is_empty()) {
+        let seen = Seen::new(source);
+        for (file, decl) in source.files.iter().flat_map(|(file, _)| file.items.iter().map(move |item| (file, item))) {
+            let ast::Item::Impl(decl) = decl else { continue };
+            let ast::TypeKind::Path { segments, .. } = &decl.trait_ref.kind else { continue };
+            let named = seen.whole(file, segments);
+            let of = traits
+                .iter()
+                .find(|of| named.as_deref().and_then(|n| n.strip_prefix("std.serialization.")) == Some(of));
+            let generics = decl.generics.iter().map(|g| g.name.name.clone()).collect();
+            found.extend(of.map(|of| Impl { of, module, file, decl, generics }));
+        }
+    }
+    found
 }
 
 /// A type as a file writes it, whose names are those of the file and the type
@@ -285,6 +316,85 @@ impl<'a> Names<'a> {
         let (file, alias) =
             self.modules[module].files.iter().find_map(|(file, _)| named(file).map(|alias| (file, alias)))?;
         args.is_empty().then_some((alias, Typed { ty: &alias.target, module, file, generics: &[] }))
+    }
+
+    /// Whether an `impl` for `target` may be for `given` too, whose names are
+    /// those of where it is: a type parameter of the `impl` takes any type,
+    /// or one that `bounded` allows where it has a bound. Each pair is `asked`
+    /// once, as an alias that comes back to itself has no end.
+    fn covers(
+        &self,
+        own: &Impl<'a>,
+        (target, given): (Typed<'a>, Typed<'a>),
+        bounded: &dyn Fn(Typed<'a>) -> bool,
+        asked: &std::cell::RefCell<Vec<[*const ast::TypeExpr; 2]>>,
+    ) -> bool {
+        let pair = [std::ptr::from_ref(target.ty), std::ptr::from_ref(given.ty)];
+        if asked.borrow().contains(&pair) {
+            return true;
+        }
+        asked.borrow_mut().push(pair);
+        // A bound is asked of the type as it is written: what asks it knows
+        // the aliases it has been through, for one that comes back to itself.
+        let written = given;
+        let (target, given) = (self.meant(target), self.meant(given));
+        let parameter = |of: Typed<'a>| of.single().filter(|name| of.generics.iter().any(|g| g == name));
+        if let Some(name) = parameter(target) {
+            let free = own.decl.generics.iter().any(|g| g.name.name == name && g.bounds.is_empty());
+            return free || bounded(written);
+        }
+        let one = |of: &'a ast::TypeExpr, ty: &'a ast::TypeExpr| {
+            self.covers(own, (Typed { ty: of, ..target }, Typed { ty, ..given }), bounded, asked)
+        };
+        let each = |targets: &'a [ast::TypeExpr], types: &'a [ast::TypeExpr]| {
+            targets.len() == types.len() && targets.iter().zip(types).all(|(of, ty)| one(of, ty))
+        };
+        if let (Some(target), Some(given)) = (target.optional(), given.optional()) {
+            return self.covers(own, (target, given), bounded, asked);
+        }
+        match (&target.ty.kind, &given.ty.kind) {
+            (ast::TypeKind::Path { args: targets, .. }, ast::TypeKind::Path { args, .. }) => {
+                parameter(given).is_none() && self.named(target) == self.named(given) && each(targets, args)
+            }
+            (ast::TypeKind::Tuple(targets), ast::TypeKind::Tuple(types)) => each(targets, types),
+            (ast::TypeKind::Result { ok: of, err: target }, ast::TypeKind::Result { ok, err }) => {
+                one(target, err) && of.as_ref().zip(ok.as_ref()).is_none_or(|(of, ok)| one(of, ok))
+            }
+            // The checker knows whether two of these are one.
+            (ast::TypeKind::Union(_), ast::TypeKind::Union(_))
+            | (ast::TypeKind::Fn { .. }, ast::TypeKind::Fn { .. }) => true,
+            _ => false,
+        }
+    }
+
+    /// The module and the name of a type that is no alias: no module for one
+    /// that every file names, where `Int64` is `Int` and `Float64`, `Float`.
+    fn named(&self, ty: Typed<'a>) -> Option<(Vec<String>, String)> {
+        let ast::TypeKind::Path { segments, .. } = &ty.ty.kind else { return None };
+        let own = |file: &ast::Module, name: &str| {
+            file.items.iter().any(|item| match item {
+                ast::Item::Type(t) => t.name.name == name,
+                ast::Item::Enum(e) => e.name.name == name,
+                _ => false,
+            })
+        };
+        match &segments[..] {
+            [name] => {
+                let module = &self.modules[ty.module];
+                if module.files.iter().any(|(file, _)| own(file, &name.name)) {
+                    return Some((module.path.clone(), name.name.clone()));
+                }
+                let number = crate::types::IntTy::from_name(&name.name).map(|int| format!("{int:?}"));
+                let float = || if name.name == "Float64" { "Float".to_string() } else { name.name.clone() };
+                Some((Vec::new(), number.unwrap_or_else(float)))
+            }
+            [module, name] => {
+                let (path, target) = self.import(ty.module, ty.file, &module.name)?;
+                let whole = || path.iter().map(|part| part.to_string()).collect();
+                Some((target.map_or_else(whole, |target| self.modules[target].path.clone()), name.name.clone()))
+            }
+            _ => None,
+        }
     }
 
     /// What a written type is, through its aliases: the one that what looks at
@@ -457,7 +567,9 @@ fn derive_kind(
             }
         }
     }
-    let names = Names { modules, places: Places::new(modules, packages) };
+    let traits: &[&str] = if kind == Kind::Serialization { &["Encode", "Decode"] } else { &[] };
+    let written = impls(modules, traits);
+    let names = Names { modules, places: Places::new(modules, packages), written: &written };
     let find = |module: usize, name: &str| declared.iter().position(|d| d.module == module && d.name == name);
     // Which types qualify: all their parts do, computed as a greatest fixed
     // point so that recursive types qualify.
@@ -839,6 +951,41 @@ impl<'a> Context<'a> {
         self.allowed_in(ty, declared, &[])
     }
 
+    /// Whether a type that `module` declares has the implementations with the
+    /// arguments it is written with. The program's own are for what they
+    /// say, whatever its parts are; the compiler writes the rest by these.
+    fn has(
+        &self,
+        ty: &'a ast::TypeExpr,
+        module: usize,
+        name: &str,
+        declared: &dyn Fn(usize, &str) -> bool,
+        through: &[crate::source::Span],
+    ) -> bool {
+        let ast::TypeKind::Path { args, .. } = &ty.kind else { return false };
+        let derived = || declared(module, name) && args.iter().all(|ty| self.allowed_in(ty, declared, through));
+        let bounded = |given: Typed<'a>| {
+            let context = Context { module: given.module, file: given.file, generics: given.generics, ..*self };
+            context.allowed_in(given.ty, declared, through)
+        };
+        let own =
+            |of: &str| {
+                let mut own = (self.names.written.iter())
+                    .filter(|own| own.of == of && own.module == module)
+                    .map(|own| (own, Typed { ty: &own.decl.target, module, file: own.file, generics: &own.generics }))
+                    .filter(|(_, target)| self.names.meant(*target).single() == Some(name))
+                    .peekable();
+                own.peek()?;
+                Some(own.any(|(own, target)| {
+                    self.names.covers(own, (target, self.typed(ty)), &bounded, &Default::default())
+                }))
+            };
+        match self.kind {
+            Kind::Serialization => ["Encode", "Decode"].into_iter().all(|of| own(of).unwrap_or_else(derived)),
+            Kind::Reflect => derived(),
+        }
+    }
+
     /// The same of a type found within the aliases `through`. One that comes
     /// back to these has no end, and no implementation: the checker refuses
     /// it (`E1106`).
@@ -876,7 +1023,7 @@ impl<'a> Context<'a> {
                         false
                     }
                     ([name], args) if let Some(builtin) = self.kind.builtin(name, args) => builtin && each(args),
-                    ([name], args) => declared(self.module, name) && each(args),
+                    ([name], _) => self.has(ty, self.module, name, declared, through),
                     ([module, name], args) => {
                         let Some((path, target)) = self.names.import(self.module, self.file, module) else {
                             return false;
@@ -888,7 +1035,7 @@ impl<'a> Context<'a> {
                             let holds = *standard == "model" && each(args);
                             return (args.is_empty() || opaque || holds) && self.kind.standard(standard, name);
                         }
-                        target.is_some_and(|target| declared(target, name)) && each(args)
+                        target.is_some_and(|target| self.has(ty, target, name, declared, through))
                     }
                     _ => false,
                 }

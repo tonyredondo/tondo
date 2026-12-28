@@ -1,0 +1,165 @@
+// A type that writes its own `Encode` and `Decode` has them, whatever its
+// parts are, and a generic one has them for the types it says: the compiler
+// writes those of a record by that, and none for one with a part that has none.
+import std.console
+import std.json
+import std.messagepack
+import std.serialization
+import std.yaml
+
+/// A set has neither.
+pub type Odd = {
+    items: Set[Int]
+}
+
+impl serialization.Encode for Odd {
+    fn encode[S: serialization.Sink](self, out: S) {
+        self.items.values().collect().sorted().encode(out)
+    }
+}
+
+impl serialization.Decode for Odd {
+    fn decode[S: serialization.Source](
+        input: S,
+        first: serialization.Event,
+    ): Odd ! serialization.Error {
+        let items: Array[Int] = serialization.Decode.decode(input, first)?
+        Odd { items: items.toSet() }
+    }
+}
+
+pub type Box[T] = {
+    value: T
+}
+
+alias Whole = Int
+
+impl serialization.Encode for Box[Whole] {
+    fn encode[S: serialization.Sink](self, out: S) {
+        self.value.encode(out)
+    }
+}
+
+impl serialization.Decode for Box[Whole] {
+    fn decode[S: serialization.Source](
+        input: S,
+        first: serialization.Event,
+    ): Box[Int] ! serialization.Error {
+        Box { value: serialization.Decode.decode(input, first)? }
+    }
+}
+
+/// `Float` is `Float64`, and `Int64`, `Int`.
+impl serialization.Encode for Box[Float64] {
+    fn encode[S: serialization.Sink](self, out: S) {
+        out.text("float")
+    }
+}
+
+impl serialization.Decode for Box[Float64] {
+    fn decode[S: serialization.Source](
+        _input: S,
+        _first: serialization.Event,
+    ): Box[Float64] ! serialization.Error {
+        Box { value: 0.0 }
+    }
+}
+
+impl serialization.Encode for Box[Map[Int64, Int ! String]] {
+    fn encode[S: serialization.Sink](self, out: S) {
+        out.text("map")
+    }
+}
+
+impl serialization.Decode for Box[Map[Int64, Int ! String]] {
+    fn decode[S: serialization.Source](
+        _input: S,
+        _first: serialization.Event,
+    ): Box[Map[Int64, Int ! String]] ! serialization.Error {
+        Box { value: [:] }
+    }
+}
+
+pub type Numbers = {
+    float: Box[Float]
+    map: Box[Map[Int, Int64 ! String]]
+}
+
+pub type Page[T] = {
+    items: Array[T]
+}
+
+pub type Holder = {
+    odd: Odd
+    many: Array[Odd]
+    box: Box[Int]
+    maybe: Box[Whole]?
+    given: Odd?
+    page: Page[Odd]
+}
+
+/// Neither has them, and nothing asks for them.
+pub type Other = {
+    box: Box[String]
+}
+
+pub type Any[T] = {
+    box: Box[T]
+}
+
+fn main() {
+    let odd = Odd { items: [2, 1].toSet() }
+    console.println("{json.encode(odd)} {json.encode(some(odd))} {json.encode([odd])}")
+    console.println("{json.encode(Box { value: 1 })} {json.encode(Page { items: [odd] })}")
+    console.println(
+        "{json.encode(Numbers { float: Box { value: 1.5 }, map: Box { value: [1: ok(2)] } })}",
+    )
+    let holder = Holder {
+        odd
+        many: [odd]
+        box: Box { value: 3 }
+        maybe: none
+        given: odd
+        page: Page { items: [odd] }
+    }
+    console.println("{json.encode(holder)}")
+    console.println("{yaml.encode(holder)}")
+    let read: Holder ! json.JsonError = json.decode(
+        r"""{"odd": [4], "many": [[5], []], "box": 6, "maybe": 7, "page": {"items": [[8]]}}""",
+    )
+    match read {
+        ok(back) => {
+            console.println(
+                "{back.odd.items} {back.many} {back.box.value} {back.maybe} {back.given} {back.page}",
+            )
+        }
+        err(error) => console.println("{error}")
+    }
+    let sent: Holder ! messagepack.MessagePackError = messagepack.decode(messagepack.encode(holder))
+    console.println("{sent == ok(holder)}")
+    console.println("{Other { box: Box { value: "a" } }} {Any { box: Box { value: 1 } }}")
+}
+
+// expect-stdout: ok([1,2]) ok([1,2]) ok([[1,2]])
+// expect-stdout: ok(1) ok({"items":[[1,2]]})
+// expect-stdout: ok({"float":"float","map":"map"})
+// expect-stdout: ok({"odd":[1,2],"many":[[1,2]],"box":3,"maybe":null,"given":[1,2],"page":{"items":[[1,2]]}})
+// expect-stdout: odd:
+// expect-stdout:   - 1
+// expect-stdout:   - 2
+// expect-stdout: many:
+// expect-stdout:   - - 1
+// expect-stdout:     - 2
+// expect-stdout: box: 3
+// expect-stdout: maybe: null
+// expect-stdout: given:
+// expect-stdout:   - 1
+// expect-stdout:   - 2
+// expect-stdout: page:
+// expect-stdout:   items:
+// expect-stdout:     - - 1
+// expect-stdout:       - 2
+// expect-stdout:
+// expect-stdout: Set[4] [Odd { items: Set[5] }, Odd { items: Set[] }] 6 some(Box { value: 7 }) none Page { items: [Odd { items: Set[8] }] }
+// expect-stdout: true
+// expect-stdout: Other { box: Box { value: a } } Any { box: Box { value: 1 } }
