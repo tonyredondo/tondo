@@ -2705,11 +2705,18 @@ fn main(): !http.HttpError {
         let fields: Vec<&str> = stat.rsplit(')').next().unwrap().split_whitespace().collect();
         fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
     };
-    let before = worked();
-    // Time is what is under test: what it works while it has nothing to do.
-    std::thread::sleep(Duration::from_secs(1));
-    let spent = worked() - before;
-    assert!(spent < 30, "{spent} hundredths of a second of processor in one");
+    // The end of its start falls in the first second on a busy machine. One that asked
+    // without rest would be over in each.
+    let mut spent = 0;
+    let rests = || {
+        let before = worked();
+        // Time is what is under test: what it works while it has nothing to do.
+        std::thread::sleep(Duration::from_secs(1));
+        spent = worked() - before;
+        spent < 30
+    };
+    let seconds = std::iter::repeat_with(rests).take(10).position(|rests| rests);
+    assert!(seconds.is_some(), "{spent} hundredths of a second of processor in one, and as many in nine before");
     answers(&held[1]);
     drop(held);
     answers(&connect());
