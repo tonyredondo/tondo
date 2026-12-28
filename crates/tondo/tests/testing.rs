@@ -6820,6 +6820,89 @@ fn finds_the_commit_that_broke_a_test() {
     }
 }
 
+/// A signal that ends a bisection ends what runs in its worktree, a test or
+/// what `--bisect-with` builds, and then the worktree goes.
+#[test]
+fn a_signal_ends_a_bisection_and_what_it_runs() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bisect-signal");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (project, temporary) = (dir.join("project"), dir.join("tmp"));
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::create_dir_all(&temporary).unwrap();
+    std::fs::write(project.join("tondo.toml"), "[package]\nname = \"ended\"\nversion = \"0.1.0\"\n").unwrap();
+    let git = |args: &[&str]| {
+        let ran = common::command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{args:?}");
+        String::from_utf8_lossy(&ran.stdout).into_owned()
+    };
+    git(&["init", "--quiet"]);
+    for n in 0..2 {
+        std::fs::write(project.join("src/main.to"), format!("fn main() {{\n    _ = {n}\n}}\n")).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "--quiet", "-m", "step"]);
+    }
+    let good = git(&["rev-parse", "HEAD~1"]);
+    let there = dir.join("there");
+    // Each says who it is and waits for ever.
+    let waits = format!(
+        "import std.env\nimport std.fs\nimport std.time\n\ntest waits {{\n    fs.writeText(\"{}\", \"{{env.processId()}}\").expect(\"a file\")\n    time.sleep(time.hours(1))\n}}\n",
+        there.display()
+    );
+    std::fs::write(project.join("src/main_test.to"), waits).unwrap();
+    let builds = format!("echo $$ > '{0}.part' && mv '{0}.part' '{0}'; sleep 1000 & wait", there.display());
+    for with in [None, Some(&builds)] {
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            let _ = std::fs::remove_file(&there);
+            let errors = common::Errors::of("tondo test --bisect");
+            let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+            command.args(["test", "--bisect", good.trim(), "--filter", "waits"]).current_dir(&project);
+            command.args(with.iter().flat_map(|with| ["--bisect-with", with.as_str()]));
+            command.env("TMPDIR", &temporary).stdout(Stdio::null()).stderr(errors.file());
+            common::ends_by_signals(&mut command);
+            let mut child = command.spawn().unwrap();
+            let named = || std::fs::read_to_string(&there).ok()?.trim().parse::<i32>().ok();
+            let runs = common::until("what runs in the worktree", named);
+            // It has no terminal, where one that asked something would stop.
+            assert_ne!(unsafe { libc::getsid(runs) }, unsafe { libc::getsid(0) }, "{with:?}");
+            assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+            let status = child.wait().unwrap();
+            assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(signal), "{with:?}: {status}");
+            let left = std::fs::read_dir(&temporary).unwrap().map(|entry| entry.unwrap().path());
+            let left: Vec<PathBuf> = left.filter(|path| path.to_string_lossy().contains("tondo-work-")).collect();
+            assert!(left.is_empty(), "{with:?}, {signal}: {left:?}");
+            assert_eq!(git(&["worktree", "list"]).lines().count(), 1, "{with:?}, {signal}");
+            // Whoever adopts it may take a while to read how it ended.
+            let gone = || (unsafe { libc::kill(runs, 0) } == -1).then_some(());
+            common::until("the end of what it ran", gone);
+        }
+    }
+    // Under `nohup` the end of the terminal does not end it.
+    let _ = std::fs::remove_file(&there);
+    let (go, over) = (dir.join("go"), dir.join("over"));
+    assert!(common::command("mkfifo").arg(&go).status().unwrap().success());
+    let builds = format!(
+        "[ -e '{1}' ] && exit 1; echo $$ > '{0}.part' && mv '{0}.part' '{0}'; read _ < '{2}'; exit 1",
+        there.display(),
+        over.display(),
+        go.display()
+    );
+    let mut command = common::command("sh");
+    command.args(["-c", "trap '' HUP; exec \"$@\"", "sh", env!("CARGO_BIN_EXE_tondo")]);
+    command.args(["test", "--bisect", good.trim(), "--filter", "waits", "--bisect-with", &builds]);
+    command.current_dir(&project).env("TMPDIR", &temporary).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = command.spawn().unwrap();
+    common::until("the build", || there.is_file().then_some(()));
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGHUP) }, 0);
+    std::fs::write(&over, "").unwrap();
+    std::fs::write(&go, "go\n").unwrap();
+    assert!(child.wait().unwrap().code().is_some(), "a hangup that it ignores ended it");
+}
+
 /// `--bisect` with `--bench` finds the commit where a benchmark started to
 /// do more work than at the good commit, measured by this tondo or by the
 /// one `--bisect-with` names in each commit.

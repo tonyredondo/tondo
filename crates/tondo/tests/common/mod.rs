@@ -43,6 +43,19 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     command
 }
 
+/// Has a command start with the signals that end a program as they are by
+/// default: a job in the background of a script ignores SIGINT, and what it
+/// starts begins so.
+pub fn ends_by_signals(command: &mut std::process::Command) {
+    let default = || {
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            unsafe { libc::signal(signal, libc::SIG_DFL) };
+        }
+        Ok(())
+    };
+    unsafe { std::os::unix::process::CommandExt::pre_exec(command, default) };
+}
+
 /// Whether a line of the runtime's says where a dump is, or how it leaves the
 /// container that the program runs in.
 pub fn says_of_a_dump(line: &str) -> bool {

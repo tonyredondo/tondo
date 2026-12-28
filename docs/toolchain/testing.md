@@ -557,7 +557,8 @@ $ tondo test --filter ignores --test-format json
 `tondo test --bisect <commit> --filter <text>` finds the first commit after
 that one where a test fails. It builds each candidate in a worktree of its
 own, with the tests as they are now, so a test written today finds when an
-old bug came in.
+old bug came in. Ctrl-C ends the test or the build that runs there, and takes
+the worktree away; a second one ends `tondo` at once and may leave it.
 
 With `--bench --max-regression 5 --regression-by instructions`, it finds
 the commit where a benchmark started to do more work.

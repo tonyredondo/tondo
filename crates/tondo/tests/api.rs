@@ -1330,14 +1330,11 @@ fn a_signal_leaves_no_worktree() {
     commit(&lib);
     for signal in [libc::SIGINT, libc::SIGTERM] {
         let errors = common::Errors::of("tondo api");
-        let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
-            .args(["api", "--diff", "HEAD"])
-            .current_dir(&lib)
-            .env("TMPDIR", &temporary)
-            .stdout(std::process::Stdio::null())
-            .stderr(errors.file())
-            .spawn()
-            .unwrap();
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.args(["api", "--diff", "HEAD"]).current_dir(&lib).env("TMPDIR", &temporary);
+        command.stdout(std::process::Stdio::null()).stderr(errors.file());
+        common::ends_by_signals(&mut command);
+        let mut child = command.spawn().unwrap();
         // Git has written the project there: the comparison goes on.
         let there = |one: &std::fs::DirEntry| one.path().join("worktree/tondo.toml").exists();
         let made = || std::fs::read_dir(&temporary).unwrap().flatten().find(there);
