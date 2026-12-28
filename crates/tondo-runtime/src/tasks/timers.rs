@@ -216,7 +216,7 @@ mod tests {
 
     /// The file that stands while the monitor is held about to park with no end.
     fn parks() -> PathBuf {
-        PathBuf::from(std::env::var_os("TONDO_RT_STALLS_NOTE").unwrap()).join("parks")
+        PathBuf::from(crate::config::config().stalls_note.as_ref().unwrap()).join("parks")
     }
 
     /// A timer that `main` sets after the monitor read the first and before it parks
