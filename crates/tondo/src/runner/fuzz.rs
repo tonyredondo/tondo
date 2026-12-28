@@ -311,15 +311,21 @@ fn apply(judged: &[Judged], attempt: &mut Attempt, again: &mut Vec<usize>) {
 /// What `json`, an input of a target's call, does when it runs alone in a
 /// new worker: how its attempt ended, if it ran.
 fn alone(run: &worker::Run, target: usize, json: &str) -> Option<Status> {
-    let file = crate::driver::temporary("fuzz-again");
-    std::fs::write(&file, json).ok()?;
+    replayed(run, target, &[json.to_string()]).map(|attempt| attempt.status)
+}
+
+/// Runs `inputs` of a target's call one after another in a new worker, up to
+/// the first that fails: its attempt, if it ran.
+fn replayed(run: &worker::Run, target: usize, inputs: &[String]) -> Option<Attempt> {
+    let file = crate::driver::temporary("fuzz-tried");
+    std::fs::write(&file, inputs.join("\n")).ok()?;
     let test = run.targets[target].test;
     let replay = Replay { test, call: run.targets[target].call.clone(), file: file.clone() };
     let trying = worker::Run { replay: Some(&replay), stores: worker::Stores { ..run.stores }, ..*run };
     let context = Context { round: 0, iteration: 1, unit: None, target: Some(target as u32) };
     let attempts = worker::execute(&trying, vec![(vec![test], context)], |_| {});
     let _ = std::fs::remove_file(&file);
-    attempts.into_iter().find(|a| a.node == test).map(|a| a.status)
+    attempts.into_iter().find(|a| a.node == test)
 }
 
 /// Milliseconds of the system's monotonic clock, as `until` counts them
@@ -495,53 +501,85 @@ fn at_mut<'a>(value: &'a mut Value, path: &[usize]) -> Option<&'a mut Value> {
 /// ended before no simpler one failed. One that ran past
 /// `--fuzz-timeout` is kept only if it does again alone, and the last only
 /// if it does once more, as a machine that was busy twice made it simpler
-/// than what fails: then the reduction goes on from the input before it. It
-/// gives how many ran in time then.
+/// than what fails: then the reduction goes on from the input before it.
+///
+/// Such a machine can hide a simpler input that fails too: one that ran past
+/// that time where the input fails otherwise, or that was in a worker that ended
+/// and did not say at which. Those of such a worker run again by halves, and each
+/// that is left runs again alone where no other failed. It gives how many ran in
+/// time then.
 fn reduce(run: &worker::Run, target: usize, input: &mut FuzzInput, failure: &Status) -> u32 {
     let Some(wanted) = signature(failure) else { return 0 };
     let Ok(mut current) = serde_json::from_str::<Value>(&input.json) else { return 0 };
     let mut in_time = 0;
     let original = input.json.len();
     let deadline = Instant::now() + Duration::from_secs(30);
-    let file = crate::driver::temporary("fuzz-tried");
     // The input itself first: it fails again, as `json.encode` writes it.
     let mut candidates = vec![current.clone()];
     candidates.extend(smaller(&current));
     let mut reduced = false;
     let mut ended = false;
-    let test = run.targets[target].test;
     // Before each step: the input, its text and what was left to try.
     let mut steps: Vec<(Value, String, Vec<Value>)> = Vec::new();
     loop {
         'rounds: while !candidates.is_empty() && !interrupt::requested() {
+            let inputs: Vec<String> = candidates.iter().map(Value::to_string).collect();
             let mut offset = 0;
+            // How many of those left a worker takes.
+            let mut size = inputs.len();
             let mut kept = None;
-            while offset < candidates.len() && !interrupt::requested() {
+            // Those to run again alone, each with whether it was late.
+            let mut unsure = Vec::new();
+            while offset < inputs.len() && !interrupt::requested() {
                 if Instant::now() >= deadline {
                     ended = true;
                     break 'rounds;
                 }
-                let lines: Vec<String> = candidates[offset..].iter().map(Value::to_string).collect();
-                if std::fs::write(&file, lines.join("\n")).is_err() {
-                    break 'rounds;
-                }
-                let replay = Replay { test, call: run.targets[target].call.clone(), file: file.clone() };
-                let trying = worker::Run { replay: Some(&replay), stores: worker::Stores { ..run.stores }, ..*run };
-                let context = Context { round: 0, iteration: 1, unit: None, target: Some(target as u32) };
-                let attempts = worker::execute(&trying, vec![(vec![test], context)], |_| {});
-                let Some(attempt) = attempts.into_iter().find(|a| a.node == test) else { break 'rounds };
-                let failed =
-                    attempt.fuzz.iter().filter(|f| f.name == run.targets[target].call).find_map(|f| f.input.clone());
-                let Some(tried) = failed.as_ref().and_then(|f| f.tried) else { break };
+                let batch = &inputs[offset..(offset + size).min(inputs.len())];
+                let Some(attempt) = replayed(run, target, batch) else { break 'rounds };
+                let Some(told) = attempt.fuzz.iter().find(|f| f.name == run.targets[target].call) else {
+                    // The test ended before its call, or its worker during it.
+                    if !attempt.status.failed() {
+                        break;
+                    }
+                    size = batch.len() / 2;
+                    if size == 0 {
+                        unsure.push((offset, false));
+                        offset += 1;
+                        size = inputs.len();
+                    }
+                    continue;
+                };
+                size = inputs.len();
+                let failed = told.input.as_ref().and_then(|input| Some((input.tried?, input.json.clone())));
+                let Some((tried, json)) = failed else {
+                    offset += batch.len();
+                    continue;
+                };
                 if signature(&attempt.status).as_deref() == Some(wanted.as_str()) {
-                    let json = failed.map(|f| f.json).unwrap_or_default();
                     if !timed_out(&attempt.status) || alone(run, target, &json).is_none_or(|status| status.failed()) {
                         kept = Some((offset + tried, json));
                         break;
                     }
                     in_time += 1;
+                } else if timed_out(&attempt.status) {
+                    unsure.push((offset + tried, true));
                 }
                 offset += tried + 1;
+            }
+            for (index, late) in unsure {
+                if kept.is_some() || interrupt::requested() {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    ended = true;
+                    break 'rounds;
+                }
+                let Some(status) = alone(run, target, &inputs[index]) else { break 'rounds };
+                if signature(&status).as_deref() == Some(wanted.as_str()) {
+                    kept = Some((index, inputs[index].clone()));
+                }
+                in_time += u32::from(late && !status.failed());
             }
             let Some((index, json)) = kept else { break };
             let before = std::mem::replace(&mut input.json, json);
@@ -567,7 +605,6 @@ fn reduce(run: &worker::Run, target: usize, input: &mut FuzzInput, failure: &Sta
             candidates.clear();
         }
     }
-    let _ = std::fs::remove_file(&file);
     if reduced && input.json.len() < original {
         input.reduced_from = Some(original);
     }

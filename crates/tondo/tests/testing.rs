@@ -1877,6 +1877,89 @@ fn a_fuzz_input_whose_process_stood_still_is_not_late() {
     assert_eq!(input, "4242", "{report}");
 }
 
+/// A search that finds 4242, which panics, and whose reduction reaches 0, which
+/// panics too, only as it runs alone: where several run, `hides`, the body of a
+/// function given how many run, ends it otherwise, as a busy machine does. What
+/// the search says fails is 0, or that the reduction's 30 seconds ended first.
+fn reduced_though_a_machine_hides(name: &str, hides: &str) {
+    let code = "\
+pub fn tried(n: Int, reduces: Bool): Int {
+    if n == 4242 or (reduces and n == 0) {
+        let empty: Array[Int] = []
+        return empty[1]
+    }
+    n
+}
+
+fn main() {}
+";
+    let tests = format!(
+        "\
+import std.env
+import std.fs
+import std.process
+import std.testing
+import std.time
+
+test panics {{
+    let given = toTry().length()
+    testing.fuzz(\"panic\", [1], (n: Int) {{
+        if n == 0 and given > 0 {{
+            hides(given)
+        }}
+        if given < 2 {{
+            _ = tried(n, given == 1)
+        }}
+    }})
+}}
+
+fn hides(given: Int) {{
+{hides}
+}}
+{TO_TRY}"
+    );
+    let dir = project(name, &tests);
+    std::fs::write(dir.join("src/main.to"), code).unwrap();
+    // The cap only bounds a hang: the search ends as it finds 4242.
+    let args = ["test", "--fuzz", "--fuzz-time", "120", "--fuzz-timeout", "1", "--jobs", "1", "--test-format", "json"];
+    let (stdout, stderr, status) = tondo(&dir, &args);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}{stderr}"));
+    assert_eq!(status, 1, "{report}{stderr}");
+    assert!(dir.join("hidden").exists(), "no input was hidden as it was to be: {report}");
+    let input = &report["tests"][0]["attempts"][0]["fuzz"][0]["input"];
+    assert!(input["json"] == "0" || input["reduction_timed_out"] == true, "{report}");
+}
+
+/// A simpler input that a busy machine made late, where what the search found
+/// panics, runs again alone before the reduction passes it over (testing 10.6).
+#[test]
+fn a_reduction_asks_again_an_input_that_was_late() {
+    // Time is what is under test: past the second that an input has.
+    let hides = "\
+    if given > 1 {
+        assert(fs.writeText(\"hidden\", \"\").isOk())
+        time.sleep(time.hours(1))
+    }";
+    reduced_though_a_machine_hides("fuzz-late-simpler", hides);
+}
+
+/// Nor does a process that ended without a word of which input it ran, as one
+/// that the system kills, end the reduction: its inputs run again by halves, and
+/// one that ended its own again alone.
+#[cfg(unix)]
+#[test]
+fn a_reduction_goes_on_past_a_process_that_told_nothing() {
+    let hides = "\
+    if given > 1 or not fs.exists(\"hidden\") {
+        if given == 1 {
+            assert(fs.writeText(\"hidden\", \"\").isOk())
+        }
+        _ = process.command(\"sh\", \"-c\", \"kill -9 $PPID\").run()
+        time.sleep(time.hours(1))
+    }";
+    reduced_though_a_machine_hides("fuzz-told-nothing", hides);
+}
+
 /// An input of the search that runs past `--fuzz-timeout` runs again alone
 /// before it fails: one that then ends in time, as after a stop of a busy
 /// machine, is counted apart and the search goes on with the time left,
