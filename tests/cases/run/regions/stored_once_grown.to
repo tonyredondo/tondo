@@ -154,3 +154,4 @@ console.println("{lists} {queues}")
 
 // expect-stdout: 1643267
 // expect-stdout: [[1, 89], [5, 78]] [[1, 89], [5, 78]]
+// expect-no-twice: a script, with no `main`
