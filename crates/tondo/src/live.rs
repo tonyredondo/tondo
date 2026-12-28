@@ -1569,7 +1569,8 @@ fn patch(
     let program = analysis.program.as_mut().expect("a checked program");
     let latest = manifest["types"].as_object().unwrap_or(&empty);
     initial_values(program);
-    let migrated = migrate::add(program, structures, &wanted, &held, &closures, &renamed, latest);
+    let left = (latest, &build.contexts[..]);
+    let migrated = migrate::add(program, structures, &wanted, &held, &closures, &renamed, left);
     // A field keeps its number where the conversions keep its value.
     for (name, fields) in &mut build.contexts {
         let Some(renamed) = migrated.contexts.get(name) else { continue };

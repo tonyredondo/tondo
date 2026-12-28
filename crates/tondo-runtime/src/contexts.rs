@@ -125,6 +125,7 @@ impl Computed {
                 *state = State::Computing { task: me, waiting: Vec::new() };
                 drop(state);
                 let made = unsafe { self.maker.call(std::ptr::null()) };
+                given(made, || FieldSet::of(self.field), true);
                 crate::tasks::uses(self.shared());
                 let after = if made.is_null() { State::Pending } else { State::Done(made) };
                 let before = std::mem::replace(&mut *self.state.lock().unwrap_or_else(|e| e.into_inner()), after);
@@ -170,6 +171,13 @@ impl FieldSet {
         FieldSet { near, far: far.split(',').filter_map(|field| field.parse().ok()).collect() }
     }
 
+    fn of(field: usize) -> FieldSet {
+        match field {
+            0..64 => FieldSet { near: 1 << field, far: Vec::new() },
+            _ => FieldSet { near: 0, far: vec![field] },
+        }
+    }
+
     fn has(&self, field: usize) -> bool {
         match field {
             0..64 => self.near & 1 << field != 0,
@@ -183,6 +191,47 @@ impl FieldSet {
         self.far.sort_unstable();
         self.far.dedup();
     }
+}
+
+/// In a live build, which fields of the record of a context hold a value of
+/// theirs: a computed one that no `with` set has zeros there, and the record
+/// of a computed value (`alone`) has them for every other.
+struct Given {
+    fields: FieldSet,
+    alone: bool,
+}
+
+/// Those of each record of a live build, by its `Ref`.
+static GIVEN: Mutex<std::collections::BTreeMap<usize, Given>> = Mutex::new(std::collections::BTreeMap::new());
+/// The record that a reload converts, if it is one, while every task waits.
+static CONVERTED: AtomicUsize = AtomicUsize::new(0);
+
+fn given(record: *mut RefHeader, fields: impl FnOnce() -> FieldSet, alone: bool) {
+    if super::live::on() && !record.is_null() {
+        GIVEN.lock().unwrap_or_else(|e| e.into_inner()).insert(record as usize, Given { fields: fields(), alone });
+    }
+}
+
+/// A `Ref` of a live build is gone.
+pub(crate) fn forget(object: usize) {
+    GIVEN.lock().unwrap_or_else(|e| e.into_inner()).remove(&object);
+}
+
+/// A reload converts what `object` holds with `convert`.
+pub(crate) fn converting<R>(object: usize, convert: impl FnOnce() -> R) -> R {
+    CONVERTED.store(object, Ordering::Relaxed);
+    let converted = convert();
+    CONVERTED.store(0, Ordering::Relaxed);
+    converted
+}
+
+/// Whether the record of a context that a reload converts has only zeros for
+/// `field`, which is `computed` or not. Of a record not known to be one, no.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_context_unread(field: usize, computed: bool) -> bool {
+    let given = GIVEN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(record) = given.get(&CONVERTED.load(Ordering::Relaxed)) else { return false };
+    (computed || record.alone) && !record.fields.has(field)
 }
 
 /// A `with` that changed fields of a context, for the tools (toolchain
@@ -534,7 +583,11 @@ fn with_all(from: *mut Table) -> *mut Table {
     let had = unsafe { from.as_ref() }.map_or(&[][..], |table| &table.slots);
     loop {
         let registry = registry();
-        let added = registry.entries[had.len()..].iter().map(|entry| unsafe { entry.maker.call(std::ptr::null()) });
+        let added = registry.entries[had.len()..].iter().map(|entry| {
+            let made = unsafe { entry.maker.call(std::ptr::null()) };
+            given(made, FieldSet::default, false);
+            made
+        });
         let slots: Vec<*mut RefHeader> = had.iter().copied().chain(added).collect();
         // A reload meanwhile, as the code that makes a value stops for one:
         // the new code makes them all, and what the old one made stays, as
@@ -651,6 +704,7 @@ pub unsafe extern "C" fn tondo_rt_context_set(
     }
     let fields = FieldSet::read(near, unsafe { super::str_bytes(&far) });
     set[index].add(&fields);
+    given(value, || set[index].clone(), false);
     let at = String::from_utf8_lossy(unsafe { super::str_bytes(&at) }).into_owned();
     let previous = origins[index].take();
     origins[index] = Some(Arc::new(Origin { at, fields, task: super::tasks::current_id(), previous }));

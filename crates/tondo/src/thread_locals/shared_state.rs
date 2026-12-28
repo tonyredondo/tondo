@@ -148,7 +148,7 @@ const NOTHING: &[(&str, &str)] = &[
     ("A counter or a gauge by its name, the same whoever asks for it first.", "metric"),
     (
         "What the program has from its start.",
-        "context_computed context_register contexts_registered coverage_start cpu cpu_has cpu_versions \
+        "context_computed context_register context_unread contexts_registered coverage_start cpu cpu_has cpu_versions \
          init live live_args_done live_free live_object live_transfer meta_bytes \
          meta_request meta_respond meta_step metrics_watch site source_roots \
          tasks_needs_detached trace zone_abbreviation zone_known zone_local zone_offset zone_resolve",

@@ -2403,6 +2403,88 @@ fn a_computed_field_of_a_changed_type_converts() {
     });
 }
 
+/// The zeros that a context's record has for a computed field are those of
+/// an enum's first variant: an edit that takes it out is applied, as no value
+/// is of it. So it is where the field is a constant and the record is that of
+/// the value of another, and where an edit made the field a computed one. A
+/// value that a `with` gave is one, and refuses the reload.
+#[test]
+fn an_enum_of_a_computed_field_loses_its_first_variant() {
+    let source = r#"import std.console
+
+enum Mode {
+    Idle
+    Busy(Int)
+    Done
+}
+
+fn load(): Mode {
+    Mode.Busy(1)
+}
+
+context Work = {
+    mode: Mode = load()
+    last: Mode = Mode.Done
+    size: Int = "four".length()
+}
+
+fn shown(mode: Mode): String {
+    match mode {
+        Mode.Idle => "idle"
+        Mode.Busy(n) => "busy {n}"
+        Mode.Done => "done"
+    }
+}
+
+fn answer(line: String) {
+    console.println("{line} {shown(Work.mode)} {shown(Work.last)} {Work.size}")
+}
+
+fn main() {
+    WITH
+    for {
+        let line = console.readLine() ?? break
+        answer(line)
+    }
+}
+"#;
+    let gone: Edits = &[("    Idle\n", ""), ("        Mode.Idle => \"idle\"\n", ""), ("{line} ", "{line} new ")];
+    let back: Edits = &[("    Busy(Int)\n", ""), ("        Mode.Busy(n) => \"busy {n}\"\n", ""), ("Busy(1)", "Done")];
+    let computed: Edits = &[("last: Mode = Mode.Idle", "last: Mode = load()")];
+    std::thread::scope(|scope| {
+        for (name, with, size) in [("initial", "", 4), ("kept", "with Work { size: 9 }", 9)] {
+            scope.spawn(move || {
+                let first = format!("a busy 1 done {size}");
+                let then = format!("b new busy 1 done {size}");
+                each_reloaded(
+                    &format!("live_context_first_{name}"),
+                    &source.replace("WITH", with),
+                    &first,
+                    &[(gone, &then)],
+                );
+            });
+        }
+        scope.spawn(|| {
+            let source = source.replace("WITH", "with Work { mode: Mode.Done }");
+            let rounds: [(Edits, &str); 2] = [(gone, "b new done done 4"), (back, "b new done done 4")];
+            each_reloaded("live_context_first_twice", &source, "a done done 4", &rounds);
+        });
+        scope.spawn(|| {
+            let source = source.replace("WITH", "").replace("last: Mode = Mode.Done", "last: Mode = Mode.Idle");
+            let rounds: [(Edits, &str); 2] = [(computed, "b busy 1 busy 1 4"), (gone, "b new busy 1 busy 1 4")];
+            each_reloaded("live_context_first_computed", &source, "a busy 1 idle 4", &rounds);
+        });
+        scope.spawn(|| {
+            let source =
+                source.replace("WITH", "with Work { mode: early() }") + "\nfn early(): Mode {\n    Mode.Idle\n}\n";
+            let gone = [gone, &[("    Mode.Idle\n", "    Mode.Done\n")]].concat();
+            let (done, said, answer) = reloaded("live_context_first_set", &source, "a idle done 4", &gone);
+            assert!(!done && said.contains("`Mode.Idle` is gone"), "{said}");
+            assert_eq!(answer, "b idle done 4");
+        });
+    });
+}
+
 /// A context that an edit takes away is gone: another given its name is
 /// itself, with what a `with` set and in its own shape, and one that comes
 /// back is new.

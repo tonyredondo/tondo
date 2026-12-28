@@ -650,7 +650,8 @@ fn stage(kept: &Kept, held: &[Held]) -> Result<Vec<Staged>, (&'static str, Optio
         let fine = match kind {
             OBJECT_REF => {
                 let to = unsafe { libc::calloc(1, h.size.max(1)) } as *mut u8;
-                let fine = convert(super::ref_payload(object as *mut u8), to);
+                let from = super::ref_payload(object as *mut u8);
+                let fine = super::contexts::converting(object, || convert(from, to));
                 match fine {
                     true => staged.push(Staged::Ref(object, to, index)),
                     false => unsafe { libc::free(to as *mut libc::c_void) },
@@ -1103,7 +1104,10 @@ pub extern "C" fn tondo_rt_live_object(object: u64, identity: u64, kind: u8, rel
 /// A value with identity that goes, and for a `Ref` what releases its value.
 pub(crate) fn forget_object(object: usize) -> Option<Release> {
     match on() {
-        true => objects().remove(&object).and_then(|(.., release)| release),
+        true => {
+            super::contexts::forget(object);
+            objects().remove(&object).and_then(|(.., release)| release)
+        }
         false => None,
     }
 }

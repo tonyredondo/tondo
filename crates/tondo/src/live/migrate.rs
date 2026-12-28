@@ -46,7 +46,8 @@ pub(super) struct Migrations {
 /// Adds to the program the conversions of the old types `wanted`, by their
 /// keys, which `structures` describes, those of `held` in place; and of the
 /// captures of the old `closures`, by their keys and their functions' names,
-/// to those of the closures of the same functions now.
+/// to those of the closures of the same functions now. `latest` and `known` are
+/// the types and the contexts as the last reload left them.
 pub(super) fn add(
     program: &mut Program,
     structures: &serde_json::Map<String, Value>,
@@ -54,7 +55,7 @@ pub(super) fn add(
     held: &[String],
     closures: &[(String, String)],
     renamed: &HashMap<String, String>,
-    latest: &serde_json::Map<String, Value>,
+    (latest, known): (&serde_json::Map<String, Value>, &[super::Context]),
 ) -> Migrations {
     let mut migrations = Migrations::default();
     let Program { types, functions, .. } = program;
@@ -141,7 +142,7 @@ pub(super) fn add(
     }
     let checked = plan.checked.into_iter().map(|(pair, (fate, _))| (pair, fate)).collect();
     migrations.notes = notes;
-    let mut generate = Generate { program, checked, memo: HashMap::new(), renamed };
+    let mut generate = Generate { program, checked, memo: HashMap::new(), renamed, contexts: &records, known };
     for (key, old, new) in pairs {
         let function = generate.function(old, new);
         let doubts = match &generate.checked[&(old, new)] {
@@ -1004,6 +1005,10 @@ struct Generate<'a> {
     checked: HashMap<(Ty, Ty), Fate>,
     memo: HashMap<(Ty, Ty), FnId>,
     renamed: &'a HashMap<String, String>,
+    /// The records of the contexts, and the contexts as the last reload left
+    /// them, by which a field is known.
+    contexts: &'a HashSet<Ty>,
+    known: &'a [super::Context],
 }
 
 /// A conversion function being written: its locals and statements.
@@ -1202,6 +1207,34 @@ impl Generate<'_> {
             .collect()
     }
 
+    /// The fields of a context's new record that change what they are made of,
+    /// each with zeros where the old record has nothing else for it: a
+    /// computed one that no `with` set is in a place of its own.
+    fn unread(
+        &mut self,
+        known: &[(String, bool)],
+        from: &[Field],
+        to: &[Field],
+        record: Ty,
+        fields: &mut [(u32, Expr)],
+    ) {
+        let found = sources(from, to, &mut |a, b| self.fits(a, b));
+        for ((index, value), source) in fields.iter_mut().zip(found) {
+            let Some(old) = source.map(|source| &from[source]).filter(|old| old.ty != to[*index as usize].ty) else {
+                continue;
+            };
+            let Some(number) = known.iter().position(|(name, _)| *name == old.name) else { continue };
+            let default = self.program.field_defaults.given(&self.program.types, record, *index as usize);
+            let computed = known[number].1 || default.is_some_and(|default| !gives(default, true));
+            let ty = value.ty;
+            let asked = expr(ExprKind::TaskOp(TaskOp::ContextUnread(number as u32, computed), Vec::new()), Ty::BOOL);
+            let zeroed = expr(ExprKind::TaskOp(TaskOp::Zeroed, Vec::new()), ty);
+            let zeroed = Block { stmts: Vec::new(), tail: Some(Box::new(zeroed)), ty };
+            let made = std::mem::replace(value, expr(ExprKind::Unit, Ty::UNIT));
+            *value = expr(ExprKind::If(Box::new(asked), zeroed, Some(Box::new(made))), ty);
+        }
+    }
+
     /// The body's value: `old` as `some` of a value of `new`, or `none`.
     fn convert(&mut self, body: &mut Body, old: Expr, from: Ty, to: Ty) -> Expr {
         let option = self.program.types.intern(TyKind::Option(to));
@@ -1211,7 +1244,12 @@ impl Generate<'_> {
             (TyKind::Adt(a), TyKind::Adt(b)) => match (types.adt(a).kind.clone(), types.adt(b).kind.clone()) {
                 (AdtKind::Record(old_fields), AdtKind::Record(new_fields)) => {
                     let read = |index: usize| field(&old, index, old_fields[index].ty);
-                    let fields = self.fields(&read, &old_fields, &new_fields, Some(to));
+                    let context = self.contexts.contains(&to).then(|| super::adt_name(types, a));
+                    let known = context.and_then(|name| self.known.iter().find(|(known, _)| *known == name));
+                    let mut fields = self.fields(&read, &old_fields, &new_fields, Some(to));
+                    if let Some((_, known)) = known {
+                        self.unread(known, &old_fields, &new_fields, to, &mut fields);
+                    }
                     expr(ExprKind::Record(fields), to)
                 }
                 (AdtKind::Newtype(inner), AdtKind::Newtype(target)) => {

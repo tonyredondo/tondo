@@ -841,6 +841,10 @@ pub enum TaskOp {
     /// (`Types::null_in_zeros`) is those zeros, as a reload's conversions
     /// ask.
     IsZeroed,
+    /// Whether the record of a context that a reload converts has only zeros
+    /// for a field, by its number in the program's tables, which is computed
+    /// or not.
+    ContextUnread(u32, bool),
 }
 
 /// The operations of the shared collections (standard library 14.4.4.2).

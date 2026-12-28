@@ -16182,11 +16182,14 @@ set. The manifest keeps which fields were ever computed.
 
 The zeros stay zeros when a reload changes what the field is made of. They
 are no value, and code that converted them as one read a collection through a
-null address. A conversion asks for that address, which no value that a
-program made has. Which fields a record has zeros for is not kept beside it,
-so an enum's, which are its first variant's, cannot be told from a value: an
-edit that takes that variant out is refused when a record has them, as if one
-were that variant.
+null address, and an enum as its first variant, which an edit may take out.
+The runtime of a live build keeps for each record which fields hold a value of
+theirs: those that a `with` set, or, in the record that holds the first value
+computed of a field, that one alone. The conversion of a record asks it of each
+field that changes what it is made of. It is kept apart from the record, by its
+`Ref`, as only live builds need it and only for contexts. Of a record that the
+runtime does not know yet, as one made that moment, a conversion asks still for
+the null address, which no value that a program made has.
 
 The value of a context that a reload adds is made as a task first reads it,
 and not as the reload is applied: its code would stop at its first statement,
