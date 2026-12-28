@@ -5,6 +5,8 @@
 //! or `ok(a)`, a member of a union `Int: 3`, texts and characters in quotes,
 //! and anything else as it is.
 
+use std::cell::Cell;
+
 /// A part of a value: its text, and its own parts, each by the name that
 /// follows its parent's path: `.field`, `.0`, `[2]` or `["key"]`; and
 /// whether those are by position, an array's or a set's.
@@ -21,11 +23,27 @@ const ROOM: usize = 16 * 1024;
 /// that a value of any size opens part by part. What does not read as a
 /// value is one part without parts.
 pub(crate) fn parse(text: &str) -> Part<'_> {
-    let mut at = 0;
-    match value(text, &mut at, true, crate::tasks::stack_floor()) {
-        Some(part) if at == text.len() => part,
-        _ => leaf(text),
+    read(text).unwrap_or_else(|_| leaf(text))
+}
+
+/// The parts of a value's text, or that it goes too deep for them to be told.
+pub(crate) fn parts(text: &str) -> Result<Vec<(String, Part<'_>)>, String> {
+    Ok(read(text)?.parts)
+}
+
+fn read(text: &str) -> Result<Part<'_>, String> {
+    let (mut at, stack) = (0, Stack { floor: crate::tasks::stack_floor(), short: Cell::new(false) });
+    match value(text, &mut at, true, &stack) {
+        Some(part) if at == text.len() => Ok(part),
+        _ if stack.short.get() => Err("the value goes too deep for its parts to be read".into()),
+        _ => Ok(leaf(text)),
     }
+}
+
+/// Where the stack ends that a text is read on, and whether the text went deeper.
+struct Stack {
+    floor: usize,
+    short: Cell<bool>,
 }
 
 /// Whether the text of a value has all of it: `debugger::MORE` is nowhere in it out
@@ -86,9 +104,10 @@ fn closing(path: &str) -> Option<usize> {
 }
 
 /// A value from `at`, and, when `open`, its parts, but not theirs. One deeper than the
-/// stack, which ends at `floor`, does not read.
-fn value<'a>(text: &'a str, at: &mut usize, open: bool, floor: usize) -> Option<Part<'a>> {
-    if crate::tasks::stack_left(floor) < ROOM {
+/// stack does not read.
+fn value<'a>(text: &'a str, at: &mut usize, open: bool, stack: &Stack) -> Option<Part<'a>> {
+    if crate::tasks::stack_left(stack.floor) < ROOM {
+        stack.short.set(true);
         return None;
     }
     let start = *at;
@@ -99,11 +118,11 @@ fn value<'a>(text: &'a str, at: &mut usize, open: bool, floor: usize) -> Option<
             Some(leaf(&text[start..*at]))
         }
         b'[' => {
-            let (parts, keyed) = items(text, at, b']', true, open, floor)?;
+            let (parts, keyed) = items(text, at, b']', true, open, stack)?;
             Some(part(*at, parts, !keyed))
         }
         b'(' => {
-            let (parts, _) = items(text, at, b')', false, open, floor)?;
+            let (parts, _) = items(text, at, b')', false, open, stack)?;
             Some(part(*at, numbered(parts), false))
         }
         _ => {
@@ -117,11 +136,11 @@ fn value<'a>(text: &'a str, at: &mut usize, open: bool, floor: usize) -> Option<
             let rest = &text[end..];
             if rest.starts_with('(') {
                 // A variant and its payload.
-                let (parts, _) = items(text, at, b')', false, open, floor)?;
+                let (parts, _) = items(text, at, b')', false, open, stack)?;
                 return Some(part(*at, numbered(parts), false));
             }
             if rest.starts_with('[') && word == "Set" {
-                let (parts, _) = items(text, at, b']', false, open, floor)?;
+                let (parts, _) = items(text, at, b']', false, open, stack)?;
                 return Some(part(*at, parts, true));
             }
             if rest.starts_with(" { ") {
@@ -132,7 +151,7 @@ fn value<'a>(text: &'a str, at: &mut usize, open: bool, floor: usize) -> Option<
                     let colon = text[*at..].find(": ")? + *at;
                     let name = &text[*at..colon];
                     *at = colon + 2;
-                    let field = value(text, at, false, floor)?;
+                    let field = value(text, at, false, stack)?;
                     if open {
                         parts.push((format!(".{name}"), field));
                     }
@@ -149,7 +168,7 @@ fn value<'a>(text: &'a str, at: &mut usize, open: bool, floor: usize) -> Option<
             if rest.starts_with(": ") && word.chars().next().is_some_and(char::is_uppercase) {
                 // A member of a union: its value's parts.
                 *at += 2;
-                let inner = value(text, at, open, floor)?;
+                let inner = value(text, at, open, stack)?;
                 return Some(part(*at, inner.parts, inner.indexed));
             }
             Some(leaf(word))
@@ -166,7 +185,7 @@ fn items<'a>(
     close: u8,
     keys: bool,
     open: bool,
-    floor: usize,
+    stack: &Stack,
 ) -> Option<(Vec<(String, Part<'a>)>, bool)> {
     *at += 1;
     let mut parts = Vec::new();
@@ -181,12 +200,12 @@ fn items<'a>(
     }
     let mut keyed = false;
     loop {
-        let item = value(text, at, false, floor)?;
+        let item = value(text, at, false, stack)?;
         let entry = match keys && text[*at..].starts_with(": ") {
             true => {
                 *at += 2;
                 keyed = true;
-                Some(value(text, at, false, floor)?)
+                Some(value(text, at, false, stack)?)
             }
             false => None,
         };
@@ -278,6 +297,8 @@ mod tests {
         let deep = |links: usize| format!("{}End{}", "Link(1, ".repeat(links), ")".repeat(links));
         assert_eq!(parse(&deep(100)).parts.len(), 2);
         assert_eq!(parse(&deep(1_000_000)).parts.len(), 0);
+        assert!(parts(&deep(1_000_000)).is_err_and(|said| said.contains("too deep")));
+        assert_eq!(parts("not a value (").map(|parts| parts.len()), Ok(0));
     }
 
     #[test]

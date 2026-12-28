@@ -238,6 +238,9 @@ pub(super) fn on_task<T: Send + 'static>(task: u64, work: impl FnOnce() -> T + S
 
 /// Why `path` is not found in what `root` shows, which is `text`.
 pub(super) fn no_part(root: &str, path: &str, text: &str) -> String {
+    if let Err(message) = crate::shown::parts(text) {
+        return format!("`{root}{path}`: {message}");
+    }
     let part = format!("`{root}{path}` is not a part of");
     match crate::shown::whole(text) {
         true => format!("{part} `{root}`, which is {}", clipped(text)),

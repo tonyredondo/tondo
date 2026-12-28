@@ -898,7 +898,10 @@ fn in_past(moment: &Moment, word: &str, rest: &str, frame: usize) -> String {
 
 /// The parts of a value's text, all or a page of them, each with its path.
 fn children_of(path: &str, text: &str, page: Option<(usize, usize)>) -> String {
-    let parts = super::shown::parse(text).parts;
+    let parts = match super::shown::parts(text) {
+        Ok(parts) => parts,
+        Err(message) => return format!("{{\"error\":{}}}", quoted(&format!("`{path}`: {message}"))),
+    };
     let total = parts.len();
     let (start, count) = page.unwrap_or((0, total));
     let items: Vec<String> = parts

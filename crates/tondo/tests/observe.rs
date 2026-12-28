@@ -6147,6 +6147,58 @@ fn a_binding_that_refers_to_an_element_ends_with_its_scope() {
     }
 }
 
+const DEEP_VALUE: &str = r#"import std.console
+
+type Node = { n: Int, kids: Array[Node] }
+
+fn grown(levels: Int): Node {
+    var node = Node { n: 0, kids: [] }
+    for i in 1..levels {
+        node = Node { n: i, kids: [node] }
+    }
+    node
+}
+
+fn main() {
+    var many = 7
+    let deep = grown(3000)
+    many += 1
+    console.println("{many} {deep.n}")
+}
+"#;
+
+/// An expression too deep, or too long, for the stack of the thread that serves the
+/// tools is refused wherever one is written, and a part of a value too deep to read is
+/// said to be so: the program goes on to its end.
+#[test]
+fn an_expression_too_deep_is_refused_and_ends_no_program() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-deep");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("deep.to"), DEEP_VALUE).unwrap();
+    let (line, next) = (line_of(DEEP_VALUE, "many += 1"), line_of(DEEP_VALUE, "console.println"));
+    let path = format!("deep{}.n", ".kids[0]".repeat(1600));
+    let nested = format!("{}many{}", "(".repeat(1600), ")".repeat(1600));
+    let mut script = format!("break deep.to:{line}\ncontinue\n");
+    for expression in [&path, &nested] {
+        for asked in ["print E", "watch E", "set many = E", "set E = 1", "timeline E"] {
+            script += &format!("{}\n", asked.replace('E', expression));
+        }
+        script += &format!("break deep.to:{next} if {expression} > 0\n");
+        script += &format!("break deep.to:{next} log at {{{expression}}}\n");
+    }
+    for value in ["print deep.n", "print deep.kids.length()", "children deep"] {
+        script += &format!("{value}\n");
+    }
+    let (told, printed) = debugged(&dir, &["deep.to"], "1", &(script + "print many\ncontinue\n"));
+    let refused: Vec<&str> = told.iter().filter_map(|line| line["error"].as_str()).collect();
+    let said = |words: &str| refused.iter().filter(|error| error.contains(words)).count();
+    let shown: Vec<String> = refused.iter().map(|error| error.chars().take(120).collect()).collect();
+    assert_eq!((said("too long"), said("goes too deep"), refused.len()), (7, 10, 17), "{shown:?}");
+    assert!(told.iter().any(|line| line["name"] == "many" && line["value"] == "7"));
+    assert_eq!(printed, ["8 2999"]);
+}
+
 const CONDITION_ALONE: &str = r#"import std.console
 import std.env
 import std.fs

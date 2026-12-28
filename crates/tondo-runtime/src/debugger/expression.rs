@@ -261,13 +261,26 @@ fn quoted_end(text: &str) -> Option<usize> {
     None
 }
 
+/// The names, numbers and signs an expression has at most, and how many brackets, `not`
+/// and `-` it has one inside another. What walks and frees its tree goes as deep as the
+/// expression, on the 1 MiB of the thread that serves the tools, and the program must
+/// not end for what is asked of it.
+const TOKENS: usize = 5_000;
+const NESTED: usize = 50;
+
 /// Reads an expression.
 pub(super) fn parse(text: &str) -> Result<Expr, String> {
     let tokens = tokens(text)?;
     if tokens.is_empty() {
         return Err("an expression is missing".into());
     }
-    let mut parser = Parser { tokens, at: 0 };
+    if tokens.len() > TOKENS {
+        return Err(format!(
+            "the expression is too long: it has {} names, numbers and signs, and the debugger reads {TOKENS} at most",
+            tokens.len()
+        ));
+    }
+    let mut parser = Parser { tokens, at: 0, nested: 0 };
     let expr = parser.or()?;
     match parser.tokens.get(parser.at) {
         None => Ok(expr),
@@ -289,6 +302,7 @@ fn written(token: &Token) -> String {
 struct Parser {
     tokens: Vec<Token>,
     at: usize,
+    nested: usize,
 }
 
 impl Parser {
@@ -311,6 +325,17 @@ impl Parser {
                 None => format!("`{op}` is missing at the end"),
             }),
         }
+    }
+
+    /// What `read` reads, inside what is being read.
+    fn inside(&mut self, read: fn(&mut Parser) -> Result<Expr, String>) -> Result<Expr, String> {
+        if self.nested == NESTED {
+            return Err(format!("the expression goes too deep: the debugger reads {NESTED} levels at most"));
+        }
+        self.nested += 1;
+        let read = read(self);
+        self.nested -= 1;
+        read
     }
 
     /// Operators of one level, from the left; a comparison takes one.
@@ -359,7 +384,7 @@ impl Parser {
         match self.peek_op(&["-", "not"]) {
             Some(op) => {
                 self.at += 1;
-                Ok(Expr::Unary(op, Box::new(self.unary()?)))
+                Ok(Expr::Unary(op, Box::new(self.inside(Parser::unary)?)))
             }
             None => self.postfix(),
         }
@@ -379,7 +404,7 @@ impl Parser {
                     self.at += 1;
                     let mut arguments = Vec::new();
                     while self.peek_op(&[")"]).is_none() {
-                        arguments.push(self.or()?);
+                        arguments.push(self.inside(Parser::or)?);
                         if self.peek_op(&[","]).is_none() {
                             break;
                         }
@@ -392,7 +417,7 @@ impl Parser {
                 }
             } else if self.peek_op(&["["]).is_some() {
                 self.at += 1;
-                let index = self.or()?;
+                let index = self.inside(Parser::or)?;
                 self.expect("]")?;
                 expr = Expr::Index(Box::new(expr), Box::new(index));
             } else {
@@ -417,7 +442,7 @@ impl Parser {
                 _ => return Ok(Expr::Name(name.clone())),
             },
             Token::Op("(") => {
-                let inner = self.or()?;
+                let inner = self.inside(Parser::or)?;
                 self.expect(")")?;
                 return Ok(inner);
             }
@@ -457,10 +482,18 @@ pub(super) fn binding_name(name: &str) -> bool {
 // Evaluating
 // ---------------------------------------------------------------------------
 
+/// From which level of an expression on the stack is looked at, as a condition is asked
+/// at each passing of its line, and what is to be left of it, to show a binding.
+const LOOKS: usize = 50;
+const ROOM: usize = 128 * 1024;
+
 /// Evaluates expressions with the bindings `read` shows, each read once.
 pub(super) struct Evaluator<'r> {
     read: &'r dyn Fn(&str) -> Result<String, String>,
     texts: BTreeMap<String, String>,
+    /// How deep in the expression it is, and where the stack ends, from `LOOKS` on.
+    depth: usize,
+    floor: usize,
 }
 
 /// What an expression gave: its value, and when it names a binding or a
@@ -473,7 +506,7 @@ pub(super) struct Evaluated {
 
 impl<'r> Evaluator<'r> {
     pub(super) fn new(read: &'r dyn Fn(&str) -> Result<String, String>) -> Self {
-        Evaluator { read, texts: BTreeMap::new() }
+        Evaluator { read, texts: BTreeMap::new(), depth: 0, floor: 0 }
     }
 
     pub(super) fn evaluate(&mut self, expr: &Expr) -> Result<Evaluated, String> {
@@ -502,29 +535,36 @@ impl<'r> Evaluator<'r> {
     /// The binding and the path a binding's part is at, or `None` for an
     /// expression that computes its value.
     fn place(&mut self, expr: &Expr) -> Option<Result<(String, String), String>> {
-        match expr {
-            Expr::Name(name) if binding_name(name) => Some(self.text(name).map(|_| (name.clone(), String::new()))),
+        // From the last step back to the binding: a path may have thousands.
+        let (mut steps, mut at) = (Vec::new(), expr);
+        while let Expr::Field(inner, _) | Expr::Index(inner, _) = at {
+            steps.push(at);
+            at = inner;
+        }
+        let root = match at {
+            Expr::Name(name) if binding_name(name) => name.clone(),
             // A viewed binding as it is: its own root.
             Expr::Method(inner, method, arguments) if method == "raw" && arguments.is_empty() => match &**inner {
-                Expr::Name(name) if binding_name(name) => {
-                    let root = format!("{name}.raw()");
-                    Some(self.text(&root).map(|_| (root.clone(), String::new())))
-                }
-                _ => None,
+                Expr::Name(name) if binding_name(name) => format!("{name}.raw()"),
+                _ => return None,
             },
-            Expr::Field(inner, field) => {
-                let place = self.place(inner)?;
-                Some(place.map(|(root, path)| (root, format!("{path}.{field}"))))
+            _ => return None,
+        };
+        Some(self.path(&root, &steps).map(|path| (root, path)))
+    }
+
+    /// The path of `steps`, the last first, from the binding `root`, which has a value.
+    fn path(&mut self, root: &str, steps: &[&Expr]) -> Result<String, String> {
+        self.text(root)?;
+        let mut path = String::new();
+        for step in steps.iter().rev() {
+            match step {
+                Expr::Field(_, field) => path.extend([".", field.as_str()]),
+                Expr::Index(_, index) => path.extend(["[", self.value(index)?.shown().as_str(), "]"]),
+                _ => {}
             }
-            Expr::Index(inner, index) => {
-                let place = self.place(inner)?;
-                Some(place.and_then(|(root, path)| {
-                    let key = self.value(index)?;
-                    Ok((root, format!("{path}[{}]", key.shown())))
-                }))
-            }
-            _ => None,
         }
+        Ok(path)
     }
 
     fn text(&mut self, name: &str) -> Result<&str, String> {
@@ -540,7 +580,21 @@ impl<'r> Evaluator<'r> {
         shown::find(whole, path).ok_or_else(|| super::no_part(root, path, whole))
     }
 
+    /// What an expression gives, or that it goes deeper than the stack.
     fn value(&mut self, expr: &Expr) -> Result<Value, String> {
+        self.depth += 1;
+        if self.depth == LOOKS {
+            self.floor = crate::tasks::stack_floor();
+        }
+        let value = match self.depth >= LOOKS && crate::tasks::stack_left(self.floor) < ROOM {
+            true => Err("the expression goes deeper than the stack that is left has room for".into()),
+            false => self.given(expr),
+        };
+        self.depth -= 1;
+        value
+    }
+
+    fn given(&mut self, expr: &Expr) -> Result<Value, String> {
         if let Some(place) = self.place(expr) {
             let (root, path) = place?;
             return Ok(Value::from_shown(self.part(&root, &path)?));
@@ -667,7 +721,7 @@ fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Result<Value, St
         }
         ("length" | "isEmpty", Value::Shown(text)) if collection(text) => {
             arity(0)?;
-            let length = shown::parse(text).parts.len();
+            let length = shown::parts(text)?.len();
             Ok(if name == "length" { Value::Int(length as i128) } else { Value::Bool(length == 0) })
         }
         ("isSome" | "isNone", Value::Shown(text)) if text == "none" || text.starts_with("some(") => {
@@ -694,7 +748,7 @@ fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Result<Value, St
         ("contains", Value::Shown(text)) if collection(text) => {
             arity(1)?;
             let wanted = &arguments[0];
-            let found = shown::parse(text).parts.iter().any(|(_, part)| {
+            let found = shown::parts(text)?.iter().any(|(_, part)| {
                 let item = Value::from_shown(part.text);
                 binary("==", item, wanted.clone()) == Ok(Value::Bool(true))
             });
@@ -752,5 +806,32 @@ mod tests {
         assert!(evaluate("count == \"3\"").unwrap_err().contains("an Int and a String"));
         assert!(evaluate("items[5]").unwrap_err().contains("not a part"));
         assert!(evaluate("count +").is_err() && evaluate("(count").is_err() && evaluate("").is_err());
+    }
+
+    /// On the stack of the thread that serves the tools, one as deep as it may be is
+    /// answered, and a deeper one refused.
+    #[test]
+    fn refuses_an_expression_that_goes_too_deep() {
+        let deep = |n: usize| {
+            [
+                format!("items{}", "[0].tags".repeat(n * 20)),
+                format!("count{}", "+1".repeat(n * 50)),
+                format!("{}count{}", "(".repeat(n), ")".repeat(n)),
+                format!("{}true", "not ".repeat(n)),
+                format!("{}0{}", "items[".repeat(n), "].id".repeat(n)),
+                format!("{}count{}", "name.contains(".repeat(n), ")".repeat(n)),
+            ]
+        };
+        let asked = move || {
+            for text in deep(45) {
+                let said = evaluate(&text).map_or_else(|error| error, |value| value);
+                assert!(!said.contains("too deep") && !said.contains("too long"), "{said}");
+            }
+            for text in deep(2_000) {
+                let said = evaluate(&text).unwrap_err();
+                assert!(said.contains("too deep") || said.contains("too long"), "{said}");
+            }
+        };
+        std::thread::Builder::new().stack_size(1 << 20).spawn(asked).unwrap().join().unwrap();
     }
 }

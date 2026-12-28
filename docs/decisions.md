@@ -24600,3 +24600,24 @@ on the thread that `main` ended on, for the two reasons above.
 
 `a_program_ends_with_its_first_thread_in_a_task` and
 `a_program_ends_with_its_first_thread_back_from_the_host` hold it.
+
+## The debugger reads an expression of 5,000 words and 50 levels at most
+
+What `print`, `watch`, `set`, a condition or a logpoint asks is read, walked and let go of
+by recursion, as deep as it is written. A path of 1,600 levels, or as many parentheses, ran
+past the 1 MiB of stack of the thread that serves the tools, and the program that was
+looked at ended with it. A debugger ends no program for what it is asked, so a longer or
+deeper expression is refused, with a message, before it is walked: over 5,000 names, numbers
+and signs, or over 50 parentheses, brackets, `not` and `-` one inside another. A path or a
+sum goes as far as the 5,000 let it, as its steps are not inside one another.
+
+- The bounds are of the text and not of the stack alone, so that an expression is read or
+  refused the same in every program and on every machine. From its 50th level on, the
+  evaluation also looks at the stack that is left: a condition is asked on the stack of the
+  task that passes its line, which may be near its end.
+- In a live build the compiler reads a condition that the debugger does not, and one past
+  the bounds is asked there as any other.
+- A value may be deeper than its text can be read. It is shown, and `children` or a part of
+  it says "the value goes too deep for its parts to be read", where it said that the part
+  was not one of it, or gave none.
+- A stack of 64 MiB for that thread was not taken: it moves the end to another depth.
