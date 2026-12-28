@@ -23795,3 +23795,5 @@ all.
   one check.
 - It ends when nothing is mended, or a file comes out as it was in an earlier
   turn.
+- Of two modules of a package that a name may mean, none is safe: the message
+  names both, and each has its repair for the author to choose.

@@ -1496,12 +1496,31 @@ impl<'a> Checker<'a> {
     /// too where the file binds `name`, as that may be what is meant.
     pub(super) fn unimported(&self, name: &str, at: Span) -> Option<String> {
         let file = self.sources.file_of(at.start);
-        let after = file.text[(at.start - file.base) as usize..].strip_prefix(name).and_then(|t| t.strip_prefix('.'));
-        let member = after.and_then(|text| text.split(|c: char| !(c.is_alphanumeric() || c == '_')).next());
+        let member = Self::member_after(name, at, file);
         self.module_called(name, member, file).filter(|import| {
             let path = import.split(' ').next().unwrap_or(import);
             !self.links.taken(file, name) || member.is_some() && self.has(path, member)
         })
+    }
+
+    /// What follows `name` and a dot in its file, which it is written in at
+    /// `at`.
+    fn member_after<'f>(name: &str, at: Span, file: &'f crate::source::SourceFile) -> Option<&'f str> {
+        let after = file.text[(at.start - file.base) as usize..].strip_prefix(name)?.strip_prefix('.')?;
+        after.split(|c: char| !(c.is_alphanumeric() || c == '_')).next()
+    }
+
+    /// The other modules of the file's package that `name`, written at `at`,
+    /// may be as well as `import`: which one is meant, only who writes it
+    /// knows.
+    fn alike(&self, name: &str, import: &str, at: Span) -> Vec<String> {
+        let file = self.sources.file_of(at.start);
+        let member = Self::member_after(name, at, file);
+        let package = file.module.split('.').next();
+        let own = |path: &str| path.split('.').next() == package && path.rsplit('.').next() == Some(name);
+        let others = self.module_paths.iter().map(|p| p.join(".")).filter(|path| own(path) && *path != file.module);
+        let others = others.filter(|path| path != import && own(import) && self.declares(path, member));
+        others.filter(|path| matches!(self.links.import_of(file, path), Some((_, Reach::Import)))).collect()
     }
 
     /// Whether the module `path`, of the program or the library, declares
@@ -1526,8 +1545,11 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
-        // Of its package, or else a dependency it calls so itself.
-        let own = called.iter().find(|(other, ..)| !other).or(called.iter().find(|(_, import, _)| import == name));
+        // Of its package, one which has what follows first, or else a
+        // dependency it calls so itself.
+        let its = || called.iter().filter(|(other, ..)| !other);
+        let own = its().find(|(_, _, path)| self.declares(path, member)).or(its().next());
+        let own = own.or(called.iter().find(|(_, import, _)| import == name));
         let standard = Some(format!("std.{name}")).filter(|path| crate::api::standard_modules().contains(path));
         let declares = |path: &str| {
             let declared = member.zip(crate::api::standard(path));
@@ -1578,7 +1600,13 @@ impl<'a> Checker<'a> {
     }
 
     fn import_hint(&self, name: &str, import: &str, at: Span) -> String {
-        if let Some((written, lacking)) = self.called_elsewhere(name, import, at) {
+        let alike = self.alike(name, import, at);
+        if !alike.is_empty() {
+            format!(
+                "the module `{import}` is called so, and `{}` too: import the one you mean, as `import {import}`",
+                alike.join("` and `")
+            )
+        } else if let Some((written, lacking)) = self.called_elsewhere(name, import, at) {
             let after = super::needs::after_imports(&lacking);
             format!("for the module, write `{written}`{after}, as `{name}` is something else in this file")
         } else if import.contains(' ') {
@@ -1591,15 +1619,22 @@ impl<'a> Checker<'a> {
     }
 
     /// The repair of `name`, written at `at`, which is the module `import`
-    /// says to import.
+    /// says to import; or one for each that it may be, for the author to
+    /// choose.
     pub(super) fn fix_import(&mut self, name: &str, import: &str, at: Span) {
-        if let Some((written, lacking)) = self.called_elsewhere(name, import, at) {
-            let mut edits = self.importing(&lacking, at);
-            edits.push((Span::new(at.start, at.start + name.len() as u32), written.clone()));
-            return self.diags.fix(format!("write `{written}`"), true, edits);
+        let alike = self.alike(name, import, at);
+        let safe = alike.is_empty();
+        for import in std::iter::once(import).chain(alike.iter().map(String::as_str)) {
+            if let Some((written, lacking)) = self.called_elsewhere(name, import, at) {
+                let mut edits = self.importing(&lacking, at);
+                edits.push((Span::new(at.start, at.start + name.len() as u32), written.clone()));
+                self.diags.fix(format!("write `{written}`"), safe, edits);
+            } else {
+                let place = self.import_place(at, import);
+                let import = format!("import {import}");
+                self.diags.fix(format!("add `{import}`"), safe, vec![(place, format!("{import}\n"))]);
+            }
         }
-        let place = self.import_place(at, import);
-        self.diags.fix(format!("add `import {import}`"), true, vec![(place, format!("import {import}\n"))]);
     }
 
     /// Reports a name of the program's root module that another module writes

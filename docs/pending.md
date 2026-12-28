@@ -595,7 +595,6 @@ merged and taken out, and a switch in the MIR.
 | A `spawn` in a cleanup. Section 13.7 says that a cleanup starts no task with `spawn`, and nothing holds a program to it: one in a `defer` runs, and `tasks_limit_interrupted.to` has one. To allow it and say what becomes of those tasks, or to refuse it with a diagnostic and its fix. By the maintainer's word of 2026-12-13, decided after the round with a proposal | 2026-12-13 |
 | The arm that a repair adds to a `match` may not compile. `Kind.B { .. } => panic("`Kind.B { .. }` is not handled yet")` reads the braces of its own text as an interpolation; and for a newtype of the library, `time.Duration(_)`, it writes a pattern that is refused, "is not a constructor" | 2026-12-26 | the arms in `crates/tondo/src/check/patterns.rs` |
 | The editor's rename of a constant or a function written alone in `step with { most }`, or in `with Tuning { most }`, writes the new name for the field too, where a record's `Step { near, most }` becomes `most: limit`. Found by a review | 2026-12-26 | the rename in `crates/tondo/src/lsp.rs` |
-| Of two modules of the package that end in one name, `app.a.util` and `app.b.util`, that both declare what follows the dot, `tondo fix` adds the import of the first as a safe repair. To do: a repair for each, and none of them safe | 2026-12-26 | `unimported` in `crates/tondo/src/check/literals.rs` |
 
 ## Parked
 

@@ -342,6 +342,15 @@ fn manages_projects() {
     let left = said["diagnostics"].as_array().unwrap();
     let advice = "write `stdJson.encode`, with `import std.json as stdJson`";
     assert!(left.len() == 1 && left[0]["message"].as_str().unwrap().ends_with(advice), "{said}");
+    // Of two modules that may be meant, the author chooses.
+    let (a, b) = ("src/a/util/util.to", "src/b/util/util.to");
+    let program = "fn main() {\n    _ = util.hi()\n}\n";
+    let hi = "pub fn hi(): Int {\n    1\n}\n";
+    let (said, status, fixed) = project("chosen", &[manifest, (a, hi), (b, hi), ("src/main.to", program)]);
+    assert_eq!((status, fixed.as_str()), (1, program), "{said}");
+    let fixes = said["diagnostics"][0]["fixes"].as_array().unwrap();
+    let titles: Vec<_> = fixes.iter().map(|fix| (fix["title"].as_str().unwrap(), &fix["safe"])).collect();
+    assert_eq!(titles, [("add `import app.a.util`", &json!(false)), ("add `import app.b.util`", &json!(false))]);
     // A `some` that is not needed goes; the value keeps its parentheses
     // only as the operand of another operator.
     let program = "fn total(): Int? {\n    some(1 + 2)\n}\n\nfn main() {\n    let flag: Bool? = some(true)\n    _ = flag == some(true and false)\n    _ = total()\n}\n";
