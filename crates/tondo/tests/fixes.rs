@@ -339,3 +339,38 @@ fn an_unused_name_is_renamed_where_it_compiles() {
         .collect();
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// Closures with a pattern where the name of a parameter goes, and whether the
+/// repair is offered, which names the value and takes it apart in the block:
+/// not for a pattern that may leave values out, nor where a line cannot go.
+const PATTERNS: [(&str, usize); 14] = [
+    ("let x = [(1, 2)].map(((a, b)) { a + b })\nassert(x == [3])", 1),
+    ("let x = [(1, 2)].map(((a, b)) => a + b)\nassert(x == [3])", 1),
+    ("let x = [(1, 2)].map(((a, b)) {\n    let c = a\n    c + b\n})\nassert(x == [3])", 1),
+    ("let x = [(1, 2)].map(((a, b)) =>\n    a + b)\nassert(x == [3])", 1),
+    ("let x = [(1, (2, 3))].map(((a, (_, c))) => a + c)\nassert(x == [4])", 1),
+    ("let x = [(1, 2)].map(((a, b): (Int, Int)): Int { a + b })\nassert(x == [3])", 1),
+    ("let x = [(1, 2)].map(((a, b)): Int { a + b })\nassert(x == [3])", 1),
+    (
+        "let add = ((a, b): (Int, Int), (c, _): (Int, Int), d: Int) { a + b + c + d }\nassert(add((1, 2), (3, 4), 5) == 11)",
+        1,
+    ),
+    ("let each = 1\nlet x = [(1, 2)].map(((a, b)) => a + b + each)\nassert(x == [4])", 1),
+    ("let x = [(1, 2)].map(((_, _)) {})\nassert(x.length() == 1)", 1),
+    ("let x = \"{[(1, 2)].map(((a, b)) => a + b)}\"\nassert(x == \"[3]\")", 0),
+    ("let x = [(1, 2)].map(((a, b)) => // why\n    a + b)\nassert(x == [3])", 0),
+    ("let x = [shapes.Meters(1)].map((shapes.Meters(n)) => n)\nassert(x == [1])", 0),
+    ("let x = [some(1)].map((some(n)) => n)\nassert(x.length() == 1)", 0),
+];
+
+#[test]
+fn a_pattern_in_a_closure_is_taken_apart_in_its_block() {
+    let mut wrong = Vec::new();
+    for (index, (body, offered)) in PATTERNS.into_iter().enumerate() {
+        let import = if body.contains("shapes.") { "import app.shapes\n\n" } else { "" };
+        let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
+        let main = format!("{import}fn main() {{\n{body}}}\n");
+        wrong.extend(repairs(&format!("closure{index}"), &main, "E0004", offered));
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}

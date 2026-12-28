@@ -1,0 +1,28 @@
+// The parameters of a closure are names, as those of a function (14.6): a
+// pattern in their place says what to write in its block, in both forms.
+
+type Point = { x: Int, y: Int }
+
+fn main() {
+    let pairs = [(1, 2)]
+    _ = pairs.map(((a, b)) { a + b })
+    _ = pairs.map(((a, b)) => a + b)
+    _ = pairs.map(((a, b)) {
+        let sum = a + b
+        sum * 2
+    })
+    let add = (sum: Int, (a, b): (Int, Int)): Int { sum + a + b }
+    _ = add(1, (2, 3))
+    _ = [Point { x: 1, y: 2 }].map((Point { x, .. }) => x)
+    _ = [some(1)].map((some(n)) => n)
+    // No pattern: an operation in parentheses, and a block after it.
+    _ = pairs.map((1 + 2) { 3 })
+}
+
+// expect-error: E0004 a closure's parameters are names, and `(a, b)` is a pattern: name the value and take it apart in the block, as `(each) { let (a, b) = each ... }`
+// expect-error: E0004 a closure's parameters are names, and `(a, b)` is a pattern: name the value and take it apart in the block, as `(each) { let (a, b) = each ... }`
+// expect-error: E0004 a closure's parameters are names, and `(a, b)` is a pattern: name the value and take it apart in the block, as `(each) { let (a, b) = each ... }`
+// expect-error: E0004 as `(sum, each) { let (a, b) = each ... }`
+// expect-error: E0004 as `(each) { let Point { x, .. } = each ... }`
+// expect-error: E0004 as `(each) { match each { some(n) => ... } }`
+// expect-error: E0004 expected `)`, found `{`

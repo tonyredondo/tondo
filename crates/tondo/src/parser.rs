@@ -237,6 +237,48 @@ pub(crate) fn keyword_at(tokens: &[Token], at: usize) -> bool {
     }
 }
 
+/// The parameters of a closure read as patterns, each with the parameter that
+/// it would be, and its result.
+type PatternHeader = (Vec<(Pattern, ClosureParam)>, Option<TypeExpr>);
+
+/// Whether a pattern takes a value apart, rather than name it; `f(x)`, a call
+/// in parentheses, reads as one of a constructor.
+fn takes_apart(pattern: &Pattern) -> bool {
+    match &pattern.kind {
+        PatternKind::Tuple(_) | PatternKind::Record { .. } | PatternKind::Array { .. } | PatternKind::Member { .. } => {
+            true
+        }
+        PatternKind::Constructor { path, .. } => path.last().is_some_and(|name| {
+            CONTEXTUAL_CONSTRUCTORS.contains(&name.name.as_str()) || name.name.starts_with(char::is_uppercase)
+        }),
+        _ => false,
+    }
+}
+
+/// Whether a pattern leaves values out whatever the types are.
+fn may_fail(pattern: &Pattern) -> bool {
+    match &pattern.kind {
+        PatternKind::Wildcard | PatternKind::Binding(_) | PatternKind::Loan(..) => false,
+        PatternKind::Tuple(items) => items.iter().any(may_fail),
+        PatternKind::Record { fields, .. } => fields.iter().filter_map(|f| f.pattern.as_ref()).any(may_fail),
+        // `Meters(n)` may be of a newtype.
+        PatternKind::Constructor { path, args } => {
+            CONTEXTUAL_CONSTRUCTORS.contains(&path[0].name.as_str()) || args.iter().any(may_fail)
+        }
+        _ => true,
+    }
+}
+
+/// Whether a pattern takes every value whatever the types are: names and
+/// tuples of them, which a `let` takes too.
+fn never_fails(pattern: &Pattern) -> bool {
+    match &pattern.kind {
+        PatternKind::Wildcard | PatternKind::Binding(_) => true,
+        PatternKind::Tuple(items) => items.iter().all(never_fails),
+        _ => false,
+    }
+}
+
 impl Parser<'_> {
     /// Parses inside delimiters, where `{` starts a block or a closure and
     /// `=>` an arrow, whatever header or arm is around them.
@@ -3007,21 +3049,200 @@ impl Parser<'_> {
     }
 
     fn paren(&mut self) -> PResult<Expr> {
+        let (open, told, recovering) = (self.pos, self.diags.list.len(), self.recovering);
         let start = self.bump();
         if self.eat(&Tok::RParen) {
             return Ok(Expr { kind: ExprKind::Unit, span: start.to(self.prev_span()) });
         }
-        let outer_no_brace = self.no_brace;
-        self.delimited(|this| this.paren_inner(start, outer_no_brace))
+        let read = self.delimited(|this| this.paren_inner(start));
+        let closure = match self.tok() {
+            Tok::LBrace => !self.no_brace,
+            Tok::FatArrow => !self.no_arrow,
+            // A result, where no key of a map ends.
+            Tok::Colon => open > 0 && matches!(self.tokens[open - 1].tok, Tok::LParen | Tok::Eq),
+            _ => false,
+        };
+        if !recovering
+            && (read.is_err() || closure)
+            && let Some(closure) = self.closure_of_patterns(open, told)
+        {
+            return closure;
+        }
+        read
     }
 
-    fn paren_inner(&mut self, start: Span, outer_no_brace: bool) -> PResult<Expr> {
+    /// `((a, b)) { ... }` or `((a, b)) => ...`, whose parentheses open at
+    /// `open`: a closure with a pattern where a parameter's name goes (14.6).
+    /// It is an error, told instead of those since `told`, and is read as the
+    /// closure to write, `(each) { let (a, b) = each ... }`. `None`, with
+    /// nothing changed, when it is not one.
+    fn closure_of_patterns(&mut self, open: usize, told: usize) -> Option<PResult<Expr>> {
+        let after = (self.pos, self.recovering);
+        let others = self.diags.list.split_off(told);
+        (self.pos, self.recovering) = (open, false);
+        let header = self.delimited(|this| this.pattern_header()).ok().filter(|(params, _)| {
+            let arrow = self.at(&Tok::FatArrow) && !self.no_arrow;
+            (arrow || self.at(&Tok::LBrace) && !self.no_brace) && params.iter().any(|(p, _)| takes_apart(p))
+        });
+        self.diags.list.truncate(told);
+        let Some((params, result)) = header else {
+            (self.pos, self.recovering) = after;
+            self.diags.list.extend(others);
+            return None;
+        };
+        self.recovering = false;
+        // A name for each pattern that the code of the file does not have.
+        let mut code = self.file.text.to_string();
+        for comment in lexer::lex_with_comments(self.file, None, &mut Diagnostics::default()).1.iter().rev() {
+            code.replace_range((comment.start - self.file.base) as usize..(comment.end - self.file.base) as usize, " ");
+        }
+        let taken = |name: &str| code.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == name);
+        let mut free = std::iter::once("each".to_string()).chain((2..).map(|n| format!("each{n}")));
+        let (mut names, mut apart, mut closure) = (Vec::new(), Vec::new(), Vec::new());
+        for (pattern, mut param) in params {
+            if let PatternKind::Binding(name) = &pattern.kind {
+                names.push(name.name.clone());
+            } else if let PatternKind::Wildcard = &pattern.kind {
+                names.push("_".into());
+            } else {
+                param.name.name = free.find(|name| !taken(name)).unwrap_or_default();
+                names.push(param.name.name.clone());
+                apart.push((pattern, param.name.clone()));
+            }
+            closure.push(param);
+        }
+        let (first, name) = &apart[0];
+        let shown = self.file.slice(first.span);
+        let (head, name) = (names.join(", "), &name.name);
+        let instead = match apart.iter().any(|(pattern, _)| may_fail(pattern)) {
+            true => format!("({head}) {{ match {name} {{ {shown} => ... }} }}"),
+            false => format!("({head}) {{ let {shown} = {name} ... }}"),
+        };
+        let message = format!(
+            "a closure's parameters are names, and `{shown}` is a pattern: name the value and take it apart in the block, as `{instead}`"
+        );
+        self.diags.error("E0004", first.span, message);
+        let error = self.diags.list.len() - 1;
+        let start = self.tokens[open].span;
+        let arrow = self.at(&Tok::FatArrow);
+        let head = self.span();
+        let body = match arrow {
+            true => {
+                self.bump();
+                self.skip_newlines();
+                self.expression().map(|body| Block { stmts: Vec::new(), span: body.span, tail: Some(Box::new(body)) })
+            }
+            false => self.block(),
+        };
+        let mut body = match body {
+            Ok(body) => body,
+            Err(()) => return Some(Err(())),
+        };
+        if apart.iter().all(|(pattern, _)| never_fails(pattern))
+            && closure.iter().all(|param| param.mode == Mode::Value)
+            && let Some(edits) = self.taken_apart(&apart, arrow.then_some(head), body.span)
+        {
+            let title = format!("write `{instead}`");
+            self.diags.list[error].fixes.push(crate::diag::Fix { title, safe: false, edits });
+        }
+        let span = start.to(body.span);
+        if apart.iter().any(|(pattern, _)| may_fail(pattern)) {
+            return Some(Ok(Expr { kind: ExprKind::Error, span }));
+        }
+        let lets = apart.into_iter().map(|(pattern, name)| {
+            let span = pattern.span;
+            let value = Some(Expr { kind: ExprKind::Path(vec![name]), span });
+            Stmt { kind: StmtKind::Let { mutable: false, pattern, ty: None, value }, span }
+        });
+        body.stmts.splice(0..0, lets);
+        let closure = Closure { is_unsafe: false, params: closure, result, body, arrow: false };
+        Some(Ok(Expr { kind: ExprKind::Closure(Box::new(closure)), span }))
+    }
+
+    /// `(pattern, pattern: Type): Result`, the head of a closure whose
+    /// parameters may be patterns: each with the parameter that it would be.
+    fn pattern_header(&mut self) -> PResult<PatternHeader> {
+        self.expect(Tok::LParen)?;
+        let mut params = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.at(&Tok::RParen) {
+                break;
+            }
+            let pattern = self.pattern()?;
+            let (ty, mode) = match self.eat(&Tok::Colon) {
+                true => {
+                    let mode = self.mode();
+                    (Some(self.type_expr()?), mode)
+                }
+                false => (None, Mode::Value),
+            };
+            let name = match &pattern.kind {
+                PatternKind::Binding(name) => name.clone(),
+                _ => Ident { name: "_".into(), span: pattern.span },
+            };
+            params.push((pattern, ClosureParam { name, ty, mode, variadic: false }));
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.skip_newlines();
+        self.expect(Tok::RParen)?;
+        let result = if self.eat(&Tok::Colon) { Some(self.result_type()?) } else { None };
+        Ok((params, result))
+    }
+
+    /// The edits that name the patterns of a closure and take each value apart
+    /// at the start of its block, `body`, or of the one that an arrow's
+    /// expression goes in, whose `=>` is at `arrow`. None where no line can be
+    /// added, or a comment would be lost.
+    fn taken_apart(&self, apart: &[(Pattern, Ident)], arrow: Option<Span>, body: Span) -> Option<Vec<(Span, String)>> {
+        let file = self.file;
+        if lexer::in_literal(file, body) {
+            return None;
+        }
+        let start = (body.start - file.base) as usize;
+        let line = file.text[..start].rfind('\n').map_or(0, |at| at + 1);
+        let indent: String = file.text[line..].chars().take_while(|c| *c == ' ').collect();
+        let mut edits: Vec<(Span, String)> = Vec::new();
+        let mut lets = String::new();
+        for (pattern, name) in apart {
+            edits.push((pattern.span, name.name.clone()));
+            lets += &format!("\n{indent}    let {} = {}", file.slice(pattern.span), name.name);
+        }
+        let written = file.slice(body);
+        match arrow {
+            Some(arrow) => {
+                let between = Span::new(arrow.start, body.start);
+                if file.slice(between).contains("//") || file.slice(between).contains("/*") {
+                    return None;
+                }
+                edits.push((between, format!("{{{lets}\n{indent}    ")));
+                edits.push((Span::new(body.end, body.end), format!("\n{indent}}}")));
+            }
+            None => {
+                let inside = &written[1..written.len() - 1];
+                let (from, to) = (body.start + 1, body.end - 1);
+                let blank = |text: &str| text.len() - text.trim_start_matches(' ').len();
+                let before = blank(inside);
+                // The block's own lines stay as they are.
+                if inside[before..].starts_with(['\n', '\r']) {
+                    edits.push((Span::new(from, from), lets));
+                } else if inside.trim().is_empty() {
+                    edits.push((Span::new(from, to), format!("{lets}\n{indent}")));
+                } else {
+                    let end = to - (inside.len() - inside.trim_end().len()) as u32;
+                    edits.push((Span::new(from, from + before as u32), format!("{lets}\n{indent}    ")));
+                    edits.push((Span::new(end, to), format!("\n{indent}")));
+                }
+            }
+        }
+        Some(edits)
+    }
+
+    fn paren_inner(&mut self, start: Span) -> PResult<Expr> {
         let first = self.expression()?;
         if self.eat(&Tok::RParen) {
-            if self.at(&Tok::LBrace) && !outer_no_brace {
-                self.diags.unsupported(start, "closures");
-                return Err(());
-            }
             let span = start.to(self.prev_span());
             self.parens.push((span, first.span));
             return Ok(Expr { kind: first.kind, span });
