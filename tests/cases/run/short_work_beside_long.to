@@ -1,0 +1,47 @@
+// Work of the disk goes on while as many streams as the I/O pool has threads
+// for it wait for whoever reads them: what waits for somebody else takes
+// none of those threads. Each writer of gzip here waits at its first write,
+// as its pipe is full before it begins, until the program has asked the disk.
+
+import std.console
+import std.fs
+import std.gzip
+import std.io
+import std.sync
+import std.tasks
+
+fn main(): !io.IoError {
+    let writing = sync.Atomic(0)
+    var readers: Array[io.Reader] = []
+    for _ in 0..64 {
+        let (to, from) = io.pipe(capacity: 1)
+        to.write("full")?
+        spawn detached packs(to, writing)
+        readers.push(from)
+    }
+    for writing.load() < 64 {
+        tasks.checkpoint()
+    }
+    // The last of them goes from its word to its write.
+    for _ in 0..10_000 {
+        tasks.checkpoint()
+    }
+    console.println("the disk answers: {fs.exists("/")}")
+    var total = 0
+    for reader in readers {
+        for {
+            total += (reader.read(4096)? ?? break).length()
+        }
+    }
+    console.println("and the pipes gave the rest: {total > 64 * 100}")
+}
+
+fn packs(to: io.Writer, writing: sync.Atomic[Int]) {
+    let packed = gzip.writer(to, level: 0)
+    _ = writing.add(1)
+    _ = packed.write("x".repeat(100))
+    _ = packed.close()
+}
+
+// expect-stdout: the disk answers: true
+// expect-stdout: and the pipes gave the rest: true

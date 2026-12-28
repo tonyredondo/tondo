@@ -21,7 +21,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 type Job = Box<dyn FnOnce() + Send>;
 
 struct Pool {
-    jobs: VecDeque<Job>,
+    /// The jobs queued, each with whether it is long work, which goes first:
+    /// there is a thread for each long job, idle or starting, and one that
+    /// took a short job instead would leave the long one behind it. Only a
+    /// close that was refused a thread of its own stays behind (`alone`).
+    jobs: VecDeque<(Job, bool)>,
+    /// The long jobs queued or running, whose threads are not among those
+    /// of short work.
+    long: usize,
     idle: usize,
     threads: usize,
     /// Threads of the pool started that have not taken its lock yet: each
@@ -42,11 +49,20 @@ impl Pool {
     }
 }
 
-static POOL: Mutex<Pool> =
-    Mutex::new(Pool { jobs: VecDeque::new(), idle: 0, threads: 0, starting: 0, alone: 0, last_drained: false });
+static POOL: Mutex<Pool> = Mutex::new(Pool {
+    jobs: VecDeque::new(),
+    long: 0,
+    idle: 0,
+    threads: 0,
+    starting: 0,
+    alone: 0,
+    last_drained: false,
+});
 static WORK: Condvar = Condvar::new();
-/// Threads for short host work; work that may wait indefinitely, such as
-/// reading a terminal or a pipe, may always start another.
+/// Threads for short host work. Work that may wait indefinitely, such as
+/// reading a terminal or a pipe, may always start another, which is not
+/// one of these: what waits for somebody else never keeps short work, which
+/// ends by itself, from a thread.
 const MOST_THREADS: usize = 64;
 
 /// Whether any work on the host is under way.
@@ -329,7 +345,12 @@ static BEFORE_THE_END_IS_READ: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::
 
 /// `submit`, under the pool's lock taken already.
 fn submit_in(pool: MutexGuard<'_, Pool>, job: Job, long: bool) {
-    if let Err(refused) = queue_in(pool, job, long)
+    queued(queue_in(pool, job, long));
+}
+
+/// Ends the program when a job queued has no thread and no drain to come.
+fn queued(thread: Result<(), NotStarted>) {
+    if let Err(refused) = thread
         && !refused.drain_to_come
     {
         super::panics::runtime_fault("cannot start a thread");
@@ -347,17 +368,27 @@ struct NotStarted {
 
 /// Queues a job, under the pool's lock taken already, and starts a thread
 /// for it when no thread of the pool is idle or starting for it: past the
-/// bound of short work only for `long` work. A thread the system will not
+/// bound of short work, among whose threads those of long jobs do not
+/// count, only for `long` work. A thread the system will not
 /// start leaves the job queued and gives why, for `submit` to end the
 /// program or leave it to the drain.
 fn queue_in(mut pool: MutexGuard<'_, Pool>, job: Job, long: bool) -> Result<(), NotStarted> {
-    pool.jobs.push_back(job);
+    match long {
+        true => pool.jobs.push_front((job, true)),
+        false => pool.jobs.push_back((job, false)),
+    }
+    pool.long += usize::from(long);
+    thread_for(pool, long)
+}
+
+/// The thread of the job that `queue_in` queued, and with it of those before.
+fn thread_for(pool: MutexGuard<'_, Pool>, long: bool) -> Result<(), NotStarted> {
     if pool.idle + pool.starting >= pool.jobs.len() {
         drop(pool);
         WORK.notify_one();
         return Ok(());
     }
-    if !long && pool.threads >= MOST_THREADS {
+    if !long && pool.threads >= MOST_THREADS + pool.long {
         return Ok(());
     }
     start(pool)
@@ -486,9 +517,17 @@ fn in_line(error: &std::io::Error) {
         ),
     );
     loop {
-        let job = locked_pool().jobs.pop_front();
-        let Some(job) = job else { return };
+        // Short work first, as long work may wait for it, then the oldest.
+        let job = {
+            let jobs = &mut locked_pool().jobs;
+            match jobs.iter().position(|(_, long)| !long) {
+                Some(short) => jobs.remove(short),
+                None => jobs.pop_back(),
+            }
+        };
+        let Some((job, long)) = job else { return };
         job();
+        locked_pool().long -= usize::from(long);
     }
 }
 
@@ -511,10 +550,11 @@ fn serve() {
     let mut pool = locked_pool();
     pool.starting -= 1;
     loop {
-        if let Some(job) = pool.jobs.pop_front() {
+        if let Some((job, long)) = pool.jobs.pop_front() {
             drop(pool);
             job();
             pool = locked_pool();
+            pool.long -= usize::from(long);
             continue;
         }
         if super::tasks::stopping() {
@@ -2305,7 +2345,11 @@ fn alone(stream: usize) {
             let _closing = closing;
             close_here(vec![stream], true);
         };
-        submit_in(pool, Box::new(close), true);
+        // Behind the short work queued, which it may wait for, as the close of
+        // the other end of its pipe that the same poll let go.
+        pool.jobs.push_back((Box::new(close), true));
+        pool.long += 1;
+        queued(thread_for(pool, true));
     }
 }
 
@@ -3465,6 +3509,94 @@ mod tests {
         assert_eq!((pool.threads - pool.idle, pool.starting, pool.alone), (0, 0, 0), "jobs were left running");
     }
 
+    /// Long work takes none of the threads of short work: with as many long
+    /// jobs that wait as short work has threads, and one that waits for a
+    /// short job, that job runs. Short work keeps its bound beside them: with
+    /// all its threads busy the next job waits in the queue, and runs once a
+    /// thread is free, be it one of a long job that ended.
+    #[test]
+    fn long_work_that_waits_takes_no_thread_of_short_work() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !in_own_process("long_work_that_waits_takes_no_thread_of_short_work", None) {
+            return;
+        }
+        let (began, ended) = Default::default();
+        let (short_ran, long_until, short_until) = (latch(), latch(), latch());
+        for _ in 0..super::MOST_THREADS {
+            super::submit(waits(&long_until, &began, &ended), true);
+        }
+        super::submit(waits(&short_ran, &began, &ended), true);
+        let setting = short_ran.clone();
+        super::submit(Box::new(move || set(&setting)), false);
+        assert!(set_within(&short_ran, BOUND), "a short job waited for the long ones");
+        // Both their threads are idle before short work fills its own.
+        let since = std::time::Instant::now();
+        while super::locked_pool().idle < 2 {
+            assert!(since.elapsed() < BOUND, "the two jobs that ended left no thread idle within 10 s");
+            std::thread::yield_now();
+        }
+        let short_ended = busy(super::MOST_THREADS, &short_until);
+        let last_ran = latch();
+        let setting = last_ran.clone();
+        super::submit(Box::new(move || set(&setting)), false);
+        {
+            let pool = super::locked_pool();
+            assert_eq!((pool.long, pool.threads), (super::MOST_THREADS, 2 * super::MOST_THREADS));
+            assert_eq!(pool.jobs.len(), 1, "short work passed its bound");
+        }
+        set(&long_until);
+        assert!(set_within(&last_ran, BOUND), "the thread of a long job that ended took no short one");
+        set(&short_until);
+        assert!(draining().recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+        assert_eq!((ended.load(SeqCst), short_ended.load(SeqCst)), (super::MOST_THREADS + 1, super::MOST_THREADS));
+        assert_eq!(super::locked_pool().long, 0, "long jobs were left counted");
+    }
+
+    /// Long work takes the thread that is started for it: with every thread
+    /// of short work busy, and a short job queued that waits for the long one
+    /// that comes after it, the long one runs. That thread took the short job
+    /// first, as the oldest, and the long one had none.
+    #[test]
+    fn long_work_never_waits_behind_short_work() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !in_own_process("long_work_never_waits_behind_short_work", None) {
+            return;
+        }
+        let (began, last_ended) = Default::default();
+        let (until, long_ran) = (latch(), latch());
+        let ended = busy(super::MOST_THREADS, &until);
+        super::submit(waits(&long_ran, &began, &last_ended), false);
+        assert_eq!(super::locked_pool().jobs.len(), 1, "short work passed its bound");
+        let setting = long_ran.clone();
+        super::submit(Box::new(move || set(&setting)), true);
+        assert!(set_within(&long_ran, BOUND), "a long job waited behind a short one");
+        set(&until);
+        assert!(draining().recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+        assert_eq!((ended.load(SeqCst), last_ended.load(SeqCst)), (super::MOST_THREADS, 1));
+    }
+
+    /// A drain that the system gives no thread, which runs the jobs one after
+    /// the other, runs the short ones first: a long one that waits for a
+    /// short one queued after it ends.
+    #[test]
+    fn a_drain_with_no_thread_runs_short_work_first() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let said = "jobs queued in its pool: 2, and running: 0; those queued run on this thread";
+        if !in_own_process("a_drain_with_no_thread_runs_short_work_first", Some(said)) {
+            return;
+        }
+        crate::tasks::THREADS_REFUSED.store(true, SeqCst);
+        // A refusal that would come again, so that the drain asks once.
+        crate::tasks::THREADS_REFUSED_WITH.store(libc::EPERM, SeqCst);
+        let ((began, ended), short_ran) = (Default::default(), latch());
+        assert!(super::queue_in(super::locked_pool(), waits(&short_ran, &began, &ended), true).is_err());
+        let setting = short_ran.clone();
+        assert!(super::queue_in(super::locked_pool(), Box::new(move || set(&setting)), false).is_err());
+        assert!(draining().recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+        assert_eq!(ended.load(SeqCst), 1, "the long job did not end");
+        assert_eq!(super::locked_pool().long, 0, "long jobs were left counted");
+    }
+
     /// A drain starts a thread for the jobs queued only when none of the
     /// pool is idle or starting: started each millisecond until the first
     /// took a job, they were as many as the milliseconds the system took
@@ -3579,8 +3711,8 @@ mod tests {
         let releasing = release.clone();
         {
             let mut pool = super::locked_pool();
-            pool.jobs.push_back(Box::new(move || released.send(set_within(&release, BOUND)).unwrap()));
-            pool.jobs.push_back(Box::new(move || set(&releasing)));
+            pool.jobs.push_back((Box::new(move || released.send(set_within(&release, BOUND)).unwrap()), false));
+            pool.jobs.push_back((Box::new(move || set(&releasing)), false));
         }
         let waiter = waited.recv_timeout(2 * BOUND);
         assert_eq!(waiter, Ok(true), "the job that waits ran on the drain's thread, before the job that releases it");

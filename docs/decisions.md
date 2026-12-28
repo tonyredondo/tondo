@@ -23852,3 +23852,29 @@ Refused:
   who does not answer.
 - **To close once the client's machine has all of it**, which the system says. It holds a
   connection for less, but a client whose writes fail may leave what it had yet to read.
+
+## What waits for somebody else takes no thread of short work
+
+The I/O pool has 64 threads for short work, as a read of a disk, and starts one
+more for each job of long work, which may wait for as long as somebody else
+takes. The bound counted every thread, those of long work too: with 64 of them
+waiting, a read of a disk stayed in the queue until one ended, and what waited
+for that read, a task or a library's end, with it.
+
+- **Long jobs are counted, queued and running, and their threads are not among
+  the 64.** Short work ends by itself, so a queue behind it moves. Behind work
+  that waits for somebody else it may never do so.
+- **Long work goes first in the queue.** A thread is idle or starting for each
+  long job queued. When it took the oldest job, that was a short one that had
+  waited its turn, and the long job was left behind it, as a command behind
+  reads of a disk that does not answer. Where a library's end has no thread and
+  runs the jobs one after another, the short ones go first, as a long one may
+  wait for them; and a close that was refused a thread of its own stays behind
+  the other closes of its poll.
+- **Long work has no bound of its own.** One long job may wait for another, as a
+  write into a pipe for the read of its other end, and behind a bound the second
+  would never begin. What keeps the threads few is to have fewer waits on
+  threads: a socket, a body and a process's pipe wait on the poller.
+
+Refused: to start threads for the queue only as a library ends, which frees that
+end and leaves a program that keeps running as it was.

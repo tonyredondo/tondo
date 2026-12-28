@@ -1521,6 +1521,162 @@ fn a_library_whose_process_feeds_from_a_silent_socket_ends() {
     assert!(run.status.success());
 }
 
+/// The library of `a_library_ends_a_task_whose_short_work_waits_behind_64_replies`.
+const CROWDED: &str = r#"import std.fs
+import std.http
+import std.net
+import std.zstd
+
+/// Serves `/` with a reply read through zstd, which reads nothing as it is
+/// made, from a connection to `source` that sends nothing: the reply's
+/// body is read on a thread of the I/O pool, as long work, which waits for
+/// the connection's bytes. Its port, or 0.
+pub extern fn crowded_serve(source: Int64): Int64 {
+    var app = http.App()
+    app.get("/", (_) {
+        match net.connect("127.0.0.1", source) {
+            ok(stream) => http.Reply.stream(zstd.reader(stream.reader()))
+            err(_) => http.Reply.text("no source", status: 502)
+        }
+    })
+    match app.start() {
+        ok(server) => server.address().splitOnce(":").map(parts => Int.parse(parts.1) ?? 0) ?? 0
+        err(_) => 0
+    }
+}
+
+/// Starts a task that asks whether `/` exists, short work of the pool. 1.
+pub extern fn crowded_ask(): Int64 {
+    spawn detached exists()
+    1
+}
+
+fn exists() {
+    _ = fs.exists("/")
+}
+"#;
+
+const CROWDED_HOST: &str = r#"#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <netinet/in.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+
+static struct sockaddr_in at(int port) {
+    struct sockaddr_in to = {0};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(port);
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    return to;
+}
+
+static int sources[64];
+
+/* Ends the replies' sources once the end waits for the pool, where their
+   reads wait: the end of the host's futures does not end those reads, so
+   that only an end that never gets to the pool waits for good. */
+static void *ending(void *unused) {
+    char draining[4096];
+    snprintf(draining, sizeof draining, "%s/draining-first", getenv("TONDO_RT_STALLS_NOTE"));
+    while (access(draining, F_OK) != 0) {
+        usleep(1000);
+    }
+    for (int i = 0; i < 64; i++) {
+        shutdown(sources[i], SHUT_RDWR);
+    }
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    struct sockaddr_in here = at(0);
+    socklen_t size = sizeof here;
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    bind(listener, (struct sockaddr *)&here, sizeof here);
+    listen(listener, 128);
+    getsockname(listener, (struct sockaddr *)&here, &size);
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    long long (*serve)(long long) = (long long (*)(long long))dlsym(library, "crowded_serve");
+    long long (*ask)(void) = (long long (*)(void))dlsym(library, "crowded_ask");
+    void (*stop)(void) = (void (*)(void))dlsym(library, "crowded_stop");
+    struct sockaddr_in server = at((int)serve(ntohs(here.sin_port)));
+    /* As many replies as the pool has threads for short work, each with
+       its head read and its source taken: the read of each body waits on
+       a thread of the pool. */
+    int served = 0;
+    for (int i = 0; i < 64; i++) {
+        int client = socket(AF_INET, SOCK_STREAM, 0);
+        connect(client, (struct sockaddr *)&server, sizeof server);
+        const char *request = "GET / HTTP/1.1\r\nHost: here\r\n\r\n";
+        write(client, request, strlen(request));
+        char head[512];
+        size_t got = 0;
+        head[0] = 0;
+        while (got < sizeof head - 1 && !strstr(head, "\r\n\r\n")) {
+            ssize_t n = read(client, head + got, sizeof head - 1 - got);
+            if (n <= 0) break;
+            got += n;
+            head[got] = 0;
+        }
+        served += strncmp(head, "HTTP/1.1 200", 12) == 0;
+        sources[i] = accept(listener, NULL, NULL);
+    }
+    printf("served: %d\n", served);
+    usleep(200000);
+    /* The task's question waits in the pool's queue, behind the reads. */
+    printf("asked: %lld\n", ask());
+    usleep(200000);
+    pthread_t thread;
+    pthread_create(&thread, NULL, ending, NULL);
+    pthread_detach(thread);
+    stop_watched(stop);
+    printf("stopped\n");
+    dlclose(library);
+    printf("%s\n", dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD) ? "loaded" : "unloaded");
+    return 0;
+}
+"#;
+
+/// A library whose I/O pool reads the bodies of 64 replies that wait ends
+/// a task that has short work of the pool, and unloads. The reads are long
+/// work: counted among the 64 threads of short work, they kept the task's
+/// `fs.exists` in the queue, and the end waited for the task, whose cancel
+/// does not end short work, before it got to the pool, whose wait the host
+/// answers by ending the replies' sources.
+#[test]
+fn a_library_ends_a_task_whose_short_work_waits_behind_64_replies() {
+    let dir = project("crowded", CROWDED);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), format!("{WATCHED_STOP}{CROWDED_HOST}")).unwrap();
+    let compiled =
+        common::command("cc").args(["host.c", "-o", "host", "-lpthread"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libcrowded.dylib" } else { "out/libcrowded.so" });
+    let notes = dir.join("notes");
+    let _ = std::fs::remove_dir_all(&notes);
+    std::fs::create_dir_all(&notes).unwrap();
+    let child = common::command(dir.join("host"))
+        .arg(&shared)
+        .env("TONDO_RT_STALLS_NOTE", &notes)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let run = common::ended(child, "a host whose library's pool reads 64 replies that wait");
+    // As in `a_library_that_tondo_built_ends_and_unloads`.
+    let kept = cfg!(any(target_os = "macos", target_env = "musl"));
+    let unloaded = if kept { "loaded" } else { "unloaded" };
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        format!("served: 64\nasked: 1\nstopped\n{unloaded}\n"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(run.status.success());
+}
+
 /// The library of `a_library_that_heard_signals_gives_the_host_its_handlers`.
 const HEARD: &str = r#"import std.env
 import std.http
