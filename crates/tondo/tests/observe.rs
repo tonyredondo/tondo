@@ -12898,7 +12898,11 @@ fn a_program_that_does_not_answer_keeps_its_socket() {
         assert!(socket.exists(), "the socket of a program that listens was removed");
     }
     let (well, _, said) = ran(&["counters", "worker", "--count", "1"]);
-    assert!(!well && said.contains(&format!("give its process ID, of {}", process.id())), "{said}");
+    // Not alone in it where a program of a container does not answer in time either.
+    let named = said
+        .split_once("give its process ID, of ")
+        .is_some_and(|(_, silent)| silent.trim_end().split(", ").any(|silent| silent == process.id().to_string()));
+    assert!(!well && named, "{said}");
     // Nor does one hold them up whose queue of connections has no room, as of a
     // stopped program that was looked at many times: those before left theirs there.
     if cfg!(target_os = "linux") {
