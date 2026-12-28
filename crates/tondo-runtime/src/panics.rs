@@ -2171,9 +2171,7 @@ fn alive_while_held(cap: std::time::Instant, settles: std::time::Duration) -> Op
     let since = std::time::Instant::now();
     server::end();
     http::end();
-    // The contexts' initial values live as long as the program, and so do
-    // the channels of signals.
-    contexts::end();
+    // They live as long as the program, as the contexts' initial values do.
     signals::end();
     terminal::end();
     io::end();
@@ -2184,7 +2182,20 @@ fn alive_while_held(cap: std::time::Instant, settles: std::time::Duration) -> Op
     // looks, as all of the program may have stood for that second.
     const LOOKS: u32 = 20;
     let mut quiet = (std::time::Instant::now(), 0);
+    let mut keeps_contexts = true;
     loop {
+        // A call or a task left when the wait was over may use the contexts'
+        // initial values still, and one of them may hold the task's `Join`, which
+        // would wait for it here, on no task. It may end at any look, as one that
+        // waited for a signal does by the end of its channel. The calls first, as
+        // one may leave a task.
+        if keeps_contexts && !tasks::foreign_calls() && tasks::live_tasks() == 0 {
+            contexts::end();
+            keeps_contexts = false;
+            quiet = (std::time::Instant::now(), 0);
+        }
+        #[cfg(test)]
+        tests::looked_at_the_contexts();
         // Before the collection and the count, which what ends meanwhile may miss.
         let busy = under_way();
         let waits = tasks::a_call_waits();
@@ -2197,7 +2208,7 @@ fn alive_while_held(cap: std::time::Instant, settles: std::time::Duration) -> Op
             Some(what) if now >= cap => return Some(Some(Left::Unknown(live, what))),
             Some(_) if waits && now - since >= settles => return None,
             Some(_) => quiet = (now, 0),
-            None if quiet.1 >= LOOKS && now - quiet.0 >= std::time::Duration::from_secs(1) => {
+            None if !keeps_contexts && quiet.1 >= LOOKS && now - quiet.0 >= std::time::Duration::from_secs(1) => {
                 return Some(Some(Left::Leaked(live)));
             }
             None => quiet.1 += 1,
@@ -2293,6 +2304,36 @@ mod tests {
         ends.join().unwrap();
         LIVE_OBJECTS.made();
         assert_eq!(left_alive(LEAKS_WAIT), Some(Left::Leaked(1)));
+    }
+
+    /// The task that ends once the contexts were looked at, of the next look.
+    static ENDS_NEXT: Mutex<Option<usize>> = Mutex::new(None);
+
+    pub(super) fn looked_at_the_contexts() {
+        let ends = ENDS_NEXT.lock().unwrap().take();
+        if let Some(task) = ends {
+            tasks::it_ended(task);
+        }
+    }
+
+    /// The contexts' initial values are not let go of beside a task that never
+    /// ends: one that held its `Join` waited for it with no task, and the program
+    /// died with no report. Once it ended they are, also where that was just after
+    /// they were looked at, and are never taken for a leak.
+    #[test]
+    fn the_contexts_stay_beside_a_task_that_never_ends() {
+        if !crate::passes_alone("panics::tests::the_contexts_stay_beside_a_task_that_never_ends", None) {
+            return;
+        }
+        use std::time::Duration;
+        let task = tasks::a_task_in_no_place();
+        LIVE_OBJECTS.made();
+        contexts::tests::make_the_initial_values();
+        assert_eq!(left_alive(Duration::ZERO), Some(Left::Unknown(1, "a task")));
+        assert!(contexts::tests::has_initial_values(), "let go of beside a task");
+        *ENDS_NEXT.lock().unwrap() = Some(task);
+        assert_eq!(left_alive(Duration::ZERO), Some(Left::Leaked(1)));
+        assert!(!contexts::tests::has_initial_values(), "kept with no task");
     }
 
     /// A thread of C that calls with no pause does not hold the end for as long

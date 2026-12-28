@@ -887,3 +887,25 @@ unsafe fn free(table: *mut Table) {
         unsafe { super::tondo_rt_ref_release(*slot, entry.release) };
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// The table of the initial values, of a program with no context.
+    pub(crate) fn make_the_initial_values() {
+        let table = Table {
+            count: AtomicUsize::new(1),
+            slots: Vec::new(),
+            set: Vec::new(),
+            far: Vec::new(),
+            labels: Vec::new(),
+            origins: Vec::new(),
+        };
+        ROOT.store(Box::into_raw(Box::new(table)), Ordering::Release);
+    }
+
+    pub(crate) fn has_initial_values() -> bool {
+        !ROOT.load(Ordering::Acquire).is_null()
+    }
+}
