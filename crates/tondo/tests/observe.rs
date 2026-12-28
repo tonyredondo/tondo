@@ -6199,7 +6199,8 @@ fn an_expression_too_deep_is_refused_and_ends_no_program() {
     assert_eq!(printed, ["8 2999"]);
 }
 
-const CONDITION_ALONE: &str = r#"import std.console
+const CONDITION_ALONE: &str = r#"import std.cli
+import std.console
 import std.env
 import std.fs
 import std.http
@@ -6292,6 +6293,14 @@ fn stops(listener: net.Listener, n: Int): Bool {
     n >= 0
 }
 
+fn draws(n: Int): Bool {
+    match cli.Terminal() {
+        ok(terminal) => terminal.release()
+        err(_) => {}
+    }
+    n >= 0
+}
+
 fn prints(n: Int): Bool {
     console.println("from a condition")
     n >= 0
@@ -6330,14 +6339,14 @@ fn main(): !(fs.FsError | io.IoError | net.NetError) {
     if fs.exists("never") {
         console.println("{waits(1)} {starts(1)} {detaches(1)} {gathers(1)} {catches(1)} {runs(1)}")
         console.println("{connects(1)} {fetches(1)} {listens(1)} {binds(1)}")
-        console.println("{prints(1)} {writes(kept, 1)} {adds(kept, 1)} {takes(text, 1)} {says(conn, 1)} {leaves(conn, 1)} {stops(listener, 1)}")
+        console.println("{draws(1)} {prints(1)} {writes(kept, 1)} {adds(kept, 1)} {takes(text, 1)} {says(conn, 1)} {leaves(conn, 1)} {stops(listener, 1)}")
     }
 }
 "#;
 
 /// Conditions that hold at each line if they come to their end, and what of
 /// them a run that is recorded or replayed refuses.
-const ALONE: [(&str, &str); 18] = [
+const ALONE: [(&str, &str); 19] = [
     ("waits(i)", "waits"),
     ("starts(i)", "starts a task"),
     ("detaches(i)", "starts a task"),
@@ -6348,6 +6357,7 @@ const ALONE: [(&str, &str); 18] = [
     ("fetches(i)", "reads the system's certificates"),
     ("listens(i)", "opens a socket"),
     ("binds(i)", "opens a socket"),
+    ("draws(i)", "takes the terminal"),
     ("prints(i)", "prints"),
     ("writes(_kept, i)", "uses an open file or connection"),
     ("adds(_kept, i)", "uses an open file or connection"),

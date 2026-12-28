@@ -263,6 +263,9 @@ pub extern "C" fn tondo_rt_terminal_take(
     signals: i64,
     program: u8,
 ) -> *mut NativeObject {
+    if crate::panics::alone_cannot("takes the terminal") {
+        return native::new(Taken { id: 0, status: 1, keys: Arc::default() });
+    }
     let keys = Arc::new(Keys::default());
     let given = keys.clone();
     // One that is taken is said at once: its own output may be what waits.
@@ -323,7 +326,9 @@ pub extern "C" fn tondo_rt_terminal_status(object: *mut NativeObject) -> i64 {
 /// `terminalRelease`: ends the level now; its keys end with it.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_terminal_release(object: *mut NativeObject) {
-    if let Some(taken) = native::get::<Taken>(object) {
+    if let Some(taken) = native::get::<Taken>(object)
+        && !crate::panics::alone_cannot("lets go of the terminal")
+    {
         release(taken.id);
     }
 }
