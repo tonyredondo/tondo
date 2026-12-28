@@ -1442,6 +1442,12 @@ fn access_logged(line: &str) -> bool {
         if method.bytes().all(|b| b.is_ascii_uppercase()) && path.starts_with('/') && status(code) && time(took))
 }
 
+/// A program that runs, and the lines of its standard error, which is not
+/// buffered, as they come.
+fn started(name: &str, program: &str) -> (std::process::Child, std::sync::mpsc::Receiver<String>) {
+    started_in(&emptied(name), program)
+}
+
 /// The directory `name` of the tests' own, with nothing in it.
 fn emptied(name: &str) -> std::path::PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -1450,14 +1456,12 @@ fn emptied(name: &str) -> std::path::PathBuf {
     dir
 }
 
-/// A program that runs, and the lines of its standard error, which is not
-/// buffered, as they come.
-fn started(name: &str, program: &str) -> (std::process::Child, std::sync::mpsc::Receiver<String>) {
-    let dir = emptied(name);
+/// `started`, in a directory that holds the files it reads.
+fn started_in(dir: &Path, program: &str) -> (std::process::Child, std::sync::mpsc::Receiver<String>) {
     std::fs::write(dir.join("main.to"), program).unwrap();
     let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["run", "main.to"])
-        .current_dir(&dir)
+        .current_dir(dir)
         .env("TONDO_RT_CHECK_LEAKS", "1")
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2643,6 +2647,303 @@ fn a_signal_as_a_wait_ends_ends_the_program() {
             assert_eq!(replayed, recorded, "{way}, turn {pass}");
         }
     }
+}
+
+/// A connection as a client's, that its test reads to the end.
+trait Wire: Read + Write + Send {}
+impl<T: Read + Write + Send> Wire for T {}
+
+/// The frames of HTTP/2 in `bytes`: the type of each, its flags, its stream and
+/// what it carries.
+fn frames(mut bytes: &[u8]) -> Vec<(u8, u8, u32, &[u8])> {
+    let mut found = Vec::new();
+    while let [a, b, c, kind, flags, s, t, u, v, rest @ ..] = bytes {
+        let (carried, more) = rest.split_at(rest.len().min(u32::from_be_bytes([0, *a, *b, *c]) as usize));
+        found.push((*kind, *flags, u32::from_be_bytes([*s, *t, *u, *v]), carried));
+        bytes = more;
+    }
+    found
+}
+
+/// A connection closes once it has had no request in progress for
+/// `ServerLimits.headTimeout`, whatever it sent and over TLS too: nothing, less
+/// than tells HTTP/1.1 from HTTP/2, or HTTP/2 with no request, or with a head
+/// that never ends, which gets a GOAWAY though it answers nothing. One with a
+/// request in progress stays, beside such a head too, until its reply went out,
+/// as does one whose handler ended and whose client has yet to give room for the
+/// reply, and one whose request crossed the GOAWAY. None waits for the client to
+/// answer the PING that comes with the GOAWAY.
+#[test]
+fn a_connection_with_no_request_in_progress_closes() {
+    use rcgen::{CertificateParams, KeyPair};
+    use std::io::ErrorKind;
+    use std::sync::Arc;
+    let program = r#"
+import std.console
+import std.http
+import std.sync
+import std.time
+
+fn main(): !http.HttpError {
+    let (begun, over) = (sync.Barrier(3), sync.Barrier(3))
+    var app = http.App()
+    app.get(
+        "/held",
+        (_) {
+            _ = begun.wait()
+            _ = over.wait()
+            http.Reply.text("held")
+        },
+    )
+    app.get("/large", _ => http.Reply.text("x".repeat(200_000)))
+    app.get(
+        "/late",
+        (_) {
+            time.sleep(time.seconds(4))
+            http.Reply.text("late")
+        },
+    )
+    let limits = http.ServerLimits.Default with { headTimeout: time.seconds(1), replyTimeout: time.seconds(2) }
+    let plain = app.start(limits: limits)?
+    let secure = app.start(tls: http.Tls.files("server.pem", "server.key"), limits: limits)?
+    console.eprintln(plain.address())
+    console.eprintln(secure.address())
+    _ = begun.wait()
+    console.eprintln("begun")
+    _ = console.readLine()
+    _ = over.wait()
+    _ = console.readLine()
+    plain.stop()
+    secure.stop()
+}
+"#;
+    let dir = &emptied("http_no_request");
+    let key = KeyPair::generate().unwrap();
+    let certificate = CertificateParams::new(vec!["localhost".to_string()]).unwrap().self_signed(&key).unwrap();
+    std::fs::write(dir.join("server.pem"), certificate.pem()).unwrap();
+    std::fs::write(dir.join("server.key"), key.serialize_pem()).unwrap();
+    let (mut child, lines) = started_in(dir, program);
+    let line = || lines.recv_timeout(Duration::from_secs(180)).unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(certificate.der().clone()).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let (config, addresses) = (Arc::new(config), [line(), line()]);
+    let connect = |secure: bool| -> Box<dyn Wire> {
+        let stream = TcpStream::connect(&addresses[secure as usize]).unwrap();
+        // Only a server that never closes it waits for this.
+        stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        if !secure {
+            return Box::new(stream);
+        }
+        let name = rustls_pki_types::ServerName::try_from("localhost").unwrap();
+        Box::new(rustls::StreamOwned::new(rustls::ClientConnection::new(config.clone(), name).unwrap(), stream))
+    };
+    // What the server sends until it closes, or `None` when it does not.
+    let rest = |stream: &mut Box<dyn Wire>| {
+        let mut said = Vec::new();
+        match stream.read_to_end(&mut said) {
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => None,
+            // Closed with a reset, or over TLS with no goodbye.
+            _ => Some(said),
+        }
+    };
+    // The same of a client that does not fall silent, whatever it has back.
+    let pinged = |stream: &mut Box<dyn Wire>| {
+        let (mut said, mut some) = (Vec::new(), [0; 1024]);
+        for _ in 0..600 {
+            // Time is what is under test.
+            std::thread::sleep(Duration::from_millis(100));
+            _ = stream.write_all(PING).and_then(|()| stream.flush());
+            match stream.read(&mut some) {
+                Ok(0) | Err(_) => return Some(said),
+                Ok(count) => said.extend_from_slice(&some[..count]),
+            }
+        }
+        None
+    };
+    let goes_away = |said: &[u8]| frames(said).iter().any(|frame| frame.0 == 7);
+    const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    const SETTINGS: &[u8] = b"\0\0\0\x04\0\0\0\0\0";
+    const PING: &[u8] = b"\0\0\x08\x06\0\0\0\0\0-a-ping-";
+    // HEADERS of a stream, with its fields as literals, and whether they end.
+    let head = |stream: u8, path: &str, ends: bool| {
+        let mut fields = Vec::new();
+        for (name, value) in [(":method", "GET"), (":scheme", "http"), (":authority", "here"), (":path", path)] {
+            fields.extend([&[0, name.len() as u8], name.as_bytes(), &[value.len() as u8], value.as_bytes()].concat());
+        }
+        [&[0, 0, fields.len() as u8, 1, if ends { 5 } else { 1 }, 0, 0, 0, stream], &fields[..]].concat()
+    };
+    let begins = [PREFACE, SETTINGS].concat();
+
+    let mut held: Vec<Box<dyn Wire>> = [false, true].map(connect).into();
+    for stream in &mut held {
+        stream.write_all(&[&begins[..], &head(1, "/held", true), &head(3, "/held", false)].concat()).unwrap();
+        stream.flush().unwrap();
+    }
+    assert_eq!(line(), "begun");
+    let shapes = [
+        ("nothing", Vec::new()),
+        ("a byte", b"P".to_vec()),
+        ("a preface with no end", PREFACE[..23].to_vec()),
+        ("a head with no end", b"GET /held HTTP/1.1\r\nhost: here\r\n".to_vec()),
+        ("HTTP/2 with no settings", PREFACE.to_vec()),
+        ("HTTP/2 with no request", begins.clone()),
+        ("HTTP/2 with a head with no end", [&begins[..], &head(1, "/held", false)].concat()),
+        ("HTTP/2 that pings", [&begins[..], PING].concat()),
+        ("HTTP/2 whose request ended", [&begins[..], &head(1, "/none", true)].concat()),
+    ];
+    let body = |said: &[u8]| -> Vec<u8> {
+        frames(said).iter().filter(|frame| (frame.0, frame.2) == (0, 1)).flat_map(|frame| frame.3.to_vec()).collect()
+    };
+    std::thread::scope(|scope| {
+        for secure in [false, true] {
+            let (begins, large) = (&begins, head(1, "/large", true));
+            scope.spawn(move || {
+                let mut stream = connect(secure);
+                stream.write_all(&[begins, &large[..]].concat()).unwrap();
+                stream.flush().unwrap();
+                // As much of the reply as its room holds, and then nothing for
+                // longer than a connection at rest has in all, twice: a client
+                // gives room again once it has worked through what it had.
+                let (mut said, mut some) = (Vec::new(), [0; 16 * 1024]);
+                let more = |of: u8| [0, 0, 4, 8, 0, 0, 0, 0, of, 0, 1, 0, 0];
+                for room in [65_535, 65_535 + 65_536] {
+                    while body(&said).len() < room {
+                        let count = stream.read(&mut some).unwrap();
+                        assert_ne!(count, 0, "over TLS {secure}: closed with {} bytes", body(&said).len());
+                        said.extend_from_slice(&some[..count]);
+                    }
+                    // Time is what is under test.
+                    std::thread::sleep(Duration::from_secs(4));
+                    stream.write_all(&[more(0), more(1)].concat()).unwrap();
+                    stream.flush().unwrap();
+                }
+                stream.write_all(&[more(0), more(1)].concat()).unwrap();
+                stream.flush().unwrap();
+                said.extend(rest(&mut stream).expect("still open after its reply"));
+                assert!(goes_away(&said), "over TLS {secure}");
+                assert_eq!(body(&said).len(), 200_000, "over TLS {secure}");
+            });
+        }
+        for secure in [false, true] {
+            let (begins, late) = (&begins, head(1, "/late", true));
+            scope.spawn(move || {
+                let mut stream = connect(secure);
+                stream.write_all(begins).unwrap();
+                stream.flush().unwrap();
+                // A request that crosses the GOAWAY, whose reply takes longer
+                // than its connection had left to close.
+                let (mut said, mut some) = (Vec::new(), [0; 1024]);
+                while !goes_away(&said) {
+                    let count = stream.read(&mut some).unwrap();
+                    assert_ne!(count, 0, "over TLS {secure}: closed without a GOAWAY");
+                    said.extend_from_slice(&some[..count]);
+                }
+                stream.write_all(&late).unwrap();
+                stream.flush().unwrap();
+                said.extend(rest(&mut stream).expect("still open after its late reply"));
+                assert_eq!(String::from_utf8_lossy(&body(&said)), "late", "over TLS {secure}: {said:?}");
+            });
+        }
+        for (what, sent) in &shapes {
+            for secure in [false, true] {
+                scope.spawn(move || {
+                    let mut stream = connect(secure);
+                    _ = stream.write_all(sent);
+                    // Over TLS its handshake too, which sending nothing does not begin.
+                    _ = stream.flush();
+                    let said = if sent.ends_with(PING) { pinged(&mut stream) } else { rest(&mut stream) };
+                    let said = said.unwrap_or_else(|| panic!("{what}, over TLS {secure}: still open"));
+                    let two = sent.starts_with(PREFACE);
+                    assert_eq!(goes_away(&said), two, "{what}, over TLS {secure}: {said:?}");
+                });
+            }
+        }
+    });
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"go\n").unwrap();
+    for (stream, secure) in held.iter_mut().zip([false, true]) {
+        let said = rest(stream).unwrap_or_else(|| panic!("over TLS {secure}: still open after its reply"));
+        assert_eq!(String::from_utf8_lossy(&body(&said)), "held", "over TLS {secure}: {said:?}");
+        assert!(goes_away(&said), "over TLS {secure}: {said:?}");
+    }
+    drop(input);
+    let said: Vec<String> = lines.iter().collect();
+    assert!(child.wait().unwrap().success(), "{}", said.join("\n"));
+}
+
+/// The end of a reply over HTTP/2 that the system holds reaches a client that
+/// takes none of it for longer than a connection has at rest and to close, and
+/// that never answers the PING of the GOAWAY.
+#[test]
+fn the_end_of_a_reply_waits_for_a_client_that_takes_it_late() {
+    let program = r#"
+import std.console
+import std.http
+import std.time
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.get("/long", _ => http.Reply.text("x".repeat(100_000)))
+    let limits = http.ServerLimits.Default with {
+        headTimeout: time.seconds(1)
+        replyTimeout: time.milliseconds(500)
+    }
+    let server = app.start(limits: limits)?
+    console.eprintln(server.address())
+    _ = console.readLine()
+    server.stop()
+}
+"#;
+    let (mut child, lines) = started("http_late_end", program);
+    let mut stream = TcpStream::connect(lines.recv_timeout(Duration::from_secs(180)).unwrap()).unwrap();
+    let small: libc::c_int = 4096;
+    let set = unsafe {
+        let size = size_of_val(&small) as libc::socklen_t;
+        libc::setsockopt(
+            std::os::fd::AsRawFd::as_raw_fd(&stream),
+            libc::SOL_SOCKET,
+            libc::SO_RCVBUF,
+            (&raw const small).cast(),
+            size,
+        )
+    };
+    assert_eq!(set, 0);
+    // Only a server that says nothing more waits for this.
+    stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    // Its settings give each stream room for all of the reply.
+    let room = |of: u8, count: u32| {
+        let [a, b, c, d] = count.to_be_bytes();
+        [0, 0, 4, 8, 0, 0, 0, 0, of, a, b, c, d]
+    };
+    let settings = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 4, 0, 0x7f, 0, 0];
+    let asked = b"\0\0\x20\x01\x05\0\0\0\x01\x82\x86\0\x0a:authority\x04here\0\x05:path\x05/long";
+    stream.write_all(&[b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", &settings[..], &room(0, 1 << 30), asked].concat()).unwrap();
+    // Time is what is under test: its system holds a little of the reply, and
+    // the server's the rest.
+    std::thread::sleep(Duration::from_millis(3500));
+    // A client gives room as it reads. Where the connection closed before, that
+    // drops what the server's system still held.
+    _ = stream.write_all(&room(0, 1000));
+    let mut said = Vec::new();
+    // It closes once it had its time, or before.
+    match stream.read_to_end(&mut said) {
+        Err(error) if error.kind() != std::io::ErrorKind::ConnectionReset => {
+            panic!("after {} bytes: {error}", said.len())
+        }
+        _ => {}
+    }
+    let taken: usize =
+        frames(&said).iter().filter(|frame| (frame.0, frame.2) == (0, 1)).map(|frame| frame.3.len()).sum();
+    assert_eq!(taken, 100_000);
+    drop((stream, child.stdin.take()));
+    let said: Vec<String> = lines.iter().collect();
+    assert!(child.wait().unwrap().success(), "{}", said.join("\n"));
 }
 
 /// A server with no descriptors left waits a little before it accepts again,

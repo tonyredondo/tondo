@@ -1,0 +1,144 @@
+// A server closes a connection with no request in progress for `headTimeout`:
+// one that says nothing, and one of HTTP/2 whose calls ended, which the client
+// opens again unseen (standard library, `std.http`). A request in progress is
+// never that, however long nothing is said on it: a late reply, the events of a
+// page, a WebSocket and a stream of gRPC. Each silence lasts as long as the
+// server keeps a connection that says nothing.
+import std.console
+import std.grpc
+import std.http
+import std.net
+import std.protobuf
+import std.sync
+import std.time
+
+pub type Line = {
+    @protobuf.Field(1)
+    text: String = ""
+}
+
+/// What each handler that says nothing waits for.
+type Silence = {
+    begun: sync.Barrier
+    over: sync.Barrier
+}
+
+fn wait(silence: Silence) {
+    _ = silence.begun.wait()
+    _ = silence.over.wait()
+}
+
+fn twoEvents(page: Sender[http.Event], silence: Silence) {
+    page.send(http.Event { event: "", data: "an event", id: none })
+    wait(silence)
+    page.send(http.Event { event: "", data: "another", id: none })
+}
+
+fn twoLines(call: grpc.ServerCall, silence: Silence): !grpc.Status {
+    call.send(Line { text: "a line" })?
+    wait(silence)
+    call.send(Line { text: "another" })?
+}
+
+fn silent(server: http.Server): !net.NetError {
+    let port = Int.parse(server.address().split(":")[1]) ?? 0
+    let said = net.connect("127.0.0.1", port)?.readAll()?
+    console.println("closed after {said.length()} bytes")
+}
+
+fn echo(asked: Line): Line ! grpc.Status {
+    asked
+}
+
+fn late(url: String): String ! http.HttpError {
+    http.get("{url}/late")?.text()
+}
+
+fn events(url: String): String ! http.HttpError {
+    var said: Array[String] = []
+    for event in http.get("{url}/events")?.events() {
+        said.push(event?.data)
+    }
+    said.join(", ")
+}
+
+fn talks(address: String): String ! http.HttpError {
+    let socket = http.WebSocket.connect("ws://{address}/talk")?
+    let (first, second) = (socket.receive()?, socket.receive()?)
+    "{first}, {second}"
+}
+
+fn lines(link: grpc.Channel): String ! grpc.Status {
+    var said: Array[String] = []
+    for line in link.serverStream[Line, Line]("/demo.Log/Lines", Line {}) {
+        said.push(line?.text)
+    }
+    said.join(", ")
+}
+
+fn main(): !(net.NetError | http.HttpError | grpc.Status) {
+    let silence = Silence { begun: sync.Barrier(5), over: sync.Barrier(5) }
+    var app = http.App()
+    app.get("/", _ => http.Reply.text("hello"))
+    app.get(
+        "/late",
+        (_) {
+            wait(silence)
+            http.Reply.text("a late reply")
+        },
+    )
+    app.get(
+        "/events",
+        (_) {
+            let (send, sent) = channel[http.Event](1)
+            spawn detached twoEvents(send, silence)
+            http.Reply.events(sent)
+        },
+    )
+    app.websocket(
+        "/talk",
+        (_, talking) {
+            talking.sendText("a word")?
+            wait(silence)
+            talking.sendText("another")?
+        },
+    )
+    let methods = [
+        grpc.Method { name: "Echo", handler: call => grpc.unary(call, echo)? },
+        grpc.Method { name: "Lines", handler: call => twoLines(call, silence)? },
+    ]
+    app.grpc(grpc.Service { name: "demo.Log", methods })
+    let limits = http.ServerLimits.Default with { headTimeout: time.seconds(1) }
+    let server = app.start(limits: limits)?
+    let url = server.url()
+
+    let link = grpc.connect(url)?
+    for _ in 0..2 {
+        let said = link.unary[Line, Line]("/demo.Log/Echo", Line { text: "again" })?.text
+        console.println("{said}, {http.get(url)?.text()?}")
+        silent(server)?
+    }
+
+    let reply = spawn late(url)
+    let page = spawn events(url)
+    let socket = spawn talks(server.address())
+    let stream = spawn lines(link)
+    _ = silence.begun.wait()
+    silent(server)?
+    _ = silence.over.wait()
+    console.println(reply.wait()?)
+    console.println(page.wait()?)
+    console.println(socket.wait()?)
+    console.println(stream.wait()?)
+    server.stop()
+}
+
+// expect-stdout: again, hello
+// expect-stdout: closed after 0 bytes
+// expect-stdout: again, hello
+// expect-stdout: closed after 0 bytes
+// expect-stdout: closed after 0 bytes
+// expect-stdout: a late reply
+// expect-stdout: an event, another
+// expect-stdout: some(a word), some(another)
+// expect-stdout: a line, another

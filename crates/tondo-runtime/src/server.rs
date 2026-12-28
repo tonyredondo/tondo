@@ -115,8 +115,12 @@ enum Listening {
     Unix(Registered<mio::net::UnixListener>),
 }
 
-/// A connection a server accepted, and who it is from.
-type Accepted = (Box<dyn Connected>, String);
+/// A connection a server accepted, its descriptor, and who it is from.
+struct Accepted {
+    stream: Box<dyn Connected>,
+    socket: std::os::fd::RawFd,
+    remote: String,
+}
 
 /// A connection a server accepted, of either kind.
 trait Connected: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {}
@@ -145,8 +149,24 @@ impl Listening {
 }
 
 /// A connection accepted, on the workers' poller.
-fn on_poller<S: Wire + Unpin>(stream: S, remote: String) -> std::io::Result<Accepted> {
-    Ok((Box::new(Polled::new(stream)?), remote))
+fn on_poller<S: Wire + Unpin + std::os::fd::AsRawFd>(stream: S, remote: String) -> std::io::Result<Accepted> {
+    let socket = stream.as_raw_fd();
+    Ok(Accepted { stream: Box::new(Polled::new(stream)?), socket, remote })
+}
+
+/// How many bytes written to a socket the other side's machine does not have yet,
+/// or 0 where the system does not say. Of a Unix socket Linux counts the memory
+/// they take.
+fn undelivered(socket: std::os::fd::RawFd) -> u64 {
+    let mut count: libc::c_int = 0;
+    #[cfg(target_os = "linux")]
+    let asked = unsafe { libc::ioctl(socket, libc::TIOCOUTQ, &mut count) };
+    #[cfg(target_os = "macos")]
+    let asked = unsafe {
+        let mut size = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        libc::getsockopt(socket, libc::SOL_SOCKET, libc::SO_NWRITE, (&raw mut count).cast(), &mut size)
+    };
+    if asked == 0 { count.max(0) as u64 } else { 0 }
 }
 
 /// What a server allows each client (`http.ServerLimits`): the bytes of a
@@ -255,6 +275,83 @@ impl Drop for Idle {
         {
             read_on(body, &self.answering, self.idle);
         }
+    }
+}
+
+/// What of the replies of a connection of HTTP/2 is still in its server's hands:
+/// each body, and each piece that hyper took of one, holds it until the socket
+/// has it all.
+struct Going(Arc<Rested>);
+
+/// When a connection last had nothing more to send, in milliseconds from when it
+/// began.
+struct Rested {
+    began: tokio::time::Instant,
+    at: std::sync::atomic::AtomicU64,
+}
+
+impl Rested {
+    fn now(&self) {
+        self.at.fetch_max(self.began.elapsed().as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Drop for Going {
+    fn drop(&mut self) {
+        // The last, beside the connection's own: the clock is read once a reply,
+        // and not for each message of a stream.
+        if Arc::strong_count(&self.0) == 2 {
+            self.0.now();
+        }
+    }
+}
+
+/// The body of a reply as hyper sends it, which is in progress, over HTTP/2, until
+/// its last piece left.
+struct Sent {
+    body: Body,
+    going: Option<Going>,
+}
+
+impl hyper::body::Body for Sent {
+    type Data = Piece;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Piece>, std::io::Error>>> {
+        let frame = std::task::ready!(Pin::new(&mut self.body).poll_frame(context));
+        let piece = |bytes| Piece { bytes, _going: self.going.as_ref().map(|going| Going(going.0.clone())) };
+        Poll::Ready(frame.map(|frame| frame.map(|frame| frame.map_data(piece))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.body.size_hint()
+    }
+}
+
+/// Bytes of a reply, which h2 drops once the socket has them all.
+struct Piece {
+    bytes: Bytes,
+    _going: Option<Going>,
+}
+
+impl bytes::Buf for Piece {
+    fn remaining(&self) -> usize {
+        self.bytes.len()
+    }
+
+    fn chunk(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    fn advance(&mut self, count: usize) {
+        bytes::Buf::advance(&mut self.bytes, count);
     }
 }
 
@@ -1274,6 +1371,10 @@ struct Exchange {
     read: Mutex<VecDeque<Request>>,
     waiting: Mutex<Option<std::task::Waker>>,
     streams: Mutex<Vec<Arc<Turning>>>,
+    /// Whether it read a request of HTTP/1: from then on hyper times the wait
+    /// for each head.
+    timed: std::sync::atomic::AtomicBool,
+    rested: Arc<Rested>,
 }
 
 impl Exchange {
@@ -1285,7 +1386,23 @@ impl Exchange {
             read: Mutex::default(),
             waiting: Mutex::new(None),
             streams: Mutex::default(),
+            timed: Default::default(),
+            rested: Arc::new(Rested { began: tokio::time::Instant::now(), at: Default::default() }),
         })
+    }
+
+    /// For how long it has had no request in progress: `None` while a stream of
+    /// HTTP/2 goes on, however long nothing is said on it, or some of a reply is
+    /// still to go to the socket, and for HTTP/1, which hyper times.
+    fn resting(&self) -> Option<std::time::Duration> {
+        use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+        // The streams first: one that ends says when before it is done, and its
+        // reply is held by then.
+        let busy = self.timed.load(Relaxed)
+            || lock(&self.streams).iter().any(|stream| !stream.done.load(SeqCst))
+            || Arc::strong_count(&self.rested) > 1;
+        let since = std::time::Duration::from_millis(self.rested.at.load(SeqCst));
+        (!busy).then(|| self.rested.began.elapsed().saturating_sub(since))
     }
 
     fn start(self: &Arc<Self>, serving: impl std::future::Future<Output = ()> + Send + 'static) {
@@ -1340,7 +1457,10 @@ impl<F: std::future::Future<Output = ()> + Send + 'static> hyper::rt::Executor<F
     fn execute(&self, future: F) {
         let Some(exchange) = self.0.upgrade() else { return };
         let stream = Turning::new();
-        if !stream.start(future) {
+        // Mapped, as an `async` block would hold the future twice.
+        let rested = exchange.rested.clone();
+        let whole = futures_util::FutureExt::map(future, move |()| rested.now());
+        if !stream.start(whole) {
             return;
         }
         let mut streams = lock(&exchange.streams);
@@ -1348,6 +1468,57 @@ impl<F: std::future::Future<Output = ()> + Send + 'static> hyper::rt::Executor<F
         streams.push(stream.clone());
         drop(streams);
         stream.soon();
+    }
+}
+
+/// Ends once the connection has had no request in progress for `limit`: one that
+/// says nothing, or never ends its first head, or its preface of HTTP/2, none of
+/// which hyper times. It sleeps once for as long as the limit, however many
+/// requests come meanwhile, and only then looks, so a request starts no timer.
+async fn unasked(exchange: std::sync::Weak<Exchange>, limit: std::time::Duration) {
+    let mut left = limit;
+    loop {
+        tokio::time::sleep(left).await;
+        let Some(exchange) = exchange.upgrade() else { return };
+        left = match exchange.resting() {
+            Some(rested) => match limit.checked_sub(rested) {
+                None | Some(std::time::Duration::ZERO) => return,
+                Some(left) => left,
+            },
+            None => limit,
+        };
+    }
+}
+
+/// The slowest that a client may take what the kernel holds for it as its
+/// connection closes, in bytes a second.
+const SLOWEST: u64 = 16 * 1024;
+
+/// Ends once a connection told to close had its time to: hyper closes it as its
+/// client answers the PING that goes with the GOAWAY, which it reads after all
+/// that was sent before, so this is for one that does not. That is `limit`, or
+/// longer when the kernel holds much for a slow client. A request that the client
+/// sent before it read the GOAWAY ends that time, and it begins again, with what
+/// the kernel holds then, once its reply left.
+async fn unanswered(exchange: std::sync::Weak<Exchange>, socket: std::os::fd::RawFd, limit: std::time::Duration) {
+    let allowed = || {
+        let taking = std::time::Duration::from_secs(undelivered(socket) / SLOWEST);
+        taking.min(limit.saturating_mul(10)).max(limit)
+    };
+    let mut left = allowed();
+    // Of the rest it is in, or of none while a request goes on.
+    let mut whole = Some(left);
+    loop {
+        tokio::time::sleep(left).await;
+        let Some(exchange) = exchange.upgrade() else { return };
+        left = match exchange.resting() {
+            Some(rested) if whole.is_some_and(|whole| rested >= whole) => return,
+            Some(rested) => whole.insert(allowed()).saturating_sub(rested),
+            None => {
+                whole = None;
+                limit
+            }
+        };
     }
 }
 
@@ -1376,7 +1547,7 @@ pub extern "C" fn tondo_rt_http_accept(server: *mut NativeObject) -> *mut Native
                 }
                 Phase::Serving => {}
             }
-            let (stream, remote) = tokio::select! {
+            let accepted = tokio::select! {
                 accepted = std::future::poll_fn(|context| server.poll_accept(context)) => match accepted {
                     Ok(accepted) => accepted,
                     Err(error) => {
@@ -1402,8 +1573,7 @@ pub extern "C" fn tondo_rt_http_accept(server: *mut NativeObject) -> *mut Native
             let exchange = Exchange::new();
             let stopping = life.phase.subscribe();
             exchange.start(serving(
-                stream,
-                remote,
+                accepted,
                 counted,
                 server.tls.clone(),
                 server.limits,
@@ -1459,8 +1629,7 @@ pub extern "C" fn tondo_rt_http_request_in_turn(object: *mut NativeObject) -> u8
 /// hyper reads, each of which `exchange` hands to a task of the program,
 /// and, when the server stops, ending those it has.
 async fn serving(
-    stream: Box<dyn Connected>,
-    remote: String,
+    accepted: Accepted,
     counted: Counted,
     tls: Option<tokio_rustls::TlsAcceptor>,
     limits: Limits,
@@ -1471,6 +1640,7 @@ async fn serving(
     let life = counted.0.clone();
     let _counted = counted;
     let secure = tls.is_some();
+    let Accepted { stream, socket, remote } = accepted;
     let (stream, client): (Box<dyn Connected>, _) = match tls {
         Some(acceptor) => {
             // A client that does not finish its handshake in time is let go.
@@ -1484,10 +1654,17 @@ async fn serving(
     let client = Arc::new(client);
     let remote: Arc<str> = Arc::from(remote);
     let streams = Streams(exchange.clone());
+    let kept = exchange.clone();
     let serve = hyper::service::service_fn(move |mut request| {
         // Here, not in `handle`: hyper reads again before it polls that.
         detach_head(&mut request);
-        handle(request, exchange.clone(), remote.clone(), secure, client.clone(), limits, life.clone())
+        let going = (request.version() >= hyper::Version::HTTP_2)
+            .then(|| exchange.upgrade())
+            .flatten()
+            .map(|exchange| Going(exchange.rested.clone()));
+        let reply = handle(request, exchange.clone(), remote.clone(), secure, client.clone(), limits, life.clone());
+        // Mapped, as an `async` block would hold the future twice.
+        futures_util::FutureExt::map(reply, |reply| reply.map(|reply| reply.map(|body| Sent { body, going })))
     });
     let mut builder = hyper_util::server::conn::auto::Builder::new(streams);
     builder.http1().timer(TokioTimer::new()).header_read_timeout(limits.head_timeout).max_buf_size(limits.head);
@@ -1498,20 +1675,25 @@ async fn serving(
     // When the server stops, a connection kept open takes no more
     // requests: it ends those it has and closes, with a GOAWAY on
     // HTTP/2, so that its client connects again; once the server's
-    // grace passes, it closes as it is.
+    // grace passes, it closes as it is. So does one with no request in
+    // progress for as long as a head may take.
+    let idle = tokio::select! {
+        // First, as what came while this machine stood still came in time.
+        biased;
+        _ = connection.as_mut() => return,
+        _ = async { _ = stopping.wait_for(|phase| *phase != Phase::Serving).await } => false,
+        _ = unasked(kept.clone(), limits.head_timeout) => true,
+    };
+    connection.as_mut().graceful_shutdown();
     tokio::select! {
+        biased;
         _ = connection.as_mut() => {}
-        _ = async { _ = stopping.wait_for(|phase| *phase != Phase::Serving).await } => {
-            connection.as_mut().graceful_shutdown();
-            tokio::select! {
-                _ = connection.as_mut() => {}
-                _ = async {
-                    if stopping.wait_for(|phase| *phase == Phase::Closed).await.is_err() {
-                        std::future::pending::<()>().await;
-                    }
-                } => {}
+        _ = unanswered(kept, socket, limits.reply_timeout), if idle => {}
+        _ = async {
+            if stopping.wait_for(|phase| *phase == Phase::Closed).await.is_err() {
+                std::future::pending::<()>().await;
             }
-        }
+        } => {}
     }
 }
 
@@ -1607,7 +1789,10 @@ async fn handle(
     // Dropped with this future when the client goes away first.
     let _abandoned = Abandoned(incoming.answering.clone());
     match exchange.upgrade() {
-        Some(exchange) => exchange.push(incoming),
+        Some(exchange) => {
+            exchange.timed.store(incoming.version < hyper::Version::HTTP_2, std::sync::atomic::Ordering::Relaxed);
+            exchange.push(incoming)
+        }
         None => return Ok(plain(503, "the server is stopping")),
     }
     Ok(answer.await.unwrap_or_else(|_| plain(500, "the handler ended without a response")))

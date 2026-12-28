@@ -23800,3 +23800,39 @@ all.
   turn.
 - Of two modules of a package that a name may mean, none is safe: the message
   names both, and each has its repair for the author to choose.
+
+## A connection of HTTP with no request in progress closes
+
+`http.ServerLimits.headTimeout` closes a connection that stays open and asks nothing,
+by the specification. hyper times that only between the requests of HTTP/1.1, once it
+read some of a head. A connection that sent nothing, or HTTP/2 with no request, stayed
+for as long as its client liked, with its descriptor. The server times those itself.
+
+- **A reply is in progress until h2 has handed its last byte to the socket**, and not
+  until hyper is done with its stream, which is when the whole text is in h2's hands: a
+  client with a window of megabytes may still take a minute to read it. Each body, and
+  each piece that h2 took of one, holds the connection from its rest.
+- **After `headTimeout` at rest it gets a GOAWAY and a PING**, which its client answers
+  once it has read all that was sent before. It closes as the answer comes, so a client
+  that reads slowly loses nothing.
+- **One that never answers has a time**: `replyTimeout`, or longer where the kernel
+  still holds much for it, at 16 KiB a second, up to ten times `replyTimeout`. The kernel
+  is asked once, as the GOAWAY goes. What the client makes the server write later, as the
+  answers to its PINGs, gives it no more time. A request that it sent before it read the
+  GOAWAY is answered whole: the time ends there, and begins again once that reply left.
+  That bound follows `replyTimeout`: a server that lowers it also cuts sooner a client
+  that is slow with its last reply.
+- **A stream is in progress while it is open**, however long nothing is said on it:
+  events, a late reply and the streams of gRPC stay.
+- **One timer serves a connection**, however many requests come. It sleeps for the
+  limit, and only then looks at when the last reply left. A request starts none.
+
+Refused:
+
+- **To close once nothing was written for `replyTimeout`.** The connection answers each
+  PING and each SETTINGS of a client that asks nothing, so what is written says nothing
+  of a reply.
+- **To follow where a reply's last byte lies in the kernel's queue.** The answer to the
+  PING already says that the client has it, and the time bounds who does not answer.
+- **To go on reading after the close**, as a server of HTTP/1.1 has to for its last
+  reply to arrive. `stop` would wait for it, and here the close comes after the answer.
