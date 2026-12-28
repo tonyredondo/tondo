@@ -6899,7 +6899,10 @@ fn a_signal_ends_a_bisection_and_what_it_runs() {
     common::until("the build", || there.is_file().then_some(()));
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGHUP) }, 0);
     std::fs::write(&over, "").unwrap();
-    std::fs::write(&go, "go\n").unwrap();
+    // Open both ways it waits for no reader: there is none if the hangup ended
+    // the build, and what is written stays while this holds it.
+    let mut way = std::fs::File::options().read(true).write(true).open(&go).unwrap();
+    std::io::Write::write_all(&mut way, b"go\n").unwrap();
     assert!(child.wait().unwrap().code().is_some(), "a hangup that it ignores ended it");
 }
 
