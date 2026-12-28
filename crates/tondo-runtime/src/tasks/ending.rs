@@ -387,26 +387,28 @@ fn cut_short(status: i32) -> ! {
 /// waits for none of the others, and is in a cleanup. Nothing once they all
 /// ended.
 fn who_is_left() -> Option<String> {
-    let said = std::sync::Arc::new(Mutex::new(None));
+    let left = |count: usize| {
+        let tasks = if count == 1 { "task" } else { "tasks" };
+        format!("tondo: the cleanups ran out of time with {count} {tasks} not ended")
+    };
+    let waits = usize::from(WAITS_FOR_THE_REST.load(Ordering::SeqCst));
+    // A look that does not end leaves the number alone, and so does one with no
+    // thread to be had.
+    let number = Some(live_tasks().saturating_sub(waits)).filter(|&count| count > 0).map(left);
+    let said = std::sync::Arc::new(Mutex::new(number));
     let says = said.clone();
-    // A look that does not end leaves the number alone.
     while_it_goes(
         || 0,
         move || {
-            let say = |text| *says.lock().unwrap_or_else(|e| e.into_inner()) = text;
-            let left = |count: usize| {
-                let tasks = if count == 1 { "task" } else { "tasks" };
-                format!("tondo: the cleanups ran out of time with {count} {tasks} not ended")
-            };
-            let waits = usize::from(WAITS_FOR_THE_REST.load(Ordering::SeqCst));
-            say(Some(live_tasks().saturating_sub(waits)).filter(|&count| count > 0).map(left));
             let shots = crate::cycles::without_collections(|| {
                 let _still = hold_still(Duration::from_millis(100));
                 let shots = snapshot(None, Others::Asked).into_iter();
                 shots.filter(|shot| waits == 0 || !shot.main).collect::<Vec<_>>()
             });
             let held_up = |shot: &&Shot| (shot.wait.as_ref().is_some_and(|(_, on, ..)| !on.is_empty()), !shot.cleans);
-            say(shots.iter().min_by_key(held_up).map(|shot| format!("{}: {}", left(shots.len()), stood(shot))));
+            let found = shots.iter().min_by_key(held_up);
+            let found = found.map(|shot| format!("{}: {}", left(shots.len()), stood(shot)));
+            *says.lock().unwrap_or_else(|e| e.into_inner()) = found;
         },
     );
     said.lock().unwrap_or_else(|e| e.into_inner()).take()
@@ -633,6 +635,17 @@ mod tests {
         THREADS_REFUSE_NEXT.store(1, Ordering::SeqCst);
         assert!(!count_down(crate::PANIC_EXIT_CODE), "a refused thread was started");
         assert!(count_down(crate::PANIC_EXIT_CODE), "the end did not ask again");
+    }
+
+    /// With no thread to be had for the look, the end says how many are left.
+    #[test]
+    fn who_is_left_is_counted_with_no_thread_to_be_had() {
+        if !crate::passes_alone("tasks::ending::tests::who_is_left_is_counted_with_no_thread_to_be_had", None) {
+            return;
+        }
+        start_apart(Box::new(|| {}));
+        THREADS_REFUSED.store(true, Ordering::SeqCst);
+        assert_eq!(who_is_left().as_deref(), Some("tondo: the cleanups ran out of time with 1 task not ended"));
     }
 
     /// Tasks cancelled when the time is over, or nearly, have `LEAST`.

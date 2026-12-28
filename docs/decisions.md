@@ -15634,8 +15634,9 @@ not ended, and where one was. The exit status does not change.
   line names the `within` that gives it longer, and for one that computes,
   `tasks.checkpoint()`.
 - The look has one second at most, as the program has to end. If the place does
-  not come by then the line has the number alone. With nobody to read stderr it is
-  not written: `SIGPIPE` would end the program with another status.
+  not come by then, or no thread is to be had for the look, the line has the
+  number alone. With nobody to read stderr it is not written: `SIGPIPE` would end
+  the program with another status.
 - The line comes after the output that was left and once the terminal is given
   back, as the alternate screen would take it along (`leave`). The look comes
   before the tasks are stopped. The dump is written after, as the children are
@@ -15643,10 +15644,10 @@ not ended, and where one was. The exit status does not change.
 - Nobody may take what stderr is given. The end waits one second at most for the
   line, for where the dump is and for the notice of a dump cut, each written on a
   thread of its own; a dump that goes to stderr itself has the 10 s. With no
-  thread to be had they are written where stderr has room. A reader that leaves
-  while they wait does not end the program: from the line on, this end ignores
-  `SIGPIPE`, in the whole process, as macOS sends it there and not to the thread
-  that writes.
+  thread to be had they are written where stderr has room, and there is no dump of
+  the cleanups. A reader that leaves while they wait does not end the program:
+  from the line on, this end ignores `SIGPIPE`, in the whole process, as macOS
+  sends it there and not to the thread that writes.
 - With `TONDO_DUMP` a dump of that moment is left too, with the line as its
   message: a panic's own was written before any cleanup, and a signal leaves none.
   By default there is none, in the cache: each Ctrl-C of a program with a stuck
