@@ -433,6 +433,7 @@ pub(super) fn monitor() {
     let mut held: Vec<(u64, Instant)> = Vec::new();
     // Its room is kept: every worker is in the list, and a look allocates nothing.
     let mut callers: Vec<&'static InC> = Vec::new();
+    let mut refusals = Refusals::default();
     loop {
         waits(Some(Instant::now() + MONITOR_PERIOD));
         if stopping() {
@@ -469,6 +470,13 @@ pub(super) fn monitor() {
                 if state.replaced.load(Ordering::SeqCst) {
                     continue;
                 }
+                drop(queue);
+                let Some(spare) = refusals.spare() else { continue };
+                // Again under the lock: a worker may have come to rest meanwhile.
+                let queue = super::queue();
+                if !tasks_wait(&queue) || queue.idle > 0 {
+                    continue;
+                }
                 state.replaced.store(true, Ordering::SeqCst);
                 // The call may have returned since it was looked at, and its
                 // leave not seen the mark: then nobody stands in, and the mark
@@ -479,11 +487,12 @@ pub(super) fn monitor() {
                     continue;
                 }
                 crate::diagnostics::WORKERS_REPLACED.add(1);
-                add_worker(queue, false);
+                add_worker(queue, spare, false);
             }
         }
         let told = tell_of_output();
-        let watched = watch_held(&mut held);
+        let watched = watch_held(&mut held, &mut refusals);
+        refusals.looked();
         if !busy && !told && watched != Watched::Looking {
             MONITOR_ASLEEP.store(true, Ordering::SeqCst);
             // Read again: a thread may have come to it since.
@@ -493,7 +502,7 @@ pub(super) fn monitor() {
                     || state.native.load(Ordering::SeqCst)
             };
             let quiet = callers.iter().all(|state| rests(state));
-            if quiet && !stopping() && !tell_of_output() && watch_held(&mut held) != Watched::Looking {
+            if quiet && !stopping() && !tell_of_output() && watch_held(&mut held, &mut refusals) != Watched::Looking {
                 waits(None);
             }
             MONITOR_ASLEEP.store(false, Ordering::SeqCst);
@@ -565,8 +574,59 @@ fn tasks_wait(queue: &Queue) -> bool {
         || host_waits()
 }
 
-/// Another worker, in the place of one in C or `beside` one a task holds.
-fn add_worker(mut queue: MutexGuard<'static, Queue>, beside: bool) {
+/// Whether the system refuses the monitor a thread that tasks wait for, for the
+/// scheduler's checker.
+pub(super) static REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// The threads for workers more that the system refuses the monitor. The program
+/// goes on without, as its tasks run once a worker is free, and the monitor asks again
+/// at every look. It never waits for a collection, as the timers wait for it.
+#[derive(Default)]
+struct Refusals {
+    /// Since when every look was refused one.
+    since: Option<Instant>,
+    /// This look was.
+    now: bool,
+}
+
+const NO_THREADS: &str =
+    "tondo runtime: the system gives no more threads, and tasks wait for one: they run once a worker is free\n";
+
+/// The program was told of them, once in its life.
+static TOLD: AtomicBool = AtomicBool::new(false);
+
+impl Refusals {
+    fn spare(&mut self) -> Option<super::work::Spare> {
+        let spare = if self.now { None } else { super::work::Spare::start() };
+        if spare.is_none() && !self.now {
+            self.now = true;
+            REFUSED.store(true, Ordering::SeqCst);
+            // The garbage may hold the room of its stack.
+            let since = *self.since.get_or_insert_with(|| {
+                crate::cycles::collect_soon();
+                clock_now()
+            });
+            // At a later look, where the error output would have it wait.
+            if !TOLD.load(Ordering::Relaxed)
+                && clock_now().saturating_duration_since(since) >= Duration::from_secs(1)
+                && crate::console::tell_if_free(NO_THREADS.as_bytes())
+            {
+                TOLD.store(true, Ordering::Relaxed);
+            }
+        }
+        spare
+    }
+
+    /// The look ends.
+    fn looked(&mut self) {
+        if !std::mem::take(&mut self.now) && self.since.take().is_some() {
+            REFUSED.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Makes a worker of `spare`, in the place of one in C or `beside` one a task holds.
+fn add_worker(mut queue: MutexGuard<'static, Queue>, spare: super::work::Spare, beside: bool) {
     queue.workers += 1;
     // It looks for tasks for a domain where none looks, which it is given
     // as it starts: through a slot of the queue, two added in one look took
@@ -577,7 +637,7 @@ fn add_worker(mut queue: MutexGuard<'static, Queue>, beside: bool) {
         SEEKING[domain].store(true, Ordering::SeqCst);
     }
     drop(queue);
-    start_worker(if beside { Started::Beside } else { Started::InPlace }, domain);
+    spare.works(if beside { Started::Beside } else { Started::InPlace }, domain);
 }
 
 /// What the watch of held workers found: workers to look at again in a
@@ -592,7 +652,7 @@ enum Watched {
 /// wait, one whose count of started tasks has not moved for `GIVE_WAY_AFTER`
 /// has the first task to ask give its worker away, and one still on it after
 /// `ADD_AFTER` gets another worker beside it, once.
-fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
+fn watch_held(held: &mut Vec<(u64, Instant)>, refusals: &mut Refusals) -> Watched {
     if exploring().is_some() {
         held.clear();
         return Watched::Idle;
@@ -643,7 +703,9 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
             CHECKPOINT_ASKS.fetch_or(GIVE_WAY, Ordering::SeqCst);
         }
         let (marked, beside) = (next.held.load(Ordering::Relaxed), next.beside.load(Ordering::Relaxed));
-        if puts_beside(still, marked, beside, workers, given) {
+        if puts_beside(still, marked, beside, workers, given)
+            && let Some(spare) = refusals.spare()
+        {
             super::stalls::here(super::stalls::Point::Mark);
             let queue = queue();
             // Again under the lock: another may have started meanwhile; and
@@ -654,14 +716,17 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
             // beside it would never retire (testing/models/tests/retire.to).
             // And its count has not moved: a worker that took the slot since,
             // as one just put beside another or in a call's place, moved it
-            // before it cleared `free`, and is not the one judged.
-            if !next.free.load(Ordering::Acquire)
+            // before it cleared `free`, and is not the one judged. Nor did a worker
+            // come to rest while the thread started.
+            if queue.idle == 0
+                && tasks_wait(&queue)
+                && !next.free.load(Ordering::Acquire)
                 && next.turns.load(Ordering::Relaxed) == *seen
                 && puts_beside(still, false, next.beside.load(Ordering::Relaxed), outside_c(&queue), given)
                 && next.held.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
             {
                 crate::diagnostics::WORKERS_ADDED.add(1);
-                add_worker(queue, true);
+                add_worker(queue, spare, true);
             } else {
                 drop(queue);
                 super::stalls::note("refused");
@@ -1194,6 +1259,104 @@ mod tests {
         }
         unsafe { std::env::set_var("TONDO_WORKERS", "1") };
         assert_eq!(run_main(computes_in_a_call_from_outside), 0);
+    }
+
+    /// Starts a task that only another worker runs, as the one there is stays in
+    /// `waits`, which is given once the system refuses that worker's thread.
+    fn another_runs(refuses: impl FnOnce(), waits: impl FnOnce()) -> i32 {
+        start_workers();
+        // Its own thread is not one of those refused.
+        keep_first();
+        refuses();
+        let other = spawns(runs);
+        waits();
+        joins(other);
+        0
+    }
+
+    fn ran() {
+        awaits("the worker", || RAN.load(Ordering::SeqCst));
+        assert!(THREADS_REFUSALS.load(Ordering::SeqCst) >= 3, "no thread was refused");
+    }
+
+    fn one_comes_later(test: &str, main: unsafe extern "C" fn() -> i32) {
+        if crate::passes_alone(&format!("tasks::foreign::tests::{test}"), None) {
+            unsafe { std::env::set_var("TONDO_WORKERS", "1") };
+            assert_eq!(run_main(main), 0);
+        }
+    }
+
+    /// The monitor puts a worker beside a held one at a later look where the system
+    /// refuses its thread at the first. The program ended with "cannot start a
+    /// thread", though it could go on.
+    #[test]
+    fn a_worker_refused_beside_a_held_one_comes_later() {
+        unsafe extern "C" fn main() -> i32 {
+            another_runs(|| THREADS_REFUSE_NEXT.store(3, Ordering::SeqCst), ran)
+        }
+        one_comes_later("a_worker_refused_beside_a_held_one_comes_later", main);
+    }
+
+    /// And so does the one in the place of a worker in C.
+    #[test]
+    fn a_worker_refused_in_the_place_of_one_in_c_comes_later() {
+        unsafe extern "C" fn main() -> i32 {
+            let refuses = || THREADS_REFUSE_NEXT.store(3, Ordering::SeqCst);
+            another_runs(refuses, || {
+                // As `tondo_rt_foreign_enter`, whose caller has a frame, as Rust's
+                // code here has none.
+                let state = in_c();
+                state.calls.fetch_add(1, Ordering::SeqCst);
+                state.depth.store(1, Ordering::SeqCst);
+                leave_for_c();
+                ran();
+                assert!(state.replaced.load(Ordering::SeqCst), "the worker that came is beside it");
+                tondo_rt_foreign_leave();
+            })
+        }
+        one_comes_later("a_worker_refused_in_the_place_of_one_in_c_comes_later", main);
+    }
+
+    /// Where the system gives none for a second, the program is told so once and goes
+    /// on, and the worker comes as soon as there is a thread for it.
+    #[test]
+    fn a_program_refused_its_workers_is_told_once_and_goes_on() {
+        unsafe extern "C" fn told() -> i32 {
+            another_runs(
+                || THREADS_REFUSED.store(true, Ordering::SeqCst),
+                || {
+                    awaits("the word of it", || TOLD.load(Ordering::SeqCst));
+                    // Asked for at later looks, which say nothing.
+                    let refused = THREADS_REFUSALS.load(Ordering::SeqCst);
+                    awaits("a later look", || THREADS_REFUSALS.load(Ordering::SeqCst) > refused + 3);
+                    assert!(!RAN.load(Ordering::SeqCst), "a worker came that the system refused");
+                    THREADS_REFUSED.store(false, Ordering::SeqCst);
+                    ran();
+                },
+            )
+        }
+        let path = "tasks::foreign::tests::a_program_refused_its_workers_is_told_once_and_goes_on";
+        let alone = crate::alone_in_process(path, |status, out, err| {
+            assert!(status.success(), "{out}\n{err}");
+            assert_eq!(err.matches(NO_THREADS).count(), 1, "{err}");
+        });
+        if alone {
+            unsafe { std::env::set_var("TONDO_WORKERS", "1") };
+            assert_eq!(run_main(told), 0);
+        }
+    }
+
+    /// A library that ends while the system refuses its monitor a thread leaves nothing
+    /// of it to the next that starts, whose checker would go on excusing the monitor.
+    #[test]
+    fn a_librarys_end_forgets_what_the_system_refused() {
+        if !crate::passes_alone("tasks::foreign::tests::a_librarys_end_forgets_what_the_system_refused", None) {
+            return;
+        }
+        crate::LIBRARY.store(true, Ordering::Relaxed);
+        REFUSED.store(true, Ordering::SeqCst);
+        stop_runtime();
+        assert!(!REFUSED.load(Ordering::SeqCst));
     }
 
     /// Each call deep keeps its own place, past the first ones too, and one

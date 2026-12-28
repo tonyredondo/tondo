@@ -1146,6 +1146,28 @@ pub(super) fn start_worker(started: Started, seeks: Option<usize>) {
     });
 }
 
+/// A thread for a worker more, which waits to be told what it is and ends if it
+/// never is. The monitor has it before it marks or counts a worker for it, as
+/// the system may refuse it, and a mark taken back could have been read already.
+pub(super) struct Spare(std::sync::mpsc::SyncSender<(Started, Option<usize>)>);
+
+impl Spare {
+    pub(super) fn start() -> Option<Spare> {
+        let (tells, told) = std::sync::mpsc::sync_channel(1);
+        let waits = move || {
+            if let Ok((started, seeks)) = told.recv() {
+                work_from(false, None, started, seeks);
+            }
+        };
+        try_spawn_thread(Some(256 * 1024), waits).ok().map(|_| Spare(tells))
+    }
+
+    /// Makes a worker of it, as `start_worker` starts one.
+    pub(super) fn works(self, started: Started, seeks: Option<usize>) {
+        let _ = self.0.send((started, seeks));
+    }
+}
+
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]

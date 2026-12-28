@@ -301,9 +301,21 @@ impl RuntimeThread {
     }
 }
 
-/// Starts a runtime thread, counted while it runs.
+/// Starts a runtime thread, counted while it runs. Refused one, as where its stack
+/// finds no room, it asks once more when the garbage was collected, as a task's stack
+/// does, unless this thread collects or no collector runs yet. One of a `ThreadSlot`
+/// waits for that with `STARTING` held: a worker that comes to start another meanwhile
+/// holds the collection back, and the program ends within the second. A recorded run starts
+/// one alone (`turn::starts`), outside of what it records, and collects nothing for it:
+/// its replay, which has the memory, would not.
 pub(crate) fn spawn_thread(stack: Option<usize>, body: impl FnOnce() + Send + 'static) -> RuntimeThread {
-    try_spawn_thread(stack, body).unwrap_or_else(|_| runtime_fault("cannot start a thread"))
+    let started = start_boxed(stack, Box::new(body)).or_else(|refused| {
+        match !crate::replay::on() && crate::cycles::collect_for_memory() {
+            true => start_boxed(stack, refused.1),
+            false => Err(refused),
+        }
+    });
+    started.unwrap_or_else(|_| runtime_fault("cannot start a thread"))
 }
 
 /// What a new thread runs.

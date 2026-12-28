@@ -125,6 +125,7 @@ pub(crate) fn stop_runtime() {
     MONITOR.clear();
     WATCHER.clear();
     MONITOR_ASLEEP.store(false, Ordering::SeqCst);
+    super::foreign::REFUSED.store(false, Ordering::SeqCst);
     WATCHER_ASLEEP.store(false, Ordering::SeqCst);
     {
         // What the workers at rest left, `idle` and `polling`, is so

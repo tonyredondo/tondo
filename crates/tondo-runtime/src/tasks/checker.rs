@@ -129,6 +129,9 @@ pub(super) struct Look {
     pub(super) monitor_past: bool,
     /// The monitor's count of its looks.
     pub(super) monitor_looks: u64,
+    /// The system refuses it the thread of a worker more: it keeps its word once
+    /// there is one (`foreign::Refusals`).
+    pub(super) refused: bool,
     /// The domains marked as sought (`SEEKING`).
     pub(super) sought: Vec<usize>,
     pub(super) slots: Vec<Slot>,
@@ -367,7 +370,7 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
     }
 
     // A worker held past the watcher's intervals, with none beside it.
-    let waits = !watch.ready.is_empty() || watch.due.is_some();
+    let waits = (!watch.ready.is_empty() || watch.due.is_some()) && !look.refused;
     // Those that stand in aside, as the watcher counts (`outside_c`).
     let room = look.workers.saturating_sub(look.standing_in) < 2 * given;
     // One more put beside than there are held ones and retirements owed is
@@ -757,6 +760,7 @@ pub(super) fn looked() -> Look {
     // One that nobody started yet was not called either.
     look.monitor_asleep = !super::foreign::MONITOR.started() || MONITOR_ASLEEP.load(Ordering::SeqCst);
     look.monitor_looks = super::foreign::MONITOR_LOOKS.load(Ordering::Relaxed);
+    look.refused = super::foreign::REFUSED.load(Ordering::SeqCst);
     look.sought = (0..super::domains::count()).filter(|&domain| SEEKING[domain].load(Ordering::SeqCst)).collect();
     let ended = MAIN_DONE.load(Ordering::SeqCst);
     for (slot, next) in nexts().enumerate() {
@@ -1378,6 +1382,10 @@ mod tests {
             // are of all the time it lasts: late for 60 looks of every 400.
             let at_times = |at: u64| at / 400 * 340 + (at % 400).min(340);
             assert_eq!(first(&look, &at_times), Some((5000, late)));
+            // It has its thread from the system: with none it breaks no word.
+            // It needs none to call the one asleep.
+            let refused = first(&Look { refused: true, ..look.clone() }, &|at| at);
+            assert_eq!(refused, (look.idle > 0).then_some((500, lost)));
             let past = Look { monitor_asleep: true, monitor_past: true, ..look };
             assert_eq!(first(&past, &|_| 0), Some((5000, late)));
         }

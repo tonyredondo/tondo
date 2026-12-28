@@ -664,11 +664,26 @@ pub(crate) fn tell_at_crash(text: &[u8]) {
 /// end it with another.
 pub(crate) fn tell_if_read(text: &[u8]) {
     let _held = super::tasks::soon(&ERRORS);
+    tells_quietly(text);
+}
+
+fn tells_quietly(text: &[u8]) {
     let fd = libc::STDERR_FILENO;
     let _ = super::quiet::quietly(fd, || match super::trace::write_all(fd, text) == text.len() {
         true => Ok(()),
         false => Err(std::io::Error::last_os_error()),
     });
+}
+
+/// `tell_if_read`, for a thread that waits for nothing: not while another writes an
+/// error, nor where a write waits for a reader. Whether it told.
+pub(crate) fn tell_if_free(text: &[u8]) -> bool {
+    let held = ERRORS.try_lock();
+    let free = held.is_ok() && polled(libc::STDERR_FILENO) == libc::POLLOUT;
+    if free {
+        tells_quietly(text);
+    }
+    free
 }
 
 /// `tell_if_read`, for a thread that the end of the program waits for, or that
@@ -1272,7 +1287,8 @@ mod tests {
     }
 
     /// With no thread to be had, what is told in time is written where there is
-    /// room for it, and is no wait where there is none.
+    /// room for it, and is no wait where there is none. Nor does a thread that waits
+    /// for nothing wait there, or for another that writes an error.
     #[test]
     fn what_is_told_in_time_needs_no_thread() {
         const PATH: &str = "console::tests::what_is_told_in_time_needs_no_thread";
@@ -1285,15 +1301,20 @@ mod tests {
         put(&writer);
         crate::tasks::THREADS_REFUSED.store(true, Ordering::SeqCst);
         tell_in_time("told\n".into());
+        assert!(tell_if_free(b"free\n"));
+        let another = ERRORS.lock().unwrap();
+        assert!(!tell_if_free(b"held\n"));
+        drop(another);
         let told = there(&mut reader);
         let waits = |flags: i32| unsafe { libc::fcntl(2, libc::F_SETFL, flags) };
         waits(libc::O_NONBLOCK);
         while unsafe { libc::write(2, [b'x'; PART].as_ptr().cast(), PART) } > 0 {}
         waits(0);
         tell_in_time("not told\n".into());
+        assert!(!tell_if_free(b"full\n"));
         let after = there(&mut reader);
         put(&own);
-        assert_eq!(told, b"told\n");
+        assert_eq!(told, b"told\nfree\n");
         assert!(after.iter().all(|&byte| byte == b'x'));
     }
 

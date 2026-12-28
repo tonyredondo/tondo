@@ -204,6 +204,10 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
         "the work a thread starts with, called on that thread before it runs any task",
     ),
     (
+        "tondo_runtime::tasks::work::Spare>::start::",
+        "the work a thread starts with, called on that thread before it runs any task",
+    ),
+    (
         "tondo_runtime::live::eval::{closure",
         "the work a thread starts with, called on that thread before it runs any task",
     ),

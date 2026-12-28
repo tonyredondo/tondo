@@ -32,6 +32,9 @@
 //   every worker but those that stand in for one in a call of C or whose task
 //   a tool holds (`outside_c`). Here no task calls C, so every one counts;
 //   retire.to has those that stand in.
+// - The system gives the thread of a worker put beside another. Where it refuses, the
+//   monitor marks and counts nothing and asks again at its next look, and the task
+//   that waits runs once there is a thread or a worker is free.
 // - Tasks wait in one queue; the next of a worker, its own queue and the
 //   domains of cores are wake.to's and next.to's.
 import std.model

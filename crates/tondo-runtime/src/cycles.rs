@@ -897,6 +897,14 @@ pub(crate) fn forked() {
     SHORT.store(0, Ordering::SeqCst);
 }
 
+/// Asks for a collection and does not wait for it, where the collector's thread runs:
+/// with none there is no garbage.
+pub(crate) fn collect_soon() {
+    if COLLECTOR.load(Ordering::SeqCst) {
+        wake_collector();
+    }
+}
+
 /// Asks the collector's thread to collect.
 fn wake_collector() {
     start_collector();
@@ -945,6 +953,24 @@ mod tests {
         apart(true, || {});
         crate::tasks::THREADS_REFUSE_NEXT.store(1, Ordering::SeqCst);
         collect();
+    }
+
+    /// A thread that finds no room for its stack starts once the garbage was
+    /// collected, as a task's stack does. The program ended with "cannot start a
+    /// thread" and garbage to collect.
+    #[test]
+    fn a_thread_refused_starts_once_the_garbage_was_collected() {
+        let path = "cycles::tests::a_thread_refused_starts_once_the_garbage_was_collected";
+        if !crate::passes_alone(path, None) {
+            return;
+        }
+        // There from the first cell on.
+        start_collector();
+        let before = *DONE.lock().unwrap();
+        crate::tasks::THREADS_REFUSE_NEXT.store(1, Ordering::SeqCst);
+        crate::tasks::spawn_thread(None, || {}).join();
+        assert_eq!(crate::tasks::THREADS_REFUSALS.load(Ordering::SeqCst), 1);
+        assert_eq!(*DONE.lock().unwrap(), before + 1);
     }
 
     /// The program's time ends as the task of `main` collects: its thread stands

@@ -24308,3 +24308,33 @@ Every other call back from C finds its thread inside a call that the program mad
 does no more than one comparison for this. A handler of a signal may still find the
 program anywhere, as in the middle of an allocation: what C says of such handlers, that
 they may do next to nothing, holds for a function in Tondo too.
+
+## A program goes on without a worker that the system gives no thread
+
+Where the monitor puts a worker beside a held one, or in the place of one in a call of
+C, the system may refuse its thread, as where a limit of memory leaves no room for its
+stack. Until 2026-12-28 the program ended with "cannot start a thread", though its
+tasks could run once a worker was free. It goes on now, and the monitor asks again at
+each look, a millisecond apart. It has the thread before it marks the held worker or
+counts one more, as a task that ends reads both and may owe a retirement for what was
+to be taken back.
+
+The first refusal asks for a collection, as garbage may hold the room, and the monitor
+does not wait for it: the program's timers wait for the monitor. After a second of
+refusals the program is told so on the standard error, once in its life, so that one
+that waits for its tasks for long does not do so in silence. That line waits too where
+the error output would not take it at once.
+
+The rule that a held worker gets another beside it is kept as soon as there is a thread
+for it. The checker of the scheduler does not count the time before, which is the
+system's.
+
+A thread that the program cannot do without, as the monitor's own, asks once more after
+a collection, for a second at most, as a task's stack does. The threads that start once
+wait for that with the lock that has them start once: a worker that comes for another
+of them meanwhile waits for it in Tondo code and holds the collection back, and the
+program ends as it did.
+
+A recorded run has no monitor. The one thread it starts in this way takes the turn of a
+call from a thread of C, outside of what is recorded. Refused, it ends the run with
+nothing collected: its replay, which has the memory, would not know of the collection.
