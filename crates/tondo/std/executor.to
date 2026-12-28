@@ -183,10 +183,12 @@ pub fn Pool.submit[T: Send](self, job: fn(): T): Join[T] ! SubmitError {
 /// Like `submit`, without waiting: `SubmitError.Saturated` while the pool
 /// is full.
 pub fn Pool.trySubmit[T: Send](self, job: fn(): T): Join[T] ! SubmitError {
+    // Asked with its place in hand, which a `shutdown` from then on waits for.
+    let place = self.admission.tryAcquire()
     if self.closed.load() {
         fail SubmitError.Closed
     }
-    match self.admission.tryAcquire() {
+    match place {
         some(admitted) => spawn run(self.workers, admitted, job)
         none => fail SubmitError.Saturated
     }

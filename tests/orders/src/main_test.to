@@ -268,6 +268,24 @@ test twoTasksShutAPoolDown {
     assert(ended.load() == 2)
 }
 
+fn triesAJob(pool: executor.Pool, over: sync.Atomic[Bool], late: sync.Atomic[Bool]) {
+    match pool.trySubmit(() { late.store(over.load()) }) {
+        ok(job) => job.wait()
+        err(_) => {}
+    }
+}
+
+test noJobRunsAfterTheShutdown {
+    let pool = executor.pool(1, 0)?
+    let over = sync.Atomic(false)
+    let late = sync.Atomic(false)
+    let trying = spawn triesAJob(pool, over, late)
+    pool.shutdown()
+    over.store(true)
+    trying.wait()
+    assert(not late.load())
+}
+
 test aReceiverHearsTheEnd {
     let (out, input) = channel[Int]()
     let job = spawn waits(input)
