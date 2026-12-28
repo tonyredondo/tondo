@@ -575,11 +575,14 @@ fn reduce(run: &worker::Run, target: usize, input: &mut FuzzInput, failure: &Sta
                     ended = true;
                     break 'rounds;
                 }
-                let Some(status) = alone(run, target, &inputs[index]) else { break 'rounds };
-                if signature(&status).as_deref() == Some(wanted.as_str()) {
-                    kept = Some((index, inputs[index].clone()));
+                let Some(attempt) = replayed(run, target, &inputs[index..=index]) else { break 'rounds };
+                if signature(&attempt.status).as_deref() == Some(wanted.as_str()) {
+                    // As `json.encode` writes it, where the process told it.
+                    let told = attempt.fuzz.iter().filter(|f| f.name == run.targets[target].call);
+                    let json = told.filter_map(|f| f.input.as_ref()).map(|input| input.json.clone()).next();
+                    kept = Some((index, json.unwrap_or_else(|| inputs[index].clone())));
                 }
-                in_time += u32::from(late && !status.failed());
+                in_time += u32::from(late && !attempt.status.failed());
             }
             let Some((index, json)) = kept else { break };
             let before = std::mem::replace(&mut input.json, json);

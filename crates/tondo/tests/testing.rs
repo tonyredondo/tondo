@@ -1918,7 +1918,14 @@ fn hides(given: Int) {{
 }}
 {TO_TRY}"
     );
-    let dir = project(name, &tests);
+    let input = reduced_where_inputs_hide(name, code, &tests);
+    assert!(input["json"] == "0" || input["reduction_timed_out"] == true, "{input}");
+}
+
+/// The input that a search ends with, reduced, in a project whose test makes the
+/// file `hidden` as it hides one from the reduction.
+fn reduced_where_inputs_hide(name: &str, code: &str, tests: &str) -> serde_json::Value {
+    let dir = project(name, tests);
     std::fs::write(dir.join("src/main.to"), code).unwrap();
     // The cap only bounds a hang: the search ends as it finds 4242.
     let args = ["test", "--fuzz", "--fuzz-time", "120", "--fuzz-timeout", "1", "--jobs", "1", "--test-format", "json"];
@@ -1926,8 +1933,7 @@ fn hides(given: Int) {{
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}{stderr}"));
     assert_eq!(status, 1, "{report}{stderr}");
     assert!(dir.join("hidden").exists(), "no input was hidden as it was to be: {report}");
-    let input = &report["tests"][0]["attempts"][0]["fuzz"][0]["input"];
-    assert!(input["json"] == "0" || input["reduction_timed_out"] == true, "{report}");
+    report["tests"][0]["attempts"][0]["fuzz"][0]["input"].clone()
 }
 
 /// A simpler input that a busy machine made late, where what the search found
@@ -1958,6 +1964,49 @@ fn a_reduction_goes_on_past_a_process_that_told_nothing() {
         time.sleep(time.hours(1))
     }";
     reduced_though_a_machine_hides("fuzz-told-nothing", hides);
+}
+
+/// What a reduction keeps of an input that ran again alone is what `json.encode`
+/// writes of it, as of any other, not the text that the runner tried: a field with
+/// nothing in it is there.
+#[test]
+fn a_reduction_keeps_what_an_input_encodes_to() {
+    let code = "\
+pub type Asked = {
+    n: Int
+    name: String? = none
+}
+
+pub fn asked(a: Asked) {
+    assert(a.n != 4242)
+}
+
+fn main() {}
+";
+    // Time is what is under test: past the second that an input has.
+    let tests = format!(
+        "\
+import std.env
+import std.fs
+import std.testing
+import std.time
+
+test names {{
+    let given = toTry().length()
+    testing.fuzz(\"names\", [Asked {{ n: 1, name: \"a\" }}], (a: Asked) {{
+        if given > 1 and a.name.isNone() {{
+            assert(fs.writeText(\"hidden\", \"\").isOk())
+            time.sleep(time.hours(1))
+        }}
+        if given > 0 or a.name.isSome() {{
+            asked(a)
+        }}
+    }})
+}}
+{TO_TRY}"
+    );
+    let input = reduced_where_inputs_hide("fuzz-encoded", code, &tests);
+    assert!(input["json"] == "{\"n\":4242,\"name\":null}" || input["reduction_timed_out"] == true, "{input}");
 }
 
 /// An input of the search that runs past `--fuzz-timeout` runs again alone
