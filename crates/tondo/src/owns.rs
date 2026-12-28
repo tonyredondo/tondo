@@ -79,18 +79,22 @@ struct Counts {
 impl Counts {
     const SOME: Counts = Counts { least: 1, just: false };
     const ONE: Counts = Counts { least: 1, just: true };
+    /// Its names may be of two arrays, so a count taken by one of them says
+    /// nothing of what another has.
+    const OF_TWO: Counts = Counts { least: 0, just: false };
 
     /// With one more. Past three it says no more, as a loop may take one a turn.
     fn more(self) -> Counts {
-        match self.least < 3 {
-            true => Counts { least: self.least + 1, ..self },
-            false => Counts { just: false, ..self },
+        match self.least {
+            0 => self,
+            1 | 2 => Counts { least: self.least + 1, ..self },
+            _ => Counts { just: false, ..self },
         }
     }
 
     /// With one less, but for the last, which stays of one of a region.
     fn less(self) -> Counts {
-        Counts { least: (self.least - 1).max(1), ..self }
+        Counts { least: if self.least > 1 { self.least - 1 } else { self.least }, ..self }
     }
 
     fn several(self) -> bool {
@@ -773,6 +777,10 @@ impl Walk<'_> {
         }
         if info.loose && info.counts == Counts::ONE && (given || !grows) {
             state.ids.get_mut(&id).unwrap().region = region;
+            // One that grows is moved, and what was there is there still.
+            if grows {
+                self.may_be_two(state, id);
+            }
             return Ok(id);
         }
         if given {
@@ -783,6 +791,7 @@ impl Walk<'_> {
             // names of it too, and is taken to be.
             if info.loose && !info.counts.several() {
                 state.ids.get_mut(&id).unwrap().region = region;
+                self.may_be_two(state, id);
                 self.counted_more(state, &Node::Object(id), false);
                 return Ok(id);
             }
@@ -799,6 +808,13 @@ impl Walk<'_> {
         let made = Info { holds: info.holds || info.region, ..self.info(info.ty, 1, Vec::new(), false) };
         let made = if copied { made } else { Info { region: info.region, holds: info.holds, sure: true, ..made } };
         self.copied(state, loc, id, made)
+    }
+
+    /// A change by one of its names may have left the others what was there.
+    fn may_be_two(&self, state: &mut State, id: Id) {
+        if !Self::named_once(state, id) {
+            state.ids.get_mut(&id).unwrap().counts_are(Counts::OF_TWO);
+        }
     }
 
     /// A count of one of a value is given, and with the last goes what it holds.
@@ -1541,7 +1557,10 @@ impl Walk<'_> {
                             if !itself {
                                 self.lets_go_of_none(&state, into)?;
                             }
-                            self.forget(&mut state, into, !itself);
+                            // Written whole over itself, it has what it had.
+                            if !itself || bounds.iter().any(Option::is_some) {
+                                self.forget(&mut state, into, !itself);
+                            }
                         } else {
                             self.rewritten(&mut state, target)?;
                         }
@@ -1810,7 +1829,11 @@ impl Walk<'_> {
                 let empty = Info { data: !live, ..self.info(info.ty, 1, Vec::new(), !live) };
                 self.copied(state, loc, id, empty)?
             }
-            false if one || !live => id,
+            false if one => id,
+            false if !live => {
+                self.may_be_two(state, id);
+                id
+            }
             false => self.unique_of_a_region(state, loc, id, true)?,
         };
         self.forget(state, id, true);
@@ -1867,7 +1890,10 @@ impl Walk<'_> {
                         self.lets_go_of_none(&state, id)?;
                     }
                 }
-                if let Some(contents) = state.contents.get_mut(&id) {
+                // Room, or one more at the end, leaves each element where it was.
+                if !matches!(mutation, Mutation::Push | Mutation::Reserve)
+                    && let Some(contents) = state.contents.get_mut(&id)
+                {
                     *contents = Contents { whole: contents.whole.take(), ..Contents::default() };
                 }
                 for (index, node) in given.iter().enumerate() {

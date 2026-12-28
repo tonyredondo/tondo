@@ -24418,16 +24418,19 @@ wrong in another way.
     program's data, so its count is not known.
 
   Where the count is known to be more than one, the change is a copy on the heap. The check
-  keeps how many it knows of, as one of three may go. After any other change the collection
-  may be in the region or on the heap. The frame lets go of it once, which does nothing to
-  one of a region, and it leaves only as one of the region may. Where that is not right of
-  both places the body is refused: when it holds something with a count, is given it, or is
-  in what a region holds.
+  keeps how many it knows of, as one of three may go. A change that may be such a copy,
+  or that grows, leaves the names of the collection with one array or with two, so from
+  there on a count that is taken by one name is not believed of another. After any other change the
+  collection may be in the region or on the heap. The frame lets go of it once, which does
+  nothing to one of a region, and it leaves only as one of the region may. Where that is
+  not right of both places the body is refused: when it holds something with a count, is
+  given it, or is in what a region holds.
 - **A region lets go of nothing, so nothing goes in it with a count.** Refused are a value
   that a collection of a region is given with its count, a copy made there of a shared one
   of the heap, and a slice of one written there, as each counts elements that nobody lets
   go of. What the frame stores there with no count is the frame's still, so no change may
-  let go of it. The region of the caller is the same. The region that a call is given is
+  let go of it, and it is known by its place until a change moves the elements.
+  The region of the caller is the same. The region that a call is given is
   for what it returns, not for the copy of what it is lent.
 - **What is refused by mistake and what passes by mistake are held in one file**,
   `owns/tests/places.rs`: the shapes of the random programs that were refused, the bodies
