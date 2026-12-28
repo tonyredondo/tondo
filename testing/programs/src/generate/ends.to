@@ -236,7 +236,7 @@ fn Writer.leaver(mut self, name: String, leaves: Leaves) {
         (writer) {
             writer.held()
             if writer.chance(30) {
-                writer.cleanup(name)
+                writer.cleanup(name, leaves == Leaves.Panics)
             }
             for _ in 0..2 + writer.roll(3) {
                 writer.branch(name, leaves, 2)
@@ -272,8 +272,10 @@ fn Writer.held(mut self) {
 
 /// A `defer` that says whose it is, after a line that says it is there: Debug
 /// may run another as Release does, and `run` holds each to its own. It says so
-/// first, as a wait in it ends it once the deadline passed.
-fn Writer.cleanup(mut self, function: String) {
+/// first, as a wait in it ends it once the deadline passed. It waits only if the
+/// scope is `left` by a branch: as a turn or the function ends, the deadline
+/// would pass there on a slow machine, and what comes after would not be said.
+fn Writer.cleanup(mut self, function: String, left: Bool) {
     let name = self.name("t")
     let whose = "{function} {name}"
     self.line("console.println(\"opens {whose}\")")
@@ -283,7 +285,7 @@ fn Writer.cleanup(mut self, function: String) {
             "console.println({name})"
         }
         1 => "console.println(\"at {{at}}\")"
-        2 => "time.sleep(time.nanoseconds(1))"
+        2 if left => "time.sleep(time.nanoseconds(1))"
         3 => "console.println(By.who)"
         _ => ""
     }
@@ -309,7 +311,7 @@ fn Writer.branch(mut self, name: String, leaves: Leaves, left: Int) {
             (writer) {
                 writer.held()
                 if writer.chance(50) {
-                    writer.cleanup(name)
+                    writer.cleanup(name, true)
                 }
                 for _ in 0..2 {
                     writer.branch(name, leaves, left - 1)
@@ -327,7 +329,7 @@ fn Writer.branch(mut self, name: String, leaves: Leaves, left: Int) {
         (writer) {
             writer.held()
             for _ in 0..if writer.chance(25) { 2 } else { 1 } {
-                writer.cleanup(name)
+                writer.cleanup(name, leaves == Leaves.Panics or not turns)
             }
             if turns {
                 let turn = writer.roll(2)

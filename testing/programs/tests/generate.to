@@ -8,3 +8,27 @@ test aSeedGivesTheSameProgram {
         assert(program != generate.program(seed + 1), "seed {seed}")
     }
 }
+
+/// Whether the deadline of `waits` passes early is up to the machine, so nothing
+/// in it waits but where a branch leaves: not as a turn or the function ends.
+test whatWaitsPrintsDoesNotHangOnItsDeadline {
+    var waiting = 0
+    for seed in 1..=200 {
+        let lines = generate.program(seed).lines()
+        let from = lines.findIndex(line => line == "fn waits(at: Int) {{") ?? panic("seed {seed}")
+        var turns: String? = none
+        for line in lines[from:].takeWhile(line => line != "}}") {
+            let indent = " ".repeat(line.length() - line.trimStart().length())
+            if turns == none and line.trimStart().startsWith("for turn in") {
+                turns = indent
+            } else if turns == indent {
+                turns = none
+            }
+            if line.trimStart() == "time.sleep(time.nanoseconds(1))" {
+                assert(turns == none and indent.length() > 8, "seed {seed}: {line}")
+                waiting += 1
+            }
+        }
+    }
+    assert(waiting > 0)
+}
