@@ -741,6 +741,102 @@ fn a_library_keeps_its_memory_as_the_process_ends() {
     }
 }
 
+/// A host whose thread is stopped inside a destructor that the library left it, by a call of
+/// C's that the destructor makes, while the library ends and is unloaded.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const ENDING_HOST: &str = r#"#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <signal.h>
+#include <stdio.h>
+#include <time.h>
+
+static int (*locks)(pthread_mutex_t *);
+static int (*stack)(const stack_t *, stack_t *);
+static long long (*twice)(long long);
+static sem_t called, over, held, gone;
+/* Where a thread that ends is held, once: 1 in what the runtime left it, 2 in mimalloc's. */
+static __thread int holds;
+
+/* Until the library is gone. Time is what is under test: an unload that waits for the thread
+   does so for as long as it is held, and has to go on after. */
+static void hold(int where) {
+    if (holds != where) return;
+    holds = 0;
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec++;
+    sem_post(&held);
+    while (sem_timedwait(&gone, &until) && errno == EINTR) {}
+}
+
+/* In the place of C's, which each destructor calls. */
+int sigaltstack(const stack_t *new, stack_t *old) {
+    hold(1);
+    return stack(new, old);
+}
+
+int pthread_mutex_lock(pthread_mutex_t *mutex) {
+    hold(2);
+    return locks(mutex);
+}
+
+static void *works(void *where) {
+    twice(21);
+    sem_post(&called);
+    while (sem_wait(&over)) {}
+    holds = (long)where;
+    return where;
+}
+
+int main(int count, char **arguments) {
+    locks = (int (*)(pthread_mutex_t *))dlsym(RTLD_NEXT, "pthread_mutex_lock");
+    stack = (int (*)(const stack_t *, stack_t *))dlsym(RTLD_NEXT, "sigaltstack");
+    sem_init(&called, 0, 0), sem_init(&over, 0, 0), sem_init(&held, 0, 0), sem_init(&gone, 0, 0);
+    long where = arguments[2][0] == 'r' ? 1 : 2;
+    void *library = dlopen(arguments[1], RTLD_NOW | RTLD_LOCAL);
+    twice = (long long (*)(long long))dlsym(library, "ending_twice");
+    void (*stop)(void) = (void (*)(void))dlsym(library, "ending_stop");
+    pthread_t thread;
+    pthread_create(&thread, 0, works, (void *)where);
+    while (sem_wait(&called)) {}
+    if (where == 2) stop();
+    sem_post(&over);
+    while (sem_wait(&held)) {}
+    if (where == 1) stop();
+    dlclose(library);
+    sem_post(&gone);
+    pthread_join(thread, 0);
+    puts("ended");
+    return count - 3;
+}
+"#;
+
+/// A thread of the host that called a library ends as the library is unloaded, after its last
+/// call: the end waits for one in the destructor of the runtime's key, and the unload for one
+/// in that of mimalloc's.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_thread_of_the_host_ends_as_the_library_is_unloaded() {
+    let dir = project("ending", &RETURNS.replace("returns_", "ending_"));
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), ENDING_HOST).unwrap();
+    let compiled = common::command("cc")
+        .args(["-rdynamic", "host.c", "-o", "host", "-lpthread"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    for whose in ["runtime", "mimalloc"] {
+        let run = common::command(dir.join("host")).arg(dir.join("out/libending.so")).arg(whose).output().unwrap();
+        assert!(run.status.success(), "{whose}: {:?}: {}", run.status, String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "ended\n", "{whose}");
+    }
+}
+
 const ENDS_HOST: &str = r#"import std.console
 import std.env
 import std.ffi

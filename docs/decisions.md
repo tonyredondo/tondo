@@ -6823,6 +6823,20 @@ constructor, or from another destructor, does not. The mimalloc tried is 3.6.1, 
 `vendor/`; with 3.3 it faulted unless the thread that had loaded the library unloaded it, and a
 test of 50 lives, on every such order of threads, holds the next one.
 
+A thread of the host that called the library runs, as it ends, the destructors of two keys of the
+library's: the runtime's, which the stop deletes, and mimalloc's, deleted as the copy goes.
+`pthread_key_delete` does not wait for one that runs, so a thread that ended as the library was
+unloaded faulted in code or in a heap that was gone: of 60 hosts, each of 60 lives with 16 such
+threads, 55 did. Each destructor now counts itself, and who deletes the key then waits for the count
+to come to nothing, mimalloc's in `vendor/`, only where the heap is destroyed, as a process that
+ends has no code to lose and may end from a handler that interrupted a thread's end. What the count
+cannot see stays, as with the handlers of signals: a thread descheduled between glibc's look at the
+key and the count, the first instruction of mimalloc's destructor and the eleventh of the runtime's,
+or in the last ones after it, 2 and about 10 on x86-64 (docs/pending.md). Two hundred and fourteen
+such hosts, 100 of them four to a processor, met none. A destructor of glibc's own for threads,
+`__cxa_thread_atexit_impl`, would leave nothing open, but holds the library loaded for as long as
+any thread that called it lives.
+
 The other threads of the host that called the library keep the signal stack it gave them, since
 the system may still deliver a signal there; their other values are freed at the stop, and a copy
 of the library loaded later keeps the signal stack it finds. A task that never waits again, or

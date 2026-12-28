@@ -1095,15 +1095,24 @@ bool _mi_prim_random_buf(void* buf, size_t buf_len) {
 // atomic as a thread may initialize while the process is exiting and deleting the key
 static _Atomic(pthread_key_t) _mi_heap_default_key = MI_ATOMIC_VAR_INIT(MI_PTHREAD_KEY_INVALID);
 
+// Tondo: how many threads are in the destructor of the key, and the process that made
+// the key: deleting it does not wait for them, and a library that is unloaded has to,
+// as its code and its heap go from under them. A forked child has none of its parent's.
+static _Atomic(size_t) mi_threads_ending = MI_ATOMIC_VAR_INIT(0);
+static pid_t mi_key_process;
+
 static void mi_pthread_done(void* value) {
+  mi_atomic_increment_acq_rel(&mi_threads_ending);
   if (value!=NULL) {
     _mi_thread_done((mi_theap_t*)value);
   }
+  mi_atomic_decrement_acq_rel(&mi_threads_ending);
 }
 
 void _mi_prim_thread_init_auto_done(void) {
   mi_assert_internal(mi_atomic_load_relaxed(&_mi_heap_default_key) == MI_PTHREAD_KEY_INVALID);
   pthread_key_t key;
+  mi_key_process = getpid();
   if (pthread_key_create(&key, &mi_pthread_done) == 0) {
     mi_atomic_store_release(&_mi_heap_default_key, key);
   }
@@ -1113,6 +1122,11 @@ void _mi_prim_thread_done_auto_done(void) {
   pthread_key_t key = mi_atomic_exchange_relaxed(&_mi_heap_default_key, MI_PTHREAD_KEY_INVALID);
   if (key != MI_PTHREAD_KEY_INVALID) {  // do not leak the key, see issue #809
     pthread_key_delete(key);
+    // Tondo: only as the heap is destroyed, which a process that ends never does: a
+    // thread's end may be what a signal's handler that calls `exit` interrupted.
+    if (mi_option_is_enabled(mi_option_destroy_on_exit) && mi_key_process == getpid()) {
+      while (mi_atomic_load_acquire(&mi_threads_ending) != 0) { usleep(10); }
+    }
   }
 }
 

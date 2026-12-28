@@ -828,14 +828,20 @@ pub(crate) fn keep_until_end(free: Free, value: *mut u8) {
     kept.ends.set(ends);
 }
 
+/// The threads in the destructor of the key, which a library's end waits for: deleting
+/// the key does not, and the library may be unloaded next.
+static ENDING: AtomicUsize = AtomicUsize::new(0);
+
 /// The destructor of the key, as a thread ends.
 unsafe extern "C" fn thread_ended(kept: *mut libc::c_void) {
+    ENDING.fetch_add(1, Ordering::SeqCst);
     // What the profiler's handler reads of the thread may be gone already,
     // as its thread-locals on macOS.
     crate::trace::block_profiler();
     KEPT.with(|cell| cell.set(std::ptr::null_mut()));
     worker_ended(unsafe { &*(kept as *const Kept) });
     give_back(kept as *mut Kept);
+    ENDING.fetch_sub(1, Ordering::SeqCst);
 }
 
 fn give_back(kept: *mut Kept) {
@@ -891,6 +897,9 @@ pub(super) fn give_back_kept() {
     SPARE_STACKS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     if let Some(key) = key {
         unsafe { libc::pthread_key_delete(key) };
+        while ENDING.load(Ordering::SeqCst) != 0 {
+            std::thread::sleep(std::time::Duration::from_micros(10));
+        }
     }
     GENERATION.fetch_add(1, Ordering::AcqRel);
 }
