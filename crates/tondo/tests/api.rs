@@ -2355,6 +2355,14 @@ fn an_implementation_for_every_type_breaks_who_has_one() {
             (true, false),
             Some("lib.options.B"),
         ),
+        (
+            "of a trait that requires, with an argument, what every type has with any",
+            sealed.replace("seal.Sealed", "seal.Sealed[Int]"),
+            "impl[T: seal.Sealed[Int]] B for T {}\n",
+            of_b,
+            (true, false),
+            Some("lib.options.B"),
+        ),
         ("of an array", b.to_string(), "impl[T] B for Array[T] {}\n", of_b, (true, true), None),
         ("of a trait that is new", String::new(), "pub trait B {}\n\nimpl[T] B for T {}\n", "", (true, true), None),
         ("of a private trait", b.replace("pub ", ""), "impl[T] B for T {}\n", "", (true, true), None),
@@ -2365,8 +2373,12 @@ fn an_implementation_for_every_type_breaks_who_has_one() {
     for (at, (what, before, comes, theirs, compiles, of)) in cases.iter().enumerate() {
         let (lib, app) = (root.join(format!("{at}/lib")), root.join(format!("{at}/app")));
         write(lib.join("tondo.toml"), "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n");
-        let seal = if what.contains("every type has") { "\nimpl[T] Sealed for T {}\n" } else { "" };
-        write(lib.join("src/internal/seal/seal.to"), &format!("pub trait Sealed {{}}\n{seal}"));
+        let seal = match *what {
+            _ if before.contains("Sealed[Int]") => "pub trait Sealed[Of] {}\n\nimpl[U, T] Sealed[U] for T {}\n",
+            what if what.ends_with("every type has") => "pub trait Sealed {}\n\nimpl[T] Sealed for T {}\n",
+            _ => "pub trait Sealed {}\n",
+        };
+        write(lib.join("src/internal/seal/seal.to"), seal);
         write(
             app.join("tondo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n",

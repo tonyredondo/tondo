@@ -156,10 +156,19 @@ impl Version {
             return false;
         };
         let Some(Fact::Is(requires)) = one.facts.get("requires") else { return false };
-        requires.split(" + ").filter(|one| !one.is_empty()).all(|required| {
-            self.calls.impls.contains(&format!("{required} for #0"))
-                || self.others_implement(required.split('[').next().unwrap_or(required))
-        })
+        // An `impl` for every type may be of the trait with any arguments, as
+        // `impl[U, T] Sealed[U] for T`.
+        let every = |required: &str| {
+            let name = |of: &str| of.split('[').next().map(str::to_string);
+            self.calls.impls.iter().filter_map(|one| one.rsplit_once(" for ")).any(|(of, target)| {
+                let any = target.strip_prefix('#').is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+                any && (of == required || of.contains('#') && name(of) == name(required))
+            })
+        };
+        requires
+            .split(" + ")
+            .filter(|one| !one.is_empty())
+            .all(|required| every(required) || self.others_implement(required.split('[').next().unwrap_or(required)))
     }
 
     /// Packages that share a name are numbered as they are found, `units` and
