@@ -17942,6 +17942,19 @@ others, which the recording has at the worker's turn.
   how much of it was taken: if it takes over a second, the rest of it is lost.
 - A thread that the end of a recorded run stops as it was to print keeps the
   output for good, and says so: that end does not wait for it.
+- A server's `wait` takes the first signal, and in a recorded run it may never
+  have its turn to: with the one worker held in a request that computes, no
+  signal ended the program, however many came, where any other run drains on
+  another worker. The first now ends it once the server's `grace` and the time
+  of the cleanups went by, if its end has not begun by then. It ends it too
+  where the wait ended before the turn, as the signal is the program's from then
+  on. The next signal ends it at once. One that a channel of `process.signals`
+  takes ends nothing by itself, first or next: the program hears it, as in any
+  other run, and a server that drains goes on.
+- A cancelled wait of a server that waits for another's drain did it in a
+  `within` of a year, which the end of the program gave it: with the worker held
+  before that wait heard of the end, nothing cut the program. It is a `within`
+  of a second now, entered again until the other has drained.
 
 ## A replay gives the metrics of its run
 

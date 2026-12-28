@@ -310,11 +310,10 @@ pub(crate) fn ends_in_panic() {
 /// then no other task is cancelled, and one where every task waits is told.
 /// Says whether the time runs: with no thread to be had, it does not.
 fn count_down(status: i32) -> bool {
-    static STARTED: AtomicBool = AtomicBool::new(false);
     // Read here, a call of the program's, and not first by the thread below,
     // which a replay does not have.
     std::sync::LazyLock::force(&EPOCH);
-    if STARTED.swap(true, Ordering::SeqCst) {
+    if COUNTS_DOWN.swap(true, Ordering::SeqCst) {
         return true;
     }
     crate::live::ends();
@@ -327,8 +326,16 @@ fn count_down(status: i32) -> bool {
     let own = unsafe { current().as_ref() }.map(graces::of);
     let from = Instant::now();
     let started = try_spawn_thread(Some(64 * 1024), move || watch(status, own, from)).is_ok();
-    STARTED.store(started, Ordering::SeqCst);
+    COUNTS_DOWN.store(started, Ordering::SeqCst);
     started
+}
+
+/// Whether the cleanups of a program that a panic or a signal ends have their
+/// time (`count_down`).
+static COUNTS_DOWN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn counts_down() -> bool {
+    COUNTS_DOWN.load(Ordering::SeqCst)
 }
 
 /// Ends the program when its cleanups have had their time, counted `from`
@@ -442,10 +449,10 @@ fn leaves(status: i32, left: Option<String>) -> ! {
 /// In a recorded run, whose signals wait for a turn of its worker, one came
 /// that cancels the program, with `status`: held in a call that takes time, or
 /// in a task that computes, the worker may never come to its turn, and then the
-/// program ends once its cleanups would have had their time, unless the signal
-/// is `taken` before.
-pub(crate) fn ends_untaken(status: i32, taken: impl Fn() -> bool + Send + 'static) {
-    let from = Instant::now();
+/// program ends once its cleanups would have had their time, or that and the
+/// `grace` of a server that drains at it, unless the signal is `taken` before.
+pub(crate) fn ends_untaken(status: i32, grace: Duration, taken: impl Fn() -> bool + Send + 'static) {
+    let from = Instant::now() + grace;
     // With no thread to be had, a second signal ends it.
     let _ = try_spawn_thread(Some(64 * 1024), move || {
         wait_until(&mut Duration::default(), PACE, || from + PANIC_GRACE, &taken);

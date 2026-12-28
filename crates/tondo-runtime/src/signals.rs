@@ -10,6 +10,7 @@ use super::tasks::{ChannelObject, SenderObject, tondo_rt_channel_new, tondo_rt_s
 use super::{ArrayHeader, element};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 /// The signals of `process.Signal`, in the order of its variants.
 pub(crate) const SIGNALS: [i32; 7] =
@@ -30,14 +31,14 @@ static SUBSCRIBERS: Mutex<Vec<Subscriber>> = Mutex::new(Vec::new());
 static LISTENING: AtomicBool = AtomicBool::new(false);
 
 /// A channel's sender, the size of its values, the signals it takes and the
-/// first it took; whether it is a server's (`tondo_rt_signals_asked`), and
-/// that one's wait ended.
+/// first it took; how long a server's (`tondo_rt_signals_asked`) drains, or
+/// `None` where it is the program's; and whether that one's wait ended.
 struct Subscriber {
     sender: *mut SenderObject,
     size: usize,
     wanted: u32,
     first: Option<i32>,
-    server: bool,
+    server: Option<Duration>,
     ended: bool,
 }
 
@@ -57,6 +58,8 @@ const TOGETHER: u64 = 200_000_000;
 /// a recorded run began to end at, or 0.
 static ASKED: AtomicU64 = AtomicU64::new(0);
 static ENDED_AT: AtomicU64 = AtomicU64::new(0);
+/// In a recorded run, when the signal came that a server drains at (`one_drains`).
+static SERVED: AtomicU64 = AtomicU64::new(0);
 /// In a recorded run, the signals that came, and when, that the worker has
 /// not taken.
 static PENDING: Mutex<Vec<(i32, u64)>> = Mutex::new(Vec::new());
@@ -158,14 +161,26 @@ fn meant_for(signal: i32, came: u64, others: impl FnOnce(i32) -> bool) -> For {
 /// time, or in a task that computes, and never come to its turn: a second
 /// signal that cancels the program ends it here, at once (language 20.10), and
 /// a first one that is not taken does in the time of any end.
+///
+/// Nor may the wait of a server that takes the first have its turn, where any
+/// other run has a worker for it: the program ends all the same as that one
+/// would, once the server's `grace` and the time of the cleanups went by, and
+/// at once at the next signal, but for one that a channel of the program's takes,
+/// which hears it as in any run.
 fn came_recorded(signal: i32, came: u64) {
     let who = meant_for(signal, came, |signal| !cancels(signal));
     if who == For::Nobody {
         return;
     }
     let cancels = who == For::TheProgram;
+    let grace = drains(signal);
+    let draining = one_drains();
+    let again = draining && (cancels || grace.is_some() && !program_listens(signal));
+    if again && came < SERVED.load(Ordering::SeqCst) + TOGETHER {
+        return;
+    }
     // In this order: one is taken out once `ENDING` says it.
-    if cancels && (one_cancels() || ENDING.load(Ordering::SeqCst)) {
+    if again || cancels && (one_cancels() || ENDING.load(Ordering::SeqCst)) {
         ENDED_AT.store(came, Ordering::SeqCst);
         if !super::replay::cut(128 + signal, false) {
             super::replay::ends_already(super::replay::SOON);
@@ -173,12 +188,45 @@ fn came_recorded(signal: i32, came: u64) {
         super::terminal::give_back();
         unsafe { libc::_exit(128 + signal) };
     }
+    let grace = grace.filter(|_| !draining);
+    if grace.is_some() {
+        SERVED.store(came, Ordering::SeqCst);
+    }
     keep(signal, came);
     super::tasks::wake_worker();
     super::tasks::stalls::note_now("kept");
-    if cancels {
-        super::tasks::ends_untaken(128 + signal, || !one_cancels());
+    if let Some(grace) = grace {
+        super::tasks::ends_untaken(128 + signal, grace, || super::tasks::counts_down() || !ends_at_one());
+    } else if one_cancels() {
+        super::tasks::ends_untaken(128 + signal, Duration::ZERO, || !one_cancels());
     }
+}
+
+/// How long the servers whose waits take `signal` drain at it, the longest of
+/// them; `None` where none takes it.
+fn drains(signal: i32) -> Option<Duration> {
+    lock().iter().filter(|s| s.wanted & (1 << signal) != 0).filter_map(|s| s.server).max()
+}
+
+/// Whether a channel of the program's takes `signal`.
+fn program_listens(signal: i32) -> bool {
+    let takes = |s: &Subscriber| s.wanted & (1 << signal) != 0 && unsafe { !super::tasks::unheard(s.sender) };
+    lock().iter().any(|s| s.server.is_none() && takes(s))
+}
+
+/// Whether a signal came to a server's wait, which drains at it or will once it
+/// hears it: one it was sent, or one kept that it takes.
+fn one_drains() -> bool {
+    let kept = PENDING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    kept.into_iter().any(|(signal, _)| drains(signal).is_some())
+        || lock().iter().any(|s| s.server.is_some() && s.first.is_some())
+}
+
+/// Whether a signal that came ends the program: a server drains at it, or it
+/// cancels the program at the worker's turn, as where the server's wait ended
+/// before it. Not where only a channel of the program's is left to take it.
+fn ends_at_one() -> bool {
+    one_drains() || one_cancels()
 }
 
 /// What the end of a program asks of the worker of a recorded run, kept and
@@ -583,6 +631,7 @@ pub(crate) fn stop() {
     LISTENING.store(false, Ordering::SeqCst);
     ENDING.store(false, Ordering::SeqCst);
     HEARD.store(0, Ordering::SeqCst);
+    SERVED.store(0, Ordering::SeqCst);
 }
 
 /// Once a library's end has joined the thread that takes the signals: lets go of what
@@ -652,18 +701,18 @@ pub unsafe extern "C" fn tondo_rt_process_signals(
             mask |= 1 << signal;
         }
     }
-    subscribed(mask, size as usize, align as usize, false)
+    subscribed(mask, size as usize, align as usize, None)
 }
 
 /// A channel that takes the signals of `mask` from now on, of values of
-/// `size` bytes aligned to `align`, and is a `server`'s or not. A server's
-/// takes none once one came that ends the program: the next is the second,
-/// which ends it at once.
-fn subscribed(mask: u32, size: usize, align: usize, server: bool) -> *mut ChannelObject {
+/// `size` bytes aligned to `align`, and is of a `server` that drains for so
+/// long, or of none. A server's takes none once one came that ends the program:
+/// the next is the second, which ends it at once.
+fn subscribed(mask: u32, size: usize, align: usize, server: Option<Duration>) -> *mut ChannelObject {
     let channel = unsafe { tondo_rt_channel_new(16, 1, size, align, None, None, std::ptr::null(), 0) };
     let sender = unsafe { tondo_rt_sender_new(channel) };
     let mut subscribers = lock();
-    let wanted = if server && ENDING.load(Ordering::SeqCst) { 0 } else { mask };
+    let wanted = if server.is_some() && ENDING.load(Ordering::SeqCst) { 0 } else { mask };
     subscribers.push(Subscriber { sender, size, wanted, first: None, server, ended: false });
     LISTENING.store(true, Ordering::SeqCst);
     // With the lock, or `routed` could say of another signal's that these are caught.
@@ -678,11 +727,11 @@ fn subscribed(mask: u32, size: usize, align: usize, server: bool) -> *mut Channe
 }
 
 /// The channel of a server's wait, whose `Interrupt` and `Terminate` ask it to
-/// drain: that one came is all it says.
+/// drain, for `grace` milliseconds: that one came is all it says.
 #[unsafe(no_mangle)]
-pub extern "C" fn tondo_rt_signals_asked() -> *mut ChannelObject {
+pub extern "C" fn tondo_rt_signals_asked(grace: i64) -> *mut ChannelObject {
     start();
-    subscribed(1 << libc::SIGINT | 1 << libc::SIGTERM, 0, 1, true)
+    subscribed(1 << libc::SIGINT | 1 << libc::SIGTERM, 0, 1, Some(Duration::from_millis(grace.max(0) as u64)))
 }
 
 /// The wait of a server whose channel is `channel`.
@@ -713,7 +762,7 @@ fn ended(channel: *mut ChannelObject) -> Option<(i32, bool)> {
     let signal = wait.first?;
     wait.ended = true;
     unsafe { super::tasks::empty(wait.sender) };
-    Some((signal, subscribers.iter().all(|s| !s.server || s.first.is_none() || s.ended)))
+    Some((signal, subscribers.iter().all(|s| s.server.is_none() || s.first.is_none() || s.ended)))
 }
 
 /// A server heard the signal it drains at: its channel takes no more.
@@ -770,12 +819,15 @@ mod tests {
     }
 
     static CHANNEL: AtomicUsize = AtomicUsize::new(0);
+    /// A `grace` that no test waits for.
+    const HOUR: Duration = Duration::from_secs(3600);
 
     /// A server that waits for its first `SIGTERM`.
     fn listens() {
         HEARD.store(0, Ordering::SeqCst);
         ENDING.store(false, Ordering::SeqCst);
-        CHANNEL.store(subscribed(1 << libc::SIGTERM, 0, 1, true) as usize, Ordering::SeqCst);
+        SERVED.store(0, Ordering::SeqCst);
+        CHANNEL.store(subscribed(1 << libc::SIGTERM, 0, 1, Some(HOUR)) as usize, Ordering::SeqCst);
         assert!(deliver(libc::SIGTERM), "its channel takes the first");
     }
 
@@ -822,6 +874,37 @@ mod tests {
         eprintln!("it goes on");
     }
 
+    /// One kept for a server and for the program ends the program while the server's
+    /// wait is there, or where nothing hears it. Once that wait ended without it, it is
+    /// the program's channel's, as it was before the turn: nothing is to be cut.
+    #[test]
+    fn a_signal_kept_ends_the_program_while_a_server_would() {
+        if !crate::passes_alone(
+            "signals::tests::a_signal_kept_ends_the_program_while_a_server_would",
+            Some("it goes on"),
+        ) {
+            return;
+        }
+        let server = subscribed(1 << libc::SIGTERM, 0, 1, Some(HOUR));
+        let own = subscribed(1 << libc::SIGTERM, 1, 1, None);
+        assert!(!ends_at_one() && program_listens(libc::SIGTERM));
+        came_recorded(libc::SIGTERM, crate::tasks::nanos());
+        assert!(pending() && ends_at_one());
+        // Another is the program's to hear, however soon it comes.
+        came_recorded(libc::SIGTERM, crate::tasks::nanos());
+        assert_eq!(PENDING.lock().unwrap().len(), 2);
+        assert_eq!(ended(server), None);
+        assert!(!ends_at_one(), "the program's channel takes both");
+        come(0);
+        assert!(!pending() && !ends_at_one() && !ENDING.load(Ordering::SeqCst));
+        // With that channel gone too, one kept is the program's.
+        keep(libc::SIGTERM, crate::tasks::nanos());
+        assert!(!ends_at_one());
+        unsafe { super::super::tasks::tondo_rt_receiver_release(own) };
+        assert!(ends_at_one());
+        eprintln!("it goes on");
+    }
+
     /// A server's wait ends as a signal comes: its channel took it and the wait
     /// is told, or it is the program's, also where the channel stopped taking
     /// them once it had been asked, or the program let it go.
@@ -838,7 +921,7 @@ mod tests {
             unsafe { super::super::tasks::tondo_rt_receiver_release(channel) };
         }
         for (between, happens) in [(false, ends_untold as fn()), (true, ends_untold), (true, is_let_go)] {
-            CHANNEL.store(subscribed(1 << libc::SIGTERM, 0, 1, true) as usize, Ordering::SeqCst);
+            CHANNEL.store(subscribed(1 << libc::SIGTERM, 0, 1, Some(HOUR)) as usize, Ordering::SeqCst);
             match between {
                 true => *BETWEEN.lock().unwrap() = Some(happens),
                 false => happens(),
@@ -847,7 +930,7 @@ mod tests {
             assert!(!ENDING.load(Ordering::SeqCst), "no signal had come");
         }
         // The one it took, that nobody received.
-        let channel = subscribed(1 << libc::SIGTERM, 0, 1, true);
+        let channel = subscribed(1 << libc::SIGTERM, 0, 1, Some(HOUR));
         let came = crate::tasks::nanos();
         assert!(given(libc::SIGTERM, came) == For::Others);
         assert_eq!(ended(channel), Some((libc::SIGTERM, true)));
@@ -862,9 +945,9 @@ mod tests {
         if !crate::passes_alone("signals::tests::the_last_wait_to_end_ends_the_program", Some("it goes on")) {
             return;
         }
-        let [first, last] = [0, 1].map(|_| subscribed(1 << libc::SIGTERM, 0, 1, true));
+        let [first, last] = [0, 1].map(|_| subscribed(1 << libc::SIGTERM, 0, 1, Some(HOUR)));
         assert!(deliver(libc::SIGTERM));
-        let later = subscribed(1 << libc::SIGTERM, 0, 1, true);
+        let later = subscribed(1 << libc::SIGTERM, 0, 1, Some(HOUR));
         assert_eq!(ended(first), Some((libc::SIGTERM, false)));
         // Heard, it still drains.
         tondo_rt_signals_gone(last);
@@ -873,7 +956,7 @@ mod tests {
         assert_eq!(ended(first), Some((libc::SIGTERM, true)));
         assert_eq!(ended(later), None);
         // A wait that begins now does not take the second signal.
-        subscribed(1 << libc::SIGTERM, 0, 1, true);
+        subscribed(1 << libc::SIGTERM, 0, 1, Some(HOUR));
         assert!(!deliver(libc::SIGTERM));
         eprintln!("it goes on");
     }
@@ -906,7 +989,7 @@ mod tests {
         catch(libc::SIGTERM);
         catch(libc::SIGUSR1);
         // Something else takes the other signal.
-        subscribed(1 << libc::SIGUSR1, 1, 1, false);
+        subscribed(1 << libc::SIGUSR1, 1, 1, None);
         listens();
         let (taken, last) = std::sync::mpsc::channel();
         *LAST_TAKEN.lock().unwrap() = Some(taken);

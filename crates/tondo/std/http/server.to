@@ -190,7 +190,7 @@ pub fn Server.url(self): String {
 /// server.wait()
 /// ```
 pub fn Server.wait(self, grace: __time.Duration = __time.seconds(30)) {
-    let asked = httpNative.signalsAsked()
+    let asked = httpNative.signalsAsked(grace.milliseconds())
     defer {
         // Nothing, where it stopped by itself.
         httpNative.serverStop(self.native, 0)
@@ -213,10 +213,11 @@ pub fn Server.wait(self, grace: __time.Duration = __time.seconds(30)) {
 /// once the other servers that drain at one have ended: until then this does
 /// not come back, as the program is not to go on, and then it unwinds,
 /// cancelled. The cleanup of a cancelled task waits only in a `within`, whose
-/// end is never seen.
+/// time the end of the program gives it: a short one, again and again, or a
+/// recorded run whose one worker computes would wait for all of it.
 fn endAsked(asked: Receiver[Unit]) {
     if httpNative.signalsEnd(asked) {
-        _ = within __time.hours(24 * 365) { asked.receive() }
+        for (within __time.seconds(1) { asked.receive() }).isErr() {}
     }
 }
 

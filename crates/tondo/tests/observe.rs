@@ -8720,6 +8720,160 @@ fn a_recorded_run_that_a_signal_ends_replays_to_that_end() {
     assert!(format!("{shown}{said}").contains("ended the recorded run here, with exit status 143"), "{shown}{said}");
 }
 
+/// A server's wait takes the first signal of a recorded run, whose one worker a task
+/// that computes may hold for good: the wait never hears it, and the program ends all
+/// the same, once the server's `grace` and the time of the cleanups went by, and at once
+/// at a second signal. So it does where the wait of a server was cancelled, and waits in
+/// its cleanup for another that drains. The replay ends there too.
+#[test]
+fn a_recorded_server_that_never_hears_a_signal_ends_at_it() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-served");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // It says so and computes once `main` waits for the server, as every other task
+    // does by then, and never lets it go on.
+    let ready = "
+fn ready() {
+    for diagnostics.metrics().any(m => m.name == \"tasks.ready\" and m.value > 0) {
+        time.sleep(time.milliseconds(1))
+    }
+    console.eprintln(\"ready\")
+}
+";
+    let held = |grace: &str| {
+        format!(
+            "import std.console
+import std.diagnostics
+import std.http
+import std.time
+{ready}
+fn computes() {{
+    ready()
+    var turns = 0
+    for {{
+        turns = (turns + 1) % 1000003
+    }}
+}}
+
+fn main(): !http.HttpError {{
+    let server = http.App().start(port: 0)?
+    let _computes = spawn computes()
+    server.wait(grace: {grace})
+}}
+"
+        )
+    };
+    // Two servers have nothing to drain, and their waits are cancelled once the signal
+    // stopped them, while the third drains. As that one ends the program, the first
+    // task that runs computes in its cleanup, before the two waits hear of the end:
+    // the one told last would run first.
+    let cancelled = "import std.console
+import std.diagnostics
+import std.http
+import std.time
+
+fn cancels(url: String, waits: Join[Unit]) {
+    for http.get(url).isOk() {
+        time.sleep(time.milliseconds(5))
+    }
+    waits.cancel()
+}
+
+fn holds() {
+    defer {
+        var turns = 0
+        for {
+            turns = (turns + 1) % 1000003
+        }
+    }
+    time.sleep(time.hours(1))
+}
+
+fn main(): !http.HttpError {
+    let _holds = spawn holds()
+    var idle = http.App()
+    idle.get(\"/\", _ => http.Reply.text(\"up\"))
+    let one = idle.start(port: 0)?
+    let other = idle.start(port: 0)?
+    let oneWaits = spawn one.wait()
+    let otherWaits = spawn other.wait()
+    let _one = spawn cancels(one.url(), oneWaits)
+    let _other = spawn cancels(other.url(), otherWaits)
+    var app = http.App()
+    app.get(\"/\", (_) {
+        ready()
+        time.sleep(time.hours(1))
+        return http.Reply.text(\"late\")
+    })
+    let drains = app.start(port: 0)?
+    let asked = spawn http.get(drains.url())
+    drains.wait(grace: time.seconds(1))
+    _ = asked.wait()
+}
+";
+    // A second signal is the program's own, and both come as a request holds the worker
+    // in C, until the test writes a line. The program hears it, and nothing is cut.
+    let heard = "import std.console
+import std.diagnostics
+import std.ffi
+import std.http
+import std.process
+import std.time
+
+extern fn getchar(): ffi.CInt
+
+fn main(): !http.HttpError {
+    let signals = process.signals(process.Signal.Interrupt)
+    var app = http.App()
+    app.get(\"/\", (_) {
+        ready()
+        _ = unsafe { getchar() }
+        _ = signals.receive()
+        console.eprintln(\"heard\")
+        return http.Reply.text(\"late\")
+    })
+    let server = app.start(port: 0)?
+    let asked = spawn http.get(server.url())
+    server.wait(grace: time.hours(1))
+    _ = asked.wait()
+}
+";
+    let programs = [
+        ("first", held("time.milliseconds(100)"), vec![libc::SIGTERM], 143),
+        ("second", held("time.hours(1)"), vec![libc::SIGINT, libc::SIGINT], 130),
+        ("cancelled", format!("{cancelled}{ready}"), vec![libc::SIGTERM], 143),
+        ("heard", format!("{heard}{ready}"), vec![libc::SIGTERM, libc::SIGINT], 143),
+    ];
+    std::thread::scope(|scope| {
+        for (name, source, signals, status) in &programs {
+            let dir = &dir;
+            scope.spawn(move || {
+                let (mut tondo, mut errors, program) = recording_ready(dir, name, source, "off");
+                for (at, &signal) in signals.iter().enumerate() {
+                    if at > 0 {
+                        // Time is what is under test: two that come together are one.
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                    assert_eq!(unsafe { libc::kill(program, signal) }, 0, "{name}");
+                }
+                // Nobody reads it where the program ended already.
+                let _ = std::io::Write::write_all(&mut tondo.stdin.take().unwrap(), b"\n");
+                let ran = common::ended(tondo.take(), &format!("tondo run --record of {name}"));
+                let mut told = String::new();
+                errors.read_to_string(&mut told).unwrap();
+                assert_eq!(ran.status.code(), Some(*status), "{name}: {told}");
+                let (again, _, said) = replayed_alone(dir, name);
+                assert_eq!(again, Some(*status), "the replay of {name}: {said}");
+                assert!(!said.contains("the replay ends here"), "{name}: {said}");
+                assert!(*name != "heard" || told.contains("heard\n") && said.contains("heard\n"), "{told}{said}");
+            });
+        }
+    });
+}
+
 /// A recording of a program that `exec` made another has its calls until then,
 /// and its replay ends there and starts nothing: neither that one, nor one that
 /// was not there in the run and is now. A run killed after an `exec` that failed
