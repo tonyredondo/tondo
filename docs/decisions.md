@@ -23383,6 +23383,10 @@ for `Array[T]` or `Box[T]` overlaps none of theirs, as only the module of the tr
 the type may write it. A method that takes a type of an `internal` module is not looked
 at: a trait that has one with no body counts as one that others implement.
 
+What crosses to a plugin is compared by the text that the plugin and its program compare
+(14.48 of the library), and said of the contract: its private fields are in that text, and
+the sentence names none.
+
 ## SQLite runs in place in an order of the tasks
 
 Decision 570. Under `--schedules` and `--seed` a statement of SQLite ran on a thread of

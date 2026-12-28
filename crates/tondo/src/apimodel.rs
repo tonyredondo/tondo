@@ -32,6 +32,9 @@ pub enum Fact {
     Can(Option<BTreeSet<String>>),
     /// The features of the processor that a call needs (toolchain 7.8).
     Needs(BTreeSet<String>),
+    /// What crosses to a plugin, as the text that it and its program compare
+    /// (standard library 14.48). It names private fields, so it is not told.
+    Crosses(String),
 }
 
 /// A public declaration as others see it: its facts by what each is of, as
@@ -207,6 +210,7 @@ impl Declared {
                 methods: methods.into_iter().map(|(method, of)| (method, path(&of))).collect(),
             },
             Fact::Can(can) => Fact::Can(can.map(set)),
+            Fact::Crosses(text) => Fact::Crosses(path(&text)),
             fact => fact,
         };
         Declared {
@@ -257,6 +261,8 @@ impl Declared {
                 // A type that another implementation gave something new.
                 (None, Some(Fact::Can(_))) => Change::None,
                 (Some(Fact::Can(can)), None) if can.is_none() => Change::None,
+                // Of what is a contract now, or no longer, that is said.
+                (None, Some(Fact::Crosses(_))) | (Some(Fact::Crosses(_)), None) => Change::None,
                 _ => Change::Breaks,
             };
             if change == Change::None {
@@ -433,6 +439,9 @@ impl Changed<'_> {
                     _ => BTreeSet::new(),
                 };
                 is.difference(&had).map(|new| format!("a call needs `{new}` of the processor now")).collect()
+            }
+            (_, Some(Fact::Crosses(_))) => {
+                vec!["what crosses to a plugin is another, and one built before is refused".into()]
             }
             // One that came or went is said by its name.
             (_, Some(Fact::Written(_))) | (Some(Fact::Written(_)), _) => {

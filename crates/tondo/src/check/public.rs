@@ -144,6 +144,11 @@ impl Checker<'_> {
                     self.public_fn(&of, f, signature, to);
                     to.fact(format!("{of}body"), Fact::May(f.body.is_some()));
                 }
+                if self.is_contract(t)
+                    && let Some(text) = self.contract_text(&t.name.name)
+                {
+                    to.fact("crosses", Fact::Crosses(text));
+                }
                 // A table of C has them in their order, and so has a contract.
                 let counts = self.is_interface(t) || self.is_contract(t);
                 let names = t.methods.iter().map(|f| f.name.name.clone()).collect();

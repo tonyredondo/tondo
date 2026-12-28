@@ -270,7 +270,9 @@ method in one trait finds it in two, and the line under it names them. So does
 one for every type, as `impl[T] Named for T`, of a trait that was there: who
 wrote `impl app.Named for Mine` has two. Another
 order of fields, cases or methods breaks nobody but where the order counts, as
-in an annotation, a type of C or a plugin's contract. Of a module
+in an annotation, a type of C or a plugin's contract. A contract changes with
+all that crosses to a plugin, a private field too, as a plugin built before is
+refused then. Of a module
 under `internal` it compares only the types that a public signature gives to
 who uses the package. What it cannot compare, as a dependency that changed,
 it says on standard error.

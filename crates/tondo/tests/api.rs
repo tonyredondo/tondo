@@ -463,6 +463,13 @@ pub fn provide(request: meta.DeriveRequest): meta.DeriveResponse ! meta.Error {
             ("attempts: 1".into(), format!("attempts: {value}")),
         ]
     };
+    // A contract of plugins, with a type that it reaches and one that not.
+    let crossing = |fields: &str| {
+        options(&format!(
+            "import std.plugin\n\ntype Within = {{ n: Int }}\n\npub type Part = {{\n    a: Int\n    {fields}\n}}\n\npub type Other = {{\n    a: Int\n    priv beside: Int = 0\n}}\n\npub type Note = {{ parts: Array[Part] }}\n\n@plugin.Contract\npub trait T {{\n    fn a(self, note: Note): Int ! plugin.Error\n}}\n"
+        ))
+    };
+    let loads = || main("_ = options.TPlugin.load(\"a\")");
     let alias = |text: &str| options(&format!("alias Id = Int\n\n{text}"));
     let other = || vec![("alias Id = Int".into(), "alias Id = String".into())];
     let elsewhere = || vec![("import lib.one.shapes".into(), "import lib.two.shapes".into())];
@@ -776,6 +783,12 @@ pub fn provide(request: meta.DeriveRequest): meta.DeriveResponse ! meta.Error {
         ("the order of the fields of a type of C", options("pub extern type R = {\n    a: Int32\n    b: Int32\n}\n"), same("a: Int32\n    b: Int32\n", "b: Int32\n    a: Int32\n"), main("_ = options.R { a: 1, b: 2 }"), true, Breaks),
         ("the order of the methods of an interface", options("import std.ffi\n\n@ffi.Interface(id: \"176FBED1-A55C-4796-98CA-A9DA0EF883E7\")\npub trait T: ffi.Unknown {\n    fn a(self): Int32\n    fn b(self): Int32\n}\n"), same("fn a(self): Int32\n    fn b(self): Int32\n", "fn b(self): Int32\n    fn a(self): Int32\n"), main("_ = 1"), true, Breaks),
         ("the order of the methods of a contract", options("import std.plugin\n\n@plugin.Contract\npub trait T {\n    fn a(self): Int ! plugin.Error\n    fn b(self): Int ! plugin.Error\n}\n"), same("fn a(self): Int ! plugin.Error\n    fn b(self): Int ! plugin.Error\n", "fn b(self): Int ! plugin.Error\n    fn a(self): Int ! plugin.Error\n"), main("_ = options.TPlugin.load(\"a\")"), true, Breaks),
+        ("a private field that a contract reaches", crossing("priv attempts: Int = 0"), same("attempts: Int = 0", "attempts: String = \"\""), loads(), true, Breaks),
+        ("the name of a private field that a contract reaches", crossing("priv attempts: Int = 0"), same("attempts", "inner"), loads(), true, Breaks),
+        ("a private field that comes to what a contract reaches", crossing("b: Int = 0"), same("b: Int = 0", "b: Int = 0\n    priv attempts: Int = 0"), loads(), true, Breaks),
+        ("the place of a private field that a contract reaches", crossing("b: Int = 0\n    priv attempts: Int = 0"), same("b: Int = 0\n    priv attempts: Int = 0", "priv attempts: Int = 0\n    b: Int = 0"), loads(), true, Breaks),
+        ("a private type that a contract reaches", crossing("priv within: Within? = none"), same("n: Int }", "n: String }"), loads(), true, Breaks),
+        ("a private field that no contract reaches", crossing("b: Int = 0"), same("priv beside: Int = 0", "priv beside: String = \"\""), loads(), true, Same),
         ("the order of the fields that a contract reaches", options("import std.plugin\n\npub type Part = {\n    a: Int\n    b: Int\n}\n\npub type Note = { within: Array[Part] }\n\n@plugin.Contract\npub trait T {\n    fn a(self, note: Note): Int ! plugin.Error\n}\n"), same("a: Int\n    b: Int\n", "b: Int\n    a: Int\n"), main("_ = options.TPlugin.load(\"a\")"), true, Breaks),
         // A bound that goes.
         ("a bound of a function", options("pub fn go[T: Display](x: T): Int {\n    1\n}\n"), same(": Display", ""), main("_ = options.go(1)"), true, Kept),
@@ -1080,6 +1093,20 @@ fn a_change_says_why() {
     assert!(!out.contains("lib.options.g "), "{out}");
     let why: Vec<&str> = out.lines().filter_map(|line| line.trim().strip_prefix("why ")).collect();
     assert_eq!(why, WHY.2, "{out}");
+    // What crosses to a plugin, of its contract, though a private field took it.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-why-contract");
+    let _ = std::fs::remove_dir_all(&dir);
+    write(dir.join("tondo.toml"), "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n");
+    let module = dir.join("src/options/options.to");
+    let contract = "import std.plugin\n\npub type Part = {\n    a: Int\n    priv held: Int = 0\n}\n\n@plugin.Contract\npub trait T {\n    fn a(self, part: Part): Int ! plugin.Error\n}\n";
+    write(module.clone(), contract);
+    commit(&dir);
+    write(module, &contract.replace("held: Int = 0", "held: String = \"\""));
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    assert!(out.starts_with("changed lib.options.T at src/options/options.to:9\n"), "{out}");
+    let why = "    why what crosses to a plugin is another, and one built before is refused\n";
+    assert!(out.ends_with(why) && out.matches("changed ").count() == 1, "{out}");
 }
 
 /// A module, another version of it, and why each declaration changed.
