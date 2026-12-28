@@ -321,3 +321,127 @@ fn main(): !net.NetError {
         assert!(wrong.is_empty() && ended.status.success(), "{}\n{stderr}", wrong.join("\n"));
     }
 }
+
+/// Who is at the path of a Unix socket keeps it from a listener, a socket of datagrams
+/// and a server: with as many waiting as it takes, and before it listens, where the
+/// system refuses who connects as if nobody were there. The question gives it nobody to
+/// accept. And a file whose socket was closed is taken by each.
+#[test]
+fn who_is_at_a_unix_path_keeps_it() {
+    use std::io::ErrorKind;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::net::{UnixDatagram, UnixListener};
+    // Outside the checkout, whose path may not fit in a socket's.
+    let dir = std::env::temp_dir().join(format!("tondo-at-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let address = |name: &str| {
+        let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        let path = dir.join(name);
+        let path = path.to_str().unwrap().as_bytes();
+        assert!(path.len() < address.sun_path.len());
+        for (to, from) in address.sun_path.iter_mut().zip(path) {
+            *to = *from as libc::c_char;
+        }
+        address
+    };
+    let size = size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    let socket = |kind| unsafe {
+        let socket = libc::socket(libc::AF_UNIX, kind, 0);
+        assert!(socket >= 0, "{}", std::io::Error::last_os_error());
+        let socket = OwnedFd::from_raw_fd(socket);
+        assert_eq!(libc::fcntl(socket.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC), 0);
+        socket
+    };
+    let bound = |name: &str, kind| {
+        let socket = socket(kind);
+        let address = address(name);
+        assert_eq!(unsafe { libc::bind(socket.as_raw_fd(), (&raw const address).cast(), size) }, 0);
+        socket
+    };
+
+    let _bound = bound("bound", libc::SOCK_STREAM);
+    let full = bound("full", libc::SOCK_STREAM);
+    assert_eq!(unsafe { libc::listen(full.as_raw_fd(), 1) }, 0);
+    let mut waiting = Vec::new();
+    loop {
+        let client = socket(libc::SOCK_STREAM);
+        let address = address("full");
+        let connected = unsafe {
+            assert_eq!(libc::fcntl(client.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK), 0);
+            libc::connect(client.as_raw_fd(), (&raw const address).cast(), size)
+        };
+        if connected != 0 {
+            break;
+        }
+        waiting.push(client);
+        assert!(waiting.len() < 100, "a listener for one takes them all");
+    }
+    let room = UnixListener::bind(dir.join("room")).unwrap();
+    room.set_nonblocking(true).unwrap();
+    let _heard = UnixDatagram::bind(dir.join("datagrams")).unwrap();
+    // One that hears only another.
+    let paired = UnixDatagram::bind(dir.join("paired")).unwrap();
+    paired.connect(dir.join("datagrams")).unwrap();
+    let mut alive = vec!["bound", "full", "room", "datagrams", "paired"];
+    let _packets = cfg!(target_os = "linux").then(|| {
+        alive.push("packets");
+        bound("packets", libc::SOCK_SEQPACKET)
+    });
+    for way in ["listener", "datagrams", "server"] {
+        drop(UnixListener::bind(dir.join(format!("left-{way}"))).unwrap());
+    }
+    let which = |name: &str| std::fs::symlink_metadata(dir.join(name)).map(|file| file.ino()).ok();
+    let before: Vec<_> = alive.iter().map(|name| which(name)).collect();
+
+    let program = r#"
+import std.console
+import std.http
+import std.net
+
+fn takes(way: String, path: String): !(net.NetError | http.HttpError) {
+    match way {
+        "listener" => net.listenUnix(path)?.close()
+        "datagrams" => net.bindUnix(path)?.close()
+        _ => http.App().start(socket: path)?.stop()
+    }
+}
+
+fn main() {
+    for way in ["listener", "datagrams", "server"] {
+        for name in [ALIVE, "left-{way}"] {
+            match takes(way, "DIR/{name}") {
+                ok(_) => console.println("{way} {name}: taken")
+                err(net.NetError.AddressInUse) => console.println("{way} {name}: in use")
+                err(error) => console.println("{way} {name}: {error}")
+            }
+        }
+    }
+}
+"#;
+    let names: Vec<_> = alive.iter().map(|name| format!("{name:?}")).collect();
+    let program = program.replace("ALIVE", &names.join(", ")).replace("DIR", dir.to_str().unwrap());
+    let (stdout, stderr, success) = run("net-at", &program, &[]);
+    let after: Vec<_> = alive.iter().map(|name| which(name)).collect();
+    let came = room.accept();
+    let left: Vec<_> =
+        ["listener", "datagrams", "server"].iter().filter_map(|way| which(&format!("left-{way}"))).collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert!(success, "{stdout}{stderr}");
+    let mut expected = String::new();
+    for (way, refused) in
+        [("listener", "in use"), ("datagrams", "in use"), ("server", "cannot listen: another socket is at `PATH`")]
+    {
+        for name in &alive {
+            expected += &format!("{way} {name}: {}\n", refused.replace("PATH", &format!("{}/{name}", dir.display())));
+        }
+        expected += &format!("{way} left-{way}: taken\n");
+    }
+    assert_eq!(stdout, expected, "{stderr}");
+    assert_eq!(after, before, "whose files they are");
+    assert_eq!(left, [], "the files of what was closed");
+    assert_eq!(came.map(|_| ()).unwrap_err().kind(), ErrorKind::WouldBlock, "the question came to be accepted");
+}

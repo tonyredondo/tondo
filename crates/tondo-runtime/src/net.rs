@@ -1086,9 +1086,9 @@ pub unsafe extern "C" fn tondo_rt_net_connect_unix(path: *const Str, timeout_ms:
 
 /// Makes a Unix socket at `path` with `make`, where there is none or one that nobody
 /// answers on any more, which a program that ended left: that one goes, and another
-/// file is in use. One at a time, whoever asks: a socket refuses until it listens, so
-/// that of who is about to looks like one left.
-fn at_path<T>(path: &str, kind: socket2::Type, make: impl FnOnce() -> std::io::Result<T>) -> Result<T, Failure> {
+/// file is in use. One at a time, whoever asks: of two that find the same one left, the
+/// second would remove what the first has just made.
+fn at_path<T>(path: &str, make: impl FnOnce() -> std::io::Result<T>) -> Result<T, Failure> {
     let _turn = match Turn::take(path) {
         Some(turn) => turn,
         // Not `waited`: a task that is to stop takes the path all the same, but where
@@ -1106,7 +1106,7 @@ fn at_path<T>(path: &str, kind: socket2::Type, make: impl FnOnce() -> std::io::R
         })
         .unwrap_or_else(cancelled)?,
     };
-    make_room(path, kind)?;
+    make_room(path)?;
     Ok(make()?)
 }
 
@@ -1176,28 +1176,37 @@ impl Drop for Turn {
     }
 }
 
-/// Makes room for a Unix socket at `path`, for who has the turn to take it.
-fn make_room(path: &str, kind: socket2::Type) -> Result<(), Failure> {
+/// Makes room for a Unix socket at `path`, for who has the turn to take it. It asks as
+/// a socket of datagrams, whatever is to be made: a listener that is alive says that it
+/// is of another kind, whatever it is at. A stream is refused, as where nobody is, by one
+/// that does not listen yet and on macOS by one that is full; and one that it accepts is
+/// a client that is nobody. So a stream asks only where the datagrams were refused: under
+/// gVisor a listener refuses them too, and the path is left only where nobody takes either.
+fn make_room(path: &str) -> Result<(), Failure> {
     use std::os::unix::fs::FileTypeExt;
     let Ok(metadata) = std::fs::symlink_metadata(path) else { return Ok(()) };
     if !metadata.file_type().is_socket() {
         return Err(failure(IN_USE, format!("`{path}` is a file that is not a socket")));
     }
-    let asking = socket2::Socket::new(socket2::Domain::UNIX, kind, None)?;
-    asking.set_nonblocking(true)?;
-    match asking.connect(&socket2::SockAddr::unix(path)?) {
-        Err(error) if error.kind() == ErrorKind::ConnectionRefused => crate::tasks::window(),
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        // Somebody answers, or has as many waiting as it takes, or is of the other
-        // kind, or one of datagrams that hears only another.
-        Err(error)
-            if error.kind() != ErrorKind::WouldBlock
-                && !matches!(error.raw_os_error(), Some(libc::EPROTOTYPE | libc::EPERM)) =>
-        {
-            return Err(error.into());
+    let address = socket2::SockAddr::unix(path)?;
+    for kind in [socket2::Type::DGRAM, socket2::Type::STREAM] {
+        let asking = socket2::Socket::new(socket2::Domain::UNIX, kind, None)?;
+        asking.set_nonblocking(true)?;
+        match asking.connect(&address) {
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            // `WouldBlock` is of a listener with as many waiting as it takes, and `EPERM`,
+            // on Linux, of a socket of datagrams that hears only another.
+            Err(error)
+                if error.kind() != ErrorKind::WouldBlock
+                    && !matches!(error.raw_os_error(), Some(libc::EPROTOTYPE | libc::EPERM)) =>
+            {
+                return Err(error.into());
+            }
+            _ => return Err(failure(IN_USE, format!("another socket is at `{path}`"))),
         }
-        _ => return Err(failure(IN_USE, path)),
     }
+    crate::tasks::window();
     match std::fs::remove_file(path) {
         // Closed as this asked, whose file went with it.
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
@@ -1491,7 +1500,7 @@ pub(crate) fn tcp_listener(address: SocketAddr, backlog: i32) -> std::io::Result
 /// Between the two its file is there and a connection to it refused: a
 /// window of `--schedules` (testing 8.10).
 pub(crate) fn unix_listener(path: &str) -> Result<Registered<mio::net::UnixListener>, Failure> {
-    at_path(path, socket2::Type::STREAM, || {
+    at_path(path, || {
         let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
         socket.set_nonblocking(true)?;
         socket.bind(&socket2::SockAddr::unix(path)?)?;
@@ -1710,7 +1719,7 @@ pub unsafe extern "C" fn tondo_rt_net_bind_unix(path: *const Str, named: u8) -> 
         let socket = if path.is_empty() {
             mio::net::UnixDatagram::unbound()?
         } else {
-            at_path(&path, socket2::Type::DGRAM, || mio::net::UnixDatagram::bind(&path))?
+            at_path(&path, || mio::net::UnixDatagram::bind(&path))?
         };
         room(socket2::SockRef::from(&socket));
         let closed = Arc::new(tokio::sync::watch::channel(false).0);
@@ -2108,34 +2117,5 @@ mod tests {
         assert!(Turn::take(path).unwrap().0.is_none());
         assert_eq!(std::fs::read_to_string(Turn::beside(path)).unwrap(), "notes");
         std::fs::remove_file(Turn::beside(path)).unwrap();
-    }
-
-    /// A listener with as many waiting as it takes is somebody, and says so at once.
-    /// macOS refuses there, as where nobody listens.
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn a_listener_with_a_full_queue_keeps_its_path() {
-        let path = std::env::temp_dir().join(format!("tondo-full-{}", std::process::id()));
-        let path = path.to_str().unwrap().to_string();
-        let address = socket2::SockAddr::unix(&path).unwrap();
-        let stream = || socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
-        let listener = stream();
-        listener.bind(&address).unwrap();
-        listener.listen(0).unwrap();
-        let mut waiting = Vec::new();
-        loop {
-            let client = stream();
-            client.set_nonblocking(true).unwrap();
-            if client.connect(&address).is_err() {
-                break;
-            }
-            waiting.push(client);
-        }
-        let (says, said) = mpsc::channel();
-        let asked = path.clone();
-        std::thread::spawn(move || says.send(make_room(&asked, socket2::Type::STREAM)));
-        let said = said.recv_timeout(Duration::from_secs(60)).expect("it waited for the listener");
-        assert_eq!(said.unwrap_err().code, IN_USE);
-        std::fs::remove_file(&path).unwrap();
     }
 }

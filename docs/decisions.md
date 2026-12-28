@@ -24466,3 +24466,35 @@ Refused:
   tests had passed, and each first build would take from 3 to 5 times as long.
 - **A rule for each shape**, as before: five of the six faults that those checks refuse
   are the ones that taught them.
+
+## Whether a Unix socket is alive is asked by datagrams
+
+Who takes the path of a Unix socket connects to what is there, and removes its file where
+the system refuses it, as it does where nobody has it open. It asked as a socket of the
+kind that was to be made. So asked, a listener that has as many waiting as it takes
+refuses too on macOS, where Linux says `EAGAIN`, and on both systems so does one that is
+bound and does not listen yet, one that was shut down, and a client that has a path.
+`net.listenUnix` and a server of HTTP took the path of a socket that was alive, and the
+clients of a listener then came to another.
+
+- **It asks as a socket of datagrams, whatever is to be made.** A listener is of another
+  kind, and says so (`EPROTOTYPE`) whatever it is at: with room, full, or before its
+  `listen`. Sockets of datagrams answer, or say that they hear only another (`EPERM` on
+  Linux). One whose socket was closed refuses, of either kind. Linux tells apart so one of
+  `SOCK_SEQPACKET` too, which keeps its path.
+- **Refused as datagrams, it asks once more as a stream**, and only what refuses both is
+  left. Under gVisor, where containers run too, a listener refuses datagrams, by its
+  code, and accepts the stream: the path of a server that is alive is never to be taken.
+  There one that is bound and does not listen yet still looks like one left. No test
+  holds this, as neither Linux nor macOS has a socket that answers so.
+- **A live listener is given nobody to accept** on Linux and macOS, as the datagrams end
+  the question there. By a stream alone it had one more connection, from nobody.
+- **Any other answer is the error that it is**, and takes nothing, as that of a file that
+  this user may not write (`EACCES`), alive or not.
+- **A server says that another socket is there.** Its error had the path alone.
+
+Run on Linux, and on macOS 15 on x86-64 and 26 on arm64. The turn to take a path stays:
+of two that find the same file left, the second would remove what the first has just made.
+
+Refused: to ask by the kind that is not to be made. For `net.bindUnix` that is a stream,
+which a full listener on macOS and one that does not listen yet refuse.
