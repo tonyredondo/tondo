@@ -432,10 +432,21 @@ fn a_binary_that_hangs_says_where_it_stands() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hangs");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("crate")).unwrap();
-    common::script(&dir.join("stands-0a"), "#!/bin/sh\necho before\nsleep 86400 &\nwait\n");
+    // One of its processes takes seven seconds to say where it is, as a Tondo
+    // program may: the script gave it five.
+    let late = match has("perl") {
+        true => "perl -e '$| = 1; $SIG{QUIT} = sub { sleep 7; print \"told late\\n\"; exit }; sleep 1 while 1' &\n",
+        false => "echo told late\n",
+    };
+    let stands = format!("#!/bin/sh\necho before\nsleep 86400 &\n{late}wait\n");
+    common::script(&dir.join("stands-0a"), &stands);
     common::script(&dir.join("ends-1b"), "#!/bin/sh\necho ended\n");
+    // One that hangs in a wait for a program, which QUIT ends: it goes on, to a
+    // good end, and was given as passed.
+    let waited = "perl -e '$SIG{QUIT} = sub { sleep 2; exit }; sleep 1 while 1' &\n";
+    common::script(&dir.join("waits-2c"), &format!("#!/bin/sh\n{waited}wait\necho went on\n"));
     let mut built = String::new();
-    for name in ["stands-0a", "ends-1b"] {
+    for name in ["stands-0a", "ends-1b", "waits-2c"].into_iter().filter(|&name| name != "waits-2c" || has("perl")) {
         built.push_str(&format!(
             "{{\"profile\":{{\"test\":true}},\"manifest_path\":\"{}\",\"executable\":\"{}\"}}\n",
             dir.join("crate/Cargo.toml").display(),
@@ -455,7 +466,10 @@ fn a_binary_that_hangs_says_where_it_stands() {
         .unwrap();
     let said = String::from_utf8_lossy(&output.stdout);
     assert!(!output.status.success(), "{said}");
-    for told in ["before", "watchdog: stands-0a", "sleep 86400", "failed: stands-0a (137)", "ends-1b: exit 0"] {
+    let told =
+        ["before", "watchdog: stands-0a", "sleep 86400", "told late\n", "failed: stands-0a (137)", "ends-1b: exit 0"];
+    let went_on = ["went on\n", "failed: waits-2c (137)"].into_iter().filter(|_| has("perl"));
+    for told in told.into_iter().chain(went_on) {
         assert!(said.contains(told), "{told}: {said}");
     }
     // Where each stands: a thread's wait on Linux, its stack on macOS.

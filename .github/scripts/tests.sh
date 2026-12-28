@@ -199,7 +199,7 @@ while read -r line; do printf '%s %s\0' "$(name_of "$line")" "$line"; done < "$w
             group() { :; }
             threads() { sh "$here/standing.sh" says "$pid"; }
         fi
-        early=
+        early= past=
         while kill -0 "$pid" 2> /dev/null; do
             held=0
             for kib in $(group); do held=$((held + kib)); done
@@ -220,8 +220,15 @@ while read -r line; do printf '%s %s\0' "$(name_of "$line")" "$line"; done < "$w
                 } >> "$work/$name.log" 2>&1
                 # With no "--", which dash takes for a process, and then
                 # signals none.
+                past=1
                 kill -QUIT "-$pid" 2> /dev/null
-                sleep 5
+                # The list of a Tondo program takes some five seconds where a
+                # thread does not answer, and nine with 20,000 tasks beside it.
+                waited=0
+                while [ "$waited" -lt 20 ] && kill -0 "-$pid" 2> /dev/null; do
+                    sleep 1
+                    waited=$((waited + 1))
+                done
                 kill -KILL "-$pid" 2> /dev/null
                 break
             fi
@@ -232,6 +239,8 @@ while read -r line; do printf '%s %s\0' "$(name_of "$line")" "$line"; done < "$w
         (cd "$dir" && "$test" "$@") > "$work/$name.log" 2>&1
     fi
     code=$?
+    # It hung, though what QUIT ended may have let it go on to a good end.
+    [ -z "${past:-}" ] || [ "$code" != 0 ] || code=137
     echo $code > "$work/$name.code"
     ran=$(($(date +%s) - start))
     until mkdir "$work/lock" 2>/dev/null; do sleep 1; done

@@ -3221,6 +3221,9 @@ fn task_text(task: &Value, whole: bool) -> String {
     for line in shown {
         out.push_str(&format!("    {line}\n"));
     }
+    if state == "runs" && lines.is_empty() {
+        out.push_str("  where it was is not known: its thread did not say, as one that a busy machine does not run, or was not asked\n");
+    }
     if let Some(spawned) = task["spawned"].as_array().and_then(|s| s.iter().find_map(Value::as_str)) {
         out.push_str(&format!("  spawned at {spawned}\n"));
     }

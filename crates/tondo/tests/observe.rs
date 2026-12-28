@@ -11352,6 +11352,65 @@ fn main() {
 }
 "#;
 
+/// A task whose thread hears no `SIGPROF` for two seconds.
+#[cfg(target_os = "linux")]
+const LATE: &str = r#"import std.console
+import std.ffi
+import std.time
+
+extern fn pthread_sigmask(how: ffi.CInt, set: Pointer[UInt64], old: Pointer[UInt64]?): ffi.CInt
+
+fn hears(how: ffi.CInt) {
+    unsafe {
+        let set = ffi.allocate[UInt64](16)
+        for i in 0..16 {
+            set.offset(i).write(0)
+        }
+        set.write(1 << 26)
+        _ = pthread_sigmask(how, set, none)
+        ffi.free(set)
+    }
+}
+
+fn main() {
+    hears(0)
+    console.eprintln("ready")
+    let from = time.now()
+    for from.elapsed() < time.seconds(2) {
+    }
+    hears(1)
+    for {
+    }
+}
+"#;
+
+/// `kill -QUIT` ends the program, so it waits for a thread that takes long to say
+/// where it is, as one that a busy machine does not run: it gave up after half a
+/// second and said that the task was at no place of the program.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_quit_waits_for_a_thread_that_answers_late() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("quit-late");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("late.to"), LATE).unwrap();
+    let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let built = build.args(["build", "late.to", "--output", "late"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut command = common::command(dir.join("late"));
+    let mut child = command.env("TONDO_DUMP", "off").stderr(Stdio::piped()).spawn().unwrap();
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
+    let program = Started::new(child);
+    let mut said = String::new();
+    errors.read_line(&mut said).unwrap();
+    assert_eq!(said, "ready\n");
+    assert_eq!(unsafe { libc::kill(program.id() as i32, libc::SIGQUIT) }, 0);
+    errors.read_to_string(&mut said).unwrap();
+    common::ended(program.take(), "a program asked where it is");
+    // In `main` or, as the signal comes when it is let in, in what does that.
+    assert!(said.lines().any(|line| line.starts_with("  main ") && line.contains(" late.to:")), "{said}");
+}
+
 /// `kill -QUIT` says where every task is, also in a release build: one that
 /// computes, which the signal finds at any instruction and not at a call, and
 /// one that has not run yet were left out.
@@ -11400,10 +11459,101 @@ fn a_quit_says_where_every_task_is() {
     };
     let said = quits("calls", "ready\n");
     assert!(main_at(&said).starts_with("calls  quits.to:1"), "{said}");
-    let said = quits("computes", "spawned\n");
+    // Asked again when a busy machine did not run a thread for all the time that it
+    // had to answer, which the report says.
+    let said = until("a quit that every thread answers", || {
+        let said = quits("computes", "spawned\n");
+        (!said.contains("did not say where")).then_some(said)
+    });
     assert!(main_at(&said).contains("  quits.to:"), "{said}");
     assert_eq!(said.lines().filter(|line| line.starts_with("task ")).count(), 301, "{said}");
     assert!(said.contains(" ready, at no place of the program\n"), "{said}");
+}
+
+/// A task that computes on a thread that hears no `SIGPROF`, with which the
+/// others are asked where they are: as one that a busy machine does not run for
+/// all the time there is to answer.
+#[cfg(target_os = "linux")]
+const DEAF: &str = r#"import std.console
+import std.ffi
+import std.profile
+import std.sync
+import std.time
+
+extern fn pthread_sigmask(how: ffi.CInt, set: Pointer[UInt64], old: Pointer[UInt64]?): ffi.CInt
+
+fn computes(going: sync.Atomic[Bool], stop: sync.Atomic[Bool]): Int {
+    unsafe {
+        let set = ffi.allocate[UInt64](16)
+        for i in 0..16 {
+            set.offset(i).write(0)
+        }
+        set.write(1 << 26)
+        _ = pthread_sigmask(0, set, none)
+        ffi.free(set)
+    }
+    going.store(true)
+    var x = 1
+    for not stop.load() {
+        x = (x * 31 + 7) % 1000003
+    }
+    x
+}
+
+fn main() {
+    let (going, stop) = (sync.Atomic(false), sync.Atomic(false))
+    let job = spawn computes(going, stop)
+    for not going.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    console.print(profile.tasks().folded())
+    console.println("ready")
+    _ = console.flush()
+    time.sleep(time.hours(1))
+    stop.store(true)
+    _ = job.wait()
+}
+"#;
+
+/// Of a task that did not say where it is, each reader says so: a dump and the
+/// list of `SIGQUIT`, which has other words for one that has not begun, and a
+/// profile that the program takes, whose line had no name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_task_that_does_not_say_where_it_is_is_told_so() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("observe-deaf");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("deaf.to"), DEAF).unwrap();
+    let tondo = |args: &[&str]| {
+        let output = common::command(env!("CARGO_BIN_EXE_tondo")).args(args).current_dir(&dir).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    tondo(&["build", "deaf.to", "-o", "deaf"]);
+    let mut program = common::command(dir.join("deaf"));
+    program.env("TONDO_DIAGNOSTICS", "1").env("TONDO_DUMP", "off").env("TONDO_WORKERS", "2");
+    let mut program = Started::new(program.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    let mut said = Vec::new();
+    for line in BufReader::new(program.stdout.take().unwrap()).lines().map(Result::unwrap) {
+        if line == "ready" {
+            break;
+        }
+        said.push(line);
+    }
+    let dump = {
+        tondo(&["dump", &program.id().to_string(), "--output", "deaf.dump"]);
+        tondo(&["dump", "read", "deaf.dump", "tasks"])
+    };
+    assert_eq!(unsafe { libc::kill(program.id() as i32, libc::SIGQUIT) }, 0);
+    let ended = common::ended(program.take(), "a program asked where it is");
+    let quit = String::from_utf8_lossy(&ended.stderr);
+    assert!(
+        said.iter().any(|line| line == "<unknown> 1")
+            && dump.contains("  where it was is not known: its thread did not say")
+            && quit.contains("task 2 runs, and its thread did not say where\n"),
+        "the profile: {said:?}\nthe dump:\n{dump}\nthe signal:\n{quit}"
+    );
 }
 
 /// A reader that is slow but reads has all that the program left to print as

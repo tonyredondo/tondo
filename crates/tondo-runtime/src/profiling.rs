@@ -415,7 +415,9 @@ fn made_from(kept: Kept) -> Made {
         builder.sample(&frames, values, &tags);
         let line: Vec<&str> =
             stack.iter().rev().flat_map(|address| names[address].iter().rev().map(|named| named.0.as_str())).collect();
-        *folded.entry(line.join(";")).or_default() += values.last().copied().unwrap_or(0);
+        // As the tools say it, of a sample that nothing places.
+        let line = if line.is_empty() { "<unknown>".to_string() } else { line.join(";") };
+        *folded.entry(line).or_default() += values.last().copied().unwrap_or(0);
     }
     let pprof = builder.finish(kept.end - kept.duration, kept.duration);
     let mut lines: Vec<(String, i64)> = folded.into_iter().collect();
@@ -653,7 +655,7 @@ fn allocator(name: &str) -> bool {
 /// Where a profile of the tasks shows one: where it is, or where it was
 /// spawned for one ready that has not run yet, which has no stack, so that
 /// a backlog of tasks ready to run shows. One that runs where the world did
-/// not stop may have none either, and is not there.
+/// not stop may have none either, and counts at no place.
 fn shown_at(shot: &super::tasks::Shot) -> Vec<usize> {
     match shot.state == "ready" && shot.stack.is_empty() {
         true => shot.spawned.clone(),

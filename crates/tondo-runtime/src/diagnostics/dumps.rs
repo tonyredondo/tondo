@@ -1169,14 +1169,34 @@ pub(crate) fn tasks_to_stderr() {
     }
     let tasks = crate::cycles::without_collections(|| {
         let _still = crate::tasks::hold_still(std::time::Duration::from_millis(200));
-        crate::tasks::snapshot(None, crate::tasks::Others::Asked)
+        // The program ends after this, so nobody waits for it to go on, as after a
+        // dump: a thread that a busy machine does not run has ten times as long to
+        // say where it is, some five seconds, and more with thousands of tasks to
+        // read each time, with the others still meanwhile.
+        let mut asked = 0;
+        loop {
+            let tasks = crate::tasks::snapshot(None, crate::tasks::Others::Asked);
+            asked += 1;
+            if asked == 10 || !tasks.iter().any(crate::tasks::Shot::unsaid) {
+                return tasks;
+            }
+        }
     });
     let mut report = String::from("SIGQUIT: where the tasks are");
     for task in tasks {
         let main = if task.main { " (main)" } else { "" };
         let title = format!("task {}{main} {}", task.id, task.state);
         match crate::trace::running(&task.stack, None, &title) {
-            // As one that has not run yet. Left out, it would seem to have ended.
+            // Left out, it would seem to have ended. The machine may not have run
+            // the thread since it was asked.
+            none if none.is_empty() && task.unsaid() => {
+                report.push_str(&format!("\n{title}, and its thread did not say where"));
+            }
+            // Of a thread that was not asked, or a stack whose bounds are not told.
+            none if none.is_empty() && task.state == "runs" => {
+                report.push_str(&format!("\n{title}, and where is not known"));
+            }
+            // As one that has not run yet.
             none if none.is_empty() => report.push_str(&format!("\n{title}, at no place of the program")),
             stack => report.push_str(&stack),
         }

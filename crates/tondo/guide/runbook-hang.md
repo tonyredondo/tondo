@@ -125,7 +125,9 @@ end. The report gives that panic whole, as `a panic waits for its recover`.
 ## What else there is
 
 A program no tool can reach, without `TONDO_DIAGNOSTICS`, still answers
-`kill -QUIT`: it writes where each task is and ends.
+`kill -QUIT`: it writes where each task is and ends. A task that "runs, and its
+thread did not say where" was asked for some seconds, more of them with thousands of
+tasks: C keeps the signal from its thread, or the machine is too busy to run it.
 
 A hang that comes only now and then, under load, is most often a wake lost: a
 task waits, and what should wake it never reaches it. With `TONDO_WAKES=1` in

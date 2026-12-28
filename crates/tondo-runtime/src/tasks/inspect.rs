@@ -45,6 +45,14 @@ pub(crate) struct Shot {
     pub wakes: Vec<(u64, super::wakes::Did)>,
 }
 
+impl Shot {
+    /// Whether it runs on a thread that was asked where it is and did not say.
+    pub(crate) fn unsaid(&self) -> bool {
+        let asked = !(cfg!(target_os = "macos") && self.native);
+        self.state == "runs" && self.stack.is_empty() && self.unseen.is_none() && asked
+    }
+}
+
 /// In the handler of `SIGPROF`: answers a dump that asked this thread where
 /// it is, from the instruction and frame the signal interrupted.
 pub(crate) fn answer_where(here: &Here, pc: usize, fp: usize) {
