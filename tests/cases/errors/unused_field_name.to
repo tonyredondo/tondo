@@ -1,0 +1,15 @@
+// The name of a field stays where a pattern binds it alone: the warning, and
+// its repair, write what goes after it.
+
+type Point = { x: Int, y: Int }
+
+fn height(point: Point): Int {
+    let Point { x, y } = point
+    y
+}
+
+fn main() {
+    _ = height(Point { x: 1, y: 2 })
+}
+
+// expect-warning: W1002 `x` is never used: write `x: _` instead, or `x: _x` to hold its value until the block ends

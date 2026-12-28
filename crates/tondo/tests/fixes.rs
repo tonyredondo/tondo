@@ -277,3 +277,65 @@ fn every_arm_that_a_repair_adds_compiles() {
     }
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// Programs with a binding or a parameter that nothing reads, and whether
+/// `_name` is offered for it: not where the program would not compile.
+const UNUSED: [(&str, &str, usize); 16] = [
+    ("W1002", "fn main() {\n    let x = 1\n}\n", 1),
+    // The name of a field stays.
+    (
+        "W1002",
+        "type P = { x: Int, y: Int }\nfn main() {\n    let P { x, y } = P { x: 1, y: 2 }\n    assert(y == 2)\n}\n",
+        1,
+    ),
+    (
+        "W1002",
+        "type P = { x: Int, y: Int }\nfn main() {\n    let P { x: a, y } = P { x: 1, y: 2 }\n    assert(y == 2)\n}\n",
+        1,
+    ),
+    (
+        "W1002",
+        "type P = { x: String, y: Int }\nfn f(p: P): Int {\n    match p {\n        P { ref x, y } => y\n    }\n}\nfn main() {\n    _ = f(P { x: \"a\", y: 2 })\n}\n",
+        1,
+    ),
+    (
+        "W1002",
+        "enum E { A { x: Int, y: Int }, B }\nfn f(e: E): Int {\n    match e {\n        A { x, y } => y\n        B => 0\n    }\n}\nfn main() {\n    _ = f(E.B)\n}\n",
+        1,
+    ),
+    (
+        "W1002",
+        "fn main() {\n    let n = match [1, 2] {\n        [a, ..tail] => a\n        [] => 0\n    }\n    assert(n == 1)\n}\n",
+        1,
+    ),
+    // Written where another name would not be seen.
+    ("W1002", "fn main() {\n    var total = 0\n    total = 5\n}\n", 0),
+    // The name is there.
+    ("W1002", "fn main() {\n    let _x = 1\n    let x = 2\n    assert(_x == 1)\n}\n", 0),
+    (
+        "W1002",
+        "fn f(_x: Int): Int {\n    if _x > 1 {\n        let x = 2\n    }\n    _x\n}\nfn main() {\n    _ = f(1)\n}\n",
+        0,
+    ),
+    (
+        "W1002",
+        "fn main() {\n    let x = 2\n    let g = (n: Int) {\n        let _x = n\n        _x\n    }\n    assert(g(1) == 1)\n}\n",
+        0,
+    ),
+    ("W1003", "fn f(x: Int, _x: Int): Int {\n    _x\n}\nfn main() {\n    _ = f(1, 2)\n}\n", 0),
+    // A call names the parameter.
+    ("W1003", "fn f(x: Int, y: Int): Int {\n    y\n}\nfn main() {\n    _ = f(1, 2)\n}\n", 1),
+    ("W1003", "fn f(x: Int, y: Int): Int {\n    y\n}\nfn main() {\n    _ = f(x: 1, y: 2)\n}\n", 0),
+    ("W1003", "fn main() {\n    _ = f(y: 2, x: 1)\n}\nfn f(x: Int, y: Int): Int {\n    y\n}\n", 0),
+    ("W1003", "fn main() {\n    let g = (x: Int) { 1 }\n    assert(g(1) == 1)\n}\n", 1),
+    ("W1003", "fn main() {\n    assert([1].map(x => 2) == [2])\n}\n", 1),
+];
+
+#[test]
+fn an_unused_name_is_renamed_where_it_compiles() {
+    let programs = UNUSED.into_iter().enumerate();
+    let wrong: Vec<String> = programs
+        .flat_map(|(index, (code, main, offered))| repairs(&format!("unused{index}"), main, code, offered))
+        .collect();
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}

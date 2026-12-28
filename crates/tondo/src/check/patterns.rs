@@ -1070,6 +1070,12 @@ impl<'a> Checker<'a> {
                     self.pattern(cx, &binding, ty, context)
                 }
             };
+            let written = field.pattern.as_ref().map_or(field.name.span, |pattern| pattern.span);
+            if let hir::PatKind::Binding(local) = pattern.kind
+                && cx.locals[local.0 as usize].span == field.name.span
+            {
+                cx.shorthand.insert(local, written);
+            }
             patterns[index] = Some(pattern);
         }
         let missing: Vec<&str> =

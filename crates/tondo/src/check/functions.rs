@@ -43,6 +43,8 @@ impl<'a> Checker<'a> {
             setup: false,
             named: Vec::new(),
             reads: HashSet::new(),
+            assigned: HashSet::new(),
+            shorthand: HashMap::new(),
             template: false,
             per_element: false,
             per_call: false,

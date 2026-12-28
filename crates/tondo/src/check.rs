@@ -97,6 +97,7 @@ fn check_with<'a>(
         inferring: 0,
         holes: Vec::new(),
         bare_variants: Vec::new(),
+        named_arguments: HashSet::new(),
         index_exprs: Vec::new(),
         cell_uses: Vec::new(),
         meta,
@@ -222,6 +223,7 @@ fn check_with<'a>(
     let program = checker.program(module);
     checker.index_finish();
     checker.lost_updates();
+    checker.keep_named_arguments();
     checker.diags.unmark();
     let bare = std::mem::take(&mut checker.bare_variants);
     checker.diags.list.retain(|d| !(d.code == Some("W1004") && d.span.is_some_and(|span| bare.contains(&span))));
@@ -966,6 +968,9 @@ struct Checker<'a> {
     /// Where a pattern names a variant alone (14.3), which the linker took
     /// for a binding whose name it found wrong.
     bare_variants: Vec<Span>,
+    /// The parameters that some call names, `size(width: 2)`: another name
+    /// of one would break it.
+    named_arguments: HashSet<String>,
     /// For an editor: the type of each expression of the program's own files.
     index_exprs: Vec<(Span, Ty)>,
     /// The `meta` profile: no host capabilities (27.7).
@@ -1373,6 +1378,11 @@ struct FnCx {
     /// The bindings the program names, and those it reads (22.8).
     named: Vec<LocalId>,
     reads: HashSet<LocalId>,
+    /// Those it writes by name, which another name would break.
+    assigned: HashSet<LocalId>,
+    /// Those a record's pattern names by the field alone, `Point { x }` or
+    /// `Point { ref x }`, with what the pattern writes for the field.
+    shorthand: HashMap<LocalId, Span>,
     /// The closure of a compiled template (standard library 14.31): it
     /// captures nothing, and a name that is no binding is a field of its
     /// data, `self`.

@@ -118,7 +118,7 @@ impl<'a> Checker<'a> {
                     "the parameter `{name}` is never used: write `_` instead, or `_{name}` to hold its value until the function ends"
                 );
                 self.diags.warning("W1003", *span, message);
-                self.diags.fix(format!("rename it `_{name}`"), false, vec![(*span, format!("_{name}"))]);
+                self.rename_unused(cx, local);
             } else if let TyKind::Handle(Handle::Join, _) = self.types.kind(ty) {
                 // `_` would wait for the task at once.
                 let message = format!(
@@ -126,12 +126,42 @@ impl<'a> Checker<'a> {
                 );
                 self.diags.warning("W1002", *span, message);
             } else {
+                // The name of a field stays, and what it binds goes after it.
+                let field = if cx.shorthand.contains_key(&local) { format!("{name}: ") } else { String::new() };
                 let message = format!(
-                    "`{name}` is never used: write `_` instead, or `_{name}` to hold its value until the block ends"
+                    "`{name}` is never used: write `{field}_` instead, or `{field}_{name}` to hold its value until the block ends"
                 );
                 self.diags.warning("W1002", *span, message);
-                self.diags.fix(format!("rename it `_{name}`"), false, vec![(*span, format!("_{name}"))]);
+                self.rename_unused(cx, local);
             }
+        }
+    }
+
+    /// Offers `_name` for a binding that nothing reads, where the program
+    /// compiles with it: not if it is assigned, or something else has the name.
+    fn rename_unused(&mut self, cx: &FnCx, local: LocalId) {
+        let hir::Local { name, span, .. } = &cx.locals[local.0 as usize];
+        let renamed = format!("_{name}");
+        if cx.assigned.contains(&local) || self.links.taken(self.sources.file_of(span.start), &renamed) {
+            return;
+        }
+        let edit = match cx.shorthand.get(&local) {
+            // `ref x` is `x: ref _x`.
+            Some(&field) => {
+                let mode = self.sources.slice(Span::new(field.start, span.start));
+                (field, format!("{name}: {mode}{renamed}"))
+            }
+            None => (*span, renamed.clone()),
+        };
+        self.diags.fix(format!("rename it `{renamed}`"), false, vec![edit]);
+    }
+
+    /// Takes away the renames of the parameters that some call names, which
+    /// is known once all are checked.
+    pub(super) fn keep_named_arguments(&mut self) {
+        for unused in self.diags.list.iter_mut().filter(|d| d.code == Some("W1003")) {
+            let named = |text: &str| text.strip_prefix('_').is_some_and(|name| self.named_arguments.contains(name));
+            unused.fixes.retain(|fix| !fix.edits.iter().any(|(_, text)| named(text)));
         }
     }
 
@@ -1330,6 +1360,7 @@ impl<'a> Checker<'a> {
                     self.diags.error(code, root.span, message);
                     return None;
                 };
+                cx.assigned.insert(local);
                 // Writing a loan is what it is for.
                 if matches!(cx.params[local.0 as usize], Some(ast::Mode::Mut | ast::Mode::Var)) {
                     cx.reads.insert(local);
