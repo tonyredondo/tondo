@@ -1,0 +1,25 @@
+// `Flag(false)` names the member `Flag` of a union, and `false` is then a
+// pattern of a whole `Flag` (9.6), which `Flag(Flag(false))` writes.
+
+type Flag = Bool
+
+fn size(value: Flag | Int): Int {
+    match value {
+        Int(n) => n
+        Flag(false) => 1
+    }
+}
+
+fn first(value: (Flag | Int)?): Int {
+    match value {
+        some(Flag(true)) => 1
+        _ => 0
+    }
+}
+
+fn main() {
+    _ = size(1) + first(none)
+}
+
+// expect-error: E1202 a `Bool` literal cannot match a value of type `Flag`
+// expect-error: E1202 a `Bool` literal cannot match a value of type `Flag`

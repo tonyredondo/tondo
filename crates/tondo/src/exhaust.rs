@@ -12,7 +12,7 @@
 //! `0..L` plus "at least `L`".
 
 use crate::hir::{Literal, PatKind, Pattern};
-use crate::types::{AdtKind, Payload, Ty, TyKind, Types};
+use crate::types::{AdtId, AdtKind, Field, Payload, Ty, TyKind, Types};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Ctor {
@@ -218,12 +218,20 @@ pub struct MatchReport {
     /// A value no arm matches, rendered as a pattern.
     pub missing: Option<String>,
     /// A pattern for each case no arm matches, as arms that together make
-    /// the `match` cover every value, up to a few dozen.
+    /// the `match` cover every value; none of more than a few dozen.
     pub every_missing: Vec<String>,
 }
 
+/// What the module that matches cannot name of a type of another.
+pub struct Private<'a> {
+    /// Whether it cannot name the type.
+    pub named: &'a dyn Fn(Ty) -> bool,
+    /// Which fields of a record it does not see, when there are some.
+    pub fields: &'a dyn Fn(Ty) -> Option<&'a [bool]>,
+}
+
 /// Checks arms in order; guarded arms never cover later ones (14.4).
-pub fn check_match(types: &Types, scrutinee: Ty, arms: &[(&Pattern, bool)]) -> MatchReport {
+pub fn check_match(types: &Types, scrutinee: Ty, arms: &[(&Pattern, bool)], private: &Private) -> MatchReport {
     let mut rows: Vec<Vec<Pat>> = Vec::new();
     let mut unreachable = Vec::new();
     for (index, (pattern, guarded)) in arms.iter().enumerate() {
@@ -235,45 +243,70 @@ pub fn check_match(types: &Types, scrutinee: Ty, arms: &[(&Pattern, bool)]) -> M
             rows.push(row);
         }
     }
-    let missing = useful(types, &rows, &[Pat::Wild], &[scrutinee]).map(|w| render(types, scrutinee, &w[0]));
     // Each case missing, found again once the ones before it are arms.
     let mut every_missing = Vec::new();
-    while every_missing.len() < 32
-        && let Some(witness) = useful(types, &rows, &[Pat::Wild], &[scrutinee])
-    {
-        every_missing.push(render(types, scrutinee, &witness[0]));
-        rows.push(witness.into_iter().map(as_written).collect());
+    while let Some(witness) = useful(types, &rows, &[Pat::Wild], &[scrutinee]) {
+        let written = as_written(types, scrutinee, &witness[0], private);
+        every_missing.push(render(types, scrutinee, &written));
+        rows.push(vec![written]);
+        if every_missing.len() > 32 {
+            every_missing.truncate(1);
+            break;
+        }
     }
-    MatchReport { unreachable, missing, every_missing }
+    MatchReport { unreachable, missing: every_missing.first().cloned(), every_missing }
 }
 
-/// A witness as its rendering covers it: a value of an open domain, or
-/// arrays of any length, are written `_`.
-fn as_written(pat: Pat) -> Pat {
-    match pat {
-        Pat::Ctor(Ctor::Value(_) | Ctor::LenAtLeast(0), _) => Pat::Wild,
-        Pat::Ctor(ctor, args) => Pat::Ctor(ctor, args.into_iter().map(as_written).collect()),
-        other => other,
+/// A witness as a pattern can say it, with `_` for the rest: for a value of
+/// an open domain, arrays of any length, what the module cannot name, and a
+/// record or a newtype that the compiler makes, as `time.Duration`, which no
+/// pattern takes apart.
+fn as_written(types: &Types, ty: Ty, pat: &Pat, private: &Private) -> Pat {
+    let Pat::Ctor(ctor, args) = pat else { return Pat::Wild };
+    let made = |id: &AdtId| *ctor == Ctor::Single && types.adt(*id).module.is_none();
+    let whole = match (ctor, types.kind(ty)) {
+        (Ctor::Value(_) | Ctor::LenAtLeast(0), _) => true,
+        (_, TyKind::Adt(id)) => made(id) || (private.named)(ty),
+        (Ctor::Variant(v), TyKind::Union(members)) => (private.named)(members[*v as usize]),
+        _ => false,
+    };
+    if whole {
+        return Pat::Wild;
     }
+    let hidden = (private.fields)(ty).unwrap_or_default();
+    let args = fields(types, ty, ctor).into_iter().zip(args).enumerate();
+    let args = args.map(|(index, (ty, arg))| match hidden.get(index) {
+        Some(true) => Pat::Wild,
+        _ => as_written(types, ty, arg, private),
+    });
+    Pat::Ctor(ctor.clone(), args.collect())
 }
 
 /// A value of `ty` the irrefutable `pattern` does not match, if any.
 pub fn refutation(types: &Types, ty: Ty, pattern: &Pattern) -> Option<String> {
-    useful(types, &[vec![simplify(types, pattern)]], &[Pat::Wild], &[ty]).map(|w| render(types, ty, &w[0]))
+    let nothing = Private { named: &|_| false, fields: &|_| None };
+    useful(types, &[vec![simplify(types, pattern)]], &[Pat::Wild], &[ty])
+        .map(|w| render(types, ty, &as_written(types, ty, &w[0], &nothing)))
 }
 
+/// `User { on: false, .. }`: a record, or the fields of a variant, by those
+/// that say something.
+fn render_fields(name: &str, fields: &[Field], values: &[String]) -> String {
+    let said = fields.iter().zip(values).filter(|(_, value)| *value != "_");
+    let said: String = said.map(|(field, value)| format!("{}: {value}, ", field.name)).collect();
+    format!("{name} {{ {said}.. }}")
+}
+
+/// The pattern of `pat`, as `as_written` left it.
 fn render(types: &Types, ty: Ty, pat: &Pat) -> String {
     let Pat::Ctor(ctor, args) = pat else { return "_".into() };
     let parts = |sub: Vec<Ty>| -> Vec<String> { sub.iter().zip(args).map(|(&t, p)| render(types, t, p)).collect() };
     match ctor {
         Ctor::Bool(b) => b.to_string(),
         Ctor::Value(_) => "_".into(),
-        Ctor::Len(n) | Ctor::LenAtLeast(n) => {
+        Ctor::Len(_) | Ctor::LenAtLeast(_) => {
             let mut items = parts(fields(types, ty, ctor));
             if matches!(ctor, Ctor::LenAtLeast(_)) {
-                if *n == 0 {
-                    return "_".into();
-                }
                 items.push("..".into());
             }
             format!("[{}]", items.join(", "))
@@ -285,14 +318,29 @@ fn render(types: &Types, ty: Ty, pat: &Pat) -> String {
                 (TyKind::Result(ok, _), 0) => return format!("ok({})", parts(vec![*ok]).join("")),
                 (TyKind::Result(_, err), _) => return format!("err({})", parts(vec![*err]).join("")),
                 (TyKind::Union(members), v) => {
-                    // A nominal member names itself; others are tested with
-                    // `Member(pattern)` (9.6).
+                    // A pattern that is of one member alone names it; the
+                    // others are tested with `Member(pattern)` (9.6), whose
+                    // type is a path: `Option[Int]`, and not `Int?`.
                     let member = members[v as usize];
                     let inner = parts(vec![member]).join("");
-                    return match inner.as_str() {
-                        "_" => format!("{}(_)", types.whole(member)),
-                        _ => inner,
+                    let only = |of: fn(&TyKind) -> bool| members.iter().filter(|&&m| of(types.kind(m))).count() == 1;
+                    let (named, alone) = match types.kind(member) {
+                        TyKind::Bool => (types.whole(member), true),
+                        TyKind::Option(t) => {
+                            (format!("Option[{}]", types.whole(*t)), only(|m| matches!(m, TyKind::Option(_))))
+                        }
+                        TyKind::Result(ok, err) => (
+                            format!("Result[{}, {}]", types.whole(*ok), types.whole(*err)),
+                            only(|m| matches!(m, TyKind::Result(..))),
+                        ),
+                        TyKind::Adt(id) => {
+                            let adt = types.adt(*id);
+                            let newtype = matches!(adt.kind, AdtKind::Newtype(_));
+                            (types.whole(member), adt.instance.is_none() && !newtype)
+                        }
+                        _ => (types.whole(member), false),
                     };
+                    return if alone && inner != "_" { inner } else { format!("{named}({inner})") };
                 }
                 _ => {}
             }
@@ -304,7 +352,7 @@ fn render(types: &Types, ty: Ty, pat: &Pat) -> String {
             match &variant.payload {
                 Payload::Unit => name,
                 Payload::Tuple(items) => format!("{name}({})", parts(items.clone()).join(", ")),
-                Payload::Record(_) => format!("{name} {{ .. }}"),
+                Payload::Record(fields) => render_fields(&name, fields, &parts(fields.iter().map(|f| f.ty).collect())),
             }
         }
         Ctor::Single => match types.kind(ty) {
@@ -313,15 +361,7 @@ fn render(types: &Types, ty: Ty, pat: &Pat) -> String {
             TyKind::Adt(id) => match &types.adt(*id).kind {
                 AdtKind::Newtype(inner) => format!("{}({})", types.whole_name(*id), parts(vec![*inner]).join("")),
                 AdtKind::Record(fields) => {
-                    let names = fields.iter().map(|f| f.name.clone());
-                    let values = parts(fields.iter().map(|f| f.ty).collect());
-                    let shown: Vec<String> =
-                        names.zip(values).filter(|(_, v)| v != "_").map(|(n, v)| format!("{n}: {v}")).collect();
-                    if shown.is_empty() {
-                        format!("{} {{ .. }}", types.whole_name(*id))
-                    } else {
-                        format!("{} {{ {}, .. }}", types.whole_name(*id), shown.join(", "))
-                    }
+                    render_fields(&types.whole_name(*id), fields, &parts(fields.iter().map(|f| f.ty).collect()))
                 }
                 AdtKind::Enum(_) => "_".into(),
             },

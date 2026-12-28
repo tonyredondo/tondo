@@ -8,6 +8,9 @@
 //! `written_names` has a dependency, types of the root, an alias and inner
 //! modules; `written_tests` has files under `tests/`, one called as the
 //! package. There each of these errors has its repair, too.
+//!
+//! The arms that a repair adds to a `match` are held apart, for each form of a
+//! type and each place of a `match`.
 
 mod common;
 
@@ -133,4 +136,144 @@ fn every_repair_leaves_fewer_errors() {
     wrong.sort();
     println!("{count} repairs applied");
     assert!(wrong.is_empty(), "{} of {count} repairs:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// What the programs of this file import.
+const SHAPES: &str = "\
+pub enum Shape { Dot, Circle(Float), Rect { w: Float, solid: Bool } }
+pub type Meters = Int
+pub type Flag = Bool
+pub type Safe = { name: String, priv open: Bool }
+pub type Box[T] = { value: T, on: Bool }
+pub enum Tree[T] { Leaf, Node(T) }
+pub fn safe(): Safe { Safe { name: \"a\", open: true } }
+enum Secret { A, B }
+pub fn secret(): Secret { Secret.A }
+";
+
+/// Types, what is matched, the arms there are and how many repairs are
+/// offered: one for the case that is missing, two when it is one of several,
+/// and none where the arm could not be written.
+const ARMS: [(&str, &str, &str, usize); 38] = [
+    // The braces of a pattern are text in what its arm says.
+    ("enum Kind { A, B { flag: Bool } }", "Kind", "Kind.A => 1", 1),
+    ("enum Kind { A, B { x: Bool, y: Bool } }", "Kind", "Kind.A => 1\nKind.B { x: true, y: true } => 2", 2),
+    ("enum Kind { A { type: Bool }, B }", "Kind?", "some(B) => 1\nsome(A { type: true }) => 1", 2),
+    ("", "shapes.Shape", "shapes.Shape.Dot => 1\nshapes.Shape.Rect { solid: true, .. } => 1", 2),
+    ("", "shapes.Box[Int]", "shapes.Box { on: true, .. } => 1", 1),
+    ("", "serialization.Error", "", 1),
+    // A record and a newtype that the compiler makes have no pattern.
+    ("", "time.Duration", "", 1),
+    ("", "time.DateTime", "", 1),
+    ("", "(Bool, time.Duration)", "(true, _) => 1", 1),
+    ("", "time.Duration?", "none => 1", 1),
+    ("", "time.Duration | Int", "Int(n) => n", 1),
+    ("", "time.TimeError", "", 2),
+    // What another module keeps for itself.
+    ("", "shapes.Safe", "shapes.Safe { name: \"a\", .. } => 1", 1),
+    ("", "shapes.Secret", "", 1),
+    // The members of a union, whose types a pattern writes as paths.
+    ("", "String? | Int", "Int(n) => n", 1),
+    ("", "String? | Int", "Int(n) => n\nnone => 1", 1),
+    ("", "String? | Option[Int]", "", 2),
+    ("", "String? | Option[Int]", "Option[Int](_) => 1\nOption[String](none) => 1", 1),
+    ("", "Result[Int, String] | Int", "Int(n) => n", 1),
+    ("", "Result[Unit, String] | Result[Int, Bool]", "Result[Unit, String](ok(_)) => 1", 2),
+    ("", "Array[Int] | Int", "Int(n) => n\nArray[Int]([]) => 0", 1),
+    ("", "Bool | Int", "Int(n) => n\ntrue => 0", 1),
+    ("type Flag = Bool", "Flag | Int", "Int(n) => n\nFlag(Flag(true)) => 1", 1),
+    ("type Pair = { on: Bool, n: Int }", "Pair | Int", "Int(n) => n\nPair { on: true, .. } => 1", 1),
+    ("enum Kind { A, B }", "Kind | Int", "Kind.A => 1", 2),
+    ("", "shapes.Box[Int] | Int", "Int(n) => n\nshapes.Box[Int](shapes.Box { on: true, .. }) => 1", 1),
+    ("", "shapes.Tree[Int] | shapes.Tree[Bool]", "shapes.Tree[Bool](shapes.Tree.Node(true)) => 1", 2),
+    // Newtypes, generic types, arrays and tuples.
+    ("", "shapes.Meters", "", 1),
+    ("", "shapes.Flag", "shapes.Flag(true) => 1", 1),
+    ("", "shapes.Tree[shapes.Tree[Bool]]", "shapes.Tree.Leaf => 1\nshapes.Tree.Node(shapes.Tree.Node(true)) => 1", 2),
+    ("type Bag = Array[Bool]", "Bag", "Bag([]) => 0\nBag([true]) => 1", 2),
+    ("", "Array[Bool]", "[true, ..] => 1", 2),
+    ("", "(Unit, Bool)", "((), true) => 1", 1),
+    ("", "Int ! String", "ok(n) => n", 1),
+    ("", "fn(Int): Int", "", 1),
+    ("", "Float", "1.5 => 1", 1),
+    // Each of a few dozen cases, and one of more than that.
+    ("", "(Bool, Bool, Bool, Bool, Bool)", "(true, true, true, true, true) => 1", 2),
+    ("", "(Bool, Bool, Bool, Bool, Bool, Bool)", "(true, true, true, true, true, true) => 1", 1),
+];
+
+/// The same of whole programs, for where the `match` is.
+const PLACES: [(&str, usize); 5] = [
+    ("fn f(on: Bool): Int { match on { true => 1 } }\nfn main() {}\n", 1),
+    ("fn f(on: Bool): Int { match on {} }\nfn main() {}\n", 2),
+    // A line more inside a text of one line would end it.
+    ("fn f(on: Bool): String { \"{match on { true => 1 }}\" }\nfn main() {}\n", 0),
+    ("fn f(on: Bool): String {\n    \"\"\"\n    {\"{match on { true => 1 }}\"}\n    \"\"\"\n}\nfn main() {}\n", 0),
+    (
+        "fn f(on: Bool): String {\n    \"\"\"\n    {match on {\n        true => 1\n    }}\n    \"\"\"\n}\nfn main() {}\n",
+        1,
+    ),
+];
+
+/// Applies each repair of a program that is wrong in one thing, `code`, and
+/// gives what is wrong with them. Each leaves the program right; but an arm
+/// for one of the cases that a `match` lacks leaves the others.
+fn repairs(name: &str, main: &str, code: &str, offered: usize) -> Vec<String> {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fixes").join("programs").join(name);
+    std::fs::create_dir_all(dir.join("src/shapes")).unwrap();
+    std::fs::write(dir.join("tondo.toml"), "[package]\nname = \"app\"\n").unwrap();
+    std::fs::write(dir.join("src/shapes/shapes.to"), SHAPES).unwrap();
+    let file = dir.join("src/main.to");
+    std::fs::write(&file, main).unwrap();
+    let found = || {
+        // But the error of `SHAPES`, whose public function gives a private type.
+        let of_main = |d: &Value| d["code"] == code || d["severity"] == "error" && d["code"] != "E1503";
+        check(&dir).0.into_iter().filter(of_main).collect::<Vec<_>>()
+    };
+    let shown =
+        |list: &[Value]| list.iter().map(|d| format!("\n    {} {}", d["code"], d["message"])).collect::<String>();
+    let list = found();
+    let [told] = list.as_slice() else { return vec![format!("{main}\n  is wrong in more:{}", shown(&list))] };
+    let accepts = |fix: &&Value| fix["title"].as_str().unwrap().starts_with("accept `");
+    let fixes: Vec<&Value> = told["fixes"].as_array().unwrap().iter().filter(|fix| !accepts(fix)).collect();
+    let mut wrong = Vec::new();
+    if told["code"] != code || fixes.len() != offered {
+        wrong.push(format!("{main}\n  has {} repairs, not {offered}, of:{}", fixes.len(), shown(&list)));
+    }
+    for fix in fixes {
+        apply(&dir, fix);
+        let left = found();
+        let one = fix["title"].as_str().unwrap().starts_with("add an arm for `");
+        let another = |d: &Value| d["code"] == "E1204" && d["message"] != told["message"];
+        if !(left.is_empty() || one && matches!(left.as_slice(), [left] if another(left))) {
+            wrong.push(format!("{}\n  has now:{}", std::fs::read_to_string(&file).unwrap(), shown(&left)));
+        }
+        std::fs::write(&file, main).unwrap();
+    }
+    wrong
+}
+
+#[test]
+fn every_arm_that_a_repair_adds_compiles() {
+    let mut wrong = Vec::new();
+    for (index, (types, value, written, offered)) in ARMS.into_iter().enumerate() {
+        let mut main = String::new();
+        for (name, import) in [("serialization", "std.serialization"), ("shapes", "app.shapes"), ("time", "std.time")] {
+            if [value, written].iter().any(|text| text.contains(&format!("{name}."))) {
+                main += &format!("import {import}\n");
+            }
+        }
+        let (parameter, matched) = match value {
+            "shapes.Secret" => ("", "shapes.secret()"),
+            _ => (&*format!("value: {value}"), "value"),
+        };
+        let written: String = written.lines().map(|arm| format!("        {arm}\n")).collect();
+        main += &format!(
+            "{types}\nfn f({parameter}): Int {{\n    match {matched} {{\n{written}    }}\n}}\nfn main() {{}}\n"
+        );
+        wrong.extend(repairs(&format!("arm{index}"), &main, "E1204", offered));
+    }
+    for (index, (main, offered)) in PLACES.into_iter().enumerate() {
+        wrong.extend(repairs(&format!("place{index}"), main, "E1204", offered));
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }

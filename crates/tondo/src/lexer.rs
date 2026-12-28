@@ -313,6 +313,12 @@ pub fn lex(file: &SourceFile, range: Option<Span>, diags: &mut Diagnostics) -> V
     lex_with_comments(file, range, diags).0
 }
 
+/// Whether `span` is inside a literal, as code that a text interpolates.
+pub fn in_literal(file: &SourceFile, span: Span) -> bool {
+    let tokens = lex(file, None, &mut Diagnostics::default());
+    tokens.iter().any(|token| token.span.start < span.start && span.end < token.span.end)
+}
+
 /// The tokens and the spans of the comments, which the formatter keeps.
 pub fn lex_with_comments(file: &SourceFile, range: Option<Span>, diags: &mut Diagnostics) -> (Vec<Token>, Vec<Span>) {
     let (start, end) = match range {

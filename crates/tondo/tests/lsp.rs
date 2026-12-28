@@ -1770,7 +1770,7 @@ fn fills_arms_publishes_extracts_and_links() {
     let every = titled(&found, "add an arm for each of the 2 cases missing").expect("every arm");
     assert_eq!(
         every["edit"]["changes"][&uri][0]["newText"],
-        "        shapes.Shape.Circle(_) => panic(\"`shapes.Shape.Circle(_)` is not handled yet\")\n        shapes.Shape.Rect { .. } => panic(\"`shapes.Shape.Rect { .. }` is not handled yet\")\n"
+        "        shapes.Shape.Circle(_) => panic(\"`shapes.Shape.Circle(_)` is not handled yet\")\n        shapes.Shape.Rect { .. } => panic(\"`shapes.Shape.Rect {{ .. }}` is not handled yet\")\n"
     );
 
     // Lines that use `self` and a `var` of the method become a method that

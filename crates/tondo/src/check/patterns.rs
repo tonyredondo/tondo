@@ -271,7 +271,11 @@ impl<'a> Checker<'a> {
             })
             .collect();
         if scrutinee.ty != Ty::ERROR && !checked.iter().any(|(p, _)| p.ty == Ty::ERROR) {
-            let report = crate::exhaust::check_match(&self.types, scrutinee.ty, &checked);
+            let private = crate::exhaust::Private {
+                named: &|ty| self.owner(ty).is_some_and(|owner| !owner.public && owner.module != self.module),
+                fields: &|ty| self.hidden_fields(ty),
+            };
+            let report = crate::exhaust::check_match(&self.types, scrutinee.ty, &checked, &private);
             for index in report.unreachable {
                 let pattern = checked[index].0;
                 let alone = out.iter().any(|a| std::ptr::eq(&a.pattern, pattern));
@@ -289,7 +293,7 @@ impl<'a> Checker<'a> {
                 // indentation, that says it is not written yet.
                 let file = self.sources.file_of(span.start);
                 let text = &file.text[(span.start - file.base) as usize..(span.end - file.base) as usize];
-                if text.ends_with('}') {
+                if text.ends_with('}') && self.takes_lines(span) {
                     let close = span.end - 1;
                     let line = file.text[..(close - file.base) as usize].rfind('\n').map_or(0, |at| at + 1);
                     let before = &file.text[line..(close - file.base) as usize];
@@ -300,7 +304,11 @@ impl<'a> Checker<'a> {
                     };
                     // With the names, and the imports, that this file has.
                     let arms = |missing: &[String]| {
-                        let arm = |m: &String| format!("{indent}    {m} => panic(\"`{m}` is not handled yet\")\n");
+                        let arm = |m: &String| {
+                            // The braces of a pattern, as text.
+                            let shown = m.replace('{', "{{").replace('}', "}}");
+                            format!("{indent}    {m} => panic(\"`{shown}` is not handled yet\")\n")
+                        };
                         let (arms, lacking) = self.written_at(&missing.iter().map(arm).collect::<String>(), span)?;
                         let mut edits = self.importing(&lacking, span);
                         edits.push(at(arms));
@@ -321,6 +329,14 @@ impl<'a> Checker<'a> {
         let all_diverge = out.iter().all(|a| a.body.ty == Ty::NEVER);
         let ty = if all_diverge { Ty::NEVER } else { result.unwrap_or(Ty::UNIT) };
         Self::mk(hir::ExprKind::Match(Box::new(scrutinee), out), ty, span)
+    }
+
+    /// Whether a line can be added before the last brace of `span`: not where
+    /// it is on one with code before it and inside a literal, `"{match ...}"`.
+    fn takes_lines(&self, span: Span) -> bool {
+        let file = self.sources.file_of(span.start);
+        let before = &file.text[..(span.end - 1 - file.base) as usize];
+        before.trim_end_matches(' ').ends_with('\n') || !crate::lexer::in_literal(file, span)
     }
 
     /// What the branches of an `if`, or the arms of a `match` or `select`,
@@ -917,6 +933,10 @@ impl<'a> Checker<'a> {
             return Some(self.pattern_error(span, message));
         }
         let inner = self.pattern(cx, inner.unwrap_or(p), member, context);
+        // One that is wrong is of no member.
+        if inner.ty == Ty::ERROR {
+            return Some(inner);
+        }
         Some(hir::Pattern { kind: hir::PatKind::Member(Box::new(inner)), ty, span })
     }
 
