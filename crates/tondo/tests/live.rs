@@ -6086,6 +6086,61 @@ fn a_defer_that_panics_on_the_way_out_starts_again_what_is_whole() {
     server.stop();
 }
 
+const TWO_DEFERS: &str = r#"import std.console
+
+fn text(n: Int): String {
+    "a text of {n} that is long enough for the heap"
+}
+
+fn work(n: Int) {
+    console.println("work {n}")
+    if n > 0 {
+        defer { panic("in one") }
+        let first = text(n)
+        defer { panic("in two") }
+        let second = "{first} and more"
+        console.println("holds {second.byteLength()}")
+    }
+    console.println("after")
+}
+
+fn main() {
+    work(3)
+}
+"#;
+
+/// Two `defer`s of a block that panic wait each for a fix of its own: the
+/// other's panic, as the statement is about to start again, too. The
+/// statement then starts with nothing unwinding, and nothing is leaked.
+#[test]
+fn two_defers_that_panic_wait_each_for_its_fix() {
+    let dir = dir("live_two_defers");
+    let file = dir.join("two.to");
+    std::fs::write(&file, TWO_DEFERS).unwrap();
+    let checks = [("TONDO_HEAP_CHECK", "1"), ("TONDO_RT_CHECK_LEAKS", "1")];
+    let server = Running::with(&dir, &["run", "two.to", "--watch"], &checks);
+    let mut told = Vec::new();
+    let mut said = |until: &str| loop {
+        let line = server.errors.recv_timeout(BUILDING);
+        told.push(line.unwrap_or_else(|_| panic!("it never said {until}: {told:?}")));
+        if told.last().unwrap().contains(until) {
+            break;
+        }
+        assert!(!told.last().unwrap().contains("the program ended"), "{until}: {told:?}");
+    };
+    for defer in ["two", "one"] {
+        said(&format!("in {defer}"));
+        said("waits here");
+        edit(&file, &format!("panic(\"in {defer}\")"), &format!("console.println(\"mended {defer}\")"));
+    }
+    said("the program ended");
+    for line in ["work 3", "holds 53", "holds 53", "mended two", "mended one", "after"] {
+        assert_eq!(server.lines.recv_timeout(BUILDING).expect("a line"), line, "{told:?}");
+    }
+    assert!(told.last().unwrap().contains("exit status: 0"), "{told:?}");
+    assert!(!told.iter().any(|line| line.contains("leaked")), "{told:?}");
+}
+
 /// The deadline of a `within` that passes is no panic to fix: the task goes on
 /// to its `within`, and does not wait at the statement whose wait it ended.
 #[test]

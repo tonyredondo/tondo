@@ -1655,11 +1655,44 @@ impl Builder<'_> {
         // Its own bindings too, of the scope that it is in.
         let around = again.scopes.checked_sub(1).map(|at| self.scopes[at].iter().skip(again.exits));
         let own = around.into_iter().flatten().chain(self.scopes[again.scopes..].iter().flatten());
-        for exit in own.cloned().collect::<Vec<_>>().into_iter().rev() {
+        let own: Vec<Exit> = own.cloned().collect();
+        let defers = own.iter().any(|exit| matches!(exit, Exit::Defer(..)));
+        for exit in own.into_iter().rev() {
             self.exit_action(exit);
         }
         self.std_call(hir::StdFn::DefersRan, Span::default());
+        if defers && self.recovering {
+            self.panicked_again(again);
+        }
         self.terminate(Terminator::Goto(again.block));
+    }
+
+    /// One of the `defer`s that ran for a statement to start again may have
+    /// panicked: that waits for a fix too, and then the statement starts, or
+    /// unwinds through what is around the statement.
+    fn panicked_again(&mut self, again: Again) {
+        let now = (self.scopes.clone(), self.frames.clone(), self.recovers.clone(), self.in_hand.clone());
+        self.scopes.truncate(again.scopes);
+        if let Some(around) = self.scopes.last_mut() {
+            around.truncate(again.exits);
+        }
+        self.frames.truncate(again.frames + 1);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.truncate(again.temps);
+        }
+        self.recovers.retain(|&(scopes, ..)| scopes <= again.scopes);
+        self.in_hand.truncate(again.in_hand);
+        let unwind = self.unwind_target();
+        (self.scopes, self.frames, self.recovers, self.in_hand) = now;
+        let (asked, held) = (self.new_local(Ty::BOOL), self.new_local(Ty::BOOL));
+        self.assign(Place::local(asked), Rvalue::Unwinding(Hears::Own), Span::default());
+        let (panicked, start) = (self.new_block(), self.new_block());
+        self.terminate(Terminator::Branch(Operand::local(asked), panicked, start));
+        self.switch_to(panicked);
+        let call = Rvalue::Call(hir::Callee::Std(hir::StdFn::PanicHeld), Vec::new());
+        self.assign(Place::local(held), call, again.span);
+        self.terminate(Terminator::Branch(Operand::local(held), start, unwind));
+        self.switch_to(start);
     }
 
     /// The way a panic unwinds from here: the panic waits while what the
