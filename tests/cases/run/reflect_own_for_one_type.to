@@ -1,0 +1,78 @@
+// A generic type may write its `Reflect` for one of the types given to it: a
+// field, a variant or a method with another is carried as it is, or left out,
+// as any type that has none.
+
+import std.console
+import std.reflect
+import std.validate
+
+pub type Box[T] = {
+    value: T
+}
+
+impl reflect.Reflect for Box[Int] {
+    fn reflectShow(self, _nested: Bool): String {
+        "Box of {self.value}"
+    }
+}
+
+pub type Holder = {
+    number: Box[Int]
+    text: Box[String]
+    many: Array[Box[String]]
+    maybe: Box[String]?
+}
+
+pub enum Either {
+    Left(Box[String])
+    Named { value: Box[String] }
+}
+
+pub type Shop = {}
+
+pub fn Shop.open(self, box: Box[String]): Int {
+    box.value.length()
+}
+
+pub fn Shop.shut(self): Box[String] {
+    Box { value: "a" }
+}
+
+pub fn Shop.count(self, box: Box[Int]): Box[Int] {
+    box
+}
+
+fn main() {
+    let text = Box { value: "a" }
+    let holder = Holder { number: Box { value: 1 }, text, many: [text], maybe: text }
+    console.println("{validate.check(holder).isOk()} {reflect.valueOf(holder)}")
+    for field in reflect.typeInfo[Holder]().fields() {
+        console.println("{field.name()} {field.typeInfo().kind()}")
+    }
+    console.println("{reflect.valueOf(Either.Left(text))}")
+    console.println("{reflect.typeInfo[Shop]().methods().map(method => method.name())}")
+    for (method, value) in [
+        ("count", reflect.valueOf(Box { value: 2 })),
+        ("open", reflect.valueOf("a")),
+    ] {
+        match reflect.valueOf(Shop {}).call(method, value) {
+            ok(result) => console.println("{method}: {result}")
+            err(error) => console.println("{method}: {error}")
+        }
+    }
+    match reflect.valueOf(holder).to[Holder]() {
+        ok(back) => console.println("{back.text.value} {back.number.value}")
+        err(error) => console.println("{error}")
+    }
+}
+
+// expect-stdout: true Holder { number: Box of 1, text: <Box[String]>, many: <Array[Box[String]]>, maybe: <Box[String]?> }
+// expect-stdout: number Opaque
+// expect-stdout: text Opaque
+// expect-stdout: many Opaque
+// expect-stdout: maybe Opaque
+// expect-stdout: Left(<Box[String]>)
+// expect-stdout: [count]
+// expect-stdout: count: Box of 2
+// expect-stdout: open: `Shop.open` gives what is not `Send`, or asks more than its types have, and reflection leaves it out
+// expect-stdout: a 1

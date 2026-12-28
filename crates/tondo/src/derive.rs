@@ -121,6 +121,9 @@ struct Method {
     crosses: bool,
     /// Whether that result is `Copy` for sure.
     copies: bool,
+    /// Whether each parameter can be made of a value for sure: of another,
+    /// only the checker knows.
+    built: bool,
     /// The names of its parameters after the receiver.
     names: Vec<String>,
     /// How many arguments a call must give: those before the defaults.
@@ -429,6 +432,17 @@ fn derive_kind(
     if kind == Kind::Reflect {
         qualifies.fill(true);
     }
+    let implemented: Vec<HashSet<(String, String)>> = modules.iter().map(implemented).collect();
+    // A generic type whose `Reflect` the program writes may have it for some
+    // of the types given to it: only the checker knows for which.
+    let sure: Vec<bool> = declared
+        .iter()
+        .zip(&complete)
+        .map(|(d, &complete)| {
+            let own = || implemented[d.module].contains(&("std.reflect.Reflect".into(), d.name.clone()));
+            complete && (d.generics.is_empty() || !own())
+        })
+        .collect();
     // The methods reflection calls, by declaration, and those it cannot.
     let (methods, unreflected): (Vec<Vec<Method>>, Vec<_>) = declared
         .iter()
@@ -442,13 +456,13 @@ fn derive_kind(
                 // Its arguments are built from values, and its result shown.
                 let built = |file: &ast::Module, ty: &ast::TypeExpr| allowed(file, ty, &complete);
                 let shown = |file: &ast::Module, ty: &ast::TypeExpr| allowed(file, ty, &qualifies);
-                callable(&modules[d.module], &d.name, &built, &shown, sources)
+                let sure = |file: &ast::Module, ty: &ast::TypeExpr| allowed(file, ty, &sure);
+                callable(&modules[d.module], &d.name, &built, &shown, &sure, sources)
             }
         })
         .collect();
     let module_name = kind.module();
     let fallback = format!("__{module_name}");
-    let implemented: Vec<HashSet<(String, String)>> = modules.iter().map(implemented).collect();
     for (module_index, module) in modules.iter_mut().enumerate() {
         for (file_index, (file, _)) in module.files.iter_mut().enumerate() {
             let mut text = String::new();
@@ -477,7 +491,7 @@ fn derive_kind(
                 let copies = |ty: &ast::TypeExpr| {
                     let context =
                         Context { kind, module: d.module, file: shared, generics: &d.generics, places: &places };
-                    crosses(ty) || context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| complete[i]))
+                    crosses(ty) || context.allowed(ty, &|m, n| find(m, n).is_some_and(|i| sure[i]))
                 };
                 let reflects = |ty: &ast::TypeExpr| {
                     let ast::TypeKind::Path { segments, args } = &ty.kind else { return false };
@@ -581,12 +595,14 @@ fn derive_kind(
 /// The `pub` methods of a type that reflection can call, from every file
 /// of its module: whose parameters it can build, `built`, and whose
 /// result it can show, `shown`; and those with a receiver it cannot, each
-/// with where it is and why.
+/// with where it is and why. Of a type that is not `sure`, the checker says
+/// whether it has what this asks.
 fn callable(
     module: &ModuleSource,
     name: &str,
     built: &dyn Fn(&ast::Module, &ast::TypeExpr) -> bool,
     shown: &dyn Fn(&ast::Module, &ast::TypeExpr) -> bool,
+    sure: &dyn Fn(&ast::Module, &ast::TypeExpr) -> bool,
     sources: &SourceMap,
 ) -> (Vec<Method>, Vec<(String, crate::source::Span, String)>) {
     let (mut found, mut skipped) = (Vec::new(), Vec::new());
@@ -641,7 +657,8 @@ fn callable(
                     params: params.iter().filter_map(|p| p.ty.as_ref()).map(text).collect(),
                     result: f.result.as_ref().map_or_else(|| "Unit".to_string(), text),
                     crosses: f.result.as_ref().is_none_or(crosses),
-                    copies: f.result.as_ref().is_none_or(|ty| crosses(ty) || built(file, ty)),
+                    copies: f.result.as_ref().is_none_or(|ty| crosses(ty) || sure(file, ty)),
+                    built: params.iter().filter_map(|p| p.ty.as_ref()).all(|ty| sure(file, ty)),
                     names: params.iter().map(|p| p.name.name.clone()).collect(),
                     required: fixed.iter().rposition(|p| p.default.is_none()).map_or(0, |i| i + 1),
                     variadic,
@@ -1847,7 +1864,7 @@ impl Generator<'_> {
     }
 
     fn always_callable(&self, method: &Method) -> bool {
-        self.declared.generics.is_empty() && method.crosses
+        self.declared.generics.is_empty() && method.crosses && method.built
     }
 
     /// `reflectDescription`: the kind, generic arguments, visible fields
@@ -1888,12 +1905,14 @@ impl Generator<'_> {
                     described = self.bounded(f, described);
                     if let Some(default) = f.default.as_ref().filter(|_| !(self.opaque)(&f.ty)) {
                         let value = format!("{r}.valueOf[{}]({})", self.text(&f.ty), self.sources.slice(default.span));
+                        // It is given with the type's own `Reflect`, or not at all.
+                        let held = |code: &str| format!("__callable[{}]({r}.valueOf, {code})", self.text(&f.ty));
                         described = match crosses(&f.ty) {
                             true => format!("{described}.defaulted({value})"),
                             false => format!(
                                 "(match {described} {{ __info if {} => {}, __info => __info }})",
-                                self.if_held(&f.ty, "true".into()),
-                                self.if_held(&f.ty, format!("__info.defaulted({value})"))
+                                held("true"),
+                                held(&format!("__info.defaulted({value})"))
                             ),
                         };
                     }
@@ -2404,7 +2423,7 @@ impl Generator<'_> {
             }
             for method in methods.iter().filter(|method| !self.always_callable(method)) {
                 let m = &method.name;
-                let why = match self.declared.generics.is_empty() {
+                let why = match self.declared.generics.is_empty() && method.built {
                     true => "gives what is not `Send`",
                     false => "gives what is not `Send`, or asks more than its types have",
                 };

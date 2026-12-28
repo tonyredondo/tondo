@@ -1,0 +1,82 @@
+// Reflection gives a field's default with the `Reflect` of its type, or not at
+// all: a generic type may write its own for one of the types given to it, or
+// for those that meet a bound, and the default may be of another.
+import std.console
+import std.reflect
+
+pub type Box[T] = {
+    value: T
+}
+
+impl reflect.Reflect for Box[Int] {
+    fn reflectShow(self, _nested: Bool): String {
+        "Box of {self.value}"
+    }
+}
+
+/// Not built from a value, as reflection makes no tuple.
+pub type Pair[T] = {
+    value: T
+    pair: (Int, Int) = (1, 2)
+}
+
+impl reflect.Reflect for Pair[Int] {
+    fn reflectShow(self, _nested: Bool): String {
+        "Pair of {self.value}"
+    }
+}
+
+/// Its `Reflect` is for what has an order.
+pub type Sorted[T] = {
+    value: T
+}
+
+impl[T: reflect.Reflect + Ordered] reflect.Reflect for Sorted[T] {
+    fn reflectShow(self, _nested: Bool): String {
+        "sorted"
+    }
+}
+
+pub type Point = {
+    x: Int
+}
+
+pub type Filled = {
+    number: Box[Int] = Box { value: 1 }
+    text: Box[String] = Box { value: "a" }
+    many: Array[Box[String]] = []
+    maybe: Box[String]? = none
+    pair: Pair[Int] = Pair { value: 2 }
+    other: Pair[String]? = none
+    sorted: Sorted[Int] = Sorted { value: 3 }
+    point: Sorted[Point] = Sorted { value: Point { x: 1 } }
+}
+
+pub type Given[T] = {
+    maybe: Box[T]? = none
+}
+
+fn main() {
+    for info in [
+        reflect.typeInfo[Filled](),
+        reflect.typeInfo[Given[Int]](),
+        reflect.typeInfo[Given[String]](),
+    ] {
+        for field in info.fields() {
+            console.println("{field.name()} {field.typeInfo().kind()} {field.default()}")
+        }
+    }
+    console.println("{reflect.valueOf(Filled {})}")
+}
+
+// expect-stdout: number Opaque some(Box of 1)
+// expect-stdout: text Opaque none
+// expect-stdout: many Opaque none
+// expect-stdout: maybe Opaque none
+// expect-stdout: pair Opaque some(Pair of 2)
+// expect-stdout: other Opaque none
+// expect-stdout: sorted Opaque some(sorted)
+// expect-stdout: point Opaque none
+// expect-stdout: maybe Applied(Option) some(none)
+// expect-stdout: maybe Opaque none
+// expect-stdout: Filled { number: Box of 1, text: <Box[String]>, many: <Array[Box[String]]>, maybe: <Box[String]?>, pair: Pair of 2, other: <Pair[String]?>, sorted: sorted, point: <Sorted[Point]> }
