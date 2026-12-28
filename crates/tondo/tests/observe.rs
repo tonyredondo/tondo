@@ -14024,6 +14024,7 @@ fn a_busy_programs_trace_goes_in_pieces() {
     let mut asks = tracer.try_clone().unwrap();
     asks.write_all(b"trace\n").unwrap();
     // The events of each piece, and whether the end came.
+    let (told, traced) = std::sync::mpsc::channel();
     let read = std::thread::spawn(move || {
         let mut pieces = Vec::new();
         for line in BufReader::new(tracer).lines().skip(1) {
@@ -14031,17 +14032,22 @@ fn a_busy_programs_trace_goes_in_pieces() {
             if piece.get("end").is_some() {
                 return (pieces, true);
             }
-            pieces.push(piece["events"].as_array().unwrap().len());
+            let events = piece["events"].as_array().unwrap().len();
+            pieces.push(events);
+            let _ = told.send(events);
         }
         (pieces, false)
     });
-    // Three times, so that it traces meanwhile.
+    // Three times, with more than a piece's events after each, so that it traces meanwhile.
     for _ in 0..3 {
         other.write_all(b"memory\n").unwrap();
         let mut answer = String::new();
         BufReader::new(&other).read_line(&mut answer).unwrap();
         assert!(answer.starts_with("{\"memory\":"), "{answer:.200}");
-        std::thread::sleep(Duration::from_millis(200));
+        let mut events = 0;
+        while events <= 4096 {
+            events += traced.recv_timeout(common::CAP).expect("the trace goes on");
+        }
     }
     asks.write_all(b"stop\n").unwrap();
     let (pieces, whole) = read.join().unwrap();
