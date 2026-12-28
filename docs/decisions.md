@@ -23489,7 +23489,9 @@ where an `ssh` had lost its network and the program ran on.
 - **It asks the command once more**, which has five seconds. The program answers, and runs
   on; or `tondo relay` there says on its first line that no process has that ID,
   `{"gone":<pid>}`, and the program is what ended; or neither, and all that is known is that
-  it has not answered since.
+  it has not answered since. One that gets in and ends with no word is made again within
+  those five seconds: a program that ends closes its sockets one after another, and may
+  still take a connection once the first is gone.
 - **That line counts only where the relay sees the program's process**, as it said when it
   made the connection (`"here"`): with a `/tmp` shared by two namespaces of processes, the
   program's number is nobody's where the relay looks.

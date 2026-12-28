@@ -13402,12 +13402,19 @@ fn a_tool_whose_connection_ended_does_not_say_that_the_program_did() {
     std::fs::create_dir_all(&dir).unwrap();
     // It answers `info` and ends at anything else, or after it with no probes, as a
     // debugger looks at such a program by a connection that it asks nothing more.
-    // With `once`, a second connection reaches nothing; with `hung`, it never says so.
+    // With `off`, a second connection reaches nothing; with `hung`, it never says so.
+    // With `dying`, it is cut, as by a program whose sockets close one after another,
+    // and a third finds no program.
     let again = [
         ("on", true, ":"),
         ("off", true, "exit 1"),
         ("hung", true, ": > hung.again; sleep 60 && : > hung.outlived"),
         ("gone", true, "echo '{\"gone\":7}'; sleep 60 && : > gone.outlived"),
+        (
+            "dying",
+            true,
+            "[ ! -e dying.cut ] || { echo '{\"gone\":7}'; exit; }; : > dying.cut; echo '{\"relay\":7,\"here\":true}'; read -r asked; exit",
+        ),
         ("far", true, "echo '{\"gone\":7}'; exit"),
         ("stays", true, "stays=yes"),
         ("standing", false, ":"),
@@ -13458,6 +13465,9 @@ done
     // Nor is one waited for that stays once it said that the program is gone.
     let said = ran("gone", &["counters"]);
     assert!(said.contains("the program 7 ended") && !dir.join("gone.outlived").exists(), "{said}");
+    // One that took another connection as it ended is asked for again.
+    let said = ran("dying", &["counters"]);
+    assert!(said.contains("the program 7 ended") && dir.join("dying.cut").exists(), "{said}");
     // Nor where the program runs on.
     let said = ran("stays", &["counters"]);
     assert!(said.contains(runs_on) && !dir.join("stays.outlived").exists(), "{said}");

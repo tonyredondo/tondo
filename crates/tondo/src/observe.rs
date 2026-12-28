@@ -203,9 +203,35 @@ impl Program {
 /// Why a connection through `command` to the program `pid` ended with no word of
 /// the program's end, or none where the program is what ended: whether it answers
 /// another, which `command` has `ANSWERS` to make, as an `ssh` whose network went away
-/// may take minutes. It is ended once that is known, with what it started, and by the
-/// signal that ends this process: it would keep this one's error output open.
+/// may take minutes. One that ends with no word is made again meanwhile: a program
+/// that ends closes its sockets one after another, and may still take a connection
+/// once another is gone.
 pub(crate) fn why_lost(via: &Via) -> Option<&'static str> {
+    let until = std::time::Instant::now() + to_tell(ANSWERS);
+    loop {
+        match reached_again(via, until) {
+            Reached::Answers => return Some(LOST_RUNS_ON),
+            Reached::Gone => return None,
+            Reached::Nothing => return Some(LOST_SILENT),
+            Reached::Cut if std::time::Instant::now() >= until => return Some(LOST_SILENT),
+            Reached::Cut => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+/// What another connection to a program finds.
+enum Reached {
+    Answers,
+    Gone,
+    /// It got in, and ended with no word.
+    Cut,
+    Nothing,
+}
+
+/// One more connection through `via`, until `until`. Its command is ended once that is
+/// known, with what it started, and by the signal that ends this process: it would keep
+/// this one's error output open.
+fn reached_again(via: &Via, until: std::time::Instant) -> Reached {
     use std::os::unix::process::CommandExt;
     let (Via { command, here, .. }, name) = (via.clone(), via.pid.to_string());
     crate::debug::end_owned_on_signals();
@@ -214,7 +240,7 @@ pub(crate) fn why_lost(via: &Via) -> Option<&'static str> {
         crate::debug::own(-(child.id() as i32));
         Some(child)
     });
-    let Some(mut child) = child else { return Some(LOST_SILENT) };
+    let Some(mut child) = child else { return Reached::Nothing };
     let (input, output) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
     let (says, said) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -222,18 +248,20 @@ pub(crate) fn why_lost(via: &Via) -> Option<&'static str> {
         let mut wait = Wait { says: Some(String::new()), ..Wait::default() };
         let again = through(input, output, || None, &command, &name);
         let _ = says.send(match again.map(|mut program| program.answer("info", &mut wait)) {
-            Ok(Some(_)) => Some(LOST_RUNS_ON),
-            Err(why) if here && why.starts_with(GONE) => None,
-            _ => Some(LOST_SILENT),
+            Ok(Some(_)) => Reached::Answers,
+            Ok(None) => Reached::Cut,
+            Err(why) if here && why.starts_with(GONE) => Reached::Gone,
+            Err(_) => Reached::Nothing,
         });
     });
-    let why = said.recv_timeout(to_tell(ANSWERS)).unwrap_or(Some(LOST_SILENT));
+    let left = until.saturating_duration_since(std::time::Instant::now());
+    let reached = said.recv_timeout(left).unwrap_or(Reached::Nothing);
     // It leads its group, whose number is its own until it is waited for.
     let group = -(child.id() as i32);
     unsafe { libc::kill(group, libc::SIGKILL) };
     crate::debug::disown(group);
     std::thread::spawn(move || child.wait());
-    why
+    reached
 }
 
 /// A connection to the socket at `path`, or `WouldBlock` where its queue of
