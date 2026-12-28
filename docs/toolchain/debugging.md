@@ -105,6 +105,9 @@ task 2 at napped.to:8 in napper (in a call of C)
    spawned at napped.to:14 in main
 ```
 
+A task that has not got there after a second, as on a busy machine, is
+listed as `on its way to a stop`: ask again.
+
 A logpoint needs no stop and no rebuild. `tondo logpoint <name>
 src/main.to:11 "{word}: {counts.length()}"` writes a line each time a
 running program passes there.
