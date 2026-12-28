@@ -115,6 +115,9 @@ it was spawned, and starts once the program goes on:
 task 3 spawned at way.to:14 in main (not begun: it waits for a worker)
 ```
 
+Tasks that come to a breakpoint together stop one after another: the others
+show as `held` in `tasks`, and each `continue`, or a step, goes to the next.
+
 A logpoint needs no stop and no rebuild. `tondo logpoint <name>
 src/main.to:11 "{word}: {counts.length()}"` writes a line each time a
 running program passes there.
