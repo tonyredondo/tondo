@@ -1,0 +1,152 @@
+// A closure whose result nothing states and that leaves by a `return` with no
+// value gives `Unit`, though its body has no other end: it was taken as one that
+// never returns, what followed its call was left out of the program and the
+// `return` ended in an illegal instruction.
+import std.console
+
+fn twice(run: fn()) {
+    run()
+    run()
+}
+
+fn given[T](run: fn(): T): T {
+    run()
+}
+
+fn main() {
+    let loop = () {
+        for {
+            return
+        }
+    }
+    loop()
+    twice(loop)
+    given(
+        () {
+            for {
+                return
+            }
+        },
+    )
+    let job = spawn loop()
+    job.wait()
+    console.println("called, given and spawned")
+
+    let alone = () {
+        return
+    }
+    alone()
+    let either = (n: Int) {
+        if n > 1 {
+            return
+        } else {
+            console.println("one")
+            return
+        }
+    }
+    either(1)
+    either(2)
+    let sought = (all: Array[Int], wanted: Int) {
+        var at = 0
+        for {
+            match all.get(at) {
+                some(n) if n == wanted => {
+                    console.println("found at {at}")
+                    return
+                }
+                some(_) => at += 1
+                none => return
+            }
+        }
+    }
+    sought([4, 5, 6], 6)
+    sought([4, 5, 6], 7)
+    console.println("in an `if` and a `match`")
+
+    // The `return` of one closure is not of the one around it.
+    let outer = () {
+        for {
+            let inner = () {
+                for {
+                    return
+                }
+            }
+            inner()
+            console.println("the outer goes on")
+            break
+        }
+        "its own text"
+    }
+    console.println(outer())
+    let endless = () {
+        for {
+            let inner = () {
+                return
+            }
+            inner()
+            panic("the outer has no `return`")
+        }
+    }
+    match recover { endless() } {
+        err(_) => console.println("the outer panics")
+    }
+
+    // One that may fail, and after a `recover`.
+    let tried = (bad: Bool) {
+        for {
+            if bad {
+                fail "it fails"
+            }
+            let _ = recover { panic("a turn") }
+            return
+        }
+    }
+    tried(false) ?? console.println("not here")
+    match tried(true) {
+        ok(_) => console.println("not here")
+        err(error) => console.println(error)
+    }
+
+    // A `return` that never gives its value says nothing of the result.
+    let picked = (n: Int) {
+        if n < 0 {
+            return panic("a negative")
+        }
+        if n > 9 {
+            return 9
+        }
+        n
+    }
+    console.println("{picked(5)} {picked(12)}")
+    let checked = (n: Int) {
+        if n < 0 {
+            return panic("a negative")
+        }
+        console.println("checked {n}")
+    }
+    checked(3)
+    defer loop()
+    defer console.println("the end")
+    defer {
+        let last = () {
+            for {
+                return
+            }
+        }
+        last()
+        console.println("in a `defer`")
+    }
+}
+
+// expect-stdout: called, given and spawned
+// expect-stdout: one
+// expect-stdout: found at 2
+// expect-stdout: in an `if` and a `match`
+// expect-stdout: the outer goes on
+// expect-stdout: its own text
+// expect-stdout: the outer panics
+// expect-stdout: it fails
+// expect-stdout: 5 9
+// expect-stdout: checked 3
+// expect-stdout: in a `defer`
+// expect-stdout: the end

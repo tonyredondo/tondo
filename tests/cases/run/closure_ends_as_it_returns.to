@@ -1,0 +1,45 @@
+// The last value of a closure whose result nothing states is what its `return`s
+// give, and is checked as in a function that states it: `[]` after `return [1]`
+// is an array of integers, and a literal after a `Byte` is one.
+import std.console
+
+fn main() {
+    let seven: Byte = 7
+    let small = (whole: Bool) {
+        if whole {
+            return seven
+        }
+        2
+    }
+    console.println("{small(true)} {small(false)}")
+    let several = (any: Bool) {
+        if any {
+            return [1]
+        }
+        []
+    }
+    console.println("{several(true)} {several(false)}")
+    let first = (words: Array[String]) {
+        for word in words {
+            return some(word)
+        }
+        none
+    }
+    console.println("{first(["a", "b"]) ?? "none"} {first([]) ?? "none"}")
+    // A value that nothing asked for is let go, as in a function with no result.
+    var kept = ["a": "a text long enough for the heap", "b": "another as long as that one"]
+    let forget = (key: String, map: var Map[String, String]) {
+        if key.isEmpty() {
+            return
+        }
+        map.remove(key)
+    }
+    forget("", var kept)
+    forget("a", var kept)
+    console.println("{kept.length()}")
+}
+
+// expect-stdout: 7 2
+// expect-stdout: [1] []
+// expect-stdout: a none
+// expect-stdout: 1

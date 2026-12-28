@@ -1,0 +1,61 @@
+// A closure whose result nothing states gives one type: what its first `return`
+// gives. Its end was not held to it, so a text's address was read as an integer.
+import std.console
+
+fn main() {
+    let mixed = (x: Bool) {
+        if x {
+            return 1
+        }
+        "text"
+    }
+    let within = (x: Bool) {
+        if x {
+            return 1
+        } else {
+            "text"
+        }
+    }
+    let ends = (x: Bool) {
+        if x {
+            return 1
+        }
+    }
+    let nothing = (x: Bool) {
+        if x {
+            return
+        }
+        return 1
+    }
+    let number = (x: Bool) {
+        if x {
+            return 1.5
+        }
+        2
+    }
+    let given = [true].map(
+        x => if x {
+            return 1
+        } else {
+            "text"
+        },
+    )
+    console.println("{mixed(true)} {within(true)} {ends(true)} {given}")
+    console.println("{number(true)}")
+    nothing(true)
+    // Not one that never returns: what follows it is reached.
+    let leaves = () {
+        for {
+            return
+        }
+    }
+    leaves()
+    console.println("after")
+}
+
+// expect-error: E1102 expected `Int`, found `String`
+// expect-error: E1102 expected `Int`, found `String`
+// expect-error: E1102 expected `Int`, found `Unit`
+// expect-error: E1102 this function has no result, so its `return` takes no value
+// expect-error: E1102 expected `Float`, found `Int`
+// expect-error: E1102 expected `Int`, found `String`

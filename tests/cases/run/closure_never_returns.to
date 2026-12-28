@@ -1,0 +1,23 @@
+// A closure that no `return` and no `break` leaves never returns, though a
+// closure inside it does: nothing after its call is reached, and it says so.
+import std.console
+
+fn main() {
+    let stuck = () {
+        for {
+            let turn = () {
+                return
+            }
+            turn()
+            panic("stuck")
+        }
+    }
+    let number = if 1 + 1 == 2 { 5 } else { stuck() }
+    console.println("{number}")
+    stuck()
+    console.println("nothing reaches this")
+}
+
+// expect-stdout: 5
+// expect-warning: W1006 unreachable
+// expect-panic: P0008

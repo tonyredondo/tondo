@@ -783,6 +783,7 @@ impl<'a> Checker<'a> {
         };
         let body = |this: &mut Self, cx: &mut FnCx, success| {
             cx.closure_body = !deferred;
+            cx.body = cx.infer_result;
             cx.arrow_body = arrow;
             cx.arrow_head = head.filter(|_| plain);
             cx.cleanup = deferred;

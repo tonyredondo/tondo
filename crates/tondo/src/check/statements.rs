@@ -335,6 +335,13 @@ impl<'a> Checker<'a> {
         }
         let stmts = self.statements(cx, last_for.map_or(&b.stmts[..], |(.., before)| before));
         let reached = !cx.diverged;
+        // The end of a closure whose result nothing states gives what its
+        // `return`s do: those before its last expression, and those in it.
+        let stated = |cx: &FnCx| {
+            let closure = body && cx.infer_result && cx.parent.is_some();
+            (closure && cx.result != Ty::ERROR).then_some(cx.result)
+        };
+        let expected = expected.or(stated(cx));
         let turn = ending == Ending::Turn;
         // What the place of its last expression asks of it when its type is
         // not known: a value if this block must give one.
@@ -386,7 +393,7 @@ impl<'a> Checker<'a> {
             }),
         };
         let tail = tail.map(|value| {
-            Box::new(match expected {
+            Box::new(match expected.or(stated(cx)) {
                 Some(expected) if body => self.returned(cx, value, expected),
                 Some(expected) => self.coerce(value, expected),
                 None => value,
@@ -797,10 +804,14 @@ impl<'a> Checker<'a> {
                 self.note_exit(cx, Span::new(stmt.span.start, stmt.span.start + 6));
                 let result = cx.result;
                 let value = match value {
-                    // A closure without a declared result takes it from its first `return`.
+                    // A closure without a declared result takes it from its first
+                    // `return` that gives a value or nothing: `return panic("...")`
+                    // does neither.
                     Some(value) if cx.infer_result && result == Ty::ERROR => {
                         let value = self.expr(cx, value, None);
-                        cx.result = value.ty;
+                        if value.ty != Ty::NEVER {
+                            cx.result = value.ty;
+                        }
                         Some(value)
                     }
                     // `return err(e)` in a function that fails: its error
@@ -832,6 +843,9 @@ impl<'a> Checker<'a> {
                         Some(self.returned(cx, value, result))
                     }
                     None => {
+                        if cx.infer_result && result == Ty::ERROR {
+                            cx.result = Ty::UNIT;
+                        }
                         if result != Ty::UNIT && result != Ty::ERROR {
                             let message =
                                 format!("`return` without a value in a function returning {}", self.display(result));

@@ -182,9 +182,11 @@ is a block with no arrow, `(n: Int): Int { ... }`, whose parentheses are
 always there; `x => { ... }` and `(x: Int) => ...` are refused, and `tondo
 fmt` writes a block of one expression as an arrow. Where no function type
 is expected, as in a `let`, a closure needs its parameters' types, so the
-block, and it infers its result, and what it fails with from its `fail` and
-`?`: a closure that fails with `fail LoadError.Missing` and gives a `String`
-is a `fn(...): String ! LoadError`. Where a function is expected, a method, a
+block, and it infers its result, from its first `return` when it has one,
+which its other `return`s and its last value must give too, and what it fails
+with from its `fail` and `?`: a closure that fails with
+`fail LoadError.Missing` and gives a `String` is a
+`fn(...): String ! LoadError`. Where a function is expected, a method, a
 variant with data, a newtype and `some` are given by name:
 `names.map(String.toUpper)`, `result.mapErr(AppError.Io)`.
 
