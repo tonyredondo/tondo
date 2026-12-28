@@ -1612,6 +1612,12 @@ fn a_crash_leaves_a_dump_by_itself() {
     }
 }
 
+/// Whether an emulator runs the tests, as qemu, which answers for the second
+/// link alone. macOS has neither.
+fn emulated() -> bool {
+    std::fs::read_link("/proc/thread-self/exe").ok() != std::fs::read_link("/proc/self/exe").ok()
+}
+
 /// The directory of a program, `app`, built with a library of C, `code` its
 /// source, with `options`; nothing without a compiler of C.
 fn built_with_c(name: &str, code: &str, program: &str, options: &[&str]) -> Option<PathBuf> {
@@ -6783,9 +6789,8 @@ fn main() {
     console.println(\"it called, 1\")
 }
 ";
-    // Under an emulator, which answers for the second link alone, such a
-    // thread is taken for one of its own.
-    if std::fs::read_link("/proc/thread-self/exe").ok() != std::fs::read_link("/proc/self/exe").ok() {
+    // Under an emulator such a thread is taken for one of its own.
+    if emulated() {
         return;
     }
     if let Some(dir) = built_with_c("a-thread-that-serves", CODE, PROGRAM, &["--debug"]) {
@@ -7995,7 +8000,9 @@ long dropped(void) {
     had = own[0];
     all = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, file(), 0);
     madvise(all, PAGE, MADV_DONTNEED);
+#ifndef EMULATED
     if (madvise(all, PAGE, MADV_FREE) == 0 || errno != EINVAL) return -1;
+#endif
 #else
     all = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, file(), 0);
 #endif
@@ -8069,7 +8076,10 @@ fn main() {
     }
 }
 "#;
-    let Some(dir) = built_with_c("replay-maps-c", MAPS_OF_C, program, &[]) else { return };
+    // qemu gives 0 for the `MADV_FREE` of a shared map, which Linux refuses, and
+    // lets go of nothing: a run there does not ask for it.
+    let code = if emulated() { format!("#define EMULATED\n{MAPS_OF_C}") } else { MAPS_OF_C.to_string() };
+    let Some(dir) = built_with_c("replay-maps-c", &code, program, &[]) else { return };
     std::fs::write(dir.join("mapped"), "xy").unwrap();
     let printed = recorded_with_c(&dir);
     let first = "1120120 7120 1 0 1 2\n";
