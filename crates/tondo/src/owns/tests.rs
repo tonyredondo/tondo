@@ -56,7 +56,7 @@ fn lowered(name: &str, source: &str) -> (Vec<Body>, Types) {
 
 /// The same, or that of a live build of it.
 fn lowered_as(name: &str, source: &str, live: bool) -> (Vec<Body>, Types) {
-    let dir = std::env::temp_dir().join(format!("tondo-owns-{name}-{}", std::process::id()));
+    let dir = crate::driver::temporary(&format!("owns-{name}"));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("main.to");
     std::fs::write(&path, source).unwrap();
