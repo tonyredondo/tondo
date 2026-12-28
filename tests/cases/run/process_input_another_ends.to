@@ -17,4 +17,3 @@ fn main(): !process.ProcessError {
 }
 
 // expect-stdout: 0 again
-// expect-no-replay: a recorded run waits for good for the output of a process given to another (docs/pending.md)

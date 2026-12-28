@@ -36,6 +36,13 @@ struct Held(*mut StreamObject);
 unsafe impl Send for Held {}
 unsafe impl Sync for Held {}
 
+impl Held {
+    /// The same stream, for a future of the runtime.
+    fn source(self) -> Arc<super::http::Source> {
+        Arc::new(super::http::Source(std::mem::ManuallyDrop::new(self).0))
+    }
+}
+
 impl Clone for Held {
     fn clone(&self) -> Held {
         Held(retain(self.0))
@@ -503,20 +510,19 @@ fn forward(mut pipe: std::io::PipeReader, target: Held) -> Worker {
     if let Some(runtime) = recorded() {
         let receiver = receiver(runtime, pipe);
         return Worker::Task(runtime.spawn(async move {
-            let target = Arc::new(target);
+            let target = target.source();
             if let Ok(mut receiver) = receiver {
                 let mut buffer = vec![0; 64 * 1024];
                 while let Ok(count) = receiver.read(&mut buffer).await
                     && count > 0
                 {
-                    let (target, chunk) = (target.clone(), buffer[..count].to_vec());
-                    let written = super::http::blocking(true, move || run(target.0, move |s| s.write(&chunk))).await;
-                    if !matches!(written, Ok(Ok(()))) {
+                    let chunk = buffer[..count].to_vec();
+                    if super::http::on_stream(target.clone(), move |s| s.write(&chunk)).await.is_err() {
                         break;
                     }
                 }
             }
-            let _ = super::http::blocking(true, move || run(target.0, |s| s.flush())).await;
+            let _ = super::http::on_stream(target, |s| s.flush()).await;
         }));
     }
     Worker::Thread(super::tasks::spawn_thread(None, move || {
@@ -548,12 +554,10 @@ fn feed(mut pipe: std::io::PipeWriter, input: Input) -> Worker {
             match input {
                 Input::Bytes(bytes) => drop(sender.write_all(&bytes).await),
                 Input::Reader(source) => {
-                    let source = Arc::new(source);
-                    loop {
-                        let reading = source.clone();
-                        match super::http::blocking(true, move || run(reading.0, |s| s.read(64 * 1024))).await {
-                            Ok(Ok(Some(chunk))) if sender.write_all(&chunk).await.is_ok() => {}
-                            _ => break,
+                    let source = source.source();
+                    while let Ok(Some(chunk)) = super::http::on_stream(source.clone(), |s| s.read(64 * 1024)).await {
+                        if sender.write_all(&chunk).await.is_err() {
+                            break;
                         }
                     }
                 }

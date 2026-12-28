@@ -15291,6 +15291,19 @@ tokio's threads.
   lives that the program detached, whose end is waited for there too: any
   other run says that one, as it waits for the child on a thread of its own.
 
+**A child's stream that is another child's pipe, in a recorded run.** What
+feeds a child from a stream of the program's, or writes its output to one, is
+a future there, and gave each read and write to the worker as work that
+blocks. A pipe is ready when the worker's own poll says so, so the worker
+waited in place for good for the output of a process given to another, and for
+the room of the input of one that another's output goes into. Such a stream
+is now tried from the future, which waits as for any pipe, as the body of a
+reply read from one already was. So are the ends of `io.pipe`, a connection and
+a body of HTTP. Other streams stay as work of the worker's: a file, which is
+read at once, and one that the program makes over another, as `gzip.reader`,
+which waits in place there still where the other is a pipe
+([what is pending](pending.md)).
+
 **As the thread of C stops running the tasks.** In a drawn order or a
 recording, the thread of C whose call waits is one worker more while it
 runs the program's tasks. A worker that looked meanwhile saw one at work and

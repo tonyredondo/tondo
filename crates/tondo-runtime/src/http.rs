@@ -547,26 +547,33 @@ enum Body {
 /// A multipart form under construction, or the first problem of a part.
 type Form = Result<super::client::Form, String>;
 
-/// The chunks a stream of `std.io` gives, read on blocking threads.
+/// An operation on a stream of `std.io`, from a future of the runtime. A pipe is tried
+/// here, without a thread, and waits as the future does: one let go of while it waits, as
+/// when its client goes, lets the pipe go too, and the worker of a recorded run, which does
+/// what blocks, would wait for good for a pipe that only its own poll finds ready. Another
+/// stream goes where what blocks does.
+pub(crate) async fn on_stream<T: Send + 'static>(
+    source: Arc<Source>,
+    mut op: impl FnMut(&mut crate::io::StreamState) -> std::io::Result<T> + Send + 'static,
+) -> std::io::Result<T> {
+    if !crate::io::waits_without_a_thread(source.0) {
+        return blocking(true, move || crate::io::run(source.0, op)).await?;
+    }
+    loop {
+        let (result, blocked) = crate::io::attempt(source.0, &mut op);
+        match blocked {
+            Some(blocked) => blocked.await,
+            None => return result,
+        }
+    }
+}
+
+/// The chunks a stream of `std.io` gives.
 pub(crate) fn stream_of(
     source: Source,
 ) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
     futures_util::stream::unfold(Arc::new(source), |source| async move {
-        // A pipe is read here, without a thread, so that a reply dropped
-        // while it waits, as when its client goes, lets the pipe go too.
-        let read = if crate::io::waits_without_a_thread(source.0) {
-            loop {
-                let (read, blocked) = crate::io::attempt(source.0, |s| s.read(64 * 1024));
-                match blocked {
-                    Some(blocked) => blocked.await,
-                    None => break read,
-                }
-            }
-        } else {
-            let reading = source.clone();
-            blocking(true, move || crate::io::run(reading.0, |s| s.read(64 * 1024))).await.and_then(|read| read)
-        };
-        match read {
+        match on_stream(source.clone(), |s| s.read(64 * 1024)).await {
             Ok(Some(bytes)) => Some((Ok(Bytes::from(bytes)), source)),
             Ok(None) => None,
             Err(error) => Some((Err(error), source)),

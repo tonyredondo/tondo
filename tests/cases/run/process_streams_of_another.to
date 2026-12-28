@@ -1,0 +1,39 @@
+// A process that reads the output of another, or whose output goes into the
+// input of another, however long the first is at work: also in a recorded run,
+// whose one worker both reads the pipe and finds that it is ready.
+import std.console
+import std.io
+import std.process
+
+fn main(): !(io.IoError | process.ProcessError) {
+    // Each number comes once the reader of the one before had to wait.
+    let numbers =
+        process
+            .command("sh", "-c", "for i in 1 2 3; do sleep 0.05; echo $i; done")
+            .stdout(process.Output.Pipe)
+            .start()?
+    let sorted =
+        process
+            .command("sort", "-r")
+            .stdin(process.Input.Reader(numbers.stdout()))
+            .stdout(process.Output.Pipe)
+            .start()?
+    let joined =
+        process.command("tr", "\n", "-").stdin(process.Input.Reader(sorted.stdout())).output()?
+    console.println("read: {joined.text()?}")
+
+    // More than its pipe holds before it reads any.
+    let counts =
+        process
+            .command("sh", "-c", "sleep 0.1; wc -c")
+            .stdin(process.Input.Pipe)
+            .stdout(process.Output.Pipe)
+            .start()?
+    let gives = process.command("head", "-c", "1000000", "/dev/zero")
+    let status = gives.stdout(process.Output.Writer(counts.stdin())).status()?
+    counts.stdin().close()?
+    console.println("written: {status.code} {counts.stdout().readText()?.trim()}")
+}
+
+// expect-stdout: read: 3-2-1-
+// expect-stdout: written: 0 1000000
