@@ -515,6 +515,232 @@ fn a_library_that_tondo_built_ends_and_unloads() {
     );
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const RETURNS: &str = r#"
+pub extern fn returns_twice(n: Int64): Int64 {
+    let job = spawn doubled(n)
+    job.wait()
+}
+
+fn doubled(n: Int64): Int64 {
+    n * 2
+}
+"#;
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const RETURNS_HOST: &str = r#"#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <unistd.h>
+
+enum { CALLERS = 4, LIVES = 50 };
+static void *library;
+static long long (*twice)(long long);
+static pthread_barrier_t turn;
+static volatile sig_atomic_t came;
+
+static void comes(int number) {
+    (void)number;
+    __atomic_add_fetch(&came, 1, __ATOMIC_SEQ_CST);
+}
+
+// Of the process, in MB: its addresses, and what is resident of them.
+static void memory(long is[2]) {
+    long page = sysconf(_SC_PAGESIZE);
+    FILE *file = fopen("/proc/self/statm", "r");
+    if (fscanf(file, "%ld %ld", &is[0], &is[1]) != 2) printf("no memory\\n");
+    fclose(file);
+    for (int each = 0; each < 2; each++) is[each] = is[each] * page >> 20;
+}
+
+static void *loads(void *path) {
+    library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    twice = (long long (*)(long long))dlsym(library, "returns_twice");
+    return 0;
+}
+
+static void *unloads(void *path) {
+    ((void (*)(void))dlsym(library, "returns_stop"))();
+    dlclose(library);
+    if (dlopen(path, RTLD_NOW | RTLD_NOLOAD)) printf("still loaded\n");
+    return 0;
+}
+
+// A thread that calls every copy and outlives each, on whose stack for signals one comes.
+static void *calls(void *wrong) {
+    for (int life = 0; life < LIVES; life++) {
+        pthread_barrier_wait(&turn);
+        if (twice(life) != 2 * life) *(int *)wrong = 1;
+        pthread_barrier_wait(&turn);
+        pthread_barrier_wait(&turn);
+        raise(SIGUSR2);
+    }
+    return 0;
+}
+
+static void on_a_thread(void *(*what)(void *), void *path) {
+    pthread_t thread;
+    pthread_create(&thread, 0, what, path);
+    pthread_join(thread, 0);
+}
+
+int main(int count, char **arguments) {
+    (void)count;
+    pthread_t callers[CALLERS];
+    int wrong = 0;
+    long before[2], after[2];
+    struct sigaction action = {.sa_handler = comes, .sa_flags = SA_ONSTACK};
+    sigaction(SIGUSR2, &action, 0);
+    pthread_barrier_init(&turn, 0, CALLERS + 1);
+    for (int each = 0; each < CALLERS; each++) pthread_create(&callers[each], 0, calls, &wrong);
+    for (int life = 0; life < LIVES; life++) {
+        if (life == 4) memory(before);
+        // The thread that loads it, the one that ends it, or both, are gone or another.
+        if (life & 1) on_a_thread(loads, arguments[1]); else loads(arguments[1]);
+        pthread_barrier_wait(&turn);
+        pthread_barrier_wait(&turn);
+        if (life & 2) on_a_thread(unloads, arguments[1]); else unloads(arguments[1]);
+        pthread_barrier_wait(&turn);
+    }
+    for (int each = 0; each < CALLERS; each++) pthread_join(callers[each], 0);
+    memory(after);
+    // A copy that keeps its memory leaves a gigabyte of addresses, and 1 MB at the least.
+    if (after[0] - before[0] > 10 * 1024 || after[1] - before[1] > 10)
+        printf("%d lives left %ld MB, %ld resident\n", LIVES - 4, after[0] - before[0], after[1] - before[1]);
+    printf("wrong %d, signals %d\n", wrong, came);
+    // One that is ended and stays goes with the process, and so does one that is not.
+    loads(arguments[1]);
+    twice(1);
+    ((void (*)(void))dlsym(library, "returns_stop"))();
+    printf("again %lld\n", twice(21));
+    if (count > 2) ((void (*)(void))dlsym(library, "returns_stop"))();
+    return 0;
+}
+"#;
+
+/// A library gives its memory back as it is unloaded, whichever thread of its host loads
+/// it, calls it or ends it, and those that called it go on; one that the process ends
+/// with, ended or not, ends as well.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_library_gives_its_memory_back_as_it_is_unloaded() {
+    let dir = project("returns", RETURNS);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), RETURNS_HOST).unwrap();
+    let compiled =
+        common::command("cc").args(["host.c", "-o", "host", "-lpthread"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    for ended in [None, Some("ended")] {
+        let run = common::command(dir.join("host")).arg(dir.join("out/libreturns.so")).args(ended).output().unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert_eq!(said, "wrong 0, signals 200\nagain 42\n", "{ended:?}: {}", String::from_utf8_lossy(&run.stderr));
+        assert!(run.status.success(), "{ended:?}: {:?}", run.status);
+    }
+}
+
+/// A host linked with the library of `RETURNS`, whose `main` ends it and returns while what
+/// else called it still lives: eight threads that nobody waits for, or those of `LAST`,
+/// which is told whether its thread calls the library once more.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const LEFT_HOST: &str = r#"#include <pthread.h>
+#include <semaphore.h>
+#include <stdio.h>
+#include "out/left.h"
+
+void last_starts(long long (*call)(void), int again);
+static sem_t called, over;
+
+static long long calls(void) { return left_twice(21); }
+
+static void *works(void *unused) {
+    calls();
+    sem_post(&called);
+    while (sem_wait(&over)) {}
+    return unused;
+}
+
+int main(int count, char **arguments) {
+    sem_init(&called, 0, 0);
+    sem_init(&over, 0, 0);
+    for (int each = 0; count == 1 && each < 8; each++) {
+        pthread_t thread;
+        pthread_create(&thread, 0, works, 0);
+        pthread_detach(thread);
+        while (sem_wait(&called)) {}
+    }
+    if (count > 1) last_starts(calls, arguments[1][0] == 'c');
+    left_stop();
+    puts("done");
+    for (int each = 0; each < 8; each++) sem_post(&over);
+    return 0;
+}
+"#;
+
+/// Another library of that host's, which ends after Tondo's: its destructor lets its thread
+/// go on, and waits for it, as a pool of threads does.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const LAST: &str = r#"#include <pthread.h>
+#include <semaphore.h>
+#include <stdio.h>
+
+static pthread_t thread;
+static sem_t called, over;
+static long long (*call)(void);
+static int again;
+
+static void *works(void *unused) {
+    call();
+    sem_post(&called);
+    while (sem_wait(&over)) {}
+    if (again && call() != 42) puts("wrong");
+    return unused;
+}
+
+void last_starts(long long (*what)(void), int more) {
+    call = what;
+    again = more;
+    sem_init(&called, 0, 0);
+    sem_init(&over, 0, 0);
+    pthread_create(&thread, 0, works, 0);
+    while (sem_wait(&called)) {}
+}
+
+static void __attribute__((destructor)) ends(void) {
+    if (!call) return;
+    sem_post(&over);
+    pthread_join(thread, 0);
+    puts("ended");
+}
+"#;
+
+/// The end of a process is no unload: the threads of the host that called a library which
+/// ended may still end, or call it again, after its destructors have run.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_library_keeps_its_memory_as_the_process_ends() {
+    let dir = project("left", &RETURNS.replace("returns_", "left_"));
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), LEFT_HOST).unwrap();
+    std::fs::write(dir.join("last.c"), LAST).unwrap();
+    let last: &[&str] = &["-shared", "-fPIC", "last.c", "-o", "out/liblast.so", "-lpthread"];
+    let host: &[&str] = &["host.c", "-o", "host", "-Lout", "-lleft", "-llast", "-lpthread", "-Wl,-rpath,$ORIGIN/out"];
+    for arguments in [last, host] {
+        let compiled = common::command("cc").args(arguments).current_dir(&dir).output().unwrap();
+        assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    }
+    for (what, says) in [(None, "done\n"), (Some("ends"), "done\nended\n"), (Some("calls"), "done\nended\n")] {
+        for _ in 0..10 {
+            let run = common::command(dir.join("host")).args(what).output().unwrap();
+            assert!(run.status.success(), "{what:?}: {:?}", run.status);
+            assert_eq!(String::from_utf8_lossy(&run.stdout), says, "{what:?}");
+        }
+    }
+}
+
 const ENDS_HOST: &str = r#"import std.console
 import std.env
 import std.ffi

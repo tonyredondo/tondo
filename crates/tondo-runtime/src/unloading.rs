@@ -134,7 +134,7 @@ pub extern "C" fn tondo_rt_library_stop() {
 /// variables, so elsewhere a process has the one.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub(crate) mod std_key {
-    use super::{AtomicBool, Ordering, STARTED};
+    use super::{AtomicBool, Ordering};
     use std::sync::atomic::AtomicU32;
 
     /// The key and one more, or 0.
@@ -161,17 +161,81 @@ pub(crate) mod std_key {
         }
     }
 
-    /// Deletes it as the copy goes, and not at the stop, as std would go on using it in the
-    /// next life of the copy.
-    #[cfg_attr(tondo_staticlib, used, unsafe(link_section = ".fini_array"))]
-    #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
+    /// Deletes it as the copy goes (`unloaded`), and not at the stop, as std would go on
+    /// using it in the next life of the copy.
+    #[cfg(tondo_staticlib)]
+    pub(super) fn delete() {
+        if let Some(key) = KEY.load(Ordering::Acquire).checked_sub(1) {
+            unsafe { libc::pthread_key_delete(key) };
+        }
+    }
+}
+
+/// The system unloads the library: a copy whose runtime has ended gives all the memory of
+/// its heap back, and std's key, as nobody has them any more, nor would find them. At the
+/// end of the process it does not, stopped or not: threads of the host's that called it may
+/// still run then, and end, or call it, with the heap in use. Other systems unload no
+/// library that has thread-local variables.
+#[cfg(all(any(tondo_staticlib, test), target_os = "linux", target_env = "gnu"))]
+mod unloaded {
+    use std::ffi::{CStr, c_int, c_void};
+
+    /// `mi_option_destroy_on_exit`, in `mimalloc.h`.
+    const DESTROY_ON_EXIT: c_int = 22;
+
+    /// It runs before mimalloc's own, which has a priority and so comes last.
+    #[cfg(tondo_staticlib)]
+    #[used]
+    #[unsafe(link_section = ".fini_array")]
     static GOES: extern "C" fn() = goes;
 
+    #[cfg(tondo_staticlib)]
     extern "C" fn goes() {
-        if let Some(key) = KEY.load(Ordering::Acquire).checked_sub(1)
-            && !STARTED.load(Ordering::SeqCst)
-        {
-            unsafe { libc::pthread_key_delete(key) };
+        unsafe extern "C" {
+            fn mi_option_set_enabled(option: c_int, on: bool);
+        }
+        if crate::library() && !super::STARTED.load(std::sync::atomic::Ordering::SeqCst) && by_dlclose() {
+            super::std_key::delete();
+            unsafe { mi_option_set_enabled(DESTROY_ON_EXIT, true) };
+        }
+    }
+
+    /// Whether a destructor that runs on this thread does so for a `dlclose`, and not for
+    /// the end of the process: which of `dlclose` and `exit` called it, as glibc has no
+    /// other word for it. Where the stack says neither, the memory stays.
+    fn by_dlclose() -> bool {
+        unsafe extern "C" {
+            fn _Unwind_Backtrace(each: extern "C" fn(*mut c_void, *mut bool) -> c_int, found: *mut bool) -> c_int;
+            fn _Unwind_GetIP(context: *mut c_void) -> usize;
+        }
+        extern "C" fn each(context: *mut c_void, found: *mut bool) -> c_int {
+            const GOES_ON: c_int = 0;
+            const STOPS: c_int = 5;
+            let mut at: libc::Dl_info = unsafe { std::mem::zeroed() };
+            // Of the call, not of what follows it, which another function may be.
+            let call = unsafe { _Unwind_GetIP(context) }.wrapping_sub(1) as *const c_void;
+            if unsafe { libc::dladdr(call, &mut at) } == 0 || at.dli_sname.is_null() {
+                return GOES_ON;
+            }
+            let name = unsafe { CStr::from_ptr(at.dli_sname) };
+            unsafe { *found = name == c"dlclose" };
+            if name == c"dlclose" || name == c"exit" { STOPS } else { GOES_ON }
+        }
+        let mut found = false;
+        unsafe { _Unwind_Backtrace(each, &mut found) };
+        found
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn the_option_is_mimallocs() {
+            let header = include_str!("../../../vendor/libmimalloc-sys/c_src/mimalloc/v3/include/mimalloc.h");
+            let options = header.split("typedef enum mi_option_e {").nth(1).unwrap();
+            let mut names = options.lines().map(str::trim).filter(|line| line.starts_with("mi_option_"));
+            let at = names.position(|line| line.starts_with("mi_option_destroy_on_exit,"));
+            assert_eq!(at, Some(super::DESTROY_ON_EXIT as usize));
+            assert!(!super::by_dlclose());
         }
     }
 }

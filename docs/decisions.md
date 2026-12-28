@@ -6808,12 +6808,20 @@ of the copy deletes the one that came to hold 1, once its runtime has stopped. O
 before is another's, as that of a tool that marks each thread as it begins, and where not one alone
 is new none is deleted: a key left behind costs less than another's taken. To do without std's
 threads would have been to do without the libraries that start them. A plain library has that key
-too now, for as long as it is loaded.
+too now, for as long as it is loaded. At the end of the process it stays, as the memory does below.
 
-Each copy of a library that was loaded keeps, after it is unloaded, the memory its mimalloc took:
-about 4 MB and a reservation of a gigabyte of addresses. mimalloc can give it all back as its copy
-ends (`mi_option_destroy_on_exit`), but 3.3 does it safely only on the thread that loaded the
-library, and a host may unload from another; done elsewhere, it faults in mimalloc itself.
+Each copy of a library has a mimalloc of its own, which gives all its memory back as the copy is
+unloaded, on whatever thread (`mi_option_destroy_on_exit`): without it each life left the host 1 to
+8 MB, by how many huge pages it touched, and a reservation of a gigabyte of addresses, so that 200
+left 899 MB where they leave 3. It is asked for only in a destructor of the copy that a `dlclose`
+runs, and not at the end of the process, where the library's threads may still run, and the host's
+that called it may end or call it again, also after a stop. glibc runs the same destructors for both
+and says nowhere which it is, but in the stack: the destructor looks there for the nearest of
+`dlclose` and `exit`, and where it finds neither the memory stays. A handler of `atexit` that says
+the process ends would rest on running before the destructors, which one registered from a
+constructor, or from another destructor, does not. The mimalloc tried is 3.6.1, the one in
+`vendor/`; with 3.3 it faulted unless the thread that had loaded the library unloaded it, and a
+test of 50 lives, on every such order of threads, holds the next one.
 
 The other threads of the host that called the library keep the signal stack it gave them, since
 the system may still deliver a signal there; their other values are freed at the stop, and a copy

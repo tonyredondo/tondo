@@ -114,6 +114,7 @@ pub(crate) fn stop_runtime() {
     crate::recorder::give_back();
     crate::http::stop();
     join_threads();
+    crate::signals::joined();
     super::turn::starts_again();
     // The host's futures still listed for a turn, which have all ended.
     work::drop_host_ready();

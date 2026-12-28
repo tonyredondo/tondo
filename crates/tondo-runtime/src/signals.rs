@@ -490,8 +490,6 @@ pub(crate) fn watch() -> bool {
             }
             handle(signal, came);
         }
-        // Its memory stays: who sent the end may still be in its `unpark`.
-        TAKER.store(std::ptr::null_mut(), Ordering::SeqCst);
     });
     if watching.is_ok() {
         started.watches = true;
@@ -545,6 +543,15 @@ pub(crate) fn stop() {
     LISTENING.store(false, Ordering::SeqCst);
     ENDING.store(false, Ordering::SeqCst);
     HEARD.store(0, Ordering::SeqCst);
+}
+
+/// Once a library's end has joined the thread that takes the signals: lets go of what
+/// wakes it, which no handler has any more, as `stop` waited for them.
+pub(crate) fn joined() {
+    let taker = TAKER.swap(std::ptr::null_mut(), Ordering::SeqCst);
+    if !taker.is_null() {
+        drop(unsafe { Box::from_raw(taker) });
+    }
 }
 
 /// Whether a channel still takes the signal: those whose receivers the
