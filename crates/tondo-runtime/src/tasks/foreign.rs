@@ -362,7 +362,7 @@ static ASIDE: AtomicUsize = AtomicUsize::new(0);
 /// mark stays on from the monitor's mark to its call's return, both made
 /// under the queue's lock, which the caller holds to count with the rest.
 pub(super) fn standing_in() -> usize {
-    let callers = CALLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let callers = CALLERS.lock().unwrap_or_else(|e| e.into_inner());
     let in_c = callers.iter().filter(|state| state.replaced.load(Ordering::SeqCst)).count();
     in_c + ASIDE.load(Ordering::SeqCst)
 }
@@ -431,6 +431,8 @@ const ADD_AFTER: Duration = Duration::from_millis(100);
 pub(super) fn monitor() {
     let mut last: HashMap<usize, usize> = HashMap::new();
     let mut held: Vec<(u64, Instant)> = Vec::new();
+    // Its room is kept: every worker is in the list, and a look allocates nothing.
+    let mut callers: Vec<&'static InC> = Vec::new();
     loop {
         waits(Some(Instant::now() + MONITOR_PERIOD));
         if stopping() {
@@ -438,9 +440,9 @@ pub(super) fn monitor() {
         }
         super::stalls::here(super::stalls::Point::Look);
         MONITOR_LOOKS.store(MONITOR_LOOKS.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
-        let callers: Vec<&'static InC> = CALLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        callers.clone_from(&CALLERS.lock().unwrap_or_else(|e| e.into_inner()));
         let mut busy = false;
-        for state in callers {
+        for &state in &callers {
             let key = state as *const InC as usize;
             let calls = state.calls.load(Ordering::SeqCst);
             if state.depth.load(Ordering::SeqCst) == 0 || state.native.load(Ordering::SeqCst) {
@@ -484,7 +486,8 @@ pub(super) fn monitor() {
         let watched = watch_held(&mut held);
         if !busy && !told && watched != Watched::Looking {
             MONITOR_ASLEEP.store(true, Ordering::SeqCst);
-            let callers = CALLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            // Read again: a thread may have come to it since.
+            callers.clone_from(&CALLERS.lock().unwrap_or_else(|e| e.into_inner()));
             let rests = |state: &InC| {
                 !state.replaced.load(Ordering::SeqCst) && state.depth.load(Ordering::SeqCst) == 0
                     || state.native.load(Ordering::SeqCst)
