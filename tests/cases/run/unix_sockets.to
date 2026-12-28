@@ -33,6 +33,12 @@ fn main(): !(net.NetError | fs.FsError | http.HttpError) {
     stream.write("hello\n")?
     console.println("{stream.readLine()?} {stream.remoteAddress().path == path}")
     stream.close()?
+    // A socket of datagrams does not take the path of who listens there.
+    match net.bindUnix(path) {
+        ok(_) => console.println("unexpected")
+        err(error) => console.println("{error}")
+    }
+    net.connectUnix(path)?.close()?
     listener.close()
     console.println("removed {not fs.exists(path)}")
     match net.connectUnix(path) {
@@ -50,6 +56,12 @@ fn main(): !(net.NetError | fs.FsError | http.HttpError) {
         ok(_) => console.println("unexpected")
         err(error) => console.println("{error}")
     }
+    // Nor does a listener that of one.
+    match net.listenUnix("{base}.dgram") {
+        ok(_) => console.println("unexpected")
+        err(error) => console.println("{error}")
+    }
+    sender.sendTo("again".bytes(), net.unixAddress("{base}.dgram"))?
     inbox.close()
 
     // A file that is not a socket is in use.
@@ -72,10 +84,12 @@ fn main(): !(net.NetError | fs.FsError | http.HttpError) {
 
 // expect-stdout: true
 // expect-stdout: some(echo hello) true
+// expect-stdout: the address is in use by another socket
 // expect-stdout: removed true
 // expect-stdout: there is no Unix socket at `PATH`: does the program that listens on it run?
 // expect-stdout: ok(ping) from []
 // expect-stdout: invalid address: a Unix socket sends to a path: `net.unixAddress(path)`
+// expect-stdout: the address is in use by another socket
 // expect-stdout: the address is in use by another socket
 // expect-stdout: traces at some(/v0.4/traces)
 // expect-stdout: removed true

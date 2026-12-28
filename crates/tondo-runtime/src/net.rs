@@ -1179,18 +1179,26 @@ fn make_room(path: &str, kind: socket2::Type) -> Result<(), Failure> {
     if !metadata.file_type().is_socket() {
         return Err(failure(IN_USE, format!("`{path}` is a file that is not a socket")));
     }
-    let answers = match kind {
-        socket2::Type::DGRAM => {
-            std::os::unix::net::UnixDatagram::unbound().and_then(|socket| socket.connect(path)).is_ok()
+    let asking = socket2::Socket::new(socket2::Domain::UNIX, kind, None)?;
+    asking.set_nonblocking(true)?;
+    match asking.connect(&socket2::SockAddr::unix(path)?) {
+        Err(error) if error.kind() == ErrorKind::ConnectionRefused => crate::tasks::window(),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        // Somebody answers, or has as many waiting as it takes, or is of the other
+        // kind, or one of datagrams that hears only another.
+        Err(error)
+            if error.kind() != ErrorKind::WouldBlock
+                && !matches!(error.raw_os_error(), Some(libc::EPROTOTYPE | libc::EPERM)) =>
+        {
+            return Err(error.into());
         }
-        _ => std::os::unix::net::UnixStream::connect(path).is_ok(),
-    };
-    if answers {
-        return Err(failure(IN_USE, path));
+        _ => return Err(failure(IN_USE, path)),
     }
-    crate::tasks::window();
-    std::fs::remove_file(path)?;
-    Ok(())
+    match std::fs::remove_file(path) {
+        // Closed as this asked, whose file went with it.
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        removed => Ok(removed?),
+    }
 }
 
 /// Closes a listener or a socket, unless it was, and removes the file of a Unix
@@ -2091,5 +2099,34 @@ mod tests {
         drop(turn);
         assert!(!std::fs::exists(Turn::beside(path)).unwrap());
         assert!(Turn::take(path).is_some());
+    }
+
+    /// A listener with as many waiting as it takes is somebody, and says so at once.
+    /// macOS refuses there, as where nobody listens.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_listener_with_a_full_queue_keeps_its_path() {
+        let path = std::env::temp_dir().join(format!("tondo-full-{}", std::process::id()));
+        let path = path.to_str().unwrap().to_string();
+        let address = socket2::SockAddr::unix(&path).unwrap();
+        let stream = || socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+        let listener = stream();
+        listener.bind(&address).unwrap();
+        listener.listen(0).unwrap();
+        let mut waiting = Vec::new();
+        loop {
+            let client = stream();
+            client.set_nonblocking(true).unwrap();
+            if client.connect(&address).is_err() {
+                break;
+            }
+            waiting.push(client);
+        }
+        let (says, said) = mpsc::channel();
+        let asked = path.clone();
+        std::thread::spawn(move || says.send(make_room(&asked, socket2::Type::STREAM)));
+        let said = said.recv_timeout(Duration::from_secs(60)).expect("it waited for the listener");
+        assert_eq!(said.unwrap_err().code, IN_USE);
+        std::fs::remove_file(&path).unwrap();
     }
 }
