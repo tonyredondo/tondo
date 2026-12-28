@@ -1144,7 +1144,7 @@ impl<'a> Checker<'a> {
             }
         }
         let owner = self.index_type_name(ty);
-        self.index_fields(owner, updates.iter().map(|u| (&u.name, false)));
+        self.index_fields(owner, updates.iter().map(|u| (&u.name, u.shorthand())));
         let (values, _) = self.field_values(cx, ty, &fields, updates, shorthand, None);
         if self.types.c_layout(ty).is_some_and(|l| l.union) {
             // The fields of a union overlap: a copy, then the fields written.

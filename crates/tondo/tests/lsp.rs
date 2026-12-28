@@ -1691,6 +1691,55 @@ fn renames_a_name_of_the_root_in_other_modules() {
     editor.stop();
 }
 
+/// A name written alone in the fields of a `with`, of a record or of a
+/// context, is that of the field and of what it reads, as in a literal:
+/// renaming either one keeps the other.
+#[test]
+fn renames_a_name_written_alone_in_a_with() {
+    let text = "\
+const most: Int = 3
+
+type Step = { near: Int, most: Int, next: fn(Int): Int }
+
+context Tuning = { most: Int = 1 }
+
+fn next(n: Int): Int {
+    n + 1
+}
+
+fn main() {
+    let near = 2
+    let first = Step { near: 0, most: 0, next }
+    let step = first with { most, near, next }
+    with Tuning { most }
+    assert(step.next(step.near + step.most) == Tuning.most + near + 1)
+}
+";
+    let dir = project("lsp-with-alone", &[("main.to", text)]);
+    let mut editor = Editor::start();
+    let uri = editor.open(&dir.join("main.to"));
+    let mut rename = |line: u32, character: u32| {
+        let at = json!({ "line": line, "character": character });
+        let params = json!({ "textDocument": { "uri": uri }, "position": at, "newName": "after" });
+        let changed = editor.request("textDocument/rename", params);
+        let edits = changed["changes"][&uri].as_array().unwrap_or_else(|| panic!("{changed}"));
+        let mut found: Vec<(u64, &str)> = edits
+            .iter()
+            .map(|edit| (edit["range"]["start"]["line"].as_u64().unwrap(), edit["newText"].as_str().unwrap()))
+            .collect();
+        found.sort();
+        found.into_iter().map(|(line, text)| format!("{line} {text}")).collect::<Vec<_>>()
+    };
+    // The constant, the function and the local.
+    assert_eq!(rename(0, 6), ["0 after", "13 most: after", "14 most: after"]);
+    assert_eq!(rename(6, 3), ["6 after", "12 next: after", "13 next: after"]);
+    assert_eq!(rename(11, 8), ["11 after", "13 near: after", "15 after"]);
+    // The fields of each.
+    assert_eq!(rename(2, 25), ["2 after", "12 after", "13 after: most", "15 after"]);
+    assert_eq!(rename(4, 19), ["4 after", "14 after: most", "15 after"]);
+    editor.stop();
+}
+
 const SHAPES: &str = "pub enum Shape {
     Dot
     Circle(Float)
