@@ -297,13 +297,16 @@ impl<'a> Checker<'a> {
             "Min" | "Max" if !number => Some(format!(
                 "`@validate.{rule}` bounds a number, not {shown}: count a text or a collection with `@validate.Length(min: ..., max: ...)`"
             )),
-            "Min" | "Max" if integer => match argument("value", 0).map(|a| self.sources.slice(a.value.span)) {
-                Some(bound) if bound.contains(['.', 'e', 'E']) => Some(format!(
-                    "the bound of {shown} is an integer, and `{bound}` is not: write `@validate.{rule}({})`",
-                    bound.split(['.', 'e', 'E']).next().unwrap_or("0")
-                )),
-                _ => None,
-            },
+            "Min" | "Max" if integer => argument("value", 0).and_then(|argument| {
+                let fraction = crate::derive::written(&argument.value).is_some_and(|number| number.integer.is_none());
+                let bound = self.sources.slice(argument.value.span);
+                fraction.then(|| {
+                    format!(
+                        "the bound of {shown} is an integer, and `{bound}` is not: write `@validate.{rule}({})`",
+                        bound.split(['.', 'e', 'E']).next().unwrap_or("0")
+                    )
+                })
+            }),
             "Matches" | "Email" if !text => Some(format!("`@validate.{rule}` checks a `String`, not {shown}")),
             "Matches" => match argument("pattern", 0).map(|a| &a.value.kind) {
                 Some(ast::ExprKind::Str(segments)) => {

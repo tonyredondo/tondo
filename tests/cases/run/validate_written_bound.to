@@ -1,0 +1,39 @@
+// A bound is the number it is however it is written: in another base, between
+// parentheses or with its digits in groups, of a `Float` and of an integer.
+
+import std.console
+import std.json
+import std.validate
+
+pub type Bounded = {
+    @validate.Max(0x1E)
+    hex: Int
+    @validate.Max(0x1E)
+    float: Float
+    @validate.Min(-(3))
+    @validate.Max((3))
+    within: Float
+    @validate.Max(1_000)
+    grouped: Float32
+}
+
+fn main() {
+    for text in [
+        r"""{"hex": 30, "float": 30, "within": -3, "grouped": 1000}""",
+        r"""{"hex": 31, "float": 30.5, "within": 3.5, "grouped": 1000.5}""",
+        r"""{"hex": 0, "float": 0, "within": -3.5, "grouped": 0}""",
+    ] {
+        let read: Bounded ! json.JsonError = json.decode(text)
+        match read {
+            ok(_) => console.println("read")
+            err(error) => for violation in error.violations { console.println("{violation}") }
+        }
+    }
+}
+
+// expect-stdout: read
+// expect-stdout: hex: must be at most 30
+// expect-stdout: float: must be at most 30.0
+// expect-stdout: within: must be at most 3.0
+// expect-stdout: grouped: must be at most 1000.0
+// expect-stdout: within: must be at least -3.0

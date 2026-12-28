@@ -272,8 +272,8 @@ fn optional(ty: &ast::TypeExpr) -> Option<&ast::TypeExpr> {
 
 /// A number written as a literal: its value without the sign, if it is an
 /// integer.
-struct Written {
-    integer: Option<u128>,
+pub(crate) struct Written {
+    pub integer: Option<u128>,
     negative: bool,
 }
 
@@ -285,7 +285,7 @@ impl Written {
 }
 
 /// The number that `value` is, unless it is a constant or any other code.
-fn written(value: &ast::Expr) -> Option<Written> {
+pub(crate) fn written(value: &ast::Expr) -> Option<Written> {
     let (literal, negative) = match &value.kind {
         ast::ExprKind::Unary(ast::UnaryOp::Neg, inner) => (inner.as_ref(), true),
         _ => (value, false),
@@ -1298,12 +1298,12 @@ impl Generator<'_> {
                     }
                     "Min" | "Max" if integer || float || !(text || counted || inner == "Bool") => {
                         let Some(argument) = argument("value", 0) else { continue };
-                        let bound = source(argument);
-                        if integer && bound.contains(['.', 'e', 'E']) {
+                        let number = written(&argument.value);
+                        if integer && number.as_ref().is_some_and(|number| number.integer.is_none()) {
                             continue;
                         }
-                        let whole = float && written(&argument.value).is_some_and(|w| w.integer.is_some());
-                        let bound = if whole { format!("{bound}.0") } else { bound };
+                        let whole = number.filter(|_| float).and_then(|number| number.whole());
+                        let bound = whole.unwrap_or_else(|| source(argument));
                         let which = if name.name == "Min" { "atLeast" } else { "atMost" };
                         format!("__rules.{which}({path}, {value}, {bound})")
                     }
