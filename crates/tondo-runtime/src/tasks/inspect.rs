@@ -26,6 +26,8 @@ pub(crate) struct Shot {
     /// Where it took each `std.sync` lock it holds.
     pub locks: Vec<String>,
     pub cancelled: bool,
+    /// Whether it runs a cleanup, or is part of one.
+    pub cleans: bool,
     /// The request it works for.
     pub request: Option<String>,
     /// Whether it does not run while whoever took this holds the others
@@ -424,6 +426,7 @@ fn snapshot_once(here: Option<Vec<usize>>, kept: Others, comes: &mut bool) -> (V
                 spawned: shown.origin.map(|o| o.frames().to_vec()).unwrap_or_default(),
                 locks,
                 cancelled: shown.cancelled.load(Ordering::Relaxed),
+                cleans: cancel::in_cleanup(Some(shown)),
                 request: crate::diagnostics::flight_text(shown.flight),
                 still,
                 wait: None,

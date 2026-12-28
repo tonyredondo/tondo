@@ -658,6 +658,7 @@ pub unsafe extern "C" fn tondo_rt_join_detach(join: *mut JoinObject) {
 ///    of these: nothing is left, nor to come, that this end owes a cleanup.
 /// 4. And a task lets go of what it gives before it is done (`complete`).
 pub(super) fn end_detached() {
+    ending::WAITS_FOR_THE_REST.store(true, Ordering::SeqCst);
     let mut round = ending::begins();
     ending::frees_from_c(&tasks());
     loop {

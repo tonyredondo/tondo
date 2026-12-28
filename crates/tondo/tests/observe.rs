@@ -3878,6 +3878,204 @@ fn a_recording_that_waits_for_its_disk_takes_no_time_from_the_cleanups() {
     });
 }
 
+const LEFT: &str = r#"import std.console
+import std.env
+import std.time
+
+fn computes() {
+    defer console.println("not here")
+    var turns = 0
+    for turns >= 0 {
+        turns = (turns + 1) % 1_000_003
+    }
+}
+
+fn main() {
+    defer console.println("main cleaned")
+    let how = env.args()[0]
+    if how == "computes" {
+        spawn detached computes()
+    }
+    time.sleep(time.milliseconds(100))
+    if how == "cleans" {
+        defer {
+            time.sleep(time.hours(1))
+        }
+        panic("the first")
+    }
+    if env.args().length() > 1 {
+        console.println("ready")
+        // The task that computes leaves no moment for it to go by itself.
+        _ = console.flush()
+    } else {
+        console.eprintln("ready")
+    }
+    time.sleep(time.minutes(1))
+}
+"#;
+
+/// A directory of its own with `LEFT` built in it, as `left`.
+fn left_in(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("left.to"), LEFT).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "left.to", "--output", "left"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    dir
+}
+
+/// A program ends though its errors go to a pipe that is full and that nobody
+/// reads: who was left, where the dump is, that one is cut, and a dump that goes
+/// there itself, as `TONDO_DUMP=stderr` asks, wait for that reader only so long.
+#[test]
+fn a_program_ends_though_nobody_takes_what_its_end_says() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = left_in("end-unheard");
+    let ends = |name: &str, how: &str, to_log: bool, quits: bool| {
+        let kept = dir.join(name);
+        let dumped = |what: &str| {
+            let entries = std::fs::read_dir(&kept).into_iter().flatten().flatten();
+            entries.map(|entry| entry.path()).find(|path| path.to_string_lossy().contains(what))
+        };
+        let (reader, writer) = std::io::pipe().unwrap();
+        let pipe = std::os::fd::AsRawFd::as_raw_fd(&writer);
+        let flags = unsafe { libc::fcntl(pipe, libc::F_GETFL) };
+        let waits = |flags: i32| assert_eq!(unsafe { libc::fcntl(pipe, libc::F_SETFL, flags) }, 0);
+        waits(flags | libc::O_NONBLOCK);
+        for size in [4096, 1] {
+            while (&writer).write(&vec![b'.'; size]).is_ok() {}
+        }
+        waits(flags);
+        let mut program = common::command(dir.join("left"));
+        program.args([how, "quiet"]).stdout(Stdio::piped()).stderr(writer);
+        let mut child = program.env("TONDO_DUMP", if to_log { "stderr".into() } else { kept.clone() }).spawn().unwrap();
+        drop(program);
+        let mut said = String::new();
+        BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut said).unwrap();
+        assert_eq!(said, "ready\n", "{name}");
+        let signals = |signal| unsafe { libc::kill(child.id() as i32, signal) };
+        if quits {
+            signals(libc::SIGQUIT);
+            common::until("the dump that `kill -QUIT` asked for", || dumped("-quit-1."));
+        }
+        signals(libc::SIGTERM);
+        let ended = common::ended(child, "a program whose errors nobody takes");
+        assert_eq!(ended.status.code(), Some(128 + libc::SIGTERM), "{name}: {:?}", ended.status);
+        assert_eq!(dumped("-cleanups.").is_some(), !to_log && !quits, "{name}");
+        drop(reader);
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| ends("file", "computes", false, false));
+        scope.spawn(|| ends("log", "computes", true, false));
+        scope.spawn(|| ends("quit", "in time", false, true));
+    });
+}
+
+/// A program that ends says once the time of its cleanups runs out how many
+/// tasks had not ended, and where one was (language 11.11): in a cleanup, or on
+/// its way to one. Where `TONDO_DUMP` says it leaves a dump that says it too,
+/// and none in the cache. One whose cleanups end in time says and leaves
+/// nothing.
+#[test]
+fn a_program_says_who_was_left_as_the_time_of_the_cleanups_ran_out() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = left_in("cleanups-over");
+    let ends = |how: &str, asked: bool, status: i32| {
+        let kept = dir.join(format!("{how}-{asked}"));
+        let mut program = common::command(dir.join("left"));
+        program.arg(how).stdout(Stdio::piped()).stderr(Stdio::piped());
+        match asked {
+            true => program.env("TONDO_DUMP", &kept),
+            false => program.env_remove("TONDO_DUMP").env("XDG_CACHE_HOME", &kept).env("HOME", &kept),
+        };
+        let mut child = program.spawn().unwrap();
+        let mut said = String::new();
+        let mut errors = BufReader::new(child.stderr.take().unwrap());
+        if status > 128 {
+            while !said.contains("ready") {
+                assert!(errors.read_line(&mut said).unwrap() > 0, "{how}: {said}");
+            }
+            unsafe { libc::kill(child.id() as i32, status - 128) };
+        }
+        errors.read_to_string(&mut said).unwrap();
+        let ended = common::ended(child, "a program whose cleanups have no more time");
+        assert_eq!(ended.status.code(), Some(status), "{how}: {said}");
+        let line = said.lines().find(|line| line.contains("ran out of time")).map(str::to_string);
+        let mut dumps = Vec::new();
+        let mut within = vec![kept];
+        while let Some(at) = within.pop() {
+            for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
+                let path = entry.path();
+                match path.is_dir() {
+                    true => within.push(path),
+                    false if path.to_string_lossy().contains("-cleanups.") => dumps.push(path),
+                    false => {}
+                }
+            }
+        }
+        (line, dumps, String::from_utf8_lossy(&ended.stdout).into_owned(), said)
+    };
+    // With nobody to read it the line goes nowhere, and the status is the same.
+    let unread = |asked: bool| {
+        let mut program = common::command(dir.join("left"));
+        program.arg("computes").env("TONDO_DUMP", if asked { dir.join("unread") } else { "off".into() });
+        let mut child = program.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut said = String::new();
+        BufReader::new(child.stderr.take().unwrap()).read_line(&mut said).unwrap();
+        assert_eq!(said, "ready\n");
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        let ended = common::ended(child, "a program whose errors nobody reads");
+        assert_eq!(ended.status.code(), Some(128 + libc::SIGTERM), "{:?}", ended.status);
+    };
+    std::thread::scope(|scope| {
+        for asked in [true, false] {
+            scope.spawn(move || unread(asked));
+            let cut = move |how: &str, status: i32, wanted: &str| {
+                let (line, dumps, _, said) = ends(how, asked, status);
+                let line = line.unwrap_or_else(|| panic!("{how}: {said}"));
+                assert!(line.starts_with(wanted), "{how}: {said}");
+                assert_eq!(dumps.len(), usize::from(asked), "{how}: {said}");
+                for dump in dumps {
+                    let read = common::command(env!("CARGO_BIN_EXE_tondo")).args(["dump", "read"]).arg(dump).output();
+                    let read = String::from_utf8_lossy(&read.unwrap().stdout).into_owned();
+                    assert!(read.contains(&line), "{how}: {read}");
+                    assert!(read.contains("dumped as the time of its cleanups ran out"), "{how}: {read}");
+                }
+            };
+            scope.spawn(move || {
+                cut(
+                    "cleans",
+                    101,
+                    "tondo: the cleanups ran out of time with 1 task not ended: the main task was in one at \
+                     left.to:22:13; a `within` around what needs longer gives it that time",
+                )
+            });
+            scope.spawn(move || {
+                cut(
+                    "computes",
+                    128 + libc::SIGTERM,
+                    "tondo: the cleanups ran out of time with 1 task not ended: task 2 had not come to its own, and \
+                     ran at left.to:",
+                )
+            });
+            scope.spawn(move || {
+                let (line, dumps, printed, said) = ends("in time", asked, 128 + libc::SIGTERM);
+                assert!(line.is_none() && dumps.is_empty() && said == "ready\n", "{said}");
+                assert_eq!(printed, "main cleaned\n");
+            });
+        }
+    });
+}
+
 const PAUSED: &str = r#"import std.time
 
 fn main() {
@@ -11625,7 +11823,10 @@ fn a_signal_more_ends_a_run_whose_recording_waits() {
                 let mut said = String::new();
                 says.read_to_string(&mut said).unwrap();
                 let cut = "tondo: the run ended before its recording was written, and a replay of it ends sooner\n";
-                assert_eq!(said, cut, "{name}");
+                let rest = said.strip_prefix(cut).unwrap_or_else(|| panic!("{name}: {said}"));
+                // Where the time of the cleanups ended it, the run says who was left.
+                let left = rest.starts_with("tondo: the cleanups ran out of time with 1 task not ended: ");
+                assert!(rest.is_empty() || (left && rest.lines().count() == 1), "{name}: {said}");
             });
         }
     });

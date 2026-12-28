@@ -354,6 +354,8 @@ whole, also while it waits for a task it cancelled, as in
 then has five seconds more. A job that a cleanup starts then has that
 cleanup's time, whatever its own `within`s say: put the `within` around the
 wait for it. A second signal ends the program at once.
+If the time runs out, a line on stderr says how many tasks had not ended and
+where one was: `the cleanups ran out of time with 2 tasks not ended`.
 
 What starts while a program cleans up, once `main` returned or after a panic
 or a signal, works as any other task: a cleanup can make a request, or

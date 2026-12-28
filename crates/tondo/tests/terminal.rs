@@ -37,6 +37,7 @@ fn main(): Unit ! (cli.TerminalError | fs.FsError | io.IoError) {
         "interrupted" => interrupted()
         "behind" => behind()
         "back" => back()?
+        "computes" => computes()?
         "live" => living()
         "search" => {
             let drinks = ["tea", "coffee", "water", "cocoa"]
@@ -321,6 +322,16 @@ fn lost(): Unit ! (cli.TerminalError | fs.FsError) {
     console.eprintln("written {console.flush().isOk()}")
 }
 
+fn computes(): !cli.TerminalError {
+    let terminal = cli.Terminal(screen: true)?
+    console.println("computing")
+    var turns = 0
+    for turns >= 0 {
+        turns = (turns + 1) % 1_000_003
+    }
+    terminal.release()
+}
+
 fn living() {
     let bar = cli.progress("Building", total: 2)
     console.println("above the bar")
@@ -596,6 +607,20 @@ fn a_panic_shows_on_the_main_screen() {
     terminal.expect("\x1b[?1049l");
     terminal.expect("panic[P0008]: explicit-panic: pressed p");
     assert_ne!(terminal.status(), 0);
+    assert_eq!(terminal.mode(), (true, true));
+}
+
+/// What a program says of who was left as the time of its cleanups ran out is said
+/// once the screen that one of them held is given back, which would take it along.
+#[test]
+fn who_was_left_shows_on_the_main_screen() {
+    let mut terminal = Terminal::start("computes", false);
+    terminal.expect("\x1b[?1049hcomputing\n");
+    unsafe { libc::kill(terminal.child.id() as i32, libc::SIGTERM) };
+    terminal.expect(
+        "\x1b[?1049ltondo: the cleanups ran out of time with 1 task not ended: the main task had not come to its own",
+    );
+    assert_eq!(terminal.status(), 128 + libc::SIGTERM);
     assert_eq!(terminal.mode(), (true, true));
 }
 

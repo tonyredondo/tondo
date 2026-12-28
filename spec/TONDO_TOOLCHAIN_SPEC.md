@@ -1069,9 +1069,12 @@ los que quepan en ese espacio, separados por comas. Lo que pasa de un umbral vue
 como mucho una vez por minuto. Sin `TONDO_DUMP`, `kill -QUIT` escribe en stderr dónde está cada tarea y el programa
 termina por esa señal: un programa que parece parado lo dice sin haber preparado nada. Con `TONDO_DUMP`, `kill -QUIT` pide un volcado sin
 herramientas ni socket y el programa sigue, salvo que `process.signals` tome esa
-señal. Estos volcados, de un programa que sigue, van comprimidos en
-`.dump.json.gz`; el de un fallo no, porque allí corre lo menos posible. Todas las
-herramientas leen los dos.
+señal. Un programa que termina con el tiempo de sus cleanups agotado (11.11 del
+lenguaje) deja también uno, solo donde dice `TONDO_DUMP`, en
+`<programa>-<pid>-cleanups.dump.json.gz`: su mensaje es la línea que escribe en
+stderr. Estos volcados, que el proceso espera al terminar hasta 10 segundos, van
+comprimidos en `.dump.json.gz`; el de un fallo no, porque allí corre lo menos
+posible. Todas las herramientas leen los dos.
 
 `heap` da la memoria viva también por tipo. Son muestras: `TONDO_HEAP_RATE=4096`, los
 bytes entre dos, la acerca a la cuenta exacta. Una cuenta exacta en un build sin

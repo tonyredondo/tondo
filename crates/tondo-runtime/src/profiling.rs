@@ -825,6 +825,7 @@ mod tests {
             spawned: vec![0x20],
             locks: Vec::new(),
             cancelled: false,
+            cleans: false,
             request: None,
             still: true,
             wait: None,

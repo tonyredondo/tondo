@@ -33,7 +33,8 @@ static WRITING: std::sync::Mutex<Writings> =
     std::sync::Mutex::new(Writings { now: Vec::new(), waited: false, ended: false });
 
 struct Writings {
-    /// The thread each started on (`tasks::this_thread`), and whether it is of a
+    /// The thread each started on (`tasks::this_thread`), or 0 for one that is
+    /// on a thread of its own (`Writing::elsewhere`), and whether it is of a
     /// task, which gives none once the program's time is over.
     now: Vec<(usize, bool)>,
     /// Whether the end waits for them: `finished` is registered.
@@ -55,20 +56,25 @@ pub(crate) struct Writing(usize);
 impl Writing {
     /// None once the program ends.
     pub(crate) fn start() -> Option<Writing> {
-        Writing::by(false)
+        Writing::on(crate::tasks::this_thread(), false)
     }
 
     /// `start`, for the answer that a task of the program gives.
     pub(crate) fn of_a_task() -> Option<Writing> {
-        Writing::by(true)
+        Writing::on(crate::tasks::this_thread(), true)
     }
 
-    fn by(task: bool) -> Option<Writing> {
+    /// `start`, for a thread that this one starts to write it: the end waits for
+    /// it also where this one ends the program.
+    fn elsewhere() -> Option<Writing> {
+        Writing::on(0, false)
+    }
+
+    fn on(thread: usize, task: bool) -> Option<Writing> {
         let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         if writing.ended {
             return None;
         }
-        let thread = crate::tasks::this_thread();
         writing.now.push((thread, task));
         let waited = std::mem::replace(&mut writing.waited, true);
         drop(writing);
@@ -135,7 +141,12 @@ extern "C" fn finished(_: *mut u8) {
     if others(&writing) {
         crate::tasks::stalls::note_now("end-waits");
     }
-    let _ = WRITTEN.wait_timeout_while(writing, FINISHING, |writing| others(writing));
+    let waited = WRITTEN.wait_timeout_while(writing, FINISHING, |writing| others(writing));
+    if waited.is_ok_and(|(_, waited)| waited.timed_out()) {
+        let bound = FINISHING.as_secs();
+        let cut = format!("tondo runtime: a dump, or an answer to a tool, had not ended after {bound} s, and is cut\n");
+        crate::console::tell_in_time(cut);
+    }
 }
 
 /// Whether a dump holds values: not with `TONDO_DUMP_VALUES=off`. A value
@@ -770,6 +781,15 @@ pub(super) const KEPT_DUMPS: usize = 20;
 const INSTEAD: &str = "give TONDO_DUMP `stderr`, which writes it into the logs, a directory the program can write, \
                        as a volume of its container, or `off`";
 
+/// The directory `TONDO_DUMP` names, made when it is missing, as the cache is,
+/// as only its user reads.
+fn made(dir: std::ffi::OsString) -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = PathBuf::from(dir);
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
+    dir
+}
+
 /// Where a crash leaves its dump: where `TONDO_DUMP` says, or, unless it is
 /// `off`, in the user's cache of Tondo, which only the user can read, as a
 /// dump holds the program's values; and whether it is that cache. Or why
@@ -777,10 +797,7 @@ const INSTEAD: &str = "give TONDO_DUMP `stderr`, which writes it into the logs, 
 fn crash_dir() -> Result<Option<(PathBuf, bool)>, String> {
     use std::os::unix::fs::DirBuilderExt;
     if let Some(dir) = asked_dump().filter(|_| !to_log()) {
-        // Made when it is missing, as the cache is, as only its user reads.
-        let dir = PathBuf::from(dir);
-        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
-        return Ok(Some((dir, false)));
+        return Ok(Some((made(dir), false)));
     }
     if config().dump.is_some() {
         return Ok(None);
@@ -1188,22 +1205,47 @@ pub(crate) fn tasks_to_stderr() {
 /// `kill -QUIT`, with `TONDO_DUMP`: a dump of the program, which goes on.
 pub(crate) fn dump_on_signal() {
     static NUMBER: AtomicU64 = AtomicU64::new(0);
+    if asked_dump().is_some() {
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
+        dump_apart(format!("quit-{number}"), "signal", "SIGQUIT".into());
+    }
+}
+
+/// The time of the cleanups ran out, and the program ends once it has said who
+/// is `left`: a dump of it as it was then, with `TONDO_DUMP`. One in the cache
+/// would come of each Ctrl-C of a program whose cleanup is stuck.
+pub(crate) fn dump_of_cleanups(left: String) {
+    dump_apart("cleanups".into(), "cleanups", left);
+}
+
+/// Dumps the program where `TONDO_DUMP` says, on a thread of its own, which the
+/// end of the process waits for (`finished`).
+fn dump_apart(name: String, reason: &'static str, message: String) {
     let Some(dir) = asked_dump() else { return };
-    let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
-    // Counted from the signal on, before its thread starts.
-    let Some(writing) = Writing::start() else { return };
+    // Counted from here on, before its thread starts.
+    let Some(writing) = Writing::elsewhere() else { return };
     let _ = crate::tasks::try_spawn_thread(Some(DUMPING_STACK), move || {
         let _writing = writing;
         serve_here();
         let program = std::env::current_exe().ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
         let program = program.unwrap_or_else(|| "tondo".into());
-        let path = PathBuf::from(dir).join(format!("{program}-{}-quit-{number}.dump.json.gz", std::process::id()));
-        let text = dump("signal", "SIGQUIT", None, Some(std::time::Duration::from_millis(100)));
+        let name = format!("{program}-{}-{name}.dump.json.gz", std::process::id());
+        let text = dump(reason, &message, None, Some(std::time::Duration::from_millis(100)));
         if to_log() {
-            logged(&text);
-        } else if write_whole(&path, &compressed(&text)).is_ok() {
-            let _ = std::io::stderr().write_all(announced(&path).as_bytes());
-            dumped(&path);
+            return crate::console::tell_if_read(for_a_log(&text).as_bytes());
+        }
+        let path = made(dir).join(name);
+        match write_whole(&path, &compressed(&text)) {
+            Ok(()) => {
+                crate::console::tell_in_time(announced(&path));
+                dumped(&path);
+            }
+            Err(e) => {
+                crate::console::tell_in_time(format!(
+                    "tondo runtime: cannot write a dump to {}: {e}\n",
+                    path.display()
+                ));
+            }
         }
     });
 }

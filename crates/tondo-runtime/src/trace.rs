@@ -980,8 +980,18 @@ fn write_origins(out: &mut dyn Write, mut origin: Option<&Origin>) {
 /// Where the program's own code is in the running task's stack: the first
 /// frame outside the standard library, which a panic inside it points at.
 pub(crate) fn caller() -> Option<String> {
-    let frame = here().flat_map(frames).find(|frame| !frame.file.starts_with("<std>/"))?;
-    Some(format!("{}:{}:{}", frame.file, frame.line, frame.column))
+    place(here().flat_map(frames))
+}
+
+/// `caller`, in the stack of a task found where it was.
+pub(crate) fn place_of(stack: &[usize]) -> Option<String> {
+    place(found(stack))
+}
+
+fn place(mut frames: impl Iterator<Item = Frame>) -> Option<String> {
+    let Frame { file, line, column, .. } = frames.find(|frame| !frame.file.starts_with("<std>/"))?;
+    let column = if column > 0 { format!(":{column}") } else { String::new() };
+    Some(format!("{file}:{line}{column}"))
 }
 
 /// The trace of the running task from here, and where it was started, as

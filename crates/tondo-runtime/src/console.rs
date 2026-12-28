@@ -651,6 +651,27 @@ pub(crate) fn tell_at_crash(text: &[u8]) {
     super::trace::write_all(libc::STDERR_FILENO, text);
 }
 
+/// `tell_at_crash`, for a program that goes on or ends with a status of its own:
+/// not to a reader that is gone, whose `SIGPIPE` would end it with another.
+pub(crate) fn tell_if_read(text: &[u8]) {
+    if polled(libc::STDERR_FILENO) & (libc::POLLERR | libc::POLLHUP) == 0 {
+        tell_at_crash(text);
+    }
+}
+
+/// `tell_if_read`, for a thread that the end of the program waits for, or that
+/// ends it: a reader that is there and takes nothing has only so long.
+pub(crate) fn tell_in_time(text: String) {
+    super::tasks::while_it_goes(|| 0, move || tell_if_read(text.as_bytes()));
+}
+
+/// What `poll` says of writing to `fd`: 0 where a write would wait for a reader.
+pub(crate) fn polled(fd: i32) -> i16 {
+    let mut asked = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+    unsafe { libc::poll(&mut asked, 1, 0) };
+    asked.revents
+}
+
 /// Delivers what the program wrote as its last worker stops, which goes on:
 /// what the output takes without waiting for its reader goes at once, and a
 /// thread of the runtime, one at a time, waits with the rest. It delivers again

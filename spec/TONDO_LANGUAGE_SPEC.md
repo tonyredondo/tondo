@@ -4216,7 +4216,9 @@ quede de las limpiezas tiene otros cinco segundos. Si hay varios, cuenta el
 que acabe más tarde. Una limpieza que entra en un `within` tras otro no tiene
 límite. Las tareas que empiezan cuando las demás ya se han cancelado siguen la
 regla de cuando termina `main`, y no dan más tiempo: tienen el de la limpieza
-que las espera. Lo mismo vale al terminar por `SIGINT` o `SIGTERM` (20.10).
+que las espera. Si al agotarse el tiempo queda alguna tarea sin acabar, el
+runtime escribe en stderr cuántas son y dónde está una de ellas; el código de
+salida no cambia. Lo mismo vale al terminar por `SIGINT` o `SIGTERM` (20.10).
 
 ### 11.12 Grupos de tareas
 

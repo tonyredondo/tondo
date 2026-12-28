@@ -4250,7 +4250,10 @@ pub fn blocked_in(name: &str, as_json: bool) -> Result<(), String> {
 fn why_text(found: &Value) -> String {
     let mut out = String::new();
     // A program that went on has nothing to say of why it was dumped.
-    if !matches!(found["reason"].as_str().unwrap_or_default(), "request" | "schedule" | "signal" | "logpoint" | "") {
+    if !matches!(
+        found["reason"].as_str().unwrap_or_default(),
+        "request" | "schedule" | "signal" | "cleanups" | "logpoint" | ""
+    ) {
         out.push_str(&format!("it stopped at a {}\n", found["reason"].as_str().unwrap_or_default()));
         for line in found["message"].as_str().unwrap_or_default().lines() {
             out.push_str(&format!("  {line}\n"));
@@ -4567,6 +4570,7 @@ fn summary(dump: &Value) -> String {
         "request" => "on request".to_string(),
         "schedule" => "on schedule".to_string(),
         "signal" => "on a signal".to_string(),
+        "cleanups" => "as the time of its cleanups ran out".to_string(),
         reason => format!("at a {reason}"),
     };
     let mut out = format!("{} (pid {}), dumped {reason}, after {uptime}\n", program_name(info), info["pid"]);

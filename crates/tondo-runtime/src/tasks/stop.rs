@@ -312,7 +312,7 @@ pub(crate) fn out_of_tondo<R>(work: impl FnOnce() -> R) -> R {
 }
 
 /// What becomes of the tasks there are as the program leaves (`leave`).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 pub(crate) enum Leaves {
     /// They stay where they are, with no cleanup, as `process.exit`, a deadlock and
     /// a worker of `tondo test` leave them: what their files have pending is written,
@@ -322,8 +322,8 @@ pub(crate) enum Leaves {
     /// is to be trusted, as where the scheduler broke a rule.
     Ended,
     /// Their time is over: none goes on (but for `goes_on_if_late`), and the output is
-    /// delivered only while somebody takes it.
-    Cut,
+    /// delivered only while somebody takes it. With who was left, to be said after it.
+    Cut(Option<String>),
 }
 
 /// Every end of the program by itself that runs what is registered for the
@@ -333,7 +333,7 @@ pub(crate) enum Leaves {
 /// to stop: a reader, a disk, a dump being written, the tools' lock.
 pub(crate) fn leave(status: i32, tasks: Leaves) -> ! {
     pause_here(crate::trace::frame_pointer());
-    if tasks == Leaves::Cut {
+    if let Leaves::Cut(left) = &tasks {
         stop_for_good();
         // On a thread of its own, as what the live region last showed may wait
         // for a reader too; the terminal itself is given back in any case.
@@ -342,6 +342,10 @@ pub(crate) fn leave(status: i32, tasks: Leaves) -> ! {
             crate::console::flush_by_parts();
         });
         crate::terminal::give_back();
+        // Its dump is written while this goes on, so it may count no child.
+        if let Some(left) = left {
+            super::ending::tells(left.clone());
+        }
     } else {
         crate::terminal::give_back();
         flush_stdout();

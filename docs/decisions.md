@@ -15576,6 +15576,35 @@ What was left out before the other tasks were cancelled, by a debugger or by a
 write, is not added to their second, which begins there. It was, for a
 debugger.
 
+The end was silent when it cut a cleanup, which looked like one that ran.
+Decision 560: once the time is over the program says on stderr how many tasks had
+not ended, and where one was. The exit status does not change.
+
+- The task is the first that waits for none of the others, and of those one in a
+  cleanup if it can: a `main` that waits for its job says less than the job does.
+  Its place is that of its frames, read as `kill -QUIT` reads them, with no code
+  of the program run. A `defer` of one call that a panic runs has no frame of its
+  own, so there it is the panic's, as in the report. For one in a cleanup the
+  line names the `within` that gives it longer, and for one that computes,
+  `tasks.checkpoint()`.
+- The look has one second at most, as the program has to end. If the place does
+  not come by then the line has the number alone. With nobody to read stderr it is
+  not written: `SIGPIPE` would end the program with another status.
+- The line comes after the output that was left and once the terminal is given
+  back, as the alternate screen would take it along (`leave`). The look comes
+  before the tasks are stopped. The dump is written after, as the children are
+  ended, so its count of processes may have none of them.
+- Nobody may take what stderr is given. The end waits one second at most for the
+  line, for where the dump is and for the notice of a dump cut, each written on a
+  thread of its own; a dump that goes to stderr itself has the 10 s.
+- With `TONDO_DUMP` a dump of that moment is left too, with the line as its
+  message: a panic's own was written before any cleanup, and a signal leaves none.
+  By default there is none, in the cache: each Ctrl-C of a program with a stuck
+  cleanup would leave one, and take longer. The end waits for it as for any dump
+  being written, 10 s at most, and now says so if it cuts one.
+- A replay ends where its run did and does not say the line: the thread that says
+  it is no part of the recording.
+
 With no thread to be had for the clock, the cleanups of the task that
 panicked run without one, and the end of the program asks again, as it did.
 

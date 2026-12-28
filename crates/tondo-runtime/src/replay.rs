@@ -857,7 +857,7 @@ fn log_at_the_end() -> Option<std::sync::MutexGuard<'static, Log>> {
     const SAID: &[u8] = b"tondo: the run ended before its recording was written, and a replay of it ends sooner\n";
     // Not to a reader that takes nothing, nor to one that is gone, whose
     // `SIGPIPE` would end the program; and a file may be on the same disk.
-    if polled(2) == libc::POLLOUT {
+    if crate::console::polled(2) == libc::POLLOUT {
         let says = crate::tasks::try_spawn_thread(Some(64 * 1024), || {
             unsafe { libc::write(2, SAID.as_ptr().cast(), SAID.len()) };
         });
@@ -869,17 +869,10 @@ fn log_at_the_end() -> Option<std::sync::MutexGuard<'static, Log>> {
     None
 }
 
-/// What `poll` says of writing to `fd`: 0 where a write would wait for a reader.
-fn polled(fd: i32) -> i16 {
-    let mut asked = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
-    unsafe { libc::poll(&mut asked, 1, 0) };
-    asked.revents
-}
-
 /// Whether one of `GOING` waits for no reader: its output takes more, or fails
 /// at once.
 fn print_goes() -> bool {
-    (0..2).any(|at| GOING[at].load(Ordering::SeqCst) > 0 && polled(at as i32 + 1) != 0)
+    (0..2).any(|at| GOING[at].load(Ordering::SeqCst) > 0 && crate::console::polled(at as i32 + 1) != 0)
 }
 
 impl Log {

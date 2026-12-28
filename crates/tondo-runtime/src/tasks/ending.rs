@@ -52,6 +52,9 @@ pub(super) const NEVER: u8 = 0x40;
 /// cleanups enter gives the end no time.
 pub(super) const NO_TIME: u8 = 0x80;
 
+/// The main task ran its own cleanups, and waits for the other tasks to end.
+pub(super) static WAITS_FOR_THE_REST: AtomicBool = AtomicBool::new(false);
+
 /// Every task ran its cleanups. What is left is the end of any program, which
 /// waits for whoever reads its output, and which nothing cuts.
 static CLEANED: AtomicBool = AtomicBool::new(false);
@@ -370,21 +373,68 @@ fn watch(status: i32, own: Option<&'static graces::Word>, from: Instant) {
 /// Ends the program from a thread that is not its own, whose cleanups go on: a
 /// recording says that it ended here.
 fn cut_short(status: i32) -> ! {
+    // Before the recording is written, which may take long.
+    let left = who_is_left();
     while !crate::replay::cut(status, true) {
         // Another thread ends it.
         std::thread::park();
     }
-    leaves(status)
+    leaves(status, left)
 }
 
-/// The end of `cut_short`, whoever wrote the recording, or nobody.
-fn leaves(status: i32) -> ! {
+/// What the end says as the time of the cleanups runs out (11.11): how many
+/// tasks have not ended, and where one is, by its frames: if it can, one that
+/// waits for none of the others, and is in a cleanup. Nothing once they all
+/// ended.
+fn who_is_left() -> Option<String> {
+    let said = std::sync::Arc::new(Mutex::new(None));
+    let says = said.clone();
+    // A look that does not end leaves the number alone.
+    while_it_goes(
+        || 0,
+        move || {
+            let say = |text| *says.lock().unwrap_or_else(|e| e.into_inner()) = text;
+            let left = |count: usize| {
+                let tasks = if count == 1 { "task" } else { "tasks" };
+                format!("tondo: the cleanups ran out of time with {count} {tasks} not ended")
+            };
+            let waits = usize::from(WAITS_FOR_THE_REST.load(Ordering::SeqCst));
+            say(Some(live_tasks().saturating_sub(waits)).filter(|&count| count > 0).map(left));
+            let shots = crate::cycles::without_collections(|| {
+                let _still = hold_still(Duration::from_millis(100));
+                let shots = snapshot(None, Others::Asked).into_iter();
+                shots.filter(|shot| waits == 0 || !shot.main).collect::<Vec<_>>()
+            });
+            let held_up = |shot: &&Shot| (shot.wait.as_ref().is_some_and(|(_, on, ..)| !on.is_empty()), !shot.cleans);
+            say(shots.iter().min_by_key(held_up).map(|shot| format!("{}: {}", left(shots.len()), stood(shot))));
+        },
+    );
+    said.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Where a task was as the time of the cleanups ran out, and what gives it
+/// longer.
+fn stood(shot: &Shot) -> String {
+    let who = if shot.main { "the main task".to_string() } else { format!("task {}", shot.id) };
+    let at = crate::trace::place_of(&shot.stack).map_or(String::new(), |place| format!(" at {place}"));
+    match (shot.cleans, shot.state) {
+        (true, _) => format!("{who} was in one{at}; a `within` around what needs longer gives it that time"),
+        (false, "runs") => {
+            format!("{who} had not come to its own, and ran{at}; `tasks.checkpoint()` stops a loop that does not wait")
+        }
+        (false, _) => format!("{who} had not come to its own, and was{at}"),
+    }
+}
+
+/// The end of `cut_short`, whoever wrote the recording, or nobody, which says
+/// what is `left`.
+fn leaves(status: i32, left: Option<String>) -> ! {
     crate::replay::ends_with_its_status(status);
     // A task that goes on may hold what this needs.
     if crate::testing::ACTIVE.load(Ordering::Relaxed) {
         while_it_goes(|| 0, crate::testing::tell_unheard);
     }
-    leave(status, Leaves::Cut)
+    leave(status, Leaves::Cut(left))
 }
 
 /// In a recorded run, whose signals wait for a turn of its worker, one came
@@ -410,9 +460,16 @@ pub(crate) fn ends_if_held(status: i32) {
     let _ = try_spawn_thread(Some(64 * 1024), move || {
         std::thread::sleep(PANIC_GRACE);
         if !crate::replay::cut_by_another() {
-            leaves(status);
+            leaves(status, None);
         }
     });
+}
+
+/// Says on stderr who was `left`, if somebody reads it, and leaves the dump that
+/// says it too.
+pub(super) fn tells(left: String) {
+    crate::console::tell_in_time(format!("{left}\n"));
+    crate::diagnostics::dump_of_cleanups(left);
 }
 
 /// Delivers the output that is left, for as long as a reader takes it

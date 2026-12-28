@@ -176,7 +176,7 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
         "the work a thread starts with, called on that thread before it runs any task",
     ),
     (
-        "tondo_runtime::diagnostics::dumps::dump_on_signal::",
+        "tondo_runtime::diagnostics::dumps::dump_apart::",
         "the work a thread starts with, called on that thread before it runs any task",
     ),
     (
