@@ -8,6 +8,39 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 
+/// The stack of a thread that walks a program's types, which go one in
+/// another as deep as the program writes them: many of the compiler's walks
+/// call themselves for each. Only what is touched of it takes memory.
+const STACK: usize = 256 << 20;
+
+/// Whether the system gave a stack of that size.
+static DEEP: AtomicBool = AtomicBool::new(false);
+
+/// Runs the whole of a program on a thread with that stack; or on this one
+/// where the system gives none, or a limit on a process's addresses, as
+/// `ulimit -v`, leaves too few for one in each worker.
+pub fn deep(f: fn() -> std::process::ExitCode) -> std::process::ExitCode {
+    let mut addresses = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut addresses) } != 0 || addresses.rlim_cur != libc::RLIM_INFINITY {
+        return f();
+    }
+    let begun = move || {
+        DEEP.store(true, Ordering::Relaxed);
+        f()
+    };
+    match std::thread::Builder::new().name("main".into()).stack_size(STACK).spawn(begun) {
+        // Its panic has said so; this is the status that one of `main` gives.
+        Ok(thread) => thread.join().unwrap_or(std::process::ExitCode::from(101)),
+        Err(_) => f(),
+    }
+}
+
+/// The stack of a thread that analyzes a program: that of the main one, or 8
+/// MiB, as the main thread of a process has, where the system gave no more.
+pub fn stack() -> usize {
+    if DEEP.load(Ordering::Relaxed) { STACK } else { 8 << 20 }
+}
+
 /// `f` of each item, which it may change, on every core as `map` runs.
 pub fn each_mut<T: Send>(items: &mut [T], f: impl Fn(&mut T) + Sync) {
     let cells: Vec<Mutex<&mut T>> = items.iter_mut().map(Mutex::new).collect();
@@ -88,10 +121,9 @@ impl Pool {
         static STARTED: OnceLock<()> = OnceLock::new();
         STARTED.get_or_init(|| {
             for helper in 0..self.threads {
-                std::thread::Builder::new()
-                    .name(format!("tondo-worker-{helper}"))
-                    .spawn(move || self.serve(helper))
-                    .expect("a worker thread");
+                let worker = || std::thread::Builder::new().name(format!("tondo-worker-{helper}"));
+                let started = worker().stack_size(stack()).spawn(move || self.serve(helper));
+                started.or_else(|_| worker().spawn(move || self.serve(helper))).expect("a worker thread");
             }
         });
         // The helpers see `work` only until `running` is back to zero,

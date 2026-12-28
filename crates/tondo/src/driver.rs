@@ -868,10 +868,6 @@ pub fn check(path: &Path) -> Result<Analysis, String> {
     })
 }
 
-/// The stack of a thread that analyzes a program, as the main thread's: a
-/// deeply nested program checks on it as on that one.
-const ANALYSIS_STACK: usize = 8 << 20;
-
 /// What the builds of a thread are set to, given to another.
 #[derive(Clone)]
 struct Carried {
@@ -906,7 +902,7 @@ fn beside<'scope>(
 ) -> std::thread::ScopedJoinHandle<'scope, Result<Analysis, String>> {
     let carried = carried.clone();
     std::thread::Builder::new()
-        .stack_size(ANALYSIS_STACK)
+        .stack_size(crate::parallel::stack())
         .spawn_scoped(scope, move || carried.set(f))
         .expect("a thread for an analysis")
 }

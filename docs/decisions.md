@@ -23754,3 +23754,25 @@ Refused: to have the terminal keep what was typed at a Ctrl-Z or a Ctrl-C, with 
 `NOFLSH`: what the program did not read would then be the shell's, which may run it. And
 to set it so that no read waits, with `VMIN` at 0: another that reads it would take the
 lack of a key for the end of the input.
+
+## The compiler walks types on a deep stack
+
+A line of types, each holding the next, ended `tondo` with its stack
+overflowed: at some 1,500 in the code generator, whose workers had 2 MiB, and
+past 10,000 in the checker, on the main thread's 8. Many of the walks over
+types call themselves for each type held, and only the question of a type's
+traits went by a list.
+
+Since 2026-12-28 the main thread, those that analyze a program and the workers
+have 256 MiB each. Only the pages that are touched take memory, so a small
+program costs the same: 502.7 million instructions to check in a debug build,
+before and after, in 4,530 page faults. A line of 50,000 types checks in 3.3 s
+in a debug build, and one of 4,000 is built and runs.
+
+- To write each walk with a list of its own, as the traits' is, was not taken:
+  there are many, a new one would forget it, and none is wrong but for that.
+- Nor was a bound with an error: the depth that fits is not of the language,
+  and a schema whose types refer to one another in a ring is walked as deep as
+  it has types.
+- Under a limit on a process's addresses, as `ulimit -v`, the stacks stay as
+  they were, since 256 MiB for each processor would not fit in it.

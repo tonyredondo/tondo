@@ -3008,6 +3008,37 @@ fn a_type_too_large_is_named() {
     assert!(stderr.contains("a value of `A26?`") && stderr.contains("takes more than 2 GiB"), "{stderr}");
 }
 
+/// Types that hold one another in a long line: the compiler goes from each to
+/// the next by calling itself, on the main thread and on its workers. Where a
+/// limit on addresses leaves no room for deep stacks, it takes what there is.
+#[test]
+fn a_long_line_of_types_compiles() {
+    let dir = scratch("line-of-types");
+    let line = |length: usize| {
+        let types: String = (0..length).map(|n| format!("type R{n} = {{ a: R{}? }}\n\n", n + 1)).collect();
+        format!(
+            "import std.console\n\n{types}type R{length} = {{ n: Int }}\n\n\
+             fn main() {{\n    console.println(\"{{R0 {{ a: none }}}}\")\n}}\n"
+        )
+    };
+    std::fs::write(dir.join("checked.to"), line(10_000)).unwrap();
+    std::fs::write(dir.join("run.to"), line(1_500)).unwrap();
+    std::fs::write(dir.join("short.to"), line(1)).unwrap();
+    assert_eq!(tondo(&dir, &["check", "checked.to"]), (String::new(), String::new(), 0));
+    // Nor is a long line of functions one that never ends.
+    let functions: String = (0..60_000).map(|n| format!("fn f{n}(): Int {{\n    f{}()\n}}\n\n", n + 1)).collect();
+    let functions = format!("{functions}fn f60000(): Int {{\n    1\n}}\n\nfn main() {{\n    _ = f0()\n}}\n");
+    std::fs::write(dir.join("functions.to"), functions).unwrap();
+    assert_eq!(tondo(&dir, &["check", "functions.to"]), (String::new(), String::new(), 0));
+    assert_eq!(tondo(&dir, &["run", "run.to"]), ("R0 { a: none }\n".into(), String::new(), 0));
+    if cfg!(target_os = "linux") {
+        let limited = r#"ulimit -v 8000000 && exec "$0" check short.to"#;
+        let mut command = common::command("sh");
+        let ran = command.args(["-c", limited, env!("CARGO_BIN_EXE_tondo")]).current_dir(&dir).output().unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
 /// The standard library's name is not given to a package, which would hide it;
 /// a file alone may have it, as nothing imports one (`named/std.to`).
 #[test]

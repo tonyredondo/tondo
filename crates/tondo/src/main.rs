@@ -25,6 +25,10 @@ fn main() -> ExitCode {
         unsafe { std::env::remove_var("TONDO_RUN_STARTS") };
         *RUN_STARTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(fd);
     }
+    tondo::parallel::deep(command)
+}
+
+fn command() -> ExitCode {
     // A panic of `tondo` itself says so, and what to give whoever looks at it.
     let panicked = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
