@@ -273,13 +273,13 @@ jobs:
       - if: matrix.target == 'x86_64-linux-gnu'
         run: >
           cargo test --release --locked -p tondo --config profile.release.debug-assertions=true
-          --test cases --test examples -- cases projects the_examples
+          --no-fail-fast --test cases --test examples -- cases projects the_examples
         env:
           TONDO_OWNS: full
       - if: ${{ !cancelled() }}
         run: >
           cargo test --release --locked -p tondo --config profile.release.debug-assertions=true
-          --test cases --test examples -- cases projects the_examples
+          --no-fail-fast --test cases --test examples -- cases projects the_examples
         env:
           TONDO_OWNS: passes
 
