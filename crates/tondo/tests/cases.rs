@@ -1183,8 +1183,9 @@ fn run_all(mut paths: Vec<PathBuf>, name: &str, extra: &[String]) {
         failures.extend(still_slower(slower, against, |case| built_alone(case, against, &scratch, extra)));
     }
     // Each case is another program with its `main` run twice, or with code
-    // that counts what runs.
-    let other = ["TONDO_CASES_TWICE", "TONDO_CASES_COVERAGE"];
+    // that counts what runs, and a live build's functions have more ways than
+    // the list is of. What is wrong in one is refused all the same.
+    let other = ["TONDO_CASES_TWICE", "TONDO_CASES_COVERAGE", "TONDO_CASES_LIVE"];
     let suite = ["cases", "projects"].into_iter().find(|suite| name.split('-').next() == Some(suite));
     if let Some(suite) = suite.filter(|_| other.iter().all(|mode| std::env::var_os(mode).is_none())) {
         let whole = std::env::vars_os()

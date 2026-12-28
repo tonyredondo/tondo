@@ -380,7 +380,8 @@ Ask the toolchain before guessing why code is slow or allocates:
   `crates/tondo/tests/snapshots/owns-cuts.txt`, whose lines only go: one that
   is new is a reason to take a part of the function out. After a change that
   takes many out, `TONDO_UPDATE_CUTS=1 cargo test -p tondo --test cases --test
-  examples` writes the list again.
+  examples` writes the list again. It is not of live builds, whose functions
+  have more ways: `TONDO_CASES_LIVE=1` holds only that none is refused.
 - `TONDO_CHECK_LIFETIMES=1` in the environment of a program makes the
   memory of each region that ends unreadable, its addresses never given
   again: a value the compiler put in a region it outlives faults where it

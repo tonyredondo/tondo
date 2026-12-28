@@ -24397,6 +24397,9 @@ wrong in another way.
   when it is read. What two names lead to it never forgets: each would meet it as another
   value, and no longer say what the other holds. So a loop that
   moves values from one array to another, as the sort of the library, may have no answer.
+  The list is of plain builds. A live build's functions have more ways, and over the cases
+  45 more of them are judged in part, five with no answer: there the tests hold only that
+  nothing is refused, as a second list would be of code that no program ships.
 - **What was judged is kept** in `tondo-owns` of the directory cargo builds in, by a
   hash of the body, of what its callees take and of what its types are made of, under a
   hash of the check's own sources. The numbers of functions and the places in the source
