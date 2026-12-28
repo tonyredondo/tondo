@@ -3841,10 +3841,12 @@ test nests {
 /// virtual clock moves on past it as past any other that waits: it sleeps an hour
 /// of it, `settle` ends beside it, and with nothing left to come the clock says so.
 /// It counted as one that runs, and the test ended with a deadlock of the program's.
-/// The same in an order given.
+/// What that task deferred runs as the clock ends the test. The same in an order
+/// given.
 #[test]
 fn a_wait_below_c_lets_the_virtual_clock_move() {
     let tests = "\
+import std.console
 import std.ffi
 import std.testing
 import std.time
@@ -3862,6 +3864,9 @@ unsafe fn sleeps(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
 }
 
 unsafe fn stuck(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    defer {
+        console.eprintln(\"cleaned below C\")
+    }
     let (sender, receiver) = channel[Int]()
     _ = receiver.receive()
     sender.close()
@@ -3912,6 +3917,9 @@ test theClockSettlesBesideIt {
 
 test nothingIsLeftToCome {
     testing.withVirtualTime((_) {
+        defer {
+            console.eprintln(\"cleaned the closure\")
+        }
         throughC(stuck)
     })
 }
@@ -3928,6 +3936,9 @@ test nothingIsLeftToCome {
         }
         assert!(stdout.contains("panic[P2003]: test-virtual-time-deadlock"), "{order:?}: {stdout}{stderr}");
         assert!(!stdout.contains("P0013"), "{order:?}: {stdout}{stderr}");
+        for said in ["cleaned below C", "cleaned the closure"] {
+            assert!(stdout.contains(said), "{said}, {order:?}: {stdout}{stderr}");
+        }
     }
 }
 

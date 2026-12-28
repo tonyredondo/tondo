@@ -21,7 +21,11 @@ pub(super) fn notify_with(task: *mut Task, run: impl FnOnce(*mut Task) -> Owed) 
         // One that waits on its thread goes on by itself once told, and may end
         // before anything else is done here.
         let told = match current {
-            PINNED => crate::clock::wakes(unsafe { (*task).clock }, tells),
+            PINNED => crate::clock::wakes(|| {
+                let waits = state.load(Ordering::Acquire) == PINNED;
+                let clock = waits.then(|| unsafe { (*task).clock })?;
+                tells().then_some(clock)
+            }),
             _ => tells(),
         };
         if told {

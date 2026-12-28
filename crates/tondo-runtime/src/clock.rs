@@ -118,19 +118,18 @@ pub(crate) fn woke(task: *mut Task) {
     with(unsafe { (*task).clock }, |d| d.active += 1);
 }
 
-/// `woke` for a task that waits on its thread, which `tells` tells to go on, unless
-/// another did: counted as it is told, or the domain might move on, or the task stop
-/// again, before.
-pub(crate) fn wakes(number: u32, tells: impl FnOnce() -> bool) -> bool {
-    if number == 0 {
-        return tells();
-    }
+/// `woke` for a task that waits on its thread, which `tells` tells to go on, and gives
+/// the task's clock, unless another did: counted as it is told, or the domain might
+/// move on, or the task stop again, before. Every such task is told under this lock,
+/// one with the host's clock too: it stays where it is, with the clock that `tells`
+/// reads, until this one tells it.
+pub(crate) fn wakes(tells: impl FnOnce() -> Option<u32>) -> bool {
     let mut domain = domain();
-    let told = tells();
-    if told && let Some(d) = domain.as_mut().filter(|d| d.number == number) {
+    let Some(number) = tells() else { return false };
+    if let Some(d) = domain.as_mut().filter(|d| d.number == number) {
         d.active += 1;
     }
-    told
+    true
 }
 
 /// A task of the domain with that number parked or ended: the domain may move
@@ -215,7 +214,8 @@ fn deadlock() {
     if !super::testing::terminal(report, None, None) {
         super::console::tell(format!("{report}\n").as_bytes());
     }
-    super::tasks::abandon(super::PANIC_EXIT_CODE);
+    // One that waits below C finds it out on its own thread, and has cleanups too.
+    super::tasks::abandon_all(super::PANIC_EXIT_CODE);
 }
 
 fn fail(code: u32, message: &str, location: *const super::Str) -> ! {
