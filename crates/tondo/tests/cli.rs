@@ -849,9 +849,10 @@ fn a_disk_with_no_room_gets_it_from_the_cache() {
     };
     assert_eq!(run("0", "").stdout, b"0\n");
     let old: Vec<PathBuf> = (0..6).map(|n| cache.join(format!("tondo/run/{n:016x}/{n:016x}"))).collect();
+    // Each is over the limit by itself: the build of "0" goes once two more were tried.
     for (build, n) in old.iter().zip(1u64..) {
         std::fs::create_dir_all(build).unwrap();
-        std::fs::write(build.join("program"), vec![0; 1 << 20]).unwrap();
+        std::fs::write(build.join("program"), vec![0; (1 << 20) + 1]).unwrap();
         let used = std::time::SystemTime::now() - std::time::Duration::from_secs(3600 * n);
         std::fs::File::open(build).unwrap().set_modified(used).unwrap();
     }
