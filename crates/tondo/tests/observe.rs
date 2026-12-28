@@ -10461,6 +10461,17 @@ static int ends[2];
 
 static void takes(int number) { came++; }
 
+// Before the runtime starts its threads, which hold these back as well then: a tick that
+// comes while the program is in no wait would go to one of them, and end the process.
+__attribute__((constructor)) static void holds(void) {
+    const char *way = getenv("WAITS");
+    sigset_t held;
+    sigemptyset(&held);
+    sigaddset(&held, SIGUSR1);
+    sigaddset(&held, SIGALRM);
+    if (way && (!strncmp(way, "sig", 3) || !strncmp(way, "mask", 4))) pthread_sigmask(SIG_BLOCK, &held, 0);
+}
+
 static void *works(void *none) {
     volatile long turns = 0;
     while (turns < 30000000) turns++;
@@ -10517,9 +10528,8 @@ void waits(void) {
     if (is_taken) {
         struct itimerval off = {0};
         setitimer(ITIMER_REAL, &off, 0);
-        sigset_t left;
         // The timer may have come again.
-        while (sigpending(&left) == 0 && sigismember(&left, SIGALRM)) sigwait(&held, &gave), gave = 0;
+        signal(SIGALRM, SIG_IGN);
         pthread_sigmask(SIG_UNBLOCK, &held, 0);
     }
     if (!strncmp(way, "ticks", 5)) {
