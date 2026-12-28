@@ -53,7 +53,7 @@ pub fn compile(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mu
                 };
                 if let Some(block) = translator.call(&path, call.source, call.span) {
                     let code = Expr { kind: ExprKind::Template(Box::new(block)), span: call.span };
-                    file.templates.push((call.span.start, code));
+                    file.templates.push((call.start, code));
                 }
             }
         }
@@ -66,6 +66,8 @@ struct Call {
     source: Source,
     /// Where its text is written: the string, or the call of `embed.text`.
     span: Span,
+    /// Where the expression of it starts: at its parentheses, if it has them.
+    start: u32,
 }
 
 enum Source {
@@ -118,26 +120,43 @@ fn calls(sources: &SourceMap, offset: u32, alias: &str, embed: Option<&str>) -> 
                 })
                 .collect()
         };
-        match (tok(at), tok(at + 1), tok(at + 2), tok(at + 3), tok(at + 4), tok(at + 5)) {
+        // Where the parentheses around a value open, and what is after them.
+        let opened = |mut at: usize| {
+            let mut opens = Vec::new();
+            while tok(at) == Some(&Tok::LParen) {
+                opens.push(tokens[at].span.start);
+                at += 1;
+            }
+            (opens, at)
+        };
+        // How many of them close from `at` on.
+        let closing = |at: usize, most: usize| (at..at + most).take_while(|&at| tok(at) == Some(&Tok::RParen)).count();
+        let (opens, at) = opened(at);
+        let (source, span, end) = match (tok(at), tok(at + 1), tok(at + 2), tok(at + 3)) {
             (Some(Tok::Str(parts)), ..) => {
                 let span = tokens[at].span;
-                let raw = sources.slice(span).starts_with('r');
-                found.push(Call { html, source: Source::Literal(text(parts), raw), span });
+                (Source::Literal(text(parts), sources.slice(span).starts_with('r')), span, at + 1)
             }
-            (
-                Some(Tok::Ident(module)),
-                Some(Tok::Dot),
-                Some(Tok::Ident(name)),
-                Some(Tok::LParen),
-                Some(Tok::Str(parts)),
-                Some(Tok::RParen),
-            ) if Some(module.as_str()) == embed && name == "text" => {
-                let Some(written) = text(parts) else { continue };
-                let span = tokens[at].span.to(tokens[at + 5].span);
-                found.push(Call { html, source: Source::File(written), span });
+            (Some(Tok::Ident(module)), Some(Tok::Dot), Some(Tok::Ident(name)), Some(Tok::LParen))
+                if Some(module.as_str()) == embed && name == "text" =>
+            {
+                // Its own parentheses first, and those of its path.
+                let (own, path) = opened(at + 3);
+                let Some(Tok::Str(parts)) = tok(path) else { continue };
+                let end = path + 1 + own.len();
+                let (Some(written), true) = (text(parts), closing(path + 1, own.len()) == own.len()) else { continue };
+                (Source::File(written), tokens[at].span.to(tokens[end - 1].span), end)
             }
-            _ => {}
+            _ => continue,
+        };
+        // The text alone is the argument: a call on it makes another, which no
+        // one knows here.
+        let after = end + opens.len();
+        let last = if tok(after) == Some(&Tok::Comma) { after + 1 } else { after };
+        if closing(end, opens.len()) < opens.len() || tok(last) != Some(&Tok::RParen) {
+            continue;
         }
+        found.push(Call { html, source, span, start: opens.first().map_or(span.start, |&open| open) });
     }
     found
 }

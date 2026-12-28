@@ -59,6 +59,10 @@ fn main(): !template.TemplateError {
         trusted: template.Html { value: "<b>bold</b>" }
     }
     console.println(page.render(blog))
+    // Its text may be in parentheses, and so may the path of its file.
+    let same = template.html[Blog]((embed.text(("templates/blog.html"))))
+    let short = template.text[Blog](((r"{{ posts.length() }} posts")))
+    assert(same.render(blog) == page.render(blog) and short.render(blog) == "2 posts")
     let empty = blog with { posts: [], home: "/home", color: "#fff" }
     console.println(page.render(empty))
     let line = template.text[Post](

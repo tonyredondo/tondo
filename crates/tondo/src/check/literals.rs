@@ -1345,6 +1345,15 @@ impl<'a> Checker<'a> {
         if file.logical.starts_with('<') {
             return;
         }
+        // Parentheses around it are in its span, with what comments say there.
+        let span = match self.sources.slice(span).starts_with('(') {
+            true => {
+                let tokens = crate::lexer::lex(file, Some(span), &mut Diagnostics::default());
+                let literal = tokens.iter().find(|token| matches!(token.tok, crate::lexer::Tok::Str(_)));
+                literal.map_or(span, |literal| literal.span)
+            }
+            false => span,
+        };
         let raw = self.sources.slice(span).to_string();
         let bytes = raw.as_bytes();
         let (mut depth, mut at) = (0usize, 0usize);

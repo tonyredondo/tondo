@@ -2,6 +2,7 @@
 // its names, its operations and what it writes; and the text of a
 // template a `Set` adds is read when it is known.
 
+import std.embed
 import std.template
 
 pub type Post = {
@@ -22,6 +23,11 @@ pub type Hook = {
 fn main() {
     let source = r"{{ title }}"
     _ = template.html[Page](source)
+    // A call on the text makes another, in parentheses or not.
+    _ = template.html[Page](r"{{ title }}".trim())
+    _ = template.html[Page]((r"{{ title }}").replace("title", "name"))
+    _ = template.html[Page](((r"{{ title }}").trim()))
+    _ = template.html[Page]((embed.text("template_types.to")).trim())
     _ = template.html[Page](r"{{ titel }}")
     _ = template.html[Page](r"{{ for post in posts }}{{ post.views + 'x' }}{{ end }}")
     _ = template.html[Hook](r"{{ self }}")
@@ -29,6 +35,10 @@ fn main() {
     _ = set.add("sum", r"{{ a + }}")
 }
 
+// expect-error: E1906 a template compiled with the program has its text when the program compiles: write it as a raw string, `r"..."`, or read it with `embed.text("...")`; a `template.Set` reads templates while the program runs
+// expect-error: E1906 a template compiled with the program has its text when the program compiles: write it as a raw string, `r"..."`, or read it with `embed.text("...")`; a `template.Set` reads templates while the program runs
+// expect-error: E1906 a template compiled with the program has its text when the program compiles: write it as a raw string, `r"..."`, or read it with `embed.text("...")`; a `template.Set` reads templates while the program runs
+// expect-error: E1906 a template compiled with the program has its text when the program compiles: write it as a raw string, `r"..."`, or read it with `embed.text("...")`; a `template.Set` reads templates while the program runs
 // expect-error: E1906 a template compiled with the program has its text when the program compiles: write it as a raw string, `r"..."`, or read it with `embed.text("...")`; a `template.Set` reads templates while the program runs
 // expect-error: E1001 unknown name `titel`; did you mean `title`? it is no binding, nor a field of the template's data, `Page`, whose fields are `title`, `posts`
 // expect-error: E1102 expected `Int`, found `Char`
