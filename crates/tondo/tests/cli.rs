@@ -1996,6 +1996,34 @@ fn the_mir_of_a_function_and_what_the_passes_decided() {
     assert!(again.contains("== measured after lower\n"), "{again}");
 }
 
+/// The function that computes a field of a context gives zeros to the others,
+/// which raise nothing: a live build, which asks after each step that may
+/// panic whether it did, asks as often there however many fields there are.
+#[test]
+fn the_zeros_of_a_context_are_no_step_that_panics() {
+    let asked = |fields: usize| {
+        let given: String = (0..fields).map(|i| format!("    f{i}: String = text({i})\n")).collect();
+        let source = format!(
+            "import std.console\n\nfn text(n: Int): String {{\n    \"text {{n}}\"\n}}\n\ncontext Wide = {{\n{given}}}\n\n\
+             fn main() {{\n    console.println(Wide.f1)\n}}\n"
+        );
+        let dir = project_at(&format!("context-zeros-{fields}"), &[("main.to", source.as_bytes())]);
+        let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["build", "main.to", "--live", "--output", "main"])
+            .env("TONDO_DUMP_MIR", "context Wide.f1@lower")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let dumped = String::from_utf8_lossy(&built.stderr).into_owned();
+        assert!(built.status.success(), "{dumped}");
+        assert_eq!(dumped.matches("Zeroed()").count(), fields - 1, "{dumped}");
+        dumped.matches("= unwinding").count()
+    };
+    let few = asked(3);
+    assert!(few > 0);
+    assert_eq!(asked(9), few);
+}
+
 /// A test the facts decide is a jump: `math.checkedSqrt`'s test of a negative
 /// value, of a `Float` converted from an `Int` that counts from zero, which
 /// `elide` makes a test of the `Int`; one of a value that may be negative

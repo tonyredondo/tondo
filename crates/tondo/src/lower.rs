@@ -360,9 +360,11 @@ pub(crate) fn may_panic(types: &Types, place_ty: &dyn Fn(&Place) -> Ty, statemen
                     Rvalue::ArrayOp(hir::ArrayOp::New, ..) | Rvalue::MapOp(hir::MapOp::New, ..) => false,
                     Rvalue::Call(hir::Callee::Std(hir::StdFn::Number(op)), _) => op.may_panic(),
                     Rvalue::Call(hir::Callee::Std(hir::StdFn::Simd(op)), _) => op.may_panic(),
-                    Rvalue::TaskOp(hir::TaskOp::Atomic(hir::AtomicOp::Store), operands, ..) => {
-                        operands.iter().any(read)
-                    }
+                    Rvalue::TaskOp(
+                        hir::TaskOp::Atomic(hir::AtomicOp::Store) | hir::TaskOp::Zeroed | hir::TaskOp::IsZeroed,
+                        operands,
+                        ..,
+                    ) => operands.iter().any(read),
                     // What codegen writes in place, which never panics.
                     Rvalue::Call(hir::Callee::Std(hir::StdFn::Native(index)), _)
                         if hir::IN_ONE_INSTRUCTION.contains(&hir::NATIVES[*index as usize].symbol)
