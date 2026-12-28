@@ -8730,7 +8730,7 @@ fn a_recorded_server_that_never_hears_a_signal_ends_at_it() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return;
     }
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-served");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-served-signal");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // It says so and computes once `main` waits for the server, as every other task
