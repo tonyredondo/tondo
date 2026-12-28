@@ -1,0 +1,53 @@
+// A handler of `exit` in Tondo that waits for a task stays on its thread, whose C it returns to:
+// another worker runs that task, also where the program has one.
+import std.console
+import std.ffi
+import std.process
+import std.time
+
+extern fn pthread_self(): Pointer[ffi.Void]
+
+extern fn __cxa_atexit(
+    handler: extern fn(Pointer[ffi.Void]),
+    argument: Pointer[ffi.Void],
+    image: Pointer[ffi.Void]?,
+): ffi.CInt
+
+type Held = {
+    numbers: Receiver[Int]
+}
+
+/// Runs as the process ends, on the thread that leaves.
+unsafe fn handler(held: Pointer[ffi.Void]) {
+    let from = pthread_self().address()
+    var moved = 0
+    var sum = 0
+    for n in ffi.fromContext[Held](held).numbers {
+        sum += n
+        if pthread_self().address() != from {
+            moved += 1
+        }
+    }
+    // expect-stderr: sum 4950, on another thread 0 times
+    console.eprintln("sum {sum}, on another thread {moved} times")
+}
+
+fn gives(to: Sender[Int]) {
+    for n in 0..100 {
+        // The handler waits meanwhile.
+        time.sleep(time.microseconds(100))
+        to.send(n)
+    }
+}
+
+fn main() {
+    let (to, numbers) = channel[Int](1)
+    spawn detached gives(to)
+    unsafe {
+        _ = __cxa_atexit(handler, ffi.context(Held { numbers }), none)
+    }
+    // expect-stdout: leaves
+    console.println("leaves")
+    // expect-exit: 3
+    process.exit(3)
+}

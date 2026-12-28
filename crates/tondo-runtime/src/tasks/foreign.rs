@@ -51,6 +51,18 @@ impl InC {
         Some((frame.load(relaxed), from.load(relaxed), started.load(relaxed)))
     }
 
+    /// Keeps where the call `at` deep is made, and when it started.
+    #[inline(always)]
+    fn begins(&self, at: usize, (frame, from): (usize, usize), started: impl Fn() -> u64) {
+        if let (Some(kept), Some(returns)) = (self.frames.get(at), self.returns.get(at)) {
+            kept.store(frame, Ordering::Relaxed);
+            returns.store(from, Ordering::Relaxed);
+            self.started[at].store(started(), Ordering::Relaxed);
+        } else {
+            self.keep_deep(at, (frame, from, started()));
+        }
+    }
+
     /// Keeps a call past the first ones, whose list is made if it is the first
     /// there. Apart from them, so that a call that is no deeper pays nothing.
     #[cold]
@@ -172,13 +184,7 @@ pub extern "C" fn tondo_rt_foreign_enter() {
     // it returns, and C may write over it.
     let fp = crate::trace::frame_pointer();
     let (caller, address) = unsafe { (*(fp as *const usize), *((fp + 8) as *const usize)) };
-    if let (Some(frame), Some(returns)) = (state.frames.get(depth), state.returns.get(depth)) {
-        frame.store(caller, Ordering::Relaxed);
-        returns.store(address, Ordering::Relaxed);
-        state.started[depth].store(if recorder::on() { recorder::now() } else { 0 }, Ordering::Relaxed);
-    } else {
-        state.keep_deep(depth, (caller, address, if recorder::on() { recorder::now() } else { 0 }));
-    }
+    state.begins(depth, (caller, address), || if recorder::on() { recorder::now() } else { 0 });
     state.depth.fetch_add(1, Ordering::SeqCst);
     // C follows no references of Tondo values. Only now, with the call
     // written: whoever stopped the world finds a task out of Tondo code
@@ -747,6 +753,10 @@ pub unsafe extern "C" fn tondo_rt_callback(
 ) {
     let task = current();
     if !task.is_null() {
+        let runner = running_here();
+        if runner.running.load(Ordering::Relaxed) != Runner::IN_C {
+            return unsafe { called_from_outside(runner, inner, frame) };
+        }
         // A call back from C on a worker: Tondo code again until it returns.
         let turns = super::turn::is_one_at_a_time();
         let _held = turns.then(|| {
@@ -754,14 +764,14 @@ pub unsafe extern "C" fn tondo_rt_callback(
             super::turn::comes_back();
             held
         });
-        enter_tondo();
+        super::stop::enters(runner);
         // The task stays on this thread, and returns here or never.
         unsafe {
             (*task).blocks.enter(Block::C);
             inner.call(frame);
             (*task).blocks.leave(Block::C);
         }
-        leave_for_c();
+        runner.running.store(Runner::IN_C, Ordering::SeqCst);
         // C goes on, for as long as it likes.
         if turns {
             super::turn::goes_away();
@@ -877,6 +887,47 @@ pub unsafe extern "C" fn tondo_rt_callback(
     }
 }
 
+/// C calls back into a task that is in no call of it that Tondo code made: in a
+/// handler of `exit`, of a signal, or where the runtime called C, as a rule in a
+/// pause. It is a call of C for as long as it lasts, made where the pause was: the
+/// task stays on its thread, as C's frames are on its stack, and another worker
+/// runs what it waits for.
+#[cold]
+#[inline(never)]
+unsafe fn called_from_outside(runner: &'static Runner, inner: crate::compiled::Run, frame: *mut u8) {
+    // Where one thread at a time runs the program, that thread kept the turn.
+    let comes = super::turn::is_one_at_a_time() && !super::turn::is_mine();
+    let _held = super::turn::is_one_at_a_time().then(crate::replay::held);
+    if comes {
+        super::turn::comes_back();
+    }
+    let before = super::stop::enters_from_outside(runner);
+    let state = in_c();
+    state.calls.fetch_add(1, Ordering::SeqCst);
+    // The frame of the pause goes on, as whoever made it waits for C.
+    let (caller, address) = match before.frame {
+        0 => (0, 0),
+        fp => unsafe { (*(fp as *const usize), *((fp + 8) as *const usize)) },
+    };
+    state.begins(state.depth.load(Ordering::Relaxed), (caller, address), || 0);
+    state.depth.fetch_add(1, Ordering::SeqCst);
+    watch_busy();
+    unsafe {
+        let task = &mut *current();
+        task.blocks.enter(Block::C);
+        inner.call(frame);
+        task.blocks.leave(Block::C);
+    }
+    state.calls.fetch_add(1, Ordering::SeqCst);
+    if state.depth.fetch_sub(1, Ordering::SeqCst) == 1 {
+        out_of_c(state);
+    }
+    super::stop::back_to(runner, before);
+    if comes {
+        super::turn::goes_away();
+    }
+}
+
 /// Runs a call of C's on the calling thread's stack as a task that stays
 /// there (`Task::native`): it waits on this thread if it waits, and ends as
 /// a task that switched back to its worker would.
@@ -939,9 +990,53 @@ unsafe fn run_here(inner: crate::compiled::Run, frame: *mut u8, kept: &Kept) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ADD_AFTER, GIVE_WAY, GIVE_WAY_AFTER, asks_to_give_way, puts_beside, stayed, watches_nexts};
-    use super::{InC, Ordering};
-    use std::time::{Duration, Instant};
+    use super::*;
+
+    /// How a function that C calls finds its thread, as `Runner` says it: whether it is
+    /// in Tondo code, whether it has a pause's place, and whether its task stays on it.
+    unsafe extern "C" fn says_how_it_is(said: *mut u8) {
+        let runner = running_here();
+        let place = !runner.task.load(Ordering::SeqCst).is_null();
+        unsafe { *said.cast() = (runner.inside(), place, stays(current())) };
+    }
+
+    unsafe extern "C" fn called_back_from_outside() -> i32 {
+        let runner = running_here();
+        let mut wrong = 0;
+        for pauses in [true, false] {
+            if pauses {
+                pause_here(crate::trace::frame_pointer());
+            }
+            let now = || {
+                let task = runner.task.load(Ordering::SeqCst);
+                let frame = if task.is_null() { 0 } else { runner.frame.load(Ordering::SeqCst) };
+                (runner.running.load(Ordering::SeqCst), task, frame, stays(current()))
+            };
+            let (before, mut said) = (now(), (false, false, false));
+            let run = crate::compiled::Run::new(says_how_it_is);
+            unsafe { tondo_rt_callback(run, (&raw mut said).cast(), None) };
+            if (said, now()) != ((true, false, true), before) {
+                eprintln!("in a pause, {pauses}: {said:?}, {before:?} and then {:?}", now());
+                wrong += 1;
+            }
+            if pauses {
+                go_on_here();
+            }
+        }
+        wrong
+    }
+
+    /// C may call the program where Tondo code made no call of it: in a handler of `exit`
+    /// or of a signal, with its thread in a pause of the runtime's or in no pause. What
+    /// runs is in Tondo code and stays on its thread, and then all is as it was. The
+    /// thread stayed out, or was left out of the code that it went back to.
+    #[test]
+    fn a_function_that_c_calls_from_outside_is_in_tondo_code_until_it_returns() {
+        let path = "tasks::foreign::tests::a_function_that_c_calls_from_outside_is_in_tondo_code_until_it_returns";
+        if crate::passes_alone(path, None) {
+            assert_eq!(run_main(called_back_from_outside), 0);
+        }
+    }
 
     /// Each call deep keeps its own place, past the first ones too, and one
     /// that returned gives it to the next.

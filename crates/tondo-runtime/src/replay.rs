@@ -753,7 +753,7 @@ fn only_c_is_left() {
 /// another thread ended the run, as a signal that came this late did, ends
 /// with the run's status. A child that the program forked is not the program: what
 /// its memory has of the recording, its parent writes.
-extern "C" fn finishes(_: *mut u8) {
+pub(crate) extern "C" fn finishes(_: *mut u8) {
     if !on() {
         return;
     }

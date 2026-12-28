@@ -1,0 +1,95 @@
+// A handler of `exit` in Tondo that makes garbage, as the tasks stand for the end: the
+// collector waits for it as for any task, and does not walk what it changes.
+import std.console
+import std.diagnostics
+import std.ffi
+import std.process
+import std.sync
+import std.tasks
+
+extern fn __cxa_atexit(
+    handler: extern fn(Pointer[ffi.Void]),
+    argument: Pointer[ffi.Void],
+    image: Pointer[ffi.Void]?,
+): ffi.CInt
+
+type Node = {
+    number: Int
+    next: sync.Mutex[Ref[Node]?]
+}
+
+/// A ring of nodes that hold one another: garbage that only a collection frees.
+fn ring(size: Int): Ref[Node] {
+    let first = Ref(Node { number: 0, next: sync.Mutex(none) })
+    var last = first
+    for n in 1..size {
+        let node = Ref(Node { number: n, next: sync.Mutex(none) })
+        last.value.next.set(node)
+        last = node
+    }
+    last.value.next.set(first)
+    first
+}
+
+/// Goes round it, and says whether each node is what it was made.
+fn whole(first: Ref[Node], size: Int): Bool {
+    var at = first
+    for n in 0..size {
+        if at.value.number != n {
+            return false
+        }
+        match at.value.next.get() {
+            some(node) => {
+                at = node
+            }
+            none => return false
+        }
+    }
+    at.value.number == 0
+}
+
+fn collections(): Int {
+    for each in diagnostics.metrics() {
+        if each.name == "collector.collections" {
+            return each.value
+        }
+    }
+    0
+}
+
+/// Runs as the process ends, on the thread that leaves, until the collector ran many
+/// times. What it makes before each has a bound.
+unsafe fn handler(_: Pointer[ffi.Void]) {
+    var broken = 0
+    for _ in 0..100 {
+        let before = collections()
+        var made = 0
+        for collections() == before {
+            if made < 60 {
+                let kept = [ring(40), ring(40)]
+                for each in kept {
+                    if not whole(each, 40) {
+                        broken += 1
+                    }
+                }
+                made += 2
+            } else {
+                tasks.checkpoint()
+            }
+        }
+    }
+    // expect-stderr: broken: 0
+    console.eprintln("broken: {broken}")
+}
+
+fn main(): !process.ProcessError {
+    // With a child to end, the tasks stand before `exit` runs the handlers.
+    let _child = process.command("sleep", "3600").stderr(process.Output.Null).start()?
+    unsafe {
+        _ = __cxa_atexit(handler, ffi.context(0), none)
+    }
+    // expect-stdout: leaves
+    console.println("leaves")
+    // expect-exit: 3
+    process.exit(3)
+}

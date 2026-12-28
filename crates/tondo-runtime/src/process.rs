@@ -982,9 +982,7 @@ pub(crate) fn cancel_live() {
 pub(crate) fn none_starts() -> bool {
     let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     // The first that leaves, if two do.
-    if LEFT.compare_exchange(0, super::tasks::this_thread(), Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-        LEAVER.store(super::tasks::current() as usize, Ordering::Relaxed);
-    }
+    let _ = LEFT.compare_exchange(0, super::tasks::this_thread(), Ordering::Relaxed, Ordering::Relaxed);
     !live.is_empty() || STARTING.load(Ordering::Relaxed) > 0
 }
 
@@ -1011,19 +1009,12 @@ static LEFT: AtomicUsize = AtomicUsize::new(0);
 static STARTING: AtomicUsize = AtomicUsize::new(0);
 static STARTED: std::sync::Condvar = std::sync::Condvar::new();
 
-/// The task that leaves, on that thread, or 0 where none does, as after `main`.
-static LEAVER: AtomicUsize = AtomicUsize::new(0);
-
 /// Whether who asks is who leaves. A handler of `exit`, which may be C's, may call the
-/// program there, and what it waits for is told whole, as the end waits for it. By the
-/// task and not by the thread, which runs others while that handler waits; where no task
-/// leaves, the call of a handler is one that stays on its thread. Asked before the job
-/// of a wait goes to a thread of the pool.
+/// program there, and what it waits for is told whole, as the end waits for it: its task
+/// stays on this thread, which runs no other. Asked before the job of a wait goes to a
+/// thread of the pool.
 fn leaves_here() -> bool {
-    match LEAVER.load(Ordering::Relaxed) {
-        0 => LEFT.load(Ordering::Relaxed) == super::tasks::this_thread() && super::tasks::stays_here(),
-        leaver => leaver == super::tasks::current() as usize,
-    }
+    LEFT.load(Ordering::Relaxed) == super::tasks::this_thread()
 }
 
 /// A process being started.
@@ -1034,17 +1025,13 @@ impl Starting {
     /// stands, and is not told where the tasks go on; who leaves is told.
     fn begins() -> std::io::Result<Starting> {
         let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-        let leaves = LEFT.load(Ordering::Relaxed);
-        if leaves == 0 {
+        if LEFT.load(Ordering::Relaxed) == 0 {
             STARTING.fetch_add(1, Ordering::Relaxed);
             return Ok(Starting);
         }
         drop(live);
         if !leaves_here() {
-            // On the thread that leaves others run as its handler waits, for them maybe.
-            if leaves != super::tasks::this_thread() {
-                super::tasks::stands_as_it_ends();
-            }
+            super::tasks::stands_as_it_ends();
             super::tasks::given_nothing();
         }
         Err(std::io::Error::other("the program is ending"))

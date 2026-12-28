@@ -186,18 +186,25 @@ pub(crate) fn enter_tondo() {
 }
 
 /// Whether this thread stands rather than run Tondo code, as a stop goes on. The
-/// stop for good lets the one that collects go on until its collection is over,
-/// after which its task stands (`safe_point`, `cycles::collect_here`): a dump
-/// waits for the lock that it holds. But not in the stop of another thread, which
-/// found this one out.
+/// stop for good lets two go on. The one that ends the program, as a handler of
+/// `exit` may be the program's. And the one that collects, until its collection is
+/// over, after which its task stands (`safe_point`, `cycles::collect_here`): a dump
+/// waits for the lock that it holds. But neither in the stop of another thread, as
+/// a collection's, which found this one out.
 #[inline]
 fn stands() -> bool {
-    let collects = || over() && STOPPED_BY.load(Ordering::SeqCst) == 0 && cycles::collects_here();
-    STOPPING.load(Ordering::SeqCst) && !collects()
+    let goes_on = || STOPPED_BY.load(Ordering::SeqCst) == 0 && (ends_here() || over() && cycles::collects_here());
+    STOPPING.load(Ordering::SeqCst) && !goes_on()
+}
+
+/// Whether this thread is the one that ends the program, its time over.
+fn ends_here() -> bool {
+    OVER.load(Ordering::SeqCst) == this_thread()
 }
 
 /// `enter_tondo`, given this thread's state.
-fn enters(runner: &'static Runner) {
+#[inline]
+pub(super) fn enters(runner: &'static Runner) {
     runner.running.store(Runner::IN, Ordering::SeqCst);
     if STOPPING.load(Ordering::SeqCst) {
         enters_once_resumed(runner);
@@ -213,9 +220,8 @@ fn enters_once_resumed(runner: &Runner) {
     }
     loop {
         // The thread that stopped the world runs on, and stays out of what
-        // this stop and the next wait for. So does the one that ends the
-        // program, whose handlers of `exit` may be C's and call it.
-        if [STOPPED_BY.load(Ordering::SeqCst), OVER.load(Ordering::SeqCst)].contains(&this_thread()) {
+        // this stop and the next wait for.
+        if STOPPED_BY.load(Ordering::SeqCst) == this_thread() {
             runner.running.store(Runner::OUT, Ordering::SeqCst);
             return;
         }
@@ -223,7 +229,7 @@ fn enters_once_resumed(runner: &Runner) {
         runner.running.store(Runner::OUT, Ordering::SeqCst);
         let mut resumed = RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         while stands() {
-            if over() {
+            if over() && !ends_here() {
                 // What it runs for a tool never ends.
                 crate::diagnostics::none_comes();
             }
@@ -244,6 +250,34 @@ fn enters_once_resumed(runner: &Runner) {
 
 pub(crate) fn leave_tondo() {
     running_here().running.store(Runner::OUT, Ordering::SeqCst);
+}
+
+/// Where C has a function of the program run outside of any call that Tondo code
+/// made of it: how this thread was, and the place that a pause of its had said.
+pub(super) struct Before {
+    running: u8,
+    task: *mut Task,
+    pub(super) frame: usize,
+}
+
+/// `enter_tondo` there: the pause ends, or whoever stops the world would take for
+/// standing what runs, until `back_to`.
+pub(super) fn enters_from_outside(runner: &'static Runner) -> Before {
+    // Only this thread writes them.
+    let running = runner.running.load(Ordering::SeqCst);
+    let (task, frame) = (runner.task.load(Ordering::SeqCst), runner.frame.load(Ordering::SeqCst));
+    enters(runner);
+    if runner.inside() {
+        runner.task.store(std::ptr::null_mut(), Ordering::SeqCst);
+    }
+    Before { running, task, frame: if task.is_null() { 0 } else { frame } }
+}
+
+/// The function returns, and this thread is again as it was.
+pub(super) fn back_to(runner: &Runner, before: Before) {
+    runner.frame.store(before.frame, Ordering::SeqCst);
+    runner.task.store(before.task, Ordering::SeqCst);
+    runner.running.store(before.running, Ordering::SeqCst);
 }
 
 /// From now on this thread runs C, called by Tondo code or gone back to from
@@ -309,9 +343,10 @@ fn pauses_as(frame: usize, how: u8) -> Option<&'static Runner> {
 /// of the program runs in one: what a dump shows of the contexts and of the
 /// errors nobody read is their structure, a value's `debug.View` runs in the
 /// dump's copy, a task the debugger stopped is back in Tondo code for what
-/// it is asked to run, and so is one that collected itself as it lets the
-/// garbage go, which waits for nothing (`cycles::assist`). A runtime fault in
-/// debug builds and with the heap's checks; nothing in a release.
+/// it is asked to run, so is one that collected itself as it lets the
+/// garbage go, which waits for nothing (`cycles::assist`), and a function that C
+/// calls there ends the pause for as long as it runs (`enters_from_outside`). A
+/// runtime fault in debug builds and with the heap's checks; nothing in a release.
 #[inline(always)]
 pub(super) fn none_paused() {
     #[cfg(any(debug_assertions, feature = "heap-checks"))]
@@ -417,6 +452,11 @@ static EXITS: AtomicUsize = AtomicUsize::new(0);
 /// this one stands.
 pub(crate) fn exits_here() -> bool {
     EXITS.load(Ordering::SeqCst) == this_thread()
+}
+
+/// Whether some thread ends it.
+pub(super) fn exits_already() -> bool {
+    EXITS.load(Ordering::SeqCst) != 0
 }
 
 /// The last step before every `exit` of the runtime's, and before `main` returns to C,
@@ -1007,6 +1047,38 @@ mod tests {
         }
         crate::at_exit(waits);
         super::leave(7, super::Leaves::Ended)
+    }
+
+    /// The thread that ends the program is in Tondo code while a handler of `exit` runs
+    /// it, past the stop for good, and stands for the stop of another, as a
+    /// collection's. It was out of it, and the collector walked what it changed.
+    #[test]
+    fn the_thread_that_ends_the_program_stands_for_a_stop() {
+        let path = "tasks::stop::tests::the_thread_that_ends_the_program_stands_for_a_stop";
+        if !crate::alone_in_process(path, |status, out, err| assert!(status.success(), "{out}\n{err}")) {
+            return;
+        }
+        static STEPS: AtomicUsize = AtomicUsize::new(0);
+        super::super::kept();
+        super::stop_for_good();
+        super::enter_tondo();
+        assert!(super::running_here().inside(), "it is out of the code that it runs");
+        let stops = std::thread::spawn(|| {
+            // The cap of a hang.
+            let still = super::hold_still(Duration::from_secs(20));
+            let from = STEPS.load(Ordering::SeqCst);
+            for _ in 0..1000 {
+                std::thread::yield_now();
+            }
+            (still.whole(), STEPS.load(Ordering::SeqCst) - from)
+        });
+        while !stops.is_finished() {
+            super::stop_point();
+            STEPS.fetch_add(1, Ordering::SeqCst);
+        }
+        super::leave_tondo();
+        super::goes_on_again(super::this_thread());
+        assert_eq!(stops.join().unwrap(), (true, 0));
     }
 
     /// A fork while another thread keeps the scheduler's queue longer than it

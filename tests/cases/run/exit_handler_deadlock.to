@@ -1,0 +1,43 @@
+// A handler of `exit` in Tondo that waits for what no task can give is a deadlock as any
+// other: it is told, and ends the process, as that `exit` would never go on.
+import std.console
+import std.ffi
+import std.process
+
+extern fn __cxa_atexit(
+    handler: extern fn(Pointer[ffi.Void]),
+    argument: Pointer[ffi.Void],
+    image: Pointer[ffi.Void]?,
+): ffi.CInt
+
+type Held = {
+    numbers: Receiver[Int]
+}
+
+/// Runs as the process ends, on the thread that leaves.
+unsafe fn handler(held: Pointer[ffi.Void]) {
+    _ = ffi.fromContext[Held](held).numbers.receive()
+    console.eprintln("goes on")
+}
+
+fn never(to: Sender[Int]) {
+    let (_kept, nothing) = channel[Int](1)
+    _ = nothing.receive()
+    to.send(1)
+}
+
+fn main() {
+    let (to, numbers) = channel[Int](1)
+    spawn detached never(to)
+    unsafe {
+        _ = __cxa_atexit(handler, ffi.context(Held { numbers }), none)
+    }
+    // expect-stdout: leaves
+    console.println("leaves")
+    process.exit(3)
+}
+
+// expect-panic: P0013
+// expect-stderr: panic[P0013]: deadlock: every task waits and none of them can wake the others
+// expect-stderr: the main task waits at:
+// expect-stderr:   handler  exit_handler_deadlock.to:19:9

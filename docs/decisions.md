@@ -22944,8 +22944,7 @@ whose handlers finish the dumps and the answers to the tools.
   process as the program left; one that asked with `start()` is still told that the
   program is ending, as no check follows that call, and one that reads or writes the
   child's pipes still finds them closed. Who leaves is told all the
-  same: a handler of `exit` that waits for a child has its status. That is the task, and
-  not its thread, which runs others while the handler waits. A second signal
+  same: a handler of `exit` that waits for a child has its status. A second signal
   ends the process at once, as ever, and a recorded run and its replay do the same as
   each other. Refused: to have the task wait for good, with which a program whose
   handler waits for it, or for the child, never ended.
@@ -24262,3 +24261,40 @@ of the binding give the line that changed it, whatever part it changed.
   longer in `...`.
 - Refused: to keep the whole text. An array of 3,000 numbers is some 10 KB of it, at each
   of 10,000 lines, for something that a replay already answers.
+
+## A handler of `exit` runs as the program's code does
+
+C may call a function of the program where the program made no call of C: a handler
+that it registered with `atexit` runs as the process ends, and one of a signal
+wherever its thread is. The runtime took the thread for one that waits, as it was
+before, and two things followed for a handler of `exit` in Tondo.
+
+- **The collector did not wait for it.** Where a child is left to end, the tasks stop
+  for good before `exit`, and the thread that leaves was let run on, marked as out of
+  Tondo code. The collector's thread does not stop: it walked what the handler changed.
+  A handler that made garbage until 60 collections had run ended in SIGSEGV in 17 of 24
+  runs.
+- **Its task left the thread that it was on**, with the frames of C's `exit` on its
+  stack, where it waited for another task: `exit` went on on another thread in 17 of 24
+  runs, and its first ran other tasks, also those that the end had stopped.
+
+Since 2026-12-28 such a function is a call of C's for as long as it runs. Its thread is
+in Tondo code, so whoever stops the world waits for it, and its task stays there, as
+one with C's frames on its stack does: another worker runs what it waits for. When it
+returns, the thread is again as it was, in the pause that it was in. The thread that
+ends the program goes on past the stop for good, and stands, as any other does, for a
+collection or a dump.
+
+A handler that waits for what no task can give is a deadlock, which another thread may
+find now: it tells of it, runs what the runtime registered for the end, and ends the
+process with a panic's status, as the `exit` that was called first never goes on. The
+handler's own thread found it before, and aborted, as it called `exit` inside of `exit`.
+
+A recorded run whose handler waits for a task that waits for a process, and its replay,
+aborted: the handler's thread ran that task, once C had let go of what the thread kept
+for the host's futures. Another thread runs it now.
+
+Every other call back from C finds its thread inside a call that the program made, and
+does no more than one comparison for this. A handler of a signal may still find the
+program anywhere, as in the middle of an allocation: what C says of such handlers, that
+they may do next to nothing, holds for a function in Tondo too.

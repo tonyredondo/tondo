@@ -689,12 +689,6 @@ pub(crate) fn current() -> *mut Task {
     worker(|w| w.current.get())
 }
 
-/// Whether no task runs on this thread, or one that stays on it, as a call of a thread
-/// of C's does (`Task::native`).
-pub(crate) fn stays_here() -> bool {
-    unsafe { current().as_ref() }.is_none_or(|task| task.native)
-}
-
 /// One more allocation of the running task, while `testing.allocations`
 /// counts them.
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]

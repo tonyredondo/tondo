@@ -1067,6 +1067,14 @@ pub(super) fn deadlock() -> ! {
         Vec::new(),
         true,
     );
+    // A handler of `exit` is one of those that wait, and no other `exit` would go on:
+    // what the runtime has for that end runs here.
+    if exits_already() {
+        flush_stdout();
+        crate::run_at_exit();
+        crate::replay::finishes(std::ptr::null_mut());
+        unsafe { libc::_exit(crate::PANIC_EXIT_CODE) }
+    }
     // Told already, the program waits for whoever reads its output.
     leave(crate::PANIC_EXIT_CODE, Leaves::AsTheyAre)
 }

@@ -93,7 +93,7 @@ pub(crate) fn copied() {
     ONE.store(false, Ordering::Relaxed);
 }
 
-fn is_mine() -> bool {
+pub(super) fn is_mine() -> bool {
     is_one_at_a_time() && TURN.load(Ordering::SeqCst) == me() << 1
 }
 

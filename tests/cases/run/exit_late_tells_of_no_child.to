@@ -2,8 +2,6 @@
 // under a handler of C's that waits for the tasks, they go on, and none tells of that
 // child as of a failure: the wait of one for it ends as a cancelled one, and so does
 // that of one that starts another. The handler hears that both ended.
-//
-// expect-no-replay: what runs as the handler waits needs the runtime of the host's futures, which is gone (docs/pending.md)
 import std.console
 import std.ffi
 import std.process
