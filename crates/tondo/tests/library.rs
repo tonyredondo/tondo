@@ -1563,19 +1563,24 @@ import std.zstd
 
 /// Serves replies read through zstd, which reads nothing as it is made: `/`
 /// from a connection to `source` that sends nothing, which waits without a
-/// thread, and `/file` from a FIFO that nobody writes, on a thread of the I/O
-/// pool, as long work. Its port, or 0.
-pub extern fn crowded_serve(source: Int64): Int64 {
+/// thread, and `/file/<n>` from the FIFO `<n>.fifo`, one of `fifos` that nobody
+/// writes, on a thread of the I/O pool, as long work. All are open before the
+/// first is read, as an open is short work and could leave one more thread of
+/// the pool than there are reads. Its port, or 0.
+pub extern fn crowded_serve(source: Int64, fifos: Int64): Int64 {
     var app = http.App()
+    for n in 0..fifos {
+        match fs.open("{n}.fifo", fs.OpenMode.Read) {
+            ok(file) => {
+                let body = zstd.reader(file.reader())
+                app.get("/file/{n}", _ => http.Reply.stream(body))
+            }
+            err(_) => return 0
+        }
+    }
     app.get("/", (_) {
         match net.connect("127.0.0.1", source) {
             ok(stream) => http.Reply.stream(zstd.reader(stream.reader()))
-            err(_) => http.Reply.text("no source", status: 502)
-        }
-    })
-    app.get("/file", (_) {
-        match fs.open("source.fifo", fs.OpenMode.Read) {
-            ok(file) => http.Reply.stream(zstd.reader(file.reader()))
             err(_) => http.Reply.text("no source", status: 502)
         }
     })
@@ -1602,6 +1607,7 @@ const CROWDED_HOST: &str = r#"#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 
@@ -1613,9 +1619,9 @@ static struct sockaddr_in at(int port) {
     return to;
 }
 
-static int fifo;
+static int fifos[64];
 
-/* Ends the FIFO once the end waits for the pool, where the replies' reads
+/* Ends the FIFOs once the end waits for the pool, where the replies' reads
    wait: then only an end that never gets to the pool waits for good. */
 static void *ending(void *unused) {
     char draining[4096];
@@ -1623,7 +1629,9 @@ static void *ending(void *unused) {
     while (access(draining, F_OK) != 0) {
         usleep(1000);
     }
-    close(fifo);
+    for (int i = 0; i < 64; i++) {
+        close(fifos[i]);
+    }
     return NULL;
 }
 
@@ -1636,22 +1644,31 @@ int main(int argc, char **argv) {
     listen(listener, 128);
     getsockname(listener, (struct sockaddr *)&here, &size);
     void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-    long long (*serve)(long long) = (long long (*)(long long))dlsym(library, "crowded_serve");
+    long long (*serve)(long long, long long) = (long long (*)(long long, long long))dlsym(library, "crowded_serve");
     long long (*ask)(void) = (long long (*)(void))dlsym(library, "crowded_ask");
     void (*stop)(void) = (void (*)(void))dlsym(library, "crowded_stop");
-    struct sockaddr_in server = at((int)serve(ntohs(here.sin_port)));
     /* As many replies as the pool has threads for short work, each with its
-       head read: those over the FIFO, asked for with an argument, wait on a
+       head read: those over the FIFOs, asked for with an argument, wait on a
        thread of the pool each. */
     int from_file = argc > 2, served = 0;
-    if (from_file) {
-        unlink("source.fifo");
-        mkfifo("source.fifo", 0600);
-        fifo = open("source.fifo", O_RDWR);
+    /* Four files for each reply over a FIFO, past the 256 that macOS gives. */
+    struct rlimit files;
+    getrlimit(RLIMIT_NOFILE, &files);
+    if (files.rlim_cur < 1024) files.rlim_cur = 1024;
+    setrlimit(RLIMIT_NOFILE, &files);
+    for (int i = 0; from_file && i < 64; i++) {
+        char fifo[32];
+        snprintf(fifo, sizeof fifo, "%d.fifo", i);
+        unlink(fifo);
+        mkfifo(fifo, 0600);
+        fifos[i] = open(fifo, O_RDWR);
     }
-    char request[128];
-    snprintf(request, sizeof request, "GET %s HTTP/1.1\r\nHost: here\r\n\r\n", from_file ? "/file" : "/");
+    struct sockaddr_in server = at((int)serve(ntohs(here.sin_port), from_file ? 64 : 0));
     for (int i = 0; i < 64; i++) {
+        char path[32] = "";
+        if (from_file) snprintf(path, sizeof path, "file/%d", i);
+        char request[128];
+        snprintf(request, sizeof request, "GET /%s HTTP/1.1\r\nHost: here\r\n\r\n", path);
         int client = socket(AF_INET, SOCK_STREAM, 0);
         connect(client, (struct sockaddr *)&server, sizeof server);
         write(client, request, strlen(request));
@@ -1685,12 +1702,13 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// A library that serves 64 replies read through zstd from a FIFO that nobody
+/// A library that serves 64 replies read through zstd from FIFOs that nobody
 /// writes ends a task that has short work of the I/O pool, and unloads. Counted
 /// among the 64 threads of short work, the replies' reads kept the task's
 /// `fs.exists` in the queue, and the end waited for the task, whose cancel does
 /// not end short work, before it got to the pool, whose wait the host answers
-/// by ending the FIFO.
+/// by ending the FIFOs. Each reply has its own: as the last writer of one
+/// closes, macOS wakes one of the reads that wait on it and leaves the others.
 #[test]
 fn a_library_ends_a_task_whose_short_work_waits_behind_64_replies() {
     crowded("crowded", &["file"]);
