@@ -2283,6 +2283,26 @@ fn an_implementation_breaks_a_call_that_it_makes_ambiguous() {
     assert_eq!((code, err.as_str(), out), (1, "", said));
 }
 
+/// Each module of the standard library with its declarations, as `tondo api
+/// --json` gives them: read once for the tests that ask for them.
+fn standard_modules() -> &'static [(String, Vec<serde_json::Value>)] {
+    static READ: std::sync::OnceLock<Vec<(String, Vec<serde_json::Value>)>> = std::sync::OnceLock::new();
+    READ.get_or_init(|| {
+        let dir = std::env::temp_dir();
+        let (listed, _, _) = tondo(&dir, &["api", "--list", "--json"]);
+        let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+        let modules = listed["modules"].as_array().unwrap().iter().filter_map(|m| m.as_str());
+        let standard = modules.filter(|module| *module == "prelude" || module.starts_with("std."));
+        let read = |module: &str| {
+            let (shown, stderr, status) = tondo(&dir, &["api", module, "--json"]);
+            assert_eq!(status, 0, "{module}: {stderr}");
+            let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+            (module.to_string(), shown["declarations"].as_array().unwrap().clone())
+        };
+        standard.map(read).collect()
+    })
+}
+
 /// The public API of the standard library, every declaration of every
 /// module, as recorded in `tests/snapshots/std-api.txt`: a change to it, as
 /// the refactoring's moves could make by mistake, shows here
@@ -2290,19 +2310,9 @@ fn an_implementation_breaks_a_call_that_it_makes_ambiguous() {
 /// purpose.
 #[test]
 fn the_standard_api_is_as_recorded() {
-    let dir = std::env::temp_dir();
-    let (listed, _, _) = tondo(&dir, &["api", "--list", "--json"]);
-    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
     let mut text = String::new();
-    for module in listed["modules"].as_array().unwrap().iter().filter_map(|m| m.as_str()) {
-        if module != "prelude" && !module.starts_with("std.") {
-            continue;
-        }
-        let (shown, stderr, status) = tondo(&dir, &["api", module, "--json"]);
-        assert_eq!(status, 0, "{module}: {stderr}");
-        let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
-        let mut declarations: Vec<&str> =
-            shown["declarations"].as_array().unwrap().iter().filter_map(|d| d["declaration"].as_str()).collect();
+    for (module, declarations) in standard_modules() {
+        let mut declarations: Vec<&str> = declarations.iter().filter_map(|d| d["declaration"].as_str()).collect();
         declarations.sort();
         text.push_str(&format!("== {module}\n"));
         for declaration in declarations {
@@ -2325,6 +2335,188 @@ fn the_standard_api_is_as_recorded() {
             "the standard library's API changed; if on purpose, run with TONDO_UPDATE_API=1\ngone: {gone:#?}\nnew: {new:#?}"
         );
     }
+}
+
+/// The types that the compiler implements, of which `tondo api` shows the
+/// methods and no declaration, by their modules.
+const IMPLEMENTED: [(&str, &[&str]); 2] = [
+    (
+        "prelude",
+        &[
+            "Bool",
+            "Byte",
+            "Char",
+            "String",
+            "Int",
+            "Int8",
+            "Int16",
+            "Int32",
+            "Int128",
+            "UInt",
+            "UInt8",
+            "UInt16",
+            "UInt32",
+            "UInt128",
+            "Float",
+            "Float32",
+            "Array[T]",
+            "Deque[T]",
+            "Map[K: Key, V]",
+            "Set[K: Key]",
+            "Option[T]",
+            "Result[T, E]",
+            "Ref[T]",
+            "WeakRef[T]",
+            "Pointer[T]",
+            "Join[T]",
+            "Group[T]",
+            "Sender[T]",
+            "Receiver[T]",
+            "Command",
+            "Pipeline",
+        ],
+    ),
+    ("std.sync", &["Atomic[T]", "Barrier", "Mutex[T]", "Once[T]", "Permit", "RwLock[T]", "Semaphore"]),
+];
+
+/// The public types of a standard module that a field may hold, each with its
+/// type parameters as they are declared: `Map[K: Key, V]`.
+fn types_of(module: &str, declarations: &[serde_json::Value]) -> Vec<String> {
+    let mut types: Vec<String> =
+        IMPLEMENTED.iter().filter(|(of, _)| *of == module).flat_map(|(_, all)| *all).map(|t| t.to_string()).collect();
+    let (mut declared, mut owners) = (Vec::new(), Vec::new());
+    for one in declarations {
+        let (kind, name) = (one["kind"].as_str().unwrap(), one["name"].as_str().unwrap());
+        if let ("fn" | "const", Some((owner, _))) = (kind, name.split_once('.')) {
+            owners.push(owner.to_string());
+        } else if !matches!(kind, "fn" | "const" | "impl" | "derive") {
+            declared.push(name.to_string());
+        }
+        // The prelude's iterators have no name in a program, and a vector of
+        // the machine's width stays in a function.
+        let held = match module {
+            "prelude" => {
+                !name.ends_with("Iterator") && !matches!(name, "MapKeys" | "MapValues" | "MapEntries" | "SetValues")
+            }
+            "std.simd" => !matches!(name, "Vector" | "Mask"),
+            _ => true,
+        };
+        // An alias of a type of a module that no program sees, as `Panic` of
+        // `panics`, is all that is told of it.
+        let text = one["declaration"].as_str().unwrap();
+        let hidden = kind == "alias"
+            && text.split_once(" = ").and_then(|(_, of)| of.split_once('.')).is_some_and(|(of, _)| {
+                !standard_modules().iter().any(|(module, _)| module.strip_prefix("std.") == Some(of))
+            });
+        if hidden || held && matches!(kind, "type" | "enum" | "context" | "annotation") {
+            let rest = text.split_once(name).unwrap().1;
+            let params = rest.strip_prefix('[').map_or("", |rest| rest.split_once(']').unwrap().0);
+            types.push(if params.is_empty() { name.to_string() } else { format!("{name}[{params}]") });
+        }
+    }
+    // `Command`'s methods are in `std.process`, and its name in the prelude.
+    let implemented: Vec<&str> =
+        IMPLEMENTED.iter().flat_map(|(_, all)| *all).map(|one| one.split('[').next().unwrap()).collect();
+    for owner in owners {
+        let known = declared.contains(&owner) || implemented.contains(&owner.as_str());
+        assert!(known, "`{module}` has methods of `{owner}` and no declaration of it: add it to `IMPLEMENTED`");
+    }
+    types
+}
+
+/// What each public type of the standard library can do of itself, `Copy`,
+/// `Equatable`, `Key`, `Send`, `Share` and `Display`, as recorded in
+/// `tests/snapshots/std-abilities.txt`: its parts decide it, the private ones
+/// too, and its declaration does not show it, so a private field that holds a
+/// function takes `Display` from a type and from every program's that has it.
+/// The checker says it of a file with a record around each type, once.
+#[test]
+fn what_the_types_of_the_standard_api_can_do_is_as_recorded() {
+    use tondo::apimodel::Fact;
+    let (mut imports, mut records, mut names) = (String::new(), String::new(), Vec::new());
+    // `std.testing` is for test files.
+    for (module, declarations) in standard_modules().iter().filter(|(module, _)| module != "std.testing") {
+        let types = types_of(module, declarations);
+        if !types.is_empty() && module != "prelude" {
+            imports.push_str(&format!("import {module}\n"));
+        }
+        for written in types {
+            // The lanes of a vector are numbers, and no type parameter.
+            let written = if module == "std.simd" { written.replace("[T]", "[Int]") } else { written };
+            let (name, bounds) = written.trim_end_matches(']').split_once('[').unwrap_or((&written, ""));
+            let params: Vec<String> = bounds.split(", ").map(|p| p.split(':').next().unwrap().to_string()).collect();
+            let args = if bounds.is_empty() { String::new() } else { format!("[{}]", params.join(", ")) };
+            let own = if bounds.is_empty() || module == "std.simd" { String::new() } else { format!("[{bounds}]") };
+            // By the last name of its module, as `unix.Fd` of `std.os.unix`.
+            let from = if module == "prelude" { "" } else { &format!("{}.", module.rsplit('.').next().unwrap()) };
+            records.push_str(&format!("\npub type A{}{own} = {{ it: {from}{name}{args} }}\n", names.len()));
+            let of = if module == "prelude" { String::new() } else { format!("{module}.") };
+            names.push((format!("{of}{name}{args}"), params));
+        }
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("std-abilities");
+    write(dir.join("all.to"), &format!("{imports}{records}"));
+    let analysis = tondo::driver::analyze_public(&dir.join("all.to")).unwrap();
+    assert!(!analysis.diags.has_errors(), "{}", analysis.diags.render(&analysis.sources));
+    let public = analysis.index.unwrap().public.unwrap();
+    let found: HashMap<&str, _> =
+        public.values().filter_map(|one| Some((one.of.as_deref()?.rsplit('.').next()?, &one.facts))).collect();
+    let mut text = String::from(
+        "// What each public type of std can do; in parentheses, what that asks of its type parameters.\n// Left out: the prelude's iterators, `simd.Vector` and `simd.Mask`, which no field may hold, and `std.testing`'s, of test files.\n",
+    );
+    for (at, (name, params)) in names.iter().enumerate() {
+        let facts = found[format!("A{at}").as_str()];
+        let can = ["Copy", "Equatable", "Key", "Send", "Share", "Display"].into_iter().filter_map(|ability| {
+            let Fact::Can(needs) = &facts[&format!("can {ability}")] else { panic!("{name}: {facts:?}") };
+            let needs: Vec<String> = needs
+                .as_ref()?
+                .iter()
+                .map(|need| {
+                    let (place, what) = need.trim_start_matches('#').split_once(": ").unwrap();
+                    format!("{}: {what}", params[place.parse::<usize>().unwrap()])
+                })
+                .collect();
+            Some(if needs.is_empty() { ability.to_string() } else { format!("{ability} ({})", needs.join("; ")) })
+        });
+        let can: Vec<String> = can.collect();
+        text.push_str(&format!("{name}: {}\n", if can.is_empty() { "nothing".into() } else { can.join(", ") }));
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/std-abilities.txt");
+    if std::env::var_os("TONDO_UPDATE_API").is_some() {
+        write(path, &text);
+        return;
+    }
+    let recorded = std::fs::read_to_string(&path).unwrap_or_default();
+    let read = |text: &str| -> std::collections::BTreeMap<String, Vec<String>> {
+        let lines = text.lines().filter(|line| !line.starts_with("//")).filter_map(|line| line.split_once(": "));
+        lines.map(|(name, can)| (name.into(), can.split(", ").map(str::to_string).collect())).collect()
+    };
+    let (before, after) = (read(&recorded), read(&text));
+    let mut changes = Vec::new();
+    for name in before.keys().chain(after.keys().filter(|name| !before.contains_key(*name))) {
+        let (Some(had), Some(has)) = (before.get(name), after.get(name)) else {
+            changes.push(format!("{name} {}", if after.contains_key(name) { "is new" } else { "is gone" }));
+            continue;
+        };
+        let without = |these: &[String], those: &[String]| {
+            these
+                .iter()
+                .filter(|one| *one != "nothing" && !those.contains(one))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" and ")
+        };
+        for (what, which) in [("lost", without(had, has)), ("gained", without(has, had))] {
+            if !which.is_empty() {
+                changes.push(format!("{name} {what} {which}"));
+            }
+        }
+    }
+    assert!(
+        recorded == text,
+        "what the standard library's types can do changed; if on purpose, run with TONDO_UPDATE_API=1.\nA type that lost something breaks the programs that use it so: look at its private fields too.\n{}",
+        changes.join("\n")
+    );
 }
 
 /// `tondo api --diff` compares the API of each target the package runs on,

@@ -1,0 +1,384 @@
+// What each public type of std can do; in parentheses, what that asks of its type parameters.
+// Left out: the prelude's iterators, `simd.Vector` and `simd.Mask`, which no field may hold, and `std.testing`'s, of test files.
+Bool: Copy, Equatable, Key, Send, Share, Display
+Byte: Copy, Equatable, Key, Send, Share, Display
+Char: Copy, Equatable, Key, Send, Share, Display
+String: Copy, Equatable, Key, Send, Share, Display
+Int: Copy, Equatable, Key, Send, Share, Display
+Int8: Copy, Equatable, Key, Send, Share, Display
+Int16: Copy, Equatable, Key, Send, Share, Display
+Int32: Copy, Equatable, Key, Send, Share, Display
+Int128: Copy, Equatable, Key, Send, Share, Display
+UInt: Copy, Equatable, Key, Send, Share, Display
+UInt8: Copy, Equatable, Key, Send, Share, Display
+UInt16: Copy, Equatable, Key, Send, Share, Display
+UInt32: Copy, Equatable, Key, Send, Share, Display
+UInt128: Copy, Equatable, Key, Send, Share, Display
+Float: Copy, Equatable, Send, Share, Display
+Float32: Copy, Equatable, Send, Share, Display
+Array[T]: Copy (T: Copy), Equatable (T: Equatable), Send (T: Send), Share (T: Share), Display (T: Display)
+Deque[T]: Copy (T: Copy), Equatable (T: Equatable), Send (T: Send), Share (T: Share), Display (T: Display)
+Map[K, V]: Copy (K: Copy; V: Copy), Equatable (K: Equatable; V: Equatable), Send (K: Send; V: Send), Share (K: Share; V: Share), Display (K: Display; V: Display)
+Set[K]: Copy (K: Copy), Equatable (K: Equatable), Send (K: Send), Share (K: Share), Display (K: Display)
+Option[T]: Copy (T: Copy), Equatable (T: Equatable), Key (T: Equatable; T: Key), Send (T: Send), Share (T: Share), Display (T: Display)
+Result[T, E]: Copy (T: Copy; E: Copy), Equatable (T: Equatable; E: Equatable), Key (T: Equatable; T: Key; E: Equatable; E: Key), Send (T: Send; E: Send), Share (T: Share; E: Share), Display (T: Display; E: Display)
+Ref[T]: Copy, Equatable, Key, Send (T: Send; T: Share), Share (T: Send; T: Share)
+WeakRef[T]: Copy, Send (T: Send; T: Share), Share (T: Send; T: Share)
+Pointer[T]: Copy
+Join[T]: Send (T: Send)
+Group[T]: Send (T: Send)
+Sender[T]: Send (T: Send), Share (T: Send)
+Receiver[T]: Copy, Send (T: Send), Share (T: Send)
+Command: Copy, Send, Share
+Pipeline: Copy, Send, Share
+Panic: Copy, Equatable, Send, Share, Display
+ByteOrder: Copy, Equatable, Key, Send, Share, Display
+Contexts: Copy, Send, Share
+Failure: Copy, Send, Share, Display
+Range[T]: Copy (T: Copy), Equatable (T: Equatable), Key (T: Equatable; T: Key), Send (T: Send), Share (T: Share), Display (T: Copy; T: Display)
+std.acme.AcmeError: Copy, Equatable, Key, Send, Share, Display
+std.archive.Format: Copy, Equatable, Key, Send, Share, Display
+std.archive.EntryKind: Copy, Equatable, Key, Send, Share, Display
+std.archive.Entry: Copy, Equatable, Key, Send, Share, Display
+std.archive.ArchiveError: Copy, Equatable, Key, Send, Share, Display
+std.archive.ArchiveLimits: Copy, Equatable, Key, Send, Share, Display
+std.archive.Archive: Copy, Equatable, Send, Share, Display
+std.archive.Writer: Copy, Send, Share
+std.cbor.Value: Copy, Equatable, Send, Share, Display
+std.cbor.CborLimits: Copy, Equatable, Key, Send, Share, Display
+std.cli.Argument: Copy, Equatable, Key, Send, Share, Display
+std.cli.Option: Copy, Equatable, Send, Share, Display
+std.cli.Rest: Copy, Equatable, Key, Send, Share, Display
+std.cli.CliError: Copy, Equatable, Key, Send, Share, Display
+std.cli.Shell: Copy, Equatable, Key, Send, Share, Display
+std.cli.Size: Copy, Equatable, Key, Send, Share, Display
+std.cli.TerminalError: Copy, Equatable, Key, Send, Share, Display
+std.cli.Terminal: Send, Share
+std.cli.Key: Copy, Equatable, Key, Send, Share, Display
+std.cli.Border: Copy, Equatable, Key, Send, Share, Display
+std.cli.Pane: Copy, Equatable, Send, Share, Display
+std.cli.Progress: Copy, Send, Share
+std.cli.Live: Copy, Send, Share
+std.collections.CollectionError: Copy, Equatable, Key, Send, Share, Display
+std.cpu.Feature: Copy, Equatable, Key, Send, Share, Display
+std.crypto.CryptoError: Copy, Equatable, Key, Send, Share, Display
+std.crypto.Cipher: Copy, Equatable, Key, Send, Share, Display
+std.crypto.SecretKey: Copy, Equatable, Send, Share, Display
+std.crypto.Curve: Copy, Equatable, Key, Send, Share, Display
+std.crypto.KeyKind: Copy, Equatable, Key, Send, Share, Display
+std.crypto.PrivateKey: Copy, Equatable, Send, Share, Display
+std.crypto.PublicKey: Copy, Equatable, Send, Share, Display
+std.crypto.Certificate: Copy, Equatable, Send, Share, Display
+std.csv.CsvError: Copy, Equatable, Key, Send, Share, Display
+std.csv.Rows: Copy, Send, Share
+std.csv.Records: Copy, Send, Share
+std.csv.Writer: Copy, Send, Share
+std.diagnostics.Counter: Copy, Equatable, Key, Send, Share, Display
+std.diagnostics.Gauge: Copy, Equatable, Key, Send, Share, Display
+std.diagnostics.Metric: Copy, Equatable, Key, Send, Share, Display
+std.diagnostics.Frame: Copy, Equatable, Key, Send, Share, Display
+std.encoding.Base64Alphabet: Copy, Equatable, Key, Send, Share, Display
+std.encoding.EncodingError: Copy, Equatable, Key, Send, Share, Display
+std.env.EnvError: Copy, Equatable, Key, Send, Share, Display
+std.env.Build: Copy, Equatable, Send, Share, Display
+std.env.Dependency: Copy, Equatable, Key, Send, Share, Display
+std.env.User: Copy, Equatable, Key, Send, Share, Display
+std.env.System: Copy, Equatable, Key, Send, Share, Display
+std.executor.ExecutorError: Copy, Equatable, Key, Send, Share, Display
+std.executor.SubmitError: Copy, Equatable, Key, Send, Share, Display
+std.executor.SendError: Copy, Equatable, Key, Send, Share, Display
+std.executor.Pool: Copy, Send, Share
+std.executor.Actor[M, E]: Send (M: Send; E: Send)
+std.executor.ActorRef[M]: Copy, Send (M: Send), Share (M: Send)
+std.ffi.CString: Copy
+std.ffi.Void: Copy, Equatable, Key, Send, Share
+std.ffi.VaList: Copy, Equatable, Key, Send, Share, Display
+std.ffi.Guid: Copy, Equatable, Send, Share, Display
+std.ffi.HResult: Copy, Equatable, Key, Send, Share, Display
+std.ffi.Interface: Copy, Equatable, Key, Send, Share, Display
+std.ffi.LibraryError: Copy, Equatable, Key, Send, Share, Display
+std.ffi.Library: Copy, Send, Share
+std.ffi.Function[F]: Copy, Send, Share
+std.format.Builder: Copy, Equatable, Key, Send, Share, Display
+std.format.FormatError: Copy, Equatable, Key, Send, Share, Display
+std.format.Plural: Copy, Equatable, Key, Send, Share, Display
+std.fs.FsError: Copy, Equatable, Key, Send, Share, Display
+std.fs.FileKind: Copy, Equatable, Key, Send, Share, Display
+std.fs.OpenMode: Copy, Equatable, Key, Send, Share, Display
+std.fs.File: Send, Share
+std.fs.Metadata: Copy, Equatable, Key, Send, Share, Display
+std.fs.Space: Copy, Equatable, Key, Send, Share, Display
+std.fs.Entry: Copy, Equatable, Key, Send, Share, Display
+std.fs.ChangeKind: Copy, Equatable, Key, Send, Share, Display
+std.fs.Change: Copy, Equatable, Key, Send, Share, Display
+std.fs.FileSystem: Copy, Send, Share
+std.graphql.Schema: Copy, Send, Share, Display
+std.graphql.GraphqlLimits: Copy, Equatable, Key, Send, Share, Display
+std.grpc.Code: Copy, Equatable, Key, Send, Share, Display
+std.grpc.GrpcLimits: Copy, Equatable, Key, Send, Share, Display
+std.grpc.Status: Copy, Equatable, Send, Share, Display
+std.grpc.Call: Copy, Equatable, Send, Share, Display
+std.grpc.Stream[T]: Copy, Send, Share
+std.grpc.Service: Copy, Send, Share
+std.grpc.Method: Copy, Send, Share
+std.grpc.Direction: Copy, Equatable, Key, Send, Share, Display
+std.grpc.ServerCall: Copy, Send, Share
+std.grpc.Compression: Copy, Equatable, Key, Send, Share, Display
+std.grpc.Balancing: Copy, Equatable, Key, Send, Share, Display
+std.grpc.Channel: Copy, Send, Share
+std.grpc.Upload[In, Out]: Copy, Send, Share
+std.grpc.Duplex[In, Out]: Copy, Send, Share
+std.grpc.ServingStatus: Copy, Equatable, Key, Send, Share, Display
+std.grpc.Health: Copy, Send, Share
+std.gzip.GzipLimits: Copy, Equatable, Key, Send, Share, Display
+std.gzip.GzipError: Copy, Equatable, Key, Send, Share, Display
+std.hash.Digest: Copy, Equatable, Send, Share, Display
+std.hash.Algorithm: Copy, Equatable, Key, Send, Share, Display
+std.hash.Hasher: Copy, Send, Share
+std.http.HttpError: Copy, Send, Share, Display
+std.http.Body: Copy, Send, Share
+std.http.Part: Copy, Send, Share
+std.http.Response: Copy, Send, Share, Display
+std.http.Lines: Copy, Send, Share
+std.http.Event: Copy, Equatable, Key, Send, Share, Display
+std.http.Events: Copy, Send, Share
+std.http.Client: Copy, Send, Share
+std.http.ClientLimits: Copy, Equatable, Key, Send, Share, Display
+std.http.ClientRequest: Copy, Send, Share
+std.http.Message: Copy, Equatable, Send, Share, Display
+std.http.WebSocket: Copy, Send, Share
+std.http.Problem: Copy, Equatable, Send, Share, Display
+std.http.Request: Copy, Send, Share
+std.http.UploadedFile: Copy, Equatable, Send, Share, Display
+std.http.Upload: Copy, Send, Share
+std.http.Uploads: Copy, Send, Share
+std.http.Reply: Copy, Send, Share
+std.http.Trailers: Copy, Send, Share
+std.http.SameSite: Copy, Equatable, Key, Send, Share, Display
+std.http.App: Copy, Send, Share
+std.http.Saved: Copy, Equatable, Key, Send, Share, Display
+std.http.ServerLimits: Copy, Equatable, Key, Send, Share, Display
+std.http.Server: Copy, Send, Share
+std.image.Format: Copy, Equatable, Key, Send, Share, Display
+std.image.ImageError: Copy, Equatable, Key, Send, Share, Display
+std.image.Info: Copy, Equatable, Key, Send, Share, Display
+std.image.Color: Copy, Equatable, Key, Send, Share, Display
+std.image.Filter: Copy, Equatable, Key, Send, Share, Display
+std.image.Anchor: Copy, Equatable, Key, Send, Share, Display
+std.image.Image: Copy, Send, Share
+std.image.ImageLimits: Copy, Equatable, Key, Send, Share, Display
+std.image.Exif: Copy, Equatable, Send, Share, Display
+std.io.IoError: Copy, Equatable, Key, Send, Share, Display
+std.io.Writer: Copy, Send, Share
+std.io.Reader: Copy, Send, Share
+std.io.Buffer: Copy, Send, Share
+std.io.IoLimits: Copy, Equatable, Key, Send, Share, Display
+std.json.Value: Copy, Equatable, Send, Share, Display
+std.json.Number: Copy, Equatable, Key, Send, Share, Display
+std.json.Event: Copy, Equatable, Key, Send, Share, Display
+std.json.Reader: Copy, Send, Share
+std.json.JsonLimits: Copy, Equatable, Key, Send, Share, Display
+std.json.Writer: Copy, Send, Share
+std.json.Values[T]: Copy, Send, Share
+std.json.Raw: Copy, Equatable, Key, Send, Share, Display
+std.log.Level: Copy, Equatable, Key, Send, Share, Display
+std.log.Format: Copy, Equatable, Key, Send, Share, Display
+std.log.Logger: Copy, Send, Share
+std.log.Context: Copy, Send, Share
+std.math.MathError: Copy, Equatable, Key, Send, Share, Display
+std.math.BigInt: Copy, Equatable, Send, Share, Display
+std.math.Decimal: Copy, Equatable, Send, Share, Display
+std.math.Rounding: Copy, Equatable, Key, Send, Share, Display
+std.math.Tensor[T]: Copy (T: Copy), Equatable (T: Equatable), Send (T: Send), Share (T: Share)
+std.mcp.Resource: Copy, Equatable, Key, Send, Share, Display
+std.mcp.Prompt: Copy, Equatable, Key, Send, Share, Display
+std.mcp.McpError: Copy, Equatable, Key, Send, Share, Display
+std.messagepack.Value: Copy, Equatable, Send, Share, Display
+std.messagepack.MessagePackLimits: Copy, Equatable, Key, Send, Share, Display
+std.messagepack.Writer: Copy, Send, Share
+std.meta.Error: Copy, Equatable, Key, Send, Share, Display
+std.meta.TypeRef: Copy, Equatable, Key, Send, Share, Display
+std.meta.AnnotationView: Copy, Equatable, Send, Share, Display
+std.meta.FieldView: Copy, Equatable, Send, Share, Display
+std.meta.VariantView: Copy, Equatable, Send, Share, Display
+std.meta.ParameterView: Copy, Equatable, Send, Share, Display
+std.meta.GenericView: Copy, Equatable, Send, Share, Display
+std.meta.DeclarationKind: Copy, Equatable, Key, Send, Share, Display
+std.meta.Declaration: Copy, Equatable, Send, Share, Display
+std.meta.DeriveRequest: Copy, Equatable, Send, Share, Display
+std.meta.Input: Copy, Equatable, Send, Share, Display
+std.meta.GenerateRequest: Copy, Equatable, Send, Share, Display
+std.meta.SourceBuilder: Copy, Equatable, Send, Share, Display
+std.meta.GenerateResponse: Copy, Equatable, Send, Share, Display
+std.meta.DeriveResponse: Copy, Equatable, Send, Share, Display
+std.model.Step[S]: Copy (S: Copy), Equatable (S: Equatable), Key (S: Equatable; S: Key), Send (S: Send), Share (S: Share), Display (S: Display)
+std.model.Checked: Copy, Equatable, Send, Share, Display
+std.model.Visit: Copy, Equatable, Key, Send, Share, Display
+std.model.Violation: Copy, Equatable, Send, Share, Display
+std.model.Queue[T]: Copy (T: Copy), Equatable (T: Equatable), Key (T: Equatable; T: Key), Send (T: Send), Share (T: Share), Display (T: Display)
+std.model.Bag[T]: Copy (T: Copy), Equatable (T: Equatable), Key (T: Equatable; T: Key), Send (T: Send), Share (T: Share), Display (T: Display)
+std.model.Formula[S]: Copy, Send, Share
+std.model.Property[S]: Copy, Send, Share
+std.model.Fair: Copy, Equatable, Key, Send, Share, Display
+std.net.NetError: Copy, Equatable, Key, Send, Share, Display
+std.net.Address: Copy, Equatable, Key, Send, Share, Display
+std.net.Ip: Copy, Equatable, Key, Send, Share, Display
+std.net.Network: Copy, Equatable, Key, Send, Share, Display
+std.net.Stream: Copy, Send, Share
+std.net.Tls: Copy, Equatable, Key, Send, Share, Display
+std.net.TlsVersion: Copy, Equatable, Key, Send, Share, Display
+std.net.Certificates: Copy, Equatable, Key, Send, Share, Display
+std.net.Listener: Copy, Send, Share
+std.net.Socket: Copy, Send, Share
+std.os.Errno: Copy, Equatable, Key, Send, Share, Display
+std.os.unix.Fd: Send, Share
+std.os.unix.Mapping: Send, Share
+std.plugin.Contract: Copy, Equatable, Key, Send, Share, Display
+std.plugin.Export: Copy, Equatable, Key, Send, Share, Display
+std.plugin.Error: Copy, Equatable, Key, Send, Share, Display
+std.plugin.Description: Copy, Equatable, Send, Share, Display
+std.plugin.Link: Copy, Send, Share
+std.process.Signal: Copy, Equatable, Key, Send, Share, Display
+std.process.Input: Copy, Send, Share
+std.process.Output: Copy, Send, Share
+std.process.ExitStatus: Copy, Equatable, Key, Send, Share
+std.process.ProcessOutput: Copy, Equatable, Send, Share
+std.process.ProcessError: Copy, Equatable, Send, Share, Display
+std.process.Process: Send, Share
+std.profile.Profile: Copy, Send, Share
+std.profile.CpuProfile: Copy, Equatable, Key, Send, Share, Display
+std.profile.Labels: Copy, Equatable, Key, Send, Share, Display
+std.protobuf.Field: Copy, Equatable, Key, Send, Share, Display
+std.protobuf.Encoding: Copy, Equatable, Key, Send, Share, Display
+std.protobuf.Value: Copy, Equatable, Key, Send, Share, Display
+std.protobuf.Name: Copy, Equatable, Key, Send, Share, Display
+std.protobuf.Unknown: Copy, Equatable, Key, Send, Share, Display
+std.protobuf.FileDescriptor: Copy, Equatable, Send, Share, Display
+std.protobuf.UnknownFields: Copy, Equatable, Send, Share, Display
+std.protobuf.ProtobufLimits: Copy, Equatable, Key, Send, Share, Display
+std.protobuf.Writer: Copy, Send, Share
+std.protobuf.Reader: Copy, Send, Share
+std.protobuf.Empty: Copy, Equatable, Key, Send, Share, Display
+std.protobuf.Any: Copy, Equatable, Send, Share, Display
+std.protobuf.FieldMask: Copy, Equatable, Send, Share, Display
+std.protobuf.JsonWriter: Copy, Send, Share
+std.protobuf.JsonReader: Copy, Equatable, Key, Send, Share, Display
+std.random.Random: Copy, Equatable, Key, Send, Share, Display
+std.reflect.ReflectErrorKind: Copy, Equatable, Key, Send, Share, Display
+std.reflect.ReflectError: Copy, Equatable, Key, Send, Share, Display
+std.reflect.Field: Copy, Send, Share, Display
+std.reflect.Value: Copy, Send, Share, Display
+std.reflect.TypeId: Copy, Equatable, Key, Send, Share, Display
+std.reflect.PrimitiveKind: Copy, Equatable, Key, Send, Share, Display
+std.reflect.AppliedKind: Copy, Equatable, Key, Send, Share, Display
+std.reflect.ReferenceKind: Copy, Equatable, Key, Send, Share, Display
+std.reflect.TypeKind: Copy, Equatable, Key, Send, Share, Display
+std.reflect.TypeCapability: Copy, Equatable, Key, Send, Share, Display
+std.reflect.VariantPayloadKind: Copy, Equatable, Key, Send, Share, Display
+std.reflect.ParameterMode: Copy, Equatable, Key, Send, Share, Display
+std.reflect.TypeDescription: Copy, Send, Share, Display
+std.reflect.TypeInfo: Copy, Send, Share, Display
+std.reflect.FieldInfo: Copy, Send, Share, Display
+std.reflect.VariantInfo: Copy, Send, Share, Display
+std.reflect.MethodInfo: Copy, Send, Share, Display
+std.reflect.ParameterInfo: Copy, Send, Share, Display
+std.reflect.FunctionInfo: Copy, Send, Share, Display
+std.regex.RegexOptions: Copy, Equatable, Key, Send, Share, Display
+std.regex.RegexLimits: Copy, Equatable, Key, Send, Share, Display
+std.regex.RegexErrorKind: Copy, Equatable, Key, Send, Share, Display
+std.regex.RegexPhase: Copy, Equatable, Key, Send, Share, Display
+std.regex.RegexError: Copy, Equatable, Key, Send, Share, Display
+std.regex.RegexSpan: Copy, Equatable, Key, Send, Share, Display
+std.regex.RegexCapture: Copy, Equatable, Key, Send, Share, Display
+std.regex.RegexMatch: Copy, Send, Share
+std.regex.Regex: Copy, Send, Share
+std.regex.RegexFindIterator: Copy, Send, Share
+std.serialization.Event: Copy, Equatable, Send, Share, Display
+std.serialization.ErrorKind: Copy, Equatable, Key, Send, Share, Display
+std.serialization.Note: Copy, Equatable, Key, Send, Share, Display
+std.serialization.UnknownFields: Copy, Equatable, Key, Send, Share, Display
+std.serialization.Error: Copy, Equatable, Send, Share, Display
+std.serialization.Violation: Copy, Equatable, Key, Send, Share, Display
+std.serialization.Record: Copy, Equatable, Send, Share, Display
+std.serialization.Field: Copy, Equatable, Send, Share, Display
+std.serialization.Bytes: Copy, Equatable, Send, Share
+std.simd.Vector128[Int]: Copy, Equatable, Send, Share, Display
+std.simd.Vector256[Int]: Copy, Equatable, Send, Share, Display
+std.simd.Vector512[Int]: Copy, Equatable, Send, Share, Display
+std.simd.Mask128[Int]: Copy, Equatable, Send, Share, Display
+std.simd.Mask256[Int]: Copy, Equatable, Send, Share, Display
+std.simd.Mask512[Int]: Copy, Equatable, Send, Share, Display
+std.sql.ErrorKind: Copy, Equatable, Key, Send, Share, Display
+std.sql.SqlError: Copy, Equatable, Key, Send, Share, Display
+std.sql.Value: Copy, Equatable, Send, Share, Display
+std.sql.Query: Copy, Equatable, Send, Share, Display
+std.sql.Operation: Copy, Equatable, Key, Send, Share, Display
+std.sql.Statement: Copy, Equatable, Send, Share, Display
+std.sql.Outcome: Copy, Equatable, Send, Share, Display
+std.sql.Done: Copy, Equatable, Key, Send, Share, Display
+std.sql.Connection: Copy, Send, Share
+std.sql.Cursor: Copy, Send, Share
+std.sql.Driver: Copy, Send, Share
+std.sql.Database: Copy, Send, Share
+std.sql.Rows[T]: Send
+std.sync.Atomic[T]: Copy, Send (T: Send), Share (T: Send)
+std.sync.Barrier: Copy, Send, Share
+std.sync.Mutex[T]: Copy, Send (T: Send), Share (T: Send)
+std.sync.Once[T]: Copy, Send (T: Send), Share (T: Send)
+std.sync.Permit: Send, Share
+std.sync.RwLock[T]: Copy, Send (T: Send; T: Share), Share (T: Send; T: Share)
+std.sync.Semaphore: Copy, Send, Share
+std.sync.CompareExchange[T]: Copy (T: Copy), Equatable (T: Equatable), Key (T: Equatable; T: Key), Send (T: Send), Share (T: Share)
+std.sync.Array[T]: Copy, Send (T: Send), Share (T: Send)
+std.sync.Map[K, V]: Copy, Send (K: Send; V: Send), Share (K: Send; V: Send)
+std.sync.Set[K]: Copy, Send (K: Send), Share (K: Send)
+std.sync.Stack[T]: Copy, Send (T: Send), Share (T: Send)
+std.sync.Queue[T]: Copy, Send (T: Send), Share (T: Send)
+std.sync.RateLimiter: Copy, Send, Share
+std.tasks.Limit: Copy, Send, Share
+std.template.Template[T]: Copy, Send, Share
+std.template.Html: Copy, Equatable, Key, Send, Share, Display
+std.template.TemplateError: Copy, Equatable, Key, Send, Share, Display
+std.template.Set: Copy, Send, Share, Display
+std.text.TextError: Copy, Equatable, Key, Send, Share, Display
+std.text.Normalization: Copy, Equatable, Key, Send, Share, Display
+std.text.Category: Copy, Equatable, Key, Send, Share, Display
+std.text.Script: Copy, Equatable, Key, Send, Share, Display
+std.text.Strength: Copy, Equatable, Key, Send, Share, Display
+std.text.Collator: Copy, Send, Share
+std.time.Duration: Copy, Equatable, Key, Send, Share, Display
+std.time.Instant: Copy, Equatable, Key, Send, Share
+std.time.DateTime: Copy, Equatable, Key, Send, Share, Display
+std.time.TimeError: Copy, Equatable, Key, Send, Share, Display
+std.time.TimedOut: Copy, Equatable, Key, Send, Share, Display
+std.time.Zone: Copy, Equatable, Key, Send, Share, Display
+std.time.ZonedDateTime: Copy, Equatable, Key, Send, Share, Display
+std.time.Weekday: Copy, Equatable, Key, Send, Share, Display
+std.time.IsoWeek: Copy, Equatable, Key, Send, Share, Display
+std.toml.Value: Copy, Equatable, Send, Share, Display
+std.toml.TomlLimits: Copy, Equatable, Key, Send, Share, Display
+std.url.Url: Copy, Equatable, Key, Send, Share, Display
+std.url.UrlError: Copy, Equatable, Key, Send, Share, Display
+std.uuid.Uuid: Copy, Equatable, Key, Send, Share, Display
+std.uuid.UuidError: Copy, Equatable, Key, Send, Share, Display
+std.validate.Length: Copy, Equatable, Key, Send, Share, Display
+std.validate.Min: Copy, Equatable, Send, Share, Display
+std.validate.Max: Copy, Equatable, Send, Share, Display
+std.validate.Matches: Copy, Equatable, Key, Send, Share, Display
+std.validate.Email: Copy, Equatable, Key, Send, Share, Display
+std.validate.Invalid: Copy, Equatable, Send, Share, Display
+std.xml.Name: Copy, Equatable, Key, Send, Share, Display
+std.xml.Attribute: Copy, Equatable, Key, Send, Share, Display
+std.xml.Text: Copy, Equatable, Key, Send, Share, Display
+std.xml.XmlError: Copy, Equatable, Key, Send, Share, Display
+std.xml.Element: Copy, Equatable, Send, Share, Display
+std.xml.Node: Copy, Equatable, Send, Share, Display
+std.xml.XmlLimits: Copy, Equatable, Key, Send, Share, Display
+std.yaml.Value: Copy, Equatable, Send, Share, Display
+std.yaml.YamlLimits: Copy, Equatable, Key, Send, Share, Display
+std.yaml.Document: Copy, Equatable, Send, Share, Display
+std.yaml.Node: Copy, Equatable, Send, Share, Display
+std.yaml.NodeKind: Copy, Equatable, Key, Send, Share, Display
+std.yaml.NodeStyle: Copy, Equatable, Key, Send, Share, Display
+std.zstd.ZstdLimits: Copy, Equatable, Key, Send, Share, Display
+std.zstd.ZstdError: Copy, Equatable, Key, Send, Share, Display

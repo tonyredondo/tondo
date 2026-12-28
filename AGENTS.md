@@ -281,6 +281,9 @@ The same test keeps the keys that sign `tondo` to the step that runs
   `crates/tondo/tests/snapshots/std-api.txt`, which a test holds it to: a
   change to it on purpose records it again with
   `TONDO_UPDATE_API=1 cargo test -p tondo --test api standard_api`.
+  What each of its types can do of itself, `Copy`, `Equatable`, `Key`,
+  `Send`, `Share` and `Display`, which a private field may take away, is in
+  `std-abilities.txt` beside it, held and recorded by the same command.
 - The formats others read, the report of a panic, a dump and the report of
   `tondo test`, are recorded in `crates/tondo/tests/snapshots/formats`: a
   change on purpose records them again with
