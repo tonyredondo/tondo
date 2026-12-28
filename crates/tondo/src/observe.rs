@@ -2320,9 +2320,10 @@ pub fn redact(path: &std::path::Path, output: &std::path::Path) -> Result<(), St
     }
     dump["values"] = json!([]);
     dump["values_off"] = json!(true);
+    dump["contexts_missing"] = json!("`tondo dump redact` took them out");
     // What is kept is named, not what goes: a field added to dumps later
     // stays out until someone says it can be shared.
-    const KEPT: [&str; 19] = [
+    const KEPT: [&str; 21] = [
         "dump",
         "reason",
         "message",
@@ -2342,9 +2343,11 @@ pub fn redact(path: &std::path::Path, output: &std::path::Path) -> Result<(), St
         "objects_missing",
         "values_left_out",
         "values_cut",
+        "locks_missing",
+        "contexts_missing",
     ];
-    const OF_TASK: [&str; 11] =
-        ["id", "main", "state", "cancelled", "stack", "spawned", "locks", "contexts", "wait", "woken", "wakes"];
+    const OF_TASK: [&str; 10] =
+        ["id", "main", "state", "cancelled", "stack", "spawned", "locks", "wait", "woken", "wakes"];
     if let Some(object) = dump.as_object_mut() {
         object.retain(|key, _| KEPT.contains(&key.as_str()));
     }
@@ -2354,9 +2357,6 @@ pub fn redact(path: &std::path::Path, output: &std::path::Path) -> Result<(), St
             continue;
         };
         fields.retain(|key, _| OF_TASK.contains(&key.as_str()));
-        if let Some(contexts) = fields.get_mut("contexts") {
-            *contexts = json!([]);
-        }
         if task["wait"].is_object() {
             task["wait"]["for"] = json!("a value");
         }
@@ -3040,7 +3040,8 @@ pub fn read(path: &std::path::Path, view: View, json: bool) -> Result<(), String
         View::Tasks if json => return shown("tasks", Value::Array(tasks)),
         View::Tasks => {
             let unread = unread(&dump);
-            let lines = tasks.iter().map(|task| task_text(task, false)).chain(unread.iter().map(unread_text));
+            let lines = tasks.iter().map(|task| task_text(&dump, task, false));
+            let lines = lines.chain(unread.iter().map(unread_text)).chain(tasks_missing(&dump));
             lines.collect::<Vec<_>>().join("\n")
         }
         View::Task(id) => {
@@ -3050,7 +3051,8 @@ pub fn read(path: &std::path::Path, view: View, json: bool) -> Result<(), String
             if json {
                 return shown("task", task.clone());
             }
-            task_text(task, true)
+            let missing = tasks_missing(&dump).map_or(String::new(), |missing| format!("{missing}\n"));
+            task_text(&dump, task, true) + &missing
         }
         View::Why if json => return shown("why", why(&dump)),
         View::Why => why_text(&why(&dump)),
@@ -3308,7 +3310,8 @@ pub fn opened(path: &std::path::Path) -> Result<(String, Vec<Value>, Value, crat
 pub(crate) fn seen_tasks(mut dump: Value) -> Seen {
     name_frames(&mut dump);
     let missing = values_missing(&dump).map(|why| values_line(why, kept_values(&dump)));
-    Seen { tasks: tasks(&dump), missing }
+    let contexts = dump["contexts_missing"].as_str().map(str::to_string);
+    Seen { tasks: tasks(&dump), missing, contexts }
 }
 
 /// The tasks a dump shows, and that it has no values of their bindings, or
@@ -3317,6 +3320,8 @@ pub(crate) fn seen_tasks(mut dump: Value) -> Seen {
 pub(crate) struct Seen {
     pub(crate) tasks: Vec<Value>,
     pub(crate) missing: Option<String>,
+    /// Why it has no task's contexts.
+    pub(crate) contexts: Option<String>,
 }
 
 impl Seen {
@@ -3440,7 +3445,17 @@ fn tasks(dump: &Value) -> Vec<Value> {
     out
 }
 
-fn task_text(task: &Value, whole: bool) -> String {
+/// What a dump did not read of any of its tasks, and why.
+fn tasks_missing(dump: &Value) -> Option<String> {
+    let (what, why) = match (dump["locks_missing"].as_str(), dump["contexts_missing"].as_str()) {
+        (Some(why), _) => ("locks and contexts", why),
+        (None, Some(why)) => ("contexts", why),
+        (None, None) => return None,
+    };
+    Some(format!("the tasks' {what} are not known: {why}"))
+}
+
+fn task_text(dump: &Value, task: &Value, whole: bool) -> String {
     let state = task["state"].as_str().unwrap_or_default();
     let mut out = format!("task {} ({}) {state}", task["id"], task["runs"].as_str().unwrap_or_default());
     if let Some(at) = task["at"].as_str() {
@@ -3470,8 +3485,12 @@ fn task_text(task: &Value, whole: bool) -> String {
     if let Some(spawned) = task["spawned"].as_array().and_then(|s| s.iter().find_map(Value::as_str)) {
         out.push_str(&format!("  spawned at {spawned}\n"));
     }
-    if task["locks"].is_null() {
+    // Of this task alone: what was read of none, `tasks_missing` says.
+    let unread = |key: &str, missing: &str| task[key].is_null() && dump[missing].is_null();
+    if unread("locks", "locks_missing") {
         out.push_str("  its locks and contexts were not read, as it may have run meanwhile\n");
+    } else if unread("contexts", "contexts_missing") {
+        out.push_str("  its contexts were not read, as it may have run meanwhile\n");
     }
     for lock in task["locks"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         out.push_str(&format!("  holds a lock it took at {lock}\n"));
@@ -4856,6 +4875,9 @@ fn summary(dump: &Value) -> String {
     }
     if let Some(why) = dump["unread_missing"].as_str() {
         out.push_str(&format!("the errors nobody read are not known: {why}\n"));
+    }
+    if let Some(missing) = tasks_missing(dump) {
+        out.push_str(&format!("{missing}\n"));
     }
     if let Some(why) = values_missing(dump) {
         out.push_str(&format!("{}\n", values_line(why, kept_values(dump))));

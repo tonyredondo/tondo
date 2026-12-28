@@ -1523,7 +1523,7 @@ pub fn read(path: &Path, executable: Option<&Path>) -> Result<Value, String> {
         let stack: Vec<String> = addresses.iter().map(|address| format!("{address:x}")).collect();
         let mut task = json!({
             "id": id, "main": main, "state": state,
-            "cancelled": cancelled, "stack": stack, "spawned": [], "locks": [], "contexts": [],
+            "cancelled": cancelled, "stack": stack, "spawned": [],
         });
         if let Some(wait) = wait {
             task["wait"] = wait;
@@ -1561,6 +1561,7 @@ pub fn read(path: &Path, executable: Option<&Path>) -> Result<Value, String> {
             _ => {}
         }
     }
+    let unread = "`tondo` does not look for them in a system core";
     Ok(json!({
         "dump": 1,
         "reason": "fault",
@@ -1570,6 +1571,8 @@ pub fn read(path: &Path, executable: Option<&Path>) -> Result<Value, String> {
         "stopped": true,
         "counters": [],
         "tasks": tasks,
+        "locks_missing": unread,
+        "contexts_missing": unread,
         "heap": { "rate": 0, "dropped": 0, "samples": [] },
         "requests": flying,
         "events": events,

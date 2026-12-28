@@ -15350,6 +15350,47 @@ fn a_faults_dump_shows_the_errors_nobody_read() {
     }
 }
 
+/// The dump of a fault leaves out the contexts of its tasks, which it does not
+/// read, and says why; that of a program without any says that there are none.
+#[test]
+fn a_faults_dump_does_not_say_that_its_tasks_have_no_contexts() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fault-contexts");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let deep = "fn deep(n: Int): Int {\n    1 + deep(n + 1) * 3\n}\n\n";
+    let held = format!(
+        "context Request = {{\n    id: String = \"none\"\n}}\n\n{deep}fn main() {{\n    with Request {{ id: \"r9\" }}\n    \
+         let got = deep(1)\n    panic(\"{{got}} {{Request.id}}\")\n}}\n"
+    );
+    let plain = format!("{deep}fn main() {{\n    let got = deep(1)\n    panic(\"{{got}}\")\n}}\n");
+    for (name, program) in [("held", held), ("plain", plain)] {
+        std::fs::write(dir.join(format!("{name}.to")), program).unwrap();
+        let build = ["build", &format!("{name}.to"), "--output", name];
+        let built = common::command(env!("CARGO_BIN_EXE_tondo")).args(build).current_dir(&dir).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let ran = common::command(dir.join(name)).env("TONDO_DUMP", &dir).current_dir(&dir).output().unwrap();
+        assert!(String::from_utf8_lossy(&ran.stderr).contains("stack overflow"), "{ran:?}");
+        let file = dumps_in(&dir).pop().expect("a dump");
+        let dump: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let read = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["dump", "read"])
+            .arg(&file)
+            .arg("tasks")
+            .output()
+            .unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let said = String::from_utf8_lossy(&read.stdout);
+        let task = &dump["tasks"][0];
+        assert_eq!(task["locks"], json!([]), "{name}: {task}");
+        let why = "the tasks' contexts are not known: showing them runs the program's code";
+        if name == "held" {
+            assert!(task.get("contexts").is_none() && said.contains(why), "{task}: {said}");
+        } else {
+            assert!(task["contexts"] == json!([]) && !said.contains("not known"), "{task}: {said}");
+        }
+    }
+}
+
 /// A signal that ends a program as it writes an error, here one that waits
 /// for its reader, loses neither its dump nor the line that says where it is.
 #[test]
@@ -15486,6 +15527,7 @@ fn a_server_that_goes_wrong_dumps_itself_and_a_dump_can_be_shared() {
     assert!(redacted.status.success(), "{redacted:?}");
     let text = std::fs::read_to_string(&shared).unwrap();
     assert!(!text.contains("hidden7") && !text.contains("/slow/7"), "{text}");
+    assert!(!text.contains("\"contexts\"") && text.contains("`tondo dump redact` took them out"), "{text}");
     let tasks = common::command(tondo_bin).args(["dump", "read"]).arg(&shared).arg("tasks").output().unwrap();
     assert!(String::from_utf8_lossy(&tasks.stdout).contains("hangs.to:6 in slow"), "{tasks:?}");
 }
@@ -17439,6 +17481,16 @@ fn what_is_secret_stays_out_of_dumps_and_the_debugger() {
         assert!(!text.contains("ximena") && !text.contains("<secret>"), "{text}");
         let read = common::command(tondo).args(["dump", "read"]).arg(&dump).arg("locals").output().unwrap();
         assert!(String::from_utf8_lossy(&read.stderr).contains("TONDO_DUMP_VALUES=off"), "{read:?}");
+        // The contexts are left out too, and not told as none.
+        let off: Value = serde_json::from_str(&text).unwrap();
+        assert!(off["tasks"][0]["locks"].is_array() && off["tasks"][0].get("contexts").is_none(), "{text}");
+        for view in [&["tasks"][..], &["task", "1"], &[]] {
+            let read = common::command(tondo).args(["dump", "read"]).arg(&dump).args(view).output().unwrap();
+            let said = String::from_utf8_lossy(&read.stdout);
+            let why = "the tasks' contexts are not known: the program ran with TONDO_DUMP_VALUES=off";
+            assert_eq!(said.matches(why).count(), 1, "{view:?}: {said}");
+            assert!(!said.contains("may have run"), "{view:?}: {said}");
+        }
     }
     // The debugger shows the same, and a part cannot be opened.
     let errors = common::Errors::of("tondo debug");
@@ -22562,8 +22614,15 @@ fn reads_a_core_with_the_tasks_that_waited() {
     assert!(text.contains("waits.to:23 in main"), "{text}");
     assert!(text.contains("waits.to:4 in deep") && text.contains("waits.to:9 in middle"), "{text}");
     // What it waited for, and what it did before.
-    let tasks = tondo(&["dump", "read", core, "tasks", "--json"]).to_string();
-    assert!(tasks.contains("a task to end"), "{tasks}");
+    let tasks = tondo(&["dump", "read", core, "tasks", "--json"]);
+    assert!(tasks.to_string().contains("a task to end"), "{tasks}");
+    // What is not looked for in a core is not told as none.
+    let first = &tasks["tasks"][0];
+    assert!(first["locks"].is_null() && first["contexts"].is_null(), "{tasks}");
+    let read = common::command(env!("CARGO_BIN_EXE_tondo")).args(["dump", "read", core, "tasks"]).output().unwrap();
+    let said = String::from_utf8_lossy(&read.stdout);
+    let why = "the tasks' locks and contexts are not known: `tondo` does not look for them in a system core";
+    assert!(said.matches(why).count() == 1 && !said.contains("may have run"), "{said}");
     let events = tondo(&["dump", "read", core, "events", "--json"]).to_string();
     assert!(events.contains("\"spawned\""), "{events}");
     // A number of a task that waited, through the frames of the runtime.

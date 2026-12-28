@@ -289,7 +289,10 @@ impl Standing {
             "print" => self.print(rest),
             "context" => match self.task(self.selected.0) {
                 Some(task) if task["contexts"].is_null() => {
-                    Err("this task's contexts were not read, as it may have run meanwhile".to_string())
+                    Err(match self.seen.as_ref().and_then(|seen| seen.contexts.as_ref()) {
+                        Some(why) => format!("the tasks' contexts are not known: {why}"),
+                        None => "this task's contexts were not read, as it may have run meanwhile".to_string(),
+                    })
                 }
                 Some(task) => Ok(json!({ "contexts": task["contexts"] })),
                 None => Err("the program runs: a breakpoint, or `pause`, shows it".to_string()),
@@ -516,7 +519,7 @@ mod tests {
         // As the dump of a program shows them.
         let task = |id: u64, at: &str| json!({ "id": id, "at": at, "stack": [at] });
         let tasks = vec![task(3, "a.to:7 in f"), task(9, "a.to:2 in g")];
-        standing.seen = Some(Seen { tasks, missing: None });
+        standing.seen = Some(Seen { tasks, ..Seen::default() });
         (standing, told, asked)
     }
 
@@ -549,6 +552,20 @@ mod tests {
             observe::close(asked);
             assert_eq!(standing.answer("next", ""), json!({ "error": why }));
         }
+    }
+
+    /// Contexts that a stop does not have are not told as none: those of one
+    /// task that may have run, or of every task, with why.
+    #[test]
+    fn a_stop_without_contexts_says_why() {
+        let (mut standing, _told, _asked) = stopped_at_one();
+        assert_eq!(
+            standing.answer("context", ""),
+            json!({ "error": "this task's contexts were not read, as it may have run meanwhile" })
+        );
+        let task = json!({ "id": 3, "stack": [], "locks": [] });
+        standing.seen = Some(observe::seen_tasks(json!({ "tasks": [task], "contexts_missing": "why", "frames": {} })));
+        assert_eq!(standing.answer("context", ""), json!({ "error": "the tasks' contexts are not known: why" }));
     }
 
     /// A stop whose values could not be read says so where they are asked for.

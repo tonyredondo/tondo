@@ -392,6 +392,7 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
             stopped: false,
             tasks: Vec::new(),
             contexts: Vec::new(),
+            contexts_missing: None,
             values: (Vec::new(), Some(crate::debugger::Missing::LeftOut(why))),
             objects: Ok(None),
             ready: std::collections::BTreeMap::new(),
@@ -439,12 +440,22 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
         };
         // Each task's contexts (language 11.16), the fields a `with` set:
         // not at a fault, where showing them could not allocate, nor of a
-        // task that may run meanwhile.
-        let contexts: Vec<String> = tasks
+        // task that may run meanwhile. Those not read are left out, and the
+        // dump says why, but for a program that has none.
+        let contexts_missing = match (shown, fault) {
+            _ if !crate::contexts::any() => None,
+            (false, _) => Some("the program ran with TONDO_DUMP_VALUES=off"),
+            (_, true) => Some("showing them runs the program's code, which a fault leaves in no state to run"),
+            _ => None,
+        };
+        let contexts: Vec<Option<String>> = tasks
             .iter()
-            .map(|task| match crate::tasks::by_id(task.id).filter(|_| shown && !fault && task.still) {
-                Some(pointer) => contexts_json(unsafe { crate::contexts::described(pointer) }),
-                None => "[]".to_string(),
+            .map(|task| {
+                if !crate::contexts::any() {
+                    return Some("[]".to_string());
+                }
+                let read = crate::tasks::by_id(task.id).filter(|_| contexts_missing.is_none() && task.still);
+                read.map(|pointer| contexts_json(unsafe { crate::contexts::described(pointer) }))
             })
             .collect();
         // The objects of a debug build, read while no task frees one: a
@@ -464,9 +475,9 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
             None => Ok(None),
         };
         drop(still);
-        (stopped, tasks, contexts, values, unread, objects, viewed)
+        (stopped, tasks, (contexts, contexts_missing), values, unread, objects, viewed)
     };
-    let (stopped, tasks, contexts, values, unread, objects, (ready, scheduler)) = match fault {
+    let (stopped, tasks, (contexts, contexts_missing), values, unread, objects, (ready, scheduler)) = match fault {
         true => crate::cycles::without_collections_at_fault(Instant::now() + FAULT_LOCKS, gather),
         false => crate::cycles::without_collections(|| gather(false)),
     };
@@ -478,7 +489,9 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
     });
     let until = fault.then(|| Instant::now() + FAULT_LOCKS);
     let scheduler = Some(scheduler);
-    written(reason, message, Gathered { stopped, tasks, contexts, values, objects, ready, scheduler, unread, until })
+    let gathered =
+        Gathered { stopped, tasks, contexts, contexts_missing, values, objects, ready, scheduler, unread, until };
+    written(reason, message, gathered)
 }
 
 /// The values that the dump of a fault shows, if they are, and the failures
@@ -526,7 +539,10 @@ type Here = (Option<usize>, usize, (usize, usize));
 struct Gathered {
     stopped: bool,
     tasks: Vec<crate::tasks::Shot>,
-    contexts: Vec<String>,
+    /// None for a task whose contexts were not read.
+    contexts: Vec<Option<String>>,
+    /// Why no task's were.
+    contexts_missing: Option<&'static str>,
     values: Values,
     /// Those of a debug build, or why they could not be read.
     objects: Result<Option<crate::heap::Objects>, String>,
@@ -545,7 +561,8 @@ struct Gathered {
 /// may have switched it (toolchain 7.19).
 #[inline(never)]
 fn written(reason: &str, message: &str, gathered: Gathered) -> String {
-    let Gathered { stopped, tasks, contexts, values, objects, ready, scheduler, unread, until } = gathered;
+    let Gathered { stopped, tasks, contexts, contexts_missing, values, objects, ready, scheduler, unread, until } =
+        gathered;
     let (counters, held) = match scheduler {
         Some(_) => sample(until),
         None => (Vec::new(), Vec::new()),
@@ -567,7 +584,8 @@ fn written(reason: &str, message: &str, gathered: Gathered) -> String {
         let kept = match task.still {
             true => {
                 let locks: Vec<String> = task.locks.iter().map(|l| quoted(l)).collect();
-                format!(",\"locks\":[{}],\"contexts\":{}", locks.join(","), contexts[index])
+                let contexts = contexts[index].as_ref().map_or(String::new(), |all| format!(",\"contexts\":{all}"));
+                format!(",\"locks\":[{}]{contexts}", locks.join(","))
             }
             false => String::new(),
         };
@@ -654,6 +672,9 @@ fn written(reason: &str, message: &str, gathered: Gathered) -> String {
     }
     if let Err(why) = &objects {
         let _ = write!(out, ",\"objects_missing\":{}", quoted(why));
+    }
+    if let Some(why) = contexts_missing {
+        let _ = write!(out, ",\"contexts_missing\":{}", quoted(why));
     }
     if let Some(why) = unread_missing {
         let _ = write!(out, ",\"unread_missing\":{}", quoted(&why));

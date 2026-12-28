@@ -321,6 +321,11 @@ fn entries() -> &'static [Entry] {
     &registry().entries
 }
 
+/// Whether the program has contexts.
+pub(crate) fn any() -> bool {
+    !entries().is_empty()
+}
+
 /// The contexts before a patch registered its own, for one that is not
 /// applied.
 pub(crate) struct Before(&'static Registry);
