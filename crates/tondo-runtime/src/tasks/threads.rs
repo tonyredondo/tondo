@@ -598,7 +598,7 @@ pub(super) fn thread_id() -> u64 {
 /// own executable at `/proc/self/exe`, and lets through the same link of the
 /// calling thread's, which is of the emulator.
 #[cfg(target_os = "linux")]
-fn emulated() -> bool {
+pub(crate) fn emulated() -> bool {
     let executable = |link: &std::ffi::CStr| {
         let mut path = [0u8; libc::PATH_MAX as usize];
         let length = unsafe { libc::readlink(link.as_ptr(), path.as_mut_ptr().cast(), path.len()) };
@@ -610,7 +610,7 @@ fn emulated() -> bool {
 
 /// Whether Rosetta runs the program, which has a thread of its own in it.
 #[cfg(not(target_os = "linux"))]
-fn emulated() -> bool {
+pub(crate) fn emulated() -> bool {
     let (mut translated, mut size) = (0i32, std::mem::size_of::<i32>());
     let name = c"sysctl.proc_translated".as_ptr();
     let read = unsafe { libc::sysctlbyname(name, (&raw mut translated).cast(), &mut size, std::ptr::null_mut(), 0) };

@@ -1975,6 +1975,12 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn memory_found_broken_ends_the_process() {
+        // qemu takes a SIGBUS with the code of a fault for one of its own,
+        // whoever sent it, and ends there: the program never has it.
+        if crate::tasks::emulated() {
+            eprintln!("not run: an emulator does not give the program this signal");
+            return;
+        }
         // Its report is a whole one, which may wait for a lock that another
         // test's thread holds as the child is made.
         const PATH: &str = "trace::tests::memory_found_broken_ends_the_process";
