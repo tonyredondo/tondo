@@ -16,6 +16,7 @@ impl Ordered for Bool
 impl Ordered for Byte
 impl Ordered for Char
 impl Ordered for Float
+impl Ordered for Float32
 impl Ordered for Int
 impl Ordered for Int128
 impl Ordered for Int16

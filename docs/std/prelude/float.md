@@ -179,6 +179,8 @@ The float of these IEEE 754 bits, as they are.
 
 ### Float32
 
+Implements `Ordered`.
+
 #### Float32.parse
 
 ```tondo

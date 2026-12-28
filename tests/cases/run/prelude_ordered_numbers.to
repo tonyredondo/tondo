@@ -1,0 +1,40 @@
+// Every number is `Ordered`, those of 32 bits with a fraction too, whose
+// `NaN` goes after the others and is equal to itself, as that of `Float`.
+
+import std.console
+
+fn ends[T: Ordered + Copy + Display](name: String, values: Array[T]) {
+    let sorted = values.sorted()
+    console.println("{name} {sorted} {values.min()} {values.max()} {values[0].compare(values[0])}")
+}
+
+fn main() {
+    ends[Int]("Int", [3, -1, 2])
+    ends[Int8]("Int8", [3, -1, 2])
+    ends[Int16]("Int16", [3, -1, 2])
+    ends[Int32]("Int32", [3, -1, 2])
+    ends[Int128]("Int128", [3, -1, 2])
+    ends[UInt]("UInt", [3, 1, 2])
+    ends[UInt8]("UInt8", [3, 1, 2])
+    ends[UInt16]("UInt16", [3, 1, 2])
+    ends[UInt32]("UInt32", [3, 1, 2])
+    ends[UInt128]("UInt128", [3, 1, 2])
+    ends[Float]("Float", [Float.NaN, 0.1, -2.5, Float.Infinity])
+    ends[Float32]("Float32", [Float32.NaN, 0.1, -2.5, Float32.Infinity])
+    let (nan, one): (Float32, Float32) = (Float32.NaN, 1.0)
+    console.println("{nan.compare(nan)} {nan.compare(one)} {one.compare(nan)}")
+}
+
+// expect-stdout: Int [-1, 2, 3] some(-1) some(3) 0
+// expect-stdout: Int8 [-1, 2, 3] some(-1) some(3) 0
+// expect-stdout: Int16 [-1, 2, 3] some(-1) some(3) 0
+// expect-stdout: Int32 [-1, 2, 3] some(-1) some(3) 0
+// expect-stdout: Int128 [-1, 2, 3] some(-1) some(3) 0
+// expect-stdout: UInt [1, 2, 3] some(1) some(3) 0
+// expect-stdout: UInt8 [1, 2, 3] some(1) some(3) 0
+// expect-stdout: UInt16 [1, 2, 3] some(1) some(3) 0
+// expect-stdout: UInt32 [1, 2, 3] some(1) some(3) 0
+// expect-stdout: UInt128 [1, 2, 3] some(1) some(3) 0
+// expect-stdout: Float [-2.5, 0.1, inf, NaN] some(-2.5) some(NaN) 0
+// expect-stdout: Float32 [-2.5, 0.1, inf, NaN] some(-2.5) some(NaN) 0
+// expect-stdout: 0 1 -1

@@ -291,6 +291,13 @@ impl Ordered for Float {
     }
 }
 
+/// The order of `Float`, which holds every `Float32` as it is.
+impl Ordered for Float32 {
+    fn compare(self, other: Float32): Int {
+        Float(self).compare(Float(other))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // String
 // ---------------------------------------------------------------------------
