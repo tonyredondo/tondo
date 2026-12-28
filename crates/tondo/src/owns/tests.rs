@@ -164,7 +164,7 @@ fn said_with(given: Given, blocks: impl FnOnce(&Names) -> Vec<BlockData>) -> Res
 /// the same key: what it remembers would else pass a fault.
 fn said(body: &Body, types: &Types) -> Result<(), String> {
     static SAID: std::sync::Mutex<BTreeMap<u64, u8>> = std::sync::Mutex::new(BTreeMap::new());
-    let said = match check(body, types, &signatures(std::slice::from_ref(body))) {
+    let said = match check(body, types, &signatures(std::slice::from_ref(body)), WORK) {
         Outcome::Right => Ok(()),
         Outcome::Refused(why) => Err(why),
         Outcome::Cut(why) => Err(format!("no answer: {}", why.text())),
@@ -884,7 +884,7 @@ fn work(): Int { 7 }
 ";
     let (bodies, types) = lowered_as("live", source, true);
     let signatures = signatures(&bodies);
-    let says = |body: &Body| match check(body, &types, &signatures) {
+    let says = |body: &Body| match check(body, &types, &signatures, WORK) {
         Outcome::Right => "right".to_string(),
         Outcome::Refused(why) => why,
         Outcome::Cut(why) => format!("no answer: {}", why.text()),
@@ -977,7 +977,7 @@ fn told_of(name: &str, source: &str) -> Vec<String> {
         let (bodies, types) = lowered_as(name, source, live);
         let signatures = signatures(&bodies);
         let said = bodies.iter().filter_map(|body| {
-            let said = match check(body, &types, &signatures) {
+            let said = match check(body, &types, &signatures, WORK) {
                 Outcome::Right => return None,
                 Outcome::Cut(why) => format!("no whole answer: {}", why.text()),
                 Outcome::Refused(why) => why,
@@ -1218,7 +1218,7 @@ fn a_chain_made_in_a_loop_is_told_to_have_no_answer() {
         let (bodies, types) = lowered_as("chain_in_a_loop", source, live);
         let signatures = signatures(&bodies);
         let body = bodies.iter().find(|body| body.name.ends_with("built")).unwrap();
-        assert!(matches!(check(body, &types, &signatures), Outcome::Cut(Why::Steps)), "live: {live}");
+        assert!(matches!(check(body, &types, &signatures, WORK), Outcome::Cut(Why::Steps)), "live: {live}");
     }
 }
 
@@ -1265,7 +1265,7 @@ fn the_releases_of_an_array_of_constants_are_counted_in_a_program() {
                 });
                 block.stmts = each.collect();
             }
-            match check(&body, &types, &signatures) {
+            match check(&body, &types, &signatures, WORK) {
                 Outcome::Right => "right".to_string(),
                 Outcome::Refused(why) => why,
                 Outcome::Cut(why) => format!("no answer: {}", why.text()),

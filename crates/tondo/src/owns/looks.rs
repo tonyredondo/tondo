@@ -11,7 +11,7 @@ use crate::mir::*;
 use crate::source::SourceMap;
 use crate::types::{Ty, Types};
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};
 use std::sync::Mutex;
 
@@ -29,6 +29,17 @@ pub fn every_pass() -> bool {
 /// it: what it says then depends on no key.
 fn anew() -> bool {
     std::env::var("TONDO_OWNS").as_deref() == Ok("anew")
+}
+
+/// How much a body may take: all that it is given where every pass is looked
+/// at, and with `TONDO_OWNS=full` after the usual three; for the tests a fourth of
+/// that, as the few functions that take more would take most of the time.
+/// `owns-cuts.txt` has what each leaves with no whole answer.
+fn work() -> u64 {
+    match every_pass() || std::env::var("TONDO_OWNS").as_deref() == Ok("full") {
+        true => super::WORK,
+        false => super::WORK / 4,
+    }
 }
 
 /// Whether it looks after `stage`: after none with `TONDO_OWNS=off`.
@@ -62,14 +73,14 @@ const SOURCES: [&str; 6] = [
 /// and else why it is not judged whole, from one: nine bytes for each in a
 /// file that every program adds to, and reads on as it goes.
 struct Kept {
-    said: HashMap<u64, u8>,
+    said: HashMap<u64, u8, BuildHasherDefault<crate::hash::Fast>>,
     file: Option<(std::fs::File, std::fs::File)>,
 }
 
 impl Kept {
     fn open() -> Kept {
         let mut hasher = DefaultHasher::new();
-        SOURCES.hash(&mut hasher);
+        (SOURCES, work()).hash(&mut hasher);
         let directory = std::path::Path::new(env!("TONDO_OWNS_KEPT"));
         let path = directory.join(format!("{:016x}", hasher.finish()));
         let _ = std::fs::create_dir_all(directory);
@@ -85,7 +96,7 @@ impl Kept {
         }
         let adds = std::fs::File::options().append(true).create(true).open(&path).ok();
         let file = adds.and_then(|adds| Some((std::fs::File::open(&path).ok()?, adds)));
-        Kept { said: HashMap::new(), file }
+        Kept { said: HashMap::default(), file }
     }
 
     /// What was said of the body of `key`, by this program or by another, also
@@ -99,6 +110,7 @@ impl Kept {
             let _ = reads.read_to_end(&mut bytes);
             let (records, _) = bytes.as_chunks::<9>();
             let read = records.iter().map(|record| (u64::from_le_bytes(*record.first_chunk().unwrap()), record[8]));
+            self.said.reserve(records.len());
             self.said.extend(read.filter(|&(_, said)| usize::from(said) <= Why::ALL.len()));
         }
         self.said.get(&key).copied()
@@ -123,7 +135,7 @@ pub fn look<'a>(stage: &str, bodies: &'a [Body], types: &Types, sources: &Source
     if !looks(stage) {
         return None;
     }
-    let signatures = signatures(bodies);
+    let (signatures, work) = (signatures(bodies), work());
     let mut shapes = HashMap::new();
     let (mut cuts, mut refused) = (String::new(), None);
     let mut kept = (!anew()).then(|| KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
@@ -133,7 +145,7 @@ pub fn look<'a>(stage: &str, bodies: &'a [Body], types: &Types, sources: &Source
         let said = match known.as_mut().and_then(|(key, kept)| kept.said(*key)) {
             Some(said) => said,
             None => {
-                let said = match check(body, types, &signatures) {
+                let said = match check(body, types, &signatures, work) {
                     Outcome::Right => 0,
                     Outcome::Cut(why) => 1 + why as u8,
                     Outcome::Refused(why) => {

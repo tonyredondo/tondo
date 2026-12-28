@@ -378,10 +378,14 @@ Ask the toolchain before guessing why code is slow or allocates:
   says in `owns/table.rs` or in `Walk::assigned` what it does with its
   operands. A function with very many ways is judged in part, and is in
   `crates/tondo/tests/snapshots/owns-cuts.txt`, whose lines only go: one that
-  is new is a reason to take a part of the function out. After a change that
-  takes many out, `TONDO_UPDATE_CUTS=1 cargo test -p tondo --test cases --test
-  examples` writes the list again. It is not of live builds, whose functions
-  have more ways: `TONDO_CASES_LIVE=1` holds only that none is refused.
+  is new is a reason to take a part of the function out. A line ends with how
+  the tests judge it, `whole`, `part` or `none`, and then how the Nightly does,
+  which gives each function four times the work, as `TONDO_OWNS=full` does
+  here. After a change that takes many out, `TONDO_UPDATE_CUTS=1 cargo test -p
+  tondo --test cases --test examples` writes the first of the two again, and
+  with `TONDO_OWNS=full` beside it the second. It is not of live builds, whose
+  functions have more ways: `TONDO_CASES_LIVE=1` holds only that none is
+  refused.
 - `TONDO_CHECK_LIFETIMES=1` in the environment of a program makes the
   memory of each region that ends unreadable, its addresses never given
   again: a value the compiler put in a region it outlives faults where it

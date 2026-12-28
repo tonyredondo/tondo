@@ -88,11 +88,15 @@ pub fn script(path: &Path, text: &str) {
 /// The functions of the programs of a suite that the check of who owns each
 /// value (`owns.rs`) judged in part, or not at all: each is in
 /// `snapshots/owns-cuts.txt`, which nothing is to be added to without its
-/// reason, as a fault in one may pass unseen.
+/// reason, as a fault in one may pass unseen. A line says first how the tests
+/// judge it, and then the Nightly, with four times the work (`TONDO_OWNS=full`).
 pub struct Cuts {
     suite: &'static str,
     file: PathBuf,
 }
+
+/// How a function is judged, the best first.
+const HOW: [&str; 3] = ["whole", "part", "none"];
 
 impl Cuts {
     /// Those told in `scratch`, by the commands that `tell` was given.
@@ -105,23 +109,24 @@ impl Cuts {
         command.env("TONDO_OWNS_CUTS", scratch.join(CUTS))
     }
 
-    /// What is wrong with the list: one that is not in it and, when the
-    /// `whole` suite was built in Release, one in it that is judged whole now.
-    /// Only where it looks as it does by itself (`TONDO_OWNS`), and on Linux
+    /// What is wrong with the list: one that is judged worse than it says and,
+    /// when the `whole` suite was built in Release, one that is judged better.
+    /// Only where it looks after its three passes (`TONDO_OWNS`), and on Linux
     /// on x86-64, as another system's library is other code.
     pub fn wrong(&self, whole: bool) -> Vec<String> {
         use std::collections::BTreeMap;
         let here = cfg!(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"));
-        if !here || std::env::var("TONDO_OWNS").is_ok_and(|asked| asked != "anew") {
+        let asked = std::env::var("TONDO_OWNS").unwrap_or_default();
+        if !here || !["", "on", "anew", "full"].contains(&asked.as_str()) {
             return Vec::new();
         }
+        let column = usize::from(asked == "full");
         let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/owns-cuts.txt");
-        let listed = std::fs::read_to_string(&list).unwrap_or_default();
-        let mut found: BTreeMap<String, &str> = BTreeMap::new();
+        let mut found: BTreeMap<String, usize> = BTreeMap::new();
         let told = std::fs::read_to_string(&self.file).unwrap_or_default();
         for line in told.lines() {
             let [file, function, why, _] = line.split('\t').collect::<Vec<_>>()[..] else { panic!("{line}") };
-            let how = if why.starts_with("by ") { "part" } else { "none" };
+            let how = if why.starts_with("by ") { 1 } else { 2 };
             // A method derived is the same code for each type, so it has one
             // line, and a program with another such type adds none.
             let (file, function) = match file.starts_with("<derived>/") {
@@ -131,43 +136,41 @@ impl Cuts {
                 }
                 false => (file, function.to_string()),
             };
-            let how_before = found.entry(format!("{}\t{file}\t{function}", self.suite)).or_insert(how);
-            if how == "none" {
-                *how_before = how;
-            }
+            let worst = found.entry(format!("{}\t{file}\t{function}", self.suite)).or_default();
+            *worst = how.max(*worst);
         }
+        let text = std::fs::read_to_string(&list).unwrap_or_default();
+        let mut listed: BTreeMap<&str, [usize; 2]> = BTreeMap::new();
+        for line in text.lines() {
+            let [full, tests, at] = line.rsplitn(3, '\t').collect::<Vec<_>>()[..] else { panic!("{line}") };
+            let how = |name| HOW.iter().position(|&how| how == name).unwrap_or_else(|| panic!("{line}"));
+            listed.insert(at, [how(tests), how(full)]);
+        }
+        let own = listed.keys().copied().filter(|at| at.split('\t').next() == Some(self.suite));
+        let own: std::collections::BTreeSet<&str> = own.chain(found.keys().map(String::as_str)).collect();
+        let now = |at: &str| found.get(at).copied().unwrap_or_default();
         if whole && updates_cuts() {
-            let own = format!("{}\t", self.suite);
-            let others = listed.lines().filter(|line| !line.starts_with(&own)).map(String::from);
-            let mut lines: Vec<String> = others.chain(found.iter().map(|(at, how)| format!("{at}\t{how}"))).collect();
-            lines.sort();
-            std::fs::write(&list, lines.join("\n") + "\n").unwrap();
+            for at in own {
+                listed.entry(at).or_default()[column] = now(at);
+            }
+            let lines = listed.iter().filter(|(_, how)| **how != [0, 0]);
+            let lines = lines.map(|(at, [tests, full])| format!("{at}\t{}\t{}\n", HOW[*tests], HOW[*full]));
+            std::fs::write(&list, lines.collect::<String>()).unwrap();
             return Vec::new();
         }
-        let listed: BTreeMap<&str, &str> = listed.lines().filter_map(|line| line.rsplit_once('\t')).collect();
-        let new = found.iter().filter(|(at, how)| match listed.get(at.as_str()) {
-            Some(&"none") => false,
-            Some(_) => **how == "none",
-            None => true,
+        let wrong = own.into_iter().filter_map(|at| {
+            let (now, said) = (now(at), listed.get(at).map_or(0, |how| how[column]));
+            let (is, was, list) = (HOW[now], HOW[said], list.display());
+            if now > said {
+                return Some(format!(
+                    "{at}\t{is}: `owns.rs` judged this function in part, or not at all, as it has very many ways, and \
+                     a fault in it may pass unseen: take a part of it out as a function, or say so in {list}, and why"
+                ));
+            }
+            let better = whole && now < said;
+            better.then(|| format!("{at}\t{is}: `owns.rs` judges more of it now than {was}: write {list} again"))
         });
-        let new = new.map(|(at, how)| {
-            format!(
-                "{at}\t{how}: `owns.rs` judged this function in part, or not at all, as it has very many ways, and a \
-                 fault in it may pass unseen: take a part of it out as a function, or add the line to {} and say why",
-                list.display()
-            )
-        });
-        let gone = listed.iter().filter(|(at, how)| {
-            let better = match found.get(**at) {
-                None => true,
-                Some(now) => *now == "part" && **how == "none",
-            };
-            whole && at.split('\t').next() == Some(self.suite) && better
-        });
-        let gone = gone.map(|(at, how)| {
-            format!("{at}\t{how}: `owns.rs` judges more of it now: take the line out of {}, or mend it", list.display())
-        });
-        new.chain(gone).collect()
+        wrong.collect()
     }
 }
 

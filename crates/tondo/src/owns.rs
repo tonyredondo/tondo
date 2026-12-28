@@ -190,6 +190,8 @@ struct Walk<'a> {
     /// Whether it tells them so from the first, and not only once there are
     /// many.
     sparing: bool,
+    /// How much a walk may take, three times as much when `sparing`.
+    work: u64,
     /// Whether each local has something to let go of, which its type is asked
     /// once: folding wants it of every local each time.
     drops: Vec<bool>,
@@ -268,17 +270,17 @@ impl Why {
 /// The states told apart where ways join. Past `WIDEN` of them, numbers are no
 /// longer told apart by their value. Past `MANY`, a state goes on only if two
 /// of its parts were not met together there, and past `PAIRS`, if one was not
-/// met. At `END` the walk ends, as it does past `WORK`: it is made once more
+/// met. At `END` the walk ends, as it does past its work: it is made once more
 /// with the parts alone told apart from the first, and if that ends so too, the
 /// check gives up.
 const WIDEN: usize = 16;
 const MANY: usize = 96;
 const PAIRS: usize = 400;
 const END: usize = 3000;
-/// How much a body may take, and three times as much by its parts. It is
-/// counted and not timed, so that the answer is the same on every machine and
-/// in every build of the compiler.
-const WORK: u64 = 20_000_000;
+/// How much a body may take, and three times as much by its parts, where time
+/// is no matter. It is counted and not timed, so that the answer is the same on
+/// every machine and in every build of the compiler.
+pub const WORK: u64 = 20_000_000;
 /// The values that a state may have where ways join, as a loop that puts one
 /// more in what it makes at each turn never comes back to a state it had. The
 /// most in a function judged whole was 64, in a hundred programs of the cases.
@@ -291,7 +293,8 @@ pub fn signatures(bodies: &[Body]) -> Signatures {
     }
 }
 
-pub fn check(body: &Body, types: &Types, signatures: &Signatures) -> Outcome {
+/// Judges `body` with no more than `work`, and three times that by its parts.
+pub fn check(body: &Body, types: &Types, signatures: &Signatures, work: u64) -> Outcome {
     if body.blocks.is_empty() {
         return Outcome::Right;
     }
@@ -309,6 +312,7 @@ pub fn check(body: &Body, types: &Types, signatures: &Signatures) -> Outcome {
             .collect(),
         level: 0,
         sparing: false,
+        work,
         drops: body.locals.iter().map(|&ty| types.needs_drop(ty)).collect(),
         decides: before::decides(body),
         endless: before::endless(body),
@@ -1840,7 +1844,7 @@ impl Walk<'_> {
                 }
                 states = after;
             }
-            if work > if self.sparing { 3 * WORK } else { WORK } {
+            if work > if self.sparing { 3 * self.work } else { self.work } {
                 return Outcome::Cut(Why::Steps);
             }
             for mut state in states {

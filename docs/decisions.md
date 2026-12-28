@@ -24400,6 +24400,12 @@ wrong in another way.
   The list is of plain builds. A live build's functions have more ways, and over the cases
   45 more of them are judged in part, five with no answer: there the tests hold only that
   nothing is refused, as a second list would be of code that no program ships.
+- **The tests give each function a fourth of the work that the Nightly gives it.** The
+  few functions that take more took most of the time, one of them 13 seconds alone. The
+  list says what each of the two leaves with no whole answer, so that what the tests no
+  longer see is written, and `TONDO_OWNS=full` judges here as the Nightly does. Of the
+  cases, the projects and the examples, a first run with nothing remembered takes 1.6
+  times the instructions of one that judges nothing, and the next ones 4 % more.
 - **What was judged is kept** in `tondo-owns` of the directory cargo builds in, by a
   hash of the body, of what its callees take and of what its types are made of, under a
   hash of the check's own sources. The numbers of functions and the places in the source
