@@ -987,17 +987,52 @@ fn begin(program: &mut Program, instructions: bool) -> Result<(Value, Value), St
     }
 }
 
-/// What a trace gathered.
+/// What a trace gathered, but for its events, which go to the timeline as they
+/// come.
 #[derive(Default)]
 pub(crate) struct Recording {
-    clock: u64,
-    events: Vec<Value>,
-    pub(crate) samples: Vec<Value>,
+    timeline: Option<Timeline>,
+    pub(crate) samples: Samples,
     pub(crate) frames: serde_json::Map<String, Value>,
     /// The sets of labels the samples name, by number.
     pub(crate) labels: serde_json::Map<String, Value>,
     pub(crate) dropped: u64,
     pub(crate) lost: u64,
+}
+
+/// The samples of a program's threads.
+#[derive(Default)]
+pub(crate) struct Samples {
+    all: Vec<Sampled>,
+    /// Their stacks, each once, by its text.
+    stacks: std::collections::HashMap<String, std::rc::Rc<Value>>,
+}
+
+pub(crate) struct Sampled {
+    pub(crate) thread: u64,
+    pub(crate) stack: std::rc::Rc<Value>,
+    /// The number of its set of labels.
+    pub(crate) labels: u64,
+    /// The processor time its thread had taken, if the program says it.
+    pub(crate) cpu: Option<u64>,
+}
+
+impl Samples {
+    /// Adds one as the program says it: its time, thread, stack, labels and clock.
+    pub(crate) fn add(&mut self, sample: &mut Value) {
+        let stack = sample[2].take();
+        let stack = self.stacks.entry(stack.to_string()).or_insert_with(|| stack.into()).clone();
+        let (thread, labels) = (sample[1].as_u64().unwrap_or(0), sample[3].as_u64().unwrap_or(0));
+        self.all.push(Sampled { thread, stack, labels, cpu: sample[4].as_u64() });
+    }
+}
+
+impl std::ops::Deref for Samples {
+    type Target = [Sampled];
+
+    fn deref(&self) -> &[Sampled] {
+        &self.all
+    }
 }
 
 /// What `record` got: the program's `info` and process, what the trace
@@ -1024,20 +1059,26 @@ pub(crate) struct Recorded {
     pub(crate) cut: Option<&'static str>,
 }
 
+/// The file of a timeline, from its program's `info` and process.
+pub(crate) type TimelineFile<'a> = &'a dyn Fn(&Value, u32) -> PathBuf;
+
 /// Records what a program does until it ends, `duration` passes or
 /// Ctrl-C, which ends a program it started too; one more ends the wait for a
 /// program that does not answer, with what it recorded until then. Before it
 /// stops a program that runs, it asks it `ask`, as `memory` or `dump`, on a
 /// connection of its own. A program it starts counts its memory only when
 /// `counting`; with `instructions`, its threads are sampled by the
-/// instructions they run rather than by time. From its end on, a Ctrl-C lets
-/// what was recorded be written, and the next ends this process.
+/// instructions they run rather than by time. The events go to the file that
+/// `timeline` names from the program's `info` and process, if they are wanted.
+/// From its end on, a Ctrl-C lets what was recorded be written, and the next
+/// ends this process.
 pub(crate) fn record(
     traced: Traced,
     duration: Option<Duration>,
     ask: Option<&str>,
     counting: bool,
     instructions: bool,
+    timeline: Option<TimelineFile>,
 ) -> Result<Recorded, String> {
     let (mut program, running) = match traced {
         Traced::Running(name) => (connect(&name)?, None),
@@ -1068,7 +1109,11 @@ pub(crate) fn record(
             (program, Some(running))
         }
     };
-    let (info, reply) = match begin(&mut program, instructions) {
+    let begun = begin(&mut program, instructions).and_then(|(info, reply)| {
+        let file = timeline.map(|name| Timeline::new(name(&info, program.pid), &info, program.pid, &reply["clock"]));
+        Ok((info, file.transpose()?))
+    });
+    let (info, timeline) = match begun {
         Ok(begun) => begun,
         // With no trace of it, a program this started would run on by itself.
         Err(message) => {
@@ -1080,7 +1125,7 @@ pub(crate) fn record(
     };
     let mut child = running.and_then(crate::debug::Running::child);
     unsafe { libc::signal(libc::SIGINT, interrupted as *const () as libc::sighandler_t) };
-    let mut recording = Recording { clock: reply["clock"].as_u64().unwrap_or(0), ..Recording::default() };
+    let mut recording = Recording { timeline, ..Recording::default() };
     let _ = program.reader.get_ref().set_read_timeout(Some(LISTENS));
     let started_at = std::time::Instant::now();
     // Whether it is to stop: its time passed, or a Ctrl-C came.
@@ -1202,33 +1247,31 @@ pub(crate) fn record(
 /// `tondo trace`: records until the program ends, `duration` passes or
 /// Ctrl-C, then writes the timeline and the profile.
 pub fn trace(traced: Traced, duration: Option<Duration>, output: Option<PathBuf>, as_json: bool) -> Result<(), String> {
-    let Recorded { info, pid, recording, end, cut, .. } = record(traced, duration, None, true, false)?;
-    if let Some(why) = cut {
-        say(&format!("tondo: this trace is cut short: {why}, and what it did after that is missing\n"));
-    }
     // `<output>.json` and `<output>.folded`, as the name of either file
     // given names both: `worker.trace.json` is `worker.trace`'s.
-    let base = output
-        .map(|path| {
-            let name = path.to_string_lossy();
-            PathBuf::from(name.strip_suffix(".json").or(name.strip_suffix(".folded")).unwrap_or(&name).to_string())
-        })
-        .unwrap_or_else(|| PathBuf::from(format!("{}-{}", program_name(&info), pid)));
-    let named = |ending: &str| {
-        let mut name = base.clone().into_os_string();
+    let base = |info: &Value, pid: u32| {
+        let Some(path) = &output else { return PathBuf::from(format!("{}-{}", program_name(info), pid)) };
+        let name = path.to_string_lossy();
+        PathBuf::from(name.strip_suffix(".json").or(name.strip_suffix(".folded")).unwrap_or(&name).to_string())
+    };
+    let named = |info: &Value, pid: u32, ending: &str| {
+        let mut name = base(info, pid).into_os_string();
         name.push(ending);
         PathBuf::from(name)
     };
-    let (timeline, profile) = (named(".json"), named(".folded"));
-    let write = |path: &PathBuf, text: String| {
-        std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
-    };
+    let file = |info: &Value, pid: u32| named(info, pid, ".json");
+    let Recorded { info, pid, mut recording, end, cut, .. } = record(traced, duration, None, true, false, Some(&file))?;
+    if let Some(why) = cut {
+        say(&format!("tondo: this trace is cut short: {why}, and what it did after that is missing\n"));
+    }
+    let (timeline, profile) = (file(&info, pid), named(&info, pid, ".folded"));
+    let (events, past) = recording.timeline.take().map_or(Ok((0, None)), Timeline::finish)?;
+    recording.dropped += past.map_or(0, |(lost, _)| lost);
     let names = Names::new(&recording.frames, info["program"].as_str().unwrap_or_default());
-    write(&timeline, recording.timeline(&info, pid, &names))?;
-    write(&profile, recording.profile(&names))?;
+    std::fs::write(&profile, recording.profile(&names))
+        .map_err(|e| format!("cannot write {}: {e}", profile.display()))?;
     let mut summary = format!(
-        "{} events and {} samples: {} (open it in https://ui.perfetto.dev) and {} (a CPU profile for flamegraph.pl, inferno or speedscope)",
-        recording.events.len(),
+        "{events} events and {} samples: {} (open it in https://ui.perfetto.dev) and {} (a CPU profile for flamegraph.pl, inferno or speedscope)",
         recording.samples.len(),
         timeline.display(),
         profile.display()
@@ -1239,11 +1282,17 @@ pub fn trace(traced: Traced, duration: Option<Duration>, output: Option<PathBuf>
             recording.dropped, recording.lost
         ));
     }
+    if let Some((_, until)) = past {
+        summary.push_str(&format!(
+            "; the timeline ends after {}, as it holds no more events, and the profile goes on",
+            self::duration(until / 1_000_000.0)
+        ));
+    }
     if as_json {
         let fields = json!({
             "timeline": timeline,
             "profile": profile,
-            "events": recording.events.len(),
+            "events": events,
             "samples": recording.samples.len(),
             "lost": { "events": recording.dropped, "samples": recording.lost },
             "ended": end,
@@ -1332,14 +1381,14 @@ pub(crate) fn started(executable: &std::path::Path, pid: u32, whose: Whose) -> R
 impl Recording {
     fn add(&mut self, chunk: Value) {
         let Value::Object(mut chunk) = chunk else { return };
-        if let Some(Value::Array(events)) = chunk.remove("events") {
-            self.events.extend(events);
-        }
-        if let Some(Value::Array(samples)) = chunk.remove("samples") {
-            self.samples.extend(samples);
-        }
         if let Some(Value::Object(frames)) = chunk.remove("frames") {
             self.frames.extend(frames);
+        }
+        if let Some(timeline) = &mut self.timeline {
+            timeline.add(&chunk, &self.frames);
+        }
+        if let Some(Value::Array(mut samples)) = chunk.remove("samples") {
+            samples.iter_mut().for_each(|sample| self.samples.add(sample));
         }
         if let Some(Value::Object(labels)) = chunk.remove("labels") {
             self.labels.extend(labels);
@@ -1348,113 +1397,13 @@ impl Recording {
         self.lost += chunk.get("lost").and_then(Value::as_u64).unwrap_or(0);
     }
 
-    /// Microseconds since the trace started, as Trace Event Format times.
-    fn micros(&self, nanos: &Value) -> f64 {
-        round(nanos.as_u64().unwrap_or(0).saturating_sub(self.clock) as f64 / 1000.0)
-    }
-
-    /// The timeline in Trace Event Format: each thread a track, with a
-    /// slice for each run of a task and for each long call of C, and the
-    /// collector's pauses on a track of their own.
-    fn timeline(&self, info: &Value, pid: u32, names: &Names) -> String {
-        let mut out =
-            vec![json!({ "ph": "M", "name": "process_name", "pid": pid, "args": { "name": program_name(info) } })];
-        out.push(json!({ "ph": "M", "name": "thread_name", "pid": pid, "tid": 0, "args": { "name": "collector" } }));
-        // What each task runs, from its spawn.
-        let mut labels: std::collections::HashMap<u64, String> = std::collections::HashMap::from([(1, "main".into())]);
-        // What each task runs: from its spawn, or for one spawned before
-        // the trace, the outermost function where it waits.
-        for event in &self.events {
-            let task = event[3].as_u64().unwrap_or(0);
-            let stack = match event[0].as_str() {
-                Some("spawn") => &event[5],
-                Some("stop") if event[4] == "waits" && !labels.contains_key(&task) => &event[5],
-                _ => continue,
-            };
-            // At each address the outermost function, the one its code was
-            // inlined in.
-            let outermost =
-                stack.as_array().into_iter().flatten().rev().filter_map(Value::as_str).find_map(|address| {
-                    let frame = self.frames.get(address)?;
-                    let calls = frame["inlined"].as_array().and_then(|calls| calls.last());
-                    calls.and_then(|call| call["function"].as_str()).or_else(|| frame["function"].as_str())
-                });
-            if let Some(function) = outermost {
-                labels.insert(task, function.strip_prefix("spawn ").unwrap_or(function).to_string());
-            }
-        }
-        let label = |task: u64| labels.get(&task).cloned().unwrap_or_else(|| format!("task {task}"));
-        let mut threads = std::collections::BTreeSet::new();
-        let mut running: std::collections::HashMap<u64, (u64, f64)> = std::collections::HashMap::new();
-        for event in &self.events {
-            let (ts, tid) = (self.micros(&event[1]), event[2].as_u64().unwrap_or(0));
-            threads.insert(tid);
-            let task = event[3].as_u64().unwrap_or(0);
-            match event[0].as_str().unwrap_or_default() {
-                "run" => {
-                    running.insert(tid, (task, ts));
-                }
-                "stop" => {
-                    let Some((_, start)) = running.remove(&tid) else { continue };
-                    let then = match event[4].as_str().unwrap_or_default() {
-                        "done" => "finished".to_string(),
-                        "yields" => "let others run".to_string(),
-                        _ => format!("waits at {}", names.place(&event[5])),
-                    };
-                    out.push(json!({ "ph": "X", "name": label(task), "pid": pid, "tid": tid, "ts": start, "dur": round(ts - start),
-                        "args": { "task": task, "then": then } }));
-                }
-                "spawn" => {
-                    let child = task;
-                    out.push(
-                        json!({ "ph": "i", "s": "t", "name": format!("spawns {}", label(child)), "pid": pid, "tid": tid,
-                        "ts": ts, "args": { "task": child, "at": names.place(&event[6]) } }),
-                    );
-                }
-                "pause" => {
-                    let took = event[3].as_f64().unwrap_or(0.0) / 1000.0;
-                    out.push(json!({ "ph": "X", "name": "collector pause", "pid": pid, "tid": 0, "ts": ts - took, "dur": took }));
-                }
-                "call" => {
-                    let took = event[4].as_f64().unwrap_or(0.0) / 1000.0;
-                    out.push(
-                        json!({ "ph": "X", "name": "call of C", "pid": pid, "tid": tid, "ts": ts - took, "dur": took,
-                        "args": { "task": task, "at": names.place(&event[5]) } }),
-                    );
-                }
-                "panic" => {
-                    out.push(json!({ "ph": "i", "s": "g", "name": "panic", "pid": pid, "tid": tid, "ts": ts,
-                        "args": { "task": task, "message": event[4] } }));
-                }
-                _ => {}
-            }
-        }
-        for sample in &self.samples {
-            threads.insert(sample[1].as_u64().unwrap_or(0));
-        }
-        // A task that runs when the trace ends, or whose stop its thread
-        // had not recorded as the program ended, runs to the end.
-        let times = self.events.iter().map(|event| &event[1]).chain(self.samples.iter().map(|sample| &sample[0]));
-        let end = times.map(|at| self.micros(at)).fold(0.0, f64::max);
-        for (tid, (task, start)) in running {
-            out.push(
-                json!({ "ph": "X", "name": label(task), "pid": pid, "tid": tid, "ts": start, "dur": round(end - start),
-                "args": { "task": task, "then": "ran as the trace ended" } }),
-            );
-        }
-        for tid in threads {
-            let name = if tid == 1 { "main thread".to_string() } else { format!("thread {tid}") };
-            out.push(json!({ "ph": "M", "name": "thread_name", "pid": pid, "tid": tid, "args": { "name": name } }));
-        }
-        json!({ "traceEvents": out, "displayTimeUnit": "ms" }).to_string()
-    }
-
     /// The samples as folded stacks: the frames from the outermost, joined
     /// by `;`, and how many samples had them.
     fn profile(&self, names: &Names) -> String {
         let mut counts: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
-        for sample in &self.samples {
-            let frames: Vec<String> = sample[2]
+        for sample in self.samples.iter() {
+            let frames: Vec<String> = sample
+                .stack
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -1465,6 +1414,214 @@ impl Recording {
         }
         counts.iter().map(|(stack, count)| format!("{stack} {count}\n")).collect()
     }
+}
+
+/// The timeline of a trace in Trace Event Format, written as the events come:
+/// each thread a track, with a slice for each run of a task and for each long
+/// call of C, and the collector's pauses on a track of their own.
+struct Timeline {
+    file: PathBuf,
+    out: std::io::BufWriter<std::fs::File>,
+    /// Why some of it could not be written.
+    failed: Option<std::io::Error>,
+    pid: u32,
+    /// The program's clock as the trace started.
+    clock: u64,
+    /// What each task alive runs, from its spawn, or for one spawned before
+    /// the trace, the outermost function where it waits.
+    labels: std::collections::HashMap<u64, std::rc::Rc<str>>,
+    /// The task that each thread runs, and since when.
+    running: std::collections::HashMap<u64, (u64, f64)>,
+    threads: std::collections::BTreeSet<u64>,
+    /// The last time heard of.
+    end: f64,
+    /// How many events it has, and how many more it takes.
+    events: u64,
+    room: u64,
+    /// How many came once it took no more.
+    past: u64,
+}
+
+/// The events a timeline takes, the first of a trace: some 80 MB of tasks that
+/// only start and end.
+const EVENTS: u64 = 1 << 20;
+
+impl Timeline {
+    fn new(file: PathBuf, info: &Value, pid: u32, clock: &Value) -> Result<Timeline, String> {
+        let out = std::fs::File::create(&file).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        let mut timeline = Timeline {
+            file,
+            out: std::io::BufWriter::new(out),
+            failed: None,
+            pid,
+            clock: clock.as_u64().unwrap_or(0),
+            labels: std::collections::HashMap::from([(1, "main".into())]),
+            running: Default::default(),
+            threads: Default::default(),
+            end: 0.0,
+            events: 0,
+            room: EVENTS,
+            past: 0,
+        };
+        timeline.write("{\"displayTimeUnit\":\"ms\",\"traceEvents\":[");
+        let process = json!({ "ph": "M", "name": "process_name", "pid": pid, "args": { "name": program_name(info) } });
+        timeline.write(&process.to_string());
+        let collector = json!({ "ph": "M", "name": "thread_name", "tid": 0, "args": { "name": "collector" } });
+        timeline.put(collector);
+        Ok(timeline)
+    }
+
+    fn write(&mut self, text: &str) {
+        if self.failed.is_none() {
+            self.failed = self.out.write_all(text.as_bytes()).err();
+        }
+    }
+
+    /// Writes an event after the one before.
+    fn put(&mut self, mut event: Value) {
+        event["pid"] = json!(self.pid);
+        self.write(&format!(",\n{event}"));
+    }
+
+    /// Microseconds since the trace started, as Trace Event Format times.
+    fn micros(&self, nanos: &Value) -> f64 {
+        round(nanos.as_u64().unwrap_or(0).saturating_sub(self.clock) as f64 / 1000.0)
+    }
+
+    fn label(&self, task: u64) -> String {
+        self.labels.get(&task).map_or_else(|| format!("task {task}"), |label| label.to_string())
+    }
+
+    /// Adds a piece of the trace, whose addresses `frames` has.
+    fn add(&mut self, piece: &serde_json::Map<String, Value>, frames: &serde_json::Map<String, Value>) {
+        for sample in piece.get("samples").and_then(Value::as_array).into_iter().flatten() {
+            self.threads.insert(sample[1].as_u64().unwrap_or(0));
+            if self.past == 0 {
+                self.end = self.end.max(self.micros(&sample[0]));
+            }
+        }
+        let events = piece.get("events").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        let (events, past) = events.split_at(events.len().min((self.room - self.events) as usize));
+        self.name(events, frames);
+        events.iter().for_each(|event| self.event(event, frames));
+        self.events += events.len() as u64;
+        self.past += past.len() as u64;
+        // Of a thread that recorded more than there was room for, the stop of what
+        // it runs may be among what was lost. A program that does not say which
+        // were cut has it of all.
+        if piece.get("dropped").and_then(Value::as_u64).is_some_and(|dropped| dropped > 0) {
+            match piece.get("cut").and_then(Value::as_array) {
+                Some(cut) => cut.iter().filter_map(Value::as_u64).for_each(|thread| {
+                    self.running.remove(&thread);
+                }),
+                None => self.running.clear(),
+            }
+        }
+    }
+
+    /// Learns what the tasks of these events run.
+    fn name(&mut self, events: &[Value], frames: &serde_json::Map<String, Value>) {
+        for event in events {
+            let task = event[3].as_u64().unwrap_or(0);
+            let stack = match event[0].as_str() {
+                Some("spawn") => &event[5],
+                Some("stop") if event[4] == "waits" && !self.labels.contains_key(&task) => &event[5],
+                _ => continue,
+            };
+            // At each address the outermost function, the one its code was
+            // inlined in.
+            let outermost =
+                stack.as_array().into_iter().flatten().rev().filter_map(Value::as_str).find_map(|address| {
+                    let frame = frames.get(address)?;
+                    let calls = frame["inlined"].as_array().and_then(|calls| calls.last());
+                    calls.and_then(|call| call["function"].as_str()).or_else(|| frame["function"].as_str())
+                });
+            if let Some(function) = outermost {
+                self.labels.insert(task, function.strip_prefix("spawn ").unwrap_or(function).into());
+            }
+        }
+    }
+
+    fn event(&mut self, event: &Value, frames: &serde_json::Map<String, Value>) {
+        let (ts, tid) = (self.micros(&event[1]), event[2].as_u64().unwrap_or(0));
+        self.end = self.end.max(ts);
+        self.threads.insert(tid);
+        let task = event[3].as_u64().unwrap_or(0);
+        match event[0].as_str().unwrap_or_default() {
+            "run" => {
+                self.running.insert(tid, (task, ts));
+            }
+            "stop" => {
+                let ran = self.running.remove(&tid).filter(|(ran, _)| *ran == task);
+                let then = match event[4].as_str().unwrap_or_default() {
+                    "done" => "finished".to_string(),
+                    "yields" => "let others run".to_string(),
+                    _ => format!("waits at {}", place(frames, &event[5])),
+                };
+                if let Some((_, start)) = ran {
+                    self.put(
+                        json!({ "ph": "X", "name": self.label(task), "tid": tid, "ts": start, "dur": round(ts - start),
+                        "args": { "task": task, "then": then } }),
+                    );
+                }
+                if event[4] == "done" {
+                    self.labels.remove(&task);
+                }
+            }
+            "spawn" => {
+                self.put(json!({ "ph": "i", "s": "t", "name": format!("spawns {}", self.label(task)), "tid": tid,
+                    "ts": ts, "args": { "task": task, "at": place(frames, &event[6]) } }));
+            }
+            "pause" => {
+                let took = event[3].as_f64().unwrap_or(0.0) / 1000.0;
+                self.put(json!({ "ph": "X", "name": "collector pause", "tid": 0, "ts": ts - took, "dur": took }));
+            }
+            "call" => {
+                let took = event[4].as_f64().unwrap_or(0.0) / 1000.0;
+                self.put(json!({ "ph": "X", "name": "call of C", "tid": tid, "ts": ts - took, "dur": took,
+                    "args": { "task": task, "at": place(frames, &event[5]) } }));
+            }
+            "panic" => {
+                self.put(json!({ "ph": "i", "s": "g", "name": "panic", "tid": tid, "ts": ts,
+                    "args": { "task": task, "message": event[4] } }));
+            }
+            _ => {}
+        }
+    }
+
+    /// Ends the file: how many events it has, and when more came than it takes,
+    /// how many, and the time in microseconds of its last.
+    fn finish(mut self) -> Result<(u64, Option<(u64, f64)>), String> {
+        // A task that runs when the trace ends, or whose stop its thread
+        // had not recorded as the program ended, runs to the end.
+        for (tid, (task, start)) in std::mem::take(&mut self.running) {
+            let dur = round(self.end - start);
+            self.put(json!({ "ph": "X", "name": self.label(task), "tid": tid, "ts": start, "dur": dur,
+                "args": { "task": task, "then": "ran as the trace ended" } }));
+        }
+        for tid in std::mem::take(&mut self.threads) {
+            let name = if tid == 1 { "main thread".to_string() } else { format!("thread {tid}") };
+            self.put(json!({ "ph": "M", "name": "thread_name", "tid": tid, "args": { "name": name } }));
+        }
+        self.write("]}\n");
+        match self.failed.or(self.out.flush().err()) {
+            Some(error) => Err(format!("cannot write {}: {error}", self.file.display())),
+            None => Ok((self.events, (self.past > 0).then_some((self.past, self.end)))),
+        }
+    }
+}
+
+/// Where the innermost frame of the program in a stack is: its function,
+/// file and line.
+fn place(frames: &serde_json::Map<String, Value>, stack: &Value) -> String {
+    let addresses = stack.as_array().into_iter().flatten().filter_map(Value::as_str);
+    for address in addresses {
+        let Some(frame) = frames.get(address) else { continue };
+        if let (Some(function), Some(file)) = (frame["function"].as_str(), frame["file"].as_str()) {
+            return format!("{file}:{} in {function}", frame["line"]);
+        }
+    }
+    "an unknown place".into()
 }
 
 /// The names of the addresses of a trace: the program's functions as the
@@ -1501,19 +1658,6 @@ impl<'a> Names<'a> {
         let inlined = self.frames[address]["inlined"].as_array().into_iter().flatten();
         let outer = inlined.filter_map(|frame| frame["function"].as_str().map(String::from));
         std::iter::once(self.function(address)).chain(outer).collect()
-    }
-
-    /// Where the innermost frame of the program in a stack is: its function,
-    /// file and line.
-    fn place(&self, stack: &Value) -> String {
-        let addresses = stack.as_array().into_iter().flatten().filter_map(Value::as_str);
-        for address in addresses {
-            let frame = &self.frames[address];
-            if let (Some(function), Some(file)) = (frame["function"].as_str(), frame["file"].as_str()) {
-                return format!("{file}:{} in {function}", frame["line"]);
-            }
-        }
-        "an unknown place".into()
     }
 
     /// The function of a file whose code holds `offset`, from where the
@@ -4925,6 +5069,41 @@ fn object_text(object: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A timeline takes the first events of a trace, says how many it did not and
+    /// when it ends, and draws no run whose stop may have been lost.
+    #[test]
+    fn a_timeline_takes_the_first_events_and_no_run_across_a_gap() {
+        use super::*;
+        let file = std::env::temp_dir().join(format!("tondo-timeline-{}.json", std::process::id()));
+        // The runs drawn, by task, start and length, and what the timeline took.
+        let drawn = |room: u64, pieces: &[Value]| {
+            let info = json!({ "program": "app" });
+            let mut timeline = Timeline::new(file.clone(), &info, 7, &json!(1_000_000)).unwrap();
+            timeline.room = room;
+            let mut recording = Recording { timeline: Some(timeline), ..Recording::default() };
+            pieces.iter().for_each(|piece| recording.add(piece.clone()));
+            let took = recording.timeline.take().unwrap().finish().unwrap();
+            let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let runs = written["traceEvents"].as_array().unwrap().iter().filter(|event| event["ph"] == "X");
+            let runs = runs.map(|run| json!([run["args"]["task"], run["ts"], run["dur"]]));
+            (Value::Array(runs.collect()), took)
+        };
+        // Microseconds since the start of the trace, of nanoseconds of the clock.
+        let run = |at: u64, thread: u64, task: u64| json!(["run", 1_000_000 + at * 1000, thread, task]);
+        let stop = |at: u64, thread: u64, task: u64| json!(["stop", 1_000_000 + at * 1000, thread, task, "yields"]);
+        let whole = json!({ "events": [run(1, 1, 5), stop(3, 1, 5), run(4, 1, 6), stop(9, 1, 6)] });
+        assert_eq!(drawn(4, std::slice::from_ref(&whole)), (json!([[5, 1.0, 2.0], [6, 4.0, 5.0]]), (4, None)));
+        // The fourth finds no room: the run it ends is drawn to the last that did.
+        assert_eq!(drawn(3, &[whole.clone(), whole]), (json!([[5, 1.0, 2.0], [6, 4.0, 0.0]]), (3, Some((5, 4.0)))));
+        // Thread 1 lost events after the first piece, and thread 2 none.
+        let before = |cut: Value| json!({ "events": [run(1, 1, 5), run(2, 2, 6)], "dropped": 3, "cut": cut });
+        let after = json!({ "events": [stop(8, 1, 5), stop(9, 2, 6)] });
+        assert_eq!(drawn(9, &[before(json!([1])), after.clone()]), (json!([[6, 2.0, 7.0]]), (4, None)));
+        // A program that does not say which.
+        assert_eq!(drawn(9, &[before(Value::Null), after]), (json!([]), (4, None)));
+        std::fs::remove_file(&file).unwrap();
+    }
+
     /// A program serves the tools once it listens, not when its socket is there,
     /// nor when one that was killed left it.
     #[test]

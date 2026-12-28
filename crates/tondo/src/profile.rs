@@ -144,7 +144,7 @@ pub fn profile(
         Traced::Running(name) => format!("`tondo profile {name} --tasks`"),
         Traced::Started(..) => "`tondo profile --tasks --duration <seconds> -- <program>`".to_string(),
     };
-    let recorded = observe::record(traced, duration, ask, kind == Kind::Memory, kind == Kind::Instructions)?;
+    let recorded = observe::record(traced, duration, ask, kind == Kind::Memory, kind == Kind::Instructions, None)?;
     let what = if kind == Kind::Memory { "memory" } else { "tasks" };
     if recorded.left && recorded.asked.is_none() && ask.is_some() {
         return Err(format!("the program did not answer when it was asked for its {what}, so there is no profile"));
@@ -286,13 +286,13 @@ pub const NOT_STOPPED: &str =
 /// one whose clock did not move or a sample without it, `PERIOD`. A late
 /// round of the sampler, or a sample lost, still counts the time that
 /// passed.
-pub(crate) fn weights(samples: &[Value]) -> Vec<i64> {
+pub(crate) fn weights(samples: &[observe::Sampled]) -> Vec<i64> {
     let mut before: HashMap<u64, u64> = HashMap::new();
     samples
         .iter()
         .map(|sample| {
-            let (Some(thread), Some(cpu)) = (sample[1].as_u64(), sample[4].as_u64()) else { return PERIOD };
-            match before.insert(thread, cpu) {
+            let Some(cpu) = sample.cpu else { return PERIOD };
+            match before.insert(sample.thread, cpu) {
                 Some(last) if cpu > last => (cpu - last) as i64,
                 _ => PERIOD,
             }
@@ -308,7 +308,7 @@ pub(crate) fn build(
     program: &str,
     frames: &serde_json::Map<String, Value>,
     labels: &serde_json::Map<String, Value>,
-    samples: &[Value],
+    samples: &[observe::Sampled],
     asked: Option<&Value>,
 ) -> Result<(Builder, usize), String> {
     let names = Names::new(frames, program);
@@ -359,16 +359,16 @@ pub(crate) fn build(
                 _ => vec![period; samples.len()],
             };
             for (sample, weight) in samples.iter().zip(weights) {
-                let thread = sample[1].to_string();
+                let thread = sample.thread.to_string();
                 // The thread, and the labels of the task that ran.
-                let set = labels.get(&sample[3].to_string()).and_then(Value::as_array).cloned().unwrap_or_default();
+                let set = labels.get(&sample.labels.to_string()).and_then(Value::as_array).cloned().unwrap_or_default();
                 let named: Vec<(String, String)> = set
                     .iter()
                     .filter_map(|pair| Some((pair[0].as_str()?.to_string(), pair[1].as_str()?.to_string())))
                     .collect();
                 let mut tags: Vec<(&str, &str)> = vec![("thread", &thread)];
                 tags.extend(named.iter().map(|(name, value)| (name.as_str(), value.as_str())));
-                add(&mut builder, &sample[2], &[1, weight], &tags);
+                add(&mut builder, &sample.stack, &[1, weight], &tags);
             }
             Ok((builder, samples.len()))
         }
@@ -1251,6 +1251,11 @@ mod tests {
     #[test]
     fn weighs_samples_by_their_threads_clock_or_a_millisecond() {
         let with = [json!([0, 1, [], 0, 5_000_000]), json!([1, 2, [], 0, 9_000_000]), json!([2, 1, [], 0, 13_000_000])];
+        let weights = |samples: &[Value]| {
+            let mut taken = observe::Samples::default();
+            samples.iter().for_each(|sample| taken.add(&mut sample.clone()));
+            weights(&taken)
+        };
         assert_eq!(weights(&with), [PERIOD, PERIOD, 8_000_000]);
         let without = [json!([0, 1, [], 0]), json!([1, 1, [], 0]), json!([2, 2, [], 0])];
         assert_eq!(weights(&without), [PERIOD, PERIOD, PERIOD]);

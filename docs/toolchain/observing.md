@@ -602,6 +602,11 @@ which worker, what it waited for, as a file that Perfetto opens as a
 timeline. It answers what a profile cannot: not where the time went in
 total, but in which order things happened and who was waiting meanwhile.
 
+A timeline holds the first million of events of a trace. In a program that
+starts tasks without pause a long trace has more: its timeline then ends
+before the trace does, and the summary says when, and how many events were
+lost. The profile beside it, `trace.folded`, is of the whole trace.
+
 ## On another machine
 
 `ps`, `counters`, `trace`, `profile` and `dump` take `--via`, a command

@@ -24003,6 +24003,15 @@ waiting for the tool to take it: until then it answered no other.
   program stood, as when a container is paused with both in it.
 - **The end waits**, as the program's exit does: what is left goes whole, and then the
   end. It is twice the room at most.
+- **The tool keeps no event**: each goes to the timeline's file as it comes, and the file
+  takes the first 2^20, which for tasks that only start and end is some 80 MB. The rest is
+  counted as lost, and the tool says when the timeline ends. The samples are of all the
+  trace, each stack kept once, so the profile is whole. A task spawned before the trace
+  is named by the function where it first waits, and by its number until then.
+- **A run whose stop may be lost is not drawn**: it would cover all that its thread did
+  since.
 
 Refused: a room of each thread's own, a part of the whole. It loses the events of a
-program with one busy thread while the rest is empty.
+program with one busy thread while the rest is empty. Refused too: the last
+events rather than the first, which would have the tool keep them all until the end, and
+the timeline start in the middle of what the program does.

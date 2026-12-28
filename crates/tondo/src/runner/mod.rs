@@ -1098,7 +1098,10 @@ fn profiled(
         let empty = serde_json::Map::new();
         let frames = collected["frames"].as_object().unwrap_or(&empty);
         let labels = collected["labels"].as_object().unwrap_or(&empty);
-        let samples = collected["samples"].as_array().cloned().unwrap_or_default();
+        let mut samples = crate::observe::Samples::default();
+        for sample in collected["samples"].as_array().into_iter().flatten() {
+            samples.add(&mut sample.clone());
+        }
         let memory = serde_json::json!({ "memory": {
             "rate": collected["rate"],
             "samples": [],
@@ -1113,7 +1116,8 @@ fn profiled(
             continue;
         }
         // From the first sample to the last.
-        let times: Vec<i64> = samples.iter().filter_map(|s| s[0].as_i64()).collect();
+        let sampled = collected["samples"].as_array().into_iter().flatten();
+        let times: Vec<i64> = sampled.filter_map(|s| s[0].as_i64()).collect();
         let duration = times.iter().max().zip(times.iter().min()).map_or(0, |(last, first)| last - first);
         let name = |text: &str| -> String {
             text.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect()
