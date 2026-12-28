@@ -729,7 +729,7 @@ fn a_value_of_a_region_in_another_is_not_met_again_as_any_other() {
         })
     };
     for flags in 0..=7 {
-        told(said(true, flags), "still holding");
+        told(said(true, flags), "gives a count of");
         let good = said(false, flags);
         assert!(good.is_ok() || good.as_ref().is_err_and(|why| why == "no answer: by pairs"), "{flags}: {good:?}");
     }
@@ -838,6 +838,8 @@ fn two_that_hold_each_other_keep_neither_alive() {
         region: false,
         sure: false,
         holds: false,
+        shared: Shared::Unknown,
+        lent: false,
         found: false,
         made: (0, 0),
     };

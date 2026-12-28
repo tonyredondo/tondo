@@ -24400,27 +24400,36 @@ wrong in another way.
   The list is of plain builds. A live build's functions have more ways, and over the cases
   45 more of them are judged in part, five with no answer: there the tests hold only that
   nothing is refused, as a second list would be of code that no program ships.
-- **A value is where the statement that made it put it.** A collection that is empty is
-  the program's data until something goes in it, and is then of the region that the change
-  is given, or of the heap. So is the copy that a write makes of a shared one, wherever
-  that one is. One that is emptied is so in place, or is the program's empty one when
-  something else has it: no copy is made. What is taken out of one of a region is of the
-  region, as what is read of it is, and what the data holds is of the data. The check first
-  took the first and the last for the heap's, and the copy for the region's, and so refused
-  right programs: `lists[1] = listed(5)`, with `listed` filling an empty array, was one. No
-  case, example or function of the library had the shape. Random programs did, about one in
-  a thousand, so a change of the check runs over some thousands of them before it lands.
+- **A collection of a region is there still after a change only where that is proven.** The
+  check first took the empty array that grows in a region for the heap's, and what is taken
+  out of an array of a region too, and so refused right programs: `lists[1] = listed(5)`,
+  with `listed` filling an empty array, was one. No case, example or function of the library
+  had the shape. Random programs did, about one in a thousand, so a change of the check runs
+  over some thousands of them before it lands. The first mend took a value to be where its
+  statement put it, and refused each wrong body that it let pass by a rule of its own. A
+  reader found eight such bodies in two rounds. Of 10,518 random bodies that the check had
+  refused and then accepted, 42 were wrong. So the rule is the other way around: a change
+  leaves the collection in its region only if
+  - it is given a region, and nothing in the collection has a count of the frame's; or
+  - it does not grow, and the runtime's count of the collection is known to be one, so that
+    it is changed in place. The names of a collection say nothing of its count, by which the
+    runtime decides. It is known from the statement that made the value until something may
+    have taken a count of it.
+
+  After any other change it may be in the region or on the heap. The frame lets go of it
+  once, which does nothing to one of a region, and it leaves only as one of the region may.
+  Where that is not right of both places the body is refused: when it holds something with a
+  count, is given it, or is in what a region holds.
 - **A region lets go of nothing, so nothing goes in it with a count.** Refused are a value
   that a collection of a region is given with its count, a copy made there of a shared one
   of the heap, and a slice of one written there, as each counts elements that nobody lets
-  go of. The region of the caller is the same. One of a region that grows where its change
-  is given none may go on the heap: it is let go of once, and leaves only as one of the
-  region may. The compiler writes that one, where another change keeps an array out of a
-  region that its literal is in, so it is not refused. The region that a call is given is
+  go of. What the frame stores there with no count is the frame's still, so no change may
+  let go of it. The region of the caller is the same. The region that a call is given is
   for what it returns, not for the copy of what it is lent.
-- **What is refused by mistake and what passes by mistake are held in one file.** The first
-  mend of the right programs let four kinds of wrong body pass, and a reader found them.
-  `owns/tests/places.rs` has the shapes of both, and those that pass and are pending.
+- **What is refused by mistake and what passes by mistake are held in one file**,
+  `owns/tests/places.rs`: the shapes of the random programs that were refused, the bodies
+  that a reader found to pass, each beside a right one near it, and those that pass and
+  are pending.
 - **An index that was in bounds stays so though many ways meet**, also of what is reached
   through a loan, as the `x` of `for mut x in v`, until something is written through a
   loan or in what lent it. What comes out of a cell or a guard is asked again.
