@@ -353,16 +353,22 @@ pub(super) fn moves(
                 Ok((copies, conversions)) => {
                     let line = |at: usize| after["top"].as_u64().unwrap_or(0) + to[at]["line"].as_u64().unwrap_or(0);
                     // Frames of older versions are rare: what is told is of
-                    // the code that runs now.
+                    // the code that runs now. A frame on its way through what
+                    // an entry runs does not run again what it had left, nor
+                    // keeps what a block that is over by then bound.
                     if current {
                         let name = |at: usize| {
                             list(&to[at], "binds").iter().filter_map(Value::as_str).collect::<Vec<_>>().join("`, `")
                         };
-                        let named = lets.iter().filter(|&&at| !list(&to[at], "binds").is_empty());
-                        again.extend(named.map(|&at| format!("`{}` at line {} runs again", name(at), line(at))));
+                        let ran = |at: &usize| !left.contains(&to[*at]["line"].as_u64().unwrap_or(0));
+                        let named = lets.iter().copied().filter(ran).filter(|&at| !name(at).is_empty());
+                        again.extend(named.map(|at| format!("`{}` at line {} runs again", name(at), line(at))));
                         // What a frame keeps though its line says otherwise.
-                        let written = (0..pair)
-                            .filter(|&at| to[at]["changes"] == true && !kept(to[at]["line"].as_u64().unwrap_or(0)));
+                        let written = (0..pair).filter(ran).filter(|&at| {
+                            to[at]["changes"] == true
+                                && open(to, at, pair)
+                                && !kept(to[at]["line"].as_u64().unwrap_or(0))
+                        });
                         let held = written.filter(|at| !lets.contains(at));
                         again.extend(
                             held.map(|at| {
@@ -489,14 +495,7 @@ fn passed_lets(
     kept: &impl Fn(u64) -> bool,
 ) -> Vec<usize> {
     let depth = |point: &Value| point["loops"].as_u64().unwrap_or(0);
-    let place = |at: usize| to[at]["path"].as_str().unwrap_or_default();
-    // Its block is still open there, and it comes before.
-    let open = |at: usize| {
-        let block = place(at).rsplit_once('.').map_or("", |(block, _)| block);
-        let after = place(pair).strip_prefix(block).and_then(|rest| rest.strip_prefix('.'));
-        after.is_some() && !format!("{}.", place(pair)).starts_with(&format!("{}.", place(at)))
-    };
-    let passed = |at: &usize| open(*at) && (depth(&to[*at]) == 0 || depth(&to[*at]) < depth(&to[pair]));
+    let passed = |at: &usize| open(to, *at, pair) && (depth(&to[*at]) == 0 || depth(&to[*at]) < depth(&to[pair]));
     let binds = |at: usize, name: &str| list(&to[at], "binds").iter().any(|bound| bound == name);
     let declared = |name: &str| (0..pair).rev().filter(passed).find(|&at| binds(at, name));
     let given = given_state(old, paths);
@@ -572,6 +571,15 @@ fn passed_lets(
     lets.sort();
     lets.dedup();
     lets
+}
+
+/// Whether the block of the point `at`, which comes before `pair`, is still
+/// open there: what it bound is still the frame's.
+fn open(to: &[Value], at: usize, pair: usize) -> bool {
+    let place = |at: usize| to[at]["path"].as_str().unwrap_or_default();
+    let block = place(at).rsplit_once('.').map_or("", |(block, _)| block);
+    let after = place(pair).strip_prefix(block).and_then(|rest| rest.strip_prefix('.'));
+    after.is_some() && !format!("{}.", place(pair)).starts_with(&format!("{}.", place(at)))
 }
 
 /// Why a frame does not move into a statement it was not in.

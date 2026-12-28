@@ -5508,23 +5508,32 @@ fn a_binding_that_runs_again_holds_its_panic_for_a_fix() {
         std::fs::write(&file, UNWINDS.replace("LOOP", PLAIN).replace("MAIN", main)).unwrap();
         let mut server = Running::start(&dir, &["run", "--watch", "work.to"]);
         assert_eq!(server.answer("a"), "a v1", "{name}");
-        let said = |server: &Running, what: &str| loop {
-            let line = server.errors.recv_timeout(BUILDING).unwrap_or_else(|e| panic!("{name}: `{what}`: {e}"));
-            assert!(!line.contains("the program ended"), "{name}: {line}");
+        let mut told = Vec::new();
+        let mut said = |errors: &mpsc::Receiver<String>, what: &str| loop {
+            let line = errors.recv_timeout(BUILDING).unwrap_or_else(|e| panic!("{name}: `{what}`: {e}"));
+            told.push(line);
+            let line = told.last().unwrap();
             if line.contains(what) {
                 break;
             }
+            assert!(!line.contains("the program ended"), "{name}: {line}");
         };
         edit(&file, place, line);
-        said(&server, "tondo: reloaded: ");
+        said(&server.errors, "tondo: reloaded: ");
         assert_eq!(server.answer("b"), "b v1", "{name}");
-        said(&server, "save a fix, and this function starts again");
+        said(&server.errors, "save a fix, and this function starts again");
         edit(&file, "named(3)", "named(7)");
-        said(&server, "tondo: reloaded: ");
+        said(&server.errors, "tondo: reloaded: ");
         assert_eq!(server.answer("c"), "c v1", "{name}");
         drop(server.input);
         let printed: Vec<String> = ends.iter().map(|_| server.lines.recv_timeout(BUILDING).unwrap()).collect();
         assert_eq!(printed, ends, "{name}");
+        // What had run before the panic is not said to run again as the fix
+        // comes, nor a `var` of a block that was over to keep its value.
+        said(&server.errors, "the program ended");
+        let of = |text: &str| told.iter().filter(|line| line.contains(text)).count();
+        assert_eq!(of("`own` at line"), usize::from(name == "below"), "{name}: {told:?}");
+        assert_eq!(of("keeps its value"), 0, "{name}: {told:?}");
     }
 }
 
