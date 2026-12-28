@@ -9859,6 +9859,97 @@ void opens(void) {
     }
 }
 
+/// A program that closes every number, as a daemon does, or puts files of its own there,
+/// has nothing of the runtime's in them when a signal comes, and hears it as any other
+/// does, in a run, in one recorded and in its replay.
+#[test]
+fn a_signal_goes_in_no_file_of_the_program() {
+    const CODE: &str = r#"#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int file(int which) {
+    char name[] = "own-0";
+    name[4] += which;
+    return open(name, O_CREAT | O_TRUNC | O_RDWR | O_APPEND, 0600);
+}
+
+void opens(void) {
+    const char *how = getenv("HOW");
+    int over = !strcmp(how, "over"), first = over ? file(0) : -1;
+    // Of a pipe of the runtime's, the end that it reads is the first, and is the one closed.
+    int one = !strcmp(how, "held");
+    for (int each = 3; each < 64; each++) {
+        struct stat is;
+        if (each == first) continue;
+        if (over) dup2(first, each);
+        else if (!one) close(each);
+        else if (!fstat(each, &is) && S_ISFIFO(is.st_mode)) {
+            close(each);
+            break;
+        }
+    }
+    if (over) write(first, "log line\n", 9);
+    for (int which = over; which < 9; which++) {
+        int own = file(which);
+        write(own, "log line\n", 9);
+        // Who reads it by its number has its text.
+        lseek(own, 0, SEEK_SET);
+    }
+    if (one) {
+        // The next thread takes it, which is the runtime's.
+        sigset_t held;
+        sigemptyset(&held);
+        sigaddset(&held, SIGHUP);
+        pthread_sigmask(SIG_BLOCK, &held, 0);
+    }
+}
+
+void sends(int number) {
+    kill(getpid(), number);
+}
+"#;
+    // The times only bound a hang.
+    const PROGRAM: &str = r#"import std.console
+import std.process
+import std.time
+
+extern fn opens()
+extern fn sends(number: Int32)
+
+fn main(): !time.TimedOut {
+    let hangups = process.signals(process.Signal.Hangup)
+    unsafe { opens() }
+    for _ in 0..2 {
+        unsafe { sends(1) }
+        let _ = within time.minutes(1) { hangups.receive() }?
+        console.println("heard")
+    }
+    defer console.println("cleaned")
+    unsafe { sends(15) }
+    time.sleep(time.minutes(1))
+    console.println("after")
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let Some(dir) = built_with_c("signal-closed-numbers", CODE, PROGRAM, &["--debug"]) else { return };
+    for how in ["closes", "over", "held"] {
+        for mode in ["NOT_RECORDED", "TONDO_RT_RECORD", "TONDO_RT_REPLAY"] {
+            let ran = ran_in(&dir, mode, &dir, &[("HOW", how)]);
+            assert_eq!(ran, (Some(143), "heard\nheard\ncleaned\n".into(), String::new()), "{how}: {mode}");
+            for which in 0..9 {
+                let text = std::fs::read_to_string(dir.join(format!("own-{which}"))).unwrap();
+                assert_eq!(text, "log line\n", "{how}: {mode}: own-{which}");
+            }
+        }
+    }
+}
+
 /// A signal that C sends to its own program for a handler of C's: the handler runs before
 /// the call is over, in the run and in the replay, which has what it read. One that others
 /// get too, or that the thread holds back, may run anywhere: the replay ends there.

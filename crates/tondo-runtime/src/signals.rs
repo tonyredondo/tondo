@@ -1,23 +1,27 @@
 //! Signals (language 20.10, standard library 19.2): `SIGINT` and `SIGTERM`
 //! cancel a program as `job.cancel()` does, and a second one ends it at
 //! once; `process.signals` delivers those it names to a channel instead. A
-//! handler only writes the signal's number and its time to a pipe, which a
-//! thread of its own reads. Those of the terminal, a change of its size and Ctrl-Z, go to
+//! handler only leaves when the signal came in a table, and wakes the thread of
+//! its own that takes it from there. Those of the terminal, a change of its size and Ctrl-Z, go to
 //! `terminal`. A library's end gives back each handler it replaced and ends
 //! that thread (toolchain 7.7); its next start catches them again.
 
 use super::tasks::{ChannelObject, SenderObject, tondo_rt_channel_new, tondo_rt_sender_new, tondo_rt_sender_release};
 use super::{ArrayHeader, element};
-use std::os::fd::IntoRawFd;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// The signals of `process.Signal`, in the order of its variants.
 pub(crate) const SIGNALS: [i32; 7] =
     [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGUSR1, libc::SIGUSR2, libc::SIGQUIT, libc::SIGKILL];
 
-/// The pipe's end the handler writes to.
-static PIPE: AtomicI32 = AtomicI32::new(-1);
+/// The signals that came and the thread has not taken, by number: when each did, or 0.
+/// Two equal ones are one, as the system's are.
+static CAME: [AtomicU64; 32] = [const { AtomicU64::new(0) }; 32];
+/// The thread that takes them, while there is one.
+static TAKER: AtomicPtr<std::thread::Thread> = AtomicPtr::new(std::ptr::null_mut());
+/// The process that has it. One that a `fork` made has its handlers and not the thread.
+static HEARS: AtomicI32 = AtomicI32::new(0);
 /// The signals the program asked for, as bits of their numbers.
 static ROUTED: AtomicU32 = AtomicU32::new(0);
 /// The channels `process.signals` gave.
@@ -326,17 +330,34 @@ pub(crate) extern "C" fn caught(signal: i32, info: *mut libc::siginfo_t, context
     if [libc::SIGINT, libc::SIGTERM].contains(&signal) {
         ASKED.store(came, Ordering::SeqCst);
     }
-    send(PIPE.load(Ordering::Relaxed), signal, came);
+    send(signal, came);
 }
 
-/// What goes through the pipe for each signal: its number and when it came.
-const MESSAGE: usize = 9;
+/// Leaves a signal for the thread that takes them, and wakes it, as a handler may: std's
+/// `unpark` changes an atomic and wakes by a futex, or on macOS by a semaphore, with no
+/// lock and no memory. Nor does it have a descriptor, which the program could close, as a
+/// daemon does, and take its number for a file. In a process that a `fork` made nobody
+/// hears it: on macOS a wake there ends the process, which has not the semaphore, and one
+/// that shares the memory until its `exec` has not the signal of the program.
+fn send(signal: i32, came: u64) {
+    if unsafe { libc::getpid() } != HEARS.load(Ordering::SeqCst) {
+        return;
+    }
+    CAME[signal as usize].store(came.max(1), Ordering::SeqCst);
+    if let Some(taker) = unsafe { TAKER.load(Ordering::SeqCst).as_ref() } {
+        taker.unpark();
+    }
+}
 
-/// Writes a signal to the pipe, whole, as a pipe takes so little at once.
-fn send(pipe: i32, signal: i32, came: u64) {
-    let mut message = [signal as u8; MESSAGE];
-    message[1..].copy_from_slice(&came.to_ne_bytes());
-    unsafe { libc::write(pipe, message.as_ptr().cast(), MESSAGE) };
+/// Waits for the next signal, the first that came, and gives it with when it did.
+fn next() -> (i32, u64) {
+    loop {
+        let came = CAME.iter().enumerate().map(|(signal, came)| (came.load(Ordering::SeqCst), signal));
+        if let Some((_, signal)) = came.filter(|(came, _)| *came != 0).min() {
+            return (signal as i32, CAME[signal].swap(0, Ordering::SeqCst));
+        }
+        std::thread::park();
+    }
 }
 
 /// Puts the runtime's handler on `signal`, and keeps the handler it
@@ -369,7 +390,7 @@ pub(crate) fn catch(signal: i32) {
 
 /// What was started, until a library's end.
 struct Started {
-    /// The thread that reads the pipe.
+    /// The thread that takes the signals.
     watches: bool,
     /// The catching of `SIGINT` and `SIGTERM`.
     catches: bool,
@@ -410,23 +431,21 @@ pub(crate) fn watch() -> bool {
         return started.watches;
     }
     let _outside = super::replay::Outside::enter();
-    let Ok((reader, writer)) = std::io::pipe() else { return false };
-    PIPE.store(writer.into_raw_fd(), Ordering::Relaxed);
-    let reader = reader.into_raw_fd();
+    HEARS.store(unsafe { libc::getpid() }, Ordering::SeqCst);
     // A thread of the runtime, which a library's end joins.
     let watching = super::tasks::try_spawn_thread(Some(64 * 1024), move || {
+        // On macOS the first wait makes the semaphore, or the first wake where it comes
+        // before, which a handler may not do: none has the thread until it has waited.
+        std::thread::park_timeout(std::time::Duration::ZERO);
+        TAKER.store(Box::into_raw(Box::new(std::thread::current())), Ordering::SeqCst);
         loop {
-            let mut message = [0u8; MESSAGE];
-            match unsafe { libc::read(reader, message.as_mut_ptr().cast(), MESSAGE) } {
-                // No signal is 0: a library's end sends it.
-                9 if message[0] != 0 => {}
-                -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
-                _ => break,
+            let (signal, came) = next();
+            // No signal is 0: a library's end sends it.
+            if signal == 0 {
+                break;
             }
             // No copy of a recorded run is taken meanwhile.
             let _working = super::debugger::Working::enter();
-            let [signal, came @ ..] = message;
-            let (signal, came) = (signal as i32, u64::from_ne_bytes(came));
             // Ctrl-Z, and `fg`: the terminal goes back as it was and is
             // taken again, here, whether the run is recorded or not.
             if signal == libc::SIGTSTP {
@@ -471,16 +490,12 @@ pub(crate) fn watch() -> bool {
             }
             handle(signal, came);
         }
-        unsafe { libc::close(reader) };
+        // Its memory stays: who sent the end may still be in its `unpark`.
+        TAKER.store(std::ptr::null_mut(), Ordering::SeqCst);
     });
     if watching.is_ok() {
         started.watches = true;
         catch(libc::SIGQUIT);
-    } else {
-        unsafe {
-            libc::close(reader);
-            libc::close(PIPE.swap(-1, Ordering::Relaxed));
-        }
     }
     started.watches
 }
@@ -503,7 +518,7 @@ pub(crate) fn kept(signal: i32, change: impl FnOnce(&mut libc::sigaction) -> i32
 
 /// At a library's end, before the runtime's threads are joined: each
 /// handler it replaced is given back (`handlers::leave`), and once none of
-/// the runtime's runs, the thread that reads the pipe ends, and the channels
+/// the runtime's runs, the thread that takes the signals ends, and the channels
 /// are let go. A signal after it is the host's.
 pub(crate) fn stop() {
     let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -522,9 +537,8 @@ pub(crate) fn stop() {
     handlers_out();
     started.catches = false;
     if std::mem::take(&mut started.watches) {
-        let writer = PIPE.swap(-1, Ordering::SeqCst);
-        send(writer, 0, 0);
-        unsafe { libc::close(writer) };
+        // After those that came before it.
+        send(0, u64::MAX);
     }
     end();
     ROUTED.store(0, Ordering::SeqCst);
@@ -834,7 +848,7 @@ mod tests {
 
     /// A signal is judged by when it came, not by when it is read, nor by when
     /// another came since: the second of two that came together, read late and
-    /// with another behind it in the pipe, does nothing.
+    /// with another behind it, does nothing.
     #[test]
     fn a_signal_is_judged_by_its_own_time() {
         if !crate::passes_alone("signals::tests::a_signal_is_judged_by_its_own_time", Some("it goes on")) {

@@ -23439,3 +23439,33 @@ none before either, as the pipe took it.
 Refused: the runtime's own descriptors from 3 on. The number stays closed for the
 program, but every place that opens one has to hold to it, and what the program opens
 takes the number all the same: its first file would get what it prints.
+
+## The runtime hears signals with no descriptor
+
+The handler of a signal wrote it in a pipe, which a thread of the runtime read. A program
+may close every number that it did not open, as a daemon does, and its next files took
+those of the pipe: a `SIGTERM` wrote nine bytes in one of them, and the program went on.
+The thread, which the end of its pipe woke, closed a number that could be a file's by
+then, and with only its own end closed it read the program's file as if signals came from
+it: `log line` ended a program with 236.
+
+The handler now leaves when the signal came in a table of atomics, and wakes the thread
+by std's `unpark`: one atomic and a futex, or on macOS a semaphore, with no lock and no
+memory; there the thread makes its semaphore before a handler has it, as that is no work
+of one. A process that a `fork` made has no such thread and hears nothing, where before
+its signal went to the program that made it, by the pipe that they shared. No number is
+the runtime's, so there is none to close, and a program with no socket has 3 for its
+first file. Two equal signals that the thread has not taken are one, as the system's
+are.
+
+Refused:
+
+- **To look at whether the numbers are still of the pipe before each use**, which was
+  written first. A handler that runs on the thread itself, as where the program has the
+  signal blocked in its own, leaves the system to make its `read` again, by a number that
+  is a file's by then. `poll` before it is not made again, but on macOS nothing wakes one
+  whose number was closed, by reading; and macOS gives a pipe's inode again soon.
+- **The pipe made again**: the program may be closing 0, 1 and 2 at that moment to open
+  its own there, and a pipe takes the lowest number that is free.
+- **The signal's action of before in such a program**: a daemon is who asks for `SIGHUP`,
+  and it would end at one, and no `defer` would run.
