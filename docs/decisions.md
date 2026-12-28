@@ -24245,3 +24245,20 @@ by then was that of a file of the program's.
 
 Refused: to look now and then whether the number is still there also on Linux, which would
 wake a program that does nothing, where the next tool wakes it.
+
+## The history of a debugger says what it does not keep of a long value
+
+Outside a replay `record` keeps the first 4 KiB of each value's text, for 10,000 lines. The
+rest was cut in silence: of an array of 3,000 whose element 2900 a line had changed, `why`
+gave the line that made the array, `why items.length()` said that it became 0, `timeline`
+missed the change, and `back until items[2900] == 7` said that no line has it. Since
+2026-12-28 a hash of the whole text is kept beside its start, so that `why` and `timeline`
+of the binding give the line that changed it, whatever part it changed.
+
+- What asks for a part of such a value, or for what is made from it, is refused with why,
+  and that a replay knows it: its length and its parts are not those of the start. A search
+  back stops at the first line that does not say, as the nearest that holds may be that one.
+- The start ends in `<more>`, as what is shown of cells that go on without end, and no
+  longer in `...`.
+- Refused: to keep the whole text. An array of 3,000 numbers is some 10 KB of it, at each
+  of 10,000 lines, for something that a replay already answers.

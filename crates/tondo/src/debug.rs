@@ -146,6 +146,7 @@ finish                                          until this function returns (f)
 steps program|all                               steps go over the standard library's code (the default), or into it
 follow [off]                                    debug the children the program starts too: a debug build waits for it
 record [<lines>|off]                            keep each line the tasks run, with the bindings as it started (10000)
+                                                and of one longer than 4 KiB its start
 back [<n> | until <condition>]                  back in the stopped task's history, n lines or to the nearest where
                                                 the condition held: locals, print, stack show it
 forward [<n> | until <condition>]               forward in it, as steps do there; past the last, the present

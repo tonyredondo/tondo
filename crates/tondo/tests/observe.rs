@@ -4832,6 +4832,64 @@ fn debugger_goes_back_in_history() {
     assert_eq!(stack[..2], [json!("summed.to:17 in sum"), json!("summed.to:39 in main")]);
 }
 
+const LONG_KEPT: &str = "import std.console
+
+fn main() {
+    var items = [0].repeat(3000)
+    var few = [1]
+    few.push(2)
+    items[2900] = 7
+    few.push(3)
+    items = few
+    items.push(4)
+    console.println(\"{items}\")
+}
+";
+
+/// The history keeps the start of a long value, and tells that its end changed: `why`
+/// and `timeline` of it give the line. What is made from it, as its length or an
+/// element, is said not to be known, and never that nothing changed or that no line
+/// has it; a value short at each line has all of that.
+#[test]
+fn a_history_says_what_it_does_not_keep_of_a_long_value() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-history-long");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("long.to"), LONG_KEPT).unwrap();
+    let line = |text: &str| line_of(LONG_KEPT, text);
+    let run = |script: &str| debugged(&dir, &["--live", "long.to"], "1", script).0;
+    let to = |text: &str| format!("record\nbreak long.to:{}\ncontinue\n", line(text));
+    let lacks = "the history keeps the start of a value as long as `items`";
+    // Where it is long still, just after its element changed.
+    let told = run(&(to("few.push(3)")
+        + "timeline items\nwhy items[2900]\nwhy items.length()\ntimeline items.length()\n\
+           back until items[2900] == 7\nran long.to:7 items.length()\nwhy few.length()\nforward\nforward\n\
+           why items\nprint items\nprint items.length()\nchildren items\nprint few.length()\n"));
+    let errors: Vec<&str> = told.iter().filter_map(|l| l["error"].as_str()).collect();
+    let (unknown, others): (Vec<&str>, Vec<&str>) = errors.iter().partition(|e| e.starts_with(lacks));
+    assert_eq!((unknown.len(), others.as_slice()), (7, &[][..]), "{errors:?}");
+    let timeline = told.iter().find_map(|l| l["timeline"].as_array()).unwrap();
+    let gave: Vec<&str> = timeline.iter().map(|l| l["at"].as_str().unwrap()).collect();
+    let places = ["repeat(3000)", "items[2900] = 7"].map(|text| format!("long.to:{} in main", line(text)));
+    assert_eq!(gave, places, "{timeline:?}");
+    let stops: Vec<&str> = told.iter().filter_map(|l| l["stopped"]["at"].as_str()).collect();
+    let few = format!("long.to:{} in main", line("few.push(2)"));
+    assert!(stops.contains(&&*few) && stops.last() == Some(&&*places[1]), "{stops:?}");
+    let shown = |name: &str| told.iter().find(|l| l["name"] == name).and_then(|l| l["value"].as_str()).unwrap();
+    let long = shown("items");
+    assert!(long.starts_with("[0, 0, ") && long.ends_with("<more>") && long.len() <= 4096, "{long}");
+    assert_eq!(shown("few.length()"), "2");
+    // Where it is short, and was long before.
+    let told = run(&(to("console.println")
+        + "why items.length()\nforward 100\nback until items.length() == 3\nforward 100\ntimeline items.length()\n\
+           back until items.length() == 9\n"));
+    let stops: Vec<&str> = told.iter().filter_map(|l| l["stopped"]["at"].as_str()).collect();
+    let pushed = format!("long.to:{} in main", line("items.push(4)"));
+    assert_eq!(stops.iter().filter(|at| ***at == *pushed).count(), 2, "{stops:?}");
+    let errors: Vec<&str> = told.iter().filter_map(|l| l["error"].as_str()).collect();
+    assert!(errors.len() == 2 && errors.iter().all(|e| e.starts_with(lacks)), "{errors:?}");
+}
+
 const JUMPED: &str = r#"import std.console
 
 fn main() {

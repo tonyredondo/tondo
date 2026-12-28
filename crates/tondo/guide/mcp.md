@@ -143,6 +143,9 @@ a stop`: ask again. One that is `not begun: it waits for a worker` starts once
 the program goes on: asking again does not change it.
 `record` keeps each line the tasks run with its bindings, which `back`,
 `forward` and `reverse` go through while the program is stopped.
+Of a value longer than 4 KiB it keeps the start: `why` and `timeline` give the
+lines that changed it, and what they say is not known of its parts or its
+length, a replay knows.
 `snapshot` gives a stop at once: why, every frame with its bindings
 (`changed` where a value changed), where the task was spawned, the other
 tasks and the last lines run; `until 30` runs to a line, and

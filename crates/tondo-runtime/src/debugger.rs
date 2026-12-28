@@ -352,13 +352,12 @@ pub(crate) fn watching() -> bool {
 static STEPS_ALL: AtomicBool = AtomicBool::new(false);
 static STEPS_STD: AtomicBool = AtomicBool::new(false);
 /// A line a task ran while the debugger recorded (`record`): where, its
-/// stack, and the bindings its code could use as the line started, as the
-/// debugger shows them, clipped.
+/// stack, and the bindings its code could use as the line started.
 struct Moment {
     task: u64,
     site: usize,
     stack: Vec<String>,
-    bindings: Vec<(String, String, String)>,
+    bindings: Vec<Kept>,
     /// In a replay, the probes the program's thread passed before it.
     tick: u64,
 }
@@ -367,6 +366,81 @@ struct Moment {
 /// those lines, oldest first.
 static RECORDING: AtomicUsize = AtomicUsize::new(0);
 static HISTORY: Mutex<std::collections::VecDeque<Moment>> = Mutex::new(std::collections::VecDeque::new());
+
+/// A binding of a moment: its name, its type, and its value.
+struct Kept {
+    name: String,
+    ty: String,
+    value: Seen,
+    /// The value is longer than what the history keeps of it: its text ends in `MORE`.
+    cut: bool,
+}
+
+/// A value of a moment, to compare with that of another.
+#[derive(Clone, PartialEq)]
+struct Seen {
+    text: String,
+    /// The hash of the whole text, where `text` is the start of it.
+    all: Option<u64>,
+    /// What the program shows has the whole value (`shown::whole`): two that are the
+    /// same are one value.
+    whole: bool,
+}
+
+impl Kept {
+    fn new(name: &str, ty: &str, mut text: String) -> Self {
+        let whole = super::shown::whole(&text);
+        let cut = text.len() > SHOWN;
+        let all = cut.then(|| hash_of(&text));
+        if cut {
+            text.truncate(text.floor_char_boundary(SHOWN - MORE.len()));
+            text.push_str(MORE);
+        }
+        Self { name: name.into(), ty: ty.into(), value: Seen { text, all, whole }, cut }
+    }
+}
+
+impl Moment {
+    fn binding(&self, name: &str) -> Option<&Kept> {
+        self.bindings.iter().find(|kept| kept.name == name)
+    }
+
+    /// What `f` gives of the moment's bindings, whose texts it reads; or why that is
+    /// not known, where it asked for one that is cut: its parts and its length are not
+    /// those of the text.
+    fn read<T>(&self, f: impl FnOnce(&mut Evaluator) -> T) -> Result<T, String> {
+        let lacks = std::cell::Cell::new(None);
+        let read = |name: &str| match self.binding(name) {
+            Some(kept) if kept.cut => {
+                lacks.set(Some(not_kept(name)));
+                Err(not_kept(name))
+            }
+            Some(kept) => Ok(kept.value.text.clone()),
+            None => Err(format!("no binding `{name}` held a value there")),
+        };
+        let given = f(&mut Evaluator::new(&read));
+        lacks.take().map_or(Ok(given), Err)
+    }
+
+    /// What an expression gives as the moment starts, none where it has no value; or why
+    /// that is not known. Of a binding alone it is what is kept.
+    fn seen(&self, expr: &Expr) -> Result<Option<Seen>, String> {
+        if let Expr::Name(name) = expr
+            && let Some(kept) = self.binding(name)
+        {
+            return Ok(Some(kept.value.clone()));
+        }
+        let text = self.read(|e| e.evaluate(expr).ok().map(|e| e.text))?;
+        Ok(text.map(|text| Seen { whole: super::shown::whole(&text), text, all: None }))
+    }
+}
+
+/// Why nothing is said of a part of `name`, or of what is made from it.
+fn not_kept(name: &str) -> String {
+    format!(
+        "the history keeps the start of a value as long as `{name}`, and this asks for more of it: a replay reads all of it, after `tondo run --record`"
+    )
+}
 
 /// Keeps the line a task starts in the history: the program's own lines,
 /// as steps go.
@@ -377,7 +451,7 @@ fn record(table: &Table, here: &Stop) {
     let frames = frames(table, here);
     let bindings = visible(table, &frames, 0)
         .into_iter()
-        .map(|(b, address, _)| (b.name.clone(), b.ty.clone(), clipped(&show(b.show, address))))
+        .map(|(b, address, _)| Kept::new(&b.name, &b.ty, show(b.show, address)))
         .collect();
     let stack = frames.iter().map(|f| f.place.clone()).collect();
     let mut history = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
@@ -483,23 +557,21 @@ fn moved_because(table: &Table, word: &str, rest: &str, because: Option<String>)
     // The last line recorded is where the task is now.
     let present = mine.len() - 1;
     let at = state.past.and_then(|past| mine.iter().position(|&i| i == past)).unwrap_or(present);
-    // Whether the condition holds at a moment, as its bindings were.
-    let holds = |moment: &Moment, condition: &Expr| {
-        let read = |name: &str| match moment.bindings.iter().find(|(n, ..)| n == name) {
-            Some((.., text)) => Ok(text.clone()),
-            None => Err(format!("no binding `{name}`")),
-        };
-        Evaluator::new(&read).holds(condition)
+    // The nearest of some lines where the condition holds, as its bindings were:
+    // it is not known past one that does not say.
+    let nearest = |lines: &mut dyn Iterator<Item = usize>, condition: &Expr| {
+        for index in lines {
+            if history[mine[index]].read(|e| e.holds(condition))? {
+                return Ok(Some(index));
+            }
+        }
+        Ok::<_, String>(None)
     };
     let to = match (word, &until) {
-        ("back", Some(condition)) => {
-            let found = mine[..at].iter().rposition(|&i| holds(&history[i], condition));
-            found.ok_or(format!("no line before this one in task {task}'s history has `{}`", &rest[6..]))?
-        }
-        ("forward", Some(condition)) => {
-            let found = mine[at + 1..].iter().position(|&i| holds(&history[i], condition)).map(|i| at + 1 + i);
-            found.ok_or(format!("no line after this one in task {task}'s history has `{}`", &rest[6..]))?
-        }
+        ("back", Some(condition)) => nearest(&mut (0..at).rev(), condition)?
+            .ok_or(format!("no line before this one in task {task}'s history has `{}`", &rest[6..]))?,
+        ("forward", Some(condition)) => nearest(&mut (at + 1..mine.len()), condition)?
+            .ok_or(format!("no line after this one in task {task}'s history has `{}`", &rest[6..]))?,
         _ => match word {
             "back" => at.saturating_sub(count),
             "reverse" => {
@@ -580,15 +652,17 @@ fn origin(
     text: &str,
 ) -> Result<(usize, String), String> {
     let expr = expression::parse(text).map_err(|m| format!("the expression: {m}"))?;
+    // A line that does not say what it was counts as one with another value, at which
+    // the look ends with why.
+    let lacks = std::cell::Cell::new(None);
     let shown = |moment: &Moment| {
-        let read = |name: &str| match moment.bindings.iter().find(|(n, ..)| n == name) {
-            Some((.., text)) => Ok(text.clone()),
-            None => Err(format!("no binding `{name}`")),
-        };
-        Evaluator::new(&read).evaluate(&expr).ok().map(|e| e.text)
+        moment.seen(&expr).unwrap_or_else(|why| {
+            lacks.set(Some(why));
+            None
+        })
     };
-    let now = shown(&history[mine[at]]).ok_or(format!("`{text}` has no value here"))?;
-    if !super::shown::whole(&now) {
+    let now = history[mine[at]].seen(&expr)?.ok_or(format!("`{text}` has no value here"))?;
+    if !now.whole {
         return Err(not_whole(text));
     }
     let goes_on = |moment: &Moment| table.sites.get(moment.site).is_some_and(|site| site.goes_on);
@@ -626,23 +700,16 @@ fn origin(
             break;
         }
     }
+    if let Some(why) = lacks.take() {
+        return Err(why);
+    }
     match found {
-        Some(changed) => Ok((changed, now)),
+        Some(changed) => Ok((changed, now.text)),
         None => Err(format!(
             "`{text}` has been {} since the first line of task {{task}}'s history: `record` keeps more of it",
-            clipped(&now)
+            clipped(&now.text)
         )),
     }
-}
-
-/// What an expression gives as a moment of the history starts, read from
-/// its bindings as they were; none where it has no value.
-fn shown_at(moment: &Moment, expr: &Expr) -> Option<String> {
-    let read = |name: &str| match moment.bindings.iter().find(|(n, ..)| n == name) {
-        Some((.., text)) => Ok(text.clone()),
-        None => Err(format!("no binding `{name}`")),
-    };
-    Evaluator::new(&read).evaluate(expr).ok().map(|e| e.text)
 }
 
 /// The most a `timeline` or a `ran` gives, the newest.
@@ -675,8 +742,8 @@ fn effects(table: &Table) -> Result<String, String> {
         let changed: Vec<String> = after
             .bindings
             .iter()
-            .filter(|(name, _, value)| !before.bindings.iter().any(|(n, _, v)| n == name && v == value))
-            .map(|(name, _, value)| format!("{{\"name\":{},\"value\":{}}}", quoted(name), quoted(value)))
+            .filter(|kept| before.binding(&kept.name).is_none_or(|earlier| earlier.value != kept.value))
+            .map(|kept| format!("{{\"name\":{},\"value\":{}}}", quoted(&kept.name), quoted(&kept.value.text)))
             .collect();
         lines.retain(|(site, _)| *site != before.site);
         lines.push((before.site, changed.join(",")));
@@ -701,10 +768,10 @@ fn timeline(table: &Table, text: &str) -> Result<String, String> {
     let (_, mine, at) = shown_lines(&state)?;
     let history = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
     let mut changes = Vec::new();
-    let mut last: Option<String> = None;
+    let mut last: Option<Seen> = None;
     for (index, &i) in mine[..=at].iter().enumerate() {
-        let now = shown_at(&history[i], &expr);
-        if now.is_some() && now != last {
+        let now = history[i].seen(&expr)?;
+        if let Some(seen) = now.as_ref().filter(|_| now != last) {
             let gave = index.saturating_sub(1);
             let moment = &history[mine[gave]];
             changes.push(format!(
@@ -712,12 +779,12 @@ fn timeline(table: &Table, text: &str) -> Result<String, String> {
                 quoted(&place_in(table, moment.site)),
                 at - gave,
                 moment.tick,
-                quoted(&clipped(now.as_deref().unwrap_or_default()))
+                quoted(&clipped(&seen.text))
             ));
         }
         last = now;
     }
-    if last.is_some_and(|last| !super::shown::whole(&last)) {
+    if last.is_some_and(|last| !last.whole) {
         return Err(not_whole(text));
     }
     let from = changes.len().saturating_sub(LISTED);
@@ -732,15 +799,12 @@ fn ran(table: &Table, rest: &str) -> Result<String, String> {
     let sites = line_sites(table, at)?;
     let expr = text.map(expression::parse).transpose().map_err(|m| format!("the expression: {m}"))?;
     let history = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
-    let runs: Vec<String> = history
-        .iter()
-        .filter(|moment| sites.contains(&moment.site))
-        .map(|moment| {
-            let value = expr.as_ref().and_then(|expr| shown_at(moment, expr));
-            let value = value.map_or(String::new(), |v| format!(",\"value\":{}", quoted(&clipped(&v))));
-            format!("{{\"task\":{},\"tick\":{}{value}}}", moment.task, moment.tick)
-        })
-        .collect();
+    let ran = history.iter().filter(|moment| sites.contains(&moment.site)).map(|moment| {
+        let value = expr.as_ref().map(|expr| moment.seen(expr)).transpose()?.flatten();
+        let value = value.map_or(String::new(), |v| format!(",\"value\":{}", quoted(&clipped(&v.text))));
+        Ok(format!("{{\"task\":{},\"tick\":{}{value}}}", moment.task, moment.tick))
+    });
+    let runs = ran.collect::<Result<Vec<String>, String>>()?;
     let from = runs.len().saturating_sub(LISTED);
     let place = place_in(table, sites[0]);
     Ok(format!("{{\"ran\":[{}],\"times\":{},\"at\":{}}}", runs[from..].join(","), runs.len(), quoted(&place)))
@@ -789,26 +853,26 @@ fn in_past(moment: &Moment, word: &str, rest: &str, frame: usize) -> String {
         let message = "the history keeps the bindings of the innermost frame: `frame 0`";
         return format!("{{\"error\":{}}}", quoted(message));
     }
-    let read = |name: &str| match moment.bindings.iter().find(|(n, ..)| n == name) {
-        Some((.., text)) => Ok(text.clone()),
-        None => Err(format!("no binding `{name}` held a value there")),
-    };
     match word {
         "locals" => {
             let items: Vec<String> = moment
                 .bindings
                 .iter()
-                .map(|(name, ty, text)| {
-                    format!("{{\"name\":{},\"type\":{},{}}}", quoted(name), quoted(ty), described(text))
+                .map(|Kept { name, ty, value, .. }| {
+                    format!("{{\"name\":{},\"type\":{},{}}}", quoted(name), quoted(ty), described(&value.text))
                 })
                 .collect();
             format!("{{\"locals\":[{}]}}", items.join(","))
         }
         "print" => {
-            let evaluated = expression::parse(rest).and_then(|expr| Evaluator::new(&read).evaluate(&expr));
-            match evaluated {
+            // One that is cut shows what is kept of it.
+            if let Some(Kept { ty, value, .. }) = moment.binding(rest).filter(|kept| kept.cut) {
+                let (name, ty) = (quoted(rest), quoted(ty));
+                return format!("{{\"name\":{name},\"type\":{ty},{},\"path\":{name}}}", described(&value.text));
+            }
+            match expression::parse(rest).and_then(|expr| moment.read(|e| e.evaluate(&expr))?) {
                 Ok(evaluated) => {
-                    let ty = moment.bindings.iter().find(|(n, ..)| n == rest).map(|(_, ty, _)| ty.as_str());
+                    let ty = moment.binding(rest).map(|kept| kept.ty.as_str());
                     let ty = ty.or(evaluated.value.ty()).map_or("null".to_string(), quoted);
                     let path = evaluated.path.as_deref().map_or(String::new(), |p| format!(",\"path\":{}", quoted(p)));
                     format!("{{\"name\":{},\"type\":{ty},{}{path}}}", quoted(rest), described(&evaluated.text))
@@ -818,13 +882,14 @@ fn in_past(moment: &Moment, word: &str, rest: &str, frame: usize) -> String {
         }
         _ => {
             let root = rest.find(['.', '[']).map_or(rest, |i| &rest[..i]);
-            let found = read(root).and_then(|whole| {
-                super::shown::find(&whole, &rest[root.len()..])
-                    .map(str::to_string)
-                    .ok_or_else(|| no_part(root, &rest[root.len()..], &whole))
-            });
+            let found = match moment.binding(root) {
+                Some(kept) if kept.cut => Err(not_kept(root)),
+                Some(Kept { value, .. }) => super::shown::find(&value.text, &rest[root.len()..])
+                    .ok_or_else(|| no_part(root, &rest[root.len()..], &value.text)),
+                None => Err(format!("no binding `{root}` held a value there")),
+            };
             match found {
-                Ok(text) => children_of(rest, &text, None),
+                Ok(text) => children_of(rest, text, None),
                 Err(message) => format!("{{\"error\":{}}}", quoted(&message)),
             }
         }
@@ -1226,11 +1291,11 @@ impl Table {
     }
 }
 
-/// A hash of the bindings a condition was compiled for, which is the same in
+/// A hash, as of the bindings a condition was compiled for, which is the same in
 /// every run of this `tondo`.
-fn hash_of(bindings: &[(String, String)]) -> u64 {
+fn hash_of(what: &(impl std::hash::Hash + ?Sized)) -> u64 {
     use std::hash::BuildHasher;
-    std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default().hash_one(bindings)
+    std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default().hash_one(what)
 }
 
 /// The conditions that only compiled code reads, with the bindings they name in
