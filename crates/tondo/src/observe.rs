@@ -195,8 +195,8 @@ impl Program {
 /// Why a connection through `command` to the program `pid` ended with no word of
 /// the program's end, or none where the program is what ended: whether it answers
 /// another, which `command` has `ANSWERS` to make, as an `ssh` whose network went away
-/// may take minutes. It is ended then, with what it started, and by the signal that ends
-/// this process: it would keep this one's error output open.
+/// may take minutes. It is ended once that is known, with what it started, and by the
+/// signal that ends this process: it would keep this one's error output open.
 pub(crate) fn why_lost(via: &Via) -> Option<&'static str> {
     use std::os::unix::process::CommandExt;
     let (Via { command, here, .. }, name) = (via.clone(), via.pid.to_string());
@@ -222,9 +222,7 @@ pub(crate) fn why_lost(via: &Via) -> Option<&'static str> {
     let why = said.recv_timeout(ANSWERS).unwrap_or(Some(LOST_SILENT));
     // It leads its group, whose number is its own until it is waited for.
     let group = -(child.id() as i32);
-    if why != Some(LOST_RUNS_ON) {
-        unsafe { libc::kill(group, libc::SIGKILL) };
-    }
+    unsafe { libc::kill(group, libc::SIGKILL) };
     crate::debug::disown(group);
     std::thread::spawn(move || child.wait());
     why

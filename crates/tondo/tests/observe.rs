@@ -12354,6 +12354,7 @@ fn a_tool_whose_connection_ended_does_not_say_that_the_program_did() {
         ("hung", true, ": > hung.again; sleep 60 && : > hung.outlived"),
         ("gone", true, "echo '{\"gone\":7}'; sleep 60 && : > gone.outlived"),
         ("far", true, "echo '{\"gone\":7}'; exit"),
+        ("stays", true, "stays=yes"),
         ("standing", false, ":"),
     ];
     for (name, probes, again) in again {
@@ -12367,6 +12368,7 @@ while read -r asked; do
     echo '{{"pid":7,"program":"/far","arguments":[],"probes":{probes}}}'
     {probes} || {{ : > {name}.lost; exit; }}
 done
+[ -z "$stays" ] || {{ sleep 60 && : > {name}.outlived; }}
 "#
         );
         std::fs::write(dir.join(format!("{name}.sh")), script).unwrap();
@@ -12397,6 +12399,9 @@ done
     // Nor is one waited for that stays once it said that the program is gone.
     let said = ran("gone", &["counters"]);
     assert!(said.contains("the program 7 ended") && !dir.join("gone.outlived").exists(), "{said}");
+    // Nor where the program runs on.
+    let said = ran("stays", &["counters"]);
+    assert!(said.contains(runs_on) && !dir.join("stays.outlived").exists(), "{said}");
     // Of a program in another namespace of processes that says nothing.
     let said = ran("far", &["counters"]);
     assert!(said.contains(silent) && !said.contains("program 7 ended"), "{said}");
