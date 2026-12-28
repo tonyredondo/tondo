@@ -312,9 +312,36 @@ fn manages_projects() {
     let program = "import std.console\nimport std.url as address\n\nfn paint(url: String): String {\n    url\n}\n\nfn main() {\n    console.println(\"{paint(\"a\")} {url.parse(\"x\").isOk()}\")\n}\n";
     std::fs::write(dir.join("aliased.to"), program).unwrap();
     let (said, status) = json(&dir, &["fix", "aliased.to", "--json"]);
-    assert_eq!((status, said["skipped"].as_array().unwrap().len()), (0, 1), "{said}");
+    assert_eq!((status, said["skipped"].as_array().unwrap().len()), (0, 0), "{said}");
     let fixed = std::fs::read_to_string(dir.join("aliased.to")).unwrap();
     assert_eq!(fixed, program.replace("url.parse", "address.parse"));
+    // What a repair lets the compiler see is mended in the same run: what a
+    // record holds, once its own type is known.
+    let project = |name: &str, files: &[(&str, &str)]| {
+        for (file, text) in files {
+            let file = dir.join(name).join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let (said, status) = json(&dir, &["fix", name, "--json"]);
+        (said, status, std::fs::read_to_string(dir.join(name).join("src/main.to")).unwrap())
+    };
+    let manifest = ("tondo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n");
+    let inner = ("src/inner/inner.to", "pub type Inner = { n: Int }\n");
+    let outer = ("src/outer/outer.to", "import app.inner\n\npub type Outer = { inner: inner.Inner }\n");
+    let program = "fn main() {\n    _ = outer.Outer { inner: inner.Inner { n: 1 } }\n}\n";
+    let (said, status, fixed) = project("nested", &[manifest, inner, outer, ("src/main.to", program)]);
+    assert_eq!((status, said["applied"].as_array().unwrap().len()), (0, 2), "{said}");
+    assert_eq!(fixed, format!("import app.inner\nimport app.outer\n{program}"));
+    // Two imports never take one name: of the package's module and the
+    // standard one, the second is said with another.
+    let own = ("src/json/json.to", "pub type Value = { n: Int }\n");
+    let program = "fn main() {\n    _ = json.Value { n: 1 }\n    _ = json.encode(3)\n}\n";
+    let (said, status, fixed) = project("alike", &[manifest, own, ("src/main.to", program)]);
+    assert_eq!((status, fixed), (1, format!("import app.json\n{program}")), "{said}");
+    let left = said["diagnostics"].as_array().unwrap();
+    let advice = "write `stdJson.encode`, with `import std.json as stdJson`";
+    assert!(left.len() == 1 && left[0]["message"].as_str().unwrap().ends_with(advice), "{said}");
     // A `some` that is not needed goes; the value keeps its parentheses
     // only as the operand of another operator.
     let program = "fn total(): Int? {\n    some(1 + 2)\n}\n\nfn main() {\n    let flag: Bool? = some(true)\n    _ = flag == some(true and false)\n    _ = total()\n}\n";

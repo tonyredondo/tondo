@@ -23,7 +23,7 @@ tondo completions zsh             what bash, zsh or fish completes of tondo
 ```text
 tondo check [<path>]              diagnostics only, each with its code and repair;
                                   of a project, of its tests too once its code is right
-tondo fix [<path>]                apply the compiler's safe repairs, then check
+tondo fix [<path>]                apply the compiler's safe repairs until none is left
 tondo fmt app.to src              format app.to and the .to files directly in src
 tondo fmt --recursive src         include subdirectories (-r)
 tondo fmt -c -r .                 check the tree without writing it (--check --recursive)

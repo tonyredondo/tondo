@@ -11,7 +11,7 @@ use crate::driver::{self, Analysis};
 use crate::lsp::Language;
 use crate::source::{SourceFile, SourceMap, Span};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -923,10 +923,49 @@ fn report(analysis: &Analysis, diagnostics: &[Value]) -> String {
 }
 
 /// Applies the fixes the arguments choose, or every safe one, to the
-/// program's own files, and checks it again.
+/// program's own files, and checks it again. Mending may show what the
+/// compiler could not see before, as what a literal of an unknown type
+/// holds: the safe ones go on until there are none.
 fn fix(args: &Args) -> Result<Reply, String> {
-    let analysis = analyze(args)?;
-    let ids: Vec<Value> = diagnostics(&analysis).into_iter().map(|d| d["id"].clone()).collect();
+    let mut analysis = analyze(args)?;
+    let mut applied = Vec::new();
+    let mut written = HashSet::new();
+    let skipped = loop {
+        let round = mend(args, &analysis)?;
+        // Two repairs that undo each other would go on for good.
+        let new = round.files.into_iter().all(|file| written.insert(file));
+        let mended = !round.applied.is_empty();
+        applied.extend(round.applied);
+        if mended {
+            analysis = analyze(args)?;
+        }
+        if !mended || !new || args.0["apply"].is_array() {
+            break round.skipped;
+        }
+    };
+    let diagnostics = diagnostics(&analysis);
+    let mut text = format!("fixes applied: {}", applied.len());
+    for (entry, why) in skipped.iter().map(|s| (&s["fix"], &s["why"])) {
+        text.push_str(&format!("; skipped {}: {}", entry["title"], why.as_str().unwrap_or_default()));
+    }
+    text.push_str(&format!("\n{}", report(&analysis, &diagnostics)));
+    let structured = json!({ "applied": applied, "skipped": skipped, "compiles": analysis.program.is_some(),
+        "diagnostics": diagnostics });
+    Ok(Reply::new(text, structured))
+}
+
+/// What one turn of `fix` did: the fixes that it applied, those that it left
+/// and why, and the files that it wrote.
+struct Mended {
+    applied: Vec<Value>,
+    skipped: Vec<Value>,
+    files: Vec<(PathBuf, String)>,
+}
+
+/// Applies to the files of `analysis` the fixes the arguments choose, or
+/// every safe one, that go together.
+fn mend(args: &Args, analysis: &Analysis) -> Result<Mended, String> {
+    let ids: Vec<Value> = diagnostics(analysis).into_iter().map(|d| d["id"].clone()).collect();
     let list = &analysis.diags.list;
     let chosen: Vec<(usize, usize)> = match args.0["apply"].as_array() {
         Some(apply) => apply
@@ -972,6 +1011,16 @@ fn fix(args: &Args) -> Result<Reply, String> {
             })
         })
     };
+    // The import that another repair writes, where it gives the name of this
+    // one to something else.
+    let named = |text: &str| crate::source::imports(text).first().map(|import| import.name.to_string());
+    let taken = |edits: &[(Span, &str)], (span, text): &(Span, String)| {
+        text.starts_with("import ")
+            && edits.iter().any(|(at, other)| {
+                let one_file = sources.file_of(at.start).base == sources.file_of(span.start).base;
+                one_file && other.starts_with("import ") && other != text && named(other) == named(text)
+            })
+    };
     for &(index, fix) in &chosen {
         let fix = &list[index].fixes[fix];
         let entry = json!({ "id": ids[index], "title": fix.title });
@@ -984,6 +1033,8 @@ fn fix(args: &Args) -> Result<Reply, String> {
             skipped.push(json!({ "fix": entry, "why": "it edits a file outside the program" }));
         } else if fix.edits.iter().any(|(span, _)| read(index, *span)) {
             skipped.push(json!({ "fix": entry, "why": "another fix writes a name of that import" }));
+        } else if fix.edits.iter().any(|edit| taken(&edits, edit)) {
+            skipped.push(json!({ "fix": entry, "why": "another fix imports something else by that name: `check` says what to write now" }));
         } else if fix.edits.iter().any(|(span, _)| clashes(span)) {
             skipped.push(json!({ "fix": entry, "why": "it overlaps another fix: `fix` again applies it" }));
         } else {
@@ -1010,20 +1061,13 @@ fn fix(args: &Args) -> Result<Reply, String> {
             replacement,
         );
     }
-    for (base, text) in &changed {
-        let file = sources.file_of(*base);
-        std::fs::write(&file.path, text).map_err(|e| format!("cannot write {}: {e}", file.path.display()))?;
+    let mut files = Vec::new();
+    for (base, text) in changed {
+        let path = sources.file_of(base).path.clone();
+        std::fs::write(&path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        files.push((path, text));
     }
-    let after = analyze(args)?;
-    let diagnostics = diagnostics(&after);
-    let mut text = format!("fixes applied: {}", applied.len());
-    for (entry, why) in skipped.iter().map(|s| (&s["fix"], &s["why"])) {
-        text.push_str(&format!("; skipped {}: {}", entry["title"], why.as_str().unwrap_or_default()));
-    }
-    text.push_str(&format!("\n{}", report(&after, &diagnostics)));
-    let structured = json!({ "applied": applied, "skipped": skipped, "compiles": after.program.is_some(),
-        "diagnostics": diagnostics });
-    Ok(Reply::new(text, structured))
+    Ok(Mended { applied, skipped, files })
 }
 
 /// `tondo fix`: the safe repairs of a program applied to its files, as the
@@ -2558,8 +2602,8 @@ suggests. Check after every edit.",
     },
     Tool {
         name: "fix",
-        description: "Apply the compiler's fixes to the program's own files, then check it again: every safe fix, or \
-those `apply` chooses by the ids `check` gives (a fix that needs a decision applies only when chosen).",
+        description: "Apply the compiler's fixes to the program's own files, then check it again: every safe fix, with \
+those that a repair brings, until none is left; or those `apply` chooses by the ids `check` gives (a fix that needs a decision applies only when chosen).",
         kind: Kind::Edits,
         params: &[
             PATH,

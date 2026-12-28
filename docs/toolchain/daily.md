@@ -139,8 +139,10 @@ error[E0004]: `let mut` declares nothing in Tondo: a variable is `var name = val
 ```
 
 The semicolon is gone. `let mut` is left for the author, since the message
-already says what to write and a tool should not guess at names. With that
-changed by hand, the next round finds the import:
+already says what to write and a tool should not guess at names. What a repair
+lets the compiler see is repaired in the same run, until nothing safe is left:
+`fix` stops here because of what is left to the author. With that changed by
+hand, the next one finds the import:
 
 ```text
 $ tondo check

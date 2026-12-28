@@ -163,7 +163,6 @@ when the round began landed first; what was not waits, under
 
 | What | Since | Detail |
 | --- | --- | --- |
-| `tondo fix` takes two runs for a record inside another whose types both lack their import: the checker says nothing of what a literal holds until it knows the literal's type, so the second name's error comes only once the first is mended. To check the values of a literal whose type is unknown, or `fix` going on while it mends something | 2026-12-25 | `record_literal` in `crates/tondo/src/check/expressions.rs`; `fix` in `crates/tondo/src/mcp.rs` |
 | What the review of the language's design at bb881b78 left for after the round, now that its twenty findings and its two notes are mended: a type that the compiler holds to a transaction's callback, where the runtime holds it today | 2026-12-12 | Issue 64; [Tools and tests](#tools-and-tests) has what is left of `tondo api --diff` |
 | main's red now and then: a library on arm64 still loaded after its stop, as a worker's turn built the runtime of HTTP again after it ended. A guard is in since 2026-12-12 (19207c63): a turn in a library enters the runtime of HTTP only while it runs, and otherwise lets its future go; the jobs on arm64 that failed pass since. The whole end of a library's runtime follows as red 1, its threads, its drains and the host's futures, in 32 commits after eight reviews | 2026-12-11 | The branch `http-end` |
 
@@ -597,7 +596,6 @@ merged and taken out, and a switch in the MIR.
 | The arm that a repair adds to a `match` may not compile. `Kind.B { .. } => panic("`Kind.B { .. }` is not handled yet")` reads the braces of its own text as an interpolation; and for a newtype of the library, `time.Duration(_)`, it writes a pattern that is refused, "is not a constructor" | 2026-12-26 | the arms in `crates/tondo/src/check/patterns.rs` |
 | The editor's rename of a constant or a function written alone in `step with { most }`, or in `with Tuning { most }`, writes the new name for the field too, where a record's `Step { near, most }` becomes `most: limit`. Found by a review | 2026-12-26 | the rename in `crates/tondo/src/lsp.rs` |
 | Of two modules of the package that end in one name, `app.a.util` and `app.b.util`, that both declare what follows the dot, `tondo fix` adds the import of the first as a safe repair. To do: a repair for each, and none of them safe | 2026-12-26 | `unimported` in `crates/tondo/src/check/literals.rs` |
-| `tondo fix` writes two imports by one name, E1002, in a file that uses its package's `json` and the standard one, `json.Value` and `json.encode(3)`, and imports neither: each repair is right alone, and the second is not worked out again after the first. Found by a review | 2026-12-26 | `fix` in `crates/tondo/src/mcp.rs`; `fix_import` in `crates/tondo/src/check/literals.rs` |
 
 ## Parked
 

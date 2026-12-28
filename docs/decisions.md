@@ -23776,3 +23776,22 @@ in a debug build, and one of 4,000 is built and runs.
   it has types.
 - Under a limit on a process's addresses, as `ulimit -v`, the stacks stay as
   they were, since 256 MiB for each processor would not fit in it.
+
+## `tondo fix` goes on until nothing safe is left
+
+A repair may show what the compiler could not see before it: what a record's
+literal holds is checked once the record's type is known, so two missing
+imports took two runs of `tondo fix`. Since 2026-12-28 it checks after its
+repairs and goes on with the new ones that are safe, and `applied` has them
+all.
+
+- To check the values of a literal whose type is unknown, for both errors at
+  once, was not taken: without the type of its field an empty array, a variant
+  or a closure is an error of its own, which goes with the first repair.
+- A repair is worked out for the file as it is, so of two imports that would
+  give one name to two modules only the first is written. The next turn says
+  what to write for the other.
+- With the repairs chosen by their id there is one turn: the ids are those of
+  one check.
+- It ends when nothing is mended, or a file comes out as it was in an earlier
+  turn.

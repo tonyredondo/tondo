@@ -1077,7 +1077,22 @@ impl Linker<'_> {
                 None => {
                     let declared = &self.decls[target];
                     let public = declared.types.iter().chain(&declared.values).filter(|(_, public)| **public);
+                    // The standard module by the name of this one.
+                    let last = module.rsplit('.').next().unwrap_or(module);
+                    let standard = format!("std.{last}");
+                    let has = |api: String| crate::api::declared(&api, &name.name).is_some();
+                    let meant = standard != *module && crate::api::standard(&standard).is_some_and(has);
                     match crate::check::closest(&name.name, public.map(|(n, _)| n.as_str())) {
+                        _ if meant => {
+                            let (first, rest) = last.split_at(1);
+                            let other = format!("std{}{rest}", first.to_uppercase());
+                            let message = format!(
+                                "module `{module}` declares no `{0}`, and `{standard}` does: write `{other}.{0}`, \
+                                 with `import {standard} as {other}`",
+                                name.name
+                            );
+                            self.diags.error("E1001", name.span, message);
+                        }
                         Some(near) => {
                             let message =
                                 format!("module `{module}` declares no `{}`; did you mean `{near}`?", name.name);
