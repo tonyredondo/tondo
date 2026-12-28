@@ -1647,8 +1647,8 @@ pub fn touches(symbol: &str) -> Option<(Touches, usize)> {
         "counter_next" | "hasher_finish" | "hasher_update" | "io_buffer_clear" | "metric_set" | "metric_value" => {
             Touches::Changes
         }
-        "io_close" | "io_flush" | "io_read" | "io_read_bytes" | "io_read_line" | "io_read_text" | "io_write"
-        | "io_write_bytes" | "io_write_line" => Touches::Stream,
+        "io_close" | "io_flush" | "io_given" | "io_keep" | "io_read" | "io_read_bytes" | "io_read_line"
+        | "io_read_text" | "io_write" | "io_write_bytes" | "io_write_line" => Touches::Stream,
         "console_flush" | "console_print" | "console_println" | "console_stream" | "console_terminal" => {
             return Some((Touches::Console, 0));
         }
@@ -2396,6 +2396,8 @@ pub const NATIVES: &[Native] = {
         codec("pipeWriter", &[Object], IoWriter, "tondo_rt_pipe_writer"),
         codec("pipeReader", &[Object], IoReader, "tondo_rt_pipe_reader"),
         codec("tee", &[IoWriter, IoWriter], IoWriter, "tondo_rt_tee"),
+        codec("keep", &[IoReader], Unit, "tondo_rt_io_keep"),
+        codec("given", &[IoReader], Unit, "tondo_rt_io_given"),
         codec("gzip", &[Bytes, Int], Bytes, "tondo_rt_gzip"),
         codec("zstd", &[Bytes], Bytes, "tondo_rt_zstd"),
         codec("unpack", &[Bytes, Bool, Int], Object, "tondo_rt_unpack"),

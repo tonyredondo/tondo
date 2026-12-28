@@ -1,0 +1,219 @@
+// A stream that is read an item at a time, as records of CSV, Server-Sent Events or the
+// frames of a plugin, and whose read a deadline or a cancel cuts inside of one: all of
+// that item is there for who reads next, by a call, by a `for`, which goes over a copy
+// of the reader, or in another task. What came after the cut was read before as an item
+// of its own, with no error.
+// The rest of each item comes once the wait for it was cut, so no time holds the case: a
+// machine that cuts it before the first part came reads the same.
+
+import std.console
+import std.csv
+import std.http
+import std.io
+import std.messagepack
+import std.plugin
+import std.time
+
+fn gives(out: io.Writer, text: String) {
+    out.write(text) ?? ()
+    out.flush() ?? ()
+}
+
+const Limit: time.Duration = time.milliseconds(40)
+
+fn cut[T](read: T ! time.TimedOut): String {
+    if read.isErr() { "cut" } else { "read" }
+}
+
+fn ended(out: io.Writer) {
+    out.close() ?? ()
+}
+
+fn records() {
+    let (out, input) = io.pipe()
+    var rows = csv.rows(input)
+    gives(out, "0,whole\r\n1,\"first\r\n7,trap\r\n")
+    // expect-stdout: some(ok([0, whole]))
+    console.println("{rows.next()}")
+    // expect-stdout: cut
+    console.println(cut(within Limit { rows.next() }))
+    gives(out, "8,trap\r\n")
+    // expect-stdout: cut
+    console.println(cut(within Limit { rows.next() }))
+    gives(out, "last\"\r\n2,\"a\nb\"\n3,\"b\n")
+    // expect-stdout: some(ok([1, first
+    // expect-stdout: 7,trap
+    // expect-stdout: 8,trap
+    // expect-stdout: last])), some(ok([2, a
+    // expect-stdout: b]))
+    console.println("{rows.next()}, {rows.next()}")
+    // The next one, by a `for`, and then in a task that is cancelled.
+    let looped =
+        within Limit {
+            for row in rows {
+                console.println("{row}")
+            }
+        }
+    let (began, begins) = channel[Unit](1)
+    let job = spawn waits(rows, began)
+    _ = begins.receive()
+    job.cancel()
+    gives(out, "c\nd\"\n4,\"e\n")
+    ended(out)
+    // expect-stdout: cut, some(ok([3, b
+    // expect-stdout: c
+    // expect-stdout: d]))
+    console.println("{cut(looped)}, {rows.next()}")
+    // What is wrong with a record goes with it.
+    // expect-stdout: some(err(line 11: a quoted field does not end)), none, ok(none)
+    console.println("{rows.next()}, {rows.next()}, {input.readLine()}")
+}
+
+fn waits(rows: csv.Rows, began: Sender[Unit]) {
+    var mine = rows
+    began.send(())
+    console.println("not one: {mine.next()}")
+}
+
+/// A task inside of an item, and another whose read of the same stream a deadline or a
+/// cancel cuts: what is not its own it leaves alone.
+fn besides(): !http.HttpError {
+    let (out, input) = io.pipe()
+    let (to, told) = channel[String](1)
+    let rows = csv.rows(input)
+    gives(out, "1,\"a\n")
+    let job = spawn reads(rows, to)
+    var mine = rows
+    _ = within Limit { mine.next() }
+    let (began, begins) = channel[String](1)
+    let other = spawn reads(rows, began)
+    other.cancel()
+    gives(out, "b\"\n")
+    ended(out)
+    // expect-stdout: some(ok([1, a
+    // expect-stdout: b])), none
+    console.println("{told.receive() ?? ""}, {begins.receive()}")
+    job.wait()
+
+    let (body, streamed) = io.pipe()
+    var app = http.App()
+    app.get("/events", _ => http.Reply.stream(streamed, contentType: "text/event-stream"))
+    let events = app.client().get("/events")?.events()
+    let (toEvent, event) = channel[String](1)
+    gives(body, "data: one\n")
+    let next = spawn readsEvent(events, toEvent)
+    var late = events
+    _ = within Limit { late.next() }
+    gives(body, "data: two\n\n")
+    ended(body)
+    // expect-stdout: some(ok(Event { event: message, data: one
+    // expect-stdout: two, id: none }))
+    console.println(event.receive() ?? "")
+    next.wait()
+}
+
+fn reads(rows: csv.Rows, told: Sender[String]) {
+    var mine = rows
+    told.send("{mine.next()}")
+}
+
+fn readsEvent(events: http.Events, told: Sender[String]) {
+    var mine = events
+    told.send("{mine.next()}")
+}
+
+/// A long record goes on over more than a stream reads ahead.
+fn long() {
+    let (out, input) = io.pipe()
+    let text = "{"x".repeat(1000)}\n".repeat(300)
+    let (go, goes) = channel[Unit](1)
+    let writes = spawn twice(out, text, goes)
+    var rows = csv.rows(input)
+    let first = within Limit { rows.next() }
+    go.send(())
+    let whole = match rows.next() {
+        some(ok(fields)) => fields[1].length() == 2 * text.length()
+        _ => false
+    }
+    writes.wait()
+    // expect-stdout: cut, true, some(ok([b, c]))
+    console.println("{cut(first)}, {whole}, {rows.next()}")
+}
+
+fn twice(out: io.Writer, text: String, goes: Receiver[Unit]) {
+    gives(out, "a,\"{text}")
+    _ = goes.receive()
+    gives(out, "{text}\"\nb,c\n")
+    ended(out)
+}
+
+fn sentEvents(): !http.HttpError {
+    let (out, input) = io.pipe()
+    var app = http.App()
+    app.get("/events", _ => http.Reply.stream(input, contentType: "text/event-stream"))
+    var events = app.client().get("/events")?.events()
+    gives(out, "event: a\nid: 1\ndata: one\n")
+    // expect-stdout: cut
+    console.println(cut(within Limit { events.next() }))
+    gives(out, "data: two\n")
+    let looped =
+        within Limit {
+            for event in events {
+                console.println("{event}")
+            }
+        }
+    gives(out, "\nevent: b\ndata: three\n")
+    ended(out)
+    // expect-stdout: cut, some(ok(Event { event: a, data: one
+    // expect-stdout: two, id: some(1) }))
+    console.println("{cut(looped)}, {events.next()}")
+    // expect-stdout: some(ok(Event { event: b, data: three, id: none })), none
+    console.println("{events.next()}, {events.next()}")
+}
+
+fn frames() {
+    let (out, input) = io.pipe()
+    let (kept, told) = (console.stdin(), console.stdout())
+    let (discarded, _unread) = io.pipe()
+    let contract = plugin.Description { name: "Counter", fingerprint: "one", methods: ["count"] }
+    let frame = [Byte(0x93) ?? 0]
+        .concat(messagepack.encode(7))
+        .concat(messagepack.encode(0))
+        .concat(messagepack.encode("text"))
+    let head = [Byte(0) ?? 0, 0, 0, Byte(frame.length()) ?? 0]
+    let (answered, answers) = channel[Int](4)
+    console.setInput(input)
+    console.setOutput(discarded)
+    out.writeBytes(head.concat(frame.slice(0, 3) ?? [])) ?? ()
+    out.flush() ?? ()
+    let first = within Limit { serves(contract, answered.copy()) }
+    out.writeBytes(frame.slice(3, frame.length()) ?? []) ?? ()
+    ended(out)
+    let second = serves(contract, answered)
+    console.setInput(kept)
+    console.setOutput(told)
+    // expect-stdout: cut, served, some(5)
+    console.println("{cut(first)}, {second}, {answers.receive()}")
+}
+
+fn serves(contract: plugin.Description, answered: Sender[Int]): String {
+    let served = plugin.serve(
+        contract,
+        (method, given) {
+            answered.send(given.length())
+            (method, given)
+        },
+    )
+    match served {
+        ok(_) => "served"
+        err(error) => "{error}"
+    }
+}
+
+fn main(): !http.HttpError {
+    records()
+    besides()?
+    long()
+    sentEvents()?
+    frames()
+}

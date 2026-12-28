@@ -1344,6 +1344,64 @@ fn each_reloaded(name: &str, source: &str, first: &str, rounds: &[(Edits, &str)]
     server.stop();
 }
 
+/// Records read from a pipe that `main` fills with the lines it reads.
+const RECORDS: &str = r#"import std.console
+import std.csv
+import std.io
+
+type State = { n: Int }
+
+fn serve(state: Ref[State], from: csv.Rows) {
+    var rows = from
+    for {
+        // A statement of its own, as the reload changes what `state` holds.
+        let next = rows.next()
+        match next {
+            some(ok(fields)) => console.println("{fields.join("|").replace("\n", "/")} {state.value.n}")
+            some(err(error)) => console.println("{error}")
+            none => return
+        }
+    }
+}
+
+fn main() {
+    let (out, input) = io.pipe()
+    let job = spawn serve(Ref(State { n: 7 }), csv.rows(input))
+    for {
+        match console.readLine() {
+            some(line) => {
+                out.write("{line}\n") ?? ()
+                out.flush() ?? ()
+                if line.endsWith("first") {
+                    console.println("inside")
+                }
+            }
+            none => break
+        }
+    }
+    out.close() ?? ()
+    job.wait()
+}
+"#;
+
+/// A task waits for the second line of a record as a reload ends its wait: the read
+/// starts again, and the record goes on. A reload comes once every task stands, so once
+/// the first line was taken.
+#[test]
+fn a_reload_inside_of_a_record_leaves_it_whole() {
+    let dir = dir("live_inside_of_a_record");
+    let file = dir.join("records.to");
+    std::fs::write(&file, RECORDS).unwrap();
+    let mut server = Running::start(&dir, &["run", "records.to", "--live"]);
+    assert_eq!(server.answer("0,whole"), "0|whole 7");
+    assert_eq!(server.answer("1,\"first"), "inside");
+    edit(&file, WIDER.0, WIDER.1);
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    assert_eq!(server.answer("last\""), "1|first/last 7", "{said}");
+    server.stop();
+}
+
 /// A loop in a function, whose `State` the edits below give a field before
 /// the one it reads.
 const READER: &str = r#"import std.console

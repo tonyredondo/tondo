@@ -14,6 +14,7 @@
 import std.internal.codec as codecNative
 import std.io as __io
 import std.reflect as __reflect
+import std.sync as __sync
 
 /// Why a CSV stream could not be read: a quote out of place, a quoted field
 /// that does not end, a record with other than the header's number of
@@ -74,23 +75,25 @@ impl Display for CsvError {
 pub type Rows = {
     priv input: __io.Reader
     priv separator: Char
-    // The lines read so far.
-    priv line: Int
-    priv done: Bool
+    // The lines of the records given so far, or -1 once an error or the end came. A
+    // `for` goes over a copy, which shares them, as it does the stream.
+    priv lines: __sync.Atomic[Int]
 }
 
 /// The records of the stream, each as its fields, read as they are asked
 /// for.
 pub fn rows(input: __io.Reader, separator: Char = ','): Rows {
-    Rows { input, separator, line: 0, done: false }
+    Rows { input, separator, lines: __sync.Atomic(0) }
 }
 
 impl Iterator[Array[String] ! CsvError] for Rows {
     fn next(mut self): (Array[String] ! CsvError)? {
-        if self.done {
+        // The last line that was read, and the first of the record.
+        var line = self.lines.load()
+        if line < 0 {
             return none
         }
-        let first = self.line + 1
+        var first = line + 1
         var record = ""
         var started = false
         for {
@@ -102,14 +105,17 @@ impl Iterator[Array[String] ! CsvError] for Rows {
                 some(text) => text
                 none if started => return self.stop(CsvError.Unterminated(first))
                 none => {
-                    self.done = true
+                    self.lines.store(-1)
                     return none
                 }
             }
-            self.line += 1
+            line += 1
             // A byte order mark, as spreadsheets write it.
-            let text = if self.line == 1 { read.removePrefix("\u{FEFF}") } else { read }
+            let text = if line == 1 { read.removePrefix("\u{FEFF}") } else { read }
             if not started and text.isEmpty() {
+                // tondo: allow W1016: two tasks that read one stream at once have no record whole
+                self.lines.store(line)
+                first += 1
                 continue
             }
             record = if started { "{record}\n{text}" } else { text }
@@ -124,14 +130,21 @@ impl Iterator[Array[String] ! CsvError] for Rows {
                 return self.stop(CsvError.Malformed(first + before.count("\n"), column))
             }
             if problem == -1 {
+                // tondo: allow W1016: two tasks that read one stream at once have no record whole
+                self.lines.store(line)
+                if line > first {
+                    codecNative.given(self.input)
+                }
                 return ok(codecNative.csvFields(record, self.separator))
             }
+            codecNative.keep(self.input)
         }
     }
 }
 
 fn Rows.stop(mut self, error: CsvError): (Array[String] ! CsvError)? {
-    self.done = true
+    self.lines.store(-1)
+    codecNative.given(self.input)
     err(error)
 }
 
@@ -150,20 +163,29 @@ fn Rows.stop(mut self, error: CsvError): (Array[String] ! CsvError)? {
 /// ```
 pub type Records = {
     priv source: Rows
+    // Shared with the copy that a `for` goes over, as the stream is; and its own, which
+    // costs each record no lock.
+    priv shared: __sync.Mutex[Array[String]?]
     priv header: Array[String]?
 }
 
 /// The records of the stream whose first record is the header, each as a
 /// map from the header's names to its fields.
 pub fn records(input: __io.Reader, separator: Char = ','): Records {
-    Records { source: rows(input, separator), header: none }
+    Records { source: rows(input, separator), shared: __sync.Mutex(none), header: none }
 }
 
 impl Iterator[Map[String, String] ! CsvError] for Records {
     fn next(mut self): (Map[String, String] ! CsvError)? {
         if self.header.isNone() {
+            self.header = self.shared.get()
+        }
+        if self.header.isNone() {
             match self.source.next()? {
-                ok(names) => self.header = names
+                ok(names) => {
+                    self.shared.set(names)
+                    self.header = names
+                }
                 err(error) => return err(error)
             }
         }
@@ -173,8 +195,9 @@ impl Iterator[Map[String, String] ! CsvError] for Records {
             err(error) => return err(error)
         }
         if fields.length() != names.length() {
-            self.source.done = true
-            return err(CsvError.FieldCount(self.source.line, names.length(), fields.length()))
+            let line = self.source.lines.load()
+            self.source.lines.store(-1)
+            return err(CsvError.FieldCount(line, names.length(), fields.length()))
         }
         var record: Map[String, String] = [:]
         for (index, name) in names.enumerate() {

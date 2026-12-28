@@ -24048,3 +24048,44 @@ the program ended with nothing said. Each runs one test, so any other entry that
 a suite around it, and they say so, "a suite around the test failed", with the panic or
 the error; or "the program failed", for one outside every entry. The suite is not named:
 a replay knows its test by number alone, and the panic's trace names the suite.
+
+## A cut leaves no stream inside of an item
+
+A record of CSV may be of several lines, a Server-Sent Event is, and a frame of a plugin
+is a length and that many bytes: one call of the library reads such an item in several
+reads. Where a deadline or a cancel cut the wait for one of them, what the others had
+taken went with the call, and who read next had the rest of that item for a whole one,
+with no error: `7,trap`, a line inside a quoted field, was the next record of a file that
+has no such record.
+
+What a call had taken of an item is now there for the next read, or the reader says that it
+cannot go on. The library tells the stream that the line that it read is of an item that
+goes on (`tondo_rt_io_keep`), and that the item is whole (`tondo_rt_io_given`). In between,
+its bytes stay in what the stream has read ahead, and a read of the same task that is cut, or
+not made, takes the stream back to where the item began.
+
+- **The stream keeps it, and not the reader's record.** A `for` goes over a copy of its
+  iterator, so what the reader keeps in its fields goes with the loop. Everyone who has the
+  stream shares it: the next call, the code after the loop, and another task.
+- **Only the task whose item it is takes it back or lets go of it.** Another whose read of
+  the same stream is cut took nothing and changes nothing. One that takes bytes ends the
+  item for both, as before: two that take of one stream at once have none whole. A task
+  that waits for the stream already reads what went back once more comes.
+- **A live build's reload takes nothing back**: it ends the wait of one read, which starts
+  again and goes on with the item.
+- **An item of one read costs no call**: a record of one line is given as it was.
+- **The header, the count of the lines and the end of a CSV stream are shared** by the
+  copies of its reader. After a `break`, the next record was taken for the header.
+  Empty lines count before the record begins, or what is wrong with it was told of a line
+  too early for each.
+
+Refused: to have a deadline wait for the end of an item. It would mend only what is there
+to be read, and most deadlines that fall in an item fall in a wait for the rest of it. And a
+`defer` in each call that gives the lines back, which took an event of three lines from
+6,163 instructions to 6,690.
+
+A copy of a stream to another is no item: `io.copy` and `Response.copyTo` lose the part that
+they had read where the write of it is cut.
+
+A program's own reader that keeps what it has of an item in its fields goes on after a cut
+when the program calls `next()` again, but not after a `for`.

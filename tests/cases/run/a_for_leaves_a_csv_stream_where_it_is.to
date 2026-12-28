@@ -1,0 +1,43 @@
+// A `for` goes over a copy of the records, which reads the same stream: who goes on
+// after a `break` has the header that the loop read, the lines it counted, for an error
+// to tell, and the end that it came to. The next record was taken for the header.
+import std.console
+import std.csv
+import std.io
+
+fn main() {
+    var records = csv.records(io.reader("name,age\nAda,36\nBo,41\nCy\nDee,50\n"))
+    for record in records {
+        // expect-stdout: ok([name: Ada, age: 36])
+        console.println("{record}")
+        break
+    }
+    for record in records {
+        // expect-stdout: ok([name: Bo, age: 41])
+        console.println("{record}")
+        break
+    }
+    // expect-stdout: some(err(line 4: 1 fields where the header has 2))
+    console.println("{records.next()}")
+    // expect-stdout: none
+    console.println("{records.next()}")
+
+    var rows = csv.rows(io.reader("a\nb\nc\"d\ne\n"))
+    for row in rows {
+        // expect-stdout: ok([a])
+        console.println("{row}")
+        break
+    }
+    for row in rows {
+        // expect-stdout: ok([b])
+        // expect-stdout: err(line 3, column 2: a quote is out of place)
+        console.println("{row}")
+    }
+    // expect-stdout: none
+    console.println("{rows.next()}")
+
+    // Empty lines are no record, and count for what is wrong after them.
+    let after = csv.rows(io.reader("a\n\n\nb\"c\n")).collect()
+    // expect-stdout: [ok([a]), err(line 4, column 2: a quote is out of place)]
+    console.println("{after}")
+}

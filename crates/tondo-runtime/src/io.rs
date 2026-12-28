@@ -1231,6 +1231,14 @@ pub(crate) struct StreamState {
     ahead: Vec<u8>,
     position: usize,
     filled: usize,
+    /// How many bytes the last read of a line or of some bytes took.
+    last: usize,
+    /// How many of those before `position` are of an item that is not whole yet, as a
+    /// record of several lines (`keep`): they stay ahead until it is.
+    kept: usize,
+    /// The task whose item that is, by its number: another's reads leave it alone, but
+    /// for one that takes bytes, after which nobody has the item whole.
+    keeper: u64,
     /// How much the next read asks for: little at first, as most streams
     /// are, as a request's body; twice as much after a read that filled
     /// it, up to `READ_CHUNK`.
@@ -1512,7 +1520,51 @@ impl StreamState {
         }
         self.position = 0;
         self.filled = 0;
+        self.kept = 0;
         Ok(())
+    }
+
+    /// A read took `count` bytes, which ends an item that is kept unless the read was of
+    /// who keeps it (`goes_on`).
+    #[inline(always)]
+    fn took(&mut self, count: usize) {
+        self.position += count;
+        self.last = count;
+        self.kept = 0;
+    }
+
+    /// The task `me` read, where `kept` bytes of an item were kept: those that it took are
+    /// of it too, if the item is its own.
+    #[inline(always)]
+    fn goes_on(&mut self, kept: usize, me: impl FnOnce() -> u64) {
+        if kept > 0 && self.kept == 0 && self.keeper == me() {
+            self.kept = kept + self.last;
+        }
+    }
+
+    /// The item that the last read of the task `me` is of goes on in its next ones: its
+    /// bytes stay until it is `given`, for who reads next if a cancel or a deadline cuts
+    /// them.
+    fn keep(&mut self, me: u64) {
+        if self.kept == 0 {
+            (self.kept, self.keeper) = (self.last, me);
+        }
+    }
+
+    /// The item that the task `me` keeps, if one, is whole, or what is wrong with it is told.
+    fn given(&mut self, me: u64) {
+        if self.keeper == me {
+            self.kept = 0;
+        }
+    }
+
+    /// A read of the item that the task `me` keeps, if one, was cut: the next one, whoever
+    /// makes it, begins the item again.
+    #[cold]
+    fn goes_back(&mut self, me: u64) {
+        if self.keeper == me {
+            self.position -= std::mem::take(&mut self.kept);
+        }
     }
 
     /// Reads more bytes ahead; false at the end of the data.
@@ -1523,7 +1575,8 @@ impl StreamState {
         if !self.pending.is_empty() {
             self.flush()?;
         }
-        if self.position == self.filled {
+        let from = self.position - self.kept;
+        if from == self.filled {
             self.position = 0;
             self.filled = 0;
         }
@@ -1531,10 +1584,10 @@ impl StreamState {
         // No more room than what is left, when the host knows, and a byte
         // to see the end: a small body takes a small buffer.
         let room = self.left().map_or(chunk, |left| chunk.min(left + 1));
-        if self.position > 0 && self.ahead.len() < self.filled + room {
-            self.ahead.copy_within(self.position..self.filled, 0);
-            self.filled -= self.position;
-            self.position = 0;
+        if from > 0 && from < self.filled && self.ahead.len() < self.filled + room {
+            self.ahead.copy_within(from..self.filled, 0);
+            self.filled -= from;
+            self.position = self.kept;
         }
         let start = self.filled;
         if self.ahead.len() < start + room {
@@ -1567,7 +1620,7 @@ impl StreamState {
                     return Err(crate::too_large(most));
                 }
                 let line = make(line);
-                self.position += end + 1;
+                self.took(end + 1);
                 return Ok(Some(line));
             }
             // A `\r` may still end it; past that, no line that fits can come.
@@ -1584,8 +1637,8 @@ impl StreamState {
                 if rest.len() > most {
                     return Err(crate::too_large(most));
                 }
-                let line = make(rest);
-                self.position = self.filled;
+                let (line, count) = (make(rest), rest.len());
+                self.took(count);
                 return Ok(Some(line));
             }
         }
@@ -1612,7 +1665,7 @@ impl StreamState {
         }
         let end = (self.position + max).min(self.filled);
         out.extend_from_slice(&self.ahead[self.position..end]);
-        self.position = end;
+        self.took(end - self.position);
         self.utf8 = false;
         Ok(true)
     }
@@ -1624,6 +1677,7 @@ impl StreamState {
         let bytes = self.ahead[self.position..self.filled].to_vec();
         self.position = 0;
         self.filled = 0;
+        self.kept = 0;
         Ok(bytes)
     }
 
@@ -1700,6 +1754,9 @@ pub(crate) unsafe fn stream_in(
         ahead: Vec::new(),
         position: 0,
         filled: 0,
+        last: 0,
+        kept: 0,
+        keeper: 0,
         chunk: FIRST_READ,
         pending: Vec::new(),
         owed: None,
@@ -2027,8 +2084,8 @@ impl StreamState {
     /// have what it read, or know that it wrote.
     #[cold]
     fn cut<R>(&mut self, kind: ErrorKind, op: impl FnOnce(&mut StreamState) -> R) -> R {
-        let ahead = (self.position, self.filled);
-        (self.position, self.filled) = (0, 0);
+        let ahead = (self.position, self.filled, self.kept);
+        (self.position, self.filled, self.kept) = (0, 0, 0);
         let host = self.host.take();
         self.host = host.is_some().then(|| Box::new(Cut(kind)) as Box<dyn Host>);
         let result = op(self);
@@ -2036,7 +2093,7 @@ impl StreamState {
         if self.host.is_some() {
             self.host = host;
         }
-        (self.position, self.filled) = ahead;
+        (self.position, self.filled, self.kept) = ahead;
         result
     }
 
@@ -2504,7 +2561,7 @@ pub unsafe extern "C" fn tondo_rt_io_read_line(
     region: *mut crate::regions::Region,
 ) -> i64 {
     if super::tasks::refused() {
-        return REFUSED;
+        return refused_read(stream);
     }
     let (region, most) = (WaitingRegion(region), most.max(0) as usize);
     // Fast path: scan the read-ahead buffer once under `try_lock` instead of
@@ -2518,17 +2575,22 @@ pub unsafe extern "C" fn tondo_rt_io_read_line(
                 return status::<Option<Made>>(Err(crate::too_large(most)), |_| {});
             }
             let made = if state.utf8 { Some(region.made(line)) } else { region.made_text(line) };
-            state.position += end + 1;
+            let kept = state.kept;
+            state.took(end + 1);
+            state.goes_on(kept, super::tasks::current_id);
             let result = made.ok_or_else(|| ErrorKind::InvalidData.into()).map(Some);
             return status(result, |line| unsafe { *out = line.map_or(std::ptr::null_mut(), |l| l.0) });
         }
     }
+    let me = super::tasks::current_id();
     let line = run(stream, move |s| {
-        let trusted = s.utf8;
-        s.read_line(most, move |bytes| if trusted { Some(region.made(bytes)) } else { region.made_text(bytes) })?
-            .map(|line| line.ok_or_else(|| ErrorKind::InvalidData.into()))
-            .transpose()
+        let (trusted, kept) = (s.utf8, s.kept);
+        let line =
+            s.read_line(most, move |bytes| if trusted { Some(region.made(bytes)) } else { region.made_text(bytes) });
+        s.goes_on(kept, || me);
+        line?.map(|line| line.ok_or_else(|| ErrorKind::InvalidData.into())).transpose()
     });
+    cut_read(stream, &line);
     status(line, |line| unsafe { *out = line.map_or(std::ptr::null_mut(), |l| l.0) })
 }
 
@@ -2540,10 +2602,16 @@ pub unsafe extern "C" fn tondo_rt_io_read(
     region: *mut crate::regions::Region,
 ) -> i64 {
     if super::tasks::refused() {
-        return REFUSED;
+        return refused_read(stream);
     }
-    let max = max.max(0) as usize;
-    let read = run_ready(stream, StreamState::has_bytes, move |s| s.read(max));
+    let (max, me) = (max.max(0) as usize, super::tasks::current_id());
+    let read = run_ready(stream, StreamState::has_bytes, move |s| {
+        let kept = s.kept;
+        let read = s.read(max);
+        s.goes_on(kept, || me);
+        read
+    });
+    cut_read(stream, &read);
     status(read, |bytes| unsafe {
         *out = bytes.map_or(std::ptr::null_mut(), |b| crate::arrays::byte_array_in(region, &b))
     })
@@ -2569,9 +2637,50 @@ pub unsafe extern "C" fn tondo_rt_io_read_text(
         };
         s.position = 0;
         s.filled = 0;
+        s.kept = 0;
         made
     });
     status(read, |text| unsafe { *out = text.0 })
+}
+
+/// A read of a line or of some bytes that is not made: an item of the task's that it
+/// would go on with goes back to its stream (`StreamState::keep`).
+#[cold]
+fn refused_read(stream: *mut StreamObject) -> i64 {
+    unless_read(stream, StreamState::goes_back);
+    REFUSED
+}
+
+/// The same after one whose wait was cut, here or in the stream that this one reads; but
+/// not by a live build's reload, after which the statement of that read starts again and
+/// goes on with the item.
+#[inline]
+fn cut_read<T>(stream: *mut StreamObject, read: &std::io::Result<T>) {
+    if read.as_ref().is_err_and(|error| error.kind() == ErrorKind::Interrupted) && !super::tasks::will_start_again() {
+        unless_read(stream, StreamState::goes_back);
+    }
+}
+
+/// `change` by the running task, but not while another reads the stream, which may wait
+/// for long, as for a line typed: two that take of one stream at once have no item whole.
+fn unless_read(stream: *mut StreamObject, change: impl FnOnce(&mut StreamState, u64)) {
+    if let Ok(mut state) = unsafe { (*stream).state.try_lock() } {
+        change(&mut state, super::tasks::current_id());
+    }
+}
+
+/// What the standard library calls after a read of an item that goes on, as a record of
+/// several lines: where a cancel or a deadline cuts the ones that follow, all of it is
+/// there for who reads the stream next.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_io_keep(stream: *mut StreamObject) {
+    unless_read(stream, StreamState::keep);
+}
+
+/// That item is whole, or what is wrong with it is told: its bytes go.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_io_given(stream: *mut StreamObject) {
+    unless_read(stream, StreamState::given);
 }
 
 /// `Reader.readBytes()`: the rest, as bytes.
@@ -2601,6 +2710,9 @@ pub unsafe extern "C" fn tondo_rt_io_reader(
         ahead: bytes,
         position: 0,
         filled,
+        last: 0,
+        kept: 0,
+        keeper: 0,
         chunk: FIRST_READ,
         pending: Vec::new(),
         owed: None,

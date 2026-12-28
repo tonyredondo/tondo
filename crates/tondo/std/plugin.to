@@ -36,6 +36,7 @@
 import std.console
 import std.ffi
 import std.hash
+import std.internal.codec as codecNative
 import std.internal.library as libraryNative
 import std.io
 import std.messagepack
@@ -503,8 +504,15 @@ fn split(bytes: Array[Byte]): (Int, Int, Array[Byte]) ! Error {
 }
 
 /// The next frame of `stream`: four bytes of its length, most significant
-/// first, then that many; none at the end.
+/// first, then that many; none at the end. One that a cancel cuts is whole for who reads
+/// next.
 fn frame(stream: io.Reader): Array[Byte]? {
+    let body = unframed(stream)
+    codecNative.given(stream)
+    body
+}
+
+fn unframed(stream: io.Reader): Array[Byte]? {
     let head = exactly(stream, 4)?
     let length = (Int(head[0]) << 24) | (Int(head[1]) << 16) | (Int(head[2]) << 8) | Int(head[3])
     exactly(stream, length)
@@ -515,6 +523,7 @@ fn exactly(stream: io.Reader, count: Int): Array[Byte]? {
     var bytes: Array[Byte] = []
     for bytes.length() < count {
         let more = (stream.read(count - bytes.length()) ?? none)?
+        codecNative.keep(stream)
         bytes = bytes.concat(more)
     }
     bytes

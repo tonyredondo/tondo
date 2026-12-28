@@ -273,7 +273,14 @@ fn starts_again(task: &Task) -> bool {
     again
 }
 
-/// The same for a wait of the runtime's own, which it then makes again.
+/// Whether a reload ended the wait that the running task comes from and nothing stops the
+/// task: the statement starts again at the check after the call.
+#[cold]
+pub(crate) fn will_start_again() -> bool {
+    unsafe { current().as_ref() }.is_some_and(|task| task.again.load(Ordering::Relaxed)) && !stops()
+}
+
+/// Whether a reload ended a wait of the runtime's own, which it then makes again.
 pub(super) fn reload_ended_it() -> bool {
     unsafe { current().as_ref() }.is_some_and(starts_again)
 }

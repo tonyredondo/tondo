@@ -1,6 +1,7 @@
 // The client of std.http: responses, their bodies and events, clients
 // and their hooks, and a request without a client.
 
+import std.internal.codec as codecNative
 import std.internal.http as httpNative
 import std.io as __io
 import std.json as __json
@@ -321,12 +322,19 @@ impl Iterator[Event ! HttpError] for Events {
         for {
             let line = match self.source.next() {
                 some(ok(line)) => line
-                some(err(error)) => return err(error)
-                none if started => return some(ok(Event { event: kind, data: data.join("\n"), id }))
+                some(err(error)) => {
+                    codecNative.given(self.source.input)
+                    return err(error)
+                }
+                none if started => {
+                    codecNative.given(self.source.input)
+                    return some(ok(Event { event: kind, data: data.join("\n"), id }))
+                }
                 none => return none
             }
             if line.isEmpty() {
                 if started {
+                    codecNative.given(self.source.input)
                     return some(ok(Event { event: kind, data: data.join("\n"), id }))
                 }
                 continue
@@ -344,7 +352,10 @@ impl Iterator[Event ! HttpError] for Events {
             } else if field == "id" {
                 id = value
             }
-            started = true
+            if not started {
+                started = true
+                codecNative.keep(self.source.input)
+            }
         }
     }
 }
