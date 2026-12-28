@@ -4532,8 +4532,9 @@ fn main() {
 /// Two tasks that have something to stop for at the same moment, one of them held
 /// before its stop (`stalls::Point::Stops`) until the other's is told: the first stays
 /// the one that the debugger's commands act on, and the second is told once the program
-/// goes on. So it is with an event, in a live build or not, and with a panic that waits
-/// for its fix.
+/// goes on. So it is with an event, in a live build or not, with a panic that waits for
+/// its fix, and with a line, where a logpoint of the second is written too, also once a
+/// reload changed the function that both are in.
 #[test]
 fn a_task_that_stops_as_another_does_is_told_once_the_program_goes_on() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -4544,6 +4545,9 @@ fn a_task_that_stops_as_another_does_is_told_once_the_program_goes_on() {
             ("event", false, &["break on recover"][..]),
             ("live_event", true, &["break on recover"]),
             ("live_panic", true, &[]),
+            ("line", false, &["break work.to:5 log at {mine}", "break work.to:5", "catch none"]),
+            ("live_line", true, &["break work.to:5 log at {mine}", "break work.to:5", "catch none"]),
+            ("reloaded_line", true, &["break work.to:5 log at {mine}", "break work.to:5", "catch none"]),
         ] {
             all.spawn(move || stops_together(name, live, asks));
         }
@@ -4579,7 +4583,7 @@ fn stops_together(name: &str, live: bool, asks: &[&str]) {
                 panic!("{name}: none of {until:?} after {command:?}: {said:?}")
             };
             let Ok(line) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
-            if ["stopped", "exited"].iter().any(|event| !line[event].is_null()) {
+            if ["stopped", "logged", "exited"].iter().any(|event| !line[event].is_null()) {
                 said.push(line.clone());
             }
             if until.iter().any(|field| !line[field].is_null()) {
@@ -4607,10 +4611,16 @@ fn stops_together(name: &str, live: bool, asks: &[&str]) {
     let mine = |stop: &serde_json::Value, shown: &serde_json::Value| {
         let locals = shown["locals"].as_array().unwrap();
         let value = locals.iter().find(|local| local["name"] == "mine").unwrap()["value"].as_str().unwrap().to_string();
-        assert!(stop["why"].as_str().unwrap().contains(&format!("of {value}")), "{stop}");
+        assert!(!name.ends_with("event") || stop["why"].as_str().unwrap().contains(&format!("of {value}")), "{stop}");
         value
     };
     let shown = mine(&first, &told("locals", &["locals"]).0);
+    if name == "reloaded_line" {
+        let source = std::fs::read_to_string(dir.join("work.to")).unwrap();
+        std::fs::write(dir.join("work.to"), source.replace("of {mine}", "is {mine}")).unwrap();
+        let reloaded = told("reload", &["reloaded", "error"]).0;
+        assert_eq!(reloaded["reloaded"]["changed"][0], "fails", "{reloaded}");
+    }
     let (second, said) = told("continue", &["stopped", "exited"]);
     let second = &second["stopped"];
     assert!(!second.is_null() && second["task"] != first["task"], "{name}: {said:?}");
@@ -4619,7 +4629,8 @@ fn stops_together(name: &str, live: bool, asks: &[&str]) {
     assert_ne!(shown, also, "{name}");
     if name != "live_panic" {
         let (_, said) = told("continue", &["exited"]);
-        assert_eq!(stops(&said), 3, "{name}: {said:?}");
+        let logged = said.iter().filter(|line| !line["logged"].is_null()).count();
+        assert_eq!((stops(&said), logged), (3, if name.ends_with("line") { 2 } else { 0 }), "{name}: {said:?}");
     }
     debugger.stop();
 }

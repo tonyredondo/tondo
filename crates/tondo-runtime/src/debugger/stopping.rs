@@ -211,14 +211,15 @@ impl Breakpoint {
 /// bindings that it reads are.
 type Asked = (u32, u64, Vec<u64>);
 
-/// The compiled conditions that a task asks at a line. One that reads a binding
-/// that is not there yet is left out, for the evaluator to say.
-fn asked(table: &Table, here: &Stop) -> Vec<Asked> {
+/// The compiled conditions that a task asks at a line, or none where it is to be held
+/// there, which asks nothing. One that reads a binding that is not there yet is left
+/// out, for the evaluator to say.
+fn asked(table: &Table, here: &Stop) -> Option<Vec<Asked>> {
     let _outside = crate::replay::Outside::enter();
     let _quiet = crate::heap::Quiet::enter();
     let state = state();
     if state.stopped.is_some() || HOLD.load(Ordering::Relaxed) || state.frozen.contains(&here.task) {
-        return Vec::new();
+        return None;
     }
     let frames = std::cell::OnceCell::new();
     let bound = std::cell::OnceCell::new();
@@ -231,7 +232,7 @@ fn asked(table: &Table, here: &Stop) -> Vec<Asked> {
         let (code, names, _) = breakpoint.compiled.iter().find(|(.., sites)| sites.contains(&here.site))?;
         Some((breakpoint.id, *code, names.iter().map(address).collect::<Option<_>>()?))
     });
-    asks.collect()
+    Some(asks.collect())
 }
 
 impl State {
@@ -520,11 +521,31 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
     if (calling != 0 && calling == crate::tasks::current_id()) || showing() {
         return 0;
     }
-    let Some(mut table) = table() else { return 0 };
     let site = site as usize;
     crate::live::forget_goto(crate::tasks::current_id());
     // The frame of the function that has the probe.
     let frame = unsafe { *(crate::trace::frame_pointer() as *const usize) };
+    let mut again = false;
+    loop {
+        if let Some(answer) = at_line(site, frame, addresses, alive, again) {
+            return answer;
+        }
+        again = true;
+        if !attached() {
+            return restarting(frame, crate::tasks::current_id(), site);
+        }
+    }
+}
+
+/// What the debugger does where a line starts, for its probe: the probe's answer, or
+/// none where the task was held for another's stop, or frozen, or was to be as its
+/// conditions were to be asked. No breakpoint of the line counted it then, so it looks
+/// `again` once the program goes on, but for what counts the probe itself. Never
+/// inlined: the task may go on in another thread, and the probe's loop would keep the
+/// address of a thread-local of the one it left.
+#[inline(never)]
+fn at_line(site: usize, frame: usize, addresses: *const usize, alive: *const u64, again: bool) -> Option<u8> {
+    let Some(mut table) = table() else { return Some(0) };
     let task = crate::tasks::current_id();
     // Where this function keeps its bindings, for the stacks it is in.
     if let Some((addressed, living)) = table.sites.get(site).and_then(|s| table.offsets.get(s.function))
@@ -535,13 +556,13 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
     }
     let marked = table.marked.get(site).is_some_and(|m| m.load(Ordering::Relaxed));
     let watching = WATCHING.load(Ordering::Relaxed);
-    let recording = RECORDING.load(Ordering::Relaxed) > 0;
+    let recording = RECORDING.load(Ordering::Relaxed) > 0 && !again;
     let waiting = STARTED.load(Ordering::Relaxed) || FREEZING.load(Ordering::Relaxed);
     let aiming = AIM.load(Ordering::Relaxed) != u64::MAX;
     // A replay that runs keeps a checkpoint now and then, looked at every
     // so many probes.
     let every = EVERY.load(Ordering::Relaxed);
-    if every > 0 && crate::replay::look_at(&CHECKPOINT_LOOK, 1 << 14) {
+    if every > 0 && !again && crate::replay::look_at(&CHECKPOINT_LOOK, 1 << 14) {
         let _outside = crate::replay::Outside::enter();
         let here = Stop {
             task,
@@ -555,7 +576,7 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
             why: String::new(),
         };
         if let Some(stop) = periodic(&table, here, every) {
-            let Some(again) = at_checkpoint(table, stop) else { return 0 };
+            let Some(again) = at_checkpoint(table, stop) else { return Some(0) };
             table = again;
         }
     }
@@ -567,18 +588,19 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
         && !HOLD.load(Ordering::Relaxed)
         && state().mode == Mode::Run
     {
-        return restarting(frame, task, site);
+        return Some(restarting(frame, task, site));
     }
-    let mut said = Vec::new();
+    let (mut said, mut unasked) = (Vec::new(), false);
     if marked && !aiming && crate::live::on() {
         let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
         let (addresses, alive) = (addresses as usize, alive as usize);
         let here = Stop { task, site, frame, bounds, addresses, alive, pc: 0, within: false, why: String::new() };
         let asked = asked(&table, &here);
-        if !asked.is_empty() {
+        unasked = asked.is_none();
+        if let Some(asked) = asked.filter(|asked| !asked.is_empty()) {
             drop(table);
             said.extend(asked.into_iter().map(|(id, code, addresses)| (id, compiled_holds(id, code, &addresses))));
-            let Some(again) = self::table() else { return 0 };
+            let Some(again) = self::table() else { return Some(0) };
             table = again;
         }
     }
@@ -590,6 +612,9 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
         let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
         let (addresses, alive) = (addresses as usize, alive as usize);
         record(&table, &Stop { task, site, frame, bounds, addresses, alive, pc: 0, within: false, why: String::new() });
+    }
+    if marked {
+        crate::tasks::stalls::here(crate::tasks::stalls::Point::Stops);
     }
     let mut state = state();
     // A replay going to a probe (`seek`), or through the run to it, keeping
@@ -625,15 +650,20 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
             let stop = Stop { task, site, frame, bounds, addresses, alive, pc: 0, within: false, why: String::new() };
             drop(quiet);
             hold(state, stop, Some(if scanning { "scanned" } else { "replayed" }.to_string()));
-            return restarting(frame, task, site);
+            return Some(restarting(frame, task, site));
         }
-        return restarting(frame, task, site);
+        return Some(restarting(frame, task, site));
     }
-    let frozen = state.frozen.contains(&task);
+    // Another task stopped, or this one stays where it is.
+    let held = state.stopped.is_some() || state.frozen.contains(&task);
+    // The program went on since: the conditions are still to be asked.
+    if unasked && !held && !HOLD.load(Ordering::Relaxed) {
+        return None;
+    }
     // A task that started while a breakpoint stops tasks as they start, at
     // its first line of the program's code.
     let function = table.sites.get(site).map(|s| table.functions[s.function].name.as_str());
-    let starts = STARTED.load(Ordering::Relaxed) && function.is_some_and(|f| !f.starts_with("spawn "));
+    let starts = !held && STARTED.load(Ordering::Relaxed) && function.is_some_and(|f| !f.starts_with("spawn "));
     let started = starts.then(|| {
         let own = table.sites.get(site).is_some_and(|s| !s.generated());
         let mut starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
@@ -642,10 +672,11 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
         STARTED.store(!starting.is_empty(), Ordering::Relaxed);
         found
     });
-    let why = if frozen || state.stopped.is_some() || HOLD.load(Ordering::Relaxed) {
-        // Another task stopped, or the debugger asked all to, or this task
-        // stays where it is.
-        if frozen || state.stopped.is_some() { None } else { Some("pause".to_string()) }
+    let why = if held {
+        None
+    } else if HOLD.load(Ordering::Relaxed) {
+        // The debugger asked all to stop.
+        Some("pause".to_string())
     } else if let Some(Some(told)) = started {
         let from = spawned(task).first().map_or(String::new(), |at| format!(", spawned at {at}"));
         Some(told.unwrap_or_else(|| format!("task {task} starts{from}")))
@@ -769,7 +800,7 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
                 Some("restart".to_string())
             }
             (None, true) => Some("step".to_string()),
-            (None, false) => return restarting(frame, task, site),
+            (None, false) => return Some(restarting(frame, task, site)),
         }
     };
     // `until`'s breakpoint goes at the stop.
@@ -793,7 +824,9 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
     };
     drop(quiet);
     hold(state, stop, why);
-    restarting(frame, task, site)
+    // A held one looks at this line before it goes to the new code of a reload, which it
+    // enters past the line's probe.
+    (!held).then(|| restarting(frame, task, site))
 }
 
 /// In a replay, the probe of the program's thread a `seek` or a `scan` goes

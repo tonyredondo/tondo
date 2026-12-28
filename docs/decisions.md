@@ -24186,3 +24186,32 @@ replays goes the long way, as the steps of the tasks are told there.
 - The arms are drawn in the same order in both ways, and the first with a value is taken. The
   short way passes over a channel that another task has locked at that moment, where the long
   one waits for it, as it already did with nothing asked.
+
+## Tasks that stop together are told one after another
+
+Under `tondo debug`, two tasks with something to stop for at the same moment gave one
+stop. An error, an event of `break on` or, in a live build, a panic of the second put its
+stop over the first's: the stop told was of one task and the commands acted on another.
+A breakpoint of the second was lost: the task was held for the first's stop, and went on
+past its line once the program did, with the logpoints, the captures and the counts of
+hits of that line.
+
+Now the first keeps the stop, the others are held with it, and `tasks` says so. Once the
+program goes on, each stops in its turn. One that came to a line looks at the line then:
+a condition is asked with the values of then, a breakpoint taken out meanwhile stops
+nothing, and after a `reload` it looks before it goes to the new code, which it enters
+past that line. A compiled condition may run again for the same passing, when another
+task stops between its answer and the stop.
+
+One held for a panic, an error or an event stops with the words it came with, also when
+its `break on` was taken out meanwhile, or `catch none` given: it came while that was
+still asked for. `break on spawn` and `break on request` stop at a line, and are asked
+again as one. Outside a live build, a second panic that no `recover` stops is no stop at
+all, as before: the program is already ending with the first.
+
+A step, an `until` or a `restart` that another task's stop interrupts ends there, as with
+any breakpoint of another task.
+
+Refused: a list of the stops of lines to come, each told from what it held as it came.
+The debugger's commands may change what a condition reads, or take its breakpoint out,
+and the list would tell what is no longer so.

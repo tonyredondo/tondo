@@ -44,7 +44,8 @@ debug {"session": "<session>", "command": "continue", "wait": 30}
 
 `locals` shows what the code there can use, and `print` any expression of it.
 `why` goes back to the line that gave a value its value, which is usually
-quicker than stepping towards it.
+quicker than stepping towards it. Tasks that come to a breakpoint
+together stop one after another: each `continue`, or a step, goes to the next.
 
 ```mcp
 debug {"session": "<session>", "command": "locals"}
