@@ -618,19 +618,23 @@ impl Walk<'_> {
         info.count + info.homes.len() as i32 > 1
     }
 
+    /// Whether nothing else has one of a region, which has a count too that
+    /// is not followed: its names say it.
+    fn named_once(state: &State, id: Id) -> bool {
+        let held = state
+            .contents
+            .values()
+            .flat_map(|contents| contents.whole.iter().chain(contents.elements.iter().map(|(_, node)| node)));
+        state.env.iter().chain(held).flat_map(objects).filter(|&other| other == id).count() <= 1
+    }
+
     /// Before a write into a collection at a place: a shared one is copied.
     fn unique(&self, state: &mut State, loc: &Loc, id: Id) -> Go<Id> {
         let info = state.ids[&id].clone();
         if info.data {
             // The data stays as it is for whatever else names it.
         } else if info.loose {
-            // One of a region has a count too, which is not followed: its
-            // names say whether something else has it.
-            let held = state
-                .contents
-                .values()
-                .flat_map(|contents| contents.whole.iter().chain(contents.elements.iter().map(|(_, node)| node)));
-            if state.env.iter().chain(held).flat_map(objects).filter(|&other| other == id).count() <= 1 {
+            if Self::named_once(state, id) {
                 return Ok(id);
             }
         } else if info.count <= 0 && info.homes.iter().all(|home| *home == Home::Caller) && !info.homes.is_empty() {
@@ -639,23 +643,26 @@ impl Walk<'_> {
             return Ok(id);
         }
         let new = state.new_id();
-        let mine = match &loc.root {
+        let (count, homes) = match &loc.root {
             Root::Local(_) => {
                 self.spend(state, &Node::Object(id), "copies to write")?;
-                self.info(info.ty, 1, Vec::new(), false)
+                (1, Vec::new())
             }
             Root::In(holder, _) => {
                 let homes = &mut state.ids.get_mut(&id).unwrap().homes;
                 if let Some(at) = homes.iter().position(|home| *home == Home::In(*holder)) {
                     homes.remove(at);
                 }
-                self.info(info.ty, 0, vec![Home::In(*holder)], false)
+                (!self.lets_go(state, *holder) as i32, vec![Home::In(*holder)])
             }
         };
-        let mine = match info.loose && !info.data {
-            true => Info { homes: mine.homes, made: mine.made, ..info },
-            false => mine,
-        };
+        // The copy goes in the region that the write is given, or else on the
+        // heap, wherever the other is.
+        let regional = self.in_region.contains(&self.at);
+        let own = regional && self.own_region.contains(&self.at);
+        // One that was emptied may be there still, in the room it had.
+        let region = own || info.data && info.region;
+        let mine = Info { region, sure: own, holds: info.holds, ..self.info(info.ty, count, homes, regional) };
         state.ids.insert(new, mine);
         if let Some(contents) = state.contents.get(&id).cloned() {
             for node in contents.whole.iter().chain(contents.elements.iter().map(|(_, node)| node)) {
@@ -769,6 +776,12 @@ impl Walk<'_> {
                 for id in objects(&node) {
                     let info = state.ids.get_mut(&id).unwrap();
                     (info.loose, info.sure) = (true, true);
+                }
+            } else if state.ids.get(&id).is_some_and(|info| info.data) {
+                // What the program's data holds is of the data.
+                for id in objects(&node) {
+                    let info = state.ids.get_mut(&id).unwrap();
+                    (info.loose, info.data) = (true, true);
                 }
             }
             *state.base_mut(&root) = node;
@@ -1242,13 +1255,23 @@ impl Walk<'_> {
                 made
             }
             // An empty map is the program's data until something goes in it.
-            Rvalue::MapOp(crate::hir::MapOp::New, ..) => self.object(&mut state, self.info(ty, 1, Vec::new(), true)),
+            Rvalue::MapOp(crate::hir::MapOp::New, ..) => {
+                self.object(&mut state, Info { data: true, ..self.info(ty, 1, Vec::new(), true) })
+            }
             Rvalue::AssignSlice(target, bounds, from, _) => {
                 for operand in bounds.iter().flatten().chain([from]) {
                     self.borrow(&mut state, operand)?;
                 }
                 self.borrow(&mut state, &Operand::Copy(target.clone()))?;
-                self.rewritten(&mut state, target)?;
+                let loc = self.resolve(&mut state, target, true)?;
+                if state.get(&loc) == Node::Static {
+                    let data = self.object(&mut state, Info { data: true, ..self.info(loc.ty, 1, Vec::new(), true) });
+                    state.set(&loc, data);
+                }
+                match state.get(&loc) {
+                    Node::Object(id) => self.changed(&mut state, target, &loc, id, false).map(|_| ())?,
+                    _ => self.rewritten(&mut state, target)?,
+                }
                 state.plain()
             }
             Rvalue::Mutate(..) => return self.mutated(state, place, ty, rvalue),
@@ -1445,6 +1468,23 @@ impl Walk<'_> {
         }
     }
 
+    /// What a change that may let go of what a collection held leaves: one
+    /// that is where it was, or where its copy is made. One that is emptied is
+    /// so in place, or is the program's empty one where something else has it:
+    /// it is never copied. Whether it lives in a region, surely.
+    fn changed(&self, state: &mut State, place: &Place, loc: &Loc, id: Id, emptied: bool) -> Go<bool> {
+        let Info { loose, data, .. } = state.ids[&id];
+        let emptied = emptied && (data || loose && !Self::named_once(state, id));
+        let id = if emptied { id } else { self.unique(state, loc, id)? };
+        let Info { loose, data, region, sure, .. } = state.ids[&id];
+        self.rewritten(state, place)?;
+        if let (true, Node::Object(id)) = (loose, state.get(loc)) {
+            let info = state.ids.get_mut(&id).unwrap();
+            (info.loose, info.data, info.region, info.sure) = (loose, data || emptied, region, sure);
+        }
+        Ok(sure)
+    }
+
     fn mutated(&self, mut state: State, place: &Place, ty: Ty, rvalue: &Rvalue) -> Go<Vec<State>> {
         let Rvalue::Mutate(mutation, target, operands, counted, _) = rvalue else {
             return Err(Stop::Unknown(Why::Changed));
@@ -1462,14 +1502,18 @@ impl Walk<'_> {
         if *mutation != Mutation::Empty {
             self.full(&state, &before, "changes")?;
         }
-        match before.clone() {
-            _ if removes => self.rewritten(&mut state, target)?,
+        // One that is empty is the program's data until something goes in it.
+        // A live build makes the one that `x = []` leaves.
+        let empties = matches!(mutation, Mutation::Clear | Mutation::Empty);
+        if (!removes || empties && self.body.osr.is_none()) && matches!(before, Node::Zero(_) | Node::Static) {
+            let empty = self.object(&mut state, Info { data: true, ..self.info(loc.ty, 1, Vec::new(), true) });
+            state.set(&loc, empty);
+        }
+        let mut of_a_region = false;
+        match state.get(&loc) {
+            Node::Object(id) if removes => of_a_region = self.changed(&mut state, target, &loc, id, empties)?,
             Node::Object(id) => {
                 let id = self.unique(&mut state, &loc, id)?;
-                if state.ids[&id].loose && !self.in_region.contains(&self.at) {
-                    // The empty array of the data becomes one of its own.
-                    self.rewritten(&mut state, target)?;
-                }
                 if let Some(contents) = state.contents.get_mut(&id) {
                     *contents = Contents { whole: contents.whole.take(), ..Contents::default() };
                 }
@@ -1481,12 +1525,16 @@ impl Walk<'_> {
                     }
                 }
             }
-            Node::Zero(_) | Node::Static => self.rewritten(&mut state, target)?,
+            _ if removes => self.rewritten(&mut state, target)?,
             _ => return Err(Stop::Unknown(Why::Changed)),
         }
-        // The region a change is given is for the room of the collection.
+        // The region a change is given is for the room of the collection. What it
+        // takes out of one of a region is nobody's to count, as what is read.
         let node = match self.types.needs_drop(ty) {
-            true => self.object(&mut state, self.info(ty, 1, Vec::new(), false)),
+            true => {
+                let info = self.info(ty, 1, Vec::new(), of_a_region);
+                self.object(&mut state, Info { sure: of_a_region, ..info })
+            }
             false => state.plain(),
         };
         if objects(&before).iter().any(|id| state.ids.get(id).is_some_and(|info| info.holds)) {

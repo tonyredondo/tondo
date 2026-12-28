@@ -24400,6 +24400,16 @@ wrong in another way.
   The list is of plain builds. A live build's functions have more ways, and over the cases
   45 more of them are judged in part, five with no answer: there the tests hold only that
   nothing is refused, as a second list would be of code that no program ships.
+- **A value is where the statement that made it put it.** A collection that is empty is
+  the program's data until something goes in it, and is then of the region that the change
+  is given, or of the heap. So is the copy that a write makes of a shared one, wherever
+  that one is. One that is emptied is so in place, or is the program's empty one when
+  something else has it: no copy is made. What is taken out of one of a region is of the
+  region, as what is read of it is, and what the data holds is of the data. The check first
+  took the first and the last for the heap's, and the copy for the region's, and so refused
+  right programs: `lists[1] = listed(5)`, with `listed` filling an empty array, was one. No
+  case, example or function of the library had the shape. Random programs did, about one in
+  a thousand, so a change of the check runs over some thousands of them before it lands.
 - **The tests give each function a fourth of the work that the Nightly gives it.** The
   few functions that take more took most of the time, one of them 13 seconds alone. The
   list says what each of the two leaves with no whole answer, so that what the tests no

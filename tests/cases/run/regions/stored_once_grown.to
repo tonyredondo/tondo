@@ -1,0 +1,138 @@
+// A collection that is empty at first, the program's data then, and grows in a
+// region: it is of the region from there on, also once something is taken out
+// of it, is emptied, or is sorted. Stored in an array of that region, which
+// lets go of nothing it holds, it is nobody's to let go of, and neither is
+// what is taken out of one. The check of who owns each value took both for the
+// frame's, and refused programs as these: arrays, deques and maps, stored over
+// one that was there, by a function and by `main`. And what a write copies
+// goes on the heap where the write is given no region, though the shared one
+// is of a region: what is stored in the copy is let go of with it.
+import std.console
+
+fn listed(a: Int, b: Int): Array[Int] {
+    var all: Array[Int] = []
+    all.push(a)
+    all.push(b)
+    all
+}
+
+fn queued(a: Int, b: Int): Deque[Int] {
+    var all = Deque[Int]()
+    all.push(a)
+    all.push(b)
+    all
+}
+
+fn mapped(a: Int, b: Int): Map[Int, Int] {
+    var all: Map[Int, Int] = [:]
+    all[a] = b
+    all
+}
+
+fn stores(n: Int): Int {
+    var lists = [listed(n, 89), listed(3, 61)]
+    lists[1] = listed(n, 78)
+    var queues = [queued(n, 89), queued(3, 61)]
+    var others = [queues[0], queues[1]]
+    others[1] = queued(others[0].length(), n)
+    var maps = [mapped(n, 89), mapped(3, 61)]
+    maps[1] = mapped(n, 78)
+    var shorter = [1, 2, lists.length()]
+    let last = shorter.pop() ?? 0
+    lists[0] = shorter
+    var front = queued(n, 2)
+    let first = front.popFront() ?? 0
+    queues[0] = front
+    lists[0].length() +
+        lists[1][0] +
+        (others[1].get(-1) ?? 0) +
+        queues[0].length() +
+        (maps[1][n] ?? 0) +
+        last +
+        first
+}
+
+fn emptied(n: Int): Int {
+    var lists = [listed(n, 89), listed(3, 61)]
+    var one = listed(n, 5)
+    one.clear()
+    lists[0] = one
+    var two = listed(n, 6)
+    let was = two
+    two.clear()
+    two.push(n)
+    lists[1] = two
+    var three = listed(n, 7)
+    three = []
+    three.push(n)
+    var queues = [queued(n, 89), queued(3, 61)]
+    var front = queued(n, 8)
+    front.clear()
+    queues[0] = front
+    var maps = [mapped(n, 89)]
+    var other = mapped(n, 9)
+    other.clear()
+    maps[0] = other
+    let before = lists[0].length() + lists[1].length() + was.length()
+    lists[0] = three
+    before + lists[0].length() + queues[0].length() + maps[0].length()
+}
+
+fn ordered(n: Int): Int {
+    var lists = [listed(n, 89), listed(3, 61)]
+    var one = listed(n, 5)
+    one.sort()
+    lists[0] = one
+    var two = listed(n, 6)
+    let was = two
+    two.reverse()
+    lists[1] = two
+    var some: Array[Array[Int]?] = [none, listed(n, 2)]
+    var three = listed(n, 7)
+    three[0:1] = [4]
+    some[0] = three
+    lists[0][0] + lists[1][0] + was[1] + (some[0]?.length() ?? 0)
+}
+
+fn takenOut(n: Int): Int {
+    var named = ["a": "{n} of a map", "b": "{n + 1} of a map"]
+    var texts = ["{n} of an array", "{n + 1} of an array"]
+    var kept = ["{n}", "{n + 1}"]
+    kept[0] = named.remove("a") ?? "none"
+    kept[1] = texts.pop() ?? "none"
+    kept[0].length() + kept[1].length() + named.length() + texts.length()
+}
+
+fn told(n: Int): String {
+    let held = Ref("a text that no region of the program makes, number {n}")
+    held.value
+}
+
+fn copies(n: Int): Int {
+    let all = [Array[String](), ["a", "b"], [told(n)]]
+    var one = all[n % 3]
+    if one.length() > 1 {
+        one[1] = told(n)
+    }
+    let empty = [Array[String]()]
+    var other = empty[0]
+    if other.length() > n {
+        other[0] = told(n)
+    }
+    all[1][1].length() + one.length() + other.length()
+}
+
+var total = 0
+for n in 0..1000 {
+    total += stores(n) + emptied(n) + ordered(n) + takenOut(n) + copies(n)
+}
+console.println("{total}")
+
+var lists = [listed(1, 89), listed(3, 61)]
+lists[1] = listed(5, 78)
+var queues = [queued(1, 89), queued(3, 61)]
+queues[1] = queued(5, 78)
+console.println("{lists} {queues}")
+
+// expect-stdout: 1635267
+// expect-stdout: [[1, 89], [5, 78]] [[1, 89], [5, 78]]
