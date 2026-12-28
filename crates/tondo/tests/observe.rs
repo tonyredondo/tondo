@@ -19804,6 +19804,73 @@ fn main() {
     assert!(!report.contains("where `end` came from"), "{report}");
 }
 
+/// The report of a run whose last line stores past the end of an array says where
+/// the index came from, as the causes of a line that stores do. An index comes before
+/// what else the line reads, on either side of its `=`, and one that is not looked for
+/// is named.
+#[test]
+fn a_store_says_where_its_index_came_from() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("report-index");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "fn place(turn: Int): Int {
+    turn * 3
+}
+
+fn main() {
+    var kept = [0, 0, 0, 0, 0]
+    for turn in 1..4 {
+        let at = place(turn)
+        kept[at] = 5
+    }
+}
+";
+    std::fs::write(dir.join("store.to"), source).unwrap();
+    // Longer than the run, which is kept whole.
+    let mut ran = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let ran = ran.args(["run", "--record", "store", "--last", "1h", "store.to"]).current_dir(&dir).output().unwrap();
+    assert!(!ran.status.success());
+    let report = std::fs::read_to_string(dir.join("store/report.txt")).unwrap();
+    assert!(report.contains("the run ended in task 1, at store.to:9 in main"), "{report}");
+    assert!(report.contains("where `at` came from: `at` became 6 on this line, at store.to:2 in place"), "{report}");
+    // The first store, which the second found: `why` of the array goes to it.
+    let script = "why kept\nquit\n";
+    let (told, _) = debugged(&dir, &["--replay", "store"], "1", &format!("continue\n{script}"));
+    let causes = told.iter().filter_map(|l| l["stopped"]["causes"].as_array()).next_back();
+    let at = causes.and_then(|causes| causes.iter().find(|cause| cause["name"] == "at"));
+    assert_eq!(at.map(|at| &at["value"]), Some(&Value::from("3")), "{told:?}");
+    let source = "fn column(turn: Int): Int {
+    turn * 2
+}
+
+fn main() {
+    let source = [[1, 2, 3], [4, 5, 6]]
+    var target = [[0, 0, 0], [0, 0, 0]]
+    let (first, second, third) = (column(0), column(0), 0)
+    for row in 0..2 {
+        for turn in 0..3 {
+            let from = column(turn)
+            target[row][turn] = source[row][from] + first + second + third
+        }
+    }
+}
+";
+    std::fs::write(dir.join("matrix.to"), source).unwrap();
+    let mut ran = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let ran = ran.args(["run", "--record", "matrix", "--last", "1h", "matrix.to"]).current_dir(&dir).output().unwrap();
+    assert!(!ran.status.success());
+    let report = std::fs::read_to_string(dir.join("matrix/report.txt")).unwrap();
+    let told: Vec<&str> = report.lines().filter(|line| line.starts_with("where `")).collect();
+    assert_eq!(told.len(), 7, "{report}");
+    assert_eq!(told[2], "where `from` came from: `from` became 4 on this line, at matrix.to:2 in column", "{report}");
+    for (line, name) in told[5..].iter().zip(["second", "third"]) {
+        assert!(line.starts_with(&format!("where `{name}` came from was not looked for: ")), "{report}");
+    }
+}
+
 /// The report of a run longer than the copy of its replay kept nearest to its end
 /// says where a value set near the end came from, and one set before every copy,
 /// which it looks for from the start, once.

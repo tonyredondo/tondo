@@ -2161,6 +2161,9 @@ fn origins_at(dir: &Path, tick: u64, task: u64, name: &str) -> Option<Value> {
 /// How many of what a line reads a comparison follows back.
 const FOLLOWED: usize = 3;
 
+/// The same for the report of a failed run, whose line may have an index in another.
+const REPORTED: usize = 5;
+
 /// Every cause of a tree of origins.
 fn flatten_causes(causes: &Value, out: &mut Vec<Value>) {
     for cause in causes.as_array().into_iter().flatten() {
@@ -2277,10 +2280,12 @@ fn last_line(replaying: &Replaying) -> Result<(u64, u64), String> {
 /// probes and not by time, so that a recording always has the same report.
 const COPIES: [u64; 3] = [1 << 21, 1 << 18, 1 << 15];
 
+type Ended = (String, Value, Vec<Value>, Vec<String>);
+
 /// The program at the last probe of a recorded run, where `task` ended it:
-/// where it is, its moment, and the origins of the first bindings its line
-/// reads, each found by replays.
-fn end_at(replaying: &mut Replaying, tick: u64, task: u64) -> Result<(String, Value, Vec<Value>), String> {
+/// where it is, its moment, the origins of the first bindings its line reads,
+/// each found by replays, and the others that it reads.
+fn end_at(replaying: &mut Replaying, tick: u64, task: u64) -> Result<Ended, String> {
     let (running, mut there) = replaying.start(None, u64::MAX, true)?;
     let found = (|| {
         let from = ask(&mut there, "tick")?["tick"].as_u64().unwrap_or(0);
@@ -2296,8 +2301,10 @@ fn end_at(replaying: &mut Replaying, tick: u64, task: u64) -> Result<(String, Va
         let held = moment(here)?;
         let locals = here("locals").unwrap_or_default();
         let bound = |name: &String| locals["locals"].as_array().is_some_and(|l| l.iter().any(|l| l["name"] == **name));
-        let read = line_text(Path::new(""), &at).map_or(Vec::new(), |text| read_by(&text));
-        let origins = read.iter().filter(|name| bound(name)).take(FOLLOWED).filter_map(|name| {
+        let mut read = line_text(Path::new(""), &at).map_or(Vec::new(), |text| read_by_indexes_first(&text));
+        read.retain(bound);
+        let others = read.split_off(read.len().min(REPORTED));
+        let origins = read.iter().filter_map(|name| {
             let found = match replaying.origins(here, task, name) {
                 Ok(found) => found["origins"].clone(),
                 Err(why) if why.contains(CUT) => return Some(serde_json::json!({ "name": name, "unknown": why })),
@@ -2307,7 +2314,7 @@ fn end_at(replaying: &mut Replaying, tick: u64, task: u64) -> Result<(String, Va
             Some(serde_json::json!({ "name": name, "why": found["why"], "at": found["at"], "causes": found["causes"] }))
         });
         let origins = origins.collect();
-        Ok((at, held, origins))
+        Ok((at, held, origins, others))
     })();
     running.end();
     found
@@ -2323,9 +2330,10 @@ pub fn write_report(dir: &Path) -> Result<PathBuf, String> {
     let (tick, task) = last_line(&replaying)?;
     let ended = end_at(&mut replaying, tick, task);
     replaying.end();
-    let (at, there, origins) = ended?;
-    let report =
-        serde_json::json!({ "task": task, "tick": tick, "at": at, "frames": there["frames"], "origins": origins });
+    let (at, there, origins, others) = ended?;
+    let report = serde_json::json!({
+        "task": task, "tick": tick, "at": at, "frames": there["frames"], "origins": origins, "others": others,
+    });
     let mut text = format!("the run ended in task {task}, at {at} (probe {tick})\n");
     for (frame, bindings) in report["frames"].as_object().into_iter().flatten() {
         text.push_str(&format!("{frame}:\n"));
@@ -2341,6 +2349,9 @@ pub fn write_report(dir: &Path) -> Result<PathBuf, String> {
         }
         text.push_str(&format!("where `{name}` came from: {why}, at {}\n", origin["at"].as_str().unwrap_or_default()));
         text.push_str(&origins_text(origin["causes"].as_array().map_or(&[][..], Vec::as_slice), "  "));
+    }
+    for name in &others {
+        text.push_str(&format!("where `{name}` came from was not looked for: `origins {name}` says it in a replay\n"));
     }
     let cannot = |e: std::io::Error| format!("cannot write the report in {}: {e}", dir.display());
     std::fs::write(dir.join("report.json"), serde_json::to_vec_pretty(&report).unwrap_or_default()).map_err(cannot)?;
@@ -2468,55 +2479,91 @@ fn line_text(root: &Path, at: &str) -> Option<String> {
     text.lines().nth(line.parse::<usize>().ok()?.checked_sub(1)?).map(String::from)
 }
 
-/// The names a line of code reads: what follows an assignment's `=`, and its
-/// target too in a compound one, as `+=`; all of a line that assigns nothing. A
-/// name after a `.`, a field's or a method's, or before a `(`, a function's, is
-/// not one, nor is a word of a text or of a comment; what a text or a command
-/// has in braces is code.
+/// The names a line of code reads: what follows an assignment's `=`, what its
+/// target has in brackets, and all of the target in a compound one, as `+=`;
+/// all of a line that assigns nothing. A name after a `.`, a field's or a
+/// method's, or before a `(`, a function's, is not one, nor is a word of a text
+/// or of a comment; what a text or a command has in braces is code.
 fn read_by(text: &str) -> Vec<String> {
+    named_by(text).into_iter().map(|(name, _)| name).collect()
+}
+
+/// The same, those that an index has first: of a line that failed by one out of
+/// bounds, they are the ones to look for.
+fn read_by_indexes_first(text: &str) -> Vec<String> {
+    let mut names = named_by(text);
+    names.sort_by_key(|(_, indexes)| !indexes);
+    names.into_iter().map(|(name, _)| name).collect()
+}
+
+/// What `read_by` gives, each with whether an index has it.
+fn named_by(text: &str) -> Vec<(String, bool)> {
     let mut sources = SourceMap::default();
     let index = sources.add(Path::new("line"), text.to_string());
     let mut names = Vec::new();
-    names_in(sources.file(index), None, &mut names);
+    names_in(sources.file(index), None, false, &mut names);
     names
 }
 
-/// `read_by` of a line, or of `range` of it, the code in the braces of a text.
-fn names_in(line: &SourceFile, range: Option<Span>, names: &mut Vec<String>) {
+/// `named_by` of a line, or of `range` of it, the code in the braces of a text,
+/// which may be in an index.
+fn names_in(line: &SourceFile, range: Option<Span>, indexes: bool, names: &mut Vec<(String, bool)>) {
     // A line that is part of a longer statement may not read as one.
-    let mut tokens = lexer::lex(line, range, &mut Diagnostics::default());
-    if let Some(assigned) = tokens.iter().position(|token| token.tok == Tok::Eq) {
-        tokens.drain(..=assigned);
+    let tokens = lexer::lex(line, range, &mut Diagnostics::default());
+    let assigned = tokens.iter().position(|token| token.tok == Tok::Eq);
+    fn found(name: &str, indexes: bool, names: &mut Vec<(String, bool)>) {
+        match names.iter_mut().find(|(known, _)| known == name) {
+            Some((_, earlier)) => *earlier |= indexes,
+            None => names.push((name.into(), indexes)),
+        }
     }
-    let within = |parts: &[StrPart], names: &mut Vec<String>| {
+    fn within(line: &SourceFile, parts: &[StrPart], indexes: bool, names: &mut Vec<(String, bool)>) {
         for part in parts {
             if let StrPart::Expr(code, _) = part {
-                names_in(line, Some(*code), names);
+                names_in(line, Some(*code), indexes, names);
             }
         }
-    };
+    }
+    // The brackets that are open, and whether each is an index: one after a value, and
+    // not a list.
+    let mut open = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
+        let before = at.checked_sub(1).map(|before| &tokens[before].tok);
         match &token.tok {
-            Tok::Ident(name) => {
-                let dotted = at > 0 && tokens[at - 1].tok == Tok::Dot;
-                let called = tokens.get(at + 1).is_some_and(|next| next.tok == Tok::LParen);
-                if !dotted && !called && !names.contains(name) {
-                    names.push(name.clone());
-                }
+            Tok::LBracket => {
+                open.push(matches!(before, Some(Tok::Ident(_) | Tok::Kw(Kw::SelfValue) | Tok::RBracket | Tok::RParen)))
             }
-            // A binding too, though a word of the language.
-            Tok::Kw(Kw::SelfValue) if !names.iter().any(|name| name == "self") => names.push("self".into()),
-            Tok::Str(parts) => within(parts, names),
+            Tok::RBracket => {
+                open.pop();
+            }
+            _ => {}
+        }
+        // Of an assignment's target, what is in brackets, as `at` in `kept[at] = 5`: the
+        // place it gives a value to.
+        if assigned.is_some_and(|assigned| at <= assigned) && open.is_empty() {
+            continue;
+        }
+        let indexes = indexes || open.contains(&true);
+        match &token.tok {
+            Tok::Str(parts) => within(line, parts, indexes, names),
             Tok::Command(pieces) => {
                 for piece in pieces {
                     if let CommandPiece::Word(parts, spread, _) = piece {
-                        within(parts, names);
+                        within(line, parts, indexes, names);
                         if spread.is_some() {
-                            names_in(line, *spread, names);
+                            names_in(line, *spread, indexes, names);
                         }
                     }
                 }
             }
+            Tok::Ident(name) => {
+                let called = tokens.get(at + 1).is_some_and(|next| next.tok == Tok::LParen);
+                if before != Some(&Tok::Dot) && !called {
+                    found(name, indexes, names);
+                }
+            }
+            // A binding too, though a word of the language.
+            Tok::Kw(Kw::SelfValue) => found("self", indexes, names),
             _ => {}
         }
     }
@@ -3110,11 +3157,28 @@ mod tests {
             (r#"panic("the {turns} of {kept.first(at)}") // the end"#, &["turns", "kept", "at"]),
             (r#"let end = turns + other.field"#, &["turns", "other"]),
             (r#"end += turns"#, &["end", "turns"]),
+            (r#"kept[at] = turns"#, &["at", "turns"]),
+            (r#"self.rows[row.first(at)][names["{key}"]].seen = 5 // of [end]"#, &["row", "at", "names", "key"]),
+            (r#"kept[at] += 1"#, &["kept", "at"]),
             (r#"if end == turns { "a = {n:>3}" } else { f(x: n) }"#, &["end", "turns", "n", "x"]),
             (r#"self.items[at + self.count]"#, &["self", "at"]),
             (r#"let said = $(git log -n {count} {...rest}).text()"#, &["count", "rest"]),
         ] {
             assert_eq!(read_by(line), names, "{line}");
+        }
+    }
+
+    /// Those of an index come first where not all are followed: it is most often the
+    /// one that was out of bounds.
+    #[test]
+    fn the_names_of_an_index_come_first() {
+        for (line, names) in [
+            ("target[row][turn] = source[row][from]", &["row", "turn", "from", "source"][..]),
+            ("kept[at] = a + b + c", &["at", "a", "b", "c"]),
+            ("total += [a, b][at] + self.of(rows)[last]", &["at", "last", "total", "a", "b", "self", "rows"]),
+            (r#"said = names["{key}"]"#, &["key", "names"]),
+        ] {
+            assert_eq!(read_by_indexes_first(line), names, "{line}");
         }
     }
 
