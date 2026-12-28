@@ -392,11 +392,15 @@ pub(crate) fn function_at(address: usize) -> Option<(usize, usize)> {
     find(address).map(|(_, start, index)| (index, start))
 }
 
-/// The number of the function a return address is in, in the program's
-/// own table, not in a live build's patches.
-pub(crate) fn program_function_at(address: usize) -> Option<usize> {
-    let (0, program) = tables().next()? else { return None };
-    find(address).filter(|&(table, ..)| std::ptr::eq(table, program)).map(|(.., index)| index)
+/// The function a return address is in: the number of its code, as `image`
+/// gives it, and its own number there.
+pub(crate) fn numbered_at(address: usize) -> Option<(usize, usize)> {
+    Some((image(address)?, function_at(address)?.0))
+}
+
+/// How many patches came, which is the number of the last one's code.
+pub(crate) fn patches() -> usize {
+    PATCHED_COUNT.load(Ordering::Acquire)
 }
 
 /// Where the program's function numbered `index` starts.

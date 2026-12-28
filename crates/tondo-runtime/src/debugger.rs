@@ -71,10 +71,10 @@ struct Function {
     /// Where the addresses of its bindings and which of them hold values
     /// are, from its frame pointer, when the compiler said.
     offsets: Option<(isize, isize)>,
-    /// Its number in the program's table of code (`trace::program_function_at`),
-    /// which a frame's return address finds; none in a live build's patch,
-    /// whose code that table does not number.
-    code: Option<usize>,
+    /// The number of the code it is in, the program's or a live build's
+    /// patch's, and its own there, which a frame's return address finds
+    /// (`trace::numbered_at`).
+    code: Option<(usize, usize)>,
 }
 
 struct Site {
@@ -118,14 +118,12 @@ struct Table {
 }
 
 impl Table {
-    /// The function whose code a return address is in, named `name`: by
-    /// its code, as the closures of a function share its name; by the name
-    /// in a live build's patch, whose code has no number here.
-    fn function_at(&self, address: usize, name: &str) -> Option<usize> {
-        match crate::trace::program_function_at(address) {
-            Some(code) => self.functions.iter().position(|f| f.code == Some(code)),
-            None => self.functions.iter().position(|f| f.name == name),
-        }
+    /// The function whose code a return address is in: by its code, as the
+    /// closures of a function share its name, and so do the versions of one
+    /// that a live build's patches changed.
+    fn function_at(&self, address: usize) -> Option<usize> {
+        let code = crate::trace::numbered_at(address)?;
+        self.functions.iter().position(|f| f.code == Some(code))
     }
 }
 
@@ -1302,8 +1300,9 @@ pub(crate) fn add_table(added: Added, given: Vec<Given>) -> Older {
         breakpoint.sites.extend(sites.iter().map(|&site| first + site));
     }
     let Added { mut functions, sites, layouts } = added;
+    // Its code came just before its table.
     for function in &mut functions {
-        function.code = None;
+        function.code = function.code.map(|(_, code)| (crate::trace::patches(), code));
     }
     table.codes.push((offset, first));
     table.layouts.extend(layouts);
@@ -1382,7 +1381,7 @@ unsafe fn parse(raw: *const Raw, base: usize) -> (Vec<Function>, Vec<Site>, Vec<
             }
             ["C", code] => {
                 if let (Some(function), Ok(code)) = (functions.last_mut(), code.parse()) {
-                    function.code = Some(code);
+                    function.code = Some((0, code));
                 }
             }
             ["L", name, ty, layout, viewed] => {

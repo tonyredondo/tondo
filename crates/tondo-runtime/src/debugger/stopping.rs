@@ -407,7 +407,7 @@ pub unsafe extern "C" fn tondo_rt_debug_to(
 pub(super) fn native_frame(table: &Table, command: &str, pc: usize, fp: usize) -> String {
     let error = |message: &str| format!("{{\"error\":{}}}", quoted(message));
     let Some(code) = crate::trace::describe(pc + 1) else { return error("this frame is not the program's code") };
-    let Some(function) = table.function_at(pc + 1, code.function) else {
+    let Some(function) = table.function_at(pc + 1) else {
         return error(&format!("`{}` is not a function of the program", code.function));
     };
     let offsets = table.offsets.get(function).map(|(a, l)| (a.load(Ordering::Relaxed), l.load(Ordering::Relaxed)));
@@ -902,7 +902,7 @@ pub(super) fn dumped_parts(text: &str, depth: usize) -> String {
 pub(super) fn frame_at(table: &Table, pc: usize, fp: usize) -> Option<Frame> {
     let code = crate::trace::describe(pc + 1)?;
     let (file, line) = code.at?;
-    let function = table.function_at(pc + 1, code.function)?;
+    let function = table.function_at(pc + 1)?;
     let (addressed, living) =
         table.offsets.get(function).map(|(a, l)| (a.load(Ordering::Relaxed), l.load(Ordering::Relaxed)))?;
     let (addresses, alive) = match addressed {
@@ -2986,7 +2986,7 @@ pub(super) fn stop_here(why: String, patches: Option<u64>) -> bool {
     {
         let Some(described) = crate::trace::describe(address) else { continue };
         let Some((file, line)) = described.at else { continue };
-        let function = table.function_at(address, described.function);
+        let function = table.function_at(address);
         let Some(function) = function.filter(|_| !file.starts_with("<std>/") && frame != 0) else { continue };
         let (addressed, living) = &table.offsets[function];
         let (addressed, living) = (addressed.load(Ordering::Relaxed), living.load(Ordering::Relaxed));

@@ -4690,6 +4690,55 @@ fn an_index_that_a_function_ends_with_panics_in_it() {
     assert!(!told.iter().any(|line| line.contains("leaked")), "{told:?}");
 }
 
+const LOOPS: &str = r#"import std.console
+
+fn main() {
+    let first = "one"
+    for n in 0..3 {
+        console.println("{first} {n}")
+    }
+}
+"#;
+
+/// Where a panic stops in code that a reload brought, the debugger shows
+/// that code's place and its bindings, not those of the function as the
+/// program started with it: of a `let` that a reload ran again, and of the
+/// function that starts anew after a second one.
+#[test]
+fn a_panic_in_code_a_reload_brought_shows_its_own_bindings() {
+    let above = "    let first = \"one\"\n    let all = [7]\n    let bad = all[all.length() + 3]\n";
+    let commands = [
+        ("break work.to:6", "breakpoint"),
+        ("continue", "work.to:6"),
+        ("delete 1", "deleted"),
+        ("edit     let first = \"one\"\n", above),
+        ("edit {first} {n}", "{first} {n} {bad}"),
+        ("reload", "reloaded"),
+        ("continue", "\"why\":\"panic["),
+        ("frame 0", "}"),
+        ("locals", "\"locals\""),
+        ("edit all.length() + 3", "all.length() + 4"),
+        ("reload", "reloaded"),
+        ("restart", "\"why\":\"restart\""),
+        ("continue", "\"why\":\"panic["),
+        ("locals", "\"locals\""),
+    ];
+    let lines = answers("live_patched_bindings", LOOPS, &commands);
+    let of = |text: &str| lines.iter().filter(|line| line.contains(text)).collect::<Vec<_>>();
+    let stops = of("\"why\":\"panic[");
+    assert_eq!(stops.len(), 2, "{lines:#?}");
+    assert!(stops.iter().all(|stop| stop.contains("work.to:6 in main")), "{lines:#?}");
+    let locals = of("\"locals\"");
+    assert_eq!(locals.len(), 2, "{lines:#?}");
+    for shown in &locals {
+        let held = ["\"name\":\"first\"", "\"value\":\"[7]\""];
+        assert!(held.iter().all(|text| shown.contains(text)), "{lines:#?}");
+    }
+    // The first came from the loop, whose variable it has as it was.
+    assert!(locals[0].contains("\"name\":\"n\",\"type\":\"Int\",\"value\":\"0\""), "{lines:#?}");
+    assert!(!locals[1].contains("\"name\":\"n\""), "{lines:#?}");
+}
+
 const RAISES: &str = r#"import std.console
 
 enum Broken {

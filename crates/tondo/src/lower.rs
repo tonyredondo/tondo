@@ -2899,6 +2899,10 @@ impl Builder<'_> {
                 self.in_hand = around.in_hand.clone();
                 self.in_frame(|b| {
                     b.entry_point(function, target, &point, &lets[index..]);
+                    // Its panic waits in this statement, not in the point's.
+                    if let Some(again) = &mut b.again {
+                        again.span = stmt_span(&stmt);
+                    }
                     b.ends_at(stmt_span(&stmt));
                     b.stmt(&stmt);
                 });
