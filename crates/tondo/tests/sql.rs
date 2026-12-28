@@ -2603,6 +2603,8 @@ test aCacheAttachedByTheTextThatWaits {
             assert(late.isErr())
         },
     )?
+    // As `attached` says: a commit waits for no disk, which a busy machine has late.
+    _ = other.execute("PRAGMA away.synchronous = OFF")?
     _ = other.execute("INSERT INTO away.t VALUES (3)")?
     assert(count(one)? == 2)
 }
