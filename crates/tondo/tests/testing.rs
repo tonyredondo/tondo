@@ -1750,14 +1750,24 @@ test deepens {
     }
 }
 
-/// The first input of those that a reduction tries in the process that asks,
-/// for the test of a project: what an input is to do is decided with it before
-/// any runs, as a slow disk can take the whole second that an input has only
-/// to make a file.
-const FIRST_TRIED: &str = "
-fn firstTried(): String? {
-    let told = env.get(\"TONDO_FUZZ_REPLAY\")?
-    fs.readText(told.split(\"\\t\")[2]).ok()?.lines()[0]
+/// The inputs that the process that asks is given to try, for the test of a
+/// project: several where a reduction tries simpler ones, one that runs again
+/// alone, or none in a search. What an input is to do is decided with them before
+/// any runs, as a slow disk can take the whole second that an input has only to
+/// make a file.
+///
+/// A reduction looks at its 30 seconds before each process it starts. So what a
+/// test asks of one happens in its first process, which tries what the search
+/// found and then the simpler ones, or in one that runs an input again alone:
+/// those start however slow the machine is. What the search found does not hang in
+/// that first process, or none simpler would be tried there.
+const TO_TRY: &str = "
+fn toTry(): Array[String] {
+    let told = env.get(\"TONDO_FUZZ_REPLAY\") ?? \"\"
+    if told == \"\" {
+        return []
+    }
+    (fs.readText(told.split(\"\\t\")[2]) ?? \"\").lines()
 }
 ";
 
@@ -1789,17 +1799,23 @@ import std.testing
 import std.time
 
 test hangs {{
-    let lose = if firstTried() == \"0\" {{ late() }} else {{ () {{}} }}
+    let inputs = toTry()
+    let first = inputs.length() > 1 and inputs[0] == \"4242\"
+    let lose = if first or inputs == [\"0\"] {{ late() }} else {{ () {{}} }}
     testing.fuzz(\"hang\", [1], (n: Int) {{
-        lose()
-        _ = tried(n)
+        if n == 0 {{
+            lose()
+        }}
+        if not first {{
+            _ = tried(n)
+        }}
     }})
 }}
 
 fn late(): fn() {{
 {late}
 }}
-{FIRST_TRIED}"
+{TO_TRY}"
     );
     let dir = project(name, &tests);
     std::fs::write(dir.join("src/main.to"), code).unwrap();
@@ -1837,9 +1853,11 @@ fn a_fuzz_input_late_twice_is_not_what_hangs() {
 
 /// Nor is one whose process stood still, as on a machine that gives it no
 /// processor: that time is not the input's, however often it happens. The
-/// shell that stops it waits already as the input runs, which only tells it
-/// and then goes on for a few looks of the thread that watches it, as one that
-/// has ended is late for nobody.
+/// shell that stops it waits already as the input runs, which goes on for a few
+/// looks of the thread that watches it, tells the shell, reads that it was stopped
+/// and goes on for a few more: what it stands still is counted only between two
+/// looks that find it. A busy machine may make it late once all the same, which is
+/// asked again, so how many were in time then is not asked here.
 #[cfg(unix)]
 #[test]
 fn a_fuzz_input_whose_process_stood_still_is_not_late() {
@@ -1847,15 +1865,16 @@ fn a_fuzz_input_whose_process_stood_still_is_not_late() {
     let late = "\
     let script = \"while read go; do kill -STOP $PPID; sleep 1.5; : > last; kill -CONT $PPID; echo went; done\"
     let shell =
-        process.command(\"sh\", \"-c\", script).stdin(process.Input.Pipe).stdout(process.Output.Capture).start() ??
+        process.command(\"sh\", \"-c\", script).stdin(process.Input.Pipe).stdout(process.Output.Pipe).start() ??
             panic(\"no shell\")
     () {
+        time.sleep(time.milliseconds(100))
         shell.stdin().writeLine(\"go\") ?? panic(\"the shell does not read\")
-        _ = shell.stdout().readLine()
-        time.sleep(time.milliseconds(200))
+        assert(shell.stdout().readLine() == ok(\"went\"))
+        time.sleep(time.milliseconds(100))
     }";
-    let (input, in_time, report) = found_beside_a_late_input("fuzz-stood-still", late);
-    assert_eq!((input.as_str(), in_time), ("4242", 0), "{report}");
+    let (input, _, report) = found_beside_a_late_input("fuzz-stood-still", late);
+    assert_eq!(input, "4242", "{report}");
 }
 
 /// An input of the search that runs past `--fuzz-timeout` runs again alone
@@ -1887,16 +1906,16 @@ pub fn stall(n: Int, stalls: Bool) {
     }
 }
 
-// Past 100 it hangs; then, while it is reduced, an input under it waits
-// past the limit, in the process that stalls.
-pub fn hangs(n: Int, stalls: Bool): Int {
-    if n > 100 {
+// Past 100 it hangs, but in the processes that reduce it: in the first of
+// them, which stalls, an input under it waits past the limit.
+pub fn hangs(n: Int, reduces: Bool, stalls: Bool): Int {
+    if n > 100 and not reduces {
         var i = 0
         for {
             i = (i + 1) % 1000
         }
     }
-    if stalls {
+    if n <= 100 and stalls {
         time.sleep(time.hours(1))
     }
     n
@@ -1929,8 +1948,9 @@ test quiet {
 }
 
 test hangsPastHundred {
-    let stalls = firstTried() == \"0\" and isFirst()
-    testing.fuzz(\"hang\", [1], (n: Int) { _ = hangs(n, stalls) })
+    let reduces = toTry().length() > 1
+    let stalls = reduces and isFirst()
+    testing.fuzz(\"hang\", [1], (n: Int) { _ = hangs(n, reduces, stalls) })
 }
 
 // Searches until the runner said that the other call waits.
@@ -1938,7 +1958,7 @@ test steady {
     testing.fuzz(\"steady\", [1], (_: Int) { assert(not fs.exists(\"told\")) })
 }
 ";
-    let dir = project("fuzz-again", &format!("{tests}{FIRST_TRIED}"));
+    let dir = project("fuzz-again", &format!("{tests}{TO_TRY}"));
     std::fs::write(dir.join("src/main.to"), code).unwrap();
     let run = |test: &str, time: &str| {
         let _ = std::fs::remove_file(dir.join("stalled"));
@@ -3688,7 +3708,8 @@ fn the_debugger_shows_all_that_a_test_said() {
 }
 
 /// A process that a test started and left keeps the test's streams open, and
-/// goes on writing: the debugger ends all the same.
+/// goes on writing for as long as the debugger reads: the debugger ends all the
+/// same. No clock is read, as what one would hold is mostly the build.
 #[test]
 fn the_debugger_ends_though_a_test_s_process_goes_on_writing() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -3698,16 +3719,23 @@ fn the_debugger_ends_though_a_test_s_process_goes_on_writing() {
 import std.process
 
 test fails {
-    process.shell(\"echo x; (for i in $(seq 600); do echo x || exit; sleep 0.1; done) &\").run()?
+    process.shell(\"echo x; (while echo x; do sleep 0.1; done) &\").run()?
     assert(1 > 2, \"the end\")
 }
 ";
     let dir = project("debugger-leaves", tests);
-    let began = std::time::Instant::now();
-    let (shown, said, status) = tondo(&dir, &["debug", "--test", "app::unit::app::fails"]);
-    assert!(status == 101 && said.contains("the end") && shown.contains("x\n"), "{status}: {shown}{said}");
-    // The process writes for a minute from the test's start.
-    assert!(began.elapsed() < std::time::Duration::from_secs(50), "{:?}", began.elapsed());
+    let debugger = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--test", "app::unit::app::fails"])
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = common::ended(debugger, "a debugger whose test left a process that writes");
+    let (shown, said) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let whole = said.contains("the end") && shown.contains("x\n");
+    assert!(whole && output.status.code() == Some(101), "{}: {shown}{said}", output.status);
 }
 
 /// A test is recorded where an older recording of it lies that a debugger
