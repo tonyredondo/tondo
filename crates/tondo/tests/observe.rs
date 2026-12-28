@@ -5388,12 +5388,12 @@ fn until(name: String) {
 }
 
 fn never(lock: sync.Mutex[Int]): Bool {
-    _ = fs.writeText("asked", "")
     lock.update(
         (n) {
             defer {
                 _ = fs.writeText("cleaned", "")
             }
+            _ = fs.writeText("asked", "")
             n += 1
             let slept = recover { until("nothing") }
             slept.isErr()
@@ -5402,11 +5402,11 @@ fn never(lock: sync.Mutex[Int]): Bool {
 }
 
 fn withins(): Bool {
-    _ = fs.writeText("asked", "")
     let late = within time.hours(1) {
         defer {
             _ = fs.writeText("cleaned", "")
         }
+        _ = fs.writeText("asked", "")
         until("nothing")
     }
     late.isErr()
@@ -5501,6 +5501,7 @@ fn a_condition_that_never_ends_goes_with_its_breakpoint_and_its_debugger() {
         assert_eq!(answer["breakpoints"][0]["verified"], true, "{answer}");
         adapter.ask("configurationDone", json!({}));
         let there = |name: &str| dir.join(name).exists().then_some(());
+        // It says so past its `defer`: one cut before has nothing to clean.
         common::until("the condition's start", || there("asked"));
         match how {
             "taken" => drop(set(&mut adapter, json!([]))),
