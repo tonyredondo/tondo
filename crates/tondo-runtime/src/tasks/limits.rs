@@ -70,8 +70,9 @@ impl Limit {
     }
 }
 
-/// Whether the program made a limit, or a task kept a permit: until then, a
-/// `spawn` and a task's end look at nothing else of limits, one load of this.
+/// Whether the program made a limit, or a task held a permit to its end: until
+/// then, a `spawn` and a task's end look at nothing else of limits, one load of
+/// this.
 pub(super) static USED: AtomicBool = AtomicBool::new(false);
 
 fn limit_of<'a>(object: *mut NativeObject) -> &'a Limit {
@@ -94,7 +95,8 @@ pub extern "C" fn tondo_rt_tasks_limit(places: i64) -> *mut NativeObject {
 /// What a task holds of limits: the `within tasks.limit(...)` blocks it
 /// runs, innermost last, each of whose places the tasks it starts take;
 /// and what it holds until it has ended: the places of the limits around the
-/// `spawn` that started it, and the permits it kept.
+/// `spawn` that started it, and the permits it let go of as it unwound
+/// (`tondo_rt_permit_keep`).
 #[derive(Default)]
 pub(crate) struct Limits {
     entered: Vec<*mut NativeObject>,
@@ -102,13 +104,9 @@ pub(crate) struct Limits {
     permits: Vec<*mut PermitObject>,
 }
 
-/// `keep(permit)` of `std.internal.tasks`: the running task holds `permit`,
-/// which it takes over, until it has ended. One that its body holds goes back
-/// as the body unwinds, before the panic it ends with has reached its
-/// `recover`: who took that permit would go on as if the task had ended well.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tondo_rt_permit_keep(permit: *mut PermitObject) {
-    let task = unsafe { current().as_mut() }.unwrap_or_else(|| runtime_fault("a permit that no task keeps"));
+/// The running task gives `permit` back once it has ended.
+#[cold]
+pub(crate) fn hold_to_end(task: &mut Task, permit: *mut PermitObject) {
     USED.store(true, Ordering::Relaxed);
     limits_of(task).permits.push(permit);
 }

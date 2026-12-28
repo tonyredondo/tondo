@@ -218,9 +218,6 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             // The permit moved into a temporary, whose release gives it back.
             TaskOp::PermitRelease => None,
             TaskOp::PermitKeep => {
-                if retain[0] {
-                    self.e.call_rt(Rt::HandleRetain, &[values[0]]);
-                }
                 self.e.call_rt(Rt::PermitKeep, &[values[0]]);
                 None
             }

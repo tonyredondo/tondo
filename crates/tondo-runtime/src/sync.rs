@@ -3,8 +3,8 @@
 
 use super::cycles::{self, Kind, Taken, Visit, Visitor};
 use super::tasks::{
-    BARRIER, CANCELLED, CHANGE, Claim, LOCK, PERMIT, TURN, Task, Wait, blocked_in, current, deliver_all, lock,
-    lock_alone, lock_unseen, stops, unlock,
+    BARRIER, CANCELLED, CHANGE, Claim, LOCK, PERMIT, TURN, Task, Wait, blocked_in, current, deliver_all, hold_to_end,
+    lock, lock_alone, lock_unseen, stops, unlock,
 };
 use super::{LIVE_OBJECTS, Release, Str};
 use std::cell::UnsafeCell;
@@ -796,6 +796,9 @@ pub struct SemaphoreObject {
 pub struct PermitObject {
     rc: AtomicUsize,
     semaphore: *mut SemaphoreObject,
+    /// It goes back only once its task has ended, if that unwinds from a panic
+    /// (`tondo_rt_permit_keep`).
+    kept: bool,
 }
 
 /// `sync.Semaphore(permits)`; a count that is not positive panics with
@@ -818,7 +821,7 @@ pub unsafe extern "C" fn tondo_rt_semaphore_new(permits: i64, location: *const S
 fn new_permit(semaphore: *mut SemaphoreObject) -> *mut PermitObject {
     unsafe { (*semaphore).rc.fetch_add(1, Ordering::Relaxed) };
     LIVE_OBJECTS.made();
-    Box::into_raw(Box::new(PermitObject { rc: AtomicUsize::new(1), semaphore }))
+    Box::into_raw(Box::new(PermitObject { rc: AtomicUsize::new(1), semaphore, kept: false }))
 }
 
 /// `acquire()`, or `tryAcquire()` with `try` 1: a permit, or null when none is
@@ -860,6 +863,15 @@ pub unsafe extern "C" fn tondo_rt_semaphore_acquire(
     }
 }
 
+/// `keep(permit)` of `std.internal.tasks`: the running task, which alone has
+/// `permit`, gives it back once it has ended where it unwinds from a panic, and
+/// not as it lets go of it. That is before the panic has reached its `recover`:
+/// who took the permit would go on as if the task had ended well.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_permit_keep(permit: *mut PermitObject) {
+    unsafe { (*permit).kept = true };
+}
+
 /// Releases a `Permit`; the last reference gives the permit back.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_permit_release(permit: *mut PermitObject) {
@@ -871,6 +883,16 @@ pub unsafe extern "C" fn tondo_rt_permit_release(permit: *mut PermitObject) {
             return;
         }
         std::sync::atomic::fence(Ordering::Acquire);
+        // The panic waits while the cleanups of a frame run, as the one that
+        // lets go of this.
+        if (*permit).kept
+            && (crate::panics::unwinds() || crate::panics::cleaning_up())
+            && let Some(task) = current().as_mut()
+        {
+            (*permit).kept = false;
+            (*permit).rc.store(1, Ordering::Relaxed);
+            return hold_to_end(task, permit);
+        }
         let permit = Box::from_raw(permit);
         LIVE_OBJECTS.gone();
         let s = &mut *permit.semaphore;

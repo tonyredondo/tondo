@@ -203,9 +203,11 @@ pub fn Pool.shutdown(self) {
     tasksNative.checkpoint()
 }
 
-// A job holds a worker while it runs, and its place in the pool until its task
-// has ended: `shutdown` waits for the places, and a job that panicked must not
-// give its own back before the panic has reached its `recover`.
+// A job holds its place in the pool, and then a worker, until it ends. One that
+// panics keeps its place until its task has ended, as `shutdown` waits for the
+// places: given back here, its own could go before the panic has reached its
+// `recover`. One that returned has nothing to tell, and what it leaves may wait
+// for a task that wants a place.
 fn run[T](workers: __sync.Semaphore, admitted: __sync.Permit, job: fn(): T): T {
     tasksNative.keep(admitted)
     let _worker = workers.acquire()

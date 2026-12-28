@@ -821,8 +821,9 @@ pub enum TaskOp {
     TryAcquire,
     /// `permit.release()`, which only consumes the permit.
     PermitRelease,
-    /// `std.internal.tasks`'s `keep(permit)`: the running task holds the
-    /// permit, which it takes, until it has ended. For `std.executor`.
+    /// `std.internal.tasks`'s `keep(permit)`: where the running task unwinds
+    /// from a panic, the permit goes back once it has ended, and not as it lets
+    /// go of it. For `std.executor`.
     PermitKeep,
     /// `sync.Barrier(parties)`
     BarrierNew,
@@ -901,7 +902,6 @@ impl TaskOp {
             TaskOp::GroupAdd | TaskOp::Send | TaskOp::Offer | TaskOp::TryOffer | TaskOp::Shared(SharedOp::Push) => {
                 index == 1
             }
-            TaskOp::PermitKeep => index == 0,
             TaskOp::SyncNew | TaskOp::RefNew => index == 0,
             TaskOp::Shared(SharedOp::Insert) => index >= 1,
             TaskOp::Shared(SharedOp::Set) => index == 2,

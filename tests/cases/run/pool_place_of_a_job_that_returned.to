@@ -1,0 +1,51 @@
+// A job that returned leaves its place in the pool before what it holds is let
+// go of: here its context, and then a value it captured, holds a task that waits
+// for that place, and that the end of the job waits for.
+
+import std.console
+import std.executor
+import std.sync
+import std.tasks
+
+context Kept = {
+    tasks: sync.Mutex[Array[Join[Unit]]] = sync.Mutex([])
+}
+
+// Wants a place once the job has run, or nearly.
+fn wants(pool: executor.Pool, ran: sync.Atomic[Bool]) {
+    for not ran.load() {
+        tasks.checkpoint()
+    }
+    let more = pool.submit(() => 2) ?? panic("closed")
+    console.println("the other job gave {more.wait()}")
+}
+
+fn inItsContext(pool: executor.Pool, ran: sync.Atomic[Bool]): Join[Unit] {
+    let waiting = spawn wants(pool, ran)
+    with Kept { tasks: sync.Mutex([waiting]) }
+    pool.submit(() => ran.store(true)) ?? panic("not taken")
+}
+
+fn inACapture(pool: executor.Pool, ran: sync.Atomic[Bool]): Join[Unit] {
+    let waiting = spawn wants(pool, ran)
+    let kept = sync.Mutex([waiting])
+    let job = () => kept.update(
+        (held) {
+            assert(held.length() == 1)
+            ran.store(true)
+        },
+    )
+    pool.submit(job) ?? panic("not taken")
+}
+
+fn main() {
+    let pool = executor.pool(1, 0) ?? panic("no pool")
+    inItsContext(pool, sync.Atomic(false)).wait()
+    inACapture(pool, sync.Atomic(false)).wait()
+    pool.shutdown()
+    console.println("over")
+}
+
+// expect-stdout: the other job gave 2
+// expect-stdout: the other job gave 2
+// expect-stdout: over
