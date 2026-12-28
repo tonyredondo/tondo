@@ -2784,8 +2784,7 @@ pub unsafe extern "C" fn tondo_rt_debug_failed(
     let (addresses, alive) = (addresses as usize, alive as usize);
     let stop =
         Stop { task, site: site as usize, frame, bounds, addresses, alive, pc: 0, within: true, why: String::new() };
-    let why = format!("error: {}", clipped(&shown));
-    hold(state(), stop, Some(why));
+    stops(stop, format!("error: {}", clipped(&shown)), None);
 }
 
 /// A task panics: with a debugger attached that catches panics, it stops
@@ -3002,10 +3001,27 @@ pub(super) fn stop_here(why: String, patches: Option<u64>) -> bool {
     }
     drop(table);
     let Some(stop) = found else { return false };
-    let mut state = state();
-    state.unmended = patches.map(|patches| (task, patches));
-    hold(state, stop, Some(why));
+    stops(stop, why, patches);
     true
+}
+
+/// Stops the task at `stop`, `why` as why, in its turn: where another task stopped,
+/// which the debugger's commands act on, this one is held with it and stops once the
+/// program goes on. `patches` is as in `panicked`.
+fn stops(stop: Stop, why: String, patches: Option<u64>) {
+    crate::tasks::stalls::here(crate::tasks::stalls::Point::Stops);
+    loop {
+        let mut state = state();
+        // Asked with the lock held, as who leaves lets go of all it holds under it.
+        if !attached() {
+            return;
+        }
+        if state.stopped.is_none() {
+            state.unmended = patches.map(|patches| (stop.task, patches));
+            return hold(state, stop, Some(why));
+        }
+        hold(state, stop.clone(), None);
+    }
 }
 
 /// What a task waits for, in words, and the tasks that keep it waiting:

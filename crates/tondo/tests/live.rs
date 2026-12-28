@@ -4509,6 +4509,121 @@ fn answers(name: &str, program: &str, commands: &[(&str, &str)]) -> Vec<String> 
     lines
 }
 
+const TOGETHER: &str = r#"import std.console
+
+fn fails(n: Int) {
+    let mine = n * 10
+    panic("of {mine}")
+}
+
+fn works(n: Int) {
+    _ = recover { fails(n) }
+}
+
+fn main() {
+    let first = spawn works(1)
+    let second = spawn works(2)
+    first.wait()
+    second.wait()
+    console.println("ends")
+}
+"#;
+
+/// Two tasks that have something to stop for at the same moment, one of them held
+/// before its stop (`stalls::Point::Stops`) until the other's is told: the first stays
+/// the one that the debugger's commands act on, and the second is told once the program
+/// goes on. So it is with an event, in a live build or not, and with a panic that waits
+/// for its fix.
+#[test]
+fn a_task_that_stops_as_another_does_is_told_once_the_program_goes_on() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    std::thread::scope(|all| {
+        for (name, live, asks) in [
+            ("event", false, &["break on recover"][..]),
+            ("live_event", true, &["break on recover"]),
+            ("live_panic", true, &[]),
+        ] {
+            all.spawn(move || stops_together(name, live, asks));
+        }
+    });
+}
+
+fn stops_together(name: &str, live: bool, asks: &[&str]) {
+    let dir = dir(&format!("live_together_{name}"));
+    let program = match name {
+        "live_panic" => TOGETHER.replace("_ = recover { fails(n) }", "fails(n)"),
+        _ => TOGETHER.to_string(),
+    };
+    std::fs::write(dir.join("work.to"), program).unwrap();
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let environment = [
+        ("TONDO_CHECK_SCHEDULER", "1"),
+        ("TONDO_RT_STALLS_HOLD", "stops 1"),
+        ("TONDO_RT_STALLS_NOTE", notes.to_str().unwrap()),
+    ];
+    let arguments = if live { &["debug", "--json", "--live", "work.to"][..] } else { &["debug", "--json", "work.to"] };
+    let mut debugger = Running::with(&dir, arguments, &environment);
+    // What it says of the program, and not of what each command gives.
+    let mut said: Vec<serde_json::Value> = Vec::new();
+    // Its answer to a command: the line that has one of `until`.
+    let mut told = |command: &str, until: &[&str]| {
+        if !command.is_empty() {
+            writeln!(debugger.input, "{command}").unwrap();
+            debugger.input.flush().unwrap();
+        }
+        loop {
+            let Ok(line) = debugger.lines.recv_timeout(BUILDING) else {
+                panic!("{name}: none of {until:?} after {command:?}: {said:?}")
+            };
+            let Ok(line) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+            if ["stopped", "exited"].iter().any(|event| !line[event].is_null()) {
+                said.push(line.clone());
+            }
+            if until.iter().any(|field| !line[field].is_null()) {
+                return (line, said.clone());
+            }
+        }
+    };
+    let stops = |said: &[serde_json::Value]| said.iter().filter(|line| !line["stopped"].is_null()).count();
+    told("", &["stopped"]);
+    for ask in asks {
+        told(ask, &["breakpoint", "catch", "error"]);
+    }
+    let first = told("continue", &["stopped"]).0["stopped"].clone();
+    let held = notes.join("stops");
+    common::until("the hold of the other task", || held.exists().then_some(()));
+    std::fs::remove_file(&held).unwrap();
+    // The other shows where it is once it stands there: with this stop, not as its own.
+    let other = common::until("the other task's end of its hold", || {
+        let tasks = told("tasks", &["tasks"]).0;
+        let there = |task: &&serde_json::Value| task["task"] != first["task"] && task["at"] == first["at"];
+        tasks["tasks"].as_array().unwrap().iter().find(there).cloned()
+    });
+    assert_eq!(other["why"], "held", "{name}: {first}, {other}");
+    // Each task has its own `mine`, that of the one that was told.
+    let mine = |stop: &serde_json::Value, shown: &serde_json::Value| {
+        let locals = shown["locals"].as_array().unwrap();
+        let value = locals.iter().find(|local| local["name"] == "mine").unwrap()["value"].as_str().unwrap().to_string();
+        assert!(stop["why"].as_str().unwrap().contains(&format!("of {value}")), "{stop}");
+        value
+    };
+    let shown = mine(&first, &told("locals", &["locals"]).0);
+    let (second, said) = told("continue", &["stopped", "exited"]);
+    let second = &second["stopped"];
+    assert!(!second.is_null() && second["task"] != first["task"], "{name}: {said:?}");
+    let also = mine(second, &told("locals", &["locals"]).0);
+    assert_eq!([&shown, &also].iter().filter(|value| ["10", "20"].contains(&value.as_str())).count(), 2);
+    assert_ne!(shown, also, "{name}");
+    if name != "live_panic" {
+        let (_, said) = told("continue", &["exited"]);
+        assert_eq!(stops(&said), 3, "{name}: {said:?}");
+    }
+    debugger.stop();
+}
+
 const MIDDLE: &str = r#"import std.console
 
 fn next(n: Int): Int {

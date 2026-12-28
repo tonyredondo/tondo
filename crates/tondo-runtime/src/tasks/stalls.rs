@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Thirty-three places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Thirty-four places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -36,8 +36,10 @@
 //! needs the runtime of the host's futures, before it builds it, a patch,
 //! before each function that it leads the program to, whoever sets a timer,
 //! before it takes the lock that the timers are under, the monitor, once
-//! it said what it waits until, before it does, and the task that reads the
-//! terminal's keys, once it saw some, before it reads them.
+//! it said what it waits until, before it does, the task that reads the
+//! terminal's keys, once it saw some, before it reads them, and a task that
+//! has something to stop for under a debugger, before it looks whether
+//! another stopped.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -200,10 +202,14 @@ pub(crate) enum Point {
     /// before it reads them, with the lock of the terminal's modes: a Ctrl-Z may
     /// discard them meanwhile (`terminal::take_bytes`).
     Typed,
+    /// A task that has something to stop for under a debugger, a line of a breakpoint,
+    /// a panic, an error or an event, before it takes the lock of the stops: another
+    /// may stop meanwhile, whose stop is the one told (`debugger::stopping`).
+    Stops,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 33] = [
+const POINTS: [Point; 34] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -237,6 +243,7 @@ const POINTS: [Point; 33] = [
     Point::Sets,
     Point::Parks,
     Point::Typed,
+    Point::Stops,
 ];
 
 impl Point {
@@ -295,6 +302,7 @@ impl Point {
             Point::Sets => 32,
             Point::Parks => 8,
             Point::Typed => 8,
+            Point::Stops => 8,
         }
     }
 
@@ -334,6 +342,7 @@ impl Point {
             Point::Sets => "sets",
             Point::Parks => "parks",
             Point::Typed => "typed",
+            Point::Stops => "stops",
         }
     }
 }
