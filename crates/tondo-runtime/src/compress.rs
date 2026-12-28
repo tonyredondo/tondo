@@ -318,6 +318,10 @@ impl Packing {
 }
 
 impl Host for Packing {
+    fn outside(&self) -> bool {
+        super::io::outside(self.inner.0)
+    }
+
     fn over(&self, things: &mut Vec<usize>) {
         things.extend(super::io::things(self.inner.0));
     }
@@ -509,6 +513,10 @@ impl Unpacking {
 }
 
 impl Host for Unpacking {
+    fn outside(&self) -> bool {
+        self.inner().is_some_and(super::io::outside)
+    }
+
     fn over(&self, things: &mut Vec<usize>) {
         things.extend(self.inner().map(super::io::things).unwrap_or_default());
     }

@@ -276,7 +276,12 @@ fn condition_ends(asking: Option<&Arc<Owner>>) {
 fn compiled_holds(id: u32, code: u64, addresses: &[u64]) -> Result<bool, String> {
     let _outside = crate::replay::Outside::enter();
     let _showing = Showing::enter();
-    let alone = |now| unsafe { crate::tasks::current().as_mut() }.map(|task| task.shows(crate::tasks::ALONE, now));
+    let alone = |now: bool| {
+        crate::io::in_place(!now);
+        if let Some(task) = unsafe { crate::tasks::current().as_mut() } {
+            task.shows(crate::tasks::ALONE, now);
+        }
+    };
     alone(crate::replay::on());
     let held = crate::panics::evaluated(|| {
         // None on a thread of C's, which has no task to end it on.

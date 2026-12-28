@@ -24608,11 +24608,13 @@ by recursion, as deep as it is written. A path of 1,600 levels, or as many paren
 past the 1 MiB of stack of the thread that serves the tools, and the program that was
 looked at ended with it. A debugger ends no program for what it is asked, so a longer or
 deeper expression is refused, with a message, before it is walked: over 5,000 names, numbers
-and signs, or over 50 parentheses, brackets, `not` and `-` one inside another. A path or a
-sum goes as far as the 5,000 let it, as its steps are not inside one another.
+and signs, or over 50 parentheses, brackets, `not` and `-` one inside another. A path goes
+as far as the 5,000 let it, as its steps are not inside one another. A sum is evaluated by
+recursion, and goes as far as the 5,000 and the stack let it.
 
-- The bounds are of the text and not of the stack alone, so that an expression is read or
-  refused the same in every program and on every machine. From its 50th level on, the
+- The bounds are of the text and not of the stack alone, so that nearly every expression is
+  read or refused the same in every program and on every machine: only a long sum, or one
+  asked near the end of a stack, is refused for the stack. From its 50th level on, the
   evaluation also looks at the stack that is left: a condition is asked on the stack of the
   task that passes its line, which may be near its end.
 - In a live build the compiler reads a condition that the debugger does not, and one past
@@ -24621,3 +24623,28 @@ sum goes as far as the 5,000 let it, as its steps are not inside one another.
   it says "the value goes too deep for its parts to be read", where it said that the part
   was not one of it, or gave none.
 - A stack of 64 MiB for that thread was not taken: it moves the end to another depth.
+
+## A condition uses nothing that is open outside where the run is recorded
+
+In a run that is recorded or replayed, a breakpoint's condition runs beside the recording:
+its calls are not the program's. It is refused what would leave the run another, and the
+first thing refused is told: to wait, to start a task or a process or to cancel or signal
+one, to open or close a socket, to read the system's certificates, which are read once for
+the whole program, to print, and to use a file, a pipe, the standard input or a connection
+that is open. A replay has none of the program's descriptors, only their numbers, which may
+be of something else there: a condition that wrote to a file of the program's wrote to
+whatever had its number.
+
+- A write that a file only gathers, and a read of what was read ahead, make no call and are
+  refused too: the program's own next call would have other bytes than the recording's. A
+  line that a condition prints would go out with the program's.
+- It also takes nothing of the order of the run. It keeps its turn after a call, draws no
+  number of the order's, and wakes nobody as it lets go of a lock: it found the lock free,
+  so whoever had it last has woken one, who wakes the next.
+- A file that the condition itself opened is refused as the program's are: a stream does not
+  know who opened it, and `fs.readText` reads one without a stream.
+- What stays in memory is the condition's to change, as it is in any run: a value, a channel
+  or a reader of a text.
+- What a program does most with a file, a write that is gathered, asks nothing more for this:
+  while such a condition runs, streams have no room to gather in, and every operation goes
+  the long way, where the question is. A read of what was read ahead asks for that room once.

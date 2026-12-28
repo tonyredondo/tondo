@@ -173,6 +173,9 @@ pub extern "C" fn tondo_rt_region_new() -> *mut super::native::NativeObject {
 /// elsewhere only when it ends.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_region_show(part: *mut super::native::NativeObject, text: *const Str) {
+    if super::panics::alone_cannot("prints") {
+        return;
+    }
     let Some(&RegionPart(id)) = super::native::get::<RegionPart>(part) else { return };
     let text = String::from_utf8_lossy(unsafe { str_bytes(&text) }).into_owned();
     out_of_tondo(|| {

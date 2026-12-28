@@ -71,6 +71,10 @@ struct End {
 struct Sink(End);
 
 impl Host for Sink {
+    fn outside(&self) -> bool {
+        false
+    }
+
     fn over(&self, things: &mut Vec<usize>) {
         things.push(Arc::as_ptr(&self.0.pipe) as usize);
     }
@@ -125,6 +129,10 @@ impl Drop for Sink {
 struct Source(End);
 
 impl Host for Source {
+    fn outside(&self) -> bool {
+        false
+    }
+
     fn over(&self, things: &mut Vec<usize>) {
         things.push(Arc::as_ptr(&self.0.pipe) as usize);
     }
@@ -203,6 +211,10 @@ impl Drop for Inner {
 struct Tee(Inner, Inner);
 
 impl Host for Tee {
+    fn outside(&self) -> bool {
+        super::io::outside(self.0.0) || super::io::outside(self.1.0)
+    }
+
     fn over(&self, things: &mut Vec<usize>) {
         [&self.0, &self.1].iter().for_each(|inner| things.extend(super::io::things(inner.0)));
     }

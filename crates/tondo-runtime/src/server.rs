@@ -1875,7 +1875,9 @@ pub extern "C" fn tondo_rt_http_server_address(
 /// of each `grace` holds.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_server_stop(server: *mut NativeObject, grace: i64) {
-    let Some(server) = native::get::<Server>(server) else { return };
+    let Some(server) = native::get::<Server>(server).filter(|_| !crate::panics::alone_cannot("closes a socket")) else {
+        return;
+    };
     // Before its listener, whose end lets another server take the path.
     server.remove_socket();
     if let Some(life) = server.life.clone() {

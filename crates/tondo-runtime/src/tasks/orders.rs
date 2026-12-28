@@ -566,7 +566,7 @@ pub(super) fn scripted(count: usize, name: Option<&dyn Fn(usize) -> u64>) -> Opt
 /// Whether the running task runs a breakpoint's condition in a run that is recorded or
 /// replayed (`ALONE`). It gives its turn to no other task and draws nothing of the
 /// order's, as neither is of the run.
-pub(super) fn runs_alone() -> bool {
+pub(crate) fn runs_alone() -> bool {
     crate::replay::on() && unsafe { current().as_ref() }.is_some_and(|task| task.is_showing(ALONE))
 }
 

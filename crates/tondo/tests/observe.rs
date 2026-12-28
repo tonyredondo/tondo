@@ -6203,6 +6203,7 @@ const CONDITION_ALONE: &str = r#"import std.console
 import std.env
 import std.fs
 import std.http
+import std.io
 import std.net
 import std.process
 import std.time
@@ -6262,7 +6263,41 @@ fn binds(n: Int): Bool {
     n >= 0 and (made.isErr() or made.isOk())
 }
 
-fn work(name: String, _long: Join[Unit]) {
+fn writes(kept: io.Writer, n: Int): Bool {
+    let sent = kept.write("from a condition\n")
+    let done = kept.flush()
+    n >= 0 and sent.isErr() == done.isErr()
+}
+
+fn adds(kept: io.Writer, n: Int): Bool {
+    n >= 0 and kept.write("from a condition\n").isOk()
+}
+
+fn takes(text: io.Reader, n: Int): Bool {
+    n >= 0 and text.readLine().isOk()
+}
+
+fn says(conn: net.Stream, n: Int): Bool {
+    let sent = conn.write("from a condition\n")
+    n >= 0 and (sent.isErr() or sent.isOk())
+}
+
+fn leaves(conn: net.Stream, n: Int): Bool {
+    let left = conn.close()
+    n >= 0 and (left.isErr() or left.isOk())
+}
+
+fn stops(listener: net.Listener, n: Int): Bool {
+    listener.close()
+    n >= 0
+}
+
+fn prints(n: Int): Bool {
+    console.println("from a condition")
+    n >= 0
+}
+
+fn work(name: String, _long: Join[Unit], _kept: io.Writer, _text: io.Reader, _conn: net.Stream, _listener: net.Listener) {
     for i in 0..4 {
         time.sleep(time.milliseconds(3))
         console.println("{name} {i} {time.utcNow()}")
@@ -6276,24 +6311,33 @@ fn until(name: String) {
     }
 }
 
-fn main() {
+fn main(): !(fs.FsError | io.IoError | net.NetError) {
     if fs.exists("attached") {
         console.println("{env.processId()}")
     }
+    let kept = fs.open("kept.txt", fs.OpenMode.Write)?.writer()
+    let text = fs.open("again.to", fs.OpenMode.Read)?.reader()
+    let first = text.readLine()?
+    let listener = net.listen("127.0.0.1", 0)?
+    let conn = net.connect("127.0.0.1", listener.address().port)?
     until("go")
-    let all = ["a", "b", "c"].map(name => spawn work(name, spawn time.sleep(time.milliseconds(60))))
+    let all = ["a", "b", "c"].map(name =>
+        spawn work(name, spawn time.sleep(time.milliseconds(60)), kept, text, conn, listener))
     all.wait()
     until("told")
+    kept.flush()?
+    console.println("{first ?? "none"}, {text.readLine()? ?? "none"}")
     if fs.exists("never") {
         console.println("{waits(1)} {starts(1)} {detaches(1)} {gathers(1)} {catches(1)} {runs(1)}")
         console.println("{connects(1)} {fetches(1)} {listens(1)} {binds(1)}")
+        console.println("{prints(1)} {writes(kept, 1)} {adds(kept, 1)} {takes(text, 1)} {says(conn, 1)} {leaves(conn, 1)} {stops(listener, 1)}")
     }
 }
 "#;
 
 /// Conditions that hold at each line if they come to their end, and what of
 /// them a run that is recorded or replayed refuses.
-const ALONE: [(&str, &str); 11] = [
+const ALONE: [(&str, &str); 18] = [
     ("waits(i)", "waits"),
     ("starts(i)", "starts a task"),
     ("detaches(i)", "starts a task"),
@@ -6304,6 +6348,13 @@ const ALONE: [(&str, &str); 11] = [
     ("fetches(i)", "reads the system's certificates"),
     ("listens(i)", "opens a socket"),
     ("binds(i)", "opens a socket"),
+    ("prints(i)", "prints"),
+    ("writes(_kept, i)", "uses an open file or connection"),
+    ("adds(_kept, i)", "uses an open file or connection"),
+    ("takes(_text, i)", "uses an open file or connection"),
+    ("says(_conn, i)", "uses an open file or connection"),
+    ("leaves(_conn, i)", "uses an open file or connection"),
+    ("stops(_listener, i)", "closes a socket"),
     ("[_long.cancel()].length() == 1", "cancels a task"),
 ];
 
@@ -6336,7 +6387,7 @@ fn a_condition_that_waits_leaves_a_replay_as_the_run_was() {
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     let run = String::from_utf8_lossy(&run.stdout);
     let recorded: Vec<&str> = run.lines().collect();
-    assert_eq!(recorded.len(), 12);
+    assert_eq!(recorded.len(), 13);
     let line = line_of(CONDITION_ALONE, "{time.utcNow()}");
     for (condition, what) in ALONE {
         let script = format!("break again.to:{line} if {condition}\ncontinue\n");
@@ -6391,7 +6442,7 @@ fn a_condition_ends_no_program_that_is_recorded() {
         debugger.wait().unwrap();
         let ended = program.wait_with_output().unwrap();
         assert!(ended.status.success(), "{condition}: {}", String::from_utf8_lossy(&ended.stderr));
-        assert_eq!(printed.lines().count(), 12, "{condition}: {printed}");
+        assert_eq!(printed.lines().count(), 13, "{condition}: {printed}");
         let line: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(line["logged"], refused(what), "{condition}: {line}");
         let (told, replayed) = debugged(&dir, &["--replay", "rec"], "1", "continue\n");
@@ -6440,30 +6491,67 @@ fn main() {
 }
 "#;
 
+const CONDITION_CROWD: &str = r#"import std.console
+import std.sync
+import std.time
+
+fn holds(all: sync.Mutex[Int], n: Int): Bool {
+    all.get() < 0 and n < 0
+}
+
+fn work(name: String, all: sync.Mutex[Int]) {
+    for i in 0..10 {
+        all.update((x) {
+            time.sleep(time.milliseconds(1))
+            x += 1
+        })
+        console.println("{name} {i} {time.utcNow()}")
+    }
+}
+
+fn main() {
+    let all = sync.Mutex(0)
+    let tasks = ["a", "b", "c", "d", "e"].map(name => spawn work(name, all))
+    tasks.wait()
+    if time.utcNow() > time.utcNow() {
+        console.println("{holds(all, 1)}")
+    }
+}
+"#;
+
 /// A condition that calls a closure, reads a shared cell or chooses among channels is
-/// asked beside no other task, and takes nothing of the order that the run had: the
-/// replay prints what the run did.
+/// asked beside no other task, and takes nothing of the order that the run had, nor of a
+/// lock that others wait for: the replay prints what the run did.
 #[test]
 fn a_condition_takes_no_part_in_the_order_of_a_replay() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-condition-order");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("asks.to"), CONDITION_CALLS).unwrap();
-    let run = common::command(env!("CARGO_BIN_EXE_tondo"))
-        .args(["run", "--record", "rec", "asks.to"])
-        .current_dir(&dir)
-        .output()
-        .unwrap();
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
-    let run = String::from_utf8_lossy(&run.stdout);
-    let recorded: Vec<&str> = run.lines().collect();
-    assert_eq!(recorded.len(), 12);
-    let line = line_of(CONDITION_CALLS, "{time.utcNow()}");
-    for condition in ["maps(i)", "reads(i)", "chooses(i)"] {
-        let script = format!("break asks.to:{line} if {condition}\ncontinue\n");
-        let (told, printed) = debugged(&dir, &["--replay", "rec"], "1", &script);
-        assert_eq!(printed, recorded, "{condition}: {told:?}");
-        assert!(told.iter().all(|line| line["logged"].is_null()), "{condition}: {told:?}");
+    let asked = [
+        (CONDITION_CALLS, vec!["maps(i)", "reads(i)", "chooses(i)"], 12),
+        (CONDITION_CROWD, vec!["holds(all, i)"], 50),
+    ];
+    for (index, (program, conditions, lines)) in asked.into_iter().enumerate() {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("debug-condition-order-{index}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("asks.to"), program).unwrap();
+        let run = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["run", "--record", "rec", "asks.to"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        let run = String::from_utf8_lossy(&run.stdout);
+        let recorded: Vec<&str> = run.lines().collect();
+        assert_eq!(recorded.len(), lines);
+        let line = line_of(program, "{time.utcNow()}");
+        for condition in conditions {
+            let script = format!("break asks.to:{line} if {condition}\ncontinue\n");
+            let (told, printed) = debugged(&dir, &["--replay", "rec"], "1", &script);
+            assert_eq!(printed, recorded, "{condition}: {told:?}");
+            assert!(
+                told.iter().all(|line| line["stopped"]["why"].as_str().is_none_or(|why| why == "start")),
+                "{told:?}"
+            );
+        }
     }
 }
 

@@ -129,8 +129,9 @@ and the other tasks go on. A cancel or a deadline ends that wait and the
 condition fails, and the program stops where it would have without it. One that
 waits for good ends when its breakpoint is taken out, or the debugger leaves,
 and its task goes on; one that computes for good does not. In a
-recorded run and in its replay, one that waits, uses the network, or starts a
-task or a process, fails.
+recorded run and in its replay, one that waits, prints, uses the network or a
+file that is open, or starts or signals a task or a process, fails: use a
+logpoint to print there.
 `watch` stops on the line after the one that
 changed the value, in its frame or a call it makes; `catch error` stops
 where an error starts, a `fail` or a `?` on what the standard library

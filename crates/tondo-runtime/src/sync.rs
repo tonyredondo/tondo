@@ -551,8 +551,12 @@ unsafe fn wake_changes(o: &mut SyncObject) -> Vec<Claim> {
 /// waits, and how long they waited, for `profile.startContention`. The
 /// clock is read outside the recording: the program made no such call, and
 /// a read between a claim and its delivery must not let a replay run
-/// another task.
+/// another task. A condition that runs alone wakes none: it found the lock free, so
+/// whoever let go of it last has woken one, who wakes the next.
 unsafe fn wake_lockers(o: &mut SyncObject) -> (Vec<Claim>, std::time::Duration) {
+    if super::tasks::runs_alone() {
+        return Default::default();
+    }
     let _outside = crate::replay::Outside::enter();
     let mut woken = Vec::new();
     let mut delay = std::time::Duration::ZERO;
@@ -737,7 +741,9 @@ pub(crate) unsafe fn reading<T>(object: *mut SyncObject, read: impl FnOnce() -> 
         }
     }
     let out = read();
-    if o.state.fetch_sub(READER, Ordering::Release) & PARKED != 0 {
+    // In a recorded run, and its replay, no task came meanwhile and parked, and those
+    // that had are woken by the run alone.
+    if o.state.fetch_sub(READER, Ordering::Release) & PARKED != 0 && !super::replay::on() {
         lock_unseen(&o.queue);
         let (lockers, _) = unsafe { wake_lockers(o) };
         unlock(&o.queue);

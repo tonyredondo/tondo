@@ -1242,7 +1242,10 @@ fn note(connection: &Connection, writing: bool, outcome: Result<bool, Failure>) 
         Err(failure) => failure,
     };
     let code = noted.code;
-    *lock(direction(connection, writing)) = noted;
+    // A condition's is no failure of the program's, which may have yet to read its own.
+    if !crate::tasks::runs_alone() {
+        *lock(direction(connection, writing)) = noted;
+    }
     code
 }
 
@@ -1641,6 +1644,9 @@ pub unsafe extern "C" fn tondo_rt_net_accept(
 /// operations end, which they do with `Closed`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_net_stop(object: *mut NativeObject) {
+    if crate::panics::alone_cannot("closes a socket") {
+        return;
+    }
     match native::get::<Net>(object) {
         Some(Net::Listener(listener)) => {
             close_at(&listener.listener, &listener.local);
@@ -1809,7 +1815,9 @@ fn send_datagram<S: mio::event::Source + Send + Sync + 'static>(
 fn noted(socket: &Socket, sent: Result<(), Failure>) -> i64 {
     let noted = sent.err().unwrap_or_default();
     let code = noted.code;
-    *lock(&socket.failure) = noted;
+    if !crate::tasks::runs_alone() {
+        *lock(&socket.failure) = noted;
+    }
     code
 }
 

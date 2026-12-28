@@ -657,6 +657,12 @@ pub(crate) trait Host: Send {
     fn descriptor(&self) -> i32 {
         -1
     }
+    /// Whether it is over something that a replay does not have, as a file, a pipe of the
+    /// system's or a connection: only what is in memory is not. Asked in the modes that
+    /// may wait alone.
+    fn outside(&self) -> bool {
+        true
+    }
 }
 
 /// What `Host::other_end_gone` waits for.
@@ -1899,6 +1905,12 @@ pub(crate) fn run_until<R: Send + 'static>(
     let shared = Shared(stream);
     match unsafe { (*stream).mode } {
         Mode::Inline => op(&mut shared.state()),
+        _ if !ends_in_place() && not_alone(stream) => {
+            let cut = self::stream(Box::new(Cut(ErrorKind::Interrupted)), Mode::Inline, false);
+            let result = op(&mut Shared(cut).state());
+            unsafe { tondo_rt_stream_release(cut) };
+            result
+        }
         Mode::Console => super::tasks::out_of_tondo(|| op(&mut shared.state())),
         Mode::Host => host(false, move || op(&mut shared.state())),
         // Such a stream may be over a pipe, which the task then waits for with
@@ -1913,6 +1925,47 @@ pub(crate) fn run_until<R: Send + 'static>(
         }
         Mode::Ready => ready(stream, deadline, op),
     }
+}
+
+/// Whether a breakpoint's condition uses the stream in a run that is recorded or
+/// replayed, where it cannot: the replay has none of the program's descriptors open, and
+/// their numbers may be others' there. A stream that is held is one that a task waits on.
+#[cold]
+#[inline(never)]
+fn not_alone(stream: *mut StreamObject) -> bool {
+    let what = match unsafe { (*stream).mode } {
+        Mode::Console => "prints",
+        _ => "uses an open file or connection",
+    };
+    super::tasks::runs_alone() && outside(stream) && super::panics::alone_cannot(what)
+}
+
+/// Whether the stream is over something that a replay does not have (`Host::outside`).
+pub(crate) fn outside(stream: *mut StreamObject) -> bool {
+    match unsafe { (*stream).mode } {
+        Mode::Inline => false,
+        Mode::Console => true,
+        _ => unsafe { (*stream).state.try_lock() }
+            .map_or(true, |state| state.host.as_ref().is_some_and(|host| host.outside())),
+    }
+}
+
+/// What a stream may gather of its writes before they go to its host: `WRITE_BUFFER`, or
+/// nothing while a breakpoint's condition runs in a run that is recorded or replayed, so
+/// that no operation of the condition's ends in place, but in `run_until`, which refuses
+/// what is not of the program's memory. A write asks this where it asked the constant, and
+/// so does nothing more.
+static ROOM: AtomicUsize = AtomicUsize::new(WRITE_BUFFER);
+
+/// Whether the operations of streams may end in place (`ROOM`), set as such a condition
+/// starts and ends.
+pub(crate) fn in_place(now: bool) {
+    ROOM.store(if now { WRITE_BUFFER } else { 0 }, Ordering::Relaxed);
+}
+
+#[inline(always)]
+fn ends_in_place() -> bool {
+    ROOM.load(Ordering::Relaxed) != 0
 }
 
 /// Who uses each `Mode::Long` stream of a recorded run that a task is at: the
@@ -2127,7 +2180,8 @@ pub(crate) fn run_ready<R: Send + 'static>(
     if unsafe { (*stream).mode } == Mode::Inline {
         return op(&mut Shared(stream).state());
     }
-    if let Ok(mut state) = unsafe { (*stream).state.try_lock() }
+    if ends_in_place()
+        && let Ok(mut state) = unsafe { (*stream).state.try_lock() }
         && ready(&state)
     {
         return op(&mut state);
@@ -2139,7 +2193,8 @@ pub(crate) fn run_ready<R: Send + 'static>(
 /// false when it would do more, with nothing written.
 fn gathered(stream: *mut StreamObject, data: &[u8], newline: bool) -> bool {
     let StreamObject { mode: Mode::Console, state, .. } = (unsafe { &*stream }) else { return false };
-    state.try_lock().is_ok_and(|mut state| state.host.as_mut().is_some_and(|host| host.gather(data, newline)))
+    ends_in_place()
+        && state.try_lock().is_ok_and(|mut state| state.host.as_mut().is_some_and(|host| host.gather(data, newline)))
 }
 
 /// `run_ready` for a write of `data`, in place when it fits among
@@ -2256,7 +2311,7 @@ impl StreamState {
         self.buffered
             && self.host.is_some()
             && self.position == self.filled
-            && self.pending.len() + count < WRITE_BUFFER
+            && self.pending.len() + count < ROOM.load(Ordering::Relaxed)
     }
 }
 
@@ -2678,7 +2733,9 @@ pub unsafe extern "C" fn tondo_rt_io_read_line(
     let (region, most) = (WaitingRegion(region), most.max(0) as usize);
     // Fast path: scan the read-ahead buffer once under `try_lock` instead of
     // scanning once in `has_line` and a second time in `read_line`.
-    if let Ok(mut state) = unsafe { (*stream).state.try_lock() } {
+    if ends_in_place()
+        && let Ok(mut state) = unsafe { (*stream).state.try_lock() }
+    {
         let ahead = &state.ahead[state.position..state.filled];
         if let Some(end) = find_newline(ahead) {
             let line = &ahead[..end];

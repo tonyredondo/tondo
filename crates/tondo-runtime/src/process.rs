@@ -1439,6 +1439,9 @@ pub unsafe extern "C" fn tondo_rt_process_id(process: *mut ProcessObject) -> i64
 /// to each stage of the process, and to its whole group when it has one.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_process_signal(process: *mut ProcessObject, tag: i64) {
+    if super::panics::alone_cannot("signals a process") {
+        return;
+    }
     let Some(&signal) = super::signals::SIGNALS.get(tag as usize) else { return };
     let stop = unsafe { &(*process).stop };
     if let Some(group) = stop.group {
@@ -1475,6 +1478,9 @@ pub unsafe extern "C" fn tondo_rt_process_which(name: *const Str, region: *mut c
 /// 0, or 1 when there is none and 2 when the program may not signal it.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_process_kill(pid: i64, tag: i64) -> i64 {
+    if super::panics::alone_cannot("signals a process") {
+        return 1;
+    }
     let Some(&signal) = super::signals::SIGNALS.get(tag as usize) else { return 1 };
     let Ok(pid) = i32::try_from(pid) else { return 1 };
     if pid <= 0 || unsafe { libc::kill(pid, signal) } == 0 {
