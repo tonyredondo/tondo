@@ -1,0 +1,38 @@
+// A trait of the program's root by the name of one of the prelude's is refused
+// where it is declared, and there alone: the library goes on with the
+// prelude's, and what the program writes for its own is of its own.
+
+trait Display {
+    fn show(self): String
+}
+
+trait Number {
+    fn count(self): Int
+}
+
+type Word = { text: String }
+
+impl Display for Word {
+    fn show(self): String {
+        self.text
+    }
+}
+
+impl Number for Word {
+    fn count(self): Int {
+        1
+    }
+}
+
+fn written[T: Display](value: T): String {
+    value.show()
+}
+
+fn main() {
+    let word = Word { text: "a" }
+    _ = written(word)
+    _ = word.count()
+}
+
+// expect-error: E1002 `Display` is already declared, by the prelude: give the program's trait another name
+// expect-error: E1002 `Number` is already declared, by the prelude: give the program's trait another name

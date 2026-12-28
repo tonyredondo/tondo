@@ -298,6 +298,10 @@ pub(crate) const PRELUDE_TYPES: [&str; 49] = [
 pub(crate) const OWN_NAMES: [&str; 10] =
     ["Range", "Group", "Command", "Pipeline", "Key", "Join", "Sender", "Receiver", "ByteOrder", "Contexts"];
 
+/// The traits of the prelude, which every module sees by their name.
+pub(crate) const NAMED_TRAITS: [&str; 7] =
+    ["Display", "Iterator", "Ordered", "Additive", "Number", "Integer", "Fractional"];
+
 /// Whether a type of a program cannot take this name.
 pub(crate) fn reserved_type(name: &str) -> bool {
     PRELUDE_TYPES.contains(&name) && !OWN_NAMES.contains(&name)

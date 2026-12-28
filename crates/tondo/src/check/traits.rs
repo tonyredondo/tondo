@@ -104,7 +104,14 @@ impl<'a> Checker<'a> {
     pub(super) fn name_traits(&mut self, traits: &[&ast::TraitDecl]) {
         for decl in traits {
             let name = &decl.name;
-            if self.trait_names.contains_key(&name.name) {
+            // The root's own, which the rest of the program would take for
+            // the prelude's.
+            let own = name.name.strip_prefix(crate::modules::OWN_PREFIX);
+            if let Some(bare) = own.filter(|bare| super::NAMED_TRAITS.contains(bare)) {
+                let message =
+                    format!("`{bare}` is already declared, by the prelude: give the program's trait another name");
+                self.diags.error("E1002", name.span, message);
+            } else if self.trait_names.contains_key(&name.name) {
                 let message = format!("`{}` is already declared", name.name);
                 self.diags.error("E1002", name.span, message);
                 self.first_declared(name);
@@ -121,7 +128,7 @@ impl<'a> Checker<'a> {
                     self.trait_names.insert(bare.to_string(), id, false);
                     bare.to_string()
                 }
-                _ => crate::modules::library_name(&name.name).to_string(),
+                _ => crate::modules::library_name(own.unwrap_or(&name.name)).to_string(),
             };
             self.traits.push(TraitDef {
                 name: shown,

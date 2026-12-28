@@ -29,6 +29,8 @@ pub struct ModuleSource {
 struct Declarations {
     /// Types, enums, aliases and traits.
     types: HashMap<String, bool>,
+    /// Those of them that are traits.
+    traits: HashSet<String>,
     /// Functions and newtype constructors.
     values: HashMap<String, bool>,
     /// Where each declaration starts, after its annotations, where `pub`
@@ -713,6 +715,7 @@ fn declarations(module: &ModuleSource) -> Declarations {
                 // A type's constant is named through the type.
                 Item::Const(_) => {}
                 Item::Trait(t) => {
+                    decls.traits.insert(t.name.name.clone());
                     decls.types.insert(t.name.name.clone(), t.public);
                     decls.starts.insert(t.name.name.clone(), t.span);
                 }
@@ -987,10 +990,13 @@ impl Linker<'_> {
             Some(prefix) => format!("{prefix}.{name}"),
             // The root's names keep their spelling, but for those that would
             // be the prelude's, which the rest of the program goes on seeing.
-            None if crate::check::OWN_NAMES.contains(&name) && self.decls[module].types.contains_key(name) => {
-                format!("{OWN_PREFIX}{name}")
+            // A trait may not be called so: the checker says it.
+            None => {
+                let decls = &self.decls[module];
+                let own = crate::check::OWN_NAMES.contains(&name) && decls.types.contains_key(name)
+                    || crate::check::NAMED_TRAITS.contains(&name) && decls.traits.contains(name);
+                if own { format!("{OWN_PREFIX}{name}") } else { name.to_string() }
             }
-            None => name.to_string(),
         }
     }
 
