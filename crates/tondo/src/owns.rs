@@ -2030,12 +2030,7 @@ impl Walk<'_> {
                 if taken && state.inside > 0 && !objects(&node).is_empty() {
                     return Err(Stop::Refused("lets go of a parameter inside a `recover` it was passed into".into()));
                 }
-                let held = objects(&node);
-                if held.is_empty() {
-                    state.last = Some(Last { quiet: true, ..Last::default() });
-                    return Ok(vec![state]);
-                }
-                for id in held {
+                for id in objects(&node) {
                     if !state.alive(id) {
                         return Err(Stop::Refused(format!("lets go twice of {}", self.tell(&state, id))));
                     }

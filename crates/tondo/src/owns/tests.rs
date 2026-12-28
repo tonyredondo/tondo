@@ -976,6 +976,28 @@ fn a_parameter_goes_outside_the_recovers_it_was_passed_into() {
     refused(VALUES, "inside a `recover` it was passed into", ways(true));
 }
 
+/// The code asks for a panic after every release, also of what turns out to be
+/// empty, and that of another task of a `recover` may be heard there: what is
+/// held is let go of on that way too.
+#[test]
+fn a_panic_may_be_heard_after_a_release_of_nothing() {
+    let ways = |lets_go: bool| {
+        move |l: &Names| {
+            let asked = set(at(l.flag), Rvalue::Unwinding(crate::mir::Hears::All));
+            let called = set(at(l.text), Rvalue::Call(Callee::Fn(FnId(9)), vec![]));
+            let last = if lets_go { vec![release(at(l.text))] } else { vec![] };
+            vec![
+                block(vec![called, Statement::Clear(l.was), release(at(l.was)), asked], branch(l.flag, 1, 2)),
+                block(last, go(3)),
+                block(vec![release(at(l.text))], go(3)),
+                block(vec![release(at(l.values))], end()),
+            ]
+        }
+    };
+    right(VALUES, ways(true));
+    refused(VALUES, "still holding the `String`", ways(false));
+}
+
 /// A panic that waited for new code is over where that is told, also with no
 /// `defer` run after it: the call that comes then, on that way alone, may give
 /// its value, which is let go of.
