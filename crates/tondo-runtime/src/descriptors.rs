@@ -26,7 +26,7 @@ impl Drop for Descriptor {
 
 /// `/dev/null` in the place of each of the standard input, output and error that the
 /// program was started without, before anything else is opened: it would take the number,
-/// as the pipe of `signals`, in which the program would then print. The process's own
+/// as the socket of the tools, in which the program would then print. The process's own
 /// affair, so not of a library's.
 #[cfg(tondo_staticlib)]
 pub(crate) fn open_the_standard() {

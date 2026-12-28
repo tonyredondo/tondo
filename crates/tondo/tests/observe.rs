@@ -9966,6 +9966,137 @@ fn main(): !time.TimedOut {
     }
 }
 
+/// A process that a `fork` made and that goes on without an `exec` has the handlers and no
+/// thread that hears: a signal that comes to it ends neither it nor the program.
+#[test]
+fn a_signal_of_a_forked_child_does_not_end_the_program() {
+    const CODE: &str = r#"#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+int forks(void) {
+    pid_t child = fork();
+    if (!child) {
+        // The child has one thread, so its handler runs before the call is over.
+        kill(getpid(), SIGTERM);
+        _exit(7);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+void sends(void) {
+    kill(getpid(), SIGHUP);
+}
+"#;
+    const PROGRAM: &str = r#"import std.console
+import std.process
+
+extern fn forks(): Int32
+extern fn sends()
+
+fn main() {
+    let hangups = process.signals(process.Signal.Hangup)
+    console.println("the child ended with {unsafe { forks() }}")
+    // Whatever the child's signal left here, it is before this one.
+    unsafe { sends() }
+    let _ = hangups.receive()
+    console.println("the program goes on")
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let Some(dir) = built_with_c("signal-forked-child", CODE, PROGRAM, &[]) else { return };
+    let ran = ran_in(&dir, "NOT_RECORDED", &dir, &[]);
+    assert_eq!(ran, (Some(0), "the child ended with 7\nthe program goes on\n".into(), String::new()));
+}
+
+/// Under more signals than the program has time to hear, none that somebody waits for is
+/// lost, and the program goes on: no handler waits for the thread that hears them, which
+/// is itself where the system may run it.
+#[test]
+fn a_storm_of_signals_does_not_stop_the_program() {
+    const CODE: &str = r#"#include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
+
+enum { SENDERS = 4, EACH = 50000 };
+static int left = SENDERS;
+
+static void *sends(void *number) {
+    for (int sent = 0; sent < EACH; sent++) kill(getpid(), *(int *)number);
+    __atomic_sub_fetch(&left, 1, __ATOMIC_SEQ_CST);
+    return 0;
+}
+
+// Those that send hear none themselves.
+void begins(void) {
+    static int numbers[] = {SIGHUP, SIGUSR2};
+    sigset_t every, before;
+    sigfillset(&every);
+    pthread_sigmask(SIG_SETMASK, &every, &before);
+    for (int each = 0; each < SENDERS; each++) {
+        pthread_t thread;
+        pthread_create(&thread, 0, sends, &numbers[each % 2]);
+        pthread_detach(thread);
+    }
+    pthread_sigmask(SIG_SETMASK, &before, 0);
+}
+
+int storms(void) {
+    return __atomic_load_n(&left, __ATOMIC_SEQ_CST);
+}
+
+void word(void) {
+    kill(getpid(), SIGUSR1);
+}
+
+void last(void) {
+    kill(getpid(), SIGTERM);
+}
+
+void leaves(void) {
+    _exit(0);
+}
+"#;
+    const PROGRAM: &str = r#"import std.console
+import std.process
+
+extern fn begins()
+extern fn storms(): Int32
+extern fn word()
+extern fn last()
+extern fn leaves()
+
+fn main() {
+    let _others = process.signals(process.Signal.Hangup, process.Signal.User2)
+    let words = process.signals(process.Signal.User1)
+    let ends = process.signals(process.Signal.Terminate)
+    unsafe { begins() }
+    // A word is sent once the one before was heard.
+    for unsafe { storms() } > 0 {
+        unsafe { word() }
+        let _ = words.receive()
+    }
+    unsafe { last() }
+    let _ = ends.receive()
+    console.println("heard")
+    let _ = console.flush()
+    // One of the storm may still be on its way, and would end a program whose channel for
+    // it has gone.
+    unsafe { leaves() }
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let Some(dir) = built_with_c("signal-storm", CODE, PROGRAM, &[]) else { return };
+    let ran = ran_in(&dir, "NOT_RECORDED", &dir, &[]);
+    assert_eq!(ran, (Some(0), "heard\n".into(), String::new()));
+}
+
 /// A signal that C sends to its own program for a handler of C's: the handler runs before
 /// the call is over, in the run and in the replay, which has what it read. One that others
 /// get too, or that the thread holds back, may run anywhere: the replay ends there.

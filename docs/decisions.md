@@ -23449,6 +23449,12 @@ The thread, which the end of its pipe woke, closed a number that could be a file
 then, and with only its own end closed it read the program's file as if signals came from
 it: `log line` ended a program with 236.
 
+The handler's write waited, too, when the pipe was full, and the system may run a handler
+on any thread that does not block the signal, the one that read the pipe among them.
+Under a storm of signals, as another process can send, that thread then waited for itself
+to read: every thread that a signal reached stood in its write, and the program stayed so
+for good, with `SIGTERM` heard by nobody.
+
 The handler now leaves when the signal came in a table of atomics, and wakes the thread
 by std's `unpark`: one atomic and a futex, or on macOS a semaphore, with no lock and no
 memory; there the thread makes its semaphore before a handler has it, as that is no work
@@ -23467,5 +23473,8 @@ Refused:
   whose number was closed, by reading; and macOS gives a pipe's inode again soon.
 - **The pipe made again**: the program may be closing 0, 1 and 2 at that moment to open
   its own there, and a pipe takes the lowest number that is free.
+- **A pipe whose write does not wait**: where it is full the signal is lost, which may be
+  the `SIGTERM`, unless a table keeps it too; and with the table, the pipe is only a way
+  to wake the thread, which `unpark` is without a number that the program can close.
 - **The signal's action of before in such a program**: a daemon is who asks for `SIGHUP`,
   and it would end at one, and no `defer` would run.
