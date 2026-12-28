@@ -462,7 +462,7 @@ impl Frames {
                 }
                 continue;
             };
-            // The decoder keeps a window of up to 100 MiB before it gives any.
+            // The decoder keeps a window of up to 128 MiB before it gives any.
             while !self.decoder.is_finished() && self.decoder.can_collect() < buffer.len() {
                 if self.source.due() {
                     if self.decoder.can_collect() > 0 {
@@ -775,6 +775,26 @@ mod tests {
             let reader = over(over(dripping(&packed[0], usize::MAX, false, needs), 0), 1);
             assert_eq!(super::super::io::in_runtime(reader), needs);
             unsafe { tondo_rt_stream_release(reader) };
+        }
+    }
+
+    /// A block of zstd makes 128 KiB at most, as the format bounds it. One of
+    /// a few bytes that makes more is refused, as it may be of any size.
+    #[test]
+    fn a_block_past_the_bound_of_its_format_is_refused() {
+        // Sixteen bytes, and a block of one match of 65,539 bytes and `more`.
+        let frame = |more: u16| {
+            let mut data = [&ZSTD_MAGIC[..], &[0, 7 << 3], &[16 << 3, 0, 0], &[b'a'; 16]].concat();
+            data.extend([9 << 3 | 2 << 1 | 1, 0, 0, 0, 1, 0x54, 0, 0, 52]);
+            data.extend(more.to_le_bytes());
+            data.push(1);
+            data
+        };
+        for (more, made) in [(65_533, Ok(16 + ZSTD_BLOCK)), (65_534, Err(ErrorKind::InvalidData))] {
+            let (read, _) = all(over(dripping(&frame(more), usize::MAX, false, false), 1));
+            assert_eq!(read.map(|data| data.len()).map_err(|error| error.kind()), made);
+            let whole = zstd_frames(&frame(more), u64::MAX - 1);
+            assert_eq!(whole.map(|data| data.len()).map_err(|error| error.kind()), made);
         }
     }
 }

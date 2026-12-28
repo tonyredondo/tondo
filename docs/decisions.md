@@ -23898,10 +23898,13 @@ its stack for as long as that lasted, no cancel or deadline ended the read, thou
 - **Each mebibyte it makes, the reader gives others a turn**, as `tasks.checkpoint()`
   does, and a cancel or a deadline ends it there. To read all there is is one
   operation, and a few kilobytes that came already may make it of any size. What the
-  decoder keeps counts as it is made: zstd may make a window of 100 MiB before it
+  decoder keeps counts as it is made: zstd may make a window of 128 MiB before it
   gives the first byte. And each byte read counts for sixteen, as data may come for
   ever that makes nothing, empty blocks, frames or members: counted by what came out
   alone, a few connections that sent it held every worker.
+- **A block of zstd that makes more than the 128 KiB of its format is data that is not
+  of it.** ruzstd 0.9.0 made it whole: 6 KB gave 393 MB, and held a worker for
+  seconds. 0.9.1 refuses it.
 
 Writers of gzip and zstd, and `Tee`, are on threads still: what the stream under them
 did not take would have to be kept.

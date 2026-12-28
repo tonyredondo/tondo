@@ -57,7 +57,8 @@ regex-syntax = "0.8"
 ring = "0.17.14"
 rusqlite = { version = "0.41.1", features = ["bundled", "hooks"] }
 rmp = "0.8"
-ruzstd = "0.9"
+# From 0.9.1 on it refuses a block that makes more than its format allows.
+ruzstd = "0.9.1"
 # cap-std's calls of the system through the C library, as the runtime's
 # others are, so that a recorded run sees them and its replay gives them
 # back (`replay/calls.rs`): on Linux rustix otherwise makes them itself.
