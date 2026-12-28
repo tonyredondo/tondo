@@ -131,6 +131,12 @@ fn calls(sources: &SourceMap, offset: u32, alias: &str, embed: Option<&str>) -> 
         };
         // How many of them close from `at` on.
         let closing = |at: usize, most: usize| (at..at + most).take_while(|&at| tok(at) == Some(&Tok::RParen)).count();
+        // Where a call closes whose only argument ends at `at`, with a comma or
+        // not after it.
+        let closed = |at: usize| {
+            let at = if tok(at) == Some(&Tok::Comma) { at + 1 } else { at };
+            (tok(at) == Some(&Tok::RParen)).then_some(at)
+        };
         let (opens, at) = opened(at);
         let (source, span, end) = match (tok(at), tok(at + 1), tok(at + 2), tok(at + 3)) {
             (Some(Tok::Str(parts)), ..) => {
@@ -143,17 +149,17 @@ fn calls(sources: &SourceMap, offset: u32, alias: &str, embed: Option<&str>) -> 
                 // Its own parentheses first, and those of its path.
                 let (own, path) = opened(at + 3);
                 let Some(Tok::Str(parts)) = tok(path) else { continue };
-                let end = path + 1 + own.len();
-                let (Some(written), true) = (text(parts), closing(path + 1, own.len()) == own.len()) else { continue };
+                let within = own.len() - 1;
+                let Some(close) = closed(path + 1 + within) else { continue };
+                let end = close + 1;
+                let (Some(written), true) = (text(parts), closing(path + 1, within) == within) else { continue };
                 (Source::File(written), tokens[at].span.to(tokens[end - 1].span), end)
             }
             _ => continue,
         };
         // The text alone is the argument: a call on it makes another, which no
         // one knows here.
-        let after = end + opens.len();
-        let last = if tok(after) == Some(&Tok::Comma) { after + 1 } else { after };
-        if closing(end, opens.len()) < opens.len() || tok(last) != Some(&Tok::RParen) {
+        if closing(end, opens.len()) < opens.len() || closed(end + opens.len()).is_none() {
             continue;
         }
         found.push(Call { html, source, span, start: opens.first().map_or(span.start, |&open| open) });

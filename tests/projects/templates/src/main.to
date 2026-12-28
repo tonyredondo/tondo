@@ -63,6 +63,13 @@ fn main(): !template.TemplateError {
     let same = template.html[Blog]((embed.text(("templates/blog.html"))))
     let short = template.text[Blog](((r"{{ posts.length() }} posts")))
     assert(same.render(blog) == page.render(blog) and short.render(blog) == "2 posts")
+    // A comma may follow each, as where they do not fit on one line.
+    let apart = template.html[Blog](
+        embed.text(
+            ("templates/blog.html"),
+        ),
+    )
+    assert(apart.render(blog) == page.render(blog))
     let empty = blog with { posts: [], home: "/home", color: "#fff" }
     console.println(page.render(empty))
     let line = template.text[Post](
