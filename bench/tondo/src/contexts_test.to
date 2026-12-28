@@ -1,0 +1,26 @@
+import std.testing
+
+context Request = {
+    id: Int = 0
+    user: Int = 1
+    path: String = "/"
+    tries: Int = 3
+}
+
+fn weigh(): Int {
+    Request.id + Request.user
+}
+
+fn given(times: Int): Int {
+    var total = 0
+    for i in 0..times {
+        with Request { id: i }
+        total += weigh()
+    }
+    total
+}
+
+// Each answer asserted here is also what bench/go gives.
+test contexts {
+    assert(testing.bench("with 1000", () => given(1000)) == 500_500)
+}

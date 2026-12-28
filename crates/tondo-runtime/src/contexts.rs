@@ -156,8 +156,8 @@ pub(crate) fn computing(object: usize) -> (&'static str, Option<u64>) {
 struct Waited;
 
 /// Fields of a context, by their numbers: a bit each for the first 64, and
-/// the numbers of the others.
-#[derive(Clone, Default)]
+/// the numbers of the others, which few contexts have.
+#[derive(Default)]
 struct FieldSet {
     near: u64,
     far: Vec<usize>,
@@ -167,8 +167,11 @@ impl FieldSet {
     /// As compiled code gives them: the others, in a text with a comma between
     /// two.
     fn read(near: u64, far: &[u8]) -> FieldSet {
-        let far = std::str::from_utf8(far).unwrap_or_default();
-        FieldSet { near, far: far.split(',').filter_map(|field| field.parse().ok()).collect() }
+        if far.is_empty() {
+            return FieldSet { near, far: Vec::new() };
+        }
+        let number = |digits: &[u8]| digits.iter().fold(0, |number, digit| number * 10 + usize::from(digit - b'0'));
+        FieldSet { near, far: far.split(|&byte| byte == b',').map(number).collect() }
     }
 
     fn of(field: usize) -> FieldSet {
@@ -183,13 +186,6 @@ impl FieldSet {
             0..64 => self.near & 1 << field != 0,
             _ => self.far.contains(&field),
         }
-    }
-
-    fn add(&mut self, other: &FieldSet) {
-        self.near |= other.near;
-        self.far.extend_from_slice(&other.far);
-        self.far.sort_unstable();
-        self.far.dedup();
     }
 }
 
@@ -266,9 +262,11 @@ static ROOT: AtomicPtr<Table> = AtomicPtr::new(std::ptr::null_mut());
 pub(crate) struct Table {
     count: AtomicUsize,
     slots: Vec<*mut RefHeader>,
-    /// The fields of each context a `with` set: the others that are computed
-    /// are read where they are computed.
-    set: Vec<FieldSet>,
+    /// The first 64 fields of each context that a `with` set, a bit each, and
+    /// the others by their context and their number: those that are computed
+    /// and are in neither are read where they are computed.
+    set: Vec<u64>,
+    far: Vec<(usize, usize)>,
     /// The fields marked `@label` its values give, for the task's labels.
     labels: Vec<(String, String)>,
     /// The last `with` that changed each context, none for an initial value.
@@ -612,8 +610,15 @@ fn with_all(from: *mut Table) -> *mut Table {
 
 /// A table of initial values, which no `with` changed.
 fn initial(slots: Vec<*mut RefHeader>) -> *mut Table {
-    let (set, origins) = (vec![FieldSet::default(); slots.len()], vec![None; slots.len()]);
-    Box::into_raw(Box::new(Table { count: AtomicUsize::new(1), slots, set, labels: Vec::new(), origins }))
+    let (set, origins) = (vec![0; slots.len()], vec![None; slots.len()]);
+    Box::into_raw(Box::new(Table {
+        count: AtomicUsize::new(1),
+        slots,
+        set,
+        far: Vec::new(),
+        labels: Vec::new(),
+        origins,
+    }))
 }
 
 /// The `Ref` of a context's value in a table: the initial one for a context
@@ -627,7 +632,11 @@ unsafe fn slot(table: *mut Table, index: usize) -> *mut RefHeader {
 
 /// Whether a `with` set a field of a context in a table.
 unsafe fn sets(table: *mut Table, index: usize, field: usize) -> bool {
-    unsafe { &*table }.set.get(index).is_some_and(|set| set.has(field))
+    let table = unsafe { &*table };
+    match field {
+        0..64 => table.set.get(index).is_some_and(|set| set & 1 << field != 0),
+        _ => table.far.contains(&(index, field)),
+    }
 }
 
 fn current<'a>() -> Option<&'a mut Held> {
@@ -691,11 +700,12 @@ pub unsafe extern "C" fn tondo_rt_context_set(
     let Some(held) = current() else { return std::ptr::null_mut() };
     let base = table(Some(held));
     let mut slots = unsafe { (*base).slots.clone() };
-    let (mut set, mut origins) = unsafe { ((*base).set.clone(), (*base).origins.clone()) };
+    let (mut set, mut far_set, mut origins) =
+        unsafe { ((*base).set.clone(), (*base).far.clone(), (*base).origins.clone()) };
     // The contexts a patch added once the table was made.
     if index >= slots.len() {
         slots.extend_from_slice(unsafe { &(&(*root_with(index)).slots)[slots.len()..] });
-        set.resize(slots.len(), FieldSet::default());
+        set.resize(slots.len(), 0);
         origins.resize(slots.len(), None);
     }
     slots[index] = value;
@@ -703,12 +713,19 @@ pub unsafe extern "C" fn tondo_rt_context_set(
         unsafe { (*slot).rc.fetch_add(1, Ordering::Relaxed) };
     }
     let fields = FieldSet::read(near, unsafe { super::str_bytes(&far) });
-    set[index].add(&fields);
-    given(value, || set[index].clone(), false);
-    let at = String::from_utf8_lossy(unsafe { super::str_bytes(&at) }).into_owned();
+    set[index] |= fields.near;
+    for &field in &fields.far {
+        if !far_set.contains(&(index, field)) {
+            far_set.push((index, field));
+        }
+    }
+    let of_it = far_set.iter().filter(|(context, _)| *context == index).map(|&(_, field)| field);
+    given(value, || FieldSet { near: set[index], far: of_it.collect() }, false);
+    let at = unsafe { super::strings::str_text(&at) }.to_string();
     let previous = origins[index].take();
     origins[index] = Some(Arc::new(Origin { at, fields, task: super::tasks::current_id(), previous }));
-    let made = Box::into_raw(Box::new(Table { count: AtomicUsize::new(1), slots, set, labels: Vec::new(), origins }));
+    let table = Table { count: AtomicUsize::new(1), slots, set, far: far_set, labels: Vec::new(), origins };
+    let made = Box::into_raw(Box::new(table));
     let saved = std::mem::replace(&mut held.0, made);
     // Its labels, which the new values give.
     if registry().labelled {

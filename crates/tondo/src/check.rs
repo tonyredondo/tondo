@@ -1294,7 +1294,7 @@ struct FnCx {
     immediate: Vec<Span>,
     locals: Vec<hir::Local>,
     /// The `with`s that hold where the code is checked (11.16): the
-    /// context, its fields changed, a bit each, and where it is.
+    /// context, the fields it changes, and where it is.
     withs: Vec<(u32, Vec<u32>, Span)>,
     /// For an editor: the declaration of each named local.
     local_defs: HashMap<u32, usize>,

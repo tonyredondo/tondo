@@ -4,6 +4,7 @@
 package bench
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -55,6 +56,39 @@ func BenchmarkCalls(b *testing.B) {
 	b.Run("closure 1000", func(b *testing.B) {
 		for b.Loop() {
 			sinkInt = apply(func(x int) int { return x + step }, 1000)
+		}
+	})
+}
+
+type request struct {
+	id    int
+	user  int
+	path  string
+	tries int
+}
+
+type requestKey struct{}
+
+func weigh(ctx context.Context) int {
+	r := ctx.Value(requestKey{}).(*request)
+	return r.id + r.user
+}
+
+func given(ctx context.Context, times int) int {
+	total := 0
+	for i := 0; i < times; i++ {
+		r := *ctx.Value(requestKey{}).(*request)
+		r.id = i
+		total += weigh(context.WithValue(ctx, requestKey{}, &r))
+	}
+	return total
+}
+
+func BenchmarkContexts(b *testing.B) {
+	ctx := context.WithValue(context.Background(), requestKey{}, &request{user: 1, path: "/", tries: 3})
+	b.Run("with 1000", func(b *testing.B) {
+		for b.Loop() {
+			sinkInt = given(ctx, 1000)
 		}
 	})
 }

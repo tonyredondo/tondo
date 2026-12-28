@@ -72,6 +72,11 @@ programs write as its library has neither. A removal keeps what it took out
 until no reader can be on it, which is what these rows are for; with one task
 their instructions repeat, where those of several depend on how they meet.
 
+`contexts/with 1000` gives one field of a context of four another value for
+the turn of a loop, a thousand times, and reads two of them in a call. Go's
+twin copies the struct of a `context.WithValue`, changes the field and reads
+it with `ctx.Value` from the context it hands on.
+
 The rows of `ffi/` call each side from C: a loop of C that calls a function
 given to it, from the benchmark's own thread, which in Tondo is a task's,
 and from threads that C starts and the runtime has never seen, and a call
