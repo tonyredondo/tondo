@@ -1006,15 +1006,17 @@ fn profiles_time_memory_and_tasks() {
     assert!((4_000_000..20_000_000).contains(&held), "{memory}");
     let line = &memory["lines"][0];
     assert_eq!((&line["file"], &line["line"]), (&json!("allocating.to"), &json!(5)), "{memory}");
-    // Where each task waits.
-    run(&["profile", "--tasks", "--duration", "1", "--output", "tasks.pprof", "--", "allocating.to"]);
+    // Where each task waits, in a program that has little to do before they do: a
+    // machine that stood still found the other one still at its strings.
+    std::fs::write(dir.join("waiting.to"), ALLOCATING.replace("0..20000", "0..2")).unwrap();
+    run(&["profile", "--tasks", "--duration", "1", "--output", "tasks.pprof", "--", "waiting.to"]);
     let tasks = show(&["tasks.pprof"]);
     assert_eq!(tasks["total"], 3, "{tasks}");
     let sleeping = tasks["lines"].as_array().unwrap().iter().find(|l| l["line"] == 9).expect("the sleepers' line");
     assert_eq!(sleeping["flat"], 2, "{tasks}");
     // Whether the program stood still for its tasks to be seen, as data.
     let told = common::command(env!("CARGO_BIN_EXE_tondo"))
-        .args(["profile", "--tasks", "--duration", "1", "--output", "still.pprof", "--json", "--", "allocating.to"])
+        .args(["profile", "--tasks", "--duration", "1", "--output", "still.pprof", "--json", "--", "waiting.to"])
         .current_dir(&dir)
         .output()
         .unwrap();
