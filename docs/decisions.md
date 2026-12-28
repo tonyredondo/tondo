@@ -23905,6 +23905,13 @@ its stack for as long as that lasted, no cancel or deadline ended the read, thou
 - **A block of zstd that makes more than the 128 KiB of its format is data that is not
   of it.** ruzstd 0.9.0 made it whole: 6 KB gave 393 MB, and held a worker for
   seconds. 0.9.1 refuses it.
+- **What it decompresses is computation, and takes the share of the workers that a task
+  which computes does.** It had threads of its own before, so a program of few workers
+  notices: beside 40 reads that made 16 MiB each, a sleep of 1 ms took 41.5 ms on
+  average with two workers, where it took 2.7, and 1.4 with 32, where it took 1.2.
+  Beside 40 tasks that computed it took 89.4 and 2.0. With two workers the reads
+  themselves ended in 414 ms, where they took 681. And 10,000 replies whose sources
+  say nothing leave a server at 51 threads, where it had 10,051.
 
 Writers of gzip and zstd, and `Tee`, are on threads still: what the stream under them
 did not take would have to be kept.
