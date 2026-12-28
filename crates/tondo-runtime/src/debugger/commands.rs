@@ -6,7 +6,7 @@ use std::os::fd::IntoRawFd;
 
 /// Attaches the tool on `client` as the debugger: it hears when the
 /// program stops.
-pub(crate) fn attach(client: &UnixStream) -> String {
+pub(crate) fn attach(client: &crate::diagnostics::Tool) -> String {
     let Some(table) = table() else {
         return "{\"error\":\"the program was not built with --debug\"}".into();
     };
@@ -15,7 +15,7 @@ pub(crate) fn attach(client: &UnixStream) -> String {
         return "{\"error\":\"another tool debugs this program\"}".into();
     }
     use std::os::fd::AsRawFd;
-    *slot = client.try_clone().ok();
+    *slot = Some(client.clone());
     CLIENT_FD.store(client.as_raw_fd(), Ordering::Relaxed);
     drop(slot);
     hold_before_main();

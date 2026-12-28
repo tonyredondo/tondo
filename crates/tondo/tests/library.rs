@@ -2368,6 +2368,97 @@ fn a_library_ends_with_a_logpoint_in_it() {
     assert!(run.status.success(), "{:?}", run.status);
 }
 
+const LISTENER_HOST: &str = r#"#include <dlfcn.h>
+#include <stdio.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    long long (*twice)(long long) = (long long (*)(long long))dlsym(library, "listens_twice");
+    void (*stop)(void) = (void (*)(void))dlsym(library, "listens_stop");
+    printf("%lld\n", twice(2));
+    int closes = 0;
+    scanf("%d", &closes);
+    getchar();
+    // The number on which the library listens for the tools, which this did not open.
+    int closed = 0;
+    for (int fd = 3; closes && fd < 256; fd++) {
+        int listens = 0;
+        socklen_t size = sizeof listens;
+        if (!getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listens, &size) && listens) closed += !close(fd);
+    }
+    printf("%d closed\n", closed);
+    getchar();
+    stop();
+    printf("stopped\n");
+    return 0;
+}
+"#;
+
+/// A library ends whatever became of the socket of its tools, by whose path its end wakes
+/// the thread that answers them: closed by the host, and made again at once, never, or once
+/// it can be; or there, with its directory gone.
+#[test]
+fn a_library_ends_whatever_became_of_its_tools_socket() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let dir = project("listens", "pub extern fn listens_twice(n: Int64): Int64 {\n    n * 2\n}\n");
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), LISTENER_HOST).unwrap();
+    let compiled = common::command("cc").args(["host.c", "-o", "host", "-ldl"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    // The path of a socket may not be long.
+    let sockets = std::env::temp_dir().join(format!("tondo-lost-{}", std::process::id()));
+    for case in ["again", "never", "later", "gone"] {
+        std::fs::create_dir_all(&sockets).unwrap();
+        let mut host = common::command(dir.join("host"));
+        host.arg(dir.join("out/liblistens.so")).env("TONDO_DIAGNOSTICS", "1").env("TMPDIR", &sockets);
+        let mut host = common::Started::new(
+            host.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(),
+        );
+        let mut says = BufReader::new(host.stdout.take().unwrap()).lines().map(Result::unwrap);
+        assert_eq!(says.next().as_deref(), Some("4"));
+        let closes = if case == "gone" { "0" } else { "1" };
+        writeln!(host.stdin.as_mut().unwrap(), "{closes}").unwrap();
+        assert_eq!(says.next(), Some(format!("{closes} closed")));
+        let directory = std::fs::read_dir(&sockets).unwrap().next().unwrap().unwrap().path();
+        let allow = |mode| std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
+        let socket = directory.join(host.id().to_string());
+        let answered = || {
+            let mut tool = std::os::unix::net::UnixStream::connect(&socket).ok()?;
+            tool.set_read_timeout(Some(common::CAP)).unwrap();
+            tool.write_all(b"info\n").ok()?;
+            (tool.read(&mut [0]).ok()? == 1).then_some(())
+        };
+        if case == "never" || case == "later" {
+            allow(0o500);
+        }
+        match case {
+            "gone" => std::fs::remove_dir_all(&directory).unwrap(),
+            // The first tool afterwards, whose connection ends, has it listen again.
+            _ => _ = answered(),
+        }
+        if case == "again" || case == "later" {
+            allow(0o700);
+            common::until("a tool answered again", answered);
+        }
+        host.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+        let run = common::ended(host.take(), "a host whose library lost the socket of its tools");
+        if case == "never" {
+            allow(0o700);
+        }
+        std::fs::remove_dir_all(&sockets).unwrap();
+        assert_eq!(says.next().as_deref(), Some("stopped"), "{case}");
+        assert!(run.status.success(), "{:?}", run.status);
+    }
+}
+
 const STOPPER: &str = r#"#include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>

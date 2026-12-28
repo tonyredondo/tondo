@@ -133,7 +133,7 @@ fn let_held_go() -> usize {
 /// `eval <slot>`: what the function of a patch gives, run by a task of its
 /// own on a thread of its own, which answers the tool by itself: the program
 /// goes on, and the expression may wait.
-pub(crate) fn eval(rest: &str, client: &std::os::unix::net::UnixStream) -> String {
+pub(crate) fn eval(rest: &str, client: &super::diagnostics::Tool) -> String {
     use super::diagnostics::quoted;
     let error = |message: &str| format!("{{\"error\":{}}}", quoted(message));
     let mut words = rest.split_whitespace();
@@ -156,7 +156,7 @@ pub(crate) fn eval(rest: &str, client: &std::os::unix::net::UnixStream) -> Strin
             }
         }
     };
-    let Ok(mut client) = client.try_clone() else { return error("the tool went away") };
+    let mut client = client.clone();
     struct Call {
         code: u64,
         addresses: Vec<u64>,

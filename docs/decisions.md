@@ -24215,3 +24215,33 @@ any breakpoint of another task.
 Refused: a list of the stops of lines to come, each told from what it held as it came.
 The debugger's commands may change what a condition reads, or take its breakpoint out,
 and the list would tell what is no longer so.
+
+## The tools take no file of the program
+
+A program with `TONDO_DIAGNOSTICS=1`, a trace, a debugger, a live build or a dump asked for
+listens for the tools from its start. A daemon that then closes the numbers it did not open
+closed that socket and those of the tools that were there. The next tool that came left the
+thread that answers them asking without end, 0.5 to 0.97 of a processor, and no tool
+reached the program. And as a tool that was there went away, its number was closed, which
+by then was that of a file of the program's.
+
+- **The socket of a tool is known by its device and its number**, asked before each use,
+  as the recorder does with its file: once another has its place it is given up, and not
+  closed. Only who serves the tools asks.
+- **The program listens again at the same path**, when the first tool comes after the
+  closing: that one finds its connection ended, and one that comes at once after it may
+  find nobody there; from a moment later they are answered. Nothing says before that the
+  number was closed. Where the path is not to be made, as for a program that went to
+  another root, it is without tools, and tries again each second.
+- **On macOS it looks once a second whether the socket is there.** A number that is closed
+  leaves a `poll` there without waking it, and its socket is gone at once, so that no tool
+  comes to wake it either. Only a program that asked for the tools pays that look.
+- **A library's end is seen each second too.** It wakes the thread that answers the tools by
+  that path, and waits for it: with the path gone, it waited for good. Only a library with
+  the tools on pays that look.
+- **None of them takes 0, 1 or 2**, which a daemon closes and opens again.
+- **Who tells a tool something shares its connection**, and has no number of its own for
+  it, so there is one to know.
+
+Refused: to look now and then whether the number is still there also on Linux, which would
+wake a program that does nothing, where the next tool wakes it.

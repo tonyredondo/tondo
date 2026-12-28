@@ -7,7 +7,7 @@ use std::time::Duration;
 /// The tool that traces the program, the addresses it knows the frames of, and
 /// what it has not read yet.
 pub(super) struct Session {
-    stream: UnixStream,
+    stream: Tool,
     pub(super) fd: i32,
     described: std::collections::BTreeSet<usize>,
     /// What was taken of the threads and is in no piece yet.
@@ -31,9 +31,9 @@ const PATIENCE: Duration = Duration::from_secs(1);
 pub(super) const TURN: Duration = Duration::from_millis(100);
 
 impl Session {
-    fn new(client: &UnixStream) -> std::io::Result<Session> {
-        Ok(Session {
-            stream: client.try_clone()?,
+    fn new(client: &Tool) -> Session {
+        Session {
+            stream: client.clone(),
             fd: client.as_raw_fd(),
             described: Default::default(),
             taken: Default::default(),
@@ -41,7 +41,7 @@ impl Session {
             gone: 0,
             looked: None,
             unread: Duration::ZERO,
-        })
+        }
     }
 
     /// Whether some of a piece waits for the tool to have room for it.
@@ -75,7 +75,7 @@ impl Session {
     /// or took nothing for as long as `PATIENCE`.
     fn write(&mut self) -> bool {
         use std::io::{ErrorKind, Write};
-        let _ = self.stream.set_nonblocking(true);
+        self.stream.waits(false);
         let reads = loop {
             if !self.waits() {
                 break true;
@@ -95,7 +95,7 @@ impl Session {
                 Err(_) => break false,
             }
         };
-        let _ = self.stream.set_nonblocking(false);
+        self.stream.waits(true);
         reads
     }
 
@@ -114,12 +114,11 @@ pub(super) static TRACED: std::sync::Condvar = std::sync::Condvar::new();
 /// Starts tracing for a tool and tells it so, or says why not. The reply
 /// goes while the session is held, so that the end of the trace, which the
 /// program's exit writes from another thread, cannot reach the tool first.
-pub(super) fn trace(client: &mut UnixStream) -> Result<(), String> {
+pub(super) fn trace(client: &mut Tool) -> Result<(), String> {
     let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     if session.is_some() {
         return Err("{\"error\":\"another tool traces this program\"}".into());
     }
-    let Ok(started) = Session::new(client) else { return Err("{\"error\":\"cannot trace\"}".into()) };
     // By instructions, where the system lets the program count them.
     let every = crate::recorder::INSTRUCTIONS_EVERY.load(std::sync::atomic::Ordering::Relaxed);
     if every > 0 && !crate::counters::sample_instructions(every) {
@@ -129,7 +128,7 @@ pub(super) fn trace(client: &mut UnixStream) -> Result<(), String> {
                 .into(),
         );
     }
-    *session = Some(started);
+    *session = Some(Session::new(client));
     if !crate::recorder::on() {
         crate::recorder::start();
     }
@@ -153,7 +152,7 @@ pub(super) fn send(stream: &mut impl std::io::Write, line: &str) -> std::io::Res
 pub(super) fn give_up(session: &mut Option<Session>) {
     crate::recorder::stop();
     if let Some(tracer) = session.take() {
-        let _ = tracer.stream.shutdown(std::net::Shutdown::Both);
+        tracer.stream.end();
     }
     let _ = crate::recorder::take_events();
 }
@@ -410,7 +409,7 @@ mod tests {
         if !crate::alone_in_process(PATH, |status, _, said| assert!(status.success(), "{status}: {said}")) {
             return;
         }
-        let (mut client, mut tool) = UnixStream::pair().unwrap();
+        let (mut client, mut tool) = std::os::unix::net::UnixStream::pair().unwrap();
         client.set_nonblocking(true).unwrap();
         let mut unread = 0;
         while let Ok(count) = client.write(&[b'.'; 64]) {
@@ -419,7 +418,8 @@ mod tests {
         client.set_nonblocking(false).unwrap();
         // The time it takes to see that nobody reads.
         client.set_write_timeout(Some(Duration::from_millis(10))).unwrap();
-        end_trace(&mut Some(Session::new(&client).unwrap()), "stop");
+        let client = Tool::new(client).unwrap();
+        end_trace(&mut Some(Session::new(&client)), "stop");
         // The cap of a tool that would wait for good.
         tool.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         let mut read = Vec::new();
@@ -436,13 +436,14 @@ mod tests {
         if !crate::alone_in_process(PATH, |status, _, said| assert!(status.success(), "{status}: {said}")) {
             return;
         }
-        let (client, tool) = UnixStream::pair().unwrap();
+        let (client, tool) = std::os::unix::net::UnixStream::pair().unwrap();
         // Of pushes that would wait for one that never reads.
         client.set_write_timeout(Some(Duration::from_secs(60))).unwrap();
         for _ in 0..3 * PIECE {
             crate::recorder::record(crate::recorder::Event::Pause { took: 1 });
         }
-        let mut session = Some(Session::new(&client).unwrap());
+        let client = Tool::new(client).unwrap();
+        let mut session = Some(Session::new(&client));
         push(&mut session);
         push(&mut session);
         assert!(session.as_ref().is_some_and(|tracer| tracer.waits() && tracer.has_more()));
@@ -464,8 +465,9 @@ mod tests {
         assert_eq!(events, [PIECE, PIECE, PIECE, 0, 0], "{:.300}", lines.join("\n"));
         assert!(lines[4].starts_with("{\"end\":\"stop\""), "{}", lines[4]);
         // Ten turns are.
-        let (client, _tool) = UnixStream::pair().unwrap();
-        let mut session = Some(Session::new(&client).unwrap());
+        let (client, _tool) = std::os::unix::net::UnixStream::pair().unwrap();
+        let client = Tool::new(client).unwrap();
+        let mut session = Some(Session::new(&client));
         for _ in 0..3 * PIECE {
             crate::recorder::record(crate::recorder::Event::Pause { took: 1 });
         }

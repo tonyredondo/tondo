@@ -119,6 +119,15 @@ pub(crate) fn start_again() {
     }
 }
 
+/// The program's socket, made at `path`.
+fn bound(path: &std::path::Path) -> std::io::Result<Socket<UnixListener>> {
+    let _ = std::fs::remove_file(path);
+    let listener = Socket::new(UnixListener::bind(path)?)?;
+    listener.get()?.set_nonblocking(true)?;
+    *SOCKET.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_path_buf());
+    Ok(listener)
+}
+
 /// Listens on the program's socket, from a thread of its own; or why it
 /// cannot.
 fn listen() -> Result<(), String> {
@@ -134,10 +143,7 @@ fn listen() -> Result<(), String> {
         });
     }
     let path = directory.join(std::process::id().to_string());
-    let _ = std::fs::remove_file(&path);
-    let listener =
-        UnixListener::bind(&path).map_err(|error| format!("its socket {} cannot be made ({error})", path.display()))?;
-    *SOCKET.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+    let listener = bound(&path).map_err(|error| format!("its socket {} cannot be made ({error})", path.display()))?;
     extern "C" fn remove(_: *mut u8) {
         // The tools' business, which a replay does again.
         let _outside = crate::replay::Outside::enter();
@@ -163,7 +169,11 @@ fn listen() -> Result<(), String> {
 /// holds.
 const SERVING_STACK: usize = 1024 * 1024;
 
-/// At a library's end: the thread that answers the tools, woken, ends.
+/// How often the thread that answers the tools looks at what nothing tells it.
+const PACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// At a library's end: the thread that answers the tools, woken, ends. With no socket at
+/// the path it sees the end by itself.
 pub(crate) fn stop() {
     if let Some(path) = socket() {
         let _ = std::os::unix::net::UnixStream::connect(path);
@@ -181,9 +191,7 @@ pub(crate) fn sockets() -> PathBuf {
 /// listens for the tools at a socket of its own.
 pub(crate) fn listen_again() -> bool {
     let path = directory().join(std::process::id().to_string());
-    let _ = std::fs::remove_file(&path);
-    let Ok(listener) = UnixListener::bind(&path) else { return false };
-    *SOCKET.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
+    let Ok(listener) = bound(&path) else { return false };
     none_written();
     // It lives for its debugger: nothing else would ever end it.
     let _ = crate::tasks::try_spawn_thread(Some(128 * 1024), move || {
@@ -196,13 +204,26 @@ pub(crate) fn listen_again() -> bool {
     crate::tasks::try_spawn_thread(Some(SERVING_STACK), move || serve(listener)).is_ok()
 }
 
-pub(super) fn serve(listener: UnixListener) {
+pub(super) fn serve(listener: Socket<UnixListener>) {
     serve_here();
-    let _ = listener.set_nonblocking(true);
-    let mut clients: Vec<(UnixStream, Vec<u8>)> = Vec::new();
+    let mut listener = Some(listener);
+    let mut clients: Vec<(Tool, Vec<u8>)> = Vec::new();
     // Until it waits for a request, no copy of the program is taken.
     let mut working = crate::debugger::Working::enter();
     loop {
+        // The program closed it, which is seen as a tool comes, whose connection ends: the
+        // next one finds another at the same path. One that cannot be made is missed by
+        // the tools alone, and none is polled at a number below zero.
+        if listener.as_ref().is_none_or(|listener| listener.get().is_err()) {
+            listener = socket().and_then(|path| bound(&path).ok());
+        }
+        let listens = listener.as_ref().map_or(-1, |listener| listener.as_raw_fd());
+        // Nothing says that a listener can be made again, nor wakes this for a library's
+        // end where its path is gone (`stop`), so there it looks again at a pace. On macOS
+        // too, where a number that is closed leaves the poll without waking it, and no tool
+        // finds the socket any more.
+        let looks = listener.is_none() || crate::library() || cfg!(target_os = "macos");
+        let rests = if looks { PACE.as_millis() as i32 } else { -1 };
         // While a tool traces, what was recorded goes to it ten times a second, and
         // the rest of a piece, or of what was taken, as soon as it has room for it.
         let turn = TURN.as_millis() as i32;
@@ -210,25 +231,28 @@ pub(super) fn serve(listener: UnixListener) {
             Some(tracer) if tracer.waits() => (Some(tracer.fd), turn),
             Some(tracer) if tracer.has_more() => (None, 0),
             Some(_) => (None, turn),
-            None => (None, -1),
+            None => (None, rests),
         };
-        let descriptors = std::iter::once(listener.as_raw_fd()).chain(clients.iter().map(|(c, _)| c.as_raw_fd()));
+        let descriptors = std::iter::once(listens).chain(clients.iter().map(|(c, _)| c.as_raw_fd()));
         let events = |fd| if writes == Some(fd) { libc::POLLIN | libc::POLLOUT } else { libc::POLLIN };
         let mut polled: Vec<libc::pollfd> =
             descriptors.map(|fd| libc::pollfd { fd, events: events(fd), revents: 0 }).collect();
         drop(working);
         let ready = unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, timeout) };
         working = crate::debugger::Working::enter();
-        if ready < 0 {
-            continue;
-        }
-        // A library's end, which connects to wake it.
+        // A library's end, which connects to wake it. First, as signals may interrupt each
+        // wait before its time.
         if crate::tasks::stopping() {
             return;
         }
+        if ready < 0 {
+            continue;
+        }
         let mut ready = polled[1..].iter().map(|p| p.revents & !libc::POLLOUT != 0);
         clients.retain_mut(|(client, pending)| {
-            let kept = !ready.next().unwrap_or(false) || answer(client, pending);
+            // One whose number the program closed goes before another tool has it.
+            let ready = ready.next().unwrap_or(false);
+            let kept = client.is_there() && (!ready || answer(client, pending));
             if !kept {
                 let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
                 if session.as_ref().is_some_and(|s| s.fd == client.as_raw_fd()) {
@@ -239,17 +263,19 @@ pub(super) fn serve(listener: UnixListener) {
                 }
                 // First, as to take a logpoint out may wait for a task.
                 crate::live::let_go(client.as_raw_fd());
-                crate::logpoints::tool_gone(client.as_raw_fd());
+                crate::logpoints::tool_gone(client);
             }
             kept
         });
         crate::recorder::sample_new_threads();
         push(&mut SESSION.lock().unwrap_or_else(|e| e.into_inner()));
-        if polled[0].revents != 0 {
+        if let Some(Ok(listener)) = listener.as_ref().map(Socket::get)
+            && polled[0].revents != 0
+        {
             while let Ok((client, _)) = listener.accept() {
                 let _ = client.set_nonblocking(false);
                 let _ = client.set_write_timeout(Some(std::time::Duration::from_secs(1)));
-                clients.push((client, Vec::new()));
+                clients.extend(Tool::new(client).ok().map(|tool| (tool, Vec::new())));
             }
         }
     }
@@ -265,7 +291,7 @@ const LONGEST: usize = 1 << 20;
 /// It runs on a thread with no task: what it shows and changes runs the
 /// program's code, as a value's `Display`, which with no task to switch
 /// stays on this thread, as the thread-local check takes it to (`ALLOWED`).
-pub(super) fn answer(client: &mut UnixStream, pending: &mut Vec<u8>) -> bool {
+pub(super) fn answer(client: &mut Tool, pending: &mut Vec<u8>) -> bool {
     assert!(crate::tasks::current().is_null(), "the thread that serves the tools runs a task");
     let mut buffer = [0; 1024];
     let count = match client.read(&mut buffer) {

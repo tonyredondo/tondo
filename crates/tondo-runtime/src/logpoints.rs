@@ -5,8 +5,8 @@
 //! every register, so what the frame holds reads as at a fault, and a copy
 //! of the process shows the values, as in a dump.
 
+use super::diagnostics::Tool;
 use std::io::Write;
-use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
 
 /// A logpoint set: the sites of its line, what they held, how many times it
@@ -15,7 +15,7 @@ struct Logpoint {
     id: u64,
     sites: Vec<Site>,
     left: u64,
-    client: UnixStream,
+    client: Tool,
     /// What must hold for a time to count.
     condition: Option<String>,
     /// Where each time leaves a dump of the program, as it was there.
@@ -104,7 +104,7 @@ struct Holding {
     task: u64,
     fp: usize,
     code: Vec<usize>,
-    tool: Option<(u64, u64)>,
+    tool: Option<Tool>,
 }
 
 static HOLDING: Mutex<Option<Holding>> = Mutex::new(None);
@@ -120,7 +120,7 @@ const NOBODY_STANDS: &str = "no task stands at this breakpoint";
 /// any of the program's, which goes into its calls. What this writes it writes
 /// when asked: the code as compiled stays as it is. A step refused leaves the
 /// task held as it was, for another step or `go`.
-pub(crate) fn step(rest: &str, client: &UnixStream) -> String {
+pub(crate) fn step(rest: &str, client: &Tool) -> String {
     use super::diagnostics::quoted;
     let error = |message: &str| format!("{{\"error\":{}}}", quoted(message));
     let mut words = rest.split_whitespace();
@@ -128,7 +128,7 @@ pub(crate) fn step(rest: &str, client: &UnixStream) -> String {
     let stands = |held: &Holding| Some(held.id) == id;
     let held = HOLDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|held| stands(held)).cloned();
     let Some(held) = held else { return error(NOBODY_STANDS) };
-    let Ok(client) = client.try_clone() else { return error("the tool went away") };
+    let client = client.clone();
     // The functions of the code it is in, by where each starts.
     let sites = super::debugger::latent_sites();
     let mut starts: Vec<usize> = sites.iter().map(|site| site.start).collect();
@@ -261,7 +261,7 @@ fn ran_on(what: &str) -> String {
 
 /// `logpoint <max> <file:line>[\t<condition>[\t<dump>[\t<seconds>[\t<request>[\t<hits>]]]]]`: tells
 /// the tool its number and how many places the line has, or gives why not.
-pub(crate) fn set(request: &str, client: &UnixStream) -> String {
+pub(crate) fn set(request: &str, client: &Tool) -> String {
     use super::diagnostics::quoted;
     let error = |message: &str| format!("{{\"error\":{}}}", quoted(message));
     let mut fields = request.split('\t');
@@ -334,9 +334,7 @@ pub(crate) fn set(request: &str, client: &UnixStream) -> String {
             })
         })
         .collect();
-    let (Ok(mut client), Ok(kept)) = (client.try_clone(), client.try_clone()) else {
-        return error("the tool went away");
-    };
+    let mut client = client.clone();
     let writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     if super::tasks::stopping() {
         return error(ENDING);
@@ -369,7 +367,7 @@ pub(crate) fn set(request: &str, client: &UnixStream) -> String {
         id,
         sites,
         left: max,
-        client: kept,
+        client: client.clone(),
         condition,
         dump,
         stop,
@@ -399,7 +397,7 @@ fn send_when_waited(id: u64) {
         if super::tasks::stopping() {
             return;
         }
-        let (expired, client, wait) = {
+        let (expired, mut client, wait) = {
             let mut set = lock();
             let Some(logpoint) = set.iter_mut().find(|logpoint| logpoint.id == id) else { return };
             let now = std::time::Instant::now();
@@ -407,12 +405,10 @@ fn send_when_waited(id: u64) {
                 std::mem::take(&mut logpoint.pending).into_iter().partition(|pending| pending.until <= now);
             logpoint.pending = kept;
             let wait = logpoint.pending.iter().map(|pending| pending.until - now).min();
-            (expired, logpoint.client.try_clone().ok(), wait)
+            (expired, logpoint.client.clone(), wait)
         };
-        if let Some(mut client) = client {
-            for pending in expired {
-                send_waited(id, &mut client, pending, None);
-            }
+        for pending in expired {
+            send_waited(id, &mut client, pending, None);
         }
         let waiters = WAITERS.lock().unwrap_or_else(|e| e.into_inner());
         let unchanged = |count: &mut u64| *count == seen;
@@ -426,7 +422,7 @@ fn send_when_waited(id: u64) {
 /// Sends a hit that waited: what its site knew, with what the next site of
 /// its block knew besides, as the line left it, of the bindings the code
 /// between did not give values.
-fn send_waited(id: u64, client: &mut UnixStream, pending: Pending, later: Option<(&Follow, Vec<String>)>) {
+fn send_waited(id: u64, client: &mut Tool, pending: Pending, later: Option<(&Follow, Vec<String>)>) {
     use super::diagnostics::quoted;
     let mut values = pending.values;
     if let Some((follow, later)) = later {
@@ -654,30 +650,19 @@ fn take_out() {
 }
 
 /// Ends the logpoints of a tool that went away.
-pub(crate) fn tool_gone(client: i32) {
-    use std::os::fd::AsRawFd;
-    let same = |logpoint: &Logpoint| {
-        let (mine, other) = (fd_identity(logpoint.client.as_raw_fd()), fd_identity(client));
-        mine.is_some() && mine == other
-    };
-    let ids: Vec<u64> = lock().iter().filter(|logpoint| same(logpoint)).map(|logpoint| logpoint.id).collect();
+pub(crate) fn tool_gone(client: &Tool) {
+    let ids: Vec<u64> =
+        lock().iter().filter(|logpoint| logpoint.client.is(client)).map(|logpoint| logpoint.id).collect();
     // A task it holds goes on with it, even at a logpoint that ended with
     // its last time, which the list no longer has.
-    let gone = fd_identity(client);
     let holding = HOLDING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .filter(|h| gone.is_some() && h.tool == gone)
+        .filter(|h| h.tool.as_ref().is_some_and(|tool| tool.is(client)))
         .map(|h| h.id);
     ids.iter().chain(&holding).for_each(|id| drop(go(&id.to_string())));
     forget(&ids);
-}
-
-/// What a descriptor is open on, which its copies share.
-fn fd_identity(fd: i32) -> Option<(u64, u64)> {
-    let mut status: libc::stat = unsafe { std::mem::zeroed() };
-    (unsafe { libc::fstat(fd, &mut status) } == 0).then_some((status.st_dev as u64, status.st_ino as u64))
 }
 
 /// A site was reached: `saved` holds the registers as the trampoline left
@@ -692,7 +677,7 @@ extern "C" fn hit(saved: *const usize) {
         set.iter_mut().find_map(|logpoint| {
             let follow = logpoint.follows.iter().find(|follow| follow.next + follow.length == address)?.clone();
             let at = logpoint.pending.iter().position(|p| p.task == task && p.fp == fp && p.main == follow.main)?;
-            let client = logpoint.client.try_clone().ok()?;
+            let client = logpoint.client.clone();
             Some((logpoint.id, client, follow, logpoint.pending.remove(at)))
         })
     };
@@ -715,7 +700,7 @@ extern "C" fn hit(saved: *const usize) {
             if logpoint.left == 0 {
                 return None;
             }
-            let client = logpoint.client.try_clone().ok()?;
+            let client = logpoint.client.clone();
             // A step is of its task, out of what it left.
             if logpoint.step.is_some_and(|(_, task, frame)| task != super::tasks::current_id() || fp < frame) {
                 return None;
@@ -802,7 +787,7 @@ extern "C" fn hit(saved: *const usize) {
     // time ended.
     if let Some(seconds) = stop {
         let code = std::iter::once(site).chain(super::trace::own(fp, bounds)).collect();
-        let tool = fd_identity(std::os::fd::AsRawFd::as_raw_fd(&client));
+        let tool = Some(client.clone());
         let holding = Holding { id: shown, seconds, task, fp, code, tool };
         *HOLDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(holding);
     }
@@ -1058,7 +1043,8 @@ pub unsafe extern "C" fn tondo_rt_site() {
 #[test]
 fn a_refused_step_leaves_the_task_held() {
     let _one = super::tasks::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-    let (client, _tool) = UnixStream::pair().unwrap();
+    let (client, _tool) = std::os::unix::net::UnixStream::pair().unwrap();
+    let client = Tool::new(client).unwrap();
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let holding = Holding { id, seconds: 1, task: 1, fp: 0, code: Vec::new(), tool: None };
     *HOLDING.lock().unwrap() = Some(holding);
@@ -1098,13 +1084,14 @@ mod tests {
         let code = unsafe { libc::mmap(std::ptr::null_mut(), page, protection, flags, -1, 0) };
         assert_ne!(code, libc::MAP_FAILED);
         let read = || unsafe { *(code as *const [u8; 4]) };
+        let tool = || Tool::new(std::os::unix::net::UnixStream::pair().unwrap().0).unwrap();
         let set = |id: u64| {
             unsafe { *(code as *mut [u8; 4]) = *b"call" };
             lock().push(Logpoint {
                 id,
                 sites: vec![Site { address: code as usize, length: 4, original: b"code".to_vec() }],
                 left: 3,
-                client: UnixStream::pair().unwrap().0,
+                client: tool(),
                 condition: None,
                 dump: None,
                 stop: None,
@@ -1172,7 +1159,7 @@ mod tests {
         assert_eq!((listed(1003), read()), (None, *b"code"));
         let holding = Holding { id: 1004, seconds: 1, task: 1, fp: 0, code: Vec::new(), tool: None };
         *HOLDING.lock().unwrap() = Some(holding);
-        let refused = step("1004 next", &UnixStream::pair().unwrap().0);
+        let refused = step("1004 next", &tool());
         assert!(refused.contains(ENDING), "{refused}");
         assert!(lock().is_empty(), "a step set as the library ends");
         crate::tasks::say_stopping(false);

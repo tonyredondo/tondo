@@ -10234,6 +10234,123 @@ fn main(): !time.TimedOut {
     }
 }
 
+/// A program that closes every number, as a daemon does, and opens files of its own keeps
+/// them whole and open, whatever the tool that was there had asked; and the tools reach it
+/// again.
+#[test]
+fn a_tool_takes_no_file_of_the_program() {
+    use std::io::{BufRead, Read, Write};
+    use std::os::unix::net::UnixStream;
+    const CODE: &str = r#"#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int own[30];
+
+void opens(void) {
+    for (int each = 3; each < 256; each++) close(each);
+    for (int which = 0; which < 30; which++) {
+        char name[16];
+        snprintf(name, sizeof name, "own-%d", which);
+        own[which] = open(name, O_CREAT | O_TRUNC | O_RDWR | O_APPEND, 0600);
+        write(own[which], "log line\n", 9);
+    }
+}
+
+// The test's leave to go on. Read here, as a wait of the runtime's for the input starts
+// what waits on numbers of its own, which are closed too.
+void goes_on(void) {
+    char line;
+    while (read(0, &line, 1) == 1 && line != '\n') {}
+}
+
+int lost(void) {
+    int count = 0;
+    for (int which = 0; which < 30; which++) {
+        char name[16];
+        struct stat here, named;
+        snprintf(name, sizeof name, "own-%d", which);
+        count += fstat(own[which], &here) || stat(name, &named) || here.st_ino != named.st_ino;
+    }
+    return count;
+}
+"#;
+    const PROGRAM: &str = r#"import std.console
+import std.io
+
+extern fn opens()
+extern fn goes_on()
+extern fn lost(): Int32
+
+fn main(): !io.IoError {
+    console.println("here")
+    console.flush()?
+    unsafe { goes_on() }
+    unsafe { opens() }
+    console.println("closed")
+    console.flush()?
+    unsafe { goes_on() }
+    console.println("{unsafe { lost() }} lost")
+}
+"#;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let Some(dir) = built_with_c("tools-closed-numbers", CODE, PROGRAM, &["--debug"]) else { return };
+    // The path of a socket may not be long.
+    let sockets = std::env::temp_dir().join(format!("tondo-nums-{}", std::process::id()));
+    std::fs::create_dir_all(&sockets).unwrap();
+    // No build is waited for, so a hang is told soon.
+    const CAP: std::time::Duration = std::time::Duration::from_secs(60);
+    let asks = |mut tool: &UnixStream, line: &str| {
+        // Refused on macOS of a connection that has ended.
+        tool.set_read_timeout(Some(CAP)).ok()?;
+        let mut answer = String::new();
+        writeln!(tool, "{line}").ok()?;
+        std::io::BufReader::new(tool).read_line(&mut answer).ok()?;
+        (!answer.is_empty()).then_some(answer)
+    };
+    for first in ["info", "trace", "debug"] {
+        let mut app = common::command(dir.join("app"));
+        app.env("TONDO_DIAGNOSTICS", "1").env("TMPDIR", &sockets).current_dir(&dir);
+        let mut app = app.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut says = std::io::BufReader::new(app.stdout.take().unwrap()).lines().map(Result::unwrap);
+        let mut input = app.stdin.take().unwrap();
+        assert_eq!(says.next().as_deref(), Some("here"));
+        let mut found = std::fs::read_dir(&sockets).unwrap().map(|entry| entry.unwrap().path());
+        let socket = found.next().unwrap().join(app.id().to_string());
+        let tool = UnixStream::connect(&socket).unwrap();
+        assert!(asks(&tool, first).is_some_and(|answer| !answer.contains("error")), "{first}");
+        writeln!(input).unwrap();
+        assert_eq!(says.next().as_deref(), Some("closed"), "{first}");
+        // It hears that the program closed its connection, once it asks.
+        let _ = asks(&tool, "info");
+        // The first that comes afterwards may find the socket that was closed.
+        let since = std::time::Instant::now();
+        until("a tool reaches the program again", || {
+            if let Some(status) = app.try_wait().unwrap() {
+                let mut said = String::new();
+                app.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+                panic!("{first}: the program ended, {status}: {said}");
+            }
+            let tool = UnixStream::connect(&socket);
+            let answer = tool.as_ref().ok().and_then(|tool| asks(tool, "info"));
+            assert!(answer.is_some() || since.elapsed() < CAP, "{first}: no tool reaches the program again: {tool:?}");
+            answer
+        });
+        writeln!(input).unwrap();
+        assert_eq!(says.next().as_deref(), Some("0 lost"), "{first}");
+        let ended = common::ended(app, first);
+        assert_eq!((ended.status.code(), &*ended.stderr), (Some(0), &b""[..]), "{first}");
+        for which in 0..30 {
+            let text = std::fs::read(dir.join(format!("own-{which}"))).unwrap();
+            assert_eq!(String::from_utf8_lossy(&text), "log line\n", "{first}: own-{which}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&sockets);
+}
+
 /// A process that a `fork` made and that goes on without an `exec` has the handlers and no
 /// thread that hears: a signal that comes to it ends neither it nor the program.
 #[test]

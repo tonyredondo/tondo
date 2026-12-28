@@ -366,7 +366,7 @@ pub(super) static STATE: Mutex<State> = Mutex::new(State {
 pub(super) static RESUMED: Condvar = Condvar::new();
 /// The tool that debugs the program, which hears when it stops, and the
 /// descriptor of its connection to the diagnostics thread.
-pub(super) static CLIENT: Mutex<Option<UnixStream>> = Mutex::new(None);
+pub(super) static CLIENT: Mutex<Option<crate::diagnostics::Tool>> = Mutex::new(None);
 pub(super) static CLIENT_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 /// The program started under `tondo debug`, which it waits for before
 /// `main`; and it has not reached `main` yet.

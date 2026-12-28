@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::fmt::Write as _;
 use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -18,9 +18,12 @@ use std::time::Instant;
 
 mod dumps;
 mod serving;
+mod sockets;
 mod tracing;
 pub(crate) use dumps::*;
 pub(crate) use serving::*;
+use sockets::Socket;
+pub(crate) use sockets::Tool;
 use tracing::*;
 pub(crate) use tracing::{program_base, untraced};
 
