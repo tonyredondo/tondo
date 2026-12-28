@@ -403,8 +403,26 @@ fn a_watcher_ended_ends_its_program() {
     let mut server = Running::start(&dir, &["run", "server.to", "--watch"]);
     assert_eq!(server.answer("a"), "v1 a 1");
     let tondo = server.child.id();
-    let children = std::fs::read_to_string(format!("/proc/{tondo}/task/{tondo}/children")).unwrap();
-    let program: i32 = children.split_whitespace().next().expect("the program").parse().unwrap();
+    // A child is listed under the thread that started it, which is to be the
+    // one that a signal comes to: on another, it could cross with the start.
+    let of = |thread: &str, file: &str| std::fs::read_to_string(format!("/proc/{tondo}/task/{thread}/{file}"));
+    let (thread, program) = std::fs::read_dir(format!("/proc/{tondo}/task"))
+        .unwrap()
+        .map(|thread| thread.unwrap().file_name().into_string().unwrap())
+        .find_map(|thread| {
+            let children = of(&thread, "children").ok()?;
+            let program = children.split_whitespace().next()?.parse::<i32>().unwrap();
+            Some((thread, program))
+        })
+        .expect("the program");
+    let takes = |thread: &str| {
+        let status = of(thread, "status").unwrap();
+        let blocked = status.lines().find_map(|line| line.strip_prefix("SigBlk:")).unwrap().trim();
+        u64::from_str_radix(blocked, 16).unwrap() & 1 << (libc::SIGTERM - 1) == 0
+    };
+    assert!(takes(&thread), "the thread that started the program takes no SIGTERM");
+    let first = tondo.to_string();
+    assert!(first == thread || !takes(&first), "the first thread takes a SIGTERM, and did not start the program");
     unsafe { libc::kill(tondo as i32, libc::SIGTERM) };
     let status = server.child.wait().unwrap();
     assert_eq!(status.code(), Some(128 + libc::SIGTERM), "{status}");

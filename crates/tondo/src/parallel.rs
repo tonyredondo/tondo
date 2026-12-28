@@ -18,20 +18,37 @@ static DEEP: AtomicBool = AtomicBool::new(false);
 
 /// Runs the whole of a program on a thread with that stack; or on this one
 /// where the system gives none, or a limit on a process's addresses, as
-/// `ulimit -v`, leaves too few for one in each worker.
+/// `ulimit -v`, leaves too few for one in each worker. That thread takes the
+/// signals too, as this one would: what starts a program and what a signal ends
+/// are told apart by being on one thread (`debug::starting`).
 pub fn deep(f: fn() -> std::process::ExitCode) -> std::process::ExitCode {
     let mut addresses = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     if unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut addresses) } != 0 || addresses.rlim_cur != libc::RLIM_INFINITY {
         return f();
     }
+    let masks = |set: &libc::sigset_t| unsafe {
+        let mut before: libc::sigset_t = std::mem::zeroed();
+        libc::pthread_sigmask(libc::SIG_SETMASK, set, &mut before);
+        before
+    };
+    // Before the thread begins, which takes on the mask of this one.
+    let before = masks(&unsafe {
+        let mut every: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut every);
+        every
+    });
     let begun = move || {
+        masks(&before);
         DEEP.store(true, Ordering::Relaxed);
         f()
     };
     match std::thread::Builder::new().name("main".into()).stack_size(STACK).spawn(begun) {
         // Its panic has said so; this is the status that one of `main` gives.
         Ok(thread) => thread.join().unwrap_or(std::process::ExitCode::from(101)),
-        Err(_) => f(),
+        Err(_) => {
+            masks(&before);
+            f()
+        }
     }
 }
 
