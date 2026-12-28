@@ -392,14 +392,29 @@ fn to_remove(said: &str) -> Option<Going> {
 /// the next to go on from there. Where that cannot be written, as on a disk with no
 /// room, it deletes all the same.
 fn tidy(cache: &Path, now: std::time::SystemTime, limit: u64, stop: &dyn Fn() -> bool) -> Option<()> {
-    use std::os::unix::fs::FileExt;
     let file = tidied_file(cache, true);
     // On a file system with no locks two may do it at once: each build goes once.
-    if file.as_ref().is_some_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
-        || tidied(cache, now, limit)
-    {
+    if file.as_ref().is_some_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))) {
         return None;
     }
+    let done = if tidied(cache, now, limit) { None } else { tidy_locked(cache, file.as_ref(), now, limit, stop) };
+    // Not only closed: a child that this process starts meanwhile has a copy of it, and
+    // the lock with it, until it runs its program.
+    if let Some(file) = file {
+        let _ = file.unlock();
+    }
+    done
+}
+
+/// `tidy`, with the file of the cache, where it has one, locked.
+fn tidy_locked(
+    cache: &Path,
+    file: Option<&std::fs::File>,
+    now: std::time::SystemTime,
+    limit: u64,
+    stop: &dyn Fn() -> bool,
+) -> Option<()> {
+    use std::os::unix::fs::FileExt;
     // What another left there, or still deletes.
     for (_, left) in directories(&cache.join(GONE)).filter(|(name, _)| named(&[GONE, name], true) == Named::Entry) {
         if stop() {
@@ -407,17 +422,17 @@ fn tidy(cache: &Path, now: std::time::SystemTime, limit: u64, stop: &dyn Fn() ->
         }
         let _ = std::fs::remove_dir_all(left);
     }
-    let said = file.as_ref().and_then(|file| said_of_late(file, now));
+    let said = file.and_then(|file| said_of_late(file, now));
     let mut going = match said.as_deref().and_then(to_remove).filter(|going| going.limit == limit) {
         Some(going) => going,
         None => {
-            let entries = look(cache, file.as_ref(), said, now, stop)?;
+            let entries = look(cache, file, said, now, stop)?;
             let since = kept_since(&entries, limit);
             let names = entries.iter().filter(|(used, _, name)| goes(name, *used, now, since));
             let names: String = names.map(|(_, _, name)| format!("{name}\n")).collect();
             let nanos = since.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
             let head = format!("{limit} {nanos}\n");
-            if let Some(file) = &file {
+            if let Some(file) = file {
                 // Whole or nothing: without its first line, written last, it says
                 // nothing.
                 let written = file.set_len(0).and_then(|()| file.write_all_at(names.as_bytes(), head.len() as u64));
@@ -450,7 +465,7 @@ fn tidy(cache: &Path, now: std::time::SystemTime, limit: u64, stop: &dyn Fn() ->
             let _ = std::fs::remove_dir(cache.join(kind).join(program));
         }
         let left = (going.head.len() + going.names.len()) as u64;
-        if let Some(file) = file.as_ref().filter(|file| written(file) > left) {
+        if let Some(file) = file.filter(|file| written(file) > left) {
             let _ = file.set_len(left);
         }
     }
@@ -5627,6 +5642,38 @@ mod tests {
         drop(held);
         std::fs::remove_dir_all(&cache).unwrap();
         std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// A child that this process starts as it tidies has a copy of the lock until it runs
+    /// its program: the next look does not wait for that.
+    #[test]
+    fn a_child_keeps_no_lock_of_a_tidying() {
+        let now = SystemTime::now();
+        let cache = cache_of("forked", now, &[(&build("run", 1, 1), 9)]);
+        let child = std::cell::Cell::new(None);
+        // Asked with the lock taken. The child only waits, as another thread may have held
+        // anything else as it began; and not for ever, should nobody end it.
+        let starts = || {
+            if child.get().is_none() {
+                match unsafe { libc::fork() } {
+                    0 => unsafe {
+                        libc::alarm(600);
+                        libc::pause();
+                        libc::_exit(0)
+                    },
+                    pid => child.set(Some(pid)),
+                }
+            }
+            false
+        };
+        let looks = [super::tidy(&cache, now, NO_LIMIT, &starts), super::tidy(&cache, now, 0, &|| false)];
+        let child = child.get().filter(|&pid| pid > 0).expect("a child");
+        unsafe {
+            libc::kill(child, libc::SIGKILL);
+            libc::waitpid(child, std::ptr::null_mut(), 0);
+        }
+        assert_eq!(looks, [Some(()); 2]);
+        std::fs::remove_dir_all(&cache).unwrap();
     }
 
     /// Threads that write the same file at once, as two analyses extracting
