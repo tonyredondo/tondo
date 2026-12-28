@@ -270,6 +270,14 @@ fn optional(ty: &ast::TypeExpr) -> Option<&ast::TypeExpr> {
     }
 }
 
+/// Whether `value` is an integer written as a number, and no constant.
+fn whole(value: &ast::Expr) -> bool {
+    match &value.kind {
+        ast::ExprKind::Unary(ast::UnaryOp::Neg, inner) => whole(inner),
+        kind => matches!(kind, ast::ExprKind::Int { .. }),
+    }
+}
+
 /// The name of a type that is one alone, as `Array` of `Array[Int]`.
 fn single(ty: &ast::TypeExpr) -> Option<&str> {
     match &ty.kind {
@@ -1270,12 +1278,12 @@ impl Generator<'_> {
                         format!("__rules.length({path}, {value}.length(), {min}, {max}, {unit:?})")
                     }
                     "Min" | "Max" if integer || float || !(text || counted || inner == "Bool") => {
-                        let Some(bound) = argument("value", 0).map(source) else { continue };
-                        let fractional = bound.contains(['.', 'e', 'E']);
-                        if integer && fractional {
+                        let Some(argument) = argument("value", 0) else { continue };
+                        let bound = source(argument);
+                        if integer && bound.contains(['.', 'e', 'E']) {
                             continue;
                         }
-                        let bound = if float && !fractional { format!("{bound}.0") } else { bound };
+                        let bound = if float && whole(&argument.value) { format!("{bound}.0") } else { bound };
                         let which = if name.name == "Min" { "atLeast" } else { "atMost" };
                         format!("__rules.{which}({path}, {value}, {bound})")
                     }

@@ -1,0 +1,39 @@
+// The bound of a `Float` may be a constant, for
+// `json.decode` as for `validate.check`.
+
+import std.console
+import std.json
+import std.validate
+
+const Most: Float = 2.5
+
+pub type Dose = {
+    @validate.Min(-1)
+    @validate.Max(Most)
+    grams: Float
+    @validate.Max(value: Most)
+    extra: Float?
+}
+
+fn main() {
+    for text in [
+        r"""{"grams": 2.5, "extra": 2.5}""",
+        r"""{"grams": 2.6, "extra": 2.6}""",
+        r"""{"grams": -1.5}""",
+    ] {
+        let read: Dose ! json.JsonError = json.decode(text)
+        match read {
+            ok(_) => console.println("read")
+            err(error) => console.println("{error.violations}")
+        }
+    }
+    match validate.check(Dose { grams: 2.6, extra: none }) {
+        ok(_) => console.println("valid")
+        err(invalid) => console.println("{invalid}")
+    }
+}
+
+// expect-stdout: read
+// expect-stdout: [grams: must be at most 2.5, extra: must be at most 2.5]
+// expect-stdout: [grams: must be at least -1.0]
+// expect-stdout: grams: must be at most 2.5
