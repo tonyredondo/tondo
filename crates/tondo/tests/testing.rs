@@ -1252,6 +1252,411 @@ test aWaitInTheCleanupOfAPanic {
     assert!(stdout.contains("1 passed; 0 failed; 12 skipped"), "{stdout}");
 }
 
+/// A skip counts once the cleanups after it are over (testing 7.4). Where the process
+/// ends before, by itself, by a deadlock or by an overflow of the stack, the test fails as
+/// it does with no skip; and with it the panic of a job that the
+/// `recover` it skipped in holds, which no task of the program is left to tell.
+#[test]
+fn a_skip_whose_cleanups_do_not_end_is_none() {
+    let tests = "\
+import std.process
+import std.testing
+import std.time
+
+fn exits() {
+    process.exit(0)
+}
+
+fn waitsForEver() {
+    let (_keep, end) = channel[Bool](1)
+    _ = end.receive()
+}
+
+fn deep(n: Int): Int {
+    if n < 0 {
+        return 0
+    }
+    deep(n + 1) + 1
+}
+
+fn overflows() {
+    _ = deep(0)
+}
+
+fn fails(text: String): Int {
+    panic(text)
+}
+
+fn holdsAndSkips(text: String) {
+    _ =
+        recover {
+            let _job = spawn fails(text)
+            // Neither this nor what follows waits or calls, which would take
+            // the panic: the job has this long to end.
+            var turns = 0
+            for n in 0..60_000_000 {
+                turns = (turns + n) % 1_000_003
+            }
+            if turns >= 0 {
+                testing.skip(\"later\")
+            }
+        }
+}
+
+test exit {
+    defer exits()
+    testing.skip(\"later\")
+}
+
+test deadlock {
+    defer waitsForEver()
+    testing.skip(\"later\")
+}
+
+test overflow {
+    defer overflows()
+    testing.skip(\"later\")
+}
+
+test heldAtAnExit {
+    defer exits()
+    holdsAndSkips(\"held at an exit\")
+}
+
+test heldAtADeadlock {
+    defer waitsForEver()
+    holdsAndSkips(\"held at a deadlock\")
+}
+
+test heldAtAnOverflow {
+    defer overflows()
+    holdsAndSkips(\"held at an overflow\")
+}
+";
+    let dir = project("skip-and-forced-end", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("0 passed; 6 failed; 0 skipped"), "{stdout}");
+    for name in ["exit", "deadlock", "overflow"] {
+        let line = format!("app::unit::app::{name} ... CRASHED");
+        assert!(stdout.contains(&line), "missing {line:?} in {stdout}");
+    }
+    let skipped = stdout.matches("\nthe test had skipped, and its cleanups were not over\n").count();
+    assert_eq!(skipped, 3, "one of each that no panic fails, in {stdout}");
+    for text in ["held at an exit", "held at a deadlock", "held at an overflow"] {
+        let told = stdout.matches(&format!("panic[P0008]: explicit-panic: {text}\n")).count();
+        assert_eq!(told, 1, "of {text:?}, in {stdout}");
+    }
+}
+
+/// So does one that the runner's limit ends as it cleans up, which has no way to tell
+/// anything: the panic that its `recover` holds is what it failed with.
+#[test]
+fn a_skip_whose_cleanups_the_limit_ends_is_none() {
+    let tests = "\
+import std.testing
+import std.time
+
+fn sleeps() {
+    _ = within time.hours(2) { time.sleep(time.hours(1)) }
+}
+
+fn fails(): Int {
+    panic(\"held at the limit\")
+}
+
+test alone {
+    defer sleeps()
+    testing.skip(\"later\")
+}
+
+test held {
+    defer sleeps()
+    _ =
+        recover {
+            let _job = spawn fails()
+            // Neither this nor what follows waits or calls, which would take
+            // the panic: the job has this long to end.
+            var turns = 0
+            for n in 0..60_000_000 {
+                turns = (turns + n) % 1_000_003
+            }
+            if turns >= 0 {
+                testing.skip(\"later\")
+            }
+        }
+}
+";
+    let dir = project("skip-and-limit", tests);
+    // Time is what is under test: the limit, which leaves a slow machine the time to
+    // skip first. In one order, as each other one would run into it too.
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--timeout", "30", "--schedules", "1", "--jobs", "2"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    for part in [
+        "app::unit::app::alone ... TIMEOUT",
+        "\nthe test had skipped, and its cleanups were not over\n",
+        "app::unit::app::held ... FAILED",
+        "0 passed; 2 failed; 0 skipped",
+    ] {
+        assert!(stdout.contains(part), "missing {part:?} in {stdout}");
+    }
+    let told = stdout.matches("panic[P0008]: explicit-panic: held at the limit\n").count();
+    assert_eq!(told, 1, "{stdout}");
+}
+
+/// Nor is a panic lost that the task of a suite holds, which skipped and still cleans
+/// up, where another test of the suite starts meanwhile.
+#[test]
+fn a_panic_that_a_suite_holds_outlives_its_tests() {
+    let tests = "\
+import std.sync
+import std.testing
+
+fn fails(): Int {
+    panic(\"held by a suite\")
+}
+
+fn holds(skipped: sync.Barrier, end: sync.Barrier) {
+    defer {
+        _ = skipped.wait()
+        _ = end.wait()
+    }
+    _ =
+        recover {
+            let _job = spawn fails()
+            // Neither this nor what follows waits or calls, which would take
+            // the panic: the job has this long to end.
+            var turns = 0
+            for n in 0..60_000_000 {
+                turns = (turns + n) % 1_000_003
+            }
+            if turns >= 0 {
+                testing.skip(\"later\")
+            }
+        }
+}
+
+suite whole {
+    let skipped = sync.Barrier(2)
+    let end = sync.Barrier(2)
+    let _holds = spawn holds(skipped, end)
+    _ = skipped.wait()
+
+    test first {}
+
+    test second {
+        _ = end.wait()
+    }
+}
+";
+    let dir = project("skip-and-suite-holds", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    let told = stdout.matches("panic[P0008]: explicit-panic: held by a suite\n").count();
+    assert_eq!(told, 1, "{stdout}");
+}
+
+/// The panic of a job of a suite, which ended in the suite's setup, ends the program in
+/// the test that runs as somebody waits for the job, and fails that one. Where a skip
+/// cancels who has it and nobody reads it, it fails the suite, whose setup was done.
+/// Neither blocks the tests that are left (testing 7.3).
+#[test]
+fn a_panic_of_a_suite_blocks_none_of_its_tests() {
+    let tests = "\
+import std.diagnostics
+import std.sync
+import std.testing
+import std.time
+
+fn alive(): Int {
+    for metric in diagnostics.metrics() {
+        if metric.name == \"tasks.live\" {
+            return metric.value
+        }
+    }
+    panic(\"no count of the tasks\")
+}
+
+fn fails(left: sync.Barrier): Int {
+    _ = left.wait()
+    panic(\"of the suite\")
+}
+
+/// Its job ends with a panic once it left the `recover`, and this waits for it once it
+/// is `asked`; or once it is cancelled, in a `recover` that nobody reads then.
+fn serves(ends: sync.Barrier, asked: sync.Barrier, cancelled: Bool) {
+    let left = sync.Barrier(2)
+    match recover { spawn fails(left) } {
+        ok(job) => {
+            _ = left.wait()
+            if cancelled {
+                _ =
+                    recover {
+                        defer {
+                            _ = job.wait()
+                        }
+                        _ = ends.wait()
+                        time.sleep(time.hours(1))
+                    }
+            } else {
+                _ = ends.wait()
+                _ = asked.wait()
+                _ = job.wait()
+            }
+        }
+        err(_) => {}
+    }
+}
+
+/// Starts it, and goes on once its job ended.
+fn serve(asked: sync.Barrier, cancelled: Bool) {
+    let before = alive()
+    let ends = sync.Barrier(2)
+    (spawn serves(ends, asked, cancelled)).detach()
+    _ = ends.wait()
+    for alive() > before + 1 {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+suite waited {
+    let asked = sync.Barrier(2)
+    serve(asked, false)
+
+    test first {}
+
+    test second {
+        _ = asked.wait()
+        time.sleep(time.hours(1))
+    }
+
+    test third {}
+}
+
+suite skipped {
+    serve(sync.Barrier(2), true)
+
+    test first {}
+
+    test second {
+        testing.skip(\"later\")
+    }
+
+    test third {}
+}
+";
+    let dir = project("panic-of-a-suite", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "1"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    for part in [
+        "waited::first ... ok",
+        "waited::second ... FAILED",
+        "waited::third ... ok",
+        "skipped::first ... ok",
+        "skipped::second ... skipped: later",
+        "skipped::third ... ok",
+        "0 blocked",
+    ] {
+        assert!(stdout.contains(part), "missing {part:?} in {stdout}{stderr}");
+    }
+    let panic = "panic[P0008]: explicit-panic: of the suite\n";
+    let of = |entry: &str| stdout.split(entry).nth(1).and_then(|rest| rest.split("\n--- ").next()).unwrap_or_default();
+    let second = of("--- app::unit::app::waited::second\n");
+    assert!(second.starts_with(panic), "{stdout}");
+    // Its setup ran again for the third test, and nothing failed then (9.1).
+    let suite = of("--- suite app::unit::app::skipped (flaky: it passed after failing)\n");
+    assert!(suite.contains(panic) && !stdout.contains("(setup)"), "{stdout}");
+}
+
+/// A test that a skip ended fails once by one panic: where a cleanup waits for a job
+/// behind another panic of its task, which is written as suppressed as it comes, before
+/// anyone knows whether somebody reads it; and where the `recover` of a job let go of its
+/// panic, and a cleanup with none waits for that job.
+#[test]
+fn a_test_that_skipped_fails_once_by_one_panic() {
+    let tests = "\
+import std.testing
+import std.time
+
+fn cleans(text: String) {
+    panic(text)
+}
+
+fn waits(ready: Sender[Bool], text: String) {
+    defer cleans(text)
+    ready.send(true)
+    time.sleep(time.hours(1))
+}
+
+fn skips(go: Receiver[Bool]) {
+    _ = go.receive()
+    testing.skip(\"later\")
+}
+
+/// The first cleanup panics, and the second waits for a job that did, behind it.
+/// Nobody reads what the `recover` has, as the skip cancels its task.
+fn waitsBehindAnother(ready: Sender[Bool]) {
+    _ =
+        recover {
+            let (runs, running) = channel[Bool](1)
+            let job = spawn waits(runs, \"of a job\")
+            _ = running.receive()
+            defer {
+                // The skip cancels the job too, which has this long to panic. One
+                // that needs longer panics as it is waited for.
+                var turns = 0
+                for n in 0..60_000_000 {
+                    turns = (turns + n) % 1_000_003
+                }
+                if turns >= 0 {
+                    job.wait()
+                }
+            }
+            defer cleans(\"the first\")
+            ready.send(true)
+            time.sleep(time.hours(1))
+        }
+}
+
+test behindAnother {
+    _ =
+        recover {
+            let (ready, told) = channel[Bool](1)
+            let _task = spawn waitsBehindAnother(ready)
+            _ = told.receive()
+            testing.skip(\"later\")
+        }
+}
+
+test ofItsRecover {
+    let (go, going) = channel[Bool](1)
+    let (gives, given) = channel[Join[Unit]](1)
+    let _skips = spawn skips(going)
+    defer {
+        match given.receive() {
+            some(job) => job.wait()
+            none => {}
+        }
+    }
+    _ =
+        recover {
+            let (ready, told) = channel[Bool](1)
+            gives.send(spawn waits(ready, \"let go of\"))
+            _ = told.receive()
+            go.send(true)
+            time.sleep(time.hours(1))
+        }
+}
+";
+    let dir = project("skip-and-one-panic", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    for text in ["of a job", "let go of"] {
+        let told = stdout.matches(&format!("explicit-panic: {text}\n")).count();
+        assert_eq!(told, 1, "of {text:?}, in {stdout}");
+    }
+}
+
 #[test]
 fn rejects_wrong_tests() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("testing-errors");

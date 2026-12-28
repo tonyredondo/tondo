@@ -184,11 +184,24 @@ struct Session<'a> {
     /// Starts and outcomes told by a frame, until stdout reaches that
     /// frame.
     done: Vec<(Note, u64)>,
-    /// The data of the panic whose frame comes next.
-    panic_data: Option<String>,
+    /// Once a skip ended an entry, the panics that nobody is known to have: what is
+    /// here as the entry ends, however it does, is what it failed with (testing 7.4).
+    held: Vec<Held>,
+    /// The cleanups after a skip are over, which confirms it.
+    cleaned: bool,
     /// The entries that reached outside the program, as one that starts
     /// another does.
     outside: Vec<u32>,
+}
+
+/// A panic that a task of `node` ended with, by the number the process gives it.
+struct Held {
+    number: String,
+    node: u32,
+    data: Option<String>,
+    text: String,
+    /// It came behind another, and this line of the entry's stderr says so.
+    line: Option<String>,
 }
 
 /// How long the output of a process that ended is waited for, once what it
@@ -428,7 +441,8 @@ fn worker(
         pending: Vec::new(),
         stdout_frames: 0,
         done: Vec::new(),
-        panic_data: None,
+        held: Vec::new(),
+        cleaned: false,
         outside: Vec::new(),
     };
     let mut open = 2;
@@ -542,20 +556,27 @@ fn worker(
         if let Some(started) = started {
             outcome.duration += Instant::now() - started;
         }
+        let skipped = session.unconfirmed(&mut outcome);
+        session.fails_with_held(&mut outcome);
         if outcome.status == Status::Passed {
+            let skipped = if skipped { "\nthe test had skipped, and its cleanups were not over" } else { "" };
             outcome.status = match timed_out {
-                Some((at, _)) => Status::Timeout(at),
-                None => Status::Crashed(crate::observe::ended(status, "the test process")),
+                Some((at, _)) => Status::Timeout(at + skipped),
+                None => Status::Crashed(crate::observe::ended(status, "the test process") + skipped),
             };
         }
         outcome.teardown = reached;
         send(tree, remaining, Note::Ended(Box::new(outcome)), sender);
     }
-    // The suites around it ended with the worker, their setup done.
-    while let Some((mut outcome, _, started)) = session.running.pop() {
+    // The suites around it ended with the worker, their setup done: one that fails here
+    // blocks none of its tests (7.3).
+    while let Some((mut outcome, reached, started)) = session.running.pop() {
         if let Some(started) = started {
             outcome.duration += Instant::now() - started;
         }
+        session.unconfirmed(&mut outcome);
+        session.fails_with_held(&mut outcome);
+        outcome.teardown = reached && outcome.status.failed();
         send(tree, remaining, Note::Ended(Box::new(outcome)), sender);
     }
     Ok(())
@@ -646,6 +667,31 @@ impl Session<'_> {
             left == 0 && any
         });
         last.unwrap_or(self.done.len())
+    }
+
+    /// A skip that nothing confirmed is none, as something ended the process before its
+    /// cleanups did. Whether it was one.
+    fn unconfirmed(&self, outcome: &mut Attempt) -> bool {
+        let skipped = !self.cleaned && matches!(outcome.status, Status::Skipped(_));
+        if skipped {
+            outcome.status = Status::Passed;
+        }
+        skipped
+    }
+
+    /// The entry of `outcome` is over: it failed with each panic that nobody had. One
+    /// told as suppressed went with the panic that it came behind.
+    fn fails_with_held(&mut self, outcome: &mut Attempt) {
+        let node = outcome.node;
+        for held in self.held.extract_if(.., |held| held.node == node).filter(|held| held.line.is_none()) {
+            outcome.panicked(held.text, held.data);
+        }
+    }
+
+    /// Somebody has the panic of this `number`, or the test failed with it.
+    fn had(&mut self, number: &str) -> Option<Held> {
+        let at = self.held.iter().position(|held| held.number == number)?;
+        Some(self.held.remove(at))
     }
 
     fn owner(&self) -> Option<usize> {
@@ -816,6 +862,12 @@ impl Session<'_> {
                     if let Some(started) = started {
                         outcome.duration += now - started;
                     }
+                    // What a task of a suite around it holds is still that suite's.
+                    let around = self.running[..position].last().map(|(o, _, _)| o.node);
+                    if let Some(around) = around {
+                        self.held.iter_mut().filter(|held| held.node == node).for_each(|held| held.node = around);
+                    }
+                    self.fails_with_held(&mut outcome);
                     if kind == "error" {
                         let mut parts = text.splitn(3, '\0');
                         let error_type = parts.next().unwrap_or_default().to_string();
@@ -1002,20 +1054,45 @@ impl Session<'_> {
                     self.done.push((Note::Fuzzing(node, name.to_string(), searched), sequence));
                 }
             }
-            "panic-data" => self.panic_data = Some(text),
-            "skip" | "panic" => {
-                // A skip of another task may come between a panic and its data.
-                let data = if kind == "panic" { self.panic_data.take() } else { None };
-                if let Some(entry) = self.running.iter_mut().rev().find(|(o, _, _)| o.node == node) {
-                    // The first terminal counts, but of several skips the last told;
-                    // a panic while it cleans up wins over a skip.
-                    entry.0.status = match (&entry.0.status, kind) {
-                        (Status::Passed | Status::Skipped(_), "skip") => Status::Skipped(text),
-                        (other, "skip") => other.clone(),
-                        (Status::Passed | Status::Skipped(_), _) => Status::Panic(text, data),
-                        (Status::Panic(first, data), _) => Status::Panic(format!("{first}\n{text}"), data.clone()),
-                        (other, _) => other.clone(),
-                    };
+            "skip" => {
+                if let Some(entry) = self.running.iter_mut().rev().find(|(o, _, _)| o.node == node)
+                    // Of several the last told counts, and a panic wins over them.
+                    && matches!(entry.0.status, Status::Passed | Status::Skipped(_))
+                {
+                    entry.0.status = Status::Skipped(text);
+                }
+            }
+            "cleaned" => self.cleaned = true,
+            "held" | "panic" => {
+                let mut parts = text.splitn(3, '\0').map(str::to_string);
+                let mut part = || parts.next().unwrap_or_default();
+                let (number, data, text) = (part(), Some(part()).filter(|data| !data.is_empty()), part());
+                if kind == "held" {
+                    self.held.push(Held { number, node, data, text, line: None });
+                } else {
+                    let line = self.had(&number).and_then(|held| held.line);
+                    if let Some(entry) = self.running.iter_mut().rev().find(|(o, _, _)| o.node == node) {
+                        // It is what the test failed with, and not suppressed.
+                        if let Some(line) = line
+                            && let Some(at) =
+                                entry.0.stderr.windows(line.len()).rposition(|part| part == line.as_bytes())
+                        {
+                            entry.0.stderr.drain(at..at + line.len());
+                        }
+                        entry.0.panicked(text, data);
+                    }
+                }
+            }
+            "had" => _ = self.had(&text),
+            "suppressed" => {
+                if let Some((number, line)) = text.split_once('\0') {
+                    if let Some(held) = self.held.iter_mut().find(|held| held.number == number) {
+                        held.line = Some(line.to_string());
+                    }
+                    if let Some(entry) = self.running.iter_mut().rev().find(|(o, _, _)| o.node == node) {
+                        entry.0.stderr.extend_from_slice(line.as_bytes());
+                        self.wrote(node, false, line.as_bytes());
+                    }
                 }
             }
             _ => {}

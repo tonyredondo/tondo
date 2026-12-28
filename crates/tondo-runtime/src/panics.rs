@@ -381,11 +381,7 @@ impl Record {
     /// Tells a panic that nothing takes any more as the program ends: a test
     /// build tells `tondo test`, where it prevails over a skip.
     fn tell(&self, suppressed: bool) {
-        if let Some(unheard) = &self.unheard {
-            unheard.heard();
-        }
-        crate::testing::panic_data(&self.panic);
-        if !crate::testing::terminal(&self.text(suppressed)) {
+        if !crate::testing::terminal(&self.text(suppressed), Some(&self.panic), self.unheard.as_deref()) {
             self.print(false, suppressed);
         }
     }
@@ -404,15 +400,28 @@ impl Record {
         }
     }
 
+    /// Written as suppressed as it comes, before the cleanup that it ends says whether
+    /// somebody has it (`settles`): the process may end first.
+    fn comes_suppressed(&self) {
+        crate::console::flush_before_errors();
+        let line = self.line(false, true);
+        if !self.unheard.as_ref().is_some_and(|unheard| unheard.suppressed(&line)) {
+            crate::console::tell(line.as_bytes());
+        }
+    }
+
     /// Writes the report to standard error, as text or as JSON. The program may go
     /// on, as after one suppressed.
     fn print(&self, recovered: bool, suppressed: bool) {
         crate::console::flush_before_errors();
-        let text = match json_reports() {
-            true => self.panic.json(&self.frames, recovered, suppressed),
-            false => self.text(suppressed),
-        };
-        crate::console::tell(format!("{text}\n").as_bytes());
+        crate::console::tell(self.line(recovered, suppressed).as_bytes());
+    }
+
+    fn line(&self, recovered: bool, suppressed: bool) -> String {
+        match json_reports() {
+            true => format!("{}\n", self.panic.json(&self.frames, recovered, suppressed)),
+            false => format!("{}\n", self.text(suppressed)),
+        }
     }
 }
 
@@ -645,7 +654,7 @@ fn unwind_from(task: &mut Task, panic: Box<Record>) {
             end_with(panic)
         }
         if behind(task) {
-            panic.print(false, true);
+            panic.comes_suppressed();
         }
     }
     task.unwinding = Some(panic);
@@ -956,7 +965,7 @@ pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
             return;
         }
         if !record.copy {
-            record.print(false, true);
+            record.comes_suppressed();
         }
     } else if !recoverable(code) {
         // Behind a deadline too: past its `within` nothing would stop it.
@@ -1915,8 +1924,7 @@ pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: 
     let stack = resumed.unwrap_or_else(trace::report);
     let report = format!("{prefix}{text}{}{stack}", panic.place());
     // A test build reports it to `tondo test` instead, with its data.
-    testing::panic_data(&panic);
-    if !testing::terminal(&report) {
+    if !testing::terminal(&report, Some(&panic), None) {
         let said = match panics::json_reports() {
             true => panic.json(&frames.unwrap_or_else(trace::report_json), false, suppressed),
             false => report,

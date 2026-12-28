@@ -441,7 +441,7 @@ fn leaves(status: i32, left: Option<String>) -> ! {
     crate::replay::ends_with_its_status(status);
     // A task that goes on may hold what this needs.
     if crate::testing::ACTIVE.load(Ordering::Relaxed) {
-        while_it_goes(|| 0, crate::testing::tell_unheard);
+        while_it_goes(|| 0, crate::testing::cleaned);
     }
     leave(status, Leaves::Cut(left))
 }
@@ -617,7 +617,7 @@ pub(crate) fn ending() -> Option<i32> {
         super::stalls::here(super::stalls::Point::Cleaned);
         CLEANED.store(true, Ordering::SeqCst);
     }
-    crate::testing::tell_unheard();
+    crate::testing::cleaned();
     Some(status as i32)
 }
 

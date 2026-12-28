@@ -23941,3 +23941,40 @@ its stack for as long as that lasted, no cancel or deadline ended the read, thou
 
 Writers of gzip and zstd, and `Tee`, are on threads still: what the stream under them
 did not take would have to be kept.
+
+## `tondo test` decides what a test that skipped failed with
+
+After a skip the runtime told the panics that nobody had, at whatever end it came to
+pass, and five ends or orders told one twice, or none. A cleanup that called
+`process.exit`, a deadlock, an overflow of the stack and the runner's own limit left the
+test as skipped, and a panic that a `recover` held was then told nowhere.
+
+One judge has it now. Each panic that a task of a test ends with has a number. At the
+skip the runtime gives `tondo test` those that nobody had yet, and from then on each as
+it comes, with its data and its report in one frame. After that it says only what became
+of the number: somebody has it, it came behind another, or the test failed with it.
+
+- As the entry ends, or the process does in any way, the test failed with what nobody had
+  and nothing came of. The runtime owes no word on its way out, which an overflow of the
+  stack and a kill could not give.
+- A number fails a test once, however often it is told: a wait gives the panic of a job
+  again that its `recover` had let go of.
+- One that comes behind another in a cleanup is shown at once as suppressed, as the
+  process may end before that cleanup does. If nobody has it in the end the test failed
+  with it, and `tondo test` takes the line back. In a live report, as `--test-format
+  events`, the line was given already, and the test's outcome is right.
+- One shown as suppressed before the skip stays so. It was told, and the skip came later.
+- A skip counts once the runtime says that its cleanups are over (testing 7.4). With no
+  such word the end is judged as with no skip: crashed, or out of time.
+- What nobody had belongs to the entry that ran as it came. Where that one is over and
+  the suite around it runs on, a task of the suite has it, and it is that suite's, in
+  its teardown, so the tests left run (testing 7.3). It is never the next test's. A panic
+  that ends the program is of the entry that runs, as it was, whichever it came in.
+- One of the code that runs, on its way to a `recover` as a cleanup ends the process, is
+  no task's yet and has no number: the test is told as crashed, as with no skip.
+- Before a skip nothing more is sent than was, and a panic of a test that did not skip is
+  told as early as it was, also to the debuggers, which read the frames as they come and
+  keep nothing. For them the runtime still tells what is left once the cleanups are over.
+
+Refused: to tell what is left in every way out of the process. `process.exit` and a
+deadlock pass where that could be done, and an overflow of the stack and a kill do not.

@@ -58,8 +58,10 @@ struct Runner {
     location: Option<String>,
     /// The task whose skip was told, which ends the worker.
     skipped: Option<u64>,
-    /// The panics that tasks of the entry ended with (`ended_in`).
+    /// The panics that tasks of the entries that run ended with (`ended_in`).
     unheard: Vec<Arc<Unheard>>,
+    /// How many panics had a number (`Unheard`).
+    numbered: u64,
     /// Suites whose setup reached their members.
     reached: Vec<bool>,
     /// The tags of each entry.
@@ -96,16 +98,39 @@ impl Runner {
         let _ = std::io::stderr().lock().write_all(&frame);
     }
 
+    /// `node` fails with a panic whose report is `text`: one frame, which the
+    /// debuggers show as it comes. Of one with a `number`, `tondo test` takes back
+    /// what it had of it.
+    fn panicked(&mut self, node: u32, number: Option<u64>, data: Option<&str>, text: &str) {
+        let number = number.map_or(String::new(), |number| number.to_string());
+        let payload = format!("{number}\0{}\0{text}", data.unwrap_or_default());
+        self.frame("panic", node, payload.as_bytes());
+    }
+
     /// The entry of `panic` fails with it, unless somebody had it.
     fn fails_with(&mut self, panic: &Unheard) {
-        if panic.heard.swap(true, Ordering::SeqCst) {
-            return;
+        if let Some(node) = self.entry_of(panic)
+            && !panic.heard.swap(true, Ordering::SeqCst)
+        {
+            panic.told.store(true, Ordering::SeqCst);
+            self.panicked(node, Some(panic.number), panic.data.as_deref(), &panic.text);
         }
-        if let Some(data) = &panic.data {
-            self.frame("panic-data", panic.node, data.as_bytes());
+    }
+
+    /// Once a skip ended the test: `tondo test` has `panic` from here, and fails the
+    /// test with it however the process ends, unless it hears what became of it.
+    fn holds(&mut self, panic: &Unheard) {
+        if let Some(node) = self.entry_of(panic) {
+            let payload = format!("{}\0{}\0{}", panic.number, panic.data.as_deref().unwrap_or_default(), panic.text);
+            self.frame("held", node, payload.as_bytes());
         }
-        self.frame("panic", panic.node, panic.text.as_bytes());
-        panic.told.store(true, Ordering::SeqCst);
+    }
+
+    /// The entry that fails with `panic`: the one that ran as it came, or once that
+    /// one ended the suite around it, whose task has it. None for one of a test that
+    /// is over, which is nothing to the next.
+    fn entry_of(&self, panic: &Unheard) -> Option<u32> {
+        self.running.iter().rev().copied().find(|&entry| self.within(panic.node, entry))
     }
 
     /// Whether `node` is `ancestor` or inside it.
@@ -165,6 +190,7 @@ pub unsafe extern "C" fn tondo_rt_test_start(table: *const Node, count: usize) {
         location: None,
         skipped: None,
         unheard: Vec::new(),
+        numbered: 0,
         tags: HashMap::new(),
     };
     *RUNNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(runner);
@@ -237,10 +263,13 @@ pub unsafe extern "C" fn tondo_rt_test_members(members: *const Member, count: us
             if !r.suites[node as usize] {
                 r.plan.pop_front();
             }
+            // Those of a suite around it are not over.
+            let mut unheard = std::mem::take(&mut r.unheard);
+            unheard.retain(|panic| r.entry_of(panic).is_some());
+            r.unheard = unheard;
             r.running.push(node);
             r.error = None;
             r.location = None;
-            r.unheard.clear();
             r.reached[node as usize] = false;
             r.frame("start", node, b"");
             Some((member, node))
@@ -641,51 +670,60 @@ pub(crate) fn virtual_time(now: u64, automatic: u64, explicit: u64, settles: u64
     });
 }
 
-/// Gives `tondo test` the data of the panic it is about to be told of, as
-/// JSON, when it has any (testing 15.3).
-pub(crate) fn panic_data(panic: &crate::panics::Panic) {
-    let Some(json) = data_of(panic) else { return };
-    with(|r| {
-        let node = r.current();
-        r.frame("panic-data", node, json.as_bytes());
-    });
-}
-
 fn data_of(panic: &crate::panics::Panic) -> Option<String> {
     (!panic.data.is_empty()).then(|| panic.data_json())
 }
 
-/// Reports the panic that ends the worker; whether the process runs tests.
-pub(crate) fn terminal(text: &str) -> bool {
+/// Reports a panic that ends the worker, `text`, with its data as JSON when it has
+/// any (testing 15.3); whether the process runs tests. One that the test failed with
+/// already, as `unheard` says, is not told again.
+pub(crate) fn terminal(text: &str, panic: Option<&crate::panics::Panic>, unheard: Option<&Unheard>) -> bool {
     crate::fuzz::interrupted();
+    let data = panic.and_then(data_of);
     with(|r| {
+        // It ends the program in the entry that runs, whichever it came in.
         let node = r.current();
-        r.frame("panic", node, text.as_bytes());
+        if let Some(unheard) = unheard {
+            unheard.heard.store(true, Ordering::SeqCst);
+            if unheard.told.swap(true, Ordering::SeqCst) {
+                return;
+            }
+        }
+        r.panicked(node, unheard.map(|unheard| unheard.number), data.as_deref(), text);
     })
     .is_some()
 }
 
 /// Reports the skip of `task`, which ends the worker. Of several, that of the
 /// task that started first gives the reason (testing 7.4), and the test's own
-/// started before any of its: `tondo test` takes the last one told.
+/// started before any of its: `tondo test` takes the last one told. It counts once the
+/// cleanups are over (`cleaned`), and `tondo test` has every panic that nobody had yet
+/// from the first on.
 pub(crate) fn skips(task: u64, text: &str) {
     crate::fuzz::interrupted();
     with(|r| {
-        if r.skipped.is_none() {
-            forget_gone(&mut r.unheard);
-        }
+        let first = r.skipped.is_none();
         if r.skipped.is_none_or(|first| task < first) {
             r.skipped = Some(task);
             let node = r.current();
             r.frame("skip", node, text.as_bytes());
+        }
+        if first {
+            forget_gone(&mut r.unheard);
+            r.unheard.retain(|panic| !panic.heard.load(Ordering::SeqCst));
+            let unheard = r.unheard.clone();
+            unheard.iter().for_each(|panic| r.holds(panic));
         }
     });
 }
 
 /// A panic that a task of a test ended with, for a skip to hide none (testing
 /// 7.4): the frames that would hear of it may never return, or be cancelled.
-/// Its record and the copies of it share this.
+/// Its record and the copies of it share this. From the skip on `tondo test` has it too,
+/// by its number, and hears here what becomes of it; what it hears nothing of is what the
+/// test failed with, so an end of the process owes it no word.
 pub(crate) struct Unheard {
+    number: u64,
     node: u32,
     text: String,
     data: Option<String>,
@@ -696,20 +734,42 @@ pub(crate) struct Unheard {
 }
 
 impl Unheard {
+    /// Somebody has it.
     pub(crate) fn heard(&self) {
-        self.heard.store(true, Ordering::SeqCst);
+        with(|r| self.gone(r));
+    }
+
+    fn gone(&self, r: &mut Runner) {
+        if !self.heard.swap(true, Ordering::SeqCst) && r.skipped.is_some() {
+            r.frame("had", r.current(), self.number.to_string().as_bytes());
+        }
+    }
+
+    /// It comes behind another, and nobody knows yet whether that one is read: `line`
+    /// says it as suppressed. After a skip `tondo test` shows the line, and takes it
+    /// back if the test fails with the panic in the end; before one it is all that is
+    /// told of it. Whether `tondo test` has the line.
+    pub(crate) fn suppressed(&self, line: &str) -> bool {
+        with(|r| {
+            let node = r.entry_of(self).filter(|_| r.skipped.is_some() && !self.heard.load(Ordering::SeqCst));
+            match node {
+                Some(node) => r.frame("suppressed", node, format!("{}\0{line}", self.number).as_bytes()),
+                None => self.heard.store(true, Ordering::SeqCst),
+            }
+            node.is_some()
+        })
+        .unwrap_or(false)
     }
 
     /// It is dropped and nobody had it. To write it as suppressed is enough, unless a
-    /// skip ended the test, which then fails with it: said at once, as the process may
-    /// end with no `tell_unheard`. Whether the test failed with it, now or before.
+    /// skip ended the test, which then fails with it. Whether the test failed with it,
+    /// now or before.
     pub(crate) fn dropped(&self) -> bool {
         with(|r| {
-            // `tondo test` hears of no entry that ended.
-            if r.skipped.is_some() && r.running.contains(&self.node) {
+            if r.skipped.is_some() {
                 r.fails_with(self);
             }
-            self.heard();
+            self.gone(r);
         });
         self.told.load(Ordering::SeqCst)
     }
@@ -738,21 +798,30 @@ pub(crate) fn ended_in(panic: &crate::panics::Panic, text: impl FnOnce() -> Stri
     }
     let (text, data) = (text(), data_of(panic));
     with(|r| {
-        let unheard = Arc::new(Unheard { node: r.current(), text, data, heard: false.into(), told: false.into() });
-        if r.skipped.is_none() {
-            makes_room(&mut r.unheard);
+        r.numbered += 1;
+        let (number, node) = (r.numbered, r.current());
+        let unheard = Arc::new(Unheard { number, node, text, data, heard: false.into(), told: false.into() });
+        match r.skipped {
+            None => makes_room(&mut r.unheard),
+            Some(_) => r.holds(&unheard),
         }
         r.unheard.push(unheard.clone());
         unheard
     })
 }
 
-/// Once a skip ended the test and its tasks cleaned up: tells the panics that
-/// nobody heard of, which prevail over it.
-pub(crate) fn tell_unheard() {
+/// The time of the cleanups is over, which confirms a skip (testing 7.4). The panics
+/// that nobody heard of prevail over it: `tondo test` has them, and those that read what
+/// a test says as it comes, as the debuggers, hear here that it failed with them.
+pub(crate) fn cleaned() {
     with(|r| {
-        let left = if r.skipped.is_some() { std::mem::take(&mut r.unheard) } else { Vec::new() };
+        if r.skipped.is_none() {
+            return;
+        }
+        let left = std::mem::take(&mut r.unheard);
         left.iter().for_each(|panic| r.fails_with(panic));
+        let node = r.current();
+        r.frame("cleaned", node, b"");
     });
 }
 
@@ -780,8 +849,14 @@ mod tests {
         let (mut unheard, mut held) = (Vec::new(), Vec::new());
         for n in 0..10_000 {
             makes_room(&mut unheard);
-            let panic =
-                Arc::new(Unheard { node: 0, text: n.to_string(), data: None, heard: false.into(), told: false.into() });
+            let panic = Arc::new(Unheard {
+                number: 0,
+                node: 0,
+                text: n.to_string(),
+                data: None,
+                heard: false.into(),
+                told: false.into(),
+            });
             unheard.push(panic.clone());
             if n % 1_000 == 0 {
                 held.push(panic);

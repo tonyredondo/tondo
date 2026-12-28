@@ -455,9 +455,15 @@ pub(crate) fn test_frame(header: &str, stream: &mut impl BufRead, tested: Option
     let mut payload = vec![0; length.parse().ok()?];
     stream.read_exact(&mut payload).ok()?;
     let payload = String::from_utf8_lossy(&payload);
-    let payload: Vec<&str> = payload.split('\0').filter(|part| !part.is_empty()).collect();
+    let payload: Vec<&str> = match kind {
+        // The number of a panic and its data are for `tondo test`.
+        "panic" => payload.splitn(3, '\0').last().into_iter().collect(),
+        "suppressed" => payload.splitn(2, '\0').skip(1).collect(),
+        _ => payload.split('\0').filter(|part| !part.is_empty()).collect(),
+    };
     let this = node.parse().ok() == tested;
     match kind {
+        "suppressed" => Some(payload.concat()),
         "error" | "panic" if this => Some(format!("the test failed: {}\n", payload.join(": ").trim_end())),
         "end" if this => Some("the test passed\n".into()),
         "log" => Some(format!("{}\n", payload.join(" "))),
@@ -2409,6 +2415,23 @@ mod tests {
     use super::hexadecimal;
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
+
+    /// A debugger shows the report of a panic of a test, whatever it holds, and not the
+    /// number and the data that come with it for `tondo test`.
+    #[test]
+    fn a_frame_shows_the_report_of_a_panic_alone() {
+        let shown = |kind: &str, payload: &str| {
+            let header = format!("nonce 1 {kind} 2 {}\n", payload.len());
+            super::test_frame(&header, &mut payload.as_bytes(), Some(2))
+        };
+        let failed = Some("the test failed: panic: a\0b\n".to_string());
+        assert_eq!(shown("panic", "7\0{\"n\":1}\0panic: a\0b"), failed);
+        assert_eq!(shown("panic", "\0\0panic: a\0b"), failed);
+        // As one recorded by a `tondo` that sent the report alone.
+        assert_eq!(shown("panic", "panic: a"), Some("the test failed: panic: a\n".into()));
+        assert_eq!(shown("suppressed", "7\0suppressed: a\0b\n"), Some("suppressed: a\0b\n".into()));
+        assert_eq!([shown("held", "7\0\0panic: a"), shown("had", "7"), shown("cleaned", "")], [None, None, None]);
+    }
 
     /// What the editor is sent, kept.
     #[derive(Clone, Default)]

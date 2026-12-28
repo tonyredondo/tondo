@@ -545,6 +545,16 @@ impl Attempt {
             fuzz: Vec::new(),
         }
     }
+
+    /// It fails with a panic: the first counts, over a skip, and one that comes after it
+    /// is told behind it.
+    fn panicked(&mut self, text: String, data: Option<String>) {
+        match &mut self.status {
+            Status::Passed | Status::Skipped(_) => self.status = Status::Panic(text, data),
+            Status::Panic(first, _) => *first = format!("{first}\n{text}"),
+            _ => {}
+        }
+    }
 }
 
 /// A node's aggregate over its attempts (9.1): its state, `flaky-pass` when

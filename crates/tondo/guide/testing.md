@@ -100,7 +100,9 @@ suite api {
   `attach(name, mediaType, bytes)`, `snapshot(name, value)` (compares the
   value's JSON with a file; `tondo test --update-snapshots` writes it, in a
   run whose tests all pass), and
-  `withVirtualTime` for code that sleeps.
+  `withVirtualTime` for code that sleeps. A skip counts once the cleanups
+  are over: a panic, a deadlock, a crash or `process.exit` in one, or the
+  test's time running out, fails the test.
 - `tondo test --watch` runs the tests again as files change: those the
   change can affect, through the imports.
 - `tondo test --coverage` says how much of the project's code the tests
