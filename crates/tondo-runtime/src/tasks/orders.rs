@@ -563,11 +563,18 @@ pub(super) fn scripted(count: usize, name: Option<&dyn Fn(usize) -> u64>) -> Opt
     Some(script()?.lock().unwrap_or_else(|e| e.into_inner()).among(count, name))
 }
 
+/// Whether the running task runs a breakpoint's condition in a run that is recorded or
+/// replayed (`ALONE`). It gives its turn to no other task and draws nothing of the
+/// order's, as neither is of the run.
+pub(super) fn runs_alone() -> bool {
+    crate::replay::on() && unsafe { current().as_ref() }.is_some_and(|task| task.is_showing(ALONE))
+}
+
 /// After a task reads a cell of `std.sync`, while exploring orders: by the
 /// seed, it drops below the others and they run, so that a write of theirs
 /// comes before its own and a lost update does not depend on chance.
 pub(crate) fn may_lose_update() {
-    let Some(seed) = exploring() else { return };
+    let Some(seed) = exploring().filter(|_| !runs_alone()) else { return };
     // The choice of the task to run next covers it, given the choices.
     if script().is_none() && seeded(seed).is_multiple_of(2) {
         if let Some(task) = unsafe { current().as_mut() } {
@@ -585,7 +592,7 @@ pub(crate) fn may_lose_update() {
 /// window of microseconds is as wide as a task that polls needs, and the
 /// seed that shows it shows it again (testing 8.10).
 pub(crate) fn window() {
-    let Some(seed) = exploring() else { return };
+    let Some(seed) = exploring().filter(|_| !runs_alone()) else { return };
     let lasts = match script() {
         Some(_) => scripted(2, None) == Some(1),
         None => seeded(seed).is_multiple_of(2),
@@ -764,13 +771,13 @@ fn after_others(
 
 /// Puts the running task back among those that can run, and lets the
 /// worker choose again; not with C frames on its stack, which stay on
-/// their thread.
+/// their thread, nor from a condition that runs alone.
 pub(super) fn give_way() {
     let task = current();
     if task.is_null() {
         return;
     }
-    if stays(task) {
+    if stays(task) || runs_alone() {
         return;
     }
     unsafe {

@@ -6373,6 +6373,73 @@ fn a_condition_ends_no_program_that_is_recorded() {
     }
 }
 
+const CONDITION_CALLS: &str = r#"import std.console
+import std.sync
+import std.time
+
+fn maps(n: Int): Bool {
+    let twice = (each: Int) { each * 2 }
+    [n, n].map(twice).length() == 3
+}
+
+fn reads(n: Int): Bool {
+    sync.Mutex(n).get() == n + 1
+}
+
+fn chooses(n: Int): Bool {
+    let (one, first) = channel[Int](1)
+    let (two, second) = channel[Int](1)
+    one.send(n)
+    two.send(n)
+    select {
+        first.receive() => false
+        second.receive() => false
+    }
+}
+
+fn work(name: String) {
+    for i in 0..4 {
+        time.sleep(time.milliseconds(3))
+        console.println("{name} {i} {time.utcNow()}")
+    }
+}
+
+fn main() {
+    let all = ["a", "b", "c"].map(name => spawn work(name))
+    all.wait()
+    if time.utcNow() > time.utcNow() {
+        console.println("{maps(1)} {reads(1)} {chooses(1)}")
+    }
+}
+"#;
+
+/// A condition that calls a closure, reads a shared cell or chooses among channels is
+/// asked beside no other task, and takes nothing of the order that the run had: the
+/// replay prints what the run did.
+#[test]
+fn a_condition_takes_no_part_in_the_order_of_a_replay() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-condition-order");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("asks.to"), CONDITION_CALLS).unwrap();
+    let run = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "--record", "rec", "asks.to"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let run = String::from_utf8_lossy(&run.stdout);
+    let recorded: Vec<&str> = run.lines().collect();
+    assert_eq!(recorded.len(), 12);
+    let line = line_of(CONDITION_CALLS, "{time.utcNow()}");
+    for condition in ["maps(i)", "reads(i)", "chooses(i)"] {
+        let script = format!("break asks.to:{line} if {condition}\ncontinue\n");
+        let (told, printed) = debugged(&dir, &["--replay", "rec"], "1", &script);
+        assert_eq!(printed, recorded, "{condition}: {told:?}");
+        assert!(told.iter().all(|line| line["logged"].is_null()), "{condition}: {told:?}");
+    }
+}
+
 const CONDITION_GIVEN_NOTHING: &str = r#"import std.console
 import std.time
 
