@@ -3151,8 +3151,8 @@ fn main(): !http.HttpError {
     stream.write_all(&answer).unwrap();
     let mut some = [0; 2048];
     while stream.read(&mut some).unwrap() > 0 {}
-    // Time is what is under test: a closed socket answers with a reset by then.
     for _ in 0..2 {
+        // Time is what is under test: a closed socket answers with a reset by then.
         std::thread::sleep(Duration::from_millis(500));
         let said = stream.write_all(b"\0\0\x08\x06\0\0\0\0\0late one");
         assert!(said.is_ok() && stream.take_error().unwrap().is_none(), "closed with a reset");
