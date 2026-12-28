@@ -23827,14 +23827,16 @@ for as long as its client liked, with its descriptor. The server times those its
   client closed its own, within the same time. Closed before, the system drops what it
   still holds as the client gives room for more, and the client reads a reply cut short;
   or it has all of it in its machine, and fails as the room it gives finds nobody. With no
-  such request it closes as the answer comes, and so does one of HTTP/1.1, whose client
-  says nothing as it reads: nothing would bound the wait for one that never does.
+  such request it waits too: a client that asks as the connection closes reads that it was
+  not answered, and can ask again, where a closed socket may only fail. One of HTTP/1.1
+  closes at once, as its client says nothing as it reads: nothing would bound the wait for
+  one that never does.
 - **A server that stops waits the same** for the replies over HTTP/2 that were in
   progress, within the same time and never past the grace of its `stop`. A client that
   takes its last reply slowly holds `stop` for longer than before; one that vanished, or
   takes nothing, no longer holds it for all of its grace; and one with no request in
-  progress holds it only until it answers the PING. A `stop` with no grace waits for
-  nothing.
+  progress holds it only until it answers the PING, also when it had closed at rest before
+  and its client keeps its side open. A `stop` with no grace waits for nothing.
 - **A stream is in progress while it is open**, however long nothing is said on it:
   events, a late reply and the streams of gRPC stay.
 - **One timer serves a connection**, however many requests come. It sleeps for the

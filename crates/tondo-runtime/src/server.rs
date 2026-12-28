@@ -359,11 +359,12 @@ impl bytes::Buf for Piece {
 /// for `idle` (`http.ServerLimits.replyTimeout`): hyper then closes it, and the
 /// handler's task is cancelled as for a client gone.
 ///
-/// One of HTTP/2 that replied since it was told to close shuts its side, and then
-/// waits until its client closes its own: the room that the client gives as it reads
-/// that reply, were the socket closed by then, would have the system drop the end of
-/// it, and a client whose writes fail may leave what it had yet to read. `unanswered`
-/// says for how long. What was sent before, its client has, as it answered the PING.
+/// One of HTTP/2 told to close shuts its side, and then waits until its client closes
+/// its own: what the client says as it reads its last reply, were the socket closed by
+/// then, would have the system drop the end of it, and a client whose writes fail may
+/// leave what it had yet to read. `unanswered` says for how long. A server that stops
+/// waits only for one that replied since: any other's client has all that was sent, as
+/// it answered the PING.
 struct Unhurried<S> {
     inner: S,
     idle: std::time::Duration,
@@ -371,6 +372,7 @@ struct Unhurried<S> {
     exchange: std::sync::Weak<Exchange>,
     /// Whether its side is shut, and it waits for its client's.
     shut: bool,
+    stopping: watch::Receiver<Phase>,
 }
 
 impl<S> Unhurried<S> {
@@ -435,10 +437,12 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWr
     ) -> std::task::Poll<std::io::Result<()>> {
         if !self.shut {
             std::task::ready!(std::pin::Pin::new(&mut self.inner).poll_shutdown(cx))?;
-            if !self.exchange.upgrade().is_some_and(|exchange| exchange.replied()) {
-                return Poll::Ready(Ok(()));
-            }
             self.shut = true;
+        }
+        // Asked at each turn, as `serving` takes one when the server stops.
+        let stops = *self.stopping.borrow() != Phase::Serving;
+        if !self.exchange.upgrade().is_some_and(|exchange| exchange.lingers(stops)) {
+            return Poll::Ready(Ok(()));
         }
         // What it still says is for nobody. A client that never stops leaves its
         // turn to the others.
@@ -1438,14 +1442,14 @@ impl Exchange {
         (!busy).then(|| self.rested.began.elapsed().saturating_sub(since))
     }
 
-    /// Whether it was told to close, and a request over HTTP/2 was in progress by
-    /// then or came later. HTTP/1.1 has none to wait for: its client says nothing as
-    /// it reads.
-    fn replied(&self) -> bool {
+    /// Whether it waits for its client to close: it was told to, over HTTP/2, and if
+    /// its server stops, a request was in progress by then or came later. It does not
+    /// over HTTP/1.1, whose client says nothing as it reads.
+    fn lingers(&self, stops: bool) -> bool {
         let Some(told) = self.told.get() else { return false };
         // When it went to rest is known by the millisecond.
         let since = |rested| rested <= told.elapsed() + std::time::Duration::from_millis(1);
-        !self.timed.load(std::sync::atomic::Ordering::Relaxed) && self.resting().is_none_or(since)
+        !self.timed.load(std::sync::atomic::Ordering::Relaxed) && (!stops || self.resting().is_none_or(since))
     }
 
     fn start(self: &Arc<Self>, serving: impl std::future::Future<Output = ()> + Send + 'static) {
@@ -1717,8 +1721,14 @@ async fn serving(
     let mut builder = hyper_util::server::conn::auto::Builder::new(streams);
     builder.http1().timer(TokioTimer::new()).header_read_timeout(limits.head_timeout).max_buf_size(limits.head);
     builder.http2().max_header_list_size(limits.head.min(u32::MAX as usize) as u32);
-    let stream =
-        Unhurried { inner: stream, idle: limits.reply_timeout, sleep: None, exchange: kept.clone(), shut: false };
+    let stream = Unhurried {
+        inner: stream,
+        idle: limits.reply_timeout,
+        sleep: None,
+        exchange: kept.clone(),
+        shut: false,
+        stopping: stopping.clone(),
+    };
     let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), serve);
     tokio::pin!(connection);
     // When the server stops, a connection kept open takes no more

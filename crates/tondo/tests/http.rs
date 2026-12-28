@@ -3122,6 +3122,48 @@ fn main(): !http.HttpError {
     assert!(child.wait().unwrap().success(), "{}", said.join("\n"));
 }
 
+/// A connection closed at rest, whose client keeps its side open, does not hold a
+/// server that stops. Until then it reads on, so what its client asks late finds no
+/// closed socket.
+#[test]
+fn a_server_that_stops_lets_go_of_a_connection_that_rested() {
+    let program = r#"
+import std.console
+import std.http
+import std.time
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    let limits = http.ServerLimits.Default with { headTimeout: time.seconds(1), replyTimeout: time.minutes(10) }
+    let server = app.start(limits: limits)?
+    console.eprintln(server.address())
+    _ = console.readLine()
+    server.stop(grace: time.minutes(10))
+    console.eprintln("stopped")
+}
+"#;
+    let (mut child, lines) = started("http_stop_after_a_rest", program);
+    let mut stream = TcpStream::connect(lines.recv_timeout(Duration::from_secs(180)).unwrap()).unwrap();
+    // Only a server that says nothing more waits for this.
+    stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    stream.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0").unwrap();
+    let (_, answer) = pinged(&mut stream);
+    stream.write_all(&answer).unwrap();
+    let mut some = [0; 2048];
+    while stream.read(&mut some).unwrap() > 0 {}
+    // Time is what is under test: a closed socket answers with a reset by then.
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_millis(500));
+        let said = stream.write_all(b"\0\0\x08\x06\0\0\0\0\0late one");
+        assert!(said.is_ok() && stream.take_error().unwrap().is_none(), "closed with a reset");
+    }
+    child.stdin.take().unwrap().write_all(b"stop\n").unwrap();
+    // The `stop` has ten minutes.
+    assert_eq!(lines.recv_timeout(Duration::from_secs(60)).as_deref(), Ok("stopped"));
+    drop(stream);
+    assert!(child.wait().unwrap().success());
+}
+
 /// The end of a reply over HTTP/2 that the system holds reaches a client that
 /// takes none of it for longer than a connection has at rest and to close, and
 /// that never answers the PING of the GOAWAY.
