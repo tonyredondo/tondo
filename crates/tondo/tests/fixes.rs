@@ -374,3 +374,39 @@ fn a_pattern_in_a_closure_is_taken_apart_in_its_block() {
     }
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// The same of functions: also of a method and of an implementation, and not
+/// where there is no body, or the parameter is lent.
+const PARAMETERS: [(&str, usize); 10] = [
+    ("fn f((a, b): (Int, Int)): Int { a + b }\nfn main() { assert(f((1, 2)) == 3) }\n", 1),
+    (
+        "fn f((a, b): (Int, Int), n: Int = 1): Int {\n    let c = a\n    c + b + n\n}\nfn main() { assert(f((1, 2)) == 4) }\n",
+        1,
+    ),
+    (
+        "fn f[T]((a, _): (T, T), (_, d): (T, T), rest: ...T): (T, T) {\n    (a, d)\n}\nfn main() { _ = f((1, 2), (3, 4), 5) }\n",
+        1,
+    ),
+    (
+        "type P = { x: Int }\nfn P.add(mut self, (a, b): (Int, Int)) { self.x += a + b }\nfn main() {\n    var p = P { x: 1 }\n    p.add((1, 2))\n    assert(p.x == 4)\n}\n",
+        1,
+    ),
+    (
+        "trait T { fn put(self, pair: (Int, Int)): Int }\ntype P = { x: Int }\nimpl T for P {\n    fn put(self, (a, b): (Int, Int)): Int { self.x + a + b }\n}\nfn main() { _ = T.put(P { x: 1 }, (1, 2)) }\n",
+        1,
+    ),
+    ("trait T {\n    fn put(self, (a, b): (Int, Int)): Int { a + b }\n}\nfn main() {}\n", 1),
+    ("trait T {\n    fn put(self, (a, b): (Int, Int)): Int\n}\nfn main() {}\n", 0),
+    ("extern fn abs((a, b): Int32): Int32\nfn main() {}\n", 0),
+    ("fn f((a, b): ref (Int, Int)): Int { a + b }\nfn main() { _ = f(ref (1, 2)) }\n", 0),
+    ("fn f(some(n): Int?): Int { n }\nfn main() { _ = f(1) }\n", 0),
+];
+
+#[test]
+fn a_pattern_in_a_function_is_taken_apart_in_its_body() {
+    let programs = PARAMETERS.into_iter().enumerate();
+    let wrong: Vec<String> = programs
+        .flat_map(|(index, (main, offered))| repairs(&format!("parameter{index}"), main, "E0004", offered))
+        .collect();
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}

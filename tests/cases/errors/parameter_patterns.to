@@ -1,0 +1,49 @@
+// The parameters of a function are names, as calls may write them (14.6): a
+// pattern in their place says what to write in the body, and only that it is a
+// name where there is no body.
+
+type Point = { x: Int, y: Int }
+
+fn sum((a, b): (Int, Int)): Int {
+    a + b
+}
+
+fn Point.moved(self, by: Int, (x, y): (Int, Int)): Point {
+    Point { x: self.x + by * x, y: self.y + by * y }
+}
+
+fn height(Point { y, .. }: Point): Int {
+    y
+}
+
+fn number(some(n): Int?): Int {
+    n
+}
+
+trait Store {
+    fn put(self, (key, value): (String, Int)): Int
+    fn all(self): Int
+}
+
+extern fn abs((a, b): Int32): Int32
+
+fn many((a, b): ...(Int, Int)): Int {
+    a + b
+}
+
+fn untyped((a, b)): Int {
+    a + b
+}
+
+fn main() {
+    _ = (sum((1, 2)), Point { x: 1, y: 2 }.moved(1, (2, 3)), number(1))
+}
+
+// expect-error: E0004 a function's parameters are names, and `(a, b)` is a pattern: name the value and take it apart in the block, as `(each: (Int, Int)) { let (a, b) = each ... }`
+// expect-error: E0004 as `(self, by: Int, each: (Int, Int)) { let (x, y) = each ... }`
+// expect-error: E0004 as `(each: Point) { let Point { y, .. } = each ... }`
+// expect-error: E0004 as `(each: Int?) { match each { some(n) => ... } }`
+// expect-error: E0004 a function's parameters are names, and `(key, value)` is a pattern: name the value, as `each: (String, Int)`
+// expect-error: E0004 a function's parameters are names, and `(a, b)` is a pattern: name the value, as `each: Int32`
+// expect-error: E0004 a function's parameters are names, and `(a, b)` is a pattern: name the value, as `each: ...(Int, Int)`
+// expect-error: E0004 a function's parameters are names, each with its type, and `(a, b)` is a pattern: name the value, as `each: Type`

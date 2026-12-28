@@ -241,6 +241,14 @@ pub(crate) fn keyword_at(tokens: &[Token], at: usize) -> bool {
 /// it would be, and its result.
 type PatternHeader = (Vec<(Pattern, ClosureParam)>, Option<TypeExpr>);
 
+/// An error told of patterns among parameters: where it is in the list, what to
+/// write instead, and whether every parameter is a value.
+struct Told {
+    at: usize,
+    instead: String,
+    values: bool,
+}
+
 /// Whether a pattern takes a value apart, rather than name it; `f(x)`, a call
 /// in parentheses, reads as one of a constructor.
 fn takes_apart(pattern: &Pattern) -> bool {
@@ -1394,13 +1402,13 @@ impl Parser<'_> {
             (None, Vec::new(), first, first_generics)
         };
         self.expect(Tok::LParen)?;
-        let mut params = Vec::new();
+        let (mut params, mut apart) = (Vec::new(), Vec::new());
         loop {
             self.skip_newlines();
             if self.at(&Tok::RParen) {
                 break;
             }
-            params.push(self.parameter(params.is_empty())?);
+            params.push(self.parameter(params.is_empty(), &mut apart)?);
             if !self.eat(&Tok::Comma) {
                 break;
             }
@@ -1423,7 +1431,11 @@ impl Parser<'_> {
         let variadic = dots.is_some();
         let result = if self.eat(&Tok::Colon) { Some(self.function_result()?) } else { None };
         // A required method of a trait ends at its signature.
-        let body = if self.at(&Tok::LBrace) { Some(self.block()?) } else { None };
+        let told = (!apart.is_empty()).then(|| self.pattern_parameters(&params, &apart));
+        let mut body = if self.at(&Tok::LBrace) { Some(self.block()?) } else { None };
+        if let (Some(told), Some(body)) = (told, &mut body) {
+            self.take_apart(told, apart, body, None);
+        }
         let span = start.to(self.prev_span());
         self.end_of_statement()?;
         Ok(FnDecl {
@@ -1443,6 +1455,32 @@ impl Parser<'_> {
             module: 0,
             written: false,
         })
+    }
+
+    /// The error of a function with patterns, `apart`, where the names of its
+    /// parameters go (14.6), before its body, if it has one: without it, as in
+    /// a trait or an `extern fn`, nothing takes the value apart.
+    fn pattern_parameters(&mut self, params: &[Param], apart: &[(Pattern, Ident)]) -> Told {
+        let written = params.iter().map(|param| {
+            let rest = self.file.slice(Span::new(param.name.span.end, param.span.end));
+            match apart.iter().any(|(pattern, _)| pattern.span == param.name.span) {
+                true => format!("{}{rest}", param.name.name),
+                false => self.file.slice(param.span).to_string(),
+            }
+        });
+        let written: Vec<String> = written.collect();
+        let named = |param: &&Param| apart.iter().any(|(pattern, _)| pattern.span == param.name.span);
+        if self.at(&Tok::LBrace) && !params.iter().filter(named).any(|param| param.variadic) {
+            let values = params.iter().filter(named).all(|param| param.mode == Mode::Value);
+            return self.told_apart("function", &written.join(", "), apart, values);
+        }
+        let (first, name) = &apart[0];
+        let named = params.iter().position(|param| param.name.span == name.span).map_or("", |at| &written[at]);
+        let shown = self.file.slice(first.span);
+        let message =
+            format!("a function's parameters are names, and `{shown}` is a pattern: name the value, as `{named}`");
+        self.diags.error("E0004", first.span, message);
+        Told { at: self.diags.list.len() - 1, instead: String::new(), values: false }
     }
 
     /// One bound of a list: a type, or `~Copy`. In an opaque result each
@@ -2787,8 +2825,9 @@ impl Parser<'_> {
     }
 
     /// `self`, `mut self` or `var self` first; otherwise
-    /// `name: [ref|mut|var] Type` or `name: ...Type` (11.3, 11.5).
-    fn parameter(&mut self, first: bool) -> PResult<Param> {
+    /// `name: [ref|mut|var] Type` or `name: ...Type` (11.3, 11.5). A pattern
+    /// in the place of the name goes in `apart`, with the name it gets.
+    fn parameter(&mut self, first: bool, apart: &mut Vec<(Pattern, Ident)>) -> PResult<Param> {
         let start = self.span();
         let receiver_mode = match (self.tok(), self.nth(1)) {
             (Tok::Kw(Kw::SelfValue), _) => Some(Mode::Ref),
@@ -2826,7 +2865,24 @@ impl Parser<'_> {
         }
         let (annotations, uses) = self.annotations()?;
         self.misplaced(&annotations, "a parameter");
-        let name = self.ident()?;
+        let name = match self.pattern_for_name() {
+            Some(pattern) => {
+                let name = Ident { name: self.free_name(apart), span: pattern.span };
+                if !self.at(&Tok::Colon) {
+                    let shown = self.file.slice(pattern.span);
+                    let message = format!(
+                        "a function's parameters are names, each with its type, and `{shown}` is a pattern: name the value, as `{}: Type`",
+                        name.name
+                    );
+                    self.diags.error("E0004", pattern.span, message);
+                    self.recovering = true;
+                    return Err(());
+                }
+                apart.push((pattern, name.clone()));
+                name
+            }
+            None => self.ident()?,
+        };
         self.expect(Tok::Colon)?;
         let mode = self.mode();
         let variadic = mode == Mode::Value && self.eat(&Tok::Ellipsis);
@@ -2834,6 +2890,24 @@ impl Parser<'_> {
         let default = if self.eat(&Tok::Eq) { Some(self.expression()?) } else { None };
         let span = name.span.to(self.prev_span());
         Ok(Param { uses, span, name, ty: Some(ty), mode, variadic, default })
+    }
+
+    /// The pattern written where the name of a parameter goes; `None`, with
+    /// nothing changed, when there is a name or anything else.
+    fn pattern_for_name(&mut self) -> Option<Pattern> {
+        if self.recovering || matches!(self.tok(), Tok::Ident(_)) && self.nth(1) == &Tok::Colon {
+            return None;
+        }
+        let (pos, told) = (self.pos, self.diags.list.len());
+        let pattern = self.delimited(|this| this.pattern());
+        let ends = matches!(self.tok(), Tok::Colon | Tok::Comma | Tok::RParen);
+        self.diags.list.truncate(told);
+        self.recovering = false;
+        let pattern = pattern.ok().filter(|pattern| ends && takes_apart(pattern));
+        if pattern.is_none() {
+            self.pos = pos;
+        }
+        pattern
     }
 
     fn mode(&mut self) -> Mode {
@@ -3091,13 +3165,6 @@ impl Parser<'_> {
             return None;
         };
         self.recovering = false;
-        // A name for each pattern that the code of the file does not have.
-        let mut code = self.file.text.to_string();
-        for comment in lexer::lex_with_comments(self.file, None, &mut Diagnostics::default()).1.iter().rev() {
-            code.replace_range((comment.start - self.file.base) as usize..(comment.end - self.file.base) as usize, " ");
-        }
-        let taken = |name: &str| code.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == name);
-        let mut free = std::iter::once("each".to_string()).chain((2..).map(|n| format!("each{n}")));
         let (mut names, mut apart, mut closure) = (Vec::new(), Vec::new(), Vec::new());
         for (pattern, mut param) in params {
             if let PatternKind::Binding(name) = &pattern.kind {
@@ -3105,24 +3172,14 @@ impl Parser<'_> {
             } else if let PatternKind::Wildcard = &pattern.kind {
                 names.push("_".into());
             } else {
-                param.name.name = free.find(|name| !taken(name)).unwrap_or_default();
+                param.name.name = self.free_name(&apart);
                 names.push(param.name.name.clone());
                 apart.push((pattern, param.name.clone()));
             }
             closure.push(param);
         }
-        let (first, name) = &apart[0];
-        let shown = self.file.slice(first.span);
-        let (head, name) = (names.join(", "), &name.name);
-        let instead = match apart.iter().any(|(pattern, _)| may_fail(pattern)) {
-            true => format!("({head}) {{ match {name} {{ {shown} => ... }} }}"),
-            false => format!("({head}) {{ let {shown} = {name} ... }}"),
-        };
-        let message = format!(
-            "a closure's parameters are names, and `{shown}` is a pattern: name the value and take it apart in the block, as `{instead}`"
-        );
-        self.diags.error("E0004", first.span, message);
-        let error = self.diags.list.len() - 1;
+        let values = closure.iter().all(|param| param.mode == Mode::Value);
+        let told = self.told_apart("closure", &names.join(", "), &apart, values);
         let start = self.tokens[open].span;
         let arrow = self.at(&Tok::FatArrow);
         let head = self.span();
@@ -3138,23 +3195,10 @@ impl Parser<'_> {
             Ok(body) => body,
             Err(()) => return Some(Err(())),
         };
-        if apart.iter().all(|(pattern, _)| never_fails(pattern))
-            && closure.iter().all(|param| param.mode == Mode::Value)
-            && let Some(edits) = self.taken_apart(&apart, arrow.then_some(head), body.span)
-        {
-            let title = format!("write `{instead}`");
-            self.diags.list[error].fixes.push(crate::diag::Fix { title, safe: false, edits });
-        }
         let span = start.to(body.span);
-        if apart.iter().any(|(pattern, _)| may_fail(pattern)) {
+        if !self.take_apart(told, apart, &mut body, arrow.then_some(head)) {
             return Some(Ok(Expr { kind: ExprKind::Error, span }));
         }
-        let lets = apart.into_iter().map(|(pattern, name)| {
-            let span = pattern.span;
-            let value = Some(Expr { kind: ExprKind::Path(vec![name]), span });
-            Stmt { kind: StmtKind::Let { mutable: false, pattern, ty: None, value }, span }
-        });
-        body.stmts.splice(0..0, lets);
         let closure = Closure { is_unsafe: false, params: closure, result, body, arrow: false };
         Some(Ok(Expr { kind: ExprKind::Closure(Box::new(closure)), span }))
     }
@@ -3192,7 +3236,65 @@ impl Parser<'_> {
         Ok((params, result))
     }
 
-    /// The edits that name the patterns of a closure and take each value apart
+    /// A name for one pattern more than those of `apart`, which the code of the
+    /// file does not have.
+    fn free_name(&self, apart: &[(Pattern, Ident)]) -> String {
+        let mut code = self.file.text.to_string();
+        for comment in lexer::lex_with_comments(self.file, None, &mut Diagnostics::default()).1.iter().rev() {
+            code.replace_range((comment.start - self.file.base) as usize..(comment.end - self.file.base) as usize, " ");
+        }
+        let taken = |name: &String| {
+            code.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == name)
+                || apart.iter().any(|(_, other)| other.name == *name)
+        };
+        let mut names = std::iter::once("each".to_string()).chain((2..).map(|n| format!("each{n}")));
+        names.find(|name| !taken(name)).unwrap_or_default()
+    }
+
+    /// The error of patterns, `apart`, among the parameters of `what`, which
+    /// has a block: how to write them, with `head` in the parentheses, and
+    /// whether each parameter is a `value`, which a `let` can take apart.
+    fn told_apart(&mut self, what: &str, head: &str, apart: &[(Pattern, Ident)], values: bool) -> Told {
+        let (first, name) = &apart[0];
+        let (shown, name) = (self.file.slice(first.span), &name.name);
+        let instead = match apart.iter().any(|(pattern, _)| may_fail(pattern)) {
+            true => format!("({head}) {{ match {name} {{ {shown} => ... }} }}"),
+            false => format!("({head}) {{ let {shown} = {name} ... }}"),
+        };
+        let message = format!(
+            "a {what}'s parameters are names, and `{shown}` is a pattern: name the value and take it apart in the block, as `{instead}`"
+        );
+        self.diags.error("E0004", first.span, message);
+        Told { at: self.diags.list.len() - 1, instead, values }
+    }
+
+    /// Gives what `told_apart` told its repair, when it compiles whatever the
+    /// types are, and takes the values apart in `body`, so that the rest is
+    /// read as the program to write. False, with a body that says nothing more,
+    /// for a pattern that leaves values out.
+    fn take_apart(&mut self, told: Told, apart: Vec<(Pattern, Ident)>, body: &mut Block, arrow: Option<Span>) -> bool {
+        if told.values
+            && apart.iter().all(|(pattern, _)| never_fails(pattern))
+            && let Some(edits) = self.taken_apart(&apart, arrow, body.span)
+        {
+            let title = format!("write `{}`", told.instead);
+            self.diags.list[told.at].fixes.push(crate::diag::Fix { title, safe: false, edits });
+        }
+        if apart.iter().any(|(pattern, _)| may_fail(pattern)) {
+            body.stmts.clear();
+            body.tail = Some(Box::new(Expr { kind: ExprKind::Error, span: body.span }));
+            return false;
+        }
+        let lets = apart.into_iter().map(|(pattern, name)| {
+            let span = pattern.span;
+            let value = Some(Expr { kind: ExprKind::Path(vec![name]), span });
+            Stmt { kind: StmtKind::Let { mutable: false, pattern, ty: None, value }, span }
+        });
+        body.stmts.splice(0..0, lets);
+        true
+    }
+
+    /// The edits that name the patterns of a closure or a function and take each value apart
     /// at the start of its block, `body`, or of the one that an arrow's
     /// expression goes in, whose `=>` is at `arrow`. None where no line can be
     /// added, or a comment would be lost.
