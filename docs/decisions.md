@@ -15299,10 +15299,28 @@ waited in place for good for the output of a process given to another, and for
 the room of the input of one that another's output goes into. Such a stream
 is now tried from the future, which waits as for any pipe, as the body of a
 reply read from one already was. So are the ends of `io.pipe`, a connection and
-a body of HTTP. Other streams stay as work of the worker's: a file, which is
-read at once, and one that the program makes over another, as `gzip.reader`,
-which waits in place there still where the other is a pipe
-([what is pending](pending.md)).
+a body of HTTP. Other streams stay as work of the worker's, as a file, which
+is read at once.
+
+**A child's stream that the program makes over another child's pipe, in a
+recorded run.** A `gzip.reader` over a pipe is tried as the pipe is. A
+`gzip.writer`, a `zstd.writer` and an `io.multiWriter` are not: what the stream
+under them did not take would have to be kept. As work of the worker's, a write
+to one waited in place for good once the pipe was full. It has now a task of the
+runtime's own, which waits for the pipe as any task does. That task holds the
+stream meanwhile, with a lock of the system's, so another that came to it, as
+the one of the child's errors where both go to the same writer, or a task of
+the program's that wrote to it too, stopped the only worker there. In a
+recorded run the tasks that use such a stream now take turns at it, in the
+order they came, and the next waits as a task. A task that is cancelled as it
+waits has its turn all the same, as it waits for the host's thread in a plain
+run. The orders of a test, and a test that is recorded, ask first what a stream
+is over, which took the same lock: a stream over others says it as it is made, as
+it does not change. And once a write of a child's output fails, as when a signal
+ends the program, no flush follows it: that was a new task, which began after the
+end had cancelled the others, so the end waited five seconds for it. Refused:
+writers that are tried as a pipe is, whose last bytes would have to be written
+after they are let go of. `process_streams_over_another.to` runs them all.
 
 **As the thread of C stops running the tasks.** In a drawn order or a
 recording, the thread of C whose call waits is one worker more while it

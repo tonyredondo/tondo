@@ -551,13 +551,21 @@ type Form = Result<super::client::Form, String>;
 /// here, without a thread, and waits as the future does: one let go of while it waits, as
 /// when its client goes, lets the pipe go too, and the worker of a recorded run, which does
 /// what blocks, would wait for good for a pipe that only its own poll finds ready. Another
-/// stream goes where what blocks does.
+/// stream goes where what blocks does; but there, one that may wait for long, as a writer
+/// of gzip over such a pipe, has a task of its own, which waits as any does.
 pub(crate) async fn on_stream<T: Send + 'static>(
     source: Arc<Source>,
     mut op: impl FnMut(&mut crate::io::StreamState) -> std::io::Result<T> + Send + 'static,
 ) -> std::io::Result<T> {
     if !crate::io::waits_without_a_thread(source.0) {
-        return blocking(true, move || crate::io::run(source.0, op)).await?;
+        if driven().is_none() || !crate::io::blocks_for_long(source.0) {
+            return blocking(true, move || crate::io::run(source.0, op)).await?;
+        }
+        let (done, result) = tokio::sync::oneshot::channel();
+        super::tasks::start_apart(Box::new(move || {
+            let _ = done.send(crate::io::run(source.0, op));
+        }));
+        return result.await.map_err(std::io::Error::other)?;
     }
     loop {
         let (result, blocked) = crate::io::attempt(source.0, &mut op);

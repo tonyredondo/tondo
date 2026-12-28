@@ -517,8 +517,10 @@ fn forward(mut pipe: std::io::PipeReader, target: Held) -> Worker {
                     && count > 0
                 {
                     let chunk = buffer[..count].to_vec();
+                    // One that the end of the program cut is not followed by a flush, which
+                    // that end does not cut: it began after.
                     if super::http::on_stream(target.clone(), move |s| s.write(&chunk)).await.is_err() {
-                        break;
+                        return;
                     }
                 }
             }

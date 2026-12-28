@@ -4,7 +4,7 @@
 //! worker.
 
 use super::sync::TaskLock;
-use super::tasks::{HOST_WORK, Wait, current};
+use super::tasks::{HOST_WORK, TURN, Wait, blocked_in, current};
 use super::{ArrayHeader, LIVE_OBJECTS, Str, str_bytes};
 use crate::array_items;
 use std::collections::{BTreeSet, VecDeque};
@@ -1213,6 +1213,10 @@ pub struct StreamObject {
     /// such a stream. Said as it is made, as a stream under another may be
     /// locked for as long as an operation of its own waits.
     file: bool,
+    /// What one over other streams is over (`things`), in a build that explores orders
+    /// or notes them; else empty. Said as it is made too: it does not change, and who
+    /// asks may be the one thread that would end the wait of who holds the stream.
+    over: Box<[usize]>,
     /// Its place in `FILES`, changed with that lock held, or `NOT_LISTED` for
     /// good.
     place: AtomicUsize,
@@ -1773,6 +1777,9 @@ pub(crate) fn stream_over(host: Box<dyn Host>, others: &[*mut StreamObject], mod
     let file = others.iter().any(|&other| unsafe { (*other).file });
     let made = stream(host, mode, false);
     unsafe { (*made).file = file };
+    if crate::race::on() {
+        unsafe { (*made).over = things(made).into() };
+    }
     made
 }
 
@@ -1811,6 +1818,7 @@ pub(crate) unsafe fn stream_in(
         rc,
         mode,
         file: buffered,
+        over: Box::default(),
         place,
         descriptor,
         owed: AtomicUsize::new(0),
@@ -1844,7 +1852,10 @@ impl Shared {
 /// when another stream or the program reaches that too, or itself; by nothing
 /// when no other task can have it.
 pub(crate) fn things(stream: *mut StreamObject) -> Vec<usize> {
-    let mut things = Vec::new();
+    let mut things = unsafe { (*stream).over.to_vec() };
+    if !things.is_empty() {
+        return things;
+    }
     if let Some(host) = &Shared(stream).state().host {
         host.over(&mut things);
     }
@@ -1885,6 +1896,9 @@ pub(crate) fn run_until<R: Send + 'static>(
         Mode::Inline => op(&mut shared.state()),
         Mode::Console => super::tasks::out_of_tondo(|| op(&mut shared.state())),
         Mode::Host => host(false, move || op(&mut shared.state())),
+        // Such a stream may be over a pipe, which the task then waits for with
+        // the stream held, on the one worker there is.
+        Mode::Long if super::replay::on() && !current().is_null() => in_turn(stream, || op(&mut shared.state())),
         Mode::Long => host(true, move || op(&mut shared.state())),
         // A host that polls the runtime's futures reads off the thread of a
         // C host, where `wait_in` would poll them.
@@ -1894,6 +1908,54 @@ pub(crate) fn run_until<R: Send + 'static>(
         }
         Mode::Ready => ready(stream, deadline, op),
     }
+}
+
+/// Who uses each `Mode::Long` stream of a recorded run that a task is at: the
+/// waits of those that come after it, the first first.
+#[allow(clippy::type_complexity)]
+static TURNS: Mutex<Vec<(usize, VecDeque<Arc<Wait>>)>> = Mutex::new(Vec::new());
+
+/// Runs an operation of the current task on a stream once those before it are
+/// done with it: the lock of its state, held through what the operation waits
+/// for, would stop the worker, which has to find that ready. As on the host's
+/// threads, a task cancelled meanwhile waits for its turn all the same; unlike there,
+/// the cancel then ends what its operation waits for.
+#[cold]
+#[inline(never)]
+fn in_turn<R>(stream: *mut StreamObject, op: impl FnOnce() -> R) -> R {
+    crate::cycles::none_collecting("a stream's turn is waited for");
+    let turns = || TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    let mine = {
+        let mut turns = turns();
+        match turns.iter_mut().find(|(at, _)| *at == stream as usize) {
+            Some((_, waiting)) => {
+                let wait = Wait::new();
+                waiting.push_back(wait.clone());
+                Some(wait)
+            }
+            None => {
+                turns.push((stream as usize, VecDeque::new()));
+                None
+            }
+        }
+    };
+    if let Some(wait) = mine {
+        blocked_in(TURN, stream as usize, || wait.block_fully());
+    }
+    let result = op();
+    let next = {
+        let mut turns = turns();
+        let place = turns.iter().position(|(at, _)| *at == stream as usize).expect("its turn");
+        let next = turns[place].1.pop_front();
+        if next.is_none() {
+            turns.swap_remove(place);
+        }
+        next
+    };
+    if let Some(next) = next {
+        Wait::fire(next, 0);
+    }
+    result
 }
 
 /// `ready` once the task left the thread of its C host: never inlined, so
@@ -1976,6 +2038,12 @@ fn ready<R: Send + 'static>(
 /// `attempt`.
 pub(crate) fn waits_without_a_thread(stream: *mut StreamObject) -> bool {
     matches!(unsafe { (*stream).mode }, Mode::Ready)
+}
+
+/// Whether what a stream does may wait for as long as another end takes, and
+/// blocks where it does.
+pub(crate) fn blocks_for_long(stream: *mut StreamObject) -> bool {
+    matches!(unsafe { (*stream).mode }, Mode::Long)
 }
 
 /// `Host::in_runtime` of a stream's host.
@@ -2768,6 +2836,7 @@ pub unsafe extern "C" fn tondo_rt_io_reader(
                 rc: AtomicUsize::new(1),
                 mode: Mode::Inline,
                 file: false,
+                over: Box::default(),
                 place: AtomicUsize::new(NOT_LISTED),
                 descriptor: AtomicI32::new(-1),
                 owed: AtomicUsize::new(0),

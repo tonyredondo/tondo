@@ -7522,6 +7522,39 @@ fn a_recording_of_an_order_replays() {
     }
 }
 
+/// Tasks that write at once to a writer over a child's pipe: what the writer is over
+/// was asked under its lock, which one of them holds while it waits for the pipe, by the
+/// only thread that would find the pipe ready.
+#[test]
+fn tasks_that_share_a_writer_over_a_pipe_end_in_any_order_and_recorded() {
+    let tests = "import std.gzip
+import std.process
+
+test shared {
+    let unpacks =
+        process
+            .command(\"sh\", \"-c\", \"sleep 0.2; gunzip | wc -c\")
+            .stdin(process.Input.Pipe)
+            .stdout(process.Output.Pipe)
+            .start()?
+    let packs = gzip.writer(unpacks.stdin(), level: 0)
+    let text = \"0\".repeat(500000)
+    let writes = [spawn packs.write(text), spawn packs.write(text), spawn packs.write(text), spawn packs.write(text)]
+    for each in writes {
+        each.wait()?
+    }
+    packs.close()?
+    unpacks.stdin().close()?
+    assert(unpacks.stdout().readText()?.trim() == \"2000000\")
+}
+";
+    let dir = project("writer-shared", tests);
+    for args in [&["--record", "rec"][..], &["--schedules", "4"], &["--schedules", "1", "--record", "one"]] {
+        let (stdout, stderr, status) = tondo(&dir, &[&["test", "--timeout", "60"], args].concat());
+        assert_eq!(status, 0, "{args:?}: {stdout}{stderr}");
+    }
+}
+
 /// So many tasks that can run at once that naming them is longer than a piece
 /// of the memory: the process wrote past it and crashed, in a plain run too.
 #[test]

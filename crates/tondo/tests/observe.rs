@@ -8720,6 +8720,43 @@ fn a_recorded_run_that_a_signal_ends_replays_to_that_end() {
     assert!(format!("{shown}{said}").contains("ended the recorded run here, with exit status 143"), "{shown}{said}");
 }
 
+/// A signal ends a recorded run whose child writes to a writer over the pipe of another
+/// that reads nothing: the write that waits is cut, and nothing is written after it, for
+/// which the end waited until the time of the cleanups ran out.
+#[test]
+fn a_signal_ends_a_recorded_run_whose_writer_is_stuck() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-writer-stuck");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The first child reads nothing, and holds its pipe until the program is gone, which
+    // kills the shell and not what it started. The other says so once more was read of it
+    // than its own pipe holds, and goes on until the program reads no more.
+    let program = "import std.gzip
+import std.process
+
+fn main(): !process.ProcessError {
+    let holds = \"(while kill -0 $PPID; do sleep 1; done) 2> /dev/null; true\"
+    let reads = process.command(\"sh\", \"-c\", holds).stdin(process.Input.Pipe).stdout(process.Output.Pipe).start()?
+    let writes = \"head -c 200000 /dev/zero; echo ready >&2; exec cat /dev/zero\"
+    _ =
+        process
+            .command(\"sh\", \"-c\", writes)
+            .stdout(process.Output.Writer(gzip.writer(reads.stdin(), level: 0)))
+            .stderr(process.Output.Inherit)
+            .status()?
+}
+";
+    let (mut tondo, mut errors, program) = recording_ready(&dir, "stuck", program, "off");
+    assert_eq!(unsafe { libc::kill(program, libc::SIGTERM) }, 0);
+    let mut said = String::new();
+    errors.read_to_string(&mut said).unwrap();
+    assert_eq!(tondo.wait().unwrap().code(), Some(128 + libc::SIGTERM), "{said}");
+    assert!(!said.contains("ran out of time"), "{said}");
+}
+
 /// A server's wait takes the first signal of a recorded run, whose one worker a task
 /// that computes may hold for good: the wait never hears it, and the program ends all
 /// the same, once the server's `grace` and the time of the cleanups went by, and at once

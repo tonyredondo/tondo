@@ -1,0 +1,115 @@
+// A process that reads the output of another through `gzip.reader`, or whose
+// output goes into the input of another through a writer over it, however
+// slow the other is: also in a recorded run, whose one worker both does that
+// work and finds that the pipe under it is ready.
+import std.console
+import std.env
+import std.gzip
+import std.io
+import std.process
+
+// Counts what it is given, once its pipe is full.
+fn counts(command: String): process.Process ! process.ProcessError {
+    process
+        .command("sh", "-c", "sleep 0.2; {command}")
+        .stdin(process.Input.Pipe)
+        .stdout(process.Output.Pipe)
+        .start()
+}
+
+// Writes a million bytes to `out`.
+fn fills(out: io.Writer): Int ! process.ProcessError {
+    process
+        .command("head", "-c", "1000000", "/dev/zero")
+        .stdout(process.Output.Writer(out))
+        .status()?.code
+}
+
+fn main(): !(io.IoError | process.ProcessError) {
+    let kinds = if env.args().isEmpty() {
+        ["reader", "writer", "both", "same", "shared", "left"]
+    } else {
+        env.args()
+    }
+    if kinds.contains("reader") {
+        let packed =
+            process
+                .command("sh", "-c", "(echo one; sleep 0.2; echo two) | gzip")
+                .stdout(process.Output.Pipe)
+                .start()?
+        let read =
+            process
+                .command("cat")
+                .stdin(process.Input.Reader(gzip.reader(packed.stdout())))
+                .output()?
+        console.println("read: {read.text()?.trim().replace("\n", " ")}")
+    }
+    if kinds.contains("writer") {
+        let unpacks = counts("gunzip | wc -c")?
+        let packs = gzip.writer(unpacks.stdin(), level: 0)
+        let code = fills(packs)?
+        packs.close()?
+        unpacks.stdin().close()?
+        console.println("packed: {code} {unpacks.stdout().readText()?.trim()}")
+    }
+    if kinds.contains("both") {
+        let first = counts("wc -c")?
+        let second = counts("wc -c")?
+        let code = fills(io.multiWriter(first.stdin(), second.stdin()))?
+        first.stdin().close()?
+        second.stdin().close()?
+        console.println(
+            "both: {code} {first.stdout().readText()?.trim()} {second.stdout().readText()?.trim()}",
+        )
+    }
+    // What it prints and what it complains of go to the same writer.
+    if kinds.contains("same") {
+        let unpacks = counts("gunzip | wc -c")?
+        let packs = gzip.writer(unpacks.stdin(), level: 0)
+        let code =
+            process
+                .command(
+                    "sh",
+                    "-c",
+                    "head -c 1000000 /dev/zero & head -c 1000000 /dev/zero >&2; wait",
+                )
+                .stdout(process.Output.Writer(packs))
+                .stderr(process.Output.Writer(packs))
+                .status()?.code
+        packs.close()?
+        unpacks.stdin().close()?
+        console.println("same: {code} {unpacks.stdout().readText()?.trim()}")
+    }
+    // Four tasks of the program write to it at once.
+    if kinds.contains("shared") {
+        let unpacks = counts("gunzip | wc -c")?
+        let packs = gzip.writer(unpacks.stdin(), level: 0)
+        let text = "0".repeat(500000)
+        let writes = [
+            spawn packs.write(text),
+            spawn packs.write(text),
+            spawn packs.write(text),
+            spawn packs.write(text),
+        ]
+        for each in writes {
+            each.wait()?
+        }
+        packs.close()?
+        unpacks.stdin().close()?
+        console.println("shared: {unpacks.stdout().readText()?.trim()}")
+    }
+    // Nobody closes the writer: it writes its end as it is let go.
+    if kinds.contains("left") {
+        let unpacks = counts("gunzip | wc -c")?
+        let code = fills(gzip.writer(unpacks.stdin(), level: 0))?
+        unpacks.stdin().close()?
+        console.println("left: {code} {unpacks.stdout().readText()?.trim()}")
+    }
+}
+
+// expect-stdout: read: one two
+// expect-stdout: packed: 0 1000000
+// expect-stdout: both: 0 1000000 1000000
+// expect-stdout: same: 0 2000000
+// expect-stdout: shared: 2000000
+// expect-stdout: left: 0 1000000

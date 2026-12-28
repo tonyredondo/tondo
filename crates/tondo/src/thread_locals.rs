@@ -151,6 +151,10 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
         "a job of the host pool, run on a thread with no task, or in a recorded run by `http::deferred` on the worker between tasks",
     ),
     (
+        "tondo_runtime::http::on_stream<",
+        "an operation on a stream in a recorded run, the work of a task of the runtime's own, called through `indirect::run`",
+    ),
+    (
         "tokio::runtime::task::raw::",
         "a task of the HTTP runtime, which its scheduler runs on its threads, or in a recorded run on the worker that drives it between tasks",
     ),
