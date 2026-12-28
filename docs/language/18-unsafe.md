@@ -869,6 +869,13 @@ change of it grows by that much each time.
   other tasks, so nothing needs to be marked as blocking.
 - C may call back into Tondo from threads of its own. Each such call is a
   task for its length, and may wait.
+- C that waits for a signal with `sigwait` has to hold it back in every
+  thread, as in any program with threads: one sent to the process while C is
+  not in that wait goes to a thread that does not, as one of the runtime's,
+  where it does what it does by default, which may be to end the program. A
+  function of C marked `__attribute__((constructor))` runs before the runtime
+  starts a thread, and those take the mask that it sets with
+  `pthread_sigmask`.
 - A crash inside C, as a fault, an abort or a trap, is reported like a
   panic, with the Tondo stack that led to the call, also when it is C's own
   allocator that ends the program, on a block freed twice, or a destructor
