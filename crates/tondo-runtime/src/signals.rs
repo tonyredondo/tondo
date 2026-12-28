@@ -203,6 +203,42 @@ fn given(signal: i32, came: u64) -> For {
     }
 }
 
+/// In a library, whether a signal that no channel takes, or no longer, is the host's: one
+/// that it handles or ignores by itself. Its handler comes back in the place of the
+/// runtime's, as at the library's end, and the signal comes again, to it; the next go
+/// there at once, until a channel asks for that signal again. Under a handler that
+/// somebody put over the runtime's, which called it, the runtime's stays and passes on
+/// those that follow: this one does not come again, as that handler took it already.
+fn hosts(signal: i32, came: u64) -> bool {
+    if !super::library() {
+        return false;
+    }
+    let catching = CATCHING.lock().unwrap_or_else(|e| e.into_inner());
+    // One that asked meanwhile finds its handler, or waits to put it.
+    if routed(signal) {
+        drop(catching);
+        handle(signal, came);
+        return true;
+    }
+    let ours = caught as *const () as usize;
+    let kept = unsafe { &mut (&mut *REPLACED.0.get())[signal as usize] };
+    match kept {
+        Some(before) if before.sa_sigaction == libc::SIG_DFL => return false,
+        Some(before) => {
+            if !super::handlers::leave(signal, ours, before) {
+                return true;
+            }
+            *kept = None;
+        }
+        // It came as the handler was given back.
+        None if super::handlers::in_place(signal) == ours => return false,
+        None => {}
+    }
+    drop(catching);
+    unsafe { libc::kill(libc::getpid(), signal) };
+    true
+}
+
 /// What a signal does: goes to the channels that take it, or cancels the
 /// program, or ends it.
 fn handle(signal: i32, came: u64) {
@@ -217,6 +253,7 @@ fn handle(signal: i32, came: u64) {
     }
     match given(signal, came) {
         For::Others | For::Nobody => {}
+        For::TheProgram if hosts(signal, came) => {}
         For::TheProgram if ENDING.swap(true, Ordering::SeqCst) => {
             super::replay::ending();
             super::terminal::give_back();
@@ -463,6 +500,9 @@ pub(crate) fn watch() -> bool {
                     super::diagnostics::dump_on_signal();
                     continue;
                 }
+                if hosts(signal, came) {
+                    continue;
+                }
                 if super::replay::on() {
                     // This thread may be held as it writes the recording.
                     ENDED_AT.store(came, Ordering::SeqCst);
@@ -625,9 +665,10 @@ fn subscribed(mask: u32, size: usize, align: usize, server: bool) -> *mut Channe
     let mut subscribers = lock();
     let wanted = if server && ENDING.load(Ordering::SeqCst) { 0 } else { mask };
     subscribers.push(Subscriber { sender, size, wanted, first: None, server, ended: false });
-    drop(subscribers);
     LISTENING.store(true, Ordering::SeqCst);
+    // With the lock, or `routed` could say of another signal's that these are caught.
     let before = ROUTED.fetch_or(mask, Ordering::SeqCst);
+    drop(subscribers);
     for signal in SIGNALS {
         if mask & !before & (1 << signal) != 0 {
             catch(signal);

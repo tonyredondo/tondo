@@ -1657,6 +1657,116 @@ fn a_library_leaves_no_key_of_threads() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "0 gone, mine kept, unloaded\n".repeat(6));
 }
 
+/// The library of `a_signal_no_longer_heard_is_the_hosts`.
+const HUNG: &str = r#"import std.env
+import std.process
+import std.time
+
+/// Sends the process `Hangup` and takes it from a channel of its own, which it lets go of:
+/// 1 once it came, or 0.
+pub extern fn hung_hears(): Int64 {
+    let heard = process.signals(process.Signal.Hangup)
+    if process.signal(env.processId(), process.Signal.Hangup).isErr() {
+        return 0
+    }
+    let came = within time.seconds(60) { heard.receive() }
+    if came.isErr() { 0 } else { 1 }
+}
+"#;
+
+const HUNG_HOST: &str = r#"#include <dlfcn.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <unistd.h>
+
+static int said[2];
+static struct sigaction under;
+
+static void mine(int signal) {
+    char is = signal;
+    (void)!write(said[1], &is, 1);
+}
+
+/* Put over the library's, which it calls. */
+static void over(int signal, siginfo_t *info, void *context) {
+    char is = 100;
+    (void)!write(said[1], &is, 1);
+    under.sa_sigaction(signal, info, context);
+}
+
+/* What a handler of the host's said next, or 0 after so long. */
+static int next(int milliseconds) {
+    struct pollfd fd = {.fd = said[0], .events = POLLIN};
+    char is = 0;
+    int ready;
+    /* The signal itself ends a wait. */
+    while ((ready = poll(&fd, 1, milliseconds)) < 0) {}
+    if (ready > 0) (void)!read(said[0], &is, 1);
+    return is;
+}
+
+int main(int count, char **arguments) {
+    (void)count;
+    setvbuf(stdout, NULL, _IONBF, 0);
+    if (pipe(said)) return 1;
+    struct sigaction handler = {.sa_handler = mine, .sa_flags = SA_RESTART};
+    int asked[] = {SIGHUP, SIGTERM, SIGQUIT};
+    for (int at = 0; at < 3; at++) sigaction(asked[at], &handler, NULL);
+    signal(SIGINT, SIG_IGN);
+    void *library = dlopen(arguments[1], RTLD_NOW | RTLD_LOCAL);
+    long long (*hears)(void) = (long long (*)(void))dlsym(library, "hung_hears");
+    /* The library hears it again after the host did. */
+    for (int turn = 0; turn < 2; turn++) {
+        printf("heard %lld\n", hears());
+        raise(SIGINT);
+        for (int at = 0; at < 6; at++) {
+            raise(asked[at / 2]);
+            int is = next(60000);
+            printf("%s\n", is == asked[at / 2] ? "the host's" : is ? "another" : "nobody's");
+        }
+    }
+    printf("heard %lld\n", hears());
+    struct sigaction above = {.sa_sigaction = over, .sa_flags = SA_RESTART | SA_SIGINFO};
+    sigaction(SIGHUP, &above, &under);
+    int overs = 0, rounds = 0, is = 0;
+    /* The one over it hears each, once; the one under it all but the first or few. */
+    while (is != SIGHUP) {
+        raise(SIGHUP);
+        rounds++;
+        while ((is = next(10)) == 100) overs++;
+    }
+    printf("over it: %s\n", overs == rounds ? "each" : "not each");
+    return 0;
+}
+"#;
+
+/// A signal that the library caught, or heard on a channel it let go of, goes to the host's
+/// own handler, from the first, and does not end the host; and the library hears it when it
+/// asks again.
+#[test]
+fn a_signal_no_longer_heard_is_the_hosts() {
+    let dir = project("hung", HUNG);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), HUNG_HOST).unwrap();
+    let compiled = common::command("cc").args(["host.c", "-o", "host"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libhung.dylib" } else { "out/libhung.so" });
+    let child =
+        common::command(dir.join("host")).arg(&shared).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let run = common::ended(child, "a host with handlers of its own");
+    let turn = format!("heard 1\n{}", "the host's\n".repeat(6));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        format!("{turn}{turn}heard 1\nover it: each\n"),
+        "{:?}: {}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(run.status.success(), "{:?}", run.status);
+}
+
 /// The library of `a_library_that_let_go_of_a_connection_with_bytes_to_send_ends_it`.
 const KEEPS: &str = r#"import std.net
 

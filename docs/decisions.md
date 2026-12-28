@@ -14805,6 +14805,20 @@ again after its end catches them again, and its signals reach its tasks as
 in its first life. The handler of a fault, which the trace gives back at
 the end, waits for the same count.
 
+A signal that comes while the library runs and that no channel of its takes, as after it let go of
+the one of `process.signals`, did what it does in a program: the first cancelled its tasks, which no
+host asked for, and the second ended the host, with 129 for `SIGHUP`, although the host handled
+that signal by itself. And `SIGTERM`, `SIGINT` and `SIGQUIT` came with any channel, as a program
+catches those too. Where the host has a handler of its own, or ignores the signal, the first now
+gives that back at once, as the end does, and comes again, to it, and a channel asked for later
+catches it anew. Giving it back as the channel goes would be sooner, but a channel is known to be
+gone only when something asks, which is when a signal comes. Where the host left the system's
+action nothing changes: the signal ends the process, after the library's cleanups. Under a handler
+that somebody put over the library's and that calls it, the library's passes the next ones on, and
+the first is lost to the handler below, rather than come twice to the one above. The first comes
+again by `kill`, so to a handler that asks who sent it (`SA_SIGINFO`) it is one of the host's own,
+and the value of a `sigqueue` is gone; those that follow keep theirs.
+
 What the count cannot see is a handler the system entered before the end
 gave the handlers back and that has not counted itself yet, or one that
 has uncounted itself and not returned. In the build that ships, on
