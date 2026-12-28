@@ -279,7 +279,10 @@ the timer, the retirement, the search or the output may then last 5,000
 looks, and the headline says so. So may what waits for the monitor, the
 thread that puts a worker beside a held one or in its place, while the
 machine runs it late; one that looks and does nothing breaks the rule at
-500. It counts in looks of its own, a millisecond apart, so a machine that
+500. Where the system gives no thread for that worker, as under a limit of
+memory, the program goes on without it and its tasks run once a worker is
+free; it says so on the standard error after a second, once, and the check
+does not count that time. It counts in looks of its own, a millisecond apart, so a machine that
 stops the whole process for a while breaks no rule. It has no effect under
 `tondo test --schedules` or in a recorded run and its replay, where one task
 runs at a time by design. A program started without the variable pays some
