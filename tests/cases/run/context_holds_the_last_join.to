@@ -1,0 +1,51 @@
+// A detached task whose context is all that still holds the `Join`s of others
+// lets go of them as it ends, which waits for those tasks as the end of a block
+// does. The task waits itself, before it is done: a worker that let go of them
+// for it, with no task on it, ended the program. With one worker the task has
+// come to that wait before `main` hears of it, and only then do the others end.
+import std.console
+import std.sync
+
+context Holds = {
+    jobs: sync.Mutex[Array[Join[Unit]]] = sync.Mutex([])
+}
+
+fn slow(go: Receiver[Int], ended: Sender[Int]) {
+    let n = go.receive() ?? 0
+    ended.send(n)
+}
+
+fn short(go: Receiver[Unit], done: Sender[Unit]) {
+    _ = go.receive()
+    done.send(())
+}
+
+// Once it returns, only the context of the detached task holds the `Join`s.
+fn starts(goes: Receiver[Unit], done: Sender[Unit], slows: Receiver[Int], ended: Sender[Int]) {
+    let jobs = sync.Mutex([spawn slow(slows, ended.copy()), spawn slow(slows, ended)])
+    with Holds { jobs }
+    spawn detached short(goes, done)
+}
+
+fn main() {
+    var total = 0
+    for n in 1..=10 {
+        let (go, goes) = channel[Unit](1)
+        let (done, isDone) = channel[Unit](1)
+        let (tell, told) = channel[Int](2)
+        let (ended, ends) = channel[Int](2)
+        starts(goes, done, told, ended)
+        go.send(())
+        _ = isDone.receive()
+        tell.send(n)
+        tell.send(100 * n)
+        // Until both have ended, and their senders with them.
+        for value in ends {
+            total += value
+        }
+    }
+    console.println("total {total}")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: total 5555

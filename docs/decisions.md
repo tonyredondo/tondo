@@ -20286,7 +20286,8 @@ one held from outside; only what changes the values in place does.
 
 `a_reload_converts_nothing_that_the_end_of_a_task_frees` holds it, and a runtime
 that checks itself stops at a task that ended with its contexts.
-`context_end_waits` holds the wait, and a dump during it.
+`context_end_waits` holds the wait, and a dump during it;
+`context_holds_the_last_join`, that of a detached task.
 
 ## `add` of an `Atomic` is one step of an order
 
