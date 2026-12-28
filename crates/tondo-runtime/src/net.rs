@@ -1063,15 +1063,18 @@ pub unsafe extern "C" fn tondo_rt_net_connect_unix(path: *const Str, timeout_ms:
             if let Some(error) = socket.io().take_error()? {
                 return Err(error.into());
             }
-            // Connected once it has a peer.
+            // Connected once it has a peer, which macOS forgets as soon as that
+            // has closed: what it wrote before is there to read all the same.
             let connected = socket.attempt(Direction::Write, |socket| match socket.peer_addr() {
                 Err(error) if error.kind() == ErrorKind::NotConnected => Err(ErrorKind::WouldBlock.into()),
-                connected => connected,
+                Err(error) if cfg!(target_os = "macos") && error.kind() == ErrorKind::InvalidInput => Ok(None),
+                connected => connected.map(Some),
             });
             match connected {
                 Ok(remote) => {
-                    let local = socket.io().local_addr()?.into();
-                    return Ok(link(socket, local, remote.into()));
+                    let local = socket.io().local_addr().map_or_else(|_| Endpoint::Path(String::new()), Endpoint::from);
+                    let remote = remote.map_or_else(|| Endpoint::Path(path.clone()), Endpoint::from);
+                    return Ok(link(socket, local, remote));
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error.into()),
@@ -1332,6 +1335,17 @@ fn gone(error: &std::io::Error) -> bool {
     }
 }
 
+/// Waits after an `accept` that failed with `error`, until another may work. A
+/// client that has gone only ends its turn, as many of them would hold a
+/// deadline. With no descriptors left, or no memory, it pauses: the connection
+/// still waits, so each `accept` until then would fail at once.
+pub(super) async fn after_no_accept(error: &std::io::Error) {
+    match gone(error) {
+        true => tokio::task::yield_now().await,
+        false => tokio::time::sleep(Duration::from_millis(10)).await,
+    }
+}
+
 impl Acceptor {
     fn accept(&self) -> std::io::Result<Accepted> {
         match self {
@@ -1470,11 +1484,8 @@ pub unsafe extern "C" fn tondo_rt_net_accept(
                     _ = socket.ready() => {}
                     _ = closing.changed() => {}
                 },
-                // Its turn over, as many of them would hold the deadline.
-                Err(error) if gone(&error) => tokio::task::yield_now().await,
-                Err(error) if keep == 0 => return Err(error.into()),
-                // Out of descriptors: the next one may work.
-                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                Err(error) if keep == 0 && !gone(&error) => return Err(error.into()),
+                Err(error) => after_no_accept(&error).await,
             }
         }
     }));

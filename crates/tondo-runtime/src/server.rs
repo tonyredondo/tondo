@@ -1382,7 +1382,10 @@ pub extern "C" fn tondo_rt_http_accept(server: *mut NativeObject) -> *mut Native
             let (stream, remote) = tokio::select! {
                 accepted = std::future::poll_fn(|context| server.poll_accept(context)) => match accepted {
                     Ok(accepted) => accepted,
-                    Err(_) => continue,
+                    Err(error) => {
+                        super::net::after_no_accept(&error).await;
+                        continue;
+                    }
                 },
                 changed = phase.changed() => {
                     if changed.is_err() {

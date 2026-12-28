@@ -1442,12 +1442,18 @@ fn access_logged(line: &str) -> bool {
         if method.bytes().all(|b| b.is_ascii_uppercase()) && path.starts_with('/') && status(code) && time(took))
 }
 
-/// A program that runs, and the lines of its standard error, which is not
-/// buffered, as they come.
-fn started(name: &str, program: &str) -> (std::process::Child, std::sync::mpsc::Receiver<String>) {
+/// The directory `name` of the tests' own, with nothing in it.
+fn emptied(name: &str) -> std::path::PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A program that runs, and the lines of its standard error, which is not
+/// buffered, as they come.
+fn started(name: &str, program: &str) -> (std::process::Child, std::sync::mpsc::Receiver<String>) {
+    let dir = emptied(name);
     std::fs::write(dir.join("main.to"), program).unwrap();
     let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["run", "main.to"])
@@ -2637,4 +2643,72 @@ fn a_signal_as_a_wait_ends_ends_the_program() {
             assert_eq!(replayed, recorded, "{way}, turn {pass}");
         }
     }
+}
+
+/// A server with no descriptors left waits a little before it accepts again,
+/// rather than ask without rest: it answers those it has, and the next once it
+/// may open them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_with_no_descriptors_left_rests_between_its_tries() {
+    let program = r#"
+import std.console
+import std.http
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.get("/", _ => http.Reply.text("hello"))
+    let server = app.start()?
+    console.eprintln(server.address())
+    _ = console.readLine()
+    server.stop()
+}
+"#;
+    let dir = emptied("http_no_descriptors");
+    std::fs::write(dir.join("main.to"), program).unwrap();
+    let built =
+        common::command(env!("CARGO_BIN_EXE_tondo")).args(["build", "main.to"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut child = common::command("sh")
+        .args(["-c", "ulimit -n 64 && exec ./main"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut address = String::new();
+    BufReader::new(child.stderr.take().unwrap()).read_line(&mut address).unwrap();
+    let connect = || {
+        let stream = TcpStream::connect(address.trim()).unwrap();
+        // Only a server that does not answer waits for this.
+        stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        stream
+    };
+    let answers = |mut stream: &TcpStream| {
+        stream.write_all(b"GET / HTTP/1.1\r\nhost: here\r\n\r\n").unwrap();
+        let mut said = [0; 15];
+        stream.read_exact(&mut said).unwrap();
+        assert_eq!(&said, b"HTTP/1.1 200 OK");
+    };
+    // More than it may have open: the rest wait to be accepted.
+    let held: Vec<TcpStream> = (0..80).map(|_| connect()).collect();
+    answers(&held[0]);
+    let descriptors = || std::fs::read_dir(format!("/proc/{}/fd", child.id())).unwrap().count();
+    common::until("the server has no descriptors left", || (descriptors() == 64).then_some(()));
+    // Its processor time, in hundredths of a second.
+    let worked = || {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+        let fields: Vec<&str> = stat.rsplit(')').next().unwrap().split_whitespace().collect();
+        fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
+    };
+    // Time is what is under test: what it works while it has nothing to do.
+    let before = worked();
+    std::thread::sleep(Duration::from_secs(1));
+    let spent = worked() - before;
+    assert!(spent < 30, "{spent} hundredths of a second of processor in one");
+    answers(&held[1]);
+    drop(held);
+    answers(&connect());
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
 }
