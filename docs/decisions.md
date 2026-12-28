@@ -23828,7 +23828,8 @@ for as long as its client liked, with its descriptor. The server times those its
   what it still holds as the client gives room for more, and the client reads a reply cut
   short with no error. Nothing says when the bytes got there, so the server asks: after a
   millisecond, and each time after twice as long, up to 100. When the server stops, a
-  connection closes as it did.
+  connection closes as it did, and so does one of HTTP/1.1, whose client says nothing
+  as it reads: nothing would bound the wait for one that never does.
 - **A stream is in progress while it is open**, however long nothing is said on it:
   events, a late reply and the streams of gRPC stay.
 - **One timer serves a connection**, however many requests come. It sleeps for the

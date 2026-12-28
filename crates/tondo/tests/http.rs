@@ -2832,6 +2832,24 @@ fn main(): !http.HttpError {
             });
         }
         for secure in [false, true] {
+            scope.spawn(move || {
+                let mut stream = connect(secure);
+                // A head of HTTP/1.1 that ends after its connection was told to
+                // close, and nothing read of its reply: what a client leaves so
+                // is not held for it.
+                let halves: [&[u8]; 2] = [b"GET /large HTTP/1.1\r\nhost: here\r\n", b"\r\n"];
+                for half in halves {
+                    // Time is what is under test.
+                    std::thread::sleep(Duration::from_millis(700));
+                    _ = stream.write_all(half).and_then(|()| stream.flush());
+                }
+                let closed = (0..300).any(|_| {
+                    // Time is what is under test: how long the server holds it.
+                    std::thread::sleep(Duration::from_millis(100));
+                    stream.write_all(b"\n").and_then(|()| stream.flush()).is_err()
+                });
+                assert!(closed, "over TLS {secure}: held for a client that reads nothing");
+            });
             let whole = head(1, "/whole", true);
             scope.spawn(move || {
                 let mut stream = connect(secure);

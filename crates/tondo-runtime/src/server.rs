@@ -371,7 +371,8 @@ impl bytes::Buf for Piece {
 /// One that closes as it rested first waits until its client's machine has all
 /// that was sent: a client may ask as the GOAWAY comes, and the room it gives for
 /// that reply, were the socket closed by then, would have the system drop the end
-/// of it. `unanswered` says for how long.
+/// of it. `unanswered` says for how long, which it does not over HTTP/1.1: a client
+/// says nothing there as it reads, and that closes at once.
 struct Unhurried<S> {
     inner: S,
     idle: std::time::Duration,
@@ -448,7 +449,8 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Unhurried<S> {
         use std::time::Duration;
         if self.pace.is_none() {
             std::task::ready!(std::pin::Pin::new(&mut self.inner).poll_shutdown(cx))?;
-            if !self.exchange.upgrade().is_some_and(|exchange| exchange.rests.load(Relaxed)) {
+            let waits = |exchange: Arc<Exchange>| exchange.rests.load(Relaxed) && !exchange.timed.load(Relaxed);
+            if !self.exchange.upgrade().is_some_and(waits) {
                 return Poll::Ready(Ok(()));
             }
             self.sleep = None;
