@@ -1561,15 +1561,21 @@ import std.http
 import std.net
 import std.zstd
 
-/// Serves `/` with a reply read through zstd, which reads nothing as it is
-/// made, from a connection to `source` that sends nothing: the reply's
-/// body is read on a thread of the I/O pool, as long work, which waits for
-/// the connection's bytes. Its port, or 0.
+/// Serves replies read through zstd, which reads nothing as it is made: `/`
+/// from a connection to `source` that sends nothing, which waits without a
+/// thread, and `/file` from a FIFO that nobody writes, on a thread of the I/O
+/// pool, as long work. Its port, or 0.
 pub extern fn crowded_serve(source: Int64): Int64 {
     var app = http.App()
     app.get("/", (_) {
         match net.connect("127.0.0.1", source) {
             ok(stream) => http.Reply.stream(zstd.reader(stream.reader()))
+            err(_) => http.Reply.text("no source", status: 502)
+        }
+    })
+    app.get("/file", (_) {
+        match fs.open("source.fifo", fs.OpenMode.Read) {
+            ok(file) => http.Reply.stream(zstd.reader(file.reader()))
             err(_) => http.Reply.text("no source", status: 502)
         }
     })
@@ -1592,10 +1598,12 @@ fn exists() {
 
 const CROWDED_HOST: &str = r#"#include <arpa/inet.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 
 static struct sockaddr_in at(int port) {
     struct sockaddr_in to = {0};
@@ -1605,19 +1613,17 @@ static struct sockaddr_in at(int port) {
     return to;
 }
 
-static int sources[64];
+static int fifo;
 
-/* Ends the replies' sources once the end waits for the pool, for reads that
-   wait there: then only an end that never gets to the pool waits for good. */
+/* Ends the FIFO once the end waits for the pool, where the replies' reads
+   wait: then only an end that never gets to the pool waits for good. */
 static void *ending(void *unused) {
     char draining[4096];
     snprintf(draining, sizeof draining, "%s/draining-first", getenv("TONDO_RT_STALLS_NOTE"));
     while (access(draining, F_OK) != 0) {
         usleep(1000);
     }
-    for (int i = 0; i < 64; i++) {
-        shutdown(sources[i], SHUT_RDWR);
-    }
+    close(fifo);
     return NULL;
 }
 
@@ -1634,14 +1640,20 @@ int main(int argc, char **argv) {
     long long (*ask)(void) = (long long (*)(void))dlsym(library, "crowded_ask");
     void (*stop)(void) = (void (*)(void))dlsym(library, "crowded_stop");
     struct sockaddr_in server = at((int)serve(ntohs(here.sin_port)));
-    /* As many replies as the pool has threads for short work, each with
-       its head read and its source taken: the read of each body waits on
-       a thread of the pool. */
-    int served = 0;
+    /* As many replies as the pool has threads for short work, each with its
+       head read: those over the FIFO, asked for with an argument, wait on a
+       thread of the pool each. */
+    int from_file = argc > 2, served = 0;
+    if (from_file) {
+        unlink("source.fifo");
+        mkfifo("source.fifo", 0600);
+        fifo = open("source.fifo", O_RDWR);
+    }
+    char request[128];
+    snprintf(request, sizeof request, "GET %s HTTP/1.1\r\nHost: here\r\n\r\n", from_file ? "/file" : "/");
     for (int i = 0; i < 64; i++) {
         int client = socket(AF_INET, SOCK_STREAM, 0);
         connect(client, (struct sockaddr *)&server, sizeof server);
-        const char *request = "GET / HTTP/1.1\r\nHost: here\r\n\r\n";
         write(client, request, strlen(request));
         char head[512];
         size_t got = 0;
@@ -1653,14 +1665,14 @@ int main(int argc, char **argv) {
             head[got] = 0;
         }
         served += strncmp(head, "HTTP/1.1 200", 12) == 0;
-        sources[i] = accept(listener, NULL, NULL);
+        if (!from_file) accept(listener, NULL, NULL);
     }
     printf("served: %d\n", served);
     usleep(200000);
     /* The task's question waits in the pool's queue, behind the reads. */
     printf("asked: %lld\n", ask());
     usleep(200000);
-    if (argc > 2) {
+    if (from_file) {
         pthread_t thread;
         pthread_create(&thread, NULL, ending, NULL);
         pthread_detach(thread);
@@ -1673,20 +1685,21 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// A library that serves 64 replies read through zstd from connections that
-/// send nothing ends a task that has short work of the I/O pool, and unloads.
-/// Counted among the 64 threads of short work, the replies' reads kept the
-/// task's `fs.exists` in the queue, and the end waited for the task, whose
-/// cancel does not end short work, before it got to the pool, whose wait the
-/// host answers by ending the replies' sources.
+/// A library that serves 64 replies read through zstd from a FIFO that nobody
+/// writes ends a task that has short work of the I/O pool, and unloads. Counted
+/// among the 64 threads of short work, the replies' reads kept the task's
+/// `fs.exists` in the queue, and the end waited for the task, whose cancel does
+/// not end short work, before it got to the pool, whose wait the host answers
+/// by ending the FIFO.
 #[test]
 fn a_library_ends_a_task_whose_short_work_waits_behind_64_replies() {
-    crowded("crowded", &["ends"]);
+    crowded("crowded", &["file"]);
 }
 
-/// So does one whose host never ends those sources: a read through zstd of a
-/// connection waits as the connection's does, without a thread, and goes with
-/// the reply. On a thread of the pool, it held the end for good.
+/// So does one whose replies are read from connections that send nothing, which
+/// its host never ends: a read through zstd of a connection waits as the
+/// connection's does, without a thread, and goes with the reply. On a thread of
+/// the pool, it held the end for good.
 #[test]
 fn a_library_ends_with_replies_whose_sources_never_do() {
     crowded("silent", &[]);
@@ -1711,6 +1724,7 @@ fn crowded(name: &str, arguments: &[&str]) {
     let child = common::command(dir.join("host"))
         .arg(dir.join(format!("out/lib{name}.{extension}")))
         .args(arguments)
+        .current_dir(&dir)
         .env("TONDO_RT_STALLS_NOTE", &notes)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
