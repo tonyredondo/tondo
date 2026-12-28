@@ -1088,6 +1088,20 @@ fn right_random_programs_are_not_refused() {
     }
 }
 
+/// Two random programs made small, whose live builds were refused: a `defer`
+/// that panics as a statement starts again waits for a fix of its own, and
+/// then the statement starts, with no panic there any more.
+#[test]
+fn a_statement_starts_after_the_panic_of_its_defer() {
+    let programs = [
+        ("defers_in_a_recover", include_str!("tests/programs/defers_in_a_recover.to")),
+        ("defers_in_a_within", include_str!("tests/programs/defers_in_a_within.to")),
+    ];
+    for (name, source) in programs {
+        assert_eq!(told_of(name, source), Vec::<String>::new(), "of `{name}`");
+    }
+}
+
 /// An error that leaves a statement in the middle of a call's arguments, with
 /// an array and a task made before it: what each way lets go of is right, also
 /// where the frame of a live build starts its statement again.

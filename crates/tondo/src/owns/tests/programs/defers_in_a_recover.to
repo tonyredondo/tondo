@@ -1,0 +1,13 @@
+fn opens(at: Int) {
+    if at == 1 {
+        let (sender, inbox) = channel[Int](1)
+        defer {}
+        defer {}
+    }
+}
+
+fn main() {
+    for at in 0..7 {
+        let _ran = recover { opens(at) }
+    }
+}

@@ -1,0 +1,19 @@
+import std.time
+
+fn long(n: Int): String {
+    "a text that is long enough to lie on the heap whatever happens, {n}"
+}
+
+fn waits(at: Int) {
+    if at == 2 {
+        defer {}
+        let text = long(at)
+        defer {}
+    }
+}
+
+fn main() {
+    for at in 0..4 {
+        let _ran = within time.milliseconds(20) { waits(at) }
+    }
+}
