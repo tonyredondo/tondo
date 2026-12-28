@@ -23533,3 +23533,25 @@ threads change place where one did, and a sleep of 1 ms ends some 5 µs later.
 Refused: to have the last worker to rest keep a timer that its own task has just
 set. It gives most of that back, and with it two who may keep a timer and a mark
 that says whether anybody does, which is what this takes out.
+
+## A file copied onto itself is an error
+
+`fs.copy(a, a)` emptied the file and said that it went well, and so where one of the
+two was a link to the other: Rust's copy, which it was, cuts the file it writes as it
+opens it, before it reads.
+
+- **It opens both, and cuts the second once it is seen to be another**, by the device and
+  the number of the open files. The paths, asked before, may name others by the time
+  they are opened; and in a container, to open a file of the image to write may give
+  it another number, so the first is asked for its own after that.
+- **Its new permissions come once it is empty**, as they may show to more what it held.
+  Whether they may be changed is known before the cut, so that who does not own the
+  file loses nothing.
+- **The rest is as it was**: the permissions, a device or a FIFO as the second, and the
+  kernel's copy, which on Linux is `io::copy` between two files. On macOS a clone comes
+  first, as in Rust's: it never replaces what is there, so it needs no look.
+- **The error is `InvalidName`**, as for a first file that is no file: both are what the
+  system calls an invalid argument.
+
+Refused: to do nothing and say that it went well, as `rename` does. Whoever copies wants
+two files afterwards, and there is one.

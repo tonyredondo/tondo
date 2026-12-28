@@ -216,7 +216,9 @@ Moves the entry to `to`, replacing a file there.
 pub fn copy(from: String, to: String): Unit ! FsError
 ```
 
-Copies the file's content to `to`, replacing a file there.
+Copies the file's content to `to`, replacing a file there. Where both are
+one file, by the same name or by a link, it fails with `InvalidName` and
+leaves the file as it was.
 
 #### remove
 

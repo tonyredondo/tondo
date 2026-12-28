@@ -337,9 +337,76 @@ pub unsafe extern "C" fn tondo_rt_fs_rename(from: *const Str, to: *const Str) ->
     unsafe { change(from, to, std::fs::rename) }
 }
 
+/// Copies a file as `std::fs::copy` does, but for one thing: that one cuts `to` as it
+/// opens it, and where `to` was `from`, by the same name or by a link, the file lost
+/// all it had. Here it is cut once the two opened files are seen to be two, which no
+/// rename meanwhile changes.
+fn copied(from: String, to: String) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut from = std::fs::File::open(from)?;
+    let read = from.metadata()?;
+    if !read.is_file() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    #[cfg(target_os = "macos")]
+    if cloned(&from, &to)? {
+        return Ok(());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    let mut to = options.mode(read.mode()).write(true).create(true).truncate(false).open(to)?;
+    let written = to.metadata()?;
+    if written.is_file() {
+        // Asked again: in a container, to open a file of the image to write gives it
+        // another number, where it has two names.
+        let same = from.metadata()?;
+        if (same.dev(), same.ino()) == (written.dev(), written.ino()) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        // Who may not change its permissions is told so before it loses anything, and
+        // it has the new ones once empty: they may show what it held to more.
+        to.set_permissions(written.permissions())?;
+        to.set_len(0)?;
+        to.set_permissions(read.permissions())?;
+    }
+    contents(&mut from, &mut to, written.is_file())
+}
+
+/// Copies what `from` holds, in the kernel where it can.
+#[cfg(not(target_os = "macos"))]
+fn contents(from: &mut std::fs::File, to: &mut std::fs::File, _file: bool) -> std::io::Result<()> {
+    std::io::copy(from, to).map(|_| ())
+}
+
+/// The system's own copy, of a file's attributes too, as `std::fs::copy` asks for it.
+#[cfg(target_os = "macos")]
+fn contents(from: &mut std::fs::File, to: &mut std::fs::File, file: bool) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let what = libc::COPYFILE_DATA | if file { libc::COPYFILE_METADATA } else { 0 };
+    match unsafe { libc::fcopyfile(from.as_raw_fd(), to.as_raw_fd(), std::ptr::null_mut(), what) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// Makes `to` a clone of `from`, which shares its blocks: whether it could. It never
+/// replaces what is there, and so not `from` itself.
+#[cfg(target_os = "macos")]
+fn cloned(from: &std::fs::File, to: &str) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let to = std::ffi::CString::new(to)?;
+    if unsafe { libc::fclonefileat(from.as_raw_fd(), libc::AT_FDCWD, to.as_ptr(), 0) } == 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ENOTSUP | libc::EEXIST | libc::EXDEV) => Ok(false),
+        _ => Err(error),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_fs_copy(from: *const Str, to: *const Str) -> i64 {
-    unsafe { change(from, to, |from, to| std::fs::copy(from, to).map(|_| ())) }
+    unsafe { change(from, to, copied) }
 }
 
 /// `remove`: a file, a link or an empty directory; with `recursive`, a

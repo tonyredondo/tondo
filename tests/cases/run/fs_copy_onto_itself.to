@@ -1,0 +1,49 @@
+// A file copied onto itself, by its own name, by another way to it, by a
+// symbolic link or by a hard one, is an error and stays as it was: it was
+// emptied, and the copy said that all went well. Another file has what the
+// first has and its permissions, also where it was longer or not there.
+import std.console
+import std.fs
+import std.path
+import std.process
+
+fn onto(from: String, to: String): !fs.FsError {
+    let outcome = match fs.copy(from, to) {
+        ok(_) => "ok"
+        err(error) => "{error}"
+    }
+    console.println("{path.fileName(to) ?? to}: {outcome}, {fs.readText(from)?}")
+}
+
+fn main(): !fs.FsError {
+    let dir = fs.createTemporaryDirectory()?
+    let file = path.join(dir, "file")
+    fs.writeText(file, "all it has")?
+    _ = process.command("ln", "-s", file, path.join(dir, "symbolic")).status()
+    _ = process.command("ln", file, path.join(dir, "hard")).status()
+    onto(file, file)?
+    onto(file, "{dir}/./file")?
+    onto(file, path.join(dir, "symbolic"))?
+    onto(path.join(dir, "symbolic"), file)?
+    onto(file, path.join(dir, "hard"))?
+    let longer = path.join(dir, "longer")
+    fs.writeText(longer, "what was there, which is longer")?
+    _ = process.command("chmod", "640", file).status()
+    onto(file, longer)?
+    onto(file, path.join(dir, "new"))?
+    console.println("{fs.readText(longer)?}, {fs.readText(path.join(dir, "new"))?}")
+    let modes = process.shell("ls -l longer new | cut -c1-10").directory(dir).output()
+    console.print((modes ?? panic("no ls")).text() ?? "")
+    fs.remove(dir, recursive: true)?
+}
+
+// expect-stdout: file: invalid name, all it has
+// expect-stdout: file: invalid name, all it has
+// expect-stdout: symbolic: invalid name, all it has
+// expect-stdout: file: invalid name, all it has
+// expect-stdout: hard: invalid name, all it has
+// expect-stdout: longer: ok, all it has
+// expect-stdout: new: ok, all it has
+// expect-stdout: all it has, all it has
+// expect-stdout: -rw-r-----
+// expect-stdout: -rw-r-----
