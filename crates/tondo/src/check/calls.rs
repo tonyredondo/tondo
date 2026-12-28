@@ -3502,11 +3502,14 @@ impl<'a> Checker<'a> {
                     };
                     if let Some(wanted) = wanted.as_ref().filter(|wanted| wanted.len() != modes.len()) {
                         let name = segments.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(".");
+                        let defaults = (0..modes.len()).any(|index| signature.has_default(index));
                         let message = format!(
-                            "`{name}` as a function takes {} values, its defaults forgotten as in any function value, and here one of {} is expected: write a closure, `(value) {{ value.{}() }}`",
+                            "`{name}` as a function takes {} value{}{}, and here one of {} is expected: write a closure, `{}`",
                             modes.len(),
+                            if modes.len() == 1 { "" } else { "s" },
+                            if defaults { ", its defaults forgotten as in any function value" } else { "" },
                             wanted.len(),
-                            method.name
+                            Self::closure_calling(signature, &method.name, wanted.len())
                         );
                         self.diags.error("E1102", span, message);
                         return Some(ast::Expr { kind: ast::ExprKind::Error, span });
@@ -3571,6 +3574,29 @@ impl<'a> Checker<'a> {
         let body = ast::Block { stmts: Vec::new(), tail: Some(Box::new(call(values, &modes))), span };
         let closure = ast::Closure { is_unsafe: false, params, result: None, body, arrow: false };
         Some(ast::Expr { kind: ast::ExprKind::Closure(Box::new(closure)), span })
+    }
+
+    /// The closure of `count` values that calls a method, with `...` for each
+    /// argument that has no default and that none of them is.
+    fn closure_calling(signature: &Signature, method: &str, count: usize) -> String {
+        if count == 0 {
+            return "() { ... }".into();
+        }
+        // What none of its parameters is called.
+        let free = |name: &&str| !signature.names.iter().any(|other| other == name);
+        let owner = ["value", "receiver", "owner"].into_iter().find(free).unwrap_or("it");
+        let given = |index: usize| match signature.names.get(index).filter(|name| !name.is_empty()) {
+            _ if index == 0 => owner.to_string(),
+            Some(name) => name.clone(),
+            None => "_".into(),
+        };
+        let taken: Vec<String> = (0..count).map(given).collect();
+        let own = signature.params.len() - signature.variadic as usize;
+        let args = (1..own).filter_map(|index| match index < count {
+            true => Some(given(index)),
+            false => (!signature.has_default(index)).then(|| format!("{}: ...", signature.names[index])),
+        });
+        format!("({}) {{ {owner}.{method}({}) }}", taken.join(", "), args.collect::<Vec<_>>().join(", "))
     }
 
     /// E1102: `Pair.display` where a function of an `Int` is expected, when

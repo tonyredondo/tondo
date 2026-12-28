@@ -1,9 +1,41 @@
 // A method given by its name takes all its values, its defaults forgotten
 // as in any function value: where a function of fewer is expected, the
-// error says to write the closure.
+// error says to write the closure, with the arguments that the method needs.
+// Where nothing says what the function takes, it asks for the type arguments.
+
+type Total = { value: Int }
+
+fn Total.add(self, other: Int): Int {
+    self.value + other
+}
+
+fn Total.plus(self, value: Int): Int {
+    self.value + value
+}
+
+fn Total.whole(self): Int {
+    self.value
+}
+
+fn run[A](f: fn(A): String) {
+    _ = f
+}
+
+fn each(f: fn(Total, Int): Int) {
+    _ = f
+}
 
 fn main() {
     _ = ["a b"].map(String.trim)
+    _ = [Total { value: 1 }].map(Total.add)
+    _ = [Total { value: 1 }].map(Total.plus)
+    each(Total.whole)
+    run(Int.display)
+    run[Int](Int.display)
 }
 
 // expect-error: E1102 `String.trim` as a function takes 2 values, its defaults forgotten as in any function value, and here one of 1 is expected: write a closure, `(value) { value.trim() }`
+// expect-error: E1102 `Total.add` as a function takes 2 values, and here one of 1 is expected: write a closure, `(value) { value.add(other: ...) }`
+// expect-error: E1102 `Total.plus` as a function takes 2 values, and here one of 1 is expected: write a closure, `(receiver) { receiver.plus(value: ...) }`
+// expect-error: E1102 `Total.whole` as a function takes 1 value, and here one of 2 is expected: write a closure, `(value, _) { value.whole() }`
+// expect-error: E1101 nothing here says what the function `Int.display` takes: write the type arguments of the call, as `name[...](...)`

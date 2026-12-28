@@ -881,9 +881,18 @@ impl<'a> Checker<'a> {
                     callable.params[index]
                 }
                 (None, _) => {
-                    let message =
-                        format!("closure parameter `{0}` needs a type: `({0}: Int) {{ ... }}`", param.name.name);
-                    self.diags.error("E1101", param.name.span, message);
+                    let name = &param.name.name;
+                    let message = match name.starts_with('·') {
+                        // Of a function given by its name (`function_form`).
+                        true => format!(
+                            "nothing here says what the function `{}` takes: write the type arguments of the call, as `name[...](...)`",
+                            self.written_shortly(param.name.span)
+                        ),
+                        false => format!("closure parameter `{name}` needs a type: `({name}: Int) {{ ... }}`"),
+                    };
+                    if index == 0 || !name.starts_with('·') {
+                        self.diags.error("E1101", param.name.span, message);
+                    }
                     Ty::ERROR
                 }
             };
