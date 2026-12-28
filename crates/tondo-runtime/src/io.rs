@@ -251,7 +251,7 @@ pub(crate) fn bring<T>(future: impl std::future::Future<Output = T>) -> Option<T
     // is there: a cancel that came as it was built would not be seen. Not for a
     // task that is to stop already.
     if super::http::running().is_none() && !current().is_null() {
-        if super::tasks::refused() {
+        if super::tasks::refused() || super::panics::alone_cannot("waits") {
             return None;
         }
         super::http::runtime();
@@ -270,6 +270,11 @@ fn wait_in<T>(context: bool, future: impl std::future::Future<Output = T>) -> Op
     crate::cycles::none_collecting("a future is waited for");
     if current().is_null() {
         return super::http::outside(future);
+    }
+    // Before its first poll, which may give a socket to the workers' poller, whose calls
+    // would be taken for the run's.
+    if super::panics::alone_cannot("waits") {
+        return None;
     }
     let mut future = std::pin::pin!(future);
     loop {

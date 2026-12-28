@@ -1500,6 +1500,9 @@ pub(crate) fn tcp_listener(address: SocketAddr, backlog: i32) -> std::io::Result
 /// Between the two its file is there and a connection to it refused: a
 /// window of `--schedules` (testing 8.10).
 pub(crate) fn unix_listener(path: &str) -> Result<Registered<mio::net::UnixListener>, Failure> {
+    if crate::panics::alone_cannot("opens a socket") {
+        return cancelled();
+    }
     at_path(path, || {
         let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
         socket.set_nonblocking(true)?;
@@ -1716,6 +1719,9 @@ pub unsafe extern "C" fn tondo_rt_net_bind(host: *const Str, port_number: i64) -
 pub unsafe extern "C" fn tondo_rt_net_bind_unix(path: *const Str, named: u8) -> *mut NativeObject {
     let path = if named != 0 { text(path) } else { String::new() };
     let bound = (|| {
+        if crate::panics::alone_cannot("opens a socket") {
+            return cancelled();
+        }
         let socket = if path.is_empty() {
             mio::net::UnixDatagram::unbound()?
         } else {

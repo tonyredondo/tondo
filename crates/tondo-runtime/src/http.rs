@@ -459,6 +459,10 @@ pub(crate) fn texts<'a>(array: *mut ArrayHeader) -> impl Iterator<Item = &'a str
 /// none, as in a minimal container.
 fn roots() -> rustls::RootCertStore {
     static ROOTS: OnceLock<rustls::RootCertStore> = OnceLock::new();
+    // Read once: the program would not read them again, where its recording did.
+    if ROOTS.get().is_none() && super::panics::alone_cannot("reads the system's certificates") {
+        return rustls::RootCertStore::empty();
+    }
     ROOTS
         .get_or_init(|| {
             let mut roots = rustls::RootCertStore::empty();

@@ -6202,6 +6202,8 @@ fn an_expression_too_deep_is_refused_and_ends_no_program() {
 const CONDITION_ALONE: &str = r#"import std.console
 import std.env
 import std.fs
+import std.http
+import std.net
 import std.process
 import std.time
 
@@ -6240,6 +6242,26 @@ fn runs(n: Int): Bool {
     n >= 0 and (ran.isErr() or ran.isOk())
 }
 
+fn connects(n: Int): Bool {
+    let made = net.connect("127.0.0.1", 9)
+    n >= 0 and (made.isErr() or made.isOk())
+}
+
+fn fetches(n: Int): Bool {
+    let got = http.get("http://127.0.0.1:9/")
+    n >= 0 and (got.isErr() or got.isOk())
+}
+
+fn listens(n: Int): Bool {
+    let made = net.listenUnix("socket")
+    n >= 0 and (made.isErr() or made.isOk())
+}
+
+fn binds(n: Int): Bool {
+    let made = net.bindUnix("datagrams")
+    n >= 0 and (made.isErr() or made.isOk())
+}
+
 fn work(name: String, _long: Join[Unit]) {
     for i in 0..4 {
         time.sleep(time.milliseconds(3))
@@ -6264,19 +6286,24 @@ fn main() {
     until("told")
     if fs.exists("never") {
         console.println("{waits(1)} {starts(1)} {detaches(1)} {gathers(1)} {catches(1)} {runs(1)}")
+        console.println("{connects(1)} {fetches(1)} {listens(1)} {binds(1)}")
     }
 }
 "#;
 
 /// Conditions that hold at each line if they come to their end, and what of
 /// them a run that is recorded or replayed refuses.
-const ALONE: [(&str, &str); 7] = [
+const ALONE: [(&str, &str); 11] = [
     ("waits(i)", "waits"),
     ("starts(i)", "starts a task"),
     ("detaches(i)", "starts a task"),
     ("gathers(i)", "starts a task"),
     ("catches(i)", "waits"),
     ("runs(i)", "starts a process"),
+    ("connects(i)", "waits"),
+    ("fetches(i)", "reads the system's certificates"),
+    ("listens(i)", "opens a socket"),
+    ("binds(i)", "opens a socket"),
     ("[_long.cancel()].length() == 1", "cancels a task"),
 ];
 
