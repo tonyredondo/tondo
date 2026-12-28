@@ -24531,3 +24531,18 @@ takes the place of the others of its name in its function.
 - Refused: to end a number's binding with its scope, which would also take it away after
   its loop. A debug build would need code for it at each way out of a block, as a value
   that is released has. Until another of its name is given a value, the last one stays.
+
+## A comparison of two moments of a run looks at the whole of each value
+
+In a replay `diff` compared what the debugger shows of each value, its first 4 KiB. Across
+the line that changed element 2900 of an array of 3,000 it named no binding, and
+`tondo debug --compare` left such an array out of what two runs held apart, though the line
+where they part read it. Since 2026-12-28 an answer that shows only the start of a value
+gives a hash of the whole beside it, and both compare that too.
+
+- One that changed only after what is shown has `"past": true` in the JSON, where its
+  `before` and `after` are the same text; in words, and in the editor, it `changed past the
+  start that is shown of it`.
+- The hash is of the value as text, and the same in two replays of one build.
+- Refused: to ask for the whole of each value. A moment has every binding of every frame
+  of every task, and two are compared to name the few that differ.

@@ -1664,14 +1664,16 @@ impl Replaying {
                 let Some(changes) = followed["changes"].as_array() else { continue };
                 let change = changes.iter().rev().find(|c| c["tick"].as_u64().is_some_and(|t| t < to));
                 found[index] = match (change, base) {
-                    (Some(change), _) => Some(Some(serde_json::json!({
-                        "name": bindings[index].1, "value": change["value"], "at": change["at"], "tick": change["tick"],
-                    }))),
+                    (Some(change), _) => {
+                        let mut change = change.clone();
+                        change["name"] = bindings[index].1.as_str().into();
+                        Some(Some(change))
+                    }
                     // What the line at the checkpoint changed, this replay does not tell.
                     // One with no first value is of a frame that it could not follow.
                     (None, Some((from, _))) => changes.first().and_then(|first| {
                         known_from(&self.last, index, from + 1)
-                            .filter(|known| known.as_ref().is_none_or(|known| known["value"] == first["value"]))
+                            .filter(|known| known.as_ref().is_none_or(|known| same_value(known, first)))
                     }),
                     (None, None) => Some(None),
                 };
@@ -1942,14 +1944,21 @@ fn cause_text(cause: &Value) -> String {
     }
 }
 
+/// Whether two answers are of one value: what they show of it, and of one that
+/// is longer the hash of the whole.
+fn same_value(one: &Value, other: &Value) -> bool {
+    one["value"] == other["value"] && one["hash"] == other["hash"]
+}
+
 /// The program as it is where it stopped, to compare with another moment:
 /// its tasks, each frame of each with its bindings, keyed by the task, the
-/// function and how far from the bottom of the stack it is, and its
-/// objects by where they were made.
+/// function and how far from the bottom of the stack it is, with the hashes
+/// of those longer than what is shown of them, and its objects by where they
+/// were made.
 fn moment(here: Asking) -> Result<Value, String> {
     let snapshot = here("snapshot")?;
     let tasks = snapshot["snapshot"]["tasks"].as_array().cloned().unwrap_or_default();
-    let mut frames = serde_json::Map::new();
+    let (mut frames, mut hashes) = (serde_json::Map::new(), serde_json::Map::new());
     // One that has not got to a stop, or not begun, has no frames.
     for task in tasks.iter().filter(|t| t["at"] != "").filter_map(|t| t["task"].as_u64()) {
         let stack = here(&format!("stack {task}"))?;
@@ -1960,13 +1969,12 @@ fn moment(here: Asking) -> Result<Value, String> {
             if here(&format!("select {task} {index}")).is_ok()
                 && let Ok(locals) = here("locals")
             {
-                let bindings: serde_json::Map<String, Value> = locals["locals"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|l| Some((l["name"].as_str()?.to_string(), l["value"].clone())))
-                    .collect();
-                frames.insert(key, Value::Object(bindings));
+                let of = |field: &str| -> serde_json::Map<String, Value> {
+                    let locals = locals["locals"].as_array().into_iter().flatten();
+                    locals.filter_map(|l| Some((l["name"].as_str()?.to_string(), l.get(field)?.clone()))).collect()
+                };
+                hashes.insert(key.clone(), Value::Object(of("hash")));
+                frames.insert(key, Value::Object(of("value")));
             }
         }
     }
@@ -1987,11 +1995,12 @@ fn moment(here: Asking) -> Result<Value, String> {
         });
     let kept = |t: &Value| serde_json::json!({ "task": t["task"], "at": t["at"], "why": t["why"] });
     let tasks: Vec<Value> = tasks.iter().map(kept).collect();
-    Ok(serde_json::json!({ "tasks": tasks, "frames": frames, "memory": memory }))
+    Ok(serde_json::json!({ "tasks": tasks, "frames": frames, "hashes": hashes, "memory": memory }))
 }
 
 /// What changed from one moment to another: the bindings that took
-/// another value, came or went, frame by frame; the tasks that started or
+/// another value, came or went, frame by frame, with `past` where what is
+/// shown of both is the same and the rest is not; the tasks that started or
 /// ended; and the objects by place, as many more or fewer.
 fn changes(before: &Value, after: &Value, from: u64, to: u64) -> Value {
     let empty = serde_json::Map::new();
@@ -2001,8 +2010,14 @@ fn changes(before: &Value, after: &Value, from: u64, to: u64) -> Value {
         let was = old.get(frame).and_then(Value::as_object);
         for (name, value) in now.as_object().unwrap_or(&empty) {
             let earlier = was.and_then(|w| w.get(name));
-            if earlier != Some(value) {
-                bindings.push(serde_json::json!({ "frame": frame, "name": name, "before": earlier, "after": value }));
+            let shown = earlier != Some(value);
+            if shown || before["hashes"][frame][name] != after["hashes"][frame][name] {
+                let mut binding =
+                    serde_json::json!({ "frame": frame, "name": name, "before": earlier, "after": value });
+                if !shown {
+                    binding["past"] = true.into();
+                }
+                bindings.push(binding);
             }
         }
     }
@@ -2035,6 +2050,15 @@ fn changes(before: &Value, after: &Value, from: u64, to: u64) -> Value {
         }
     }
     serde_json::json!({ "from": from, "to": to, "bindings": bindings, "started": started, "ended": ended, "memory": memory })
+}
+
+/// A binding that `changes` found, in words: its value before and after.
+fn change_text(change: &Value) -> String {
+    let shown = |value: &Value| value.as_str().unwrap_or("nothing").to_string();
+    match change["past"] == true {
+        true => format!("changed past the start that is shown of it, {}", shown(&change["after"])),
+        false => format!("{} → {}", shown(&change["before"]), shown(&change["after"])),
+    }
 }
 
 /// Runs a replay that looks to the end, where the program says what it
@@ -2178,7 +2202,7 @@ fn flatten_causes(causes: &Value, out: &mut Vec<Value>) {
 fn differing(others: &[Value], causes: &Value) -> Vec<Value> {
     let differs = |cause: &Value| {
         let mut there = others.iter().filter(|o| o["name"] == cause["name"] && o["at"] == cause["at"]).peekable();
-        there.peek().is_some() && !there.any(|other| other["value"] == cause["value"])
+        there.peek().is_some() && !there.any(|other| same_value(other, cause))
     };
     let branch = |cause: &Value| {
         let below = differing(others, &cause["causes"]);
@@ -2381,7 +2405,6 @@ pub fn compared_text(found: &Value, first: &Path, second: &Path) -> String {
     line(went(first, &found["first"]));
     line(went(second, &found["second"]));
     let bindings = found["bindings"].as_array().map_or(&[][..], Vec::as_slice);
-    let shown = |value: &Value| value.as_str().unwrap_or("nothing").to_string();
     let mut list = |title: &str, read: bool| {
         let chosen: Vec<&Value> = bindings.iter().filter(|binding| (binding["read"] == true) == read).collect();
         if !chosen.is_empty() {
@@ -2390,7 +2413,7 @@ pub fn compared_text(found: &Value, first: &Path, second: &Path) -> String {
         for binding in chosen {
             let (frame, name) =
                 (binding["frame"].as_str().unwrap_or_default(), binding["name"].as_str().unwrap_or_default());
-            line(format!("  {name}: {} → {}   ({frame})", shown(&binding["before"]), shown(&binding["after"])));
+            line(format!("  {name}: {}   ({frame})", change_text(binding)));
         }
     };
     list("what that line reads differs, from the first to the second:", true);
@@ -2834,13 +2857,7 @@ impl Session {
                     frame = change["frame"].as_str().unwrap_or_default();
                     println!("{frame}:");
                 }
-                let shown = |v: &Value| v.as_str().map_or("nothing".to_string(), String::from);
-                println!(
-                    "  {}: {} → {}",
-                    change["name"].as_str().unwrap_or_default(),
-                    shown(&change["before"]),
-                    shown(&change["after"])
-                );
+                println!("  {}: {}", change["name"].as_str().unwrap_or_default(), change_text(change));
             }
             // One that was nowhere yet is told by why.
             let told = |task: &Value, at: &str, nowhere: &str| match task["at"].as_str().unwrap_or_default() {

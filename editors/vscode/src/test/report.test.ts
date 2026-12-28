@@ -585,6 +585,7 @@ test('two recordings show where they part, what differs and where it came from',
       bindings: [
         { frame: 'task 1, main (0 from the bottom)', name: 'sum', before: '6', after: '18', read: true },
         { frame: 'task 1, main (0 from the bottom)', name: 'began', before: '1', after: '2', read: false },
+        { frame: 'task 1, main (0 from the bottom)', name: 'held', before: '[0, <more>', after: '[0, <more>', past: true, read: false },
       ],
       origins: [
         {
@@ -615,6 +616,7 @@ test('two recordings show where they part, what differs and where it came from',
       '## What also differs, which that line does not read',
       '',
       '- `began`: `1` → `2`',
+      '- `held` changed past the start that is shown of it, `[0, <more>`',
       '',
       '## Where the `sum` of bad came from',
       '',
@@ -635,6 +637,7 @@ test('what changed between two moments shows frame by frame, then the tasks and 
     bindings: [
       { frame: 'task 1, main (0 from the bottom)', name: 'total', before: '0', after: '47' },
       { frame: 'task 1, main (0 from the bottom)', name: 'got', before: null, after: '28' },
+      { frame: 'task 1, main (0 from the bottom)', name: 'held', before: '[0, <more>', after: '[0, <more>', past: true },
     ],
     started: [{ task: 3, at: '', why: 'not begun: it waits for a worker' }],
     ended: [{ task: 2, at: 'chan.to:7 in produce', why: 'waits' }],
@@ -649,6 +652,7 @@ test('what changed between two moments shows frame by frame, then the tasks and 
       '',
       '- `total`: `0` → `47`',
       '- `got`: `nothing` → `28`',
+      '- `held` changed past the start that is shown of it, `[0, <more>`',
       '',
       '## Tasks and memory',
       '',

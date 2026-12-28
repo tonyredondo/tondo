@@ -2522,7 +2522,11 @@ pub(super) fn track(table: &Table, word: &str, rest: &str) -> Result<String, Str
                             Some((tick, site)) => (quoted(&place_in(table, *site)), tick.to_string()),
                             None => ("null".into(), "null".into()),
                         };
-                        format!("{{\"at\":{at},\"tick\":{tick},\"value\":{}}}", quoted(&clipped(value)))
+                        format!(
+                            "{{\"at\":{at},\"tick\":{tick},\"value\":{}{}}}",
+                            quoted(&clipped(value)),
+                            hashed(value)
+                        )
                     };
                     let changes: Vec<String> = changes.iter().map(shown).collect();
                     let firsts: Vec<String> = firsts.iter().map(shown).collect();

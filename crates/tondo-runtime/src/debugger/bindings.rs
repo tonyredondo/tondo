@@ -245,6 +245,15 @@ pub(super) fn no_part(root: &str, path: &str, text: &str) -> String {
     }
 }
 
+/// Beside the value that `clipped` gives of a text, a hash of the whole where it is
+/// longer, for who compares it with another.
+pub(super) fn hashed(text: &str) -> String {
+    match text.len() > SHOWN {
+        true => format!(",\"hash\":\"{:016x}\"", hash_of(text)),
+        false => String::new(),
+    }
+}
+
 pub(super) fn clipped(text: &str) -> String {
     let mut text = text.to_string();
     if text.len() > SHOWN {
@@ -263,5 +272,5 @@ pub(super) fn clipped(text: &str) -> String {
 pub(super) fn described(text: &str) -> String {
     let value = crate::shown::parse(text);
     let indexed = if value.indexed && !value.parts.is_empty() { ",\"indexed\":true" } else { "" };
-    format!("\"value\":{},\"children\":{}{indexed}", quoted(&clipped(text)), value.parts.len())
+    format!("\"value\":{},\"children\":{}{indexed}{}", quoted(&clipped(text)), value.parts.len(), hashed(text))
 }

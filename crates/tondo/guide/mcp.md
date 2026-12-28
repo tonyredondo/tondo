@@ -161,7 +161,8 @@ and in a replay `seek <probe>` goes to any of them. In a replay, `origins
 total` follows `why` back over the run, each cause with its own, to what
 the program read: the autopsy of a failure. `first total > 100` and
 `last total > 100` go to the line after which it held, over the run, and
-`diff 120` says what changed since probe 120, task by task.
+`diff 120` says what changed since probe 120, task by task; a value longer than
+what is shown of it that changed after that start is there too, with `past`.
 With `last`, as `5m`, `run` keeps only the end of what `record` records, held
 for an hour on this machine when the run fails.
 `debug_compare` takes two recordings of the same build, as one that passed

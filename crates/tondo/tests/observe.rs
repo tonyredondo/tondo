@@ -5007,6 +5007,68 @@ fn a_history_says_what_it_does_not_keep_of_a_long_value() {
     assert!(errors.len() == 2 && errors.iter().all(|e| e.starts_with(lacks)), "{errors:?}");
 }
 
+const LONG_APART: &str = "import std.console
+import std.env
+
+fn main() {
+    let given = env.args().length()
+    var items = [0].repeat(3000)
+    items[2900] = given
+    let held = items
+    if held[2900] > 1 {
+        console.println(\"many\")
+    } else {
+        console.println(\"few\")
+    }
+}
+";
+
+/// A value longer than what is shown of it that changed only after that start
+/// is one that changed: `diff` in a replay names it, and the comparison of two
+/// recorded runs gives it as what the line where they part read, with where it
+/// came from. Both say that the change is not in what they show.
+#[test]
+fn a_comparison_names_what_changed_past_what_is_shown() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-long-apart");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("apart.to"), LONG_APART).unwrap();
+    let tondo = |args: &[&str]| {
+        let output = common::command(env!("CARGO_BIN_EXE_tondo")).args(args).current_dir(&dir).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(tondo(&["run", "--record", "few", "apart.to", "--", "a"]), "few\n");
+    assert_eq!(tondo(&["run", "--record", "many", "apart.to", "--", "a", "b"]), "many\n");
+    let line = |text: &str| line_of(LONG_APART, text);
+    // Across the one line that changed it.
+    let script = format!("break apart.to:{}\ncontinue\ntick\n", line("items[2900] = given"));
+    let (told, _) = debugged(&dir, &["--replay", "few"], "1", &script);
+    let tick = told.iter().find_map(|l| l["tick"].as_u64()).unwrap_or_else(|| panic!("{told:?}"));
+    let (told, _) = debugged(&dir, &["--replay", "few"], "1", &format!("{script}next\ndiff {tick}\n"));
+    let diff = told.iter().find_map(|l| l.get("diff")).unwrap_or_else(|| panic!("{told:?}"));
+    let bindings = diff["bindings"].as_array().unwrap();
+    assert_eq!(bindings.len(), 1, "{diff}");
+    assert!(bindings[0]["name"] == "items" && bindings[0]["past"] == true, "{diff}");
+    assert_eq!(bindings[0]["before"], bindings[0]["after"], "{diff}");
+    // Two runs that part by it.
+    let found: Value = serde_json::from_str(&tondo(&["debug", "--compare", "few", "many", "--json"])).unwrap();
+    assert_eq!(found["after"], format!("apart.to:{} in main", line("if held")), "{found}");
+    let read: Vec<&Value> = found["bindings"].as_array().unwrap().iter().filter(|b| b["read"] == true).collect();
+    assert_eq!(read.len(), 1, "{found}");
+    assert!(read[0]["name"] == "held" && read[0]["past"] == true, "{found}");
+    let origin = &found["origins"][0];
+    assert_eq!(origin["at"], format!("apart.to:{} in main", line("let held")), "{found}");
+    let cause = &origin["causes"][0];
+    assert_eq!(cause["at"], format!("apart.to:{} in main", line("items[2900] = given")), "{found}");
+    assert!(cause["name"] == "items" && cause["causes"].to_string().contains("\"name\":\"given\""), "{found}");
+    let words = tondo(&["debug", "--compare", "few", "many"]);
+    assert!(words.contains("held: changed past the start that is shown of it, [0, 0, "), "{words}");
+}
+
 const JUMPED: &str = r#"import std.console
 
 fn main() {

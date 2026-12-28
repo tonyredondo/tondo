@@ -1148,11 +1148,27 @@ function causeText(cause: Origin): string {
   return `\`${cause.name}\` was \`${cause.value}\`, from \`${cause.at}\`${above}`;
 }
 
+/** A binding that differs between two moments; `past` where what is shown of
+ *  both is the same, and the rest of the value is not. */
+export interface BindingChange {
+  frame: string;
+  name: string;
+  before: string | null;
+  after: string | null;
+  past?: boolean;
+}
+
+function changeLine({ name, before, after, past }: BindingChange): string {
+  return past
+    ? `- \`${name}\` changed past the start that is shown of it, \`${after}\``
+    : `- \`${name}\`: \`${before ?? 'nothing'}\` → \`${after ?? 'nothing'}\``;
+}
+
 /** What changed between two moments of a replay, as `diff` gives it. */
 export interface Diff {
   from: number;
   to: number;
-  bindings: { frame: string; name: string; before: string | null; after: string | null }[];
+  bindings: BindingChange[];
   started: { task: number; at: string; why: string }[];
   ended: { task: number; at: string; why: string }[];
   memory: { at: string; objects: number; bytes: number }[];
@@ -1164,7 +1180,7 @@ export interface Compared {
   after?: string | null;
   first?: { at: string | null; tick: number | null };
   second?: { at: string | null; tick: number | null };
-  bindings?: { frame: string; name: string; before: string | null; after: string | null; read?: boolean }[];
+  bindings?: (BindingChange & { read?: boolean })[];
   origins?: { name: string; why: string; at: string; causes: Origin[] }[];
 }
 
@@ -1189,7 +1205,7 @@ export function comparedMarkdown(found: Compared, first: string, second: string)
       lines.push('', `## ${title}`, '');
     }
     for (const change of chosen) {
-      lines.push(`- \`${change.name}\`: \`${change.before ?? 'nothing'}\` → \`${change.after ?? 'nothing'}\``);
+      lines.push(changeLine(change));
     }
   };
   list('What that line reads differs', true);
@@ -1210,7 +1226,7 @@ export function diffMarkdown(diff: Diff): string {
       frame = change.frame;
       lines.push(`## ${frame}`, '');
     }
-    lines.push(`- \`${change.name}\`: \`${change.before ?? 'nothing'}\` → \`${change.after ?? 'nothing'}\``);
+    lines.push(changeLine(change));
   }
   const sign = (n: number) => (n > 0 ? `+${n}` : `${n}`);
   // One that was nowhere yet is told by why.
