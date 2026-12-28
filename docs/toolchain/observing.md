@@ -255,9 +255,9 @@ panic[P0020]: scheduler-rule: task 43 has been ready for 500 looks in the shared
 
 Under that line come each worker with what it runs, and whether its thread
 left as the program ended; the queue; how many workers a wake was sent to
-that are not back yet, or whether one is past its time to wake; the monitor;
-and the timers, with whether a worker at rest was to wake for the one that
-is due. The program leaves a dump. What it holds is what the language
+that are not back yet; the monitor; and the timers, with whether the monitor,
+which wakes for all of them, was to wake for the one that is due. The
+program leaves a dump. What it holds is what the language
 promises of tasks: a task that is ready, or a timer that is due, is not left
 while a worker sleeps or waits for the network's events; a worker one task
 has held for long while others wait gets another beside it, and one held as
