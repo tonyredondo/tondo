@@ -270,11 +270,30 @@ fn optional(ty: &ast::TypeExpr) -> Option<&ast::TypeExpr> {
     }
 }
 
-/// Whether `value` is an integer written as a number, and no constant.
-fn whole(value: &ast::Expr) -> bool {
-    match &value.kind {
-        ast::ExprKind::Unary(ast::UnaryOp::Neg, inner) => whole(inner),
-        kind => matches!(kind, ast::ExprKind::Int { .. }),
+/// A number written as a literal: its value without the sign, if it is an
+/// integer.
+struct Written {
+    integer: Option<u128>,
+    negative: bool,
+}
+
+impl Written {
+    /// The `Float` of an integer, however it is written, as `0x10`.
+    fn whole(&self) -> Option<String> {
+        self.integer.map(|value| format!("{}{value}.0", if self.negative { "-" } else { "" }))
+    }
+}
+
+/// The number that `value` is, unless it is a constant or any other code.
+fn written(value: &ast::Expr) -> Option<Written> {
+    let (literal, negative) = match &value.kind {
+        ast::ExprKind::Unary(ast::UnaryOp::Neg, inner) => (inner.as_ref(), true),
+        _ => (value, false),
+    };
+    match literal.kind {
+        ast::ExprKind::Int { value, .. } => Some(Written { integer: Some(value), negative }),
+        ast::ExprKind::Float { .. } => Some(Written { integer: None, negative }),
+        _ => None,
     }
 }
 
@@ -1283,7 +1302,8 @@ impl Generator<'_> {
                         if integer && bound.contains(['.', 'e', 'E']) {
                             continue;
                         }
-                        let bound = if float && whole(&argument.value) { format!("{bound}.0") } else { bound };
+                        let whole = float && written(&argument.value).is_some_and(|w| w.integer.is_some());
+                        let bound = if whole { format!("{bound}.0") } else { bound };
                         let which = if name.name == "Min" { "atLeast" } else { "atMost" };
                         format!("__rules.{which}({path}, {value}, {bound})")
                     }
@@ -1305,6 +1325,62 @@ impl Generator<'_> {
             }
         }
         out
+    }
+
+    /// The description of a field, `described`, with its bounds,
+    /// `@validate.Min` and `@validate.Max`, compared in the field's type, as
+    /// the code for `Decode` does: an annotation keeps its bound as a `Float`,
+    /// which is not each integer. As it was where the type has no order, or
+    /// the bound is no value of it: `validate.check` compares as `Float` there.
+    fn bounded(&self, field: &ast::FieldDecl, described: String) -> String {
+        let Some(validate) = &self.validate else { return described };
+        let ty = self.meant(&field.ty);
+        let held = optional(ty).unwrap_or(ty);
+        let named = single(self.meant(held)).unwrap_or_default();
+        let integer =
+            if named == "Byte" { Some(crate::types::IntTy::U8) } else { crate::types::IntTy::from_name(named) };
+        let float = matches!(named, "Float" | "Float32" | "Float64");
+        // The type of a constant's, as that of the annotation's bound.
+        let constant = matches!(named, "Float" | "Float64");
+        let none = matches!(named, "String" | "Bool" | "Array" | "Map" | "Set");
+        if none || (self.opaque)(held) {
+            return described;
+        }
+        let mut checks = Vec::new();
+        for rule in &field.uses {
+            let [module, name] = &rule.path[..] else { continue };
+            let which = match name.name.as_str() {
+                "Min" => "atLeast",
+                "Max" => "atMost",
+                _ => continue,
+            };
+            let ([argument], true) = (&rule.args[..], module.name == *validate) else { continue };
+            let mut bound = self.sources.slice(argument.value.span).to_string();
+            match (written(&argument.value), integer) {
+                (Some(Written { integer: Some(value), negative }), Some(int)) => {
+                    let least = int.min().unsigned_abs();
+                    if value > if negative { least } else { int.max() } {
+                        return described;
+                    }
+                }
+                (Some(number), None) if float => bound = number.whole().unwrap_or(bound),
+                (Some(Written { integer: Some(value), .. }), None) if value <= i64::MAX as u128 => {}
+                (Some(Written { integer: None, .. }), None) => {}
+                (None, None) if constant => {}
+                _ => return described,
+            }
+            checks.push(format!("__rules.{which}(\"\", __v, {bound})"));
+        }
+        if checks.is_empty() {
+            return described;
+        }
+        let ty = self.text(held);
+        let with = |field: &str| format!("__rules.bounded[{ty}]({field}, __v => [{}])", checks.join(", "));
+        if integer.is_some() || float {
+            return with(&described);
+        }
+        let held = |code: &str| format!("__callable[{ty}](__rules.bounded, {code})");
+        format!("(match {described} {{ __info if {} => {}, __info => __info }})", held("true"), held(&with("__info")))
     }
 
     fn decode(&self, item: &ast::Item) -> String {
@@ -1725,6 +1801,7 @@ impl Generator<'_> {
                         f.name.name,
                         self.info_of(&f.ty)
                     );
+                    described = self.bounded(f, described);
                     if let Some(default) = f.default.as_ref().filter(|_| !(self.opaque)(&f.ty)) {
                         let value = format!("{r}.valueOf[{}]({})", self.text(&f.ty), self.sources.slice(default.span));
                         described = match crosses(&f.ty) {

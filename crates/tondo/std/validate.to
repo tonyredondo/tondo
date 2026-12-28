@@ -317,6 +317,9 @@ fn heldBy(option: __reflect.Value): __reflect.Value? {
 /// an option. The field says its type, as a collection not made yet
 /// (`std.shapes`) has none, and a text that says nothing of its elements.
 fn rulesOf(field: __reflect.FieldInfo, written: __reflect.Value, path: String): Array[Violation] {
+    if field.annotations().isEmpty() {
+        return []
+    }
     var value = written
     var info = field.typeInfo()
     if info.kind() == __reflect.TypeKind.Applied(__reflect.AppliedKind.Option) {
@@ -326,8 +329,36 @@ fn rulesOf(field: __reflect.FieldInfo, written: __reflect.Value, path: String): 
             none => return []
         }
     }
-    let text = value.to[String]() ?? "{value}"
-    let count = match info.kind() {
+    var outcomes: Array[Violation?] = []
+    match field.annotation[Length]() {
+        some(rule) => {
+            let unit = if value.typeName() == "String" { "character" } else { "element" }
+            outcomes.push(__rules.length(path, countOf(value, info), rule.min, rule.max, unit))
+        }
+        none => {}
+    }
+    match field.broken(value) {
+        some(broken) => outcomes.extend(broken.map(message => some(Violation { path, message })))
+        none => outcomes.extend(boundsOf(field, value, path))
+    }
+    match field.annotation[Matches]() {
+        some(rule) => outcomes.push(__rules.matching(path, textOf(value), rule.pattern))
+        none => {}
+    }
+    match field.annotation[Email]() {
+        some(_) => outcomes.push(__rules.email(path, textOf(value)))
+        none => {}
+    }
+    __rules.found(outcomes)
+}
+
+fn textOf(value: __reflect.Value): String {
+    value.to[String]() ?? "{value}"
+}
+
+/// How many elements a value of the type `info` has, or characters.
+fn countOf(value: __reflect.Value, info: __reflect.TypeInfo): Int {
+    match info.kind() {
         __reflect.TypeKind.Applied(__reflect.AppliedKind.Map) => value.entries().length()
         // One not made yet has its elements as they were written, some of
         // them perhaps twice.
@@ -337,42 +368,32 @@ fn rulesOf(field: __reflect.FieldInfo, written: __reflect.Value, path: String): 
             value.elements().map(element => keyOf(element, inside)).toSet().length()
         }
         __reflect.TypeKind.Applied(_) => value.elements().length()
-        _ => text.length()
+        _ => textOf(value).length()
     }
-    let number = Float.parse("{value}") ?? 0.0
-    let integer = not "{value}".contains(".")
+}
+
+/// What the bounds of a field say of its value, compared as `Float`: of a
+/// field described by hand, or of a type with no order.
+fn boundsOf(field: __reflect.FieldInfo, value: __reflect.Value, path: String): Array[Violation?] {
+    let (min, max) = (field.annotation[Min](), field.annotation[Max]())
+    if min.isNone() and max.isNone() {
+        return []
+    }
+    let text = "{value}"
+    let number = Float.parse(text) ?? 0.0
     let shown = (bound: Float): String {
-        if integer { "{bound}".removeSuffix(".0") } else { "{bound}" }
+        if text.contains(".") { "{bound}" } else { "{bound}".removeSuffix(".0") }
     }
-    var outcomes: Array[Violation?] = []
-    match field.annotation[Length]() {
-        some(rule) => {
-            let unit = if value.typeName() == "String" { "character" } else { "element" }
-            outcomes.push(__rules.length(path, count, rule.min, rule.max, unit))
-        }
-        none => {}
-    }
-    match field.annotation[Min]() {
-        some(rule) => outcomes.push(
-            __rules.atLeast(path, number, rule.value).map(_ => least(path, shown(rule.value))),
-        )
-        none => {}
-    }
-    match field.annotation[Max]() {
-        some(rule) => outcomes.push(
-            __rules.atMost(path, number, rule.value).map(_ => most(path, shown(rule.value))),
-        )
-        none => {}
-    }
-    match field.annotation[Matches]() {
-        some(rule) => outcomes.push(__rules.matching(path, text, rule.pattern))
-        none => {}
-    }
-    match field.annotation[Email]() {
-        some(_) => outcomes.push(__rules.email(path, text))
-        none => {}
-    }
-    __rules.found(outcomes)
+    [
+        min.andThen(
+            rule => __rules
+                .atLeast(path, number, rule.value)
+                .map(_ => least(path, shown(rule.value))),
+        ),
+        max.andThen(
+            rule => __rules.atMost(path, number, rule.value).map(_ => most(path, shown(rule.value))),
+        ),
+    ]
 }
 
 /// What tells the element of a set that will be made of `value`, of the type

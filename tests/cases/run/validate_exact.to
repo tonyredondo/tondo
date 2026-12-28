@@ -1,0 +1,257 @@
+// The bounds of a number, `@validate.Min` and `@validate.Max`, hold in the type
+// of its field, one past them too, wherever they are asked: as `json.decode`
+// reads, by `validate.check` and for an argument of a tool. A `Float` is not
+// each integer past 2^53, nor what a number of the program's own writes.
+
+import std.console
+import std.io
+import std.json
+import std.math
+import std.mcp
+import std.reflect
+import std.validate
+
+pub annotation Measure = {
+    unit: String
+}
+
+pub type Whole = {
+    @validate.Min(-9007199254740993)
+    @validate.Max(9007199254740993)
+    @Measure("bytes")
+    int: Int = 0
+    @validate.Max(9223372036854775807)
+    most: Int = 9223372036854775807
+    @validate.Max(18446744073709551614)
+    uint: UInt = 0
+    @validate.Min(-170141183460469231731687303715884105727)
+    int128: Int128 = 0
+    @validate.Max(340282366920938463463374607431768211454)
+    uint128: UInt128 = 0
+    @validate.Max(9007199254740993)
+    maybe: Int? = none
+    @validate.Max(100)
+    small: Int8 = 0
+    @validate.Min(1)
+    byte: Byte = 1
+}
+
+pub type Parts = {
+    @validate.Max(9007199254740993)
+    big: math.BigInt
+    @validate.Max(0.1)
+    decimal: math.Decimal
+    @validate.Max(0.1)
+    float: Float
+    @validate.Max(0.1)
+    float32: Float32
+    @validate.Min(1)
+    @validate.Max(Most)
+    limit: Float
+}
+
+const Most: Float = 2.5
+
+/// A number of the program's own, whose text is no number.
+pub type Half = {
+    halves: Int
+}
+
+impl Display for Half {
+    fn display(self): String {
+        "{self.halves}/2"
+    }
+}
+
+impl Additive for Half {
+    fn zero(): Self {
+        Half { halves: 0 }
+    }
+
+    fn plus(self, other: Self): Self {
+        Half { halves: self.halves + other.halves }
+    }
+
+    fn minus(self, other: Self): Self {
+        Half { halves: self.halves - other.halves }
+    }
+}
+
+impl Number for Half {
+    fn one(): Self {
+        Half { halves: 2 }
+    }
+
+    fn fromInt(value: Int): Self {
+        Half { halves: value * 2 }
+    }
+
+    fn times(self, other: Self): Self {
+        Half { halves: self.halves * other.halves / 2 }
+    }
+
+    fn dividedBy(self, other: Self): Self {
+        Half { halves: self.halves * 2 / other.halves }
+    }
+}
+
+impl Ordered for Half {
+    fn compare(self, other: Self): Int {
+        self.halves.compare(other.halves)
+    }
+}
+
+pub type Halves = {
+    @validate.Min(1)
+    @validate.Max(4)
+    half: Half
+}
+
+pub enum Step {
+    Go {
+        @validate.Max(9007199254740993)
+        far: Int
+    }
+}
+
+/// Its bound is of its own type.
+pub type Of[T] = {
+    @validate.Length(max: 1)
+    name: String
+    @validate.Max(9007199254740993)
+    value: Int
+    held: T
+}
+
+pub type Holds = {
+    pair: Of[(Int, Int)]
+}
+
+/// Bounds written in other ways, in a type that is not decoded.
+pub type Written = {
+    @validate.Max(Most)
+    float32: Float32 = 0.0
+    @validate.Max(0x1E)
+    hex: Float = 0.0
+    @validate.Min(-(3))
+    @validate.Max((3))
+    within: Float = 0.0
+    held: Set[Int]
+}
+
+pub type Desk = {}
+
+pub fn Desk.whole(self, whole: Whole): Int {
+    whole.int
+}
+
+fn told[T: reflect.Reflect + Send](what: String, value: T) {
+    match validate.check(value) {
+        ok(_) => console.println("{what}: valid")
+        err(invalid) => console.println("{what}: {invalid}")
+    }
+}
+
+fn main(): !mcp.McpError {
+    let edge = Whole {
+        int: 9007199254740993
+        uint: 18446744073709551614
+        int128: -170141183460469231731687303715884105727
+        uint128: 340282366920938463463374607431768211454
+        maybe: 9007199254740993
+        small: 100
+    }
+    told("at the bounds", edge)
+    told("least", edge with { int: -9007199254740993 })
+    let past = Whole {
+        int: 9007199254740994
+        uint: 18446744073709551615
+        int128: Int128.Min
+        uint128: UInt128.Max
+        maybe: 9007199254740994
+        small: 101
+        byte: 0
+    }
+    told("past them", past)
+    told("under", edge with { int: -9007199254740994 })
+
+    let text = json.encode(past).expect("a text")
+    let read: Whole ! json.JsonError = json.decode(text)
+    match read {
+        ok(_) => console.println("read: valid")
+        err(error) => for violation in error.violations { console.println("read: {violation}") }
+    }
+
+    let (big, decimal) = (
+        math.BigInt.parse("9007199254740993").expect("a number"),
+        math.Decimal.parse("0.1").expect("a number"),
+    )
+    let parts = Parts { big, decimal, float: 0.1, float32: 0.1, limit: 2.5 }
+    told("parts", parts)
+    told(
+        "parts past",
+        Parts {
+            big: big + 1
+            decimal: math.Decimal.parse("0.10000000000000000001").expect("a number")
+            float: 0.10000000000000002
+            float32: 0.10000001
+            limit: 0.5
+        },
+    )
+    told("half", Halves { half: Half { halves: 3 } })
+    told("less than one", Halves { half: Half { halves: 1 } })
+    told("more than four", Halves { half: Half { halves: 9 } })
+    told("variant", Step.Go { far: 9007199254740994 })
+    told("generic", Of[Int] { name: "a", value: 9007199254740994, held: 1 })
+    told("of a tuple", Holds { pair: Of { name: "a", value: 9007199254740994, held: (1, 2) } })
+
+    let held = [1].toSet()
+    told("written", Written { float32: 2.5, hex: 30.0, within: -3.0, held })
+    told("written past", Written { float32: 2.6, hex: 30.5, within: -3.5, held })
+
+    // The program's own annotations are the ones it wrote.
+    let info = reflect.typeInfo[Whole]().fields()[0]
+    console.println(
+        "{info.annotations()} {info.annotation[Measure]().map(measure => measure.unit)}",
+    )
+
+    for int in ["9007199254740993", "9007199254740994"] {
+        let output = console.stdout()
+        let protocol = io.Buffer()
+        console.setOutput(protocol.writer())
+        console.setInput(
+            io.reader(
+                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"whole\",\"arguments\":{{\"int\":{int}}}}}}}",
+            ),
+        )
+        mcp.serve(Desk {}, name: "desk")?
+        console.setOutput(output)
+        let reply = json.parse((protocol.text() ?? "").trim()) ?? json.Value.Null
+        console.println("tool: {reply.find("result.content[0].text")}")
+    }
+}
+
+// expect-stdout: at the bounds: valid
+// expect-stdout: least: valid
+// expect-stdout: past them: int: must be at most 9007199254740993; uint: must be at most 18446744073709551614; int128: must be at least -170141183460469231731687303715884105727; uint128: must be at most 340282366920938463463374607431768211454; maybe: must be at most 9007199254740993; small: must be at most 100; byte: must be at least 1
+// expect-stdout: under: int: must be at least -9007199254740993
+// expect-stdout: read: int: must be at most 9007199254740993
+// expect-stdout: read: uint: must be at most 18446744073709551614
+// expect-stdout: read: int128: must be at least -170141183460469231731687303715884105727
+// expect-stdout: read: uint128: must be at most 340282366920938463463374607431768211454
+// expect-stdout: read: maybe: must be at most 9007199254740993
+// expect-stdout: read: small: must be at most 100
+// expect-stdout: read: byte: must be at least 1
+// expect-stdout: parts: valid
+// expect-stdout: parts past: big: must be at most 9007199254740993; decimal: must be at most 0.1; float: must be at most 0.1; float32: must be at most 0.1; limit: must be at least 1.0
+// expect-stdout: half: valid
+// expect-stdout: less than one: half: must be at least 2/2
+// expect-stdout: more than four: half: must be at most 8/2
+// expect-stdout: variant: far: must be at most 9007199254740993
+// expect-stdout: generic: value: must be at most 9007199254740993
+// expect-stdout: of a tuple: pair.value: must be at most 9007199254740993
+// expect-stdout: written: valid
+// expect-stdout: written past: float32: must be at most 2.5; hex: must be at most 30.0; within: must be at least -3.0
+// expect-stdout: [validate.Min, validate.Max, Measure { unit: "bytes" }] some(bytes)
+// expect-stdout: tool: some("9007199254740993")
+// expect-stdout: tool: some("the arguments of `whole` break their rules: int: must be at most 9007199254740993")

@@ -45,6 +45,20 @@ pub fn atMost[T: Ordered + Display](path: String, value: T, bound: T): __seriali
     if value.compare(bound) > 0 { broken(path, "must be at most {bound}") } else { none }
 }
 
+/// The description of a field of the type `T` with its bounds, as `Decode`
+/// compares them: those of its annotations are `Float`s, which are not each
+/// value of `T`. The code the compiler writes for a type calls it.
+pub fn bounded[T: Ordered + Display + __reflect.Reflect](
+    field: __reflect.FieldInfo,
+    judge: fn(T): Array[__serialization.Violation?],
+): __reflect.FieldInfo {
+    field.judged(
+        value => value.to[T]()
+            .ok()
+            .map(held => found(judge(held)).map(violation => violation.message)),
+    )
+}
+
 /// `@validate.Matches`: all of the text matches the pattern.
 pub fn matching(path: String, text: String, pattern: String): __serialization.Violation? {
     if regexNative.wholeMatch(pattern, text) == 1 {

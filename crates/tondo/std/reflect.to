@@ -1849,6 +1849,19 @@ pub type FieldInfo = {
     priv fallback: Value? = none
     priv external: String? = none
     priv hiddenField: Bool = false
+    priv judge: Judge? = none
+}
+
+/// What the bounds of a field say of a value (`FieldInfo.judged`), with a
+/// text, as a description has one only if each of its fields does.
+type Judge = {
+    broken: fn(Value): Array[String]?
+}
+
+impl Display for Judge {
+    fn display(self): String {
+        "bounds"
+    }
 }
 
 /// A field's description, as the code the compiler writes for a type
@@ -1873,6 +1886,18 @@ pub fn FieldInfo.hidden(self): FieldInfo {
 /// it is `@secret`, or of a secret type.
 pub fn FieldInfo.secret(self): Bool {
     self.hiddenField or self.info.secret()
+}
+
+/// The description with what the bounds of the field say of a value, compared
+/// in the field's type (`std.rules`): what each one broken asks, or nothing of
+/// a value that is none of that type.
+fn FieldInfo.judged(self, broken: fn(Value): Array[String]?): FieldInfo {
+    self with { judge: Judge { broken } }
+}
+
+/// What `judged` says of `value`; nothing of a field described by hand.
+fn FieldInfo.broken(self, value: Value): Array[String]? {
+    self.judge.andThen(judge => judge.broken(value))
 }
 
 /// The description with the field's `@name` (language 9.2), as the code

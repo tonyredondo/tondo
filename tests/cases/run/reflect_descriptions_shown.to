@@ -1,0 +1,35 @@
+// The descriptions of a type's fields and variants have a text, alone, in an
+// array and in a record that holds one, as any other data.
+
+import std.console
+import std.reflect
+
+pub type Point = {
+    x: Int = 3
+    y: String
+}
+
+pub enum Shape {
+    Circle { radius: Int }
+}
+
+type Column = {
+    title: String
+    field: reflect.FieldInfo
+}
+
+fn main() {
+    let fields = reflect.typeInfo[Point]().fields()
+    let variants = reflect.typeInfo[Shape]().variants()
+    let column = Column { title: "first", field: fields[0] }
+    // What it says is not stated: how it begins is enough to tell it is there.
+    for text in ["{fields[0]}", "{fields}", "{variants[0]}", "{variants}", "{column}"] {
+        console.println(text.split(" ")[0])
+    }
+}
+
+// expect-stdout: FieldInfo
+// expect-stdout: [FieldInfo
+// expect-stdout: VariantInfo
+// expect-stdout: [VariantInfo
+// expect-stdout: Column

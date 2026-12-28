@@ -24111,3 +24111,23 @@ they had read where the write of it is cut.
 
 A program's own reader that keeps what it has of an item in its fields goes on after a cut
 when the program calls `next()` again, but not after a `for`.
+
+## A bound is compared in the type of its field
+
+`@validate.Min` and `@validate.Max` keep their bound as a `Float` (14.35), and what
+judges a value by reflection, as `validate.check` and an argument of a tool, compared
+it so, with the value's text read as a `Float`. An `Int` past 2^53 passed a bound that
+`json.decode` held, a `Decimal` one digit past its bound too, and a number of the
+program's own whose text is no number, as `9/2`, was judged as 0. Since 2026-12-28 the
+compiler puts in a field's description a function that compares in the field's type,
+with the same code that `Decode` has, and `validate.check` asks that.
+
+- The function is in a private field of `FieldInfo`, which only the library's modules
+  set and read: `annotations()` gives what the program wrote and nothing else.
+  It is held in a type with a text of its own, as a function has none and a record is
+  `Display` only if each of its fields is: held alone, no description could be printed.
+- To compare the texts digit by digit was not taken: it needs the bound as it was
+  written, which the annotation does not keep, and says nothing of a number of the
+  program's own.
+- A `Number` with no `Ordered`, and a field that a program describes by hand, are judged
+  as `Float` as before: there is nothing to compare them by.
