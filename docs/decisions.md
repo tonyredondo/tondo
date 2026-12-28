@@ -24074,6 +24074,9 @@ not made, takes the stream back to where the item began.
 - **A live build's reload takes nothing back**: it ends the wait of one read, which starts
   again and goes on with the item.
 - **An item of one read costs no call**: a record of one line is given as it was.
+- **`take` and `skip` count what came.** They counted before they asked. `zip` still drops
+  the first iterator's value where the wait for the second's is cut: to keep it took some 40
+  instructions more for each pair, over arrays too, three times a loop that only adds.
 - **The header, the count of the lines and the end of a CSV stream are shared** by the
   copies of its reader. After a `break`, the next record was taken for the header.
   Empty lines count before the record begins, or what is wrong with it was told of a line

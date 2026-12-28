@@ -2224,8 +2224,10 @@ impl[I: Iterator[T], T] Iterator[T] for TakeIterator[I, T] {
         if self.remaining <= 0 {
             return none
         }
+        // Counted once it came: what cuts the wait for it takes none.
+        let item = self.source.next()?
         self.remaining -= 1
-        self.source.next()
+        item
     }
 }
 
@@ -2249,10 +2251,11 @@ pub type SkipIterator[I, T] = {
 impl[I: Iterator[T], T] Iterator[T] for SkipIterator[I, T] {
     fn next(mut self): T? {
         for self.count > 0 {
-            self.count -= 1
             if self.source.next().isNone() {
+                self.count = 0
                 return none
             }
+            self.count -= 1
         }
         self.source.next()
     }

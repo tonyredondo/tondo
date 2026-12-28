@@ -1,0 +1,45 @@
+// `take` and `skip` whose wait for a value a deadline ends: they count what came and
+// nothing else. They gave one less, and skipped one less.
+// The values come once the wait was cut, so no time holds the case.
+import std.console
+import std.time
+
+type Numbers = {
+    from: Receiver[Int]
+}
+
+impl Iterator[Int] for Numbers {
+    fn next(mut self): Int? {
+        self.from.receive()
+    }
+}
+
+fn numbers(): (Sender[Int], Numbers) {
+    let (to, from) = channel[Int](10)
+    (to, Numbers { from })
+}
+
+fn give(to: Sender[Int], from: Int, count: Int) {
+    for n in from..from + count {
+        to.send(n)
+    }
+}
+
+fn main() {
+    let limit = time.milliseconds(20)
+
+    let (toTake, taken) = numbers()
+    var takes = taken.take(2)
+    let one = within limit { takes.next() }
+    give(toTake, 1, 3)
+    // expect-stdout: true: some(1), some(2), none
+    console.println("{one.isErr()}: {takes.next()}, {takes.next()}, {takes.next()}")
+
+    let (toSkip, skipped) = numbers()
+    var skips = skipped.skip(3)
+    give(toSkip.copy(), 1, 1)
+    let two = within limit { skips.next() }
+    give(toSkip, 2, 3)
+    // expect-stdout: true: some(4)
+    console.println("{two.isErr()}: {skips.next()}")
+}
