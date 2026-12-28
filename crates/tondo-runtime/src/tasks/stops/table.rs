@@ -265,13 +265,45 @@ struct Brings {
     levels: Vec<usize>,
 }
 
-/// For the other thread, and for the job that the task lets go of.
-static BRINGS: Mutex<Option<Brings>> = Mutex::new(None);
-static TO_JOB: Mutex<Option<Brings>> = Mutex::new(None);
-/// Whether the wait of the case is over, and whether the other thread is done with
-/// it.
-static OVER: AtomicBool = AtomicBool::new(false);
-static DONE: AtomicBool = AtomicBool::new(false);
+/// What the threads of a case hand each other. Who waits for it sleeps until it is
+/// there: on a machine with fewer processors than threads one that polls takes the
+/// processor from the one that has the work, on macOS though it yields.
+struct Handed {
+    /// For the other thread, and for the job that the task lets go of.
+    other: Option<Brings>,
+    job: Option<Brings>,
+    /// Whether the wait of the case is over, and whether the other thread is done
+    /// with it.
+    over: bool,
+    done: bool,
+}
+static HANDED: Mutex<Handed> = Mutex::new(Handed { other: None, job: None, over: false, done: false });
+static CHANGED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Hands something over, and wakes who waits for it.
+fn hands(change: impl FnOnce(&mut Handed)) {
+    change(&mut HANDED.lock().unwrap());
+    CHANGED.notify_all();
+}
+
+/// Waits for what `look` finds there.
+fn takes<T>(mut look: impl FnMut(&mut Handed) -> Option<T>) -> T {
+    let mut handed = HANDED.lock().unwrap();
+    loop {
+        if let Some(found) = look(&mut handed) {
+            return found;
+        }
+        handed = CHANGED.wait(handed).unwrap();
+    }
+}
+
+/// Sleeps between two looks at what is the runtime's own, which wakes nobody here,
+/// unless `look` finds what was handed. Says whether it does.
+fn naps(look: impl Fn(&Handed) -> bool) -> bool {
+    let handed = HANDED.lock().unwrap();
+    look(&handed) || look(&CHANGED.wait_timeout(handed, Duration::from_micros(50)).unwrap().0)
+}
+
 /// Whether the job of the case was cancelled.
 static JOB_CANCELLED: AtomicBool = AtomicBool::new(false);
 /// What a wait gives that what it waited for ended.
@@ -332,28 +364,22 @@ fn ends_wait(task: &Task, index: usize) {
 }
 
 /// The other thread: it brings each reason once the task waits, and ends the
-/// waits that it did not. The first `Brings` with no task ends it. Who waits here for
-/// another thread gives it the processor, as there may be one for them all.
+/// waits that it did not. The first `Brings` with no task ends it.
 fn brings() {
     loop {
-        let Some(brings) = BRINGS.lock().unwrap().take() else {
-            std::thread::yield_now();
-            continue;
-        };
+        let brings = takes(|handed| handed.other.take());
         if brings.task == 0 {
             return;
         }
         let task = unsafe { &*(brings.task as *const Task) };
-        while !waits(task) && !OVER.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
-        if !OVER.load(Ordering::SeqCst) {
+        while !waits(task) && !naps(|handed| handed.over) {}
+        if !HANDED.lock().unwrap().over {
             brings.bring();
             ends_wait(task, CAME);
         }
         drop(brings);
         // The task goes on to its next case once nothing of this one is used.
-        DONE.store(true, Ordering::SeqCst);
+        hands(|handed| handed.done = true);
     }
 }
 
@@ -366,7 +392,7 @@ unsafe extern "C" fn job(_: *mut u8) {
             return JOB_CANCELLED.store(true, Ordering::SeqCst);
         }
         if brings.is_none() {
-            brings = TO_JOB.lock().unwrap().take();
+            brings = HANDED.lock().unwrap().job.take();
         }
         let owner = brings.as_ref().map(|brings: &Brings| unsafe { &*(brings.task as *const Task) });
         if owner.is_some_and(waits) {
@@ -378,7 +404,7 @@ unsafe extern "C" fn job(_: *mut u8) {
                 None => return,
             }
         }
-        std::thread::yield_now();
+        naps(|handed| handed.job.is_some());
     }
 }
 
@@ -453,14 +479,10 @@ fn today(case: &Case) -> (Goes, Goes, Option<Goes>) {
     let mut nothing = false;
     let mut cut_short = || {
         let wait = Wait::new();
-        OVER.store(false, Ordering::SeqCst);
-        DONE.store(false, Ordering::SeqCst);
-        *BRINGS.lock().unwrap() = Some(asks());
+        hands(|handed| (handed.other, handed.over, handed.done) = (Some(asks()), false, false));
         let fired = wait.block();
-        OVER.store(true, Ordering::SeqCst);
-        while !DONE.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
+        hands(|handed| handed.over = true);
+        takes(|handed| handed.done.then_some(()));
         nothing = fired == CANCELLED;
         if nothing {
             crate::panics::start_noted();
@@ -498,12 +520,12 @@ fn today(case: &Case) -> (Goes, Goes, Option<Goes>) {
             gave()
         }
         At::Release => {
-            *TO_JOB.lock().unwrap() = Some(asks());
+            hands(|handed| handed.job = Some(asks()));
             unsafe {
                 finish_owned(join);
                 tondo_rt_join_release(join);
             }
-            *TO_JOB.lock().unwrap() = None;
+            hands(|handed| handed.job = None);
             goes = Some(if JOB_CANCELLED.load(Ordering::SeqCst) { Goes::Cuts } else { Goes::On });
             false
         }
@@ -680,7 +702,8 @@ unsafe extern "C" fn compares() -> i32 {
             }
         }
     }
-    *BRINGS.lock().unwrap() = Some(Brings { task: 0, reason: None, owners: Vec::new(), levels: Vec::new() });
+    let none = Brings { task: 0, reason: None, owners: Vec::new(), levels: Vec::new() };
+    hands(|handed| handed.other = Some(none));
     other.join().unwrap();
     let shown = wrong.iter().take(20).map(|case| format!("\n  {case}")).collect::<String>();
     assert!(wrong.is_empty(), "{} of {total} cases go another way:{shown}", wrong.len());
