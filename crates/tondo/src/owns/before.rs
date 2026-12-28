@@ -19,11 +19,30 @@ pub(super) fn bounds_of(place: &Place, step: usize) -> Place {
 
 /// The indexes already in bounds where a statement asks for them.
 pub(super) fn asked(body: &Body, types: &Types, signatures: &Signatures) -> FastSet<((u32, u32), Place)> {
-    // What a local lends may change under another name.
-    let mut lends = vec![false; body.locals.len()];
-    for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Statement::Lend(local, _) | Statement::LendAt(local, _) = statement {
-            lends[local.0 as usize] = true;
+    // What a local is lent changes under its name, and under that of the locals
+    // that lent it. Lent out of a cell or a guard, it may under any.
+    let locals = || vec![false; body.locals.len()];
+    let (mut lends, mut lenders, mut open) = (locals(), locals(), locals());
+    let mut lent_by: FastSet<(Local, Local)> = FastSet::default();
+    let mut more = true;
+    while std::mem::take(&mut more) {
+        for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
+            let (local, out) = match statement {
+                Statement::Lend(local, place) => {
+                    lenders[place.local.0 as usize] = true;
+                    let first: Vec<Local> =
+                        lent_by.iter().filter(|(lent, _)| *lent == place.local).map(|&(_, by)| by).collect();
+                    for by in first.into_iter().chain([place.local]) {
+                        more |= lent_by.insert((*local, by));
+                    }
+                    let cell = place.path.iter().any(|proj| matches!(proj, Proj::Deref | Proj::Captures(_)));
+                    (local.0 as usize, cell || open[place.local.0 as usize])
+                }
+                Statement::LendAt(local, _) => (local.0 as usize, true),
+                _ => continue,
+            };
+            lends[local] = true;
+            more |= out && !std::mem::replace(&mut open[local], out);
         }
     }
     let asks = |statement: &Statement, visit: &mut dyn FnMut(Place, bool)| {
@@ -31,7 +50,7 @@ pub(super) fn asked(body: &Body, types: &Types, signatures: &Signatures) -> Fast
             for (step, proj) in place.path.iter().enumerate() {
                 match proj {
                     Proj::Deref | Proj::Captures(_) => return,
-                    Proj::Index(..) | Proj::InBounds(_) if !lends[place.local.0 as usize] => {
+                    Proj::Index(..) | Proj::InBounds(_) if !open[place.local.0 as usize] => {
                         visit(bounds_of(place, step), matches!(proj, Proj::Index(..)));
                     }
                     _ => {}
@@ -63,7 +82,7 @@ pub(super) fn asked(body: &Body, types: &Types, signatures: &Signatures) -> Fast
         return FastSet::default();
     }
     let words = places.len().div_ceil(64);
-    let mut told = lends.clone();
+    let mut told: Vec<bool> = lends.iter().zip(&lenders).map(|(lent, lender)| *lent || *lender).collect();
     for (place, _) in &places {
         told[place.local.0 as usize] = true;
         for proj in &place.path {
@@ -88,7 +107,8 @@ pub(super) fn asked(body: &Body, types: &Types, signatures: &Signatures) -> Fast
                     (Proj::Index(..) | Proj::InBounds(_), Proj::InBounds(_)) => true,
                     (a, b) => a == b,
                 });
-            if covers || place.path.iter().any(index) {
+            let lent = lent_by.contains(&(place.local, written.local));
+            if covers || lent || place.path.iter().any(index) {
                 facts[name / 64] &= !(1 << (name % 64));
             }
         }

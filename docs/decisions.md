@@ -24410,6 +24410,9 @@ wrong in another way.
   right programs: `lists[1] = listed(5)`, with `listed` filling an empty array, was one. No
   case, example or function of the library had the shape. Random programs did, about one in
   a thousand, so a change of the check runs over some thousands of them before it lands.
+- **An index that was in bounds stays so though many ways meet**, also of what is reached
+  through a loan, as the `x` of `for mut x in v`, until something is written through a
+  loan or in what lent it. What comes out of a cell or a guard is asked again.
 - **The tests give each function a fourth of the work that the Nightly gives it.** The
   few functions that take more took most of the time, one of them 13 seconds alone. The
   list says what each of the two leaves with no whole answer, so that what the tests no

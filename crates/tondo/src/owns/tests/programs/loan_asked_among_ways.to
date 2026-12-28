@@ -1,0 +1,23 @@
+// The array `x` borrows is asked for its first element before the `pop`, which
+// does not shorten it: the `push` after it does not panic, however many ways
+// meet between the two. Nor does it that another loop borrowed from the array
+// the `pop` is of.
+fn told(n: Int): String {
+    let held = Ref("a text that no region of the program makes, number {n}")
+    held.value
+}
+
+fn made(n: Int): Array[Array[Array[String]]] {
+    [[[told(n)]]]
+}
+
+var v3 = made(1)
+var v5 = v3[1]
+for mut y in v5 {
+    y[0] = told(2)
+}
+let v11 = [v5[1].length()]
+let v26 = [if v11.length() > 2 { v5[0] } else { v3[1][1] }]
+for mut x in v3 {
+    _ = recover { x[0].push(v5[1].pop() ?? told(7)) }
+}

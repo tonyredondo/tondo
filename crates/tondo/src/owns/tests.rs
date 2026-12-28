@@ -1182,11 +1182,51 @@ fn a_loan_goes_on_through_many_states() {
         ("loan_among_fewer_ways", include_str!("tests/programs/loan_among_fewer_ways.to")),
         ("loan_after_ways", include_str!("tests/programs/loan_after_ways.to")),
         ("loan_put_in_itself", include_str!("tests/programs/loan_put_in_itself.to")),
+        ("loan_asked_among_ways", include_str!("tests/programs/loan_asked_among_ways.to")),
     ];
     for (name, source) in programs {
         let own = told_of(name, source).into_iter().filter(|told| !told.starts_with("std."));
         assert_eq!(own.collect::<Vec<_>>(), Vec::<String>::new(), "of `{name}`");
     }
+}
+
+/// An index is in bounds of what a local is lent until that may have changed: by
+/// its name, by that of what lent it, or by any where a cell did.
+#[test]
+fn an_index_asked_of_a_loan_is_in_bounds_until_it_may_have_changed() {
+    let (made, types) = made();
+    let mut body = made.clone();
+    let [p, values, _, node, _, _, i, ..] = made.params[..] else { panic!("nine parameters") };
+    let new = |body: &mut Body, ty| {
+        body.locals.push(ty);
+        body.names.push(None);
+        Local(body.locals.len() as u32 - 1)
+    };
+    let of_node = body.locals[node.0 as usize];
+    let (lent, n) = (new(&mut body, of_node), new(&mut body, Ty::INT));
+    let (first, text) = (new(&mut body, of_node), new(&mut body, Ty::STRING));
+    let element = |of: Local| Place { local: of, path: vec![Proj::Field(1), Proj::Index(i, Span::default())] };
+    let mut still = |from: Place, middle: Vec<Statement>| {
+        let read = || set(at(n), Rvalue::Length(Operand::Copy(element(lent).field(0))));
+        // `values` lends too, and nothing of `node`.
+        let of_values = Place { local: values, path: vec![Proj::Index(i, Span::default())] };
+        let others = [Statement::Lend(text, of_values), Statement::Lend(first, at(node))];
+        let lends = [others.to_vec(), vec![Statement::Lend(lent, from), read()]].concat();
+        let stmts = [lends, middle, vec![read()]].concat();
+        let last = (0, stmts.len() as u32);
+        body.blocks = vec![block(stmts, end())];
+        let asked = before::asked(&body, types, &signatures(std::slice::from_ref(&body)));
+        asked.contains(&(last, before::bounds_of(&element(lent), 1)))
+    };
+    let pop = |from: Place| set(at(n), Rvalue::Mutate(Mutation::Pop, from, vec![], vec![], Span::default()));
+    assert!(still(at(node), vec![]));
+    assert!(still(element(node), vec![pop(at(values))]));
+    assert!(!still(at(node), vec![pop(at(node).field(1))]), "what lent it");
+    assert!(!still(at(first), vec![pop(at(node).field(1))]), "what lent what lent it");
+    assert!(!still(at(node), vec![pop(at(lent).field(1))]), "its own name");
+    assert!(!still(at(node), vec![number(i, 2)]), "the index");
+    assert!(!still(at(node), vec![Statement::Lend(lent, at(node))]), "another loan");
+    assert!(!still(Place { local: p, path: vec![Proj::Deref] }, vec![]), "a cell");
 }
 
 /// Two random programs, each right, that were refused as live builds by the
