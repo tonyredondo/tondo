@@ -1,0 +1,12 @@
+// The type of an optional of a function is not that of a function that gives
+// an optional, and each is written as itself.
+
+fn main() {
+    let maker: (fn(): Int)? = none
+    let giver: fn(): Int? = () => none
+    let _: String = maker
+    let _: String = giver
+}
+
+// expect-error: E1102 expected `String`, found `(fn(): Int)?`
+// expect-error: E1102 expected `String`, found `fn(): Int?`

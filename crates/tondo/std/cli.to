@@ -1997,7 +1997,7 @@ fn cellOf(value: __reflect.Value): String {
     if value.typeInfo().secret() {
         return "<secret>"
     }
-    if value.typeName().endsWith("?") {
+    if __shapes.optional(value) {
         return match value.elements().first() {
             some(inner) => cellOf(inner)
             none => ""
@@ -2295,7 +2295,7 @@ pub fn tree[T: __reflect.Reflect + Send](value: T): String {
 /// The fields of a value the tools show as `<secret>`: those `@secret` of
 /// its record, or of its variant's; of an optional, those of what it has.
 fn secretFields(value: __reflect.Value): Array[String] {
-    if value.typeName().endsWith("?") {
+    if __shapes.optional(value) {
         return value.elements().first().map(secretFields) ?? []
     }
     let info = value.typeInfo()
@@ -2317,7 +2317,7 @@ fn hiddenPart(secrets: Array[String], name: String, part: __reflect.Value): Bool
 /// The branches of a value, each a name and a value, none when it has no
 /// parts.
 fn partsOf(value: __reflect.Value): Array[(String, __reflect.Value)] {
-    if value.typeName().endsWith("?") {
+    if __shapes.optional(value) {
         return match value.elements().first() {
             some(inner) => partsOf(inner)
             none => []
@@ -2717,7 +2717,7 @@ fn masked(document: __json.Value, value: __reflect.Value): __json.Value {
         some(inner) => return masked(document, inner)
         none => {}
     }
-    if value.typeName().endsWith("?") {
+    if __shapes.optional(value) {
         return match value.elements().first() {
             some(inner) => masked(document, inner)
             none => document

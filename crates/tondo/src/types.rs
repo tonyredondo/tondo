@@ -2568,14 +2568,12 @@ impl Types {
                 _ => self.shown_name(*id).to_string(),
             },
             TyKind::Option(inner) => match self.kind(*inner) {
-                TyKind::Option(_) | TyKind::Result(..) | TyKind::Union(_) => {
-                    format!("({})?", self.render(*inner, whole))
-                }
-                _ => format!("{}?", self.render(*inner, whole)),
+                TyKind::Option(_) | TyKind::Union(_) => format!("({})?", self.render(*inner, whole)),
+                _ => format!("{}?", self.beside(*inner, whole)),
             },
             TyKind::Array(element) => format!("Array[{}]", self.render(*element, whole)),
             TyKind::Pointer(element) => format!("Pointer[{}]", self.render(*element, whole)),
-            TyKind::CArray(element, count) => format!("{}[{count}]", self.render(*element, whole)),
+            TyKind::CArray(element, count) => format!("{}[{count}]", self.beside(*element, whole)),
             TyKind::Vector(width, lane) => {
                 format!("{}[{}]", library(&format!("simd.{}", width.names().0)), self.render(*lane, whole))
             }
@@ -2625,7 +2623,7 @@ impl Types {
                 // A union in either position is grouped (15.1).
                 let grouped = |t: Ty| match self.kind(t) {
                     TyKind::Union(_) => format!("({})", self.render(t, whole)),
-                    _ => self.render(t, whole),
+                    _ => self.beside(t, whole),
                 };
                 if *ok == Ty::UNIT {
                     format!("!{}", grouped(*err))
@@ -2650,6 +2648,19 @@ impl Types {
                 self.render_fn(params, *result, *variadic, modes, *is_unsafe, whole)
             }
         }
+    }
+
+    /// A type that something follows, as the `?` of an option: that of a
+    /// function or a result is in parentheses, or it would be of what the
+    /// function gives, or of the error.
+    fn beside(&self, ty: Ty, whole: bool) -> String {
+        let grouped = match self.kind(ty) {
+            TyKind::Fn(..) | TyKind::CFn(..) | TyKind::Result(..) => true,
+            TyKind::Adt(id) => self.adt(*id).instance.as_ref().is_some_and(|(t, _)| self.closures.contains_key(t)),
+            _ => false,
+        };
+        let shown = self.render(ty, whole);
+        if grouped { format!("({shown})") } else { shown }
     }
 
     /// A function type's signature: `fn(Int, var Array[Int]): Bool`.
@@ -2678,9 +2689,12 @@ impl Types {
             *last = format!("...{element}");
         }
         let keyword = if is_unsafe { "unsafe fn" } else { "fn" };
-        match result {
-            Ty::UNIT => format!("{keyword}({})", shown.join(", ")),
-            _ => format!("{keyword}({}): {}", shown.join(", "), self.render(result, whole)),
+        let given = self.render(result, whole);
+        match self.kind(result) {
+            TyKind::Unit => format!("{keyword}({})", shown.join(", ")),
+            // `fn(): Int | String` is a union, one of whose types is a function.
+            TyKind::Union(_) => format!("{keyword}({}): ({given})", shown.join(", ")),
+            _ => format!("{keyword}({}): {given}", shown.join(", ")),
         }
     }
 }

@@ -1304,7 +1304,7 @@ fn Run.value(self, value: __reflect.Value, reference: String, field: Field, path
         none => {}
     }
     // An option of the program holds the value or nothing.
-    if value.typeName().endsWith("?") {
+    if __shapes.optional(value) {
         return match value.elements().first() {
             some(held) => self.value(held, inner, field, path)
             none => if required { none } else { "null" }

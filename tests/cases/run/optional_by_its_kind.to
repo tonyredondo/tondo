@@ -1,0 +1,67 @@
+// An optional of a function is written with its parentheses, as is a function
+// that a result gives, a result as part of another, and a union that a function
+// gives. In a union a function needs none. What reads an
+// optional asks for its kind, not for the `?` that its type's name ends with,
+// which a function that gives one has too, and a result whose error is one.
+
+import std.cli
+import std.console
+import std.reflect
+
+type Row = {
+    maker: (fn(): Int)?
+    giver: fn(): Int?
+    count: Int?
+    none: String?
+    odd: Int ! String?
+}
+
+type Shapes = {
+    failing: (fn(): Int) ! String
+    either: (fn(): Int) | String
+    giving: fn(): (Int | String)
+    nested: (Int ! String) ! Bool
+    whole: fn(): Int ! String
+}
+
+fn whole(): Int ! String {
+    1
+}
+
+fn giving(): Int | String {
+    1
+}
+
+fn main() {
+    let row = Row { maker: () => 1, giver: () => 2, count: 3, none: none, odd: ok(4) }
+    for field in reflect.valueOf(row).fields() {
+        console.println("{field.name}: {field.value.typeName()}")
+    }
+    let shapes = Shapes {
+        failing: ok(() => 1)
+        either: "a"
+        giving: giving
+        nested: ok(ok(1))
+        whole: whole
+    }
+    for field in reflect.valueOf(shapes).fields() {
+        console.println("{field.name}: {field.value.typeName()}")
+    }
+    console.println(cli.table([row]).trim())
+}
+
+// expect-stdout: maker: (fn(): Int)?
+// expect-stdout: giver: fn(): Int?
+// expect-stdout: count: Int?
+// expect-stdout: none: String?
+// expect-stdout: odd: Int ! String?
+// expect-stdout: failing: (fn(): Int) ! String
+// expect-stdout: either: String | fn(): Int
+// expect-stdout: giving: fn(): (Int | String)
+// expect-stdout: nested: (Int ! String) ! Bool
+// expect-stdout: whole: fn(): Int ! String
+// expect-stdout: ┌────────────────┬──────────────┬───────┬──────┬───────┐
+// expect-stdout: │ maker          │ giver        │ count │ none │ odd   │
+// expect-stdout: ├────────────────┼──────────────┼───────┼──────┼───────┤
+// expect-stdout: │ <(fn(): Int)?> │ <fn(): Int?> │ 3     │      │ ok(4) │
+// expect-stdout: └────────────────┴──────────────┴───────┴──────┴───────┘

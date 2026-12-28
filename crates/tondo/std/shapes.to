@@ -163,6 +163,12 @@ pub fn primitive(kind: __reflect.PrimitiveKind): String {
     }
 }
 
+/// Whether a value is an optional, by its type's kind: the name of a function
+/// or of a result may end as one's.
+pub fn optional(value: __reflect.Value): Bool {
+    value.typeInfo().kind() == __reflect.TypeKind.Applied(__reflect.AppliedKind.Option)
+}
+
 /// Whether a value's type is a number.
 pub fn numeric(value: __reflect.Value): Bool {
     match value.typeInfo().kind() {
@@ -264,7 +270,7 @@ pub fn jsonOf(value: __reflect.Value): String {
     if kind == "Bool" or numeric(value) {
         return "{value}"
     }
-    if kind.endsWith("?") {
+    if optional(value) {
         return match value.elements().first() {
             some(inner) => jsonOf(inner)
             none => "null"

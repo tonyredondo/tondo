@@ -211,7 +211,7 @@ big {{ big == 9007199254740992 }}""",
 // expect-stdout: {{ [a] == all }} a `Runs` is not `Equatable`, as it holds a function or a handle: compare its parts
 // expect-stdout: {{ f == g }} a `fn(): Int?` is not `Equatable`, as it holds a function or a handle: compare its parts
 // expect-stdout: {{ f in all }} a `fn(): Int?` is not `Equatable`, as it holds a function or a handle: compare its parts
-// expect-stdout: {{ held == held }} a `fn(): Int?` is not `Equatable`, as it holds a function or a handle: compare its parts
+// expect-stdout: {{ held == held }} a `(fn(): Int)?` is not `Equatable`, as it holds a function or a handle: compare its parts
 // expect-stdout: {{ outcome == 1 }} false
 // expect-stdout: {{ outcome ?? 1 }} `??` gives the value of an optional, and this is `Int ! String?`
 // expect-stdout: {{ inner ?? 1 }} 2
