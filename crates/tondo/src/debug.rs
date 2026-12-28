@@ -560,7 +560,7 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
         Debugged::Remote(via, name) => (crate::standing::connect(&name, Some(&via))?, None),
     };
     let (pid, via) = (program.pid, program.via.clone());
-    let (writer, said) = attach(program)?;
+    let (writer, said) = attach(program);
     let mut session = Session {
         via,
         lost: None,
@@ -942,12 +942,13 @@ fn typed() -> mpsc::Receiver<String> {
 }
 
 /// Talks to a program the debugger attaches to: what it says comes on the
-/// channel, which a thread fills.
-fn attach(program: Program) -> Result<(std::os::unix::net::UnixStream, mpsc::Receiver<Value>), String> {
+/// channel, which a thread fills. One that is gone by now says nothing there, and
+/// who waits for its answer says why (`Session::ended_error`).
+fn attach(program: Program) -> (std::os::unix::net::UnixStream, mpsc::Receiver<Value>) {
     let Program { mut writer, reader, .. } = program;
     // The program may stand still at a breakpoint for as long as it takes.
     let _ = reader.get_ref().set_read_timeout(None);
-    writeln!(writer, "debug").map_err(|e| e.to_string())?;
+    let _ = writeln!(writer, "debug");
     // A thread reads what the program says: answers, and events whenever
     // it stops or ends.
     let (lines, said) = mpsc::channel::<Value>();
@@ -960,7 +961,7 @@ fn attach(program: Program) -> Result<(std::os::unix::net::UnixStream, mpsc::Rec
             }
         }
     });
-    Ok((writer, said))
+    (writer, said)
 }
 
 /// What a cancelled request answers, as the protocol of editors names it.
@@ -1002,13 +1003,14 @@ pub(crate) fn resumed(
     // A checkpoint just forked may not listen yet.
     let path = observe::directory().join(format!("{checkpoint}.checkpoint"));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let gone = |e: std::io::Error| format!("the checkpoint {checkpoint} is gone: {e}");
     let stream = loop {
         match std::os::unix::net::UnixStream::connect(&path) {
             Ok(stream) => break stream,
             Err(_) if std::time::Instant::now() < deadline && observe::alive(checkpoint) => {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            Err(e) => return Err(format!("the checkpoint {checkpoint} is gone: {e}")),
+            Err(e) => return Err(gone(e)),
         }
     };
     // What the replay writes goes where this one's does, to pipes the
@@ -1029,9 +1031,9 @@ pub(crate) fn resumed(
         }
         (_, false) => (vec![1, 2], None, (None, None)),
     };
-    given(&stream, &format!("resume {shown} {}\n", std::process::id()), &fds).map_err(cannot)?;
+    given(&stream, &format!("resume {shown} {}\n", std::process::id()), &fds).map_err(gone)?;
     let mut line = String::new();
-    std::io::BufReader::new(&stream).read_line(&mut line).map_err(|e| e.to_string())?;
+    std::io::BufReader::new(&stream).read_line(&mut line).map_err(gone)?;
     let mut answer = line.split_whitespace();
     let pid: u32 =
         answer.next().and_then(|pid| pid.parse().ok()).ok_or(format!("the checkpoint {checkpoint} did not fork"))?;
@@ -1264,7 +1266,7 @@ impl Replaying {
             return Err(CANCELLED.to_string());
         }
         drop(search);
-        let (writer, said) = match observe::started(&executable, pid, Whose::Built).and_then(attach) {
+        let (writer, said) = match observe::started(&executable, pid, Whose::Built).map(attach) {
             Ok(attached) => attached,
             Err(message) => {
                 running.end();
@@ -1283,7 +1285,10 @@ impl Replaying {
             checkpointed: Vec::new(),
             report,
         };
-        session.answer()?;
+        if let Err(message) = session.answer() {
+            running.end();
+            return Err(message);
+        }
         // A replay from the start waits there; a checkpoint's stopped where
         // it was taken.
         if from.is_none() {
@@ -3032,20 +3037,50 @@ mod tests {
             let (says, said) = mpsc::channel();
             last.into_iter().for_each(|value| says.send(value).unwrap());
             drop((program, says));
-            let mut session = Session {
-                via: Some(observe::Via { command: "false".to_string(), pid: 7, here: true }),
-                lost: None,
-                said,
-                writer,
-                json: true,
-                events: Vec::new(),
-                ended: false,
-                task: 0,
-                checkpointed: Vec::new(),
-                report: None,
-            };
+            let mut session = session(nowhere(), writer, said);
             assert_eq!(session.send("tasks"), Err(why.to_string()));
             assert_eq!((session.ended, session.lost.is_some()), (over, over));
+        }
+    }
+
+    /// What reached a program, and reaches it no more.
+    fn nowhere() -> Option<observe::Via> {
+        Some(observe::Via { command: "false".to_string(), pid: 7, here: true })
+    }
+
+    fn session(
+        via: Option<observe::Via>,
+        writer: std::os::unix::net::UnixStream,
+        said: mpsc::Receiver<Value>,
+    ) -> Session {
+        Session {
+            via,
+            lost: None,
+            said,
+            writer,
+            json: true,
+            events: Vec::new(),
+            ended: false,
+            task: 0,
+            checkpointed: Vec::new(),
+            report: None,
+        }
+    }
+
+    /// A connection that closed before the debugger's first word says why it ended,
+    /// as at any other, and not what the system says of the write.
+    #[test]
+    fn a_debugger_that_finds_the_connection_closed_says_why() {
+        for (via, why) in
+            [(nowhere(), "the program's connection ended, and it has not answered since"), (None, "the program ended")]
+        {
+            let (writer, closed) = observe::pair().unwrap();
+            drop(closed);
+            let reader = std::io::BufReader::new(writer.try_clone().unwrap());
+            let program =
+                Program { pid: 7, reader, writer, via: via.clone(), here: false, ended: false, patience: None };
+            let (writer, said) = attach(program);
+            assert_eq!(session(via, writer, said).answer(), Err(why.to_string()));
         }
     }
 
@@ -3118,5 +3153,27 @@ mod tests {
             let _ = copy.wait();
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    /// A copy that ends once the debugger reached it, before it took its word or before
+    /// it answered, is told of as one that was not there.
+    #[test]
+    fn a_copy_that_ends_as_it_is_asked_is_gone() {
+        use std::os::fd::AsRawFd;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(observe::directory()).unwrap();
+        let checkpoint = std::process::id();
+        let path = observe::directory().join(format!("{checkpoint}.checkpoint"));
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // It has the connection and ends with it, never taken.
+        let ends = std::thread::spawn(move || {
+            let mut reached = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // The cap of a hang.
+            unsafe { libc::poll(&mut reached, 1, 60_000) }
+        });
+        let why = resumed((5, checkpoint), u64::MAX, false, None).map(|_| ()).unwrap_err();
+        assert_eq!(ends.join().unwrap(), 1);
+        let _ = std::fs::remove_file(path);
+        assert!(why.starts_with(&format!("the checkpoint {checkpoint} is gone: ")), "{why}");
     }
 }

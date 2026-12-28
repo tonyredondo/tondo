@@ -359,7 +359,9 @@ impl Standing {
     fn stepped(&mut self, how: &str) -> Result<Value, String> {
         let id = self.held.ok_or("no task stands here: `step` goes on from a breakpoint")?;
         let point = self.points.get_mut(&id).ok_or("its breakpoint is gone")?;
-        writeln!(point.writer, "step {id} {how}").map_err(|e| e.to_string())?;
+        // As `serve` tells of it next.
+        let ended = if self.via.is_some() { observe::LOST } else { "the program ended" };
+        writeln!(point.writer, "step {id} {how}").map_err(|_| ended)?;
         self.held = None;
         self.stepping = Some((id, self.seen.take()));
         self.waiting = true;
@@ -535,6 +537,18 @@ mod tests {
         }
         assert_eq!(standing.answer("continue", "")["running"], true);
         assert_eq!(read(&mut asked), "step 1 next\nstep 1 in\nstep 1 out\ngo 1\n");
+    }
+
+    /// A step where the breakpoint's connection closed says what ended, and not what
+    /// the system says of the write.
+    #[test]
+    fn a_step_that_finds_the_connection_closed_says_why() {
+        for (via, why) in [(Some("false"), "the program's connection ended"), (None, "the program ended")] {
+            let (mut standing, _told, asked) = stopped_at_one();
+            standing.via = via.map(String::from);
+            drop(asked);
+            assert_eq!(standing.answer("next", ""), json!({ "error": why }));
+        }
     }
 
     /// A stop whose values could not be read says so where they are asked for.

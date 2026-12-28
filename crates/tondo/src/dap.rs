@@ -1309,7 +1309,8 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
 /// Attaches to the program `start` reached, and asks of it what the editor's
 /// `arguments` say.
 fn begin(debuggee: &mut Debuggee, arguments: &Value) -> Result<(), String> {
-    writeln!(debuggee.writer, "debug").map_err(|e| e.to_string())?;
+    // One that is gone by now gives no answer, which says why.
+    let _ = writeln!(debuggee.writer, "debug");
     let attached = debuggee.answers.recv_timeout(ANSWER_WAIT).map_err(|error| match error {
         mpsc::RecvTimeoutError::Timeout => "the program does not answer the debugger".to_string(),
         mpsc::RecvTimeoutError::Disconnected => {
@@ -2489,6 +2490,20 @@ mod tests {
             // Through a command it says so, as the program may run on.
             let lost = sent.contains("the program's connection ended, and it has not answered since");
             assert_eq!(lost, via.is_some(), "{sent}");
+        }
+    }
+
+    /// A connection that closed before the adapter's first word says why it ended, and
+    /// not what the system says of the write.
+    #[test]
+    fn a_connection_closed_before_the_first_word_says_why() {
+        let lost = "the program's connection ended, and it has not answered since";
+        for (via, why) in [(Some("false"), lost), (None, "the program ended")] {
+            let (mut program, answer, socket) = peer();
+            drop((answer, socket));
+            program.pumped.via =
+                via.map(|command| crate::observe::Via { command: command.to_string(), pid: 7, here: true });
+            assert_eq!(super::begin(&mut program, &json!({})), Err(why.to_string()));
         }
     }
 
