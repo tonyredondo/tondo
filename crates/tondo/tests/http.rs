@@ -2701,8 +2701,8 @@ fn main(): !http.HttpError {
         let fields: Vec<&str> = stat.rsplit(')').next().unwrap().split_whitespace().collect();
         fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
     };
-    // Time is what is under test: what it works while it has nothing to do.
     let before = worked();
+    // Time is what is under test: what it works while it has nothing to do.
     std::thread::sleep(Duration::from_secs(1));
     let spent = worked() - before;
     assert!(spent < 30, "{spent} hundredths of a second of processor in one");

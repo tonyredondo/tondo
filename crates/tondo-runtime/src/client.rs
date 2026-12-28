@@ -1328,7 +1328,7 @@ mod tests {
             std::thread::spawn(|| {
                 loop {
                     crate::tasks::turn_host();
-                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    std::thread::yield_now();
                 }
             });
         }
