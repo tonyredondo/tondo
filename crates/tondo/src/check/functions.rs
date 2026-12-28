@@ -1309,7 +1309,7 @@ impl<'a> Checker<'a> {
     }
 
     /// What checking has made so far: closures, diagnostics and templates.
-    fn made(&self) -> (usize, usize, usize) {
+    pub(super) fn made(&self) -> (usize, usize, usize) {
         (self.closure_functions.len(), self.diags.list.len(), self.types.template_count())
     }
 
@@ -1317,7 +1317,7 @@ impl<'a> Checker<'a> {
     /// check the same code again: the closures it made, which nothing
     /// calls, with their templates, which would name the bodies of the
     /// closures the second check makes, and the warnings it gives again.
-    fn unmake(&mut self, (closures, diagnostics, templates): (usize, usize, usize)) {
+    pub(super) fn unmake(&mut self, (closures, diagnostics, templates): (usize, usize, usize)) {
         self.closure_functions.truncate(closures);
         self.diags.list.truncate(diagnostics);
         self.types.forget_closures(templates);

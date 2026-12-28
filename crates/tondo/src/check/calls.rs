@@ -3906,6 +3906,12 @@ impl<'a> Checker<'a> {
             waiting.push(first.is_none() && (form.is_some() || twice));
             forms[index] = form.map(|value| ast::Arg { value, ..arg.clone() });
         }
+        // What the body of a function that fails is expected to give is its
+        // success, and the call may give the whole: of a result, that says
+        // which of the two it is only once it is known.
+        let result_expected = expected.is_some_and(|ty| {
+            cx.error.is_none() || ty != cx.result || !matches!(self.types.kind(ty), TyKind::Result(..))
+        });
         let mut pass = 0;
         while values.iter().any(Option::is_none) {
             let settled = values.iter().flatten().count();
@@ -3957,6 +3963,8 @@ impl<'a> Checker<'a> {
                 }
                 let mode = mode_of(index);
                 let total = if arg.mode == ast::Mode::Value { self.total_as_fallible(cx, arg, ty) } else { None };
+                let awaited = result_expected && expected.is_none() && !dynamic;
+                let made = self.made();
                 let inferring = u32::from(!signature.generics.is_empty());
                 self.inferring += inferring;
                 let value = if let Some(value) = total {
@@ -3971,6 +3979,12 @@ impl<'a> Checker<'a> {
                     )
                 };
                 self.inferring -= inferring;
+                // A generic call that its own arguments do not fix, as
+                // `box.to()`, waits for what this one is expected to give.
+                if pass == 0 && awaited && self.diags.list[made.1..].iter().any(|d| d.code == Some("E1101")) {
+                    self.unmake(made);
+                    continue;
+                }
                 // Said here, where its type would say less.
                 if let ast::ExprKind::Path(path) = &arg.value.kind
                     && self.wants_function(ty)

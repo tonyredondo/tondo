@@ -1,0 +1,53 @@
+// A generic call given to a generic parameter takes what is expected through
+// it: the type of a binding, of a parameter or of a result fixes the one, and
+// that the other, however many there are between them.
+
+import std.console
+
+type Box = {
+    n: Int
+}
+
+fn Box.to[T](self): T ! String {
+    fail "none of {self.n}"
+}
+
+fn made[T](): Array[T] {
+    []
+}
+
+fn wraps[T](value: T): T ! String {
+    value
+}
+
+fn same[T](value: T): T {
+    value
+}
+
+fn second[T](n: Int, value: T): T {
+    _ = n
+    value
+}
+
+fn through(box: Box): Int ! String {
+    same(box.to()?)
+}
+
+fn failed(value: Int ! String): Bool {
+    value.isErr()
+}
+
+fn main() {
+    let box = Box { n: 1 }
+    let whole: (Int ! String) ! String = wraps(box.to())
+    console.println("{whole.isOk()} {failed(through(box))} {failed(same(box.to()))}")
+    let deep: Array[String] = same(same(second(2, same(made()))))
+    console.println("{deep.length()}")
+    // What its own arguments fix is as it was.
+    let lifted: Int? = same(3)
+    console.println("{lifted ?? 0}")
+}
+
+// expect-stdout: true true true
+// expect-stdout: 0
+// expect-stdout: 3
