@@ -898,23 +898,24 @@ fn shown(id: usize, value: Place, shapes: &[String], memory: &Memory, depth: usi
 }
 
 /// Where a stack starts: the frame and code of what stands innermost, the
-/// next instruction when `exact` and otherwise where it goes on, where it
-/// returns to when `fp` is still its caller's, and the registers known there.
+/// next instruction when `exact` and otherwise where it goes on, its caller's
+/// frame and code where the chain from `fp` lacks them (`caller`), and the
+/// registers known there.
 struct Start {
     fp: u64,
     pc: Option<u64>,
-    entered: Option<u64>,
+    caller: Option<(u64, u64)>,
     exact: bool,
     registers: [Option<u64>; 32],
 }
 
 impl Start {
-    fn of(thread: &Thread, code: &Code) -> Start {
+    fn of(thread: &Thread, memory: &Memory, code: &Code) -> Start {
         if let Some(Left { returns, fp, registers }) = &thread.left {
-            return Start { fp: *fp, pc: returns.last().copied(), entered: None, exact: false, registers: *registers };
+            return Start { fp: *fp, pc: returns.last().copied(), caller: None, exact: false, registers: *registers };
         }
-        let entered = code.entered(thread.pc, thread.link);
-        Start { fp: thread.fp, pc: Some(thread.pc), entered, exact: true, registers: thread.registers }
+        let caller = caller(thread, memory, code);
+        Start { fp: thread.fp, pc: Some(thread.pc), caller, exact: true, registers: thread.registers }
     }
 }
 
@@ -1085,18 +1086,9 @@ struct Reading<'a> {
 /// The numbers and strings of the frames of a task: as `dump` has them,
 /// but for what only the program's code can show.
 fn values(task: u64, start: Start, memory: &Memory, code: &Code, reading: &Reading) -> Vec<Value> {
-    let Start { mut fp, pc, entered, exact, mut registers } = start;
-    let mut frames = Vec::new();
-    frames.extend(pc.map(|pc| (fp, pc, exact)));
-    frames.extend(entered.map(|caller| (fp, caller, false)));
-    while frames.len() < FRAMES && fp != 0 {
-        let (Some(next), Some(back)) = (memory.word(fp), memory.word(fp.wrapping_add(8))) else { break };
-        if back == 0 || next == fp {
-            break;
-        }
-        frames.push((next, back, false));
-        fp = next;
-    }
+    let Start { fp, pc, caller, exact, mut registers } = start;
+    let callers = caller.into_iter().chain(chain(fp, memory)).map(|(fp, back)| (fp, back, false));
+    let frames = pc.map(|pc| (fp, pc, exact)).into_iter().chain(callers).take(FRAMES);
     let (mut found, mut at) = (Vec::new(), 0);
     for (fp, address, exact) in frames {
         let place = code.function(if exact { address.wrapping_add(1) } else { address });
@@ -1162,40 +1154,59 @@ fn values(task: u64, start: Start, memory: &Memory, code: &Code, reading: &Readi
     found
 }
 
-/// Adds to `stack` what the chain of frame pointers compiled code and the
-/// runtime keep says, from `frame` out, but for its first when it is `known`.
-fn follow(mut frame: u64, mut known: Option<u64>, memory: &Memory, stack: &mut Vec<u64>) {
-    while stack.len() < FRAMES && frame != 0 {
-        let (Some(next), Some(back)) = (memory.word(frame), memory.word(frame.wrapping_add(8))) else { break };
-        if back == 0 || next == frame {
+/// The chain of frame pointers that compiled code and the runtime keep, from the
+/// frame at `fp` out: each caller's frame, and where it goes on.
+fn chain(mut fp: u64, memory: &Memory) -> Vec<(u64, u64)> {
+    let mut callers = Vec::new();
+    while callers.len() < FRAMES && fp != 0 {
+        let (Some(next), Some(back)) = (memory.word(fp), memory.word(fp.wrapping_add(8))) else { break };
+        if back == 0 || next == fp {
             break;
         }
-        if known.take() != Some(back) {
-            stack.push(back);
-        }
-        frame = next;
+        callers.push((next, back));
+        fp = next;
     }
+    callers
 }
 
-/// The addresses of a thread's stack, from the innermost out. C code may
-/// not keep the chain: what it was called from is then the first return
-/// address of compiled code above it.
+/// The caller of what a thread is in where the chain from its frame pointer lacks
+/// it, as code that took no frame does not put it there: its frame, and where it
+/// goes on. C may not keep the chain: what called it is then the first return
+/// address of compiled code above the stack pointer. The frame pointer is still
+/// that one's where C did not use the register, as where it points further out on
+/// this stack to a frame that the program returns to; otherwise its frame is 0,
+/// where nothing is.
+fn caller(thread: &Thread, memory: &Memory, code: &Code) -> Option<(u64, u64)> {
+    if code.function(thread.pc.wrapping_add(1)).is_some() {
+        return code.entered(thread.pc, thread.link).map(|back| (thread.fp, back));
+    }
+    let end = thread.fp.min(thread.sp.saturating_add(0x10000));
+    let above = (thread.sp..end).step_by(8).filter_map(|at| memory.word(at));
+    let known = thread.link.into_iter().chain(above).find(|&word| code.call(word).is_some())?;
+    let chain = chain(thread.fp, memory);
+    if chain.iter().find(|&&(_, back)| code.function(back).is_some()).is_some_and(|&(_, back)| back == known) {
+        return None;
+    }
+    let program = |back: u64| memory.in_program(back.wrapping_sub(memory.bias)).is_some();
+    let its = thread.sp <= thread.fp && chain.first().is_some_and(|&(_, back)| program(back));
+    Some((if its { thread.fp } else { 0 }, known))
+}
+
+/// The addresses of a thread's stack, from the innermost out.
 fn stack(thread: &Thread, memory: &Memory, code: &Code) -> Vec<u64> {
     let mut stack = vec![thread.pc];
-    if let Some(left) = &thread.left {
-        stack.extend(&left.returns);
-        follow(left.fp, None, memory, &mut stack);
-        return stack;
-    }
-    let mut known = None;
-    if code.function(thread.pc.wrapping_add(1)).is_none() {
-        let end = thread.fp.min(thread.sp.saturating_add(0x10000));
-        let above = (thread.sp..end).step_by(8).filter_map(|at| memory.word(at));
-        known = thread.link.into_iter().chain(above).find(|&word| code.call(word).is_some());
-        stack.extend(known);
-    }
-    stack.extend(code.entered(thread.pc, thread.link));
-    follow(thread.fp, known, memory, &mut stack);
+    let fp = match &thread.left {
+        Some(left) => {
+            stack.extend(&left.returns);
+            left.fp
+        }
+        None => {
+            stack.extend(caller(thread, memory, code).map(|(_, back)| back));
+            thread.fp
+        }
+    };
+    stack.extend(chain(fp, memory).into_iter().map(|(_, back)| back));
+    stack.truncate(FRAMES);
     stack
 }
 
@@ -1421,7 +1432,8 @@ pub fn read(path: &Path, executable: Option<&Path>) -> Result<Value, String> {
     for thread in &mut found.threads {
         thread.left = reading.unwinder.as_ref().and_then(|unwinder| unwinder.out_of(thread, &code, &memory, callee));
     }
-    let of_thread = |task: u64, thread: &Thread| values(task, Start::of(thread, &code), &memory, &code, &reading);
+    let of_thread =
+        |task: u64, thread: &Thread| values(task, Start::of(thread, &memory, &code), &memory, &code, &reading);
     // What `switch` left on a task's stack: what it saved, in the order of
     // the registers it says, and where the task goes on.
     let switched = |sp: u64| {
@@ -1455,11 +1467,10 @@ pub fn read(path: &Path, executable: Option<&Path>) -> Result<Value, String> {
                 });
             }
             None => {
-                let mut stack = Vec::new();
                 let fp = memory.word(task.sp.wrapping_add(saved)).unwrap_or(0);
-                follow(fp, None, &memory, &mut stack);
+                let stack = chain(fp, &memory).into_iter().map(|(_, back)| back).collect();
                 let (registers, pc) = switched(task.sp);
-                let start = Start { fp, pc, entered: None, exact: false, registers };
+                let start = Start { fp, pc, caller: None, exact: false, registers };
                 bound.extend(values(task.id, start, &memory, &code, &reading));
                 let state = if task.state == PARKED { "waits" } else { "ready" };
                 rows.push(Row {
@@ -1630,6 +1641,78 @@ fn from_pipe(output: Option<&Path>) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
 
+    /// A core that is only the memory `kept`.
+    fn stored(test: &str, kept: &[u8]) -> std::fs::File {
+        let file = std::env::temp_dir().join(format!("tondo-cores-{test}-{}", std::process::id()));
+        std::fs::write(&file, kept).unwrap();
+        let core = std::fs::File::open(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        core
+    }
+
+    /// `down(1)` called C, which may take no frame, as `strlen`, or one, or call C
+    /// that does, or use the frame pointer for something else. The stack has the
+    /// caller of C once, and the values are numbered by it: none is of another call.
+    #[test]
+    fn a_core_has_the_caller_of_c_that_keeps_no_frame() {
+        // `down`, of 256 bytes, with the line 5 from its start: it calls itself up to
+        // 0x20 and C up to 0x40.
+        let call = |to: u32| [to, 5, 0, 0, 0, u32::MAX].map(u32::to_le_bytes).concat();
+        let mut blob = [&4u32.to_le_bytes()[..], &2u32.to_le_bytes(), b"down", &call(0x20), &call(0x40)].concat();
+        blob.extend([&[0; 4][..], &3u32.to_le_bytes(), &[0, 10, 0, 0]].concat());
+        let files = blob.len();
+        blob.extend([&1u32.to_le_bytes()[..], &7u32.to_le_bytes(), b"deep.to\0"].concat());
+        let code = Code { functions: vec![(0x1000, 256, 0, 0)], blob: &blob, files, words: None };
+        // The frames of `down(1)` to `down(4)`, each with its `n` 16 bytes below.
+        let mut stack = vec![0u8; 0x140];
+        let put = |stack: &mut [u8], words: &[(usize, u64)]| {
+            words.iter().for_each(|&(at, word)| stack[at - 0x7f00..][..8].copy_from_slice(&word.to_le_bytes()));
+        };
+        for (n, frame) in (1u64..).zip([0x7f40usize, 0x7f80, 0x7fc0, 0x8000]) {
+            let (next, back) = if n < 4 { (frame as u64 + 0x40, 0x1020) } else { (0, 0) };
+            put(&mut stack, &[(frame, next), (frame + 8, back), (frame - 16, n)]);
+        }
+        let n = Bound {
+            name: "n".to_string(),
+            ty: "Int".to_string(),
+            slot: None,
+            pointer: false,
+            constant: None,
+            ranges: vec![(0, 256, Located::Frame(-32))],
+            scope: u32::MAX,
+            from: 0,
+            shape: Some(0),
+        };
+        let tables = HashMap::from([(0, Bindings { saved: Vec::new(), bound: vec![n], records: Vec::new() })]);
+        let reading = Reading { tables, shapes: vec!["s Int".to_string()], unwinder: None, callee: &[19] };
+        let (called, all) = ([0x5000, 0x1040, 0x1020, 0x1020, 0x1020], &["1", "2", "3", "4"][..]);
+        for (what, words, fp, returns, shown) in [
+            ("no frame", &[(0x7f10, 0x1040)][..], 0x7f40, &called[..], all),
+            ("a frame", &[(0x7f18, 0x7f40), (0x7f20, 0x1040)], 0x7f18, &called, all),
+            (
+                "C that calls C",
+                &[(0x7f10, 0x7f20), (0x7f18, 0x5100), (0x7f20, 0x7f40), (0x7f28, 0x1040)],
+                0x7f10,
+                &[0x5000, 0x5100, 0x1040, 0x1020, 0x1020, 0x1020],
+                all,
+            ),
+            ("another use", &[(0x7f10, 0x1040)], 0x9000, &called[..2], &[]),
+        ] {
+            let mut stack = stack.clone();
+            put(&mut stack, words);
+            let core = stored("c", &stack);
+            let kept = vec![Segment { address: 0x7f00, offset: 0, size: 0x140 }];
+            let loads = vec![Segment { address: 0x1000, offset: 0, size: 0x100 }];
+            let memory = Memory { core: &core, kept, program: &[0; 0x100], loads, bias: 0 };
+            let thread = Thread { id: 1, pc: 0x5000, sp: 0x7f10, fp, link: None, registers: [None; 32], left: None };
+            assert_eq!(super::stack(&thread, &memory, &code), returns, "{what}");
+            let found = values(1, Start::of(&thread, &memory, &code), &memory, &code, &reading);
+            let found: Vec<(u64, &str)> =
+                found.iter().map(|v| (v["frame"].as_u64().unwrap(), v["value"].as_str().unwrap())).collect();
+            assert_eq!(found, (0..).zip(shown.iter().copied()).collect::<Vec<_>>(), "{what}");
+        }
+    }
+
     /// A stack that ends in a recursion as `down(1)` takes its frame: at its first
     /// instruction, where only the link says what called it and the frame is that
     /// caller's, and where it saves the caller's register; or in the allocator, which
@@ -1657,17 +1740,10 @@ mod tests {
         for (address, value) in [(0x7f18, 1u64), (0x7f20, 0x7f40), (0x7f28, 0x1020)] {
             stack[at(address)..][..8].copy_from_slice(&value.to_le_bytes());
         }
-        let stored = |stack: &[u8]| {
-            let file = std::env::temp_dir().join(format!("tondo-cores-{}", std::process::id()));
-            std::fs::write(&file, stack).unwrap();
-            let core = std::fs::File::open(&file).unwrap();
-            std::fs::remove_file(&file).unwrap();
-            core
-        };
-        let core = stored(&stack);
+        let core = stored("last", &stack);
         // What `down(1)` saved, once it had.
         stack[at(0x7f30)] = 2;
-        let later = stored(&stack);
+        let later = stored("last", &stack);
         let memory = |core| {
             let kept = vec![Segment { address: 0x7f00, offset: 0, size: 0x140 }];
             Memory { core, kept, program: &[], loads: Vec::new(), bias: 0 }
@@ -1710,7 +1786,7 @@ mod tests {
             let mut thread = Thread { id: 1, pc, sp: 0x7f10, fp, link: Some(0x1020), registers, left: None };
             thread.left = reading.unwinder.as_ref().unwrap().out_of(&thread, &code, &memory, reading.callee);
             assert_eq!(super::stack(&thread, &memory, &code), [&[pc], &returns[..calls]].concat());
-            let shown = values(1, Start::of(&thread, &code), &memory, &code, &reading);
+            let shown = values(1, Start::of(&thread, &memory, &code), &memory, &code, &reading);
             let shown: Vec<(u64, &str)> =
                 shown.iter().map(|v| (v["frame"].as_u64().unwrap(), v["value"].as_str().unwrap())).collect();
             assert_eq!(shown, [(0, "1"), (1, "2"), (2, "3"), (3, "4")][first..], "{pc:x}");
@@ -1733,10 +1809,7 @@ mod tests {
         {
             stack[address - 0x7f00..][..8].copy_from_slice(&value.to_le_bytes());
         }
-        let file = std::env::temp_dir().join(format!("tondo-cores-realigned-{}", std::process::id()));
-        std::fs::write(&file, &stack).unwrap();
-        let core = std::fs::File::open(&file).unwrap();
-        std::fs::remove_file(&file).unwrap();
+        let core = stored("realigned", &stack);
         let kept = vec![Segment { address: 0x7f00, offset: 0, size: 0x100 }];
         let memory = Memory { core: &core, kept, program: &[], loads: Vec::new(), bias: 0 };
         // As gcc writes them, for the code from 0x2000 on.
