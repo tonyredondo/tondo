@@ -169,6 +169,15 @@ fn undelivered(socket: std::os::fd::RawFd) -> u64 {
     if asked == 0 { count.max(0) as u64 } else { 0 }
 }
 
+/// Whether a socket failed, as when the other side reset it: Linux goes on
+/// counting what such a one will never deliver.
+fn broken(socket: std::os::fd::RawFd) -> bool {
+    let (mut error, mut size) = (0 as libc::c_int, std::mem::size_of::<libc::c_int>() as libc::socklen_t);
+    let asked =
+        unsafe { libc::getsockopt(socket, libc::SOL_SOCKET, libc::SO_ERROR, (&raw mut error).cast(), &mut size) };
+    asked != 0 || error != 0
+}
+
 /// What a server allows each client (`http.ServerLimits`): the bytes of a
 /// request's body and of its head, the time to send a head, which also
 /// ends a connection kept open without a request, and the longest a body
@@ -358,10 +367,20 @@ impl bytes::Buf for Piece {
 /// A connection whose writes fail when the client takes none of the reply
 /// for `idle` (`http.ServerLimits.replyTimeout`): hyper then closes it, and the
 /// handler's task is cancelled as for a client gone.
+///
+/// One that closes as it rested first waits until its client's machine has all
+/// that was sent: a client may ask as the GOAWAY comes, and the room it gives for
+/// that reply, were the socket closed by then, would have the system drop the end
+/// of it. `unanswered` says for how long.
 struct Unhurried<S> {
     inner: S,
     idle: std::time::Duration,
     sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    exchange: std::sync::Weak<Exchange>,
+    socket: std::os::fd::RawFd,
+    /// The last wait for the client's machine, once its side is shut: nothing
+    /// says when the bytes got there, so it asks, each time after twice as long.
+    pace: Option<std::time::Duration>,
 }
 
 impl<S> Unhurried<S> {
@@ -424,7 +443,27 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Unhurried<S> {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+        use std::future::Future;
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::time::Duration;
+        if self.pace.is_none() {
+            std::task::ready!(std::pin::Pin::new(&mut self.inner).poll_shutdown(cx))?;
+            if !self.exchange.upgrade().is_some_and(|exchange| exchange.rests.load(Relaxed)) {
+                return Poll::Ready(Ok(()));
+            }
+            self.sleep = None;
+        }
+        loop {
+            if let Some(sleep) = &mut self.sleep {
+                std::task::ready!(sleep.as_mut().poll(cx));
+            }
+            if undelivered(self.socket) == 0 || broken(self.socket) {
+                return Poll::Ready(Ok(()));
+            }
+            let pace = self.pace.map_or(Duration::from_millis(1), |pace| (pace * 2).min(Duration::from_millis(100)));
+            self.pace = Some(pace);
+            self.sleep = Some(Box::pin(tokio::time::sleep(pace)));
+        }
     }
 
     fn poll_write_vectored(
@@ -1375,6 +1414,8 @@ struct Exchange {
     /// for each head.
     timed: std::sync::atomic::AtomicBool,
     rested: Arc<Rested>,
+    /// Whether it was told to close as it had no request in progress.
+    rests: std::sync::atomic::AtomicBool,
 }
 
 impl Exchange {
@@ -1388,6 +1429,7 @@ impl Exchange {
             streams: Mutex::default(),
             timed: Default::default(),
             rested: Arc::new(Rested { began: tokio::time::Instant::now(), at: Default::default() }),
+            rests: Default::default(),
         })
     }
 
@@ -1401,6 +1443,8 @@ impl Exchange {
         let busy = self.timed.load(Relaxed)
             || lock(&self.streams).iter().any(|stream| !stream.done.load(SeqCst))
             || Arc::strong_count(&self.rested) > 1;
+        // The count is read with no order, and what went last wrote when before.
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
         let since = std::time::Duration::from_millis(self.rested.at.load(SeqCst));
         (!busy).then(|| self.rested.began.elapsed().saturating_sub(since))
     }
@@ -1501,21 +1545,26 @@ const SLOWEST: u64 = 16 * 1024;
 /// sent before it read the GOAWAY ends that time, and it begins again, with what
 /// the kernel holds then, once its reply left.
 async fn unanswered(exchange: std::sync::Weak<Exchange>, socket: std::os::fd::RawFd, limit: std::time::Duration) {
-    let allowed = || {
-        let taking = std::time::Duration::from_secs(undelivered(socket) / SLOWEST);
-        taking.min(limit.saturating_mul(10)).max(limit)
+    let taking = || {
+        let time = std::time::Duration::from_secs(undelivered(socket) / SLOWEST);
+        time.min(limit.saturating_mul(10))
     };
-    let mut left = allowed();
-    // Of the rest it is in, or of none while a request goes on.
-    let mut whole = Some(left);
+    let mut left = taking().max(limit);
+    // How long the rest it is in will have lasted then: none does while a request
+    // goes on.
+    let mut whole = left;
     loop {
         tokio::time::sleep(left).await;
         let Some(exchange) = exchange.upgrade() else { return };
         left = match exchange.resting() {
-            Some(rested) if whole.is_some_and(|whole| rested >= whole) => return,
-            Some(rested) => whole.insert(allowed()).saturating_sub(rested),
+            Some(rested) if rested >= whole => return,
+            Some(rested) => {
+                let left = taking().max(limit.saturating_sub(rested));
+                whole = rested + left;
+                left
+            }
             None => {
-                whole = None;
+                whole = std::time::Duration::MAX;
                 limit
             }
         };
@@ -1669,7 +1718,14 @@ async fn serving(
     let mut builder = hyper_util::server::conn::auto::Builder::new(streams);
     builder.http1().timer(TokioTimer::new()).header_read_timeout(limits.head_timeout).max_buf_size(limits.head);
     builder.http2().max_header_list_size(limits.head.min(u32::MAX as usize) as u32);
-    let stream = Unhurried { inner: stream, idle: limits.reply_timeout, sleep: None };
+    let stream = Unhurried {
+        inner: stream,
+        idle: limits.reply_timeout,
+        sleep: None,
+        exchange: kept.clone(),
+        socket,
+        pace: None,
+    };
     let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), serve);
     tokio::pin!(connection);
     // When the server stops, a connection kept open takes no more
@@ -1684,6 +1740,9 @@ async fn serving(
         _ = async { _ = stopping.wait_for(|phase| *phase != Phase::Serving).await } => false,
         _ = unasked(kept.clone(), limits.head_timeout) => true,
     };
+    if let Some(exchange) = kept.upgrade().filter(|_| idle) {
+        exchange.rests.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     connection.as_mut().graceful_shutdown();
     tokio::select! {
         biased;

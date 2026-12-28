@@ -2696,6 +2696,7 @@ fn main(): !http.HttpError {
         },
     )
     app.get("/large", _ => http.Reply.text("x".repeat(200_000)))
+    app.get("/whole", _ => http.Reply.text("x".repeat(3_000_000)))
     app.get(
         "/late",
         (_) {
@@ -2831,6 +2832,53 @@ fn main(): !http.HttpError {
             });
         }
         for secure in [false, true] {
+            let whole = head(1, "/whole", true);
+            scope.spawn(move || {
+                let mut stream = connect(secure);
+                // Its settings give each stream room for all of the reply.
+                let room = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 4, 0, 0x7f, 0, 0];
+                stream.write_all(&[PREFACE, &room, &[0, 0, 4, 8, 0, 0, 0, 0, 0, 0x3f, 0, 0, 0]].concat()).unwrap();
+                stream.flush().unwrap();
+                // A request that crosses the GOAWAY, of a client that answers
+                // the PING and gives more room as it reads: the end of the reply
+                // is still on its way as the server is done with it.
+                let (mut said, mut some, mut seen, mut taken, mut told) = (Vec::new(), [0; 16 * 1024], 0, 0, 0);
+                loop {
+                    match stream.read(&mut some) {
+                        Ok(0) => break,
+                        Ok(count) => said.extend_from_slice(&some[..count]),
+                        Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                            panic!("over TLS {secure}: still open with {taken} bytes")
+                        }
+                        // Closed with a reset, or over TLS with no goodbye.
+                        Err(_) => break,
+                    }
+                    while let Some(head) = said.get(seen..seen + 9) {
+                        let count = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;
+                        let (kind, flags) = (head[3], head[4]);
+                        let Some(carried) = said.get(seen + 9..seen + 9 + count) else { break };
+                        let answer = match kind {
+                            0 => {
+                                taken += count;
+                                let more = taken - told >= 64 * 1024;
+                                more.then(|| {
+                                    let [a, b, c, d] = ((taken - told) as u32).to_be_bytes();
+                                    told = taken;
+                                    vec![0, 0, 4, 8, 0, 0, 0, 0, 0, a, b, c, d]
+                                })
+                            }
+                            6 if flags == 0 => Some([&[0, 0, 8, 6, 1, 0, 0, 0, 0], carried].concat()),
+                            7 if !goes_away(&said[..seen]) => Some(whole.clone()),
+                            _ => None,
+                        };
+                        if let Some(answer) = answer {
+                            _ = stream.write_all(&answer).and_then(|()| stream.flush());
+                        }
+                        seen += 9 + count;
+                    }
+                }
+                assert_eq!(taken, 3_000_000, "over TLS {secure}");
+            });
             let (begins, late) = (&begins, head(1, "/late", true));
             scope.spawn(move || {
                 let mut stream = connect(secure);

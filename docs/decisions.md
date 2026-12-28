@@ -23818,10 +23818,17 @@ for as long as its client liked, with its descriptor. The server times those its
 - **One that never answers has a time**: `replyTimeout`, or longer where the kernel
   still holds much for it, at 16 KiB a second, up to ten times `replyTimeout`. The kernel
   is asked once, as the GOAWAY goes. What the client makes the server write later, as the
-  answers to its PINGs, gives it no more time. A request that it sent before it read the
-  GOAWAY is answered whole: the time ends there, and begins again once that reply left.
-  That bound follows `replyTimeout`: a server that lowers it also cuts sooner a client
-  that is slow with its last reply.
+  answers to its PINGs, gives it no more time. That bound follows `replyTimeout`: a server
+  that lowers it also cuts sooner a client that is slow with its last reply.
+- **A request that crosses the GOAWAY is answered whole.** A client that asks every 30
+  seconds meets the limit each time. The time to close ends as the request comes, and
+  begins again once its reply left. Its client has answered the PING by then, so the
+  answer says nothing of that reply: the connection shuts its side, and closes once the
+  client's machine has all of it, within the same time. Closed before, the system drops
+  what it still holds as the client gives room for more, and the client reads a reply cut
+  short with no error. Nothing says when the bytes got there, so the server asks: after a
+  millisecond, and each time after twice as long, up to 100. When the server stops, a
+  connection closes as it did.
 - **A stream is in progress while it is open**, however long nothing is said on it:
   events, a late reply and the streams of gRPC stay.
 - **One timer serves a connection**, however many requests come. It sleeps for the
@@ -23832,7 +23839,8 @@ Refused:
 - **To close once nothing was written for `replyTimeout`.** The connection answers each
   PING and each SETTINGS of a client that asks nothing, so what is written says nothing
   of a reply.
-- **To follow where a reply's last byte lies in the kernel's queue.** The answer to the
-  PING already says that the client has it, and the time bounds who does not answer.
-- **To go on reading after the close**, as a server of HTTP/1.1 has to for its last
-  reply to arrive. `stop` would wait for it, and here the close comes after the answer.
+- **To follow where a reply's last byte lies in the kernel's queue**, for a connection at
+  rest. The answer to the PING already says that the client has it, and the time bounds
+  who does not answer.
+- **To go on reading after the close.** Once its machine has the bytes, a client reads
+  them also after a reset, on Linux, where it was tried.
