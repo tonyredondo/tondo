@@ -503,11 +503,9 @@ fn wrong_what_the_frame_holds_let_go_of_by_another_name() {
 /// finds.
 #[test]
 fn wrong_a_count_of_one_name_believed_of_another() {
-    let changes: [(fn(&Names) -> Statement, bool); 3] = [
-        (|l| change(Mutation::Reserve, l.array, l.n, vec![number(9)]), true),
-        (|l| change(Mutation::Pop, l.array, l.maybe, vec![]), false),
-        (|l| change(Mutation::Clear, l.array, l.n, vec![]), false),
-    ];
+    let grown: fn(&Names) -> Statement = |l| change(Mutation::Reserve, l.array, l.n, vec![number(9)]);
+    let popped: fn(&Names) -> Statement = |l| change(Mutation::Pop, l.array, l.maybe, vec![]);
+    let cleared: fn(&Names) -> Statement = |l| change(Mutation::Clear, l.array, l.n, vec![]);
     // What a call gives, whose count is not known, and a literal, whose is one.
     let called: fn(&Names) -> Statement = |l| made(l.array);
     let literal: fn(&Names) -> Statement = |l| listed(l, l.array);
@@ -526,12 +524,12 @@ fn wrong_a_count_of_one_name_believed_of_another() {
         }
     };
     let (emptied_at, pushed_at): (&[_], &[_]) = (&[(0, 0), (0, 3), (0, 5)], &[(0, 0), (0, 3)]);
-    for (changed, grows) in changes {
+    for (changed, grows) in [(grown, true), (popped, false), (cleared, false)] {
         for (new, one) in [(called, false), (literal, true)] {
             let said =
                 (at_regions_of(emptied_at, emptied(new, changed)), at_regions_of(pushed_at, pushed(new, changed)));
             if grows || !one {
-                told(said.0, "what the frame holds");
+                told(said.0, "in one of two of");
                 told(said.1, "gives a count of");
             } else {
                 assert_eq!(said, (Ok(()), Ok(())));
@@ -682,30 +680,54 @@ fn passes_an_array_of_the_heap_that_goes_in_a_region() {
     assert_eq!(at_regions(&[(0, 2)], grown), Ok(()));
 }
 
-/// A change that leaves each element where it was leaves what the frame stored
-/// there known, by any name of the array: it is not of the region.
+/// Room for more and an array written whole over itself leave each element where
+/// it was, so what the frame stored there is known still: it is not of the
+/// region. One more at the end is what an index from there finds.
 #[test]
 fn wrong_what_the_frame_stored_let_go_of_as_it_is_read_again() {
-    let changes: [fn(&Names) -> Statement; 3] = [
-        |l| change(Mutation::Reserve, l.array, l.n, vec![number(9)]),
-        |l| push(l, l.array),
-        |l| slice(l, l.array, l.array),
-    ];
-    for changed in changes {
-        for by in [|l: &Names| l.array, |l: &Names| l.values] {
-            let body = |let_go: bool| {
-                move |l: &Names| {
-                    let named = vec![listed(l, l.array), release(at(l.values)), copy(at(l.values), at(l.array))];
-                    let stored = vec![made(l.was), copy(at(l.array).in_bounds(l.i), at(l.was)), made(l.text)];
-                    let read = vec![changed(l), copy(at(l.text), at(by(l)).in_bounds(l.i)), release(at(l.was))];
-                    let last = let_go.then(|| release(at(l.text)));
-                    [named, stored, read, last.into_iter().collect()].concat()
-                }
-            };
-            let region: &[_] = &[(0, 0), (0, 4), (0, 5), (0, 6)];
-            told(at_regions_of(region, body(true)), "lets go");
-            assert_eq!(at_regions_of(region, body(false)), Ok(()));
+    let reserved: fn(&Names) -> Statement = |l| change(Mutation::Reserve, l.array, l.n, vec![number(9)]);
+    let sliced: fn(&Names) -> Statement = |l| slice(l, l.array, l.array);
+    let body = |changed: fn(&Names) -> Statement, let_go: bool| {
+        move |l: &Names| {
+            let stored = vec![listed(l, l.array), made(l.was), copy(at(l.array).in_bounds(l.i), at(l.was))];
+            let read = vec![changed(l), copy(at(l.text), at(l.array).in_bounds(l.i)), release(at(l.was))];
+            [stored, read, let_go.then(|| release(at(l.text))).into_iter().collect()].concat()
         }
+    };
+    for changed in [reserved, sliced] {
+        told(at_regions(&[(0, 0), (0, 2), (0, 3)], body(changed, true)), "lets go");
+        assert_eq!(at_regions(&[(0, 0), (0, 2), (0, 3)], body(changed, false)), Ok(()));
+    }
+    let from_the_end = |again: Local, l: &Names| {
+        let last = || Place { local: l.array, path: vec![Proj::Index(l.j, Span::default())] };
+        let stored = vec![listed(l, l.array), made(l.was), copy(last(), at(l.was)), made(l.text), push(l, l.array)];
+        [stored, vec![copy(at(l.other), last()), retain(at(l.other)), release(at(l.was)), release(at(again))]].concat()
+    };
+    told(at_regions(&[(0, 0), (0, 2), (0, 3), (0, 4)], |l| from_the_end(l.was, l)), "lets go");
+}
+
+/// What the frame stores by one name in what may be two arrays would be found by
+/// the other name, which may not have it: before the change, or after it.
+#[test]
+fn wrong_what_the_frame_stored_in_one_of_two_arrays() {
+    let body = |named: bool, first: bool, grown: bool| {
+        move |l: &Names| {
+            let other = if named { copy(at(l.values), at(l.array)) } else { unknown(l, l.b) };
+            let store = || copy(at(l.array).in_bounds(l.i), at(l.was));
+            let change = || match grown {
+                true => change(Mutation::Reserve, l.array, l.n, vec![number(9)]),
+                false => unknown(l, l.b),
+            };
+            let both = if first { [store(), change()] } else { [change(), store()] };
+            let new = vec![listed(l, l.array), release(at(l.values)), other, made(l.was)];
+            [new, both.to_vec(), vec![release(at(l.was))]].concat()
+        }
+    };
+    let region: &[_] = &[(0, 0), (0, 4), (0, 5)];
+    for first in [false, true] {
+        told(at_regions_of(region, body(true, first, true)), "in one of two of");
+        assert_eq!(at_regions_of(region, body(false, first, true)), Ok(()));
+        assert_eq!(at_regions_of(region, body(true, first, false)), Ok(()));
     }
 }
 

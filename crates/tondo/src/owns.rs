@@ -1891,8 +1891,9 @@ impl Walk<'_> {
                         self.lets_go_of_none(&state, id)?;
                     }
                 }
-                // Room, or one more at the end, leaves each element where it was.
-                if !matches!(mutation, Mutation::Push | Mutation::Reserve)
+                // Room leaves each element where it was. One more at the end is
+                // what an index from there finds.
+                if *mutation != Mutation::Reserve
                     && let Some(contents) = state.contents.get_mut(&id)
                 {
                     *contents = Contents { whole: contents.whole.take(), ..Contents::default() };
@@ -1982,6 +1983,13 @@ impl Walk<'_> {
         };
         if !waits && let Some((&id, _)) = state.ids.iter().find(|(_, info)| !info.loose && info.count < 0) {
             return Err(Stop::Refused(format!("goes on with {} held once too often", self.tell(&state, id))));
+        }
+        // What the frame stored in one of two arrays would be found in the other.
+        if let Some((&id, _)) = state.ids.iter().find(|(_, info)| info.lent && info.counts == Counts::OF_TWO) {
+            return Err(Stop::Refused(format!(
+                "keeps what the frame holds in one of two of {}",
+                self.tell(&state, id)
+            )));
         }
         match statement {
             Statement::Assign(place, rvalue, _) => return self.assigned(state, place, rvalue),
