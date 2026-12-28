@@ -7163,6 +7163,81 @@ fn an_order_lets_every_task_and_arm_go() {
     }
 }
 
+/// What is left of an order when a test ends may still name the test's own task,
+/// which looks for the tasks it left. They have their turns all the same: each
+/// order here names it for good from one more step on, and one of them is the
+/// step the test ends at. A task that would end is waited for, also one that
+/// sleeps first, and one that never ends is told.
+#[test]
+fn the_tasks_a_test_left_have_turns_in_every_order() {
+    let tests = "import std.tasks
+import std.time
+
+fn tells(told: Sender[Int]) {
+    told.send(1)
+}
+
+fn sleeps(told: Sender[Int]) {
+    told.send(1)
+    time.sleep(time.milliseconds(20))
+}
+
+fn stays(told: Sender[Int]) {
+    let (open, never) = channel[Int](1)
+    told.send(1)
+    let _ = never.receive()
+    open.send(1)
+}
+
+fn computes(told: Sender[Int]) {
+    told.send(1)
+    for {
+        tasks.checkpoint()
+    }
+}
+
+fn leaves(run: fn(Sender[Int])) {
+    let (told, heard) = channel[Int](1)
+    let job = spawn run(told)
+    job.detach()
+    assert(heard.receive() == 1)
+}
+
+test leavesOneThatReturns {
+    leaves(tells)
+}
+
+test leavesOneThatSleeps {
+    leaves(sleeps)
+}
+
+test leavesOneThatWaits {
+    leaves(stays)
+}
+
+test leavesOneThatComputes {
+    leaves(computes)
+}
+";
+    let dir = project("order-left", tests);
+    let run = |test: &str, order: &str| {
+        tondo(&dir, &["test", "--exact", &format!("app::unit::app::{test}"), "--schedules", order])
+    };
+    for steps in 1..=14 {
+        let order = format!("at:0*{steps}.1*30000");
+        for test in ["leavesOneThatReturns", "leavesOneThatSleeps"] {
+            let (stdout, stderr, status) = run(test, &order);
+            assert_eq!(status, 0, "{test} {order}: {stdout}{stderr}");
+        }
+        let (stdout, stderr, status) = run("leavesOneThatWaits", &order);
+        assert_eq!(status, 1, "{order}: {stdout}{stderr}");
+        assert!(format!("{stdout}{stderr}").contains("the test left 1 task running"), "{order}: {stdout}{stderr}");
+    }
+    let (stdout, stderr, status) = run("leavesOneThatComputes", "at:0*4.1*30000");
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    assert!(format!("{stdout}{stderr}").contains("the test left 1 task running"), "{stdout}{stderr}");
+}
+
 /// To add to an atomic is one step, so that three tasks that do have as many
 /// orders as ways to come one after another. As a reading and a writing it had
 /// 209, and thousands of tasks took the square of their number.

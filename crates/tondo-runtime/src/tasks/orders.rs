@@ -625,7 +625,18 @@ pub(crate) fn may_switch() {
 pub(super) fn prioritized(seed: &AtomicU64, queue: &mut Queue) -> usize {
     let runnable = &queue.runnable;
     if script().is_some() {
-        return scripted(runnable.len(), Some(&|at| unsafe { (*runnable[at]).name })).unwrap_or(0);
+        let name = |at: usize| unsafe { (*runnable[at]).name };
+        let mut behind = BEHIND.lock().unwrap_or_else(|e| e.into_inner());
+        let last = behind.as_ref().and_then(|&(last, _)| (0..runnable.len()).find(|&at| name(at) == last));
+        let Some((last, (_, turns))) = last.zip(behind.as_mut()) else {
+            return scripted(runnable.len(), Some(&name)).unwrap_or(0);
+        };
+        if runnable.len() == 1 || *turns == 0 {
+            return last;
+        }
+        *turns -= 1;
+        let other = |at: usize| at + usize::from(at >= last);
+        return other(scripted(runnable.len() - 1, Some(&|at| name(other(at)))).unwrap_or(0));
     }
     let chosen = by_priority(seed, runnable);
     queue.fairness.fair(runnable.len(), chosen, |at| unsafe { ((*runnable[at]).name, (*runnable[at]).priority) })
@@ -716,6 +727,23 @@ pub(super) fn seeded(state: &AtomicU64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     z ^ (z >> 31)
+}
+
+/// The task that goes after every other that can run, by its name, and how many
+/// more turns they have before its own.
+static BEHIND: Mutex<Option<(u64, usize)>> = Mutex::new(None);
+
+/// In a run given its choices, the other tasks that can run go before the
+/// running one, for some turns: a test's own, once it is over, waits for them.
+/// The order chooses among them alone, as what it had yet to say of the test's
+/// may name that one for as long as it waits, and they would have no turn.
+pub(crate) fn others_first() {
+    let Some(task) = (unsafe { current().as_ref() }).filter(|_| script().is_some()) else { return };
+    // A tenth of those that one that never ends has while the test's sleeps.
+    let behind = (task.name, FAIR / 10);
+    *BEHIND.lock().unwrap_or_else(|e| e.into_inner()) = Some(behind);
+    give_way();
+    *BEHIND.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Puts the running task back among those that can run, and lets the

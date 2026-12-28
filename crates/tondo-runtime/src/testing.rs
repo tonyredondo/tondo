@@ -361,7 +361,9 @@ impl State {
 /// The tasks the test left. One that ended is freed just after, and one
 /// woken by the test's end is about to end, whenever the machine runs
 /// it: a task that can run is waited for, and one that waits for it too.
-/// What is left once the others stand still stays there.
+/// What is left once the others stand still stays there. In an order of the
+/// tasks that is given, that order may be the test's own at every turn, so the
+/// others go first.
 fn left(before: &HashSet<usize>) -> Vec<String> {
     let mut ends = None;
     loop {
@@ -373,6 +375,7 @@ fn left(before: &HashSet<usize>) -> Vec<String> {
         {
             return crate::tasks::leaked(before);
         }
+        crate::tasks::others_first();
         // The test's task sleeps, not its thread: a task it woke may
         // wait to run there next.
         crate::tasks::tondo_rt_sleep(1_000_000);

@@ -23618,3 +23618,25 @@ overflow stay on.
 - **It is set after the step that restores cargo's cache**, whose key takes the variables
   of cargo that it finds. The dependencies are the same at both levels, so every job
   goes on reading the one cache of its system.
+
+## In an order given, what a test left has its turns before the test looks again
+
+A test that leaves a task about to end passes: it looks for the tasks it left, sleeps
+1 ms and looks again, up to 10,000 times, while one of them can run. In an order that is
+explored or given again by its choices, what is left of it as the test ends still says
+who goes at each step, and may name the test's own task for longer than those looks. The
+others then had no turn, and a test that leaves nothing failed with "the test left 1
+task running". The default run of `tondo test`, which tries orders for 2 s, met it when
+the compiler was faster and more of them fitted.
+
+- **At each look the others that can run go first**, up to 100 turns, and the order
+  chooses among them. The test's task goes on when none can run or those turns are over.
+- **Nothing changes before a test's end**: a test that leaves nothing returns at its first
+  look, so its orders, their numbers and how many there are stay as they were.
+  One that leaves some, as the connections of a server it stops, may have others: its
+  tasks' ends are part of the order.
+- **A seeded order needs nothing**: it takes nobody more than a thousand times in a row.
+  Nor does a recording, whose replay follows what it recorded, or a run with no order.
+
+Refused: to give the turns only when the looks are over. A task left asleep has its timer
+fired by the look of a worker, and a wait of 20 ms was told as left before its turn came.
