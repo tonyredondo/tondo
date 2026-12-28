@@ -266,7 +266,9 @@ same name from another module and what a private field takes from its record,
 as `==`, are changes too, although the text may read the same: a line under
 each change says why it is one, as ``why `Config` no longer has `==` ``. An
 `impl` that is new breaks who uses the package when a call that found its
-method in one trait finds it in two, and the line under it names them. Another
+method in one trait finds it in two, and the line under it names them. So does
+one for every type, as `impl[T] Named for T`, of a trait that was there: who
+wrote `impl app.Named for Mine` has two. Another
 order of fields, cases or methods breaks nobody but where the order counts, as
 in an annotation, a type of C or a plugin's contract. Of a module
 under `internal` it compares only the types that a public signature gives to

@@ -144,6 +144,24 @@ impl Version {
         }
     }
 
+    /// Whether another package can have an `impl` of a trait for a type of its
+    /// own (language 12.6): it names the trait, and those that it requires,
+    /// unless one of these is there for every type.
+    fn others_implement(&self, of: &str) -> bool {
+        if of.split('.').next() != Some(self.package.as_str()) {
+            return true;
+        }
+        let declared = self.api.values().filter_map(|public| public.declared.as_ref());
+        let Some(one) = declared.into_iter().find(|one| one.is_trait() && one.of.as_deref() == Some(of)) else {
+            return false;
+        };
+        let Some(Fact::Is(requires)) = one.facts.get("requires") else { return false };
+        requires.split(" + ").filter(|one| !one.is_empty()).all(|required| {
+            self.calls.impls.contains(&format!("{required} for #0"))
+                || self.others_implement(required.split('[').next().unwrap_or(required))
+        })
+    }
+
     /// Packages that share a name are numbered as they are found, `units` and
     /// `units@2`, and another dependency changes which is which. One that is
     /// where one of `old` is, or has its files, is that one.
@@ -523,7 +541,12 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
         }
         notes.extend(unsaid(&now, &before, rev));
         for (key, new) in is.iter().filter(|(key, new)| same(&was, key, new).is_none()) {
-            let why = ambiguous.get(*key).cloned().unwrap_or_default();
+            let mut why = ambiguous.get(*key).cloned().unwrap_or_default();
+            // One of others for a type of theirs is another of the same.
+            let every = new.declared.as_ref().and_then(Declared::for_every_type);
+            if let Some((_, shown)) = every.filter(|(of, _)| before.others_implement(of)) {
+                why.push(format!("it is for every type, and an `impl` of `{shown}` for a type of others overlaps it"));
+            }
             let change = json!({
                 "name": new.name, "is": new.declaration, "file": new.file, "line": new.line,
                 "breaks": !why.is_empty(), "why": why,

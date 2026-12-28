@@ -226,6 +226,14 @@ impl Declared {
         args.into_iter().flatten().enumerate().all(|(at, arg)| arg == format!("#{at}"))
     }
 
+    /// The trait of an `impl` that is for every type, as `impl[T] A for T`,
+    /// by its whole path and as a person reads it.
+    pub fn for_every_type(&self) -> Option<(&str, String)> {
+        let (of, target) = self.is.as_ref()?.split_once(" for ")?;
+        // The one parameter that is the target has the first place.
+        (target == "#0").then(|| (of.split('[').next().unwrap_or(of), self.lettered("", of)))
+    }
+
     /// Whether it declares a type, and not a method of one.
     pub fn is_type(&self) -> bool {
         self.facts.contains_key("kind")

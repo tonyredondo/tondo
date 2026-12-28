@@ -2133,8 +2133,8 @@ fn an_implementation_breaks_a_call_that_it_makes_ambiguous() {
         ),
         (
             "a private type",
-            format!("{}{hid}{c}type P = {{ n: Int }}\n\nimpl Hid for P {{}}\n", gives("B", "go")),
-            new("impl[T] B for T {}\n"),
+            format!("{hid}{c}type P = {{ n: Int }}\n\nimpl Hid for P {{}}\n"),
+            new(&format!("{}impl[T] B for T {{}}\n", gives("B", "go"))),
             read,
             fine,
             "",
@@ -2281,6 +2281,107 @@ fn an_implementation_breaks_a_call_that_it_makes_ambiguous() {
         "added lib.options.B for C, and who uses it may no longer compile\n    why a call of `go` on `C` finds it in {two}, and must say which\n"
     );
     assert_eq!((code, err.as_str(), out), (1, "", said));
+}
+
+/// An `impl` for every type overlaps the one that others have for a type of
+/// theirs, E1111, of a trait that was there and that they can implement. The
+/// compiler answers here too.
+#[test]
+fn an_implementation_for_every_type_breaks_who_has_one() {
+    let b = "pub trait B {\n    fn go(self): Int {\n        1\n    }\n}\n\n";
+    let show = "pub trait Show {\n    fn show(self): Int {\n        1\n    }\n}\n\n";
+    let pile = "pub trait Pile[T] {\n    fn top(self, x: T): Int {\n        1\n    }\n}\n\n";
+    let sealed =
+        "import lib.internal.seal\n\npub trait B: seal.Sealed {\n    fn go(self): Int {\n        1\n    }\n}\n\n";
+    let of_b = "impl options.B for Mine {}\n";
+    // What the change is, the library before it, what comes, what is written
+    // for a type of theirs, whether that compiles before and after, and the
+    // trait that the `impl` overlaps one of.
+    let cases = [
+        ("of any type", b.to_string(), "impl[T] B for T {}\n", of_b, (true, false), Some("lib.options.B")),
+        (
+            "of what has another trait",
+            format!("{b}{show}"),
+            "impl[T: Show] B for T {}\n",
+            of_b,
+            (true, false),
+            Some("lib.options.B"),
+        ),
+        (
+            "with one argument of the trait",
+            pile.to_string(),
+            "impl[T] Pile[Int] for T {}\n",
+            "impl options.Pile[Int] for Mine {}\n",
+            (true, false),
+            Some("lib.options.Pile[Int]"),
+        ),
+        (
+            "with any argument of the trait",
+            pile.to_string(),
+            "impl[Item, Of] Pile[Item] for Of {}\n",
+            "impl options.Pile[Int] for Mine {}\n",
+            (true, false),
+            Some("lib.options.Pile[Item]"),
+        ),
+        (
+            "of a trait that requires what every type has",
+            sealed.to_string(),
+            "impl[T: seal.Sealed] B for T {}\n",
+            of_b,
+            (true, false),
+            Some("lib.options.B"),
+        ),
+        ("of an array", b.to_string(), "impl[T] B for Array[T] {}\n", of_b, (true, true), None),
+        ("of a trait that is new", String::new(), "pub trait B {}\n\nimpl[T] B for T {}\n", "", (true, true), None),
+        ("of a private trait", b.replace("pub ", ""), "impl[T] B for T {}\n", "", (true, true), None),
+        ("that they cannot have", sealed.to_string(), "impl[T: seal.Sealed] B for T {}\n", of_b, (false, false), None),
+    ];
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-every");
+    let _ = std::fs::remove_dir_all(&root);
+    for (at, (what, before, comes, theirs, compiles, of)) in cases.iter().enumerate() {
+        let (lib, app) = (root.join(format!("{at}/lib")), root.join(format!("{at}/app")));
+        write(lib.join("tondo.toml"), "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n");
+        let seal = if what.contains("every type has") { "\nimpl[T] Sealed for T {}\n" } else { "" };
+        write(lib.join("src/internal/seal/seal.to"), &format!("pub trait Sealed {{}}\n{seal}"));
+        write(
+            app.join("tondo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n",
+        );
+        write(
+            app.join("src/main.to"),
+            &format!("import lib.options\n\ntype Mine = {{ n: Int }}\n\n{theirs}\nfn main() {{}}\n"),
+        );
+        let source = lib.join("src/options/options.to");
+        write(source.clone(), before);
+        let compiled = || {
+            let (out, err, code) = tondo(&app, &["check"]);
+            (code == 0, out + &err)
+        };
+        let (ok, said) = compiled();
+        assert_eq!(ok, compiles.0, "{what}, before: {said}");
+        commit(&lib);
+        write(source, &format!("{before}{comes}"));
+        let (out, err, code) = tondo(&lib, &["check"]);
+        assert_eq!(code, 0, "{what}, the library: {out}{err}");
+        let (ok, said) = compiled();
+        assert_eq!(ok, compiles.1, "{what}, after: {said}");
+        assert!(ok || !compiles.0 || said.contains("E1111"), "{what}: {said}");
+        let (out, err, code) = tondo(&lib, &["api", "--diff", "HEAD", "--json"]);
+        assert_eq!((code, err.as_str()), (i32::from(of.is_some()), ""), "{what}: {out}");
+        let found: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{what}: {out}"));
+        let last =
+            found["added"].as_array().unwrap().iter().find(|one| one["name"].as_str().unwrap().contains(" for "));
+        let why =
+            of.map(|of| format!("it is for every type, and an `impl` of `{of}` for a type of others overlaps it"));
+        // Where another argument of the trait may be a bound, a call of it finds two as well.
+        let found = last.unwrap()["why"].as_array().unwrap();
+        assert_eq!(found.last().and_then(|why| why.as_str()), why.as_deref(), "{what}: {out}");
+        assert_eq!(
+            found.len(),
+            usize::from(of.is_some()) + usize::from(what.ends_with("argument of the trait")),
+            "{out}"
+        );
+    }
 }
 
 /// Each module of the standard library with its declarations, as `tondo api

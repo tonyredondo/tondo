@@ -23375,6 +23375,14 @@ has more is a break, and the `why` names the method and the traits.
 - **A trait of the program's own** that has the method is not seen: the package cannot
   know it.
 
+An `impl` for every type that comes, as `impl[T] B for T`, breaks who wrote
+`impl lib.B for Mine`: two headers that unify overlap whatever their bounds ask
+(`E1111`, language 12.6). It is said when others could have one, so when the trait was
+there and they can name it and the traits that it requires, or every type has these. One
+for `Array[T]` or `Box[T]` overlaps none of theirs, as only the module of the trait or of
+the type may write it. A method that takes a type of an `internal` module is not looked
+at: a trait that has one with no body counts as one that others implement.
+
 ## SQLite runs in place in an order of the tasks
 
 Decision 570. Under `--schedules` and `--seed` a statement of SQLite ran on a thread of
