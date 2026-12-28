@@ -5292,6 +5292,8 @@ fn main() {
     console.println("cancelled {from.load()} {to.load()}")
     _ = within time.milliseconds(50) { transfers(from, to, asked) }
     console.println("late {from.load()} {to.load()}")
+    // Of the condition above: `fails` waits for the next one.
+    asked.store(false)
     let beside = recover {
         spawn fails(asked)
         defer moves(from, to, asked)
