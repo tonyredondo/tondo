@@ -542,8 +542,17 @@ impl<'a> Checker<'a> {
             self.diags.error("E1904", span, message);
             return Self::error_expr(span);
         };
-        let source = self.sources.file_of(span.start).path.clone();
-        let read = match crate::embed::read(&source, &written, kind) {
+        let file = self.sources.file_of(span.start);
+        // What the build looked for in the sources before it compiled them.
+        let calls = self.embeds.entry(file.base).or_insert_with(|| crate::embed::calls(&file.path, &file.text));
+        if !calls.iter().any(|(seen, path, _)| *seen == kind && *path == written) {
+            let message = format!(
+                "the build does not see this call of `{name}`, so it would not build again when `{written}` changes: write it in a Tondo file, not in a template, as `{name}(\"{written}\")`, with no parentheses around `{name}`"
+            );
+            self.diags.error("E1904", span, message);
+            return Self::error_expr(span);
+        }
+        let read = match crate::embed::read(&file.path, &written, kind) {
             Ok(read) => read,
             Err(why) => {
                 self.diags.error("E1904", args[0].value.span, why);

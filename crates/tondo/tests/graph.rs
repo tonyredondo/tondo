@@ -225,13 +225,14 @@ fn a_file_embedded_in_any_form_is_an_input() {
         r#"let _ = "{template.text[Int](embed.text("8.txt")).render(1)}""#,
         r#"let _ = "{template.html[Int](source: r"9").render(1)}""#,
         r#"let _ = embed.text("{{10}}.txt")"#,
+        r#"let _ = template.text[Int](files.text("11.txt"))"#,
     ];
-    let files = ["0.txt", "1.txt", "2.txt", "3.txt", "4.txt", "5.txt", "6.txt", "7.txt", "8.txt", "{10}.txt"];
+    let files = ["0.txt", "1.txt", "2.txt", "3.txt", "4.txt", "5.txt", "6.txt", "7.txt", "8.txt", "{10}.txt", "11.txt"];
     for file in files {
         write(app.join("src").join(file), "x");
     }
     let program = format!(
-        "import std.embed // The files.\nimport std.template\n\nfn main() {{\n    {}\n}}\n",
+        "import std.embed // The files.\nimport std.embed as files\nimport std.template\n\nfn main() {{\n    {}\n}}\n",
         forms.join("\n    ")
     );
     write(app.join("src/main.to"), &program);

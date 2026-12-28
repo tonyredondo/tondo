@@ -33,6 +33,9 @@ fn main() {
     _ = template.html[Hook](r"{{ self }}")
     var set = template.Set.text()
     _ = set.add("sum", r"{{ a + }}")
+    // Its text is known where it is called.
+    let compile = template.text[Page]
+    _ = compile(r"{{ title }}")
 }
 
 // expect-error: E1906 a template compiled with the program has its text when the program compiles: write it as a raw string, `r"..."`, or read it with `embed.text("...")`; a `template.Set` reads templates while the program runs
@@ -44,3 +47,4 @@ fn main() {
 // expect-error: E1102 expected `Int`, found `Char`
 // expect-error: E1105 `Hook` does not implement `Display`, so a template cannot write it: write one of its fields, as `{{ post.title }}`
 // expect-error: E1906 line 1, column 7 of the template: expected a value
+// expect-error: E1906 `template.text` reads its argument when the program compiles, so it is no function value

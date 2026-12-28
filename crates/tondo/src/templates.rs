@@ -30,17 +30,21 @@ pub fn compile(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mu
     let mut files = HashMap::new();
     for module in modules.iter_mut() {
         for (file, _) in &mut module.files {
-            let standard = |name: &str| {
+            // A file may import a module under two names.
+            let standard = |name: &str| -> Vec<(&str, Span)> {
                 file.imports
                     .iter()
-                    .find(|i| matches!(&i.path[..], [s, m] if s.name == "std" && m.name == name))
-                    .map(|i| (i.alias_name().to_string(), i.span))
+                    .filter(|i| matches!(&i.path[..], [s, m] if s.name == "std" && m.name == name))
+                    .map(|i| (i.alias_name(), i.span))
+                    .collect()
             };
-            let Some((alias, span)) = standard("template") else { continue };
-            let embed = standard("embed").map(|(alias, _)| alias);
+            let templates = standard("template");
+            let Some(&(_, span)) = templates.first() else { continue };
+            let [templates, embeds] = [templates, standard("embed")]
+                .map(|named| named.into_iter().map(|(alias, _)| alias.to_string()).collect::<Vec<_>>());
             let source = sources.file_of(span.start);
             let (path, module_name) = (source.path.clone(), source.module.clone());
-            for call in calls(sources, span.start, &alias, embed.as_deref()) {
+            for call in calls(sources, span.start, &templates, &embeds) {
                 let mut translator = Translator {
                     sources,
                     diags,
@@ -79,12 +83,12 @@ enum Source {
 
 /// The calls of the file with the offset `offset` whose text is a string or
 /// `embed.text("...")`.
-fn calls(sources: &SourceMap, offset: u32, alias: &str, embed: Option<&str>) -> Vec<Call> {
+fn calls(sources: &SourceMap, offset: u32, templates: &[String], embeds: &[String]) -> Vec<Call> {
     let all = crate::lexer::lex_within(sources.file_of(offset));
-    all.iter().flat_map(|tokens| calls_in(sources, tokens, alias, embed)).collect()
+    all.iter().flat_map(|tokens| calls_in(sources, tokens, templates, embeds)).collect()
 }
 
-fn calls_in(sources: &SourceMap, tokens: &[Token], alias: &str, embed: Option<&str>) -> Vec<Call> {
+fn calls_in(sources: &SourceMap, tokens: &[Token], templates: &[String], embeds: &[String]) -> Vec<Call> {
     let tok = |at: usize| tokens.get(at).map(|t| &t.tok);
     let mut found = Vec::new();
     for start in 0..tokens.len() {
@@ -93,7 +97,7 @@ fn calls_in(sources: &SourceMap, tokens: &[Token], alias: &str, embed: Option<&s
         else {
             continue;
         };
-        if module != alias || !(kind == "html" || kind == "text") {
+        if !templates.contains(module) || !(kind == "html" || kind == "text") {
             continue;
         }
         let mut at = start + 3;
@@ -138,7 +142,7 @@ fn calls_in(sources: &SourceMap, tokens: &[Token], alias: &str, embed: Option<&s
                 (Source::Literal(whole_text(parts), sources.slice(span).starts_with('r')), span, at + 1)
             }
             (Some(Tok::Ident(module)), Some(Tok::Dot), Some(Tok::Ident(name)), Some(Tok::LParen))
-                if Some(module.as_str()) == embed && name == "text" =>
+                if embeds.contains(module) && name == "text" =>
             {
                 // Those of its path, which may have its parameter's name.
                 let (own, path) = opened(past_name(tokens, at + 4));

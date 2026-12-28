@@ -9,9 +9,20 @@ fn main() {
     _ = embed.text("missing.txt")
     _ = embed.bytes("/etc/hostname")
     _ = embed.files("embed_errors.to")
+    // What the build does not find in the tokens, whose file it would not know.
+    _ = (embed.text)("embed_errors.to")
+    _ = (embed).bytes("embed_errors.to")
+    // A function value has its argument only when the program runs.
+    _ = ["embed_errors.to"].map(embed.text)
+    let read = embed.files
+    _ = read("static")
 }
 
 // expect-error: E1904 `embed.text` reads its file when the program compiles, so its path is a string literal
 // expect-error: E1904 there is no `missing.txt` next to this file
 // expect-error: E1904 `/etc/hostname` is not a path relative to this file
 // expect-error: E1904 `embed_errors.to` is a file: `embed.bytes("embed_errors.to")` or `embed.text("embed_errors.to")` reads it
+// expect-error: E1904 the build does not see this call of `embed.text`, so it would not build again when `embed_errors.to` changes
+// expect-error: E1904 the build does not see this call of `embed.bytes`
+// expect-error: E1904 `embed.text` reads its argument when the program compiles, so it is no function value
+// expect-error: E1904 `embed.files` reads its argument when the program compiles

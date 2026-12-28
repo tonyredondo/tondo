@@ -98,6 +98,7 @@ fn check_with<'a>(
         holes: Vec::new(),
         bare_variants: Vec::new(),
         named_arguments: HashSet::new(),
+        embeds: HashMap::new(),
         unused_parameters: HashMap::new(),
         index_exprs: Vec::new(),
         cell_uses: Vec::new(),
@@ -1007,6 +1008,9 @@ struct Checker<'a> {
     closure_name: Option<String>,
     /// Whether the next closure is a compiled template's.
     templating: bool,
+    /// The files that the build found embedded in each source, by where it
+    /// starts.
+    embeds: HashMap<u32, Vec<(crate::embed::Kind, String, usize)>>,
     /// The test whose body is checked, which `testing.bench` makes a
     /// benchmark.
     measuring: Option<u32>,

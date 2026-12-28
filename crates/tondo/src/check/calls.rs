@@ -1163,6 +1163,25 @@ impl<'a> Checker<'a> {
     pub(super) fn fn_value(&mut self, id: FnId, explicit: Vec<Ty>, expected: Option<Ty>, span: Span) -> hir::Expr {
         self.repeatable(id, span);
         let signature = self.signatures[id.0 as usize].clone();
+        // What reads its argument when the program compiles.
+        let path = self.fn_scopes.get(id.0 as usize).and_then(|scope| self.module_paths.get(scope.module as usize));
+        let compiled = path.is_some_and(|path| match (&path[..], &signature.name[..]) {
+            ([std, module], "embed.text" | "embed.bytes" | "embed.files") => std == "std" && module == "embed",
+            ([std, module], "template.html" | "template.text") => std == "std" && module == "template",
+            _ => false,
+        });
+        if compiled {
+            let (code, args) = match signature.name.starts_with("embed") {
+                true => ("E1904", "(\"static\")"),
+                false => ("E1906", "[T](r\"...\")"),
+            };
+            let name = &signature.name;
+            let message = format!(
+                "`{name}` reads its argument when the program compiles, so it is no function value: call it by its name, `{name}{args}`"
+            );
+            self.diags.error(code, span, message);
+            return Self::error_expr(span);
+        }
         if signature.receiver.is_some() {
             let method = signature.name.rsplit('.').next().unwrap_or_default();
             let message = format!(
