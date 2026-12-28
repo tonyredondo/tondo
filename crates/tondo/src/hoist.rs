@@ -307,7 +307,7 @@ fn written(body: &Body, types: &Types, loans: &[Vec<bool>], inside: &[bool]) -> 
                 Statement::LendAt(alias, _) => written[alias.0 as usize] = true,
                 Statement::Clear(local) => written[local.0 as usize] = true,
                 Statement::OsrLoad(_) => written.iter_mut().for_each(|written| *written = true),
-                Statement::Retain(_) | Statement::DeferPop | Statement::Failing(..) => {}
+                Statement::Retain(_) | Statement::DeferPop | Statement::Failing(..) | Statement::Ended(_) => {}
             }
         }
     }

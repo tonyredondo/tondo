@@ -1698,6 +1698,7 @@ fn writes<'a>(
         | Statement::Release(_)
         | Statement::DeferPush(..)
         | Statement::DeferPop
+        | Statement::Ended(_)
         | Statement::Clear(_)
         | Statement::Failing(..) => return,
     };
@@ -3483,6 +3484,7 @@ fn fate_of(
             // `outside` and `Flow` follow.
             Statement::DeferPush(..)
             | Statement::DeferPop
+            | Statement::Ended(_)
             | Statement::Retain(_)
             | Statement::Release(_)
             | Statement::Lend(..)

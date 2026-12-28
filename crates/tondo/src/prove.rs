@@ -1470,6 +1470,7 @@ impl Prover<'_> {
             | Statement::Release(_)
             | Statement::DeferPush(..)
             | Statement::DeferPop
+            | Statement::Ended(_)
             | Statement::LendAt(..)
             | Statement::Failing(..) => {}
         }

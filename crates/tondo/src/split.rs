@@ -617,7 +617,7 @@ fn disqualified(
                 Statement::Retain(place) | Statement::Release(place) | Statement::Moved(place) => {
                     check(place, Use::Free, &mut out)
                 }
-                Statement::Clear(_) | Statement::DeferPop | Statement::OsrLoad(_) => {}
+                Statement::Clear(_) | Statement::DeferPop | Statement::OsrLoad(_) | Statement::Ended(_) => {}
                 Statement::Lend(alias, place) => {
                     out.push((*alias, LENT));
                     check(place, Use::Lent, &mut out);
@@ -850,7 +850,7 @@ impl<'n> Rewriter<'n> {
                 let operand = self.operand(operand, span);
                 self.out.push(Statement::Failing(operand, span, from));
             }
-            other @ (Statement::DeferPop | Statement::OsrLoad(_)) => self.out.push(other),
+            other @ (Statement::DeferPop | Statement::OsrLoad(_) | Statement::Ended(_)) => self.out.push(other),
         }
     }
 

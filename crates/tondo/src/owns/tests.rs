@@ -999,6 +999,50 @@ fn a_panic_that_waited_for_new_code_is_over() {
     refused(VALUES, "still holding the `String`", ways(false));
 }
 
+/// Where a debug build ends a loan with its scope, between a call and what asks
+/// for its panic or between a copy and its count, the check goes on as if nothing
+/// were there: what the call gave is let go of on the way where it came, in each
+/// turn of a loop, and a turn that does not is refused.
+#[test]
+fn the_end_of_a_loan_changes_nothing_of_who_owns_what() {
+    for ended in [false, true] {
+        let over = |l: &Names| ended.then_some(Statement::Ended(l.other));
+        let ways = |lets_go: bool| {
+            move |l: &Names| {
+                let lend = Statement::Lend(l.other, at(l.values).in_bounds(l.i));
+                let mut calls = vec![set(at(l.text), Rvalue::Call(Callee::Fn(FnId(9)), vec![]))];
+                calls.extend(over(l));
+                calls.push(set(at(l.flag), Rvalue::Unwinding(crate::mir::Hears::Own)));
+                let last = if lets_go { vec![release(at(l.text))] } else { vec![] };
+                vec![
+                    block(vec![], go(1)),
+                    block(vec![lend, unknown(l, l.b)], branch(l.b, 2, 4)),
+                    block(calls, branch(l.flag, 4, 3)),
+                    block(last, go(1)),
+                    block(vec![release(at(l.values))], end()),
+                ]
+            }
+        };
+        right(VALUES, ways(true));
+        refused(VALUES, "the `String`", ways(false));
+        // An element of one array is put in another, and counted after.
+        let counted = |counted: bool| {
+            move |l: &Names| {
+                let [from, to] = [l.values, l.array].map(|array| at(array).in_bounds(l.i));
+                let [was, goes_in, goes] = put(to.clone(), l.text, l.was);
+                let mut stmts = vec![set(at(l.array), Rvalue::Call(Callee::Fn(FnId(9)), vec![]))];
+                stmts.extend([Statement::Lend(l.other, at(l.p).field(1)), copy(at(l.text), from), was, goes_in]);
+                stmts.extend(over(l));
+                stmts.extend(counted.then(|| retain(to)));
+                stmts.extend([goes, release(at(l.array)), release(at(l.values))]);
+                vec![block(stmts, end())]
+            }
+        };
+        right(VALUES, counted(true));
+        refused(VALUES, "held once too often", counted(false));
+    }
+}
+
 /// What the check says of each function of a program, as an ordinary build and
 /// as a live one, that is not right in full.
 fn told_of(name: &str, source: &str) -> Vec<String> {

@@ -165,7 +165,7 @@ fn misplaced(body: &Body, sources: &SourceMap) -> Option<String> {
                 | Statement::Lend(_, p)
                 | Statement::Moved(p) => place(p),
                 Statement::LendAt(_, value) | Statement::Failing(value, ..) => operand(value),
-                Statement::Clear(_) | Statement::DeferPop | Statement::OsrLoad(_) => None,
+                Statement::Clear(_) | Statement::DeferPop | Statement::OsrLoad(_) | Statement::Ended(_) => None,
             };
             if problem.is_some() {
                 return problem;

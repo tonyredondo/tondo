@@ -24498,3 +24498,18 @@ of two that find the same file left, the second would remove what the first has 
 
 Refused: to ask by the kind that is not to be made. For `net.bindUnix` that is a stream,
 which a full listener on macOS and one that does not listen yet refuse.
+
+## A debugger ends a binding that refers to an element with its scope
+
+The `line` of `for var line in lines` is the address of an element. A debug build noted that
+it holds a value once it was written whole and never that it was over, so past the loop,
+with `lines` grown or gone, `print`, `locals`, `set`, a watch, a condition and the history
+of `record` read freed memory, and the program ended by SIGSEGV. A debugger ends no program
+that it looks at. Since 2026-12-28 such a binding holds a value from where it is lent, so it
+shows before its first write too, and none from where its scope ends: at its end, at a
+`break`, a `continue` or a `return`, and where a panic goes to a `recover`.
+
+- It is an exit of its scope (`Exit::Ended`), which only a debug build has. Inside the scope
+  the element stays where it is, as a loop holds what it lends until it ends (`E1403`).
+- Refused: to show none of these at all, which needs nothing at the ways out and leaves a
+  loop's own variable out of its body.

@@ -223,6 +223,7 @@ pub(super) fn key(body: &Body, signatures: &super::Signatures, types: &Types, sh
                 | Statement::Failing(Operand::Const(_), ..)
                 | Statement::DeferPop
                 | Statement::Clear(_)
+                | Statement::Ended(_)
                 | Statement::OsrLoad(_) => {}
             }
         }

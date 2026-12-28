@@ -5846,6 +5846,112 @@ fn a_call_past_a_deadline_says_so_and_cuts_no_line() {
     assert_eq!(printed, ["first", "second", "true"]);
 }
 
+const REFERRING: &str = r#"import std.console
+import std.sync
+
+type Point = { x: Int, y: Int }
+
+fn grown(names: Array[String]): Int {
+    var lines = names
+    for var line in lines {
+        line = "hello, {line}, and welcome to this place"
+        console.println(line) // in a loop
+    }
+    for i in 0..40 {
+        lines.push("line {i} of the ones that came after it")
+    }
+    var points = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]
+    for var point in points {
+        point.x = 50
+        if point.y == 2 {
+            continue // in a loop over records
+        }
+        break
+    }
+    points = []
+    let caught = recover {
+        for var text in lines {
+            text = "again, {text}"
+            panic("in the loop") // before a panic
+        }
+    }
+    match caught {
+        ok(_) => {}
+        err(_) => lines.push("caught")
+    }
+    let kept = sync.Mutex(["one"])
+    kept.update((held: var Array[String]) {
+        held.push("two") // in a lock
+    })
+    kept.set([])
+    lines = []
+    lines.length() // after them
+}
+
+fn main() {
+    console.println("{grown(["ada", "grace", "edsger"])}")
+}
+"#;
+
+/// A binding that refers to an element, of an array that a loop changes, of a record
+/// in one, or of what a lock guards, shows where it is in scope, before and after
+/// the first write to it. From where its scope ends, by any way out of it, none of the
+/// debugger's tools reads it: the element may have moved or gone, and a debugger ends
+/// no program that it looks at.
+#[test]
+fn a_binding_that_refers_to_an_element_ends_with_its_scope() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-referring");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("refs.to"), REFERRING).unwrap();
+    let line = |text: &str| line_of(REFERRING, text);
+    let run = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "--record", "rec", "refs.to"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let ended = ["line", "point", "text", "held"];
+    let after = format!("break refs.to:{}\n", line("// after them"));
+    let asked = ended.map(|name| format!("print {name}\n")).concat();
+    // `record` alone, which reads what is in scope at each line; `locals`; and the rest.
+    let scripts = [
+        format!("record\n{after}continue\ncontinue\n"),
+        format!("{after}continue\nlocals\ncontinue\n"),
+        format!("{after}continue\n{asked}set line = \"x\"\nwatch text\ncontinue\n"),
+        format!("break refs.to:{} if line == \"x\"\n{after}continue\ncontinue\n", line("line {i} of")),
+    ];
+    for how in [["--live", "refs.to"], ["--replay", "rec"]] {
+        for script in &scripts {
+            let (told, printed) = debugged(&dir, &how, "1", script);
+            let at: Vec<&str> = told.iter().filter_map(|l| l["stopped"]["at"].as_str()).skip(1).collect();
+            assert_eq!(at, [format!("refs.to:{} in grown", line("// after them"))], "{how:?} {script}: {told:?}");
+            assert_eq!(printed.last().map(String::as_str), Some("0"), "{how:?} {script}: {printed:?}");
+            for local in told.iter().filter_map(|l| l["locals"].as_array()).flatten() {
+                assert!(!ended.iter().any(|name| local["name"] == *name), "{how:?}: {local}");
+            }
+            let refused = told.iter().filter(|l| l["error"].is_string()).count();
+            assert_eq!(refused, if script.contains("print") { 6 } else { 0 }, "{how:?} {script}: {told:?}");
+        }
+        // Where each is in scope.
+        let stops = [
+            ("line = \"hello", "line", "\"ada\""),
+            ("// in a loop", "line", "\"hello, ada, and welcome to this place\""),
+            ("point.x = 50", "point", "Point { x: 1, y: 2 }"),
+            ("// before a panic", "text", "\"again, hello, ada, and welcome to this place\""),
+            ("held.push", "held", "[\"one\"]"),
+        ];
+        let mut script = String::new();
+        for (at, (text, name, _)) in stops.iter().enumerate() {
+            script += &format!("break refs.to:{}\ncontinue\nprint {name}\ndelete {}\n", line(text), at + 1);
+        }
+        let (told, _) = debugged(&dir, &how, "1", &script);
+        let shown: Vec<&str> =
+            told.iter().filter(|l| l["path"].is_string()).filter_map(|l| l["value"].as_str()).collect();
+        assert_eq!(shown, stops.map(|(.., value)| value), "{how:?}: {told:?}");
+    }
+}
+
 const CONDITION_ALONE: &str = r#"import std.console
 import std.env
 import std.fs
@@ -6082,7 +6188,7 @@ fn debugged(dir: &Path, args: &[&str], workers: &str, script: &str) -> (Vec<Valu
         .unwrap();
     std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
     drop(child.stdin.take());
-    let output = child.wait_with_output().unwrap();
+    let output = common::ended(child, "tondo debug");
     let text = String::from_utf8_lossy(&output.stdout);
     let (mut told, mut printed) = (Vec::new(), Vec::new());
     for line in text.lines() {

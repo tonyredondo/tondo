@@ -52,14 +52,18 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 self.mark(*local, false);
                 self.zero(&Place::local(*local), false);
             }
+            Statement::Ended(local) => self.mark(*local, false),
             Statement::Moved(place) => self.zero(place, true),
-            Statement::Lend(local, place) => match self.storage[local.0 as usize] {
-                Storage::Pointer(var) => {
-                    let address = self.pointer_to(place, true);
-                    self.define(var, address);
+            Statement::Lend(local, place) => {
+                match self.storage[local.0 as usize] {
+                    Storage::Pointer(var) => {
+                        let address = self.pointer_to(place, true);
+                        self.define(var, address);
+                    }
+                    _ => self.check_index(place),
                 }
-                _ => self.check_index(place),
-            },
+                self.mark(*local, true);
+            }
             Statement::LendAt(local, guard) => {
                 if let Storage::Pointer(var) = self.storage[local.0 as usize] {
                     // The cell's value, read where the cell keeps it; none
@@ -73,6 +77,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     self.e.fb.switch_to_block(read);
                     let cell = self.e.fb.ins().band_imm_s(guard, !1);
                     let address = self.e.fb.ins().load(POINTER, flags(), cell, SYNC_VALUE);
+                    self.mark(*local, true);
                     self.e.fb.ins().jump(done, &[address.into()]);
                     self.e.fb.switch_to_block(done);
                     let address = self.e.fb.block_params(done)[0];

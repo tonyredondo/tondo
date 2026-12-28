@@ -155,6 +155,7 @@ fn statement_text(statement: &Statement, types: &Types, sources: Option<&SourceM
         Statement::Release(place) => format!("release {}", place_text(place)),
         Statement::DeferPush(body, place) => format!("defer push fn{} {}", body.0, place_text(place)),
         Statement::DeferPop => "defer pop".to_string(),
+        Statement::Ended(local) => format!("l{} ended", local.0),
         Statement::Lend(local, place) => format!("l{} = lend {}", local.0, place_text(place)),
         Statement::Clear(local) => format!("clear l{}", local.0),
         Statement::Moved(place) => format!("moved {}", place_text(place)),

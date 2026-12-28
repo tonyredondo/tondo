@@ -419,6 +419,10 @@ pub enum Statement {
     /// Zeroes a binding whose value moved away, so that releasing it at
     /// the end of its scope releases nothing.
     Clear(Local),
+    /// In a debug build, the scope of a binding that was lent what it names
+    /// ended: the debugger shows it no more. It is read for what its block
+    /// gives, and lent again at a loop's next turn, as if this were not here.
+    Ended(Local),
     /// Zeroes a component of a temporary whose value moved away, out of a
     /// `match` or a `?`, so that releasing the temporary leaves it.
     Moved(Place),
@@ -1326,7 +1330,7 @@ pub(crate) fn statement_locals(statement: &Statement, used: &mut Vec<Local>, def
             defined.push(*local);
         }
         Statement::Failing(operand, ..) => operand_uses(operand, used),
-        Statement::DeferPop | Statement::OsrLoad(_) => {}
+        Statement::DeferPop | Statement::OsrLoad(_) | Statement::Ended(_) => {}
     }
 }
 

@@ -852,6 +852,9 @@ enum Exit {
     Limit,
     /// The end of a `with`: the contexts its local saved come back (11.16).
     Restore(Local),
+    /// In a debug build, the end of a binding that refers to an element, which may
+    /// move or go from then on: the debugger shows it no more.
+    Ended(Local),
 }
 
 /// Where a statement starts again: its first block, how many scopes and
@@ -1716,6 +1719,7 @@ impl Builder<'_> {
                     Exit::Within => u64::MAX - 2,
                     Exit::Limit => u64::MAX - 3,
                     Exit::Restore(local) => u64::from(local.0) | 1 << 61,
+                    Exit::Ended(local) => u64::from(local.0) | 1 << 60,
                 });
             }
             key.push(u64::MAX);
@@ -2555,12 +2559,20 @@ impl Builder<'_> {
         self.frames.last_mut().unwrap().iter_mut().for_each(|(_, within)| *within = scopes.min(*within));
     }
 
+    /// A binding that was just lent what it names, until its scope ends.
+    fn refers(&mut self, local: Local) {
+        if self.debug {
+            self.scopes.last_mut().unwrap().push(Exit::Ended(local));
+        }
+    }
+
     fn exit_action(&mut self, exit: Exit) {
         match exit {
             Exit::Release(local) => self.push(Statement::Release(Place::local(local))),
             Exit::Recover => self.std_call(hir::StdFn::RecoverLeave, Span::default()),
             Exit::Within => self.std_call(hir::StdFn::WithinLeave, Span::default()),
             Exit::Limit => self.std_call(hir::StdFn::LimitLeave, Span::default()),
+            Exit::Ended(local) => self.push(Statement::Ended(local)),
             Exit::Restore(saved) => {
                 let unit = self.new_local(Ty::UNIT);
                 let call = Rvalue::Call(hir::Callee::Std(hir::StdFn::ContextRestore), vec![Operand::local(saved)]);
@@ -3550,6 +3562,7 @@ impl Builder<'_> {
                 } else {
                     let local = self.bind(*local);
                     self.push(Statement::Lend(local, place));
+                    self.refers(local);
                 }
             }
             hir::Stmt::CheckLent(local) => {
@@ -3589,6 +3602,7 @@ impl Builder<'_> {
                 }
                 let inner = self.bind(*inner);
                 self.push(Statement::LendAt(inner, Operand::local(guard)));
+                self.refers(inner);
             }
             hir::Stmt::AwaitChange(guard, span) => {
                 let guard = self.bind(*guard);
@@ -5044,10 +5058,10 @@ fn stmt_span(stmt: &hir::Stmt) -> Span {
     }
 }
 
-/// The local that an exit lets go of, or calls.
+/// The local that an exit lets go of, calls or ends.
 fn exit_local(exit: &Exit) -> Option<Local> {
     match exit {
-        Exit::Release(local) | Exit::Defer(_, local) => Some(*local),
+        Exit::Release(local) | Exit::Defer(_, local) | Exit::Ended(local) => Some(*local),
         _ => None,
     }
 }

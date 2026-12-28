@@ -1982,7 +1982,7 @@ impl Walk<'_> {
         // A copy may be stored before it is counted, and then nothing else goes
         // on until it is, but what asks whether the task does.
         let waits = match statement {
-            Statement::Retain(_) => true,
+            Statement::Retain(_) | Statement::Ended(_) => true,
             Statement::Assign(_, rvalue, _) => {
                 matches!(**rvalue, Rvalue::Use(_) | Rvalue::Unwinding(_) | Rvalue::Cancelled(_))
             }
@@ -2078,6 +2078,9 @@ impl Walk<'_> {
                 self.borrow(&mut state, operand)?;
             }
             Statement::DeferPop => {}
+            // As if it were not here: what a check asks of the statement
+            // before it is still asked.
+            Statement::Ended(_) => return Ok(vec![state]),
             // A frame of the old code goes on from a point that the ways from
             // the start of the function come to too, and are judged at. What
             // it brings is not (docs/pending.md).
