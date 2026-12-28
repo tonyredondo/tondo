@@ -15738,10 +15738,10 @@ not ended, and where one was. The exit status does not change.
   where there is no other. The other goes on counting until the first says that it
   waits for no task: it left at one look that found none, and a call from a thread of
   C that came next and stayed held the program for good, as nobody counted any more.
-  Past the time a call that comes and goes ends the program too, with the output that
-  a slow reader has not taken, where a signal came after `main` ended: such calls are
-  tasks that give no more time (11.11), and a look that let the short ones pass would
-  have no bound where they never pause.
+  Past the time a call that stays ends the program too, where a signal came after
+  `main` ended and a slow reader has not taken the output: calls are tasks that give
+  no more time (11.11). One that comes and goes does not: the program ends once a
+  second has gone by in which no look found it without a task.
 - The line comes after the output that was left and once the terminal is given
   back, as the alternate screen would take it along (`leave`). The look comes
   before the tasks are stopped. The dump is written after, as the children are

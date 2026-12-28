@@ -379,13 +379,19 @@ fn watch(status: i32, own: Option<&'static graces::Word>, from: Instant) {
     // say it: a thread of C may call the program next, and the main thread wait for
     // that task too, with nobody else to count.
     let cleaned = || CLEANED.load(Ordering::SeqCst);
-    wait_until(&mut held, PACE, || cleaned_by(from).max(graces::last() + before), cleaned);
     // Past the time a task that is there ends the program. With none the main thread
-    // is about to say so, or delivers the output of one that ended before a signal. A
-    // library has no such thread.
-    while !cleaned() && MAIN_DONE.load(Ordering::SeqCst) && live_tasks() == 0 {
-        std::thread::sleep(PACE);
-    }
+    // is about to say so, or delivers the output of one that ended before a signal: a
+    // call of C that comes then has `LEAST` to be over, as one that comes and goes
+    // holds nothing. A library has no such thread.
+    let free = std::cell::Cell::new(from);
+    let looks = || {
+        if MAIN_DONE.load(Ordering::SeqCst) && live_tasks() == 0 {
+            free.set(Instant::now());
+        }
+        cleaned()
+    };
+    wait_until(&mut held, PACE, || cleaned_by(from).max(graces::last() + before), looks);
+    wait_until(&mut Duration::default(), PACE, || free.get() + LEAST, looks);
     if cleaned() {
         return;
     }

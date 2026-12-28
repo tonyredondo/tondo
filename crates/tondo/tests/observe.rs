@@ -12160,6 +12160,91 @@ fn a_quit_gives_a_slow_reader_what_was_left_to_print() {
     assert!(printed.trim_start_matches('x') == lines, "it ends at {:?}", printed.lines().last());
 }
 
+/// A program that ended, and that a signal finds with its output not yet read, gives
+/// it to its reader past the time of the cleanups though a thread of C goes on calling
+/// it: each of those calls is over at once. One that stays ends the program.
+#[test]
+fn calls_of_c_that_are_over_at_once_cut_no_output() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    const CODE: &str = "#include <pthread.h>
+#include <unistd.h>
+
+static int (*called)(int);
+static int stays;
+
+static void *calls(void *unused) {
+    while (!called(0)) usleep(5000);
+    write(2, \"ready\", 5);
+    for (;;) {
+        called(stays);
+        usleep(5000);
+    }
+}
+
+void start(int (*call)(int), int stay) {
+    called = call;
+    stays = stay;
+    pthread_t thread;
+    pthread_create(&thread, 0, calls, 0);
+    pthread_detach(thread);
+}
+";
+    const PROGRAM: &str = "import std.console
+import std.diagnostics
+import std.env
+import std.ffi
+
+extern fn start(call: extern fn(ffi.CInt): ffi.CInt, stays: ffi.CInt)
+
+extern fn sleep(seconds: ffi.CUInt): ffi.CUInt
+
+/// Whether the call is the one task left, so that `main` has ended.
+fn called(stays: ffi.CInt): ffi.CInt {
+    if stays == 1 {
+        _ = unsafe { sleep(3600u32) }
+    }
+    if diagnostics.metrics().any(m => m.name == \"tasks.live\" and m.value == 1) { 1 } else { 0 }
+}
+
+fn main() {
+    let stays = if env.args()[0] == \"stays\" { 1i32 } else { 0i32 }
+    unsafe { start(called, stays) }
+    console.println(\"the output\")
+}
+";
+    let Some(dir) = built_with_c("calls-over", CODE, PROGRAM, &[]) else { return };
+    let signalled = |how: &str| {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        // The pipe is full: the output waits for the reader.
+        let pipe = std::os::fd::AsRawFd::as_raw_fd(&writer);
+        assert_eq!(unsafe { libc::fcntl(pipe, libc::F_SETFL, libc::O_NONBLOCK) }, 0);
+        while writer.write(&[b'x'; 1024]).is_ok() {}
+        assert_eq!(unsafe { libc::fcntl(pipe, libc::F_SETFL, 0) }, 0);
+        let mut command = common::command(dir.join("app"));
+        command.arg(how).env("TONDO_DUMP", "off").stdout(writer).stderr(Stdio::piped());
+        let mut program = Started::new(command.spawn().unwrap());
+        drop(command);
+        // A signal before `main` ended would begin an end that says at once that no
+        // task is left, and that nothing cuts from there.
+        let mut ready = [0; 5];
+        program.stderr.as_mut().unwrap().read_exact(&mut ready).unwrap();
+        assert_eq!(unsafe { libc::kill(program.id() as i32, libc::SIGTERM) }, 0);
+        (program, reader)
+    };
+    let ((over, mut reader), (stays, _unread)) = (signalled("over"), signalled("stays"));
+    // Time is what is under test: past the five seconds of the cleanups, and the
+    // second that a call has to be over.
+    std::thread::sleep(Duration::from_secs(9));
+    let mut printed = String::new();
+    reader.read_to_string(&mut printed).unwrap();
+    let said = common::ended(over.take(), "a program whose output is read late").stderr;
+    assert_eq!(printed.trim_start_matches('x'), "the output\n", "{}", String::from_utf8_lossy(&said));
+    let ended = common::ended(stays.take(), "a program with a call of C that stays");
+    assert_eq!(ended.status.code(), Some(128 + libc::SIGTERM), "{}", String::from_utf8_lossy(&ended.stderr));
+}
+
 /// Threads of C that print and a program that prints too do not wait for each
 /// other in a recorded run, one with the output and the other with the turn,
 /// and its replay prints the same until `main` ends: from there the threads go
