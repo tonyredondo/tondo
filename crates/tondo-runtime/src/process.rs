@@ -270,6 +270,9 @@ struct Running {
     /// The plan's `grace`, and which stages were waited for, which a late
     /// `SIGKILL` leaves out.
     grace: Option<std::time::Duration>,
+    /// The most that what reads the pipes is waited for once the stages ended: the
+    /// plan's `grace` too, or until they close.
+    pipes: Option<std::time::Duration>,
     reaped: Arc<Reaped>,
 }
 
@@ -614,6 +617,7 @@ fn spawn(plan: &PlanObject, defaults: Defaults) -> std::io::Result<Running> {
         statuses: None,
         detached: false,
         grace: stages.iter().find_map(|stage| stage.grace),
+        pipes: stages.iter().find_map(|stage| stage.grace),
         reaped: Arc::default(),
     };
     // Output written so far reaches the terminal before the children's.
@@ -1077,7 +1081,7 @@ fn finish(running: &mut Running) -> Vec<(i64, bool)> {
     running.reaped.set();
     // With `grace`, descendants that keep the captured output open get
     // that long to finish it.
-    let until = running.grace.map(|grace| std::time::Instant::now() + grace);
+    let until = running.pipes.map(|most| std::time::Instant::now() + most);
     for worker in running.workers.drain(..) {
         worker.join(until);
     }
@@ -1445,7 +1449,8 @@ pub extern "C" fn tondo_rt_process_kill(pid: i64, tag: i64) -> i64 {
 /// ends it too and goes on once its stages have ended, and `give_up` does
 /// so at once. The job holds a count of the process until it ends, so a
 /// cancelled task may let go of its own. In a recorded run, and its replay,
-/// the task does the job itself, so what it gives up ends before.
+/// the task does the job itself, so what it gives up ends before, and what
+/// something else may still write in its pipes is not waited for.
 fn settle<R: Send + 'static>(
     process: *mut ProcessObject,
     cancel: bool,
@@ -1453,14 +1458,20 @@ fn settle<R: Send + 'static>(
     then: impl FnOnce(&mut Running) -> R + Send + 'static,
 ) -> Option<R> {
     let stop = unsafe { (*process).stop.clone() };
-    if cancel || give_up && super::replay::on() {
+    let given_up = give_up && super::replay::on();
+    if cancel || given_up {
         stop.now();
     }
     unsafe { (*process).rc.fetch_add(1, Ordering::Relaxed) };
     let held = Process(process);
     host_cancellable(
         move || {
-            let value = then(&mut held.running());
+            let mut running = held.running();
+            if given_up {
+                running.pipes = Some(std::time::Duration::ZERO);
+            }
+            let value = then(&mut running);
+            drop(running);
             unsafe { let_go(held.0) };
             value
         },
@@ -1520,6 +1531,7 @@ pub unsafe extern "C" fn tondo_rt_process_detach(process: *mut ProcessObject) {
         statuses: None,
         detached: true,
         grace: running.grace,
+        pipes: running.pipes,
         reaped: running.reaped.clone(),
     };
     LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(pid, _)| !gone.pids.contains(pid));

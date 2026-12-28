@@ -1,0 +1,33 @@
+// A panic that drops a process ends it and does not wait for its output, which
+// something else may hold: here what the shell started, for as long as `main`,
+// after the `recover`, does not tell it to end. A recorded run waited for the
+// output too, and so for ever.
+import std.console
+import std.fs
+import std.process
+import std.time
+
+fn holding(ready: String, told: String) {
+    // Two minutes at most, if this program is killed before it tells it.
+    let holds = ": > {ready}; i=0; while [ ! -e {told} ] && [ $i -lt 6000 ]; do sleep 0.02; i=$((i + 1)); done"
+    match process.shell("({holds}) & exec sleep 3600").stdout(process.Output.Capture).start() {
+        ok(_running) => {
+            for not fs.exists(ready) {
+                time.sleep(time.milliseconds(1))
+            }
+            panic("on purpose")
+        }
+        err(error) => console.println("{error}")
+    }
+}
+
+fn main() {
+    let (ready, told) = ("output-held.ready", "output-held.told")
+    _ = fs.remove(ready)
+    _ = fs.remove(told)
+    let caught = recover { holding(ready, told) }
+    console.println("a recovered panic: err {caught.isErr()}")
+    _ = fs.writeText(told, "")
+}
+
+// expect-stdout: a recovered panic: err true
