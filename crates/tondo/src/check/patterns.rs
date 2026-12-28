@@ -271,8 +271,10 @@ impl<'a> Checker<'a> {
             })
             .collect();
         if scrutinee.ty != Ty::ERROR && !checked.iter().any(|(p, _)| p.ty == Ty::ERROR) {
+            let other = |owner: &Owner| !owner.public && owner.module != self.module;
             let private = crate::exhaust::Private {
-                named: &|ty| self.mentions(ty, &|owner| !owner.public && owner.module != self.module).is_some(),
+                named: &|ty| self.owner(ty).is_some_and(other),
+                mentioned: &|ty| self.mentions(ty, &other).is_some(),
                 fields: &|ty| self.hidden_fields(ty),
             };
             let report = crate::exhaust::check_match(&self.types, scrutinee.ty, &checked, &private);

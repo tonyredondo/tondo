@@ -150,13 +150,14 @@ pub fn safe(): Safe { Safe { name: \"a\", open: true } }
 enum Secret { A, B }
 pub fn secret(): Secret { Secret.A }
 pub fn maybe(): Option[Secret] | Int { 1 }
+pub fn tree(): Tree[Secret] { Tree.Leaf }
 pub fn boxed(): Box[Secret] | Int { 1 }
 ";
 
 /// Types, what is matched, the arms there are and how many repairs are
 /// offered: one for the case that is missing, two when it is one of several,
 /// and none where the arm could not be written.
-const ARMS: [(&str, &str, &str, usize); 47] = [
+const ARMS: [(&str, &str, &str, usize); 49] = [
     // The braces of a pattern are text in what its arm says.
     ("enum Kind { A, B { flag: Bool } }", "Kind", "Kind.A => 1", 1),
     ("enum Kind { A, B { x: Bool, y: Bool } }", "Kind", "Kind.A => 1\nKind.B { x: true, y: true } => 2", 2),
@@ -181,6 +182,9 @@ const ARMS: [(&str, &str, &str, usize); 47] = [
     ("", "shapes.Secret", "", 1),
     ("", "Option[shapes.Secret] | Int", "Int(n) => n", 1),
     ("", "shapes.Box[shapes.Secret] | Int", "Int(n) => n", 1),
+    // One that takes it as an argument is written without it.
+    ("", "shapes.Tree[shapes.Secret]", "", 2),
+    ("", "shapes.Tree[shapes.Secret]", "shapes.Tree.Leaf => 1", 1),
     // A function has no path to test it by.
     ("", "fn(Int): Int | String", "String(_) => 1", 1),
     ("", "fn(Int): Int | String", "", 2),
@@ -285,6 +289,7 @@ fn every_arm_that_a_repair_adds_compiles() {
             // A signature cannot name the private type: a call gives it.
             "shapes.Secret" => ("", "shapes.secret()"),
             "Option[shapes.Secret] | Int" => ("", "shapes.maybe()"),
+            "shapes.Tree[shapes.Secret]" => ("", "shapes.tree()"),
             "shapes.Box[shapes.Secret] | Int" => ("", "shapes.boxed()"),
             _ => (&*format!("value: {value}"), "value"),
         };
@@ -302,7 +307,7 @@ fn every_arm_that_a_repair_adds_compiles() {
 
 /// Programs with a binding or a parameter that nothing reads, and whether
 /// `_name` is offered for it: not where the program would not compile.
-const UNUSED: [(&str, &str, usize); 16] = [
+const UNUSED: [(&str, &str, usize); 21] = [
     ("W1002", "fn main() {\n    let x = 1\n}\n", 1),
     // The name of a field stays.
     (
@@ -349,6 +354,33 @@ const UNUSED: [(&str, &str, usize); 16] = [
     ("W1003", "fn f(x: Int, y: Int): Int {\n    y\n}\nfn main() {\n    _ = f(1, 2)\n}\n", 1),
     ("W1003", "fn f(x: Int, y: Int): Int {\n    y\n}\nfn main() {\n    _ = f(x: 1, y: 2)\n}\n", 0),
     ("W1003", "fn main() {\n    _ = f(y: 2, x: 1)\n}\nfn f(x: Int, y: Int): Int {\n    y\n}\n", 0),
+    // It names another function's, one of the library's, or the trait's.
+    (
+        "W1003",
+        "fn f(x: Int): Int {\n    1\n}\nfn g(x: Int): Int {\n    x\n}\nfn main() {\n    _ = f(1) + g(x: 2)\n}\n",
+        1,
+    ),
+    (
+        "W1003",
+        "import std.http\nfn f(limits: Int, timeout: Int): Int {\n    timeout\n}\nfn main() {\n    _ = f(1, 2)\n    _ = http.get(\"x\")\n}\n",
+        1,
+    ),
+    (
+        "W1003",
+        "trait T {\n    fn put(self, n: Int): Int\n}\ntype P = { x: Int }\nimpl T for P {\n    fn put(self, n: Int): Int {\n        self.x\n    }\n}\nfn main() {\n    _ = T.put(P { x: 1 }, n: 2)\n}\n",
+        1,
+    ),
+    // Methods, whose receiver counts in the place of each.
+    (
+        "W1003",
+        "type P = { x: Int }\nfn P.put(self, n: Int, m: Int): Int {\n    self.x + m\n}\nfn main() {\n    _ = P { x: 1 }.put(n: 2, m: 3)\n}\n",
+        0,
+    ),
+    (
+        "W1003",
+        "type P = { x: Int }\nfn P.put(self, n: Int, m: Int): Int {\n    self.x + m\n}\nfn main() {\n    _ = P { x: 1 }.put(2, m: 3)\n}\n",
+        1,
+    ),
     ("W1003", "fn main() {\n    let g = (x: Int) { 1 }\n    assert(g(1) == 1)\n}\n", 1),
     ("W1003", "fn main() {\n    assert([1].map(x => 2) == [2])\n}\n", 1),
 ];

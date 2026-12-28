@@ -3808,12 +3808,10 @@ impl<'a> Checker<'a> {
                 None => index,
                 Some(name) => {
                     named = true;
-                    if !self.named_arguments.contains(&name.name) {
-                        self.named_arguments.insert(name.name.clone());
-                    }
                     match signature.names[first..].iter().position(|n| *n == name.name) {
                         Some(position) => {
                             if let Callee::Fn(id) = callee {
+                                self.named_arguments.insert((id, first + position));
                                 self.index_refer(name, crate::index::Key::Param(id.0, name.name.clone()));
                             }
                             position

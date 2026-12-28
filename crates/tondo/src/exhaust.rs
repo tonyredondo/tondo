@@ -224,8 +224,11 @@ pub struct MatchReport {
 
 /// What the module that matches cannot name of a type of another.
 pub struct Private<'a> {
-    /// Whether it cannot name the type, or one of those that it mentions.
+    /// Whether it cannot name the type.
     pub named: &'a dyn Fn(Ty) -> bool,
+    /// Whether it cannot name the type or one that it mentions, as the path
+    /// of a union's member does: `Option[Secret]`.
+    pub mentioned: &'a dyn Fn(Ty) -> bool,
     /// Which fields of a record it does not see, when there are some.
     pub fields: &'a dyn Fn(Ty) -> Option<&'a [bool]>,
 }
@@ -270,7 +273,7 @@ fn as_written(types: &Types, ty: Ty, pat: &Pat, private: &Private) -> Pat {
         // A function's type is no path, as a member's is in a pattern (9.6).
         (Ctor::Variant(v), TyKind::Union(members)) => {
             let member = members[*v as usize];
-            matches!(types.kind(member), TyKind::Fn(..) | TyKind::CFn(..)) || (private.named)(member)
+            matches!(types.kind(member), TyKind::Fn(..) | TyKind::CFn(..)) || (private.mentioned)(member)
         }
         _ => false,
     };
@@ -288,7 +291,7 @@ fn as_written(types: &Types, ty: Ty, pat: &Pat, private: &Private) -> Pat {
 
 /// A value of `ty` the irrefutable `pattern` does not match, if any.
 pub fn refutation(types: &Types, ty: Ty, pattern: &Pattern) -> Option<String> {
-    let nothing = Private { named: &|_| false, fields: &|_| None };
+    let nothing = Private { named: &|_| false, mentioned: &|_| false, fields: &|_| None };
     useful(types, &[vec![simplify(types, pattern)]], &[Pat::Wild], &[ty])
         .map(|w| render(types, ty, &as_written(types, ty, &w[0], &nothing)))
 }

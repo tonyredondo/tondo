@@ -6,7 +6,26 @@ fn size(width: Int, height: Int): Int {
     height
 }
 
+// Nothing names this `width`, though a call names the other's.
+fn area(width: Int): Int {
+    1
+}
+
+trait Shape {
+    fn scaled(self, by: Int): Int
+}
+
+type Dot = { x: Int }
+
+// A call through the trait names the trait's parameter.
+impl Shape for Dot {
+    fn scaled(self, by: Int): Int {
+        self.x
+    }
+}
+
 fn main() {
+    assert(area(1) == Shape.scaled(Dot { x: 1 }, by: 2))
     var total = 0
     total = 5
     var parts = [1, 2]
@@ -16,7 +35,9 @@ fn main() {
     assert(_x == size(width: 2, height: 1))
 }
 
-// expect-warning: W1003 the parameter `width` is never used, and a call names a parameter so: use it, or take it out of both
+// expect-warning: W1003 the parameter `width` is never used, and a call names it: use it, or take it out of both
+// expect-warning: W1003 the parameter `width` is never used: write `_` instead, or `_width` to hold its value until the function ends
+// expect-warning: W1003 the parameter `by` is never used: write `_` instead, or `_by` to hold its value until the function ends
 // expect-warning: W1002 `total` is assigned and never read: read it, or take it out with what assigns it
 // expect-warning: W1002 `parts` is assigned and never read: read it, or take it out with what assigns it
 // expect-warning: W1002 `x` is never used: write `_` instead

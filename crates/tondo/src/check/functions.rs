@@ -136,7 +136,7 @@ impl<'a> Checker<'a> {
                 cx.reads.insert(*local);
             }
         }
-        self.unused(&cx, &params);
+        self.unused(&cx, &params, Some(id));
         if let Some((error, at, code)) = cx.undeclared {
             self.undeclared_error(f, signature.result, error, at, code);
         }
@@ -231,7 +231,7 @@ impl<'a> Checker<'a> {
         self.scripting = true;
         let stmts = self.statements(&mut cx, statements);
         self.scripting = false;
-        self.unused(&cx, &[]);
+        self.unused(&cx, &[], None);
         let ty = if cx.diverged { Ty::NEVER } else { Ty::UNIT };
         let body = hir::Block { stmts, tail: None, ty };
         let result = match cx.error {
@@ -995,7 +995,7 @@ impl<'a> Checker<'a> {
         };
         let parent = cx.parent.take().expect("a closure context has a parent");
         let inner = std::mem::replace(cx, *parent);
-        self.unused(&inner, &locals);
+        self.unused(&inner, &locals, None);
 
         let fields = inner
             .captures

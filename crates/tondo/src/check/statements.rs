@@ -93,8 +93,9 @@ impl<'a> Checker<'a> {
     /// Warns of the bindings and parameters a body never reads (`W1002`,
     /// `W1003`); `self` and names that start with `_` are exempt. A body
     /// with an error has none: the error may be where a binding is used,
-    /// in code the checker could not follow.
-    pub(super) fn unused(&mut self, cx: &FnCx, params: &[LocalId]) {
+    /// in code the checker could not follow. A closure has no `function`, and
+    /// no call names its parameters.
+    pub(super) fn unused(&mut self, cx: &FnCx, params: &[LocalId], function: Option<FnId>) {
         if self.error_count() > cx.errors_before {
             return;
         }
@@ -113,12 +114,15 @@ impl<'a> Checker<'a> {
             if !name.starts_with(char::is_alphabetic) {
                 continue;
             }
-            if params.contains(&local) {
+            if let Some(place) = params.iter().position(|&param| param == local) {
                 let mut message = format!("the parameter `{name}` is never used: write `_` instead");
                 if !self.renamed_taken(name, *span) {
                     message += &format!(", or `_{name}` to hold its value until the function ends");
                 }
                 self.diags.warning("W1003", *span, message);
+                if let Some(function) = function {
+                    self.unused_parameters.insert(*span, (function, place));
+                }
                 self.rename_unused(cx, local);
             } else if let TyKind::Handle(Handle::Join, _) = self.types.kind(ty) {
                 // `_` would wait for the task at once.
@@ -174,13 +178,14 @@ impl<'a> Checker<'a> {
     /// of another package, so the repair is not a safe one.
     pub(super) fn keep_named_arguments(&mut self) {
         for unused in self.diags.list.iter_mut().filter(|d| d.code == Some("W1003")) {
-            let Some(name) = unused.message.split('`').nth(1).filter(|name| self.named_arguments.contains(*name))
-            else {
+            let Some(span) = unused.span.filter(|span| {
+                self.unused_parameters.get(span).is_some_and(|param| self.named_arguments.contains(param))
+            }) else {
                 continue;
             };
-            unused.message = format!(
-                "the parameter `{name}` is never used, and a call names a parameter so: use it, or take it out of both"
-            );
+            let name = self.sources.slice(span);
+            unused.message =
+                format!("the parameter `{name}` is never used, and a call names it: use it, or take it out of both");
             unused.fixes.clear();
         }
     }

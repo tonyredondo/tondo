@@ -98,6 +98,7 @@ fn check_with<'a>(
         holes: Vec::new(),
         bare_variants: Vec::new(),
         named_arguments: HashSet::new(),
+        unused_parameters: HashMap::new(),
         index_exprs: Vec::new(),
         cell_uses: Vec::new(),
         meta,
@@ -969,8 +970,12 @@ struct Checker<'a> {
     /// for a binding whose name it found wrong.
     bare_variants: Vec<Span>,
     /// The parameters that some call of what is checked names, `size(width:
-    /// 2)`: another name of one would break it.
-    named_arguments: HashSet<String>,
+    /// 2)`, each by its function and place: another name of one would break
+    /// it. A call through a trait names the trait's own, which an
+    /// implementation's need not repeat.
+    named_arguments: HashSet<(FnId, usize)>,
+    /// Those that nothing reads, by where each is declared.
+    unused_parameters: HashMap<Span, (FnId, usize)>,
     /// For an editor: the type of each expression of the program's own files.
     index_exprs: Vec<(Span, Ty)>,
     /// The `meta` profile: no host capabilities (27.7).
