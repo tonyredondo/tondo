@@ -813,11 +813,21 @@ impl Formatter<'_> {
                     && !is_unit(result)
                 {
                     docs.push(text(": "));
-                    docs.push(self.ty(result));
+                    docs.push(self.given(result));
                 }
                 concat(docs)
             }
             TypeKind::NotCopy => text("~Copy"),
+        }
+    }
+
+    /// What a function's type or a closure gives, a union in parentheses:
+    /// `fn(): Int | String` is one, and one of its types is a function.
+    fn given(&mut self, result: &TypeExpr) -> Doc {
+        let doc = self.ty(result);
+        match result.kind {
+            TypeKind::Union(_) => concat(vec![text("("), doc, text(")")]),
+            _ => doc,
         }
     }
 
@@ -1346,7 +1356,7 @@ impl Formatter<'_> {
                     && !is_unit(result)
                 {
                     docs.push(text(": "));
-                    docs.push(self.ty(result));
+                    docs.push(self.given(result));
                 }
                 docs.push(text(" "));
                 docs.push(self.value_block(&closure.body));
@@ -1828,6 +1838,9 @@ mod tests {
                 "@packed @align(8) extern type Header={@count(4) name:Byte\nnext:Pointer[Header]?}\nextern type Handle\n",
                 "@packed\n@align(8)\nextern type Header = {\n    @count(4)\n    name: Byte\n    next: Pointer[Header]?\n}\n\nextern type Handle\n",
             ),
+            ("type Made=(fn():Int)|String\n", "type Made = fn(): Int | String\n"),
+            ("type Made=fn():(Int|String)\n", "type Made = fn(): (Int | String)\n"),
+            ("let f=(x:Int):(Int|String){x}\n", "let f = (x: Int): (Int | String) { x }\n"),
             ("type Compare=extern fn(Int,Int,...):Int\n", "type Compare = extern fn(Int, Int, ...): Int\n"),
             // A signature too long for a line breaks its parameters, not its
             // result at `!`.
