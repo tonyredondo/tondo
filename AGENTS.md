@@ -104,6 +104,11 @@ inlines otherwise: `no_address_of_a_thread_local_outlives_a_switch` of
 `switches` and `says_what_a_release_build_makes_of_the_code` of `mcp`. With
 the fast one they fail, and say how to run them with the other.
 
+CI, the Nightly and `local.sh` build `tondo` for its tests with
+`CARGO_PROFILE_DEV_OPT_LEVEL=1`: the cases, the projects and the examples take
+a third of the work, and each build of `tondo` some five times as much. It
+pays here too for a run of whole suites, and not while editing.
+
 The runtime is built in `target/tondo-runtime`, under a key of what makes
 it (`crates/tondo/build.rs`): every way of compiling `tondo` takes it from
 there, and only a change to the runtime, its dependencies or the

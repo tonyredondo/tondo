@@ -19,6 +19,12 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 
+# As it is where CI gives the profile a step of optimization, for `tondo`
+# (.github/workflows/ci.yml): the runtime's own tests follow the frame pointers,
+# which an optimized build has only with the flag that build.rs gives it.
+[profile.dev.package.tondo-runtime]
+opt-level = 0
+
 # Cranelift's code generator with the branches on signed overflow fused, as
 # vendor/README.md says.
 [patch.crates-io]

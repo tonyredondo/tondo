@@ -129,6 +129,12 @@ jobs:
         with:
           shared-key: test-${{ matrix.target }}
           save-if: ${{ contains(matrix.run, 'workspace') && matrix.part != '1/2' }}
+      # The tests spend their time in the `tondo` they run, not in building it:
+      # with one step of optimization it does a third of the work, its assertions
+      # and its checks of overflow on. The dependencies are the same at every
+      # level, and the cache's key takes the variables of cargo it finds: set
+      # after it, the level leaves one cache for every job.
+      - run: echo CARGO_PROFILE_DEV_OPT_LEVEL=1 >> "$GITHUB_ENV"
       - uses: ./.github/actions/runtime
         with:
           label: ${{ matrix.os }}-${{ matrix.target }}
@@ -408,6 +414,7 @@ jobs:
       - uses: ./.github/actions/runtime
         with:
           label: alpine-${{ matrix.target }}
+      # `tondo` with one step of optimization, as in the job `test`.
       # tests.sh asks for jq, and for an xargs that runs two at a time. The
       # tests' scratch (target/tmp) goes first: the cache brings back what a
       # run as root left there owned by the runner's user, and a program then
@@ -415,7 +422,7 @@ jobs:
       - run: >
           .github/scripts/image.sh rust:alpine &&
           mkdir -p ~/.cargo/registry ~/.cargo/git &&
-          docker run --rm --pull never -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0 -e TONDO_CI_DUMPS=/work/target/ci-dumps
+          docker run --rm --pull never -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_OPT_LEVEL=1 -e TONDO_CI_DUMPS=/work/target/ci-dumps
           -v "$HOME/.cargo/registry:/usr/local/cargo/registry" -v "$HOME/.cargo/git:/usr/local/cargo/git"
           rust:alpine sh -c
           "rm -rf target/tmp &&
@@ -530,6 +537,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: one-core
+      # `tondo` with one step of optimization, as in the job `test`.
+      - run: echo CARGO_PROFILE_DEV_OPT_LEVEL=1 >> "$GITHUB_ENV"
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-latest-x86_64-linux-gnu

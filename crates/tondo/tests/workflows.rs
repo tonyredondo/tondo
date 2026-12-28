@@ -566,6 +566,29 @@ fn cached<'a>(lines: &[&'a str]) -> Vec<(Option<&'a str>, Option<&'a str>)> {
     lines.iter().enumerate().filter(|(_, line)| runs(line)).map(|(at, _)| step(at)).collect()
 }
 
+/// The level `tondo` is optimized at for its tests is set after the cache of
+/// cargo's builds, whose key takes every variable of cargo that it finds: set
+/// before, the job would read a cache of its own, which none keeps.
+#[test]
+fn the_level_of_the_tests_leaves_the_keys_of_the_caches() {
+    let github = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+    let mut set = Vec::new();
+    for file in ["ci.yml", "nightly.yml"] {
+        let text = std::fs::read_to_string(github.join(file)).unwrap();
+        for (job, lines) in jobs(&text) {
+            let Some(level) = lines.iter().position(|line| line.contains("CARGO_PROFILE_DEV_OPT_LEVEL")) else {
+                continue;
+            };
+            let cache = lines.iter().position(|line| line.contains("uses: Swatinem/rust-cache@"));
+            assert!(cache.is_none_or(|cache| cache < level), "{file}, `{job}`: set the level after rust-cache");
+            set.push(job.to_string());
+        }
+        let before = text.split("\njobs:\n").next().unwrap();
+        assert!(!before.contains("CARGO_PROFILE_DEV"), "{file}: set the level in the jobs it helps, after rust-cache");
+    }
+    assert_eq!(set, ["test", "musl", "one-core", "emulated-build", "sweep", "heap", "intel"]);
+}
+
 /// The caches `tested.sh` may name are those the jobs it leaves out keep, on
 /// the same systems, and the job `caches` builds for each what its job does.
 /// Any other job reads one of them and keeps none, as what a run keeps

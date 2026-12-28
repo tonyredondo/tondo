@@ -33,6 +33,8 @@ cd "$C" || exit 1
 git fetch -q "$R" HEAD && git checkout -q --detach FETCH_HEAD || exit 1
 git log --oneline -1
 export TMPDIR=$S/tmp RUNNER_TEMP=$S/tmp
+# `tondo` with one step of optimization, as CI builds it for its tests.
+export CARGO_PROFILE_DEV_OPT_LEVEL=1
 me="$(id -u):$(id -g)"
 # A stage's output goes to its file; the summary keeps this descriptor, on
 # which each part of a stage says its own status, so that a part that fails
@@ -83,7 +85,7 @@ musl() {
   mkdir -p ~/.cargo/registry ~/.cargo/git
   # The cases' binary of this run, which the steps below read, or none.
   rm -f "$S/alpine-target/cases"
-  docker run --rm -u 0 -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0 -e CARGO_TARGET_DIR=/alpine-target \
+  docker run --rm -u 0 -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_OPT_LEVEL -e CARGO_TARGET_DIR=/alpine-target \
     -v "$S/alpine-target:/alpine-target" \
     -v "$HOME/.cargo/registry:/usr/local/cargo/registry" -v "$HOME/.cargo/git:/usr/local/cargo/git" rust:alpine sh -c \
     "apk add --no-cache musl-dev zlib-dev zlib-static git curl tar &&
@@ -140,7 +142,7 @@ editor() {
 
 containers() {
   mkdir -p ~/.cargo/registry ~/.cargo/git
-  docker run --rm -u 0 -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0 -e CARGO_TARGET_DIR=/alpine-target \
+  docker run --rm -u 0 -v "$PWD:/work" -w /work -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_OPT_LEVEL -e CARGO_TARGET_DIR=/alpine-target \
     -v "$S/alpine-target:/alpine-target" \
     -v "$HOME/.cargo/registry:/usr/local/cargo/registry" -v "$HOME/.cargo/git:/usr/local/cargo/git" rust:alpine sh -c \
     "apk add --no-cache musl-dev zlib-dev zlib-static git curl tar > /dev/null &&

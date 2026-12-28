@@ -23596,3 +23596,25 @@ opens it, before it reads.
 
 Refused: to do nothing and say that it went well, as `rename` does. Whoever copies wants
 two files afterwards, and there is one.
+
+## CI builds the `tondo` of its tests with one step of optimization
+
+The tests run `tondo` some thousands of times, and it was built with no optimization at
+all, though its dependencies are built with two steps. With
+`CARGO_PROFILE_DEV_OPT_LEVEL=1` the cases, the projects and the examples take 7.6T
+instructions and 1,850 CPU seconds instead of 24.2T and 5,416. Building the crate for
+the tests takes 657 CPU seconds instead of 179, and its assertions and its checks of
+overflow stay on.
+
+- **It is a variable of CI's jobs, and not in the profile of who works here.** A build
+  after a change in one file takes some 50 CPU seconds with it instead of 13, many times
+  a day. `local.sh` sets it as CI does.
+- **Only the jobs that run whole suites have it**: `test`, `musl` and `one-core` of CI,
+  and the Nightly's `emulated-build`, whose `tondo` runs under emulation, `sweep`, `heap`
+  and `intel`. The tests of `one-core` take 1,145 CPU seconds instead of 2,292, and their
+  build 365 instead of 92. A job that builds `tondo` for a few tests would lose by it.
+- **The runtime's crate stays with none** in the profile of its tests, which follow the
+  frame pointers. What `tondo` links is another build of it, always a release.
+- **It is set after the step that restores cargo's cache**, whose key takes the variables
+  of cargo that it finds. The dependencies are the same at both levels, so every job
+  goes on reading the one cache of its system.
