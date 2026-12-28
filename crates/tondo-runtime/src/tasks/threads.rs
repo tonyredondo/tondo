@@ -309,9 +309,19 @@ impl RuntimeThread {
 /// one alone (`turn::starts`), outside of what it records, and collects nothing for it:
 /// its replay, which has the memory, would not.
 pub(crate) fn spawn_thread(stack: Option<usize>, body: impl FnOnce() + Send + 'static) -> RuntimeThread {
-    let started = start_boxed(stack, Box::new(body)).or_else(|refused| {
+    spawn_with(stack, None, body)
+}
+
+/// `spawn_thread` with `stack`, or with `least`, if any, where the system refuses as
+/// much: both are asked for before the garbage is collected, and once more after.
+pub(super) fn spawn_with(
+    stack: Option<usize>,
+    least: Option<usize>,
+    body: impl FnOnce() + Send + 'static,
+) -> RuntimeThread {
+    let started = start_with(stack, least, Box::new(body)).or_else(|refused| {
         match !crate::replay::on() && crate::cycles::collect_for_memory() {
-            true => start_boxed(stack, refused.1),
+            true => start_with(stack, least, refused.1),
             false => Err(refused),
         }
     });
@@ -373,6 +383,28 @@ pub(crate) fn try_spawn_thread(
     body: impl FnOnce() + Send + 'static,
 ) -> std::io::Result<RuntimeThread> {
     start_boxed(stack, Box::new(body)).map_err(|(error, _)| error)
+}
+
+/// `try_spawn_thread` with `stack`, or with `least` where the system refuses as much,
+/// as at a limit of the process's addresses.
+pub(super) fn try_spawn_with(
+    stack: usize,
+    least: usize,
+    body: impl FnOnce() + Send + 'static,
+) -> std::io::Result<RuntimeThread> {
+    start_with(Some(stack), Some(least), Box::new(body)).map_err(|(error, _)| error)
+}
+
+/// `start_boxed` with `stack`, or with `least`, if any, where that is refused.
+fn start_with(
+    stack: Option<usize>,
+    least: Option<usize>,
+    body: Box<dyn FnOnce() + Send>,
+) -> Result<RuntimeThread, Refused> {
+    start_boxed(stack, body).or_else(|refused| match least {
+        Some(_) => start_boxed(least, refused.1),
+        None => Err(refused),
+    })
 }
 
 /// How long a library's end asks the system again, a millisecond apart, for

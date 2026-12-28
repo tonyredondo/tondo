@@ -794,6 +794,7 @@ pub(super) fn run(task: *mut Task) {
                 if let Some(poller) = crate::poll::poller() {
                     poller.wake();
                 }
+                super::ending::main_ended();
             }
         } else if (*task).state.compare_exchange(PARKING, PARKED, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             crate::clock::stopped(clock);

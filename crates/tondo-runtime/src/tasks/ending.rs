@@ -649,6 +649,95 @@ pub(crate) fn ending() -> Option<i32> {
     Some(status as i32)
 }
 
+/// What another thread sees of the process's first one, which works from its
+/// start: whether it runs Tondo code, and its calls of C.
+static FIRST: std::sync::OnceLock<(&'static Runner, &'static foreign::InC)> = std::sync::OnceLock::new();
+
+/// Whether a thread ends the program, whose `main` ended.
+static TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// The stack of a thread that may end the program: the handlers that C runs in
+/// `exit` have there what the process's first thread mostly gives them.
+pub(super) const END_STACK: usize = 8 * 1024 * 1024;
+
+/// The process's first thread is about to work.
+pub(super) fn first_works() {
+    let _ = FIRST.set((running_here(), foreign::in_c()));
+}
+
+/// The first thread found the program ended, and ends it, or stands for good if
+/// another does.
+pub(super) fn first_ends() {
+    if TAKEN.swap(true, Ordering::SeqCst) {
+        crate::diagnostics::none_comes();
+        loop {
+            unsafe { libc::pause() };
+        }
+    }
+}
+
+/// Whether the first thread is in the middle of a task: it runs it, or stands or
+/// waits in it, in C or below it.
+fn first_is_in_a_task() -> bool {
+    FIRST.get().is_some_and(|(runner, in_c)| {
+        runner.running.load(Ordering::SeqCst) != Runner::OUT
+            || !runner.task.load(Ordering::SeqCst).is_null()
+            || in_c.depth.load(Ordering::SeqCst) > 0
+    })
+}
+
+/// `main`'s task ended on this thread. The first thread ends the program, as it
+/// sees that between two tasks; but a task that has its own `Join`, which the
+/// program does not wait for (language 11.11), may never leave it. Where it is in
+/// the middle of one, another ends the program. With no task left it is in none,
+/// and after a panic or a signal the end has its time (`count_down`).
+pub(super) fn main_ended() {
+    let first = FIRST.get().is_none_or(|(runner, _)| std::ptr::eq(*runner, running_here()));
+    if first || live_tasks() == 0 || ENDING.load(Ordering::SeqCst) != usize::MAX {
+        return;
+    }
+    if exploring().is_some() {
+        // This thread has the turn, and does what the first does as it leaves.
+        if first_is_in_a_task() && !TAKEN.swap(true, Ordering::SeqCst) {
+            turn::leaves(&mut queue());
+            turn::gone();
+            ends_the_program();
+        }
+        return;
+    }
+    // Its own thread, for the handlers of `exit`, and as this one may be the only
+    // worker that such a handler has.
+    let ends = || {
+        // The first was told, and comes unless it is in a task: nothing else says
+        // which.
+        while !first_is_in_a_task() {
+            if TAKEN.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if !TAKEN.swap(true, Ordering::SeqCst) {
+            ends_the_program();
+        }
+    };
+    if super::threads::try_spawn_with(END_STACK, 256 * 1024, ends).is_err() {
+        ends();
+    }
+}
+
+/// Ends the program as its first thread does once `main` returned.
+fn ends_the_program() -> ! {
+    after_main();
+    let status = MAIN_STATUS.load(Ordering::SeqCst) as i32;
+    #[cfg(tondo_staticlib)]
+    let status = crate::end_main(status);
+    super::checker::reported_first();
+    exits_alone();
+    // C's, which `main`'s return calls too: Rust's aborts where a handler calls
+    // `process.exit`.
+    unsafe { libc::exit(status) }
+}
+
 /// The program ends, or no more, for a test that goes on.
 #[cfg(test)]
 pub(super) fn is_over(over: bool) {

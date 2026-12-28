@@ -143,7 +143,8 @@ fn to_a_loop(from: u64) -> bool {
 /// Starts a thread that has the turn already, as `number`.
 fn starts(number: u64) {
     let outside = crate::replay::Outside::enter();
-    spawn_thread(Some(256 * 1024), move || {
+    // It may end the program (`ending::main_ended`).
+    super::threads::spawn_with(Some(super::ending::END_STACK), Some(256 * 1024), move || {
         kept().turn.set(number);
         crate::replay::entered(0);
         super::work::work_until_told();
@@ -241,14 +242,13 @@ pub(crate) fn beside_the_turn<R>(work: impl FnOnce() -> R) -> R {
         return out_of_tondo(work);
     }
     goes_away();
-    let done = out_of_tondo(work);
-    let mine = me() << 1;
-    if TURN.compare_exchange(mine | AWAY, mine, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-        leave_tondo();
+    out_of_tondo(|| {
+        let done = work();
+        // Its task has its place while the thread waits for the turn: whoever
+        // ends the program meanwhile sees it in the middle of one.
         comes_back();
-        enter_tondo();
-    }
-    done
+        done
+    })
 }
 
 /// The task waits below C, on this thread, until it is notified and has the

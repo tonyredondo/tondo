@@ -7356,6 +7356,42 @@ fn main() {
     waits_for_c(&dir, &[]);
 }
 
+/// A program that never calls C, and gives it no function to call, is told of its
+/// deadlock though the system lists no thread, with no descriptor left.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_program_that_never_calls_c_is_told_of_its_deadlock_with_no_descriptor() {
+    const CODE: &str = "#include <sys/resource.h>
+
+__attribute__((constructor)) static void begins(void) {
+    struct rlimit none = {3, 3};
+    setrlimit(RLIMIT_NOFILE, &none);
+}
+
+int shape(void) { return 1; }
+";
+    // `shape` is never called: it keeps the library's part in the program.
+    const PROGRAM: &str = "import std.env
+import std.ffi
+import std.sync
+
+extern fn shape(): ffi.CInt
+
+fn main() {
+    if env.get(\"SHAPE\").isSome() {
+        _ = unsafe { shape() }
+    }
+    _ = sync.Barrier(2).wait()
+}
+";
+    let Some(dir) = built_with_c("deadlock-with-no-descriptor", CODE, PROGRAM, &[]) else { return };
+    let mut program = common::command(dir.join("app"));
+    let program = program.env("TONDO_DUMP", "off").stderr(Stdio::piped()).spawn().unwrap();
+    let run = common::ended_in(Duration::from_secs(60), program, "the program in a deadlock");
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.code() == Some(101) && said.contains("P0013"), "{said}");
+}
+
 /// A thread of C whose first call main ended, and that has not run since to
 /// make its second, is waited for under any order: main waits again at once,
 /// before the thread is back from its wait.
@@ -13169,6 +13205,104 @@ fn main() {
             assert_eq!((ended, &*printed), (None, "the garbage is made\n780\n"), "{name} {env:?}: {said}");
         }
     }
+}
+
+/// The thread that has the turn while a call of a thread of C waits has the garbage
+/// collected too where it finds no room, though it asks for two sizes of stack, one
+/// after the other. C has every address that is left as that call waits, and main goes
+/// on once a task ran, which only the new thread runs, as main is in C.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_turns_thread_that_finds_no_room_has_the_garbage_collected() {
+    let code = r#"#include <pthread.h>
+#include <semaphore.h>
+#include <sys/mman.h>
+static sem_t warmed, full, done;
+static void (*first)(void), (*second)(void *);
+static void *context;
+static void *runs(void *nothing) {
+    first();
+    sem_post(&warmed);
+    sem_wait(&full);
+    second(context);
+    return nothing;
+}
+/* Its thread has called the program once as this returns. */
+void begins(void (*one)(void), void (*two)(void *), void *with) {
+    pthread_t thread;
+    first = one, second = two, context = with;
+    sem_init(&warmed, 0, 0), sem_init(&full, 0, 0), sem_init(&done, 0, 0);
+    pthread_create(&thread, 0, runs, 0);
+    sem_wait(&warmed);
+}
+/* Takes the addresses that are left, has the thread call, and waits for `ran`. */
+void fills(void) {
+    for (size_t size = 1ul << 30; size >= 4096; size /= 2)
+        while (mmap(0, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) != MAP_FAILED);
+    sem_post(&full);
+    sem_wait(&done);
+}
+void ran(void) { sem_post(&done); }
+"#;
+    let program = "import std.console
+import std.ffi
+import std.sync
+
+extern fn begins(first: extern fn(), second: extern fn(Pointer[ffi.Void]), context: Pointer[ffi.Void])
+extern fn fills()
+extern fn ran()
+
+type Blob = {
+    data: Array[Int]
+    next: sync.Mutex[Ref[Blob]?]
+}
+
+/// Makes garbage in a cycle.
+fn waste() {
+    let blob = Ref(Blob { data: [1].repeat(50_000_000), next: sync.Mutex(none) })
+    blob.value.next.set(blob)
+}
+
+unsafe fn first() {
+}
+
+unsafe fn second(context: Pointer[ffi.Void]) {
+    // It waits at one of the two, whether the task is there already or not.
+    let both = ffi.fromContext[sync.Barrier](context)
+    _ = both.wait()
+    _ = both.wait()
+}
+
+fn answers(both: sync.Barrier) {
+    _ = both.wait()
+    unsafe {
+        ran()
+    }
+    _ = both.wait()
+}
+
+fn main() {
+    let both = sync.Barrier(2)
+    let job = spawn answers(both)
+    unsafe {
+        begins(first, second, ffi.context(both))
+    }
+    // The second finds no room and has the first collected, which starts the
+    // collector's thread while there is room for its stack.
+    for _ in 0..2 {
+        waste()
+    }
+    console.println(\"the garbage is made\")
+    unsafe {
+        fills()
+    }
+    job.wait()
+    console.println(\"main ends\")
+}
+";
+    let Some(dir) = built_with_c("turn-short", code, program, &[]) else { return };
+    let (ended, printed, said) = ran_under(&dir, "900000", &[("TONDO_RT_SCHEDULE", "1")]);
+    assert_eq!((ended, &*printed), (None, "the garbage is made\nmain ends\n"), "{said}");
 }
 
 /// Which of two allocations of one size in one statement found no memory is in

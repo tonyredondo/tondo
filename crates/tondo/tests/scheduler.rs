@@ -3370,3 +3370,225 @@ fn cancelled_while_held(dir: &Path, program: &str, mode: &str, point: &str) -> S
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     String::from_utf8_lossy(&run.stdout).trim().to_string()
 }
+
+/// A task that has its own `Join` and never leaves the process's first thread, as
+/// it computes, or waits below C, with one worker given, while another runs `main`
+/// to its end; and a handler of `exit` that needs more stack than a worker has, and
+/// may leave with a status of its own.
+const LAST: &str = r#"import std.console
+import std.env
+import std.ffi
+import std.process
+import std.sync
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+extern fn putchar(char: ffi.CInt): ffi.CInt
+
+extern fn __cxa_atexit(
+    handler: extern fn(Pointer[ffi.Void]),
+    argument: Pointer[ffi.Void],
+    image: Pointer[ffi.Void]?,
+): ffi.CInt
+
+// Each call has its own room on the stack.
+fn deep(n: Int): Int {
+    if n == 0 {
+        return 0
+    }
+    let below = deep(n - 1)
+    below + n % 2
+}
+
+fn six(): Int {
+    6
+}
+
+// Needs a thread with more stack than a worker's, and a worker for its task.
+unsafe fn handler(_: Pointer[ffi.Void]) {
+    if env.args()[1] == "leaves" {
+        console.eprintln("the handler: {deep(40000)}, {six()}")
+        process.exit(4)
+    }
+    let job = spawn six()
+    console.eprintln("the handler: {deep(40000)}, {job.wait()}")
+}
+
+unsafe fn stuck(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    let (_open, never) = channel[Int]()
+    _ = never.receive()
+    0
+}
+
+// Never leaves its thread, which with one worker is the process's first.
+fn keeps(how: String, began: Sender[Unit], place: sync.Mutex[Array[Join[Unit]]]) {
+    let _mine = place
+    began.send(())
+    if how == "below" {
+        unsafe {
+            let values = ffi.allocate[Int](2)
+            qsort(values, 2u64, 8u64, stuck)
+            ffi.free(values)
+        }
+        return
+    }
+    var x = 1
+    for {
+        x = (x * 31 + 7) % 1_000_003
+    }
+}
+
+fn main(): !String {
+    let args = env.args()
+    unsafe {
+        let nothing = ffi.allocate[Int](1)
+        _ = __cxa_atexit(handler, nothing, none)
+        _ = putchar(67)
+    }
+    let (began, begun) = channel[Unit]()
+    let place: sync.Mutex[Array[Join[Unit]]] = sync.Mutex([])
+    let job = spawn keeps(args[0], began, place)
+    place.set([job])
+    _ = begun.receive()
+    console.println("main ends")
+    if args[1] == "fails" {
+        fail "as it was told"
+    }
+}
+"#;
+
+/// The program ends once `main` did, though its first thread never leaves a task
+/// that the end does not wait for (language 11.11): another ends it, once, with the
+/// handlers of `exit`, what C keeps written and `main`'s status, or that of a handler
+/// that leaves. In a recorded run too, and in its replay, where C holds the thread.
+#[test]
+fn a_program_ends_with_its_first_thread_in_a_task() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-last");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("last.to"), LAST).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    // Only a debug build records.
+    for (output, debug) in [("last", &[][..]), ("last-debug", &["--debug"][..])] {
+        let build = ["build", "last.to", "--output", output];
+        let built = common::command(tondo).args(build).args(debug).current_dir(&dir).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    }
+    let calls = dir.join("calls");
+    let runs =
+        [("computes", None), ("below", None), ("below", Some("TONDO_RT_RECORD")), ("below", Some("TONDO_RT_REPLAY"))];
+    for (how, kept) in runs {
+        for (end, code, said) in [("well", 0, ""), ("fails", 1, "error: as it was told\n"), ("leaves", 4, "")] {
+            let mut program = common::command(dir.join(if kept.is_some() { "last-debug" } else { "last" }));
+            program.args([how, end]).env("TONDO_WORKERS", "1").env("TONDO_DUMP", "off");
+            if let Some(variable) = kept {
+                program.env(variable, calls.with_extension(end));
+            }
+            let program =
+                program.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+            let what = format!("the program that {how} and ends {end}, with {kept:?}");
+            let run = common::ended_in(std::time::Duration::from_secs(60), program, &what);
+            let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+            assert_eq!(run.status.code(), Some(code), "{what}: {stdout}{stderr}");
+            assert_eq!(stderr, format!("{said}the handler: 20000, 6\n"), "{what}");
+            assert_eq!(stdout, "main ends\nC", "{what}");
+        }
+    }
+}
+
+/// The process's first thread has a task that comes back from the host and never leaves
+/// it, as `main` computes with the turn: a call of a thread of C waits, for which the
+/// program works in the meantime.
+const BACK: &str = r#"import std.console
+import std.env
+import std.ffi
+import std.fs
+import std.sync
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    starts: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+// A call of a thread of C that waits, for which the program works meanwhile.
+unsafe fn waits(context: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    match context {
+        some(data) => ffi.fromContext[sync.Barrier](data).wait()
+        none => {}
+    }
+    let (_open, never) = channel[Int]()
+    _ = never.receive()
+    none
+}
+
+fn keeps(began: Sender[Unit], place: sync.Mutex[Array[Join[Unit]]]) {
+    let _mine = place
+    began.send(())
+    _ = fs.open(env.args()[0], fs.OpenMode.Read)
+    var x = 1
+    for {
+        x = (x * 31 + 7) % 1_000_003
+    }
+}
+
+fn main() {
+    let barrier = sync.Barrier(2)
+    unsafe {
+        let thread = ffi.allocate[UInt64](1)
+        _ = pthread_create(thread, none, waits, some(ffi.context(barrier)))
+    }
+    _ = barrier.wait()
+    let (began, begun) = channel[Unit]()
+    let place: sync.Mutex[Array[Join[Unit]]] = sync.Mutex([])
+    let job = spawn keeps(began, place)
+    place.set([job])
+    _ = begun.receive()
+    // Whoever reads this opens the other end, and the task waits for its turn while
+    // this computes.
+    console.eprintln("computes")
+    var x = 1
+    for _ in 0..50_000_000 {
+        x = (x * 31 + 7) % 1_000_003
+    }
+    console.println(if x > 0 { "main ends" } else { "" })
+}
+"#;
+
+/// The program ends as `main` does in an order given too, where the first thread is back
+/// from the host with its task and waits for its turn. How late the pipe opens decides
+/// only whether it is back by then, which 12 of 16 orders without the mend were.
+#[test]
+fn a_program_ends_with_its_first_thread_back_from_the_host() {
+    use std::io::BufRead;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-back");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("back.to"), BACK).unwrap();
+    let build = ["build", "back.to", "--output", "back"];
+    let built = common::command(env!("CARGO_BIN_EXE_tondo")).args(build).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for seed in 1..=8 {
+        let pipe = dir.join(format!("pipe-{seed}"));
+        let path = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0, "{}", std::io::Error::last_os_error());
+        let mut program = common::command(dir.join("back"));
+        program.arg(&pipe).env("TONDO_RT_SCHEDULE", seed.to_string()).env("TONDO_DUMP", "off");
+        program.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut program = common::Started::new(program.spawn().unwrap());
+        let mut said = String::new();
+        std::io::BufReader::new(program.stderr.take().unwrap()).read_line(&mut said).unwrap();
+        assert_eq!(said, "computes\n");
+        // Both ends, so that it waits for nobody here.
+        let _opened = std::fs::OpenOptions::new().read(true).write(true).open(&pipe).unwrap();
+        let run = common::ended_in(std::time::Duration::from_secs(60), program.take(), &format!("order {seed}"));
+        assert!(run.status.success(), "order {seed}: {:?}", run.status);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "main ends\n", "order {seed}");
+    }
+}

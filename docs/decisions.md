@@ -24561,3 +24561,42 @@ gives a hash of the whole beside it, and both compare that too.
   starts are the same, it gives the binding with `"unknown": true`: it cannot tell.
 - Refused: to ask for the whole of each value. A moment has every binding of every frame
   of every task, and two are compared to name the few that differ.
+
+## Another thread ends the program where its first is kept in a task
+
+The process's first thread works as any other worker, and ends the program once `main`
+ended: it saw that between two tasks. A task that holds its own `Join` is not waited for
+(11.11 of the language), and may never leave its thread: it computes for good, or waits
+in a function that C called, whose frames keep it there. On the first thread, the program
+did not end. With one worker it never did, and with more it was a matter of which worker
+had the task.
+
+Now the thread that `main` ended on looks at the first one. Where that one is in the
+middle of a task, another thread ends the program, once, with all that the first does
+then: what the tasks left untaken is told, what the runtime registered for the end runs,
+and `exit` is called with the program's status. The first stands where it is, or stands
+for good if it comes out later.
+
+- **It is a thread of its own**, started then, with 8 MiB of stack, or 256 KiB where so
+  much cannot be had. C runs the handlers of `exit` on the thread that calls it: they had
+  the first thread's stack, and a worker has 256 KiB; and a handler that waits for a task
+  needs a worker that is free, which with one worker is the one that `main` ended on.
+- **It starts only where a task is left and the first thread is not the one that `main`
+  ended on**: any other program ends as before.
+- **In an order given, a recording or a replay** no thread is added: the thread that has
+  the turn ends the program, at the same place each time. Those that take turns have the
+  8 MiB, as any may be the one.
+  A thread back from the host that waits for its turn has its task's place meanwhile, or
+  the end would take it for one between two tasks.
+- **It calls C's `exit`**, as the return of `main` does: a handler that calls
+  `process.exit` ends the program with its own status on either thread, where Rust's
+  `exit` aborts.
+- After a panic or a signal nothing changes: the end has its five seconds there.
+
+Refused: a look at `main`'s end in `tasks.checkpoint()`, as a task that computes without
+asking, or waits below C, would still keep the program; a signal that takes the first
+thread out of its task, as the task may be in the middle of anything of C's; and the end
+on the thread that `main` ended on, for the two reasons above.
+
+`a_program_ends_with_its_first_thread_in_a_task` and
+`a_program_ends_with_its_first_thread_back_from_the_host` hold it.

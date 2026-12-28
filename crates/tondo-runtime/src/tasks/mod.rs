@@ -1083,8 +1083,16 @@ pub fn run_main(code: unsafe extern "C" fn() -> i32) -> i32 {
             cancel_task(task);
         }
     }
+    ending::first_works();
     schedule(task);
     let status = work(true);
+    ending::first_ends();
+    after_main();
+    status
+}
+
+/// What the program owes once `main` ended, on the thread that ends it.
+pub(super) fn after_main() {
     tell_untaken();
     // After a panic, the other tasks' cleanups, which no other worker runs
     // when this is the only one: on one core, or with the turn, where one
@@ -1095,7 +1103,6 @@ pub fn run_main(code: unsafe extern "C" fn() -> i32) -> i32 {
     // A thread of C that waits for the program finishes its call, as the
     // end of the program waits for it.
     super::replay::over();
-    status
 }
 
 // ---------------------------------------------------------------------------
