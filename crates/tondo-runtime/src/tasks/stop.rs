@@ -456,13 +456,7 @@ pub(crate) fn goes_on_again(of: usize) {
 /// Waits as long as `exit` has before the tasks go on all the same. A test that holds
 /// the end holds this too.
 fn the_end_is_late() {
-    loop {
-        let held = super::stalls::looks_held();
-        std::thread::sleep(super::PANIC_GRACE);
-        if super::stalls::looks_held() == held {
-            return;
-        }
-    }
+    while !super::stalls::none_held(|| std::thread::sleep(super::PANIC_GRACE)) {}
 }
 
 /// This task asked for what is not to be had as the program leaves. It stands, out of

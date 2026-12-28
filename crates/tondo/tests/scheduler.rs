@@ -2673,6 +2673,42 @@ fn no_cleanup_goes_on_once_its_time_is_over() {
     });
 }
 
+/// A hold of the end holds its tasks from before the file it leaves is there, which
+/// a busy disk makes late: here a FIFO, which opens for whoever reads it.
+#[test]
+fn a_hold_whose_file_comes_late_holds_all_the_same() {
+    use std::io::{BufRead, Read};
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-hold-late");
+    ends_built(&dir);
+    let (notes, held) = (dir.join("notes"), dir.join("notes/socket"));
+    std::fs::create_dir(&notes).unwrap();
+    let name = std::ffi::CString::new(held.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let mut command = common::command(dir.join("ends"));
+    command.arg("panic").arg(&dir).env("TONDO_WORKERS", "4").env("TONDO_DIAGNOSTICS", "1").env("TONDO_DUMP", "off");
+    command.env("TONDO_RT_STALLS_HOLD", "socket 1").env("TONDO_RT_STALLS_NOTE", &notes);
+    command.env("TONDO_CHECK_SCHEDULER", "1");
+    command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    let mut run = command.spawn().unwrap();
+    // Said once the tasks stand.
+    let mut errors = std::io::BufReader::new(run.stderr.take().unwrap());
+    let mut told = String::new();
+    while !told.contains("ran out of time") {
+        assert!(errors.read_line(&mut told).unwrap() > 0, "it ended first: {told}");
+    }
+    // Time is what is under test: longer than the five seconds after which the tasks
+    // of an end that nobody holds go on.
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    assert!(run.try_wait().unwrap().is_none(), "it ended with nobody at its hold: {told}");
+    drop(std::fs::File::open(&held).unwrap());
+    std::fs::remove_file(&held).unwrap();
+    errors.read_to_string(&mut told).unwrap();
+    assert_eq!(common::ended(run, "ends").status.code(), Some(101), "{told}");
+    for how in ["waits", "computes", "prints"] {
+        assert!(!dir.join(how).exists(), "a cleanup that {how} went on: {told}");
+    }
+}
+
 /// A program that runs until it has read a line, with its dumps in `dir`, new, and
 /// taken by the command `takes`, and its end held at the tools' socket, once they
 /// heard of it.

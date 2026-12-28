@@ -347,8 +347,8 @@ static SEED: AtomicU64 = AtomicU64::new(0);
 /// every thread made over that point.
 static HOLD: std::sync::OnceLock<(Point, u64)> = std::sync::OnceLock::new();
 static HOLD_PASSES: AtomicU64 = AtomicU64::new(0);
-/// How many times the one that stands has looked for its file.
-static LOOKS_HELD: AtomicU64 = AtomicU64::new(0);
+/// How many times a hold has begun or ended: odd while one stands.
+static HOLDS: AtomicU64 = AtomicU64::new(0);
 /// How long a hold waits at most for its file to go: only the bound of a
 /// test that hangs.
 const HOLD_CAP: Duration = Duration::from_secs(60);
@@ -500,8 +500,15 @@ fn stop(point: Point) {
 /// only bounds a test that hangs. Under an order a seed gives the tasks
 /// (`TONDO_RT_SCHEDULE`) a task does not step aside, and no other runs
 /// meanwhile: no test holds a window under one.
+/// It holds from before the file is there, as a busy disk may take long to make it.
 #[cold]
 fn hold(point: Point) {
+    HOLDS.fetch_add(1, Ordering::SeqCst);
+    stands(point);
+    HOLDS.fetch_add(1, Ordering::SeqCst);
+}
+
+fn stands(point: Point) {
     let Some(dir) = notes() else { return };
     // None of it is the program's, for a recorded run.
     let _outside = crate::replay::Outside::enter();
@@ -515,7 +522,6 @@ fn hold(point: Point) {
     }
     let since = Instant::now();
     while file.exists() && since.elapsed() < HOLD_CAP {
-        LOOKS_HELD.fetch_add(1, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(1));
     }
     if aside {
@@ -523,9 +529,11 @@ fn hold(point: Point) {
     }
 }
 
-/// Moves while a test holds a point.
-pub(crate) fn looks_held() -> u64 {
-    LOOKS_HELD.load(Ordering::Relaxed)
+/// Whether no test held a point at any time of `meanwhile`.
+pub(crate) fn none_held(meanwhile: impl FnOnce()) -> bool {
+    let before = HOLDS.load(Ordering::SeqCst);
+    meanwhile();
+    before.is_multiple_of(2) && HOLDS.load(Ordering::SeqCst) == before
 }
 
 /// The stop a seed gives a thread at its `pass` over a point, as its
