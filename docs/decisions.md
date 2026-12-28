@@ -24069,16 +24069,26 @@ not made, takes the stream back to where the item began.
   stream shares it: the next call, the code after the loop, and another task.
 - **Only the task whose item it is takes it back or lets go of it.** Another whose read of
   the same stream is cut took nothing and changes nothing. One that takes bytes ends the
-  item for both, as before: two that take of one stream at once have none whole. A task
-  that waits for the stream already reads what went back once more comes.
+  item for both, as before: two that take of one stream at once have no item of several
+  reads whole. A task that waits for the stream already reads what went back once more
+  comes.
+- **What a read took stays until its task reads again, or keeps it.** Between the read of a
+  record's first line and the word that the record goes on, another task may look at the
+  stream for more, which let go of that line: a cut of the first then lost it with no word,
+  or ended the program, as the stream went back further than it had. The stream knows which
+  task took last, but for a line that was all there, where to ask costs as much as the rest:
+  that one stays for every other task, and for its own until its next read.
 - **A live build's reload takes nothing back**: it ends the wait of one read, which starts
   again and goes on with the item.
 - **An item of one read costs no call**: a record of one line is given as it was.
 - **A JSON reader goes on failing**, as it did where a wait was cut: the values that it was
   inside of are in the code that decodes them, which is gone. So it does too where a cancel
   stops the task between two pieces of a value; also where that task is not the one that
-  reads the value, as to tell them apart would cost each event. After an event that the
-  program asked for itself, the next one goes on.
+  reads the value, as to tell them apart would cost each event. A cancel seen in a wait of
+  a decoder of the program's own is not told to the reader yet. After an event that the
+  program asked for itself with `json.Reader.next`, the next one goes on; not so between two
+  elements that it decodes one by one from a `serialization.Source`, where the reader does
+  not tell an element's first event from its middle, and says that it cannot go on.
 - **`take` and `skip` count what came.** They counted before they asked. `zip` still drops
   the first iterator's value where the wait for the second's is cut: to keep it took some 40
   instructions more for each pair, over arrays too, three times a loop that only adds.
@@ -24086,6 +24096,10 @@ not made, takes the stream back to where the item began.
   copies of its reader. After a `break`, the next record was taken for the header.
   Empty lines count before the record begins, or what is wrong with it was told of a line
   too early for each.
+- **Tasks that share a CSV reader have each record of one line whole**, as a line is one
+  read, and the count of the lines loses none. Where records come to several at once, the
+  line that an error names may be that of another's record. Two that both find no header
+  read each take one: a pool over `csv.records` reads its first record before it shares it.
 
 Refused: to have a deadline wait for the end of an item. It would mend only what is there
 to be read, and most deadlines that fall in an item fall in a wait for the rest of it. And a

@@ -6911,6 +6911,68 @@ test orders {
     }
 }
 
+/// Two tasks wait for a record of one stream, its first line comes, and both are
+/// cancelled: in every order the record is there whole for who reads next, also where
+/// the other looked at the stream between the read of that line and its being kept.
+/// And tasks that share a stream of records of one line have each whole, with the
+/// line of what is wrong a real one, and no word of a lost write in the library.
+#[test]
+fn a_record_that_two_tasks_wait_for_is_left_whole() {
+    let tests = "import std.csv
+import std.io
+
+fn waits(rows: csv.Rows) {
+    var mine = rows
+    _ = mine.next()
+}
+
+test twoWaitAndBothAreCut {
+    let (out, input) = io.pipe()
+    let rows = csv.rows(input)
+    let one = spawn waits(rows)
+    let two = spawn waits(rows)
+    out.write(\"1,\\\"a\\n\")?
+    out.flush()?
+    one.cancel()
+    two.cancel()
+    out.write(\"b\\\"\\n2,c\\n\")?
+    out.close()?
+    var last = rows
+    assert(\"{last.next()}\" == \"some(ok([1, a\\nb]))\")
+}
+
+fn work(records: csv.Records): (Int, String) {
+    var mine = records
+    var whole = 0
+    var said = \"\"
+    for {
+        match mine.next() {
+            some(ok(_)) => whole += 1
+            some(err(error)) => said = \"{error}\"
+            none => return (whole, said)
+        }
+    }
+}
+
+test aPoolOverRecords {
+    var records = csv.records(io.reader(\"a,b\\n1,2\\n3,4\\n5\\n\"))
+    assert(records.next().isSome())
+    let one = spawn work(records)
+    let two = spawn work(records)
+    let (here, first) = one.wait()
+    let (there, second) = two.wait()
+    assert(here + there == 1)
+    let said = \"{first}{second}\"
+    assert(said.endsWith(\": 1 fields where the header has 2\"))
+    assert(said.startsWith(\"line 3\") or said.startsWith(\"line 4\"))
+}
+";
+    let dir = project("two-tasks-one-record", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "100", "--seed", "1"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(!format!("{stdout}{stderr}").contains("csv.to"), "{stdout}{stderr}");
+}
+
 /// A task that asks with `tasks.checkpoint()` may go on past it while
 /// another could run, as the runtime lets it until an interval passes, and
 /// no order takes it more than a thousand steps in a row while another can

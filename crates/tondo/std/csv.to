@@ -75,15 +75,20 @@ impl Display for CsvError {
 pub type Rows = {
     priv input: __io.Reader
     priv separator: Char
-    // The lines of the records given so far, or -1 once an error or the end came. A
+    // The lines of the records given so far, or `Ended` once an error or the end came. A
     // `for` goes over a copy, which shares them, as it does the stream.
     priv lines: __sync.Atomic[Int]
+    // The last line of the record that this copy gave.
+    priv line: Int
 }
+
+// So far below zero that the lines another task counts after it leave it there.
+const Ended: Int = -(1 << 62)
 
 /// The records of the stream, each as its fields, read as they are asked
 /// for.
 pub fn rows(input: __io.Reader, separator: Char = ','): Rows {
-    Rows { input, separator, lines: __sync.Atomic(0) }
+    Rows { input, separator, lines: __sync.Atomic(0), line: 0 }
 }
 
 impl Iterator[Array[String] ! CsvError] for Rows {
@@ -105,7 +110,7 @@ impl Iterator[Array[String] ! CsvError] for Rows {
                 some(text) => text
                 none if started => return self.stop(CsvError.Unterminated(first))
                 none => {
-                    self.lines.store(-1)
+                    self.end()
                     return none
                 }
             }
@@ -113,9 +118,8 @@ impl Iterator[Array[String] ! CsvError] for Rows {
             // A byte order mark, as spreadsheets write it.
             let text = if line == 1 { read.removePrefix("\u{FEFF}") } else { read }
             if not started and text.isEmpty() {
-                // tondo: allow W1016: two tasks that read one stream at once have no record whole
-                self.lines.store(line)
-                first += 1
+                line = self.counts(1, line)
+                first = line + 1
                 continue
             }
             record = if started { "{record}\n{text}" } else { text }
@@ -130,8 +134,7 @@ impl Iterator[Array[String] ! CsvError] for Rows {
                 return self.stop(CsvError.Malformed(first + before.count("\n"), column))
             }
             if problem == -1 {
-                // tondo: allow W1016: two tasks that read one stream at once have no record whole
-                self.lines.store(line)
+                self.line = self.counts(line - first + 1, line)
                 if line > first {
                     codecNative.given(self.input)
                 }
@@ -142,8 +145,26 @@ impl Iterator[Array[String] ! CsvError] for Rows {
     }
 }
 
+// Counts `more` lines, and gives the last one's number: `line`, as it was read, where
+// another task came to the end meanwhile.
+fn Rows.counts(self, more: Int, line: Int): Int {
+    let counted = self.lines.add(more)
+    if counted > 0 { counted } else { line }
+}
+
+// Has every copy give nothing more, with no line that another counts meanwhile lost.
+fn Rows.end(self) {
+    for {
+        let lines = self.lines.load()
+        if lines < 0 {
+            return
+        }
+        _ = self.lines.compareExchange(lines, Ended)
+    }
+}
+
 fn Rows.stop(mut self, error: CsvError): (Array[String] ! CsvError)? {
-    self.lines.store(-1)
+    self.end()
     codecNative.given(self.input)
     err(error)
 }
@@ -195,9 +216,8 @@ impl Iterator[Map[String, String] ! CsvError] for Records {
             err(error) => return err(error)
         }
         if fields.length() != names.length() {
-            let line = self.source.lines.load()
-            self.source.lines.store(-1)
-            return err(CsvError.FieldCount(line, names.length(), fields.length()))
+            self.source.end()
+            return err(CsvError.FieldCount(self.source.line, names.length(), fields.length()))
         }
         var record: Map[String, String] = [:]
         for (index, name) in names.enumerate() {

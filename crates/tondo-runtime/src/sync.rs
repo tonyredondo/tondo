@@ -1249,6 +1249,20 @@ pub unsafe extern "C" fn tondo_rt_atomic_add(
     delta: u64,
     location: *const Str,
 ) -> u64 {
+    // An `Int`, which most are, in a third of the instructions of the way for every width.
+    if width == 8 && signed != 0 && !super::race::on() {
+        let cell = unsafe { &*((*object).value as *const std::sync::atomic::AtomicI64) };
+        let next = |seen: i64| seen.checked_add(delta as i64);
+        if let Ok(seen) = cell.fetch_update(Ordering::SeqCst, Ordering::SeqCst, next) {
+            return seen.wrapping_add(delta as i64) as u64;
+        }
+    }
+    unsafe { added_apart(object, width, signed, delta, location) }
+}
+
+/// `tondo_rt_atomic_add` of any width, while exploring orders, and where it does not fit.
+#[inline(never)]
+unsafe fn added_apart(object: *mut SyncObject, width: u8, signed: u8, delta: u64, location: *const Str) -> u64 {
     if super::race::on() {
         super::tasks::uses(object as usize);
         super::race::wrote(object as usize, true);
