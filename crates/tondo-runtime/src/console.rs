@@ -660,9 +660,14 @@ pub(crate) fn tell_if_read(text: &[u8]) {
 }
 
 /// `tell_if_read`, for a thread that the end of the program waits for, or that
-/// ends it: a reader that is there and takes nothing has only so long.
+/// ends it: a reader that is there and takes nothing has only so long. With no
+/// thread to be had for that it is written here, where it has not to wait.
 pub(crate) fn tell_in_time(text: String) {
-    super::tasks::while_it_goes(|| 0, move || tell_if_read(text.as_bytes()));
+    let says = text.clone();
+    let told = super::tasks::while_it_goes(|| 0, move || tell_if_read(says.as_bytes()));
+    if !told && polled(libc::STDERR_FILENO) == libc::POLLOUT {
+        tell_at_crash(text.as_bytes());
+    }
 }
 
 /// What `poll` says of writing to `fd`: 0 where a write would wait for a reader.
@@ -1252,6 +1257,32 @@ mod tests {
         put(&own);
         assert!(read[held..] == text);
         assert_eq!(writes() - before, 5);
+    }
+
+    /// With no thread to be had, what is told in time is written where there is
+    /// room for it, and is no wait where there is none.
+    #[test]
+    fn what_is_told_in_time_needs_no_thread() {
+        const PATH: &str = "console::tests::what_is_told_in_time_needs_no_thread";
+        if !alone_in_process(PATH, |ended, out, errors| assert!(ended.success(), "{out}{errors}")) {
+            return;
+        }
+        let own = unsafe { OwnedFd::from_raw_fd(libc::dup(2)) };
+        let put = |file: &OwnedFd| assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), 2) }, 2);
+        let (_, mut reader, writer) = outputs().remove(0);
+        put(&writer);
+        crate::tasks::THREADS_REFUSED.store(true, Ordering::SeqCst);
+        tell_in_time("told\n".into());
+        let told = there(&mut reader);
+        let waits = |flags: i32| unsafe { libc::fcntl(2, libc::F_SETFL, flags) };
+        waits(libc::O_NONBLOCK);
+        while unsafe { libc::write(2, [b'x'; PART].as_ptr().cast(), PART) } > 0 {}
+        waits(0);
+        tell_in_time("not told\n".into());
+        let after = there(&mut reader);
+        put(&own);
+        assert_eq!(told, b"told\n");
+        assert!(after.iter().all(|&byte| byte == b'x'));
     }
 
     /// The errors wait for the output where the two meet now, whatever they

@@ -468,6 +468,10 @@ pub(crate) fn ends_if_held(status: i32) {
 /// Says on stderr who was `left`, if somebody reads it, and leaves the dump that
 /// says it too.
 pub(super) fn tells(left: String) {
+    // Its reader may leave while a write waits for it, and this end keeps its
+    // status. For the whole process, as macOS sends the signal to it, whichever
+    // thread writes.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     crate::console::tell_in_time(format!("{left}\n"));
     crate::diagnostics::dump_of_cleanups(left);
 }

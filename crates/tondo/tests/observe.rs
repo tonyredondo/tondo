@@ -3932,6 +3932,7 @@ fn left_in(name: &str) -> PathBuf {
 /// A program ends though its errors go to a pipe that is full and that nobody
 /// reads: who was left, where the dump is, that one is cut, and a dump that goes
 /// there itself, as `TONDO_DUMP=stderr` asks, wait for that reader only so long.
+/// One that leaves as they wait does not change how the program ends.
 #[test]
 fn a_program_ends_though_nobody_takes_what_its_end_says() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -3966,6 +3967,15 @@ fn a_program_ends_though_nobody_takes_what_its_end_says() {
             common::until("the dump that `kill -QUIT` asked for", || dumped("-quit-1."));
         }
         signals(libc::SIGTERM);
+        let mut reader = Some(reader);
+        if name == "leaves" {
+            // In place, and no more the `.left-…` it is written as.
+            common::until("the dump of the cleanups", || dumped("/left-"));
+            // Time is what is under test: where it is goes to the pipe next, and waits
+            // there for a second, in which its reader leaves.
+            std::thread::sleep(Duration::from_millis(100));
+            reader = None;
+        }
         let ended = common::ended(child, "a program whose errors nobody takes");
         assert_eq!(ended.status.code(), Some(128 + libc::SIGTERM), "{name}: {:?}", ended.status);
         assert_eq!(dumped("-cleanups.").is_some(), !to_log && !quits, "{name}");
@@ -3973,6 +3983,7 @@ fn a_program_ends_though_nobody_takes_what_its_end_says() {
     };
     std::thread::scope(|scope| {
         scope.spawn(|| ends("file", "computes", false, false));
+        scope.spawn(|| ends("leaves", "computes", false, false));
         scope.spawn(|| ends("log", "computes", true, false));
         scope.spawn(|| ends("quit", "in time", false, true));
     });

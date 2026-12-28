@@ -15596,7 +15596,11 @@ not ended, and where one was. The exit status does not change.
   ended, so its count of processes may have none of them.
 - Nobody may take what stderr is given. The end waits one second at most for the
   line, for where the dump is and for the notice of a dump cut, each written on a
-  thread of its own; a dump that goes to stderr itself has the 10 s.
+  thread of its own; a dump that goes to stderr itself has the 10 s. With no
+  thread to be had they are written where stderr has room. A reader that leaves
+  while they wait does not end the program: from the line on, this end ignores
+  `SIGPIPE`, in the whole process, as macOS sends it there and not to the thread
+  that writes.
 - With `TONDO_DUMP` a dump of that moment is left too, with the line as its
   message: a panic's own was written before any cleanup, and a signal leaves none.
   By default there is none, in the cache: each Ctrl-C of a program with a stuck
