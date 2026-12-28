@@ -464,3 +464,50 @@ fn budget(size: usize) {
         over("memory");
     }
 }
+
+/// The allocator of the runtime's own tests, which counts what one thread asks of it.
+#[cfg(all(test, not(tondo_staticlib)))]
+pub(crate) mod asked {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Asked;
+
+    #[global_allocator]
+    static ALLOCATOR: Asked = Asked;
+    /// The thread (`this_thread`), and how many blocks it took, moved or gave back.
+    static THREAD: AtomicUsize = AtomicUsize::new(0);
+    static TIMES: AtomicUsize = AtomicUsize::new(0);
+
+    fn asks() {
+        let thread = THREAD.load(Ordering::Relaxed);
+        if thread != 0 && thread == crate::tasks::this_thread() {
+            TIMES.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    unsafe impl GlobalAlloc for Asked {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            asks();
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            asks();
+            unsafe { System.realloc(block, layout, size) }
+        }
+        unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+            asks();
+            unsafe { System.dealloc(block, layout) }
+        }
+    }
+
+    /// How many times this thread asked for memory, or gave some back, as `work` ran:
+    /// of one thread at a time.
+    pub(crate) fn by(work: impl FnOnce()) -> usize {
+        TIMES.store(0, Ordering::Relaxed);
+        THREAD.store(crate::tasks::this_thread(), Ordering::SeqCst);
+        work();
+        THREAD.store(0, Ordering::SeqCst);
+        TIMES.load(Ordering::Relaxed)
+    }
+}

@@ -193,6 +193,7 @@ fn work_from(main: bool, until: Option<&Until>, started: Started, seeks: Option<
             begins_to_look();
         }
         next.runner.store(running_here() as *const Runner as *mut Runner, Ordering::Release);
+        next.in_c.store(in_c() as *const InC as *mut InC, Ordering::Release);
         next.alive.store(true, Ordering::Release);
     }
     let status = work_loop(main, until, seeks);

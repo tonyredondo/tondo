@@ -108,6 +108,11 @@ pub(super) fn wait_pinned(task: *mut Task) {
         }
     };
     let native = unsafe { (*task).native };
+    // In a call from outside of any that Tondo code made, nobody told the monitor yet,
+    // which finds another worker for what this waits for.
+    if !native {
+        super::foreign::watch_busy();
+    }
     // A call of a thread of C runs on that thread until it first waits
     // (`tondo_rt_callback`), on the thread's own stack or on one of its own.
     let calling = kept().calling.load(Ordering::Relaxed);

@@ -559,7 +559,7 @@ struct Worker {
     stacks: Cell<*mut Vec<Stack>>,
     /// Its state for stopping the world, once it ran Tondo code.
     runner: Cell<Option<&'static Runner>>,
-    /// Its calls of C, once it made one.
+    /// Its calls of C, made with `runner`.
     in_c: Cell<*const InC>,
     /// The task it ran gave it away at a checkpoint (11.15), to run again
     /// behind the tasks that wait.

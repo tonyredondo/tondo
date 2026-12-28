@@ -147,6 +147,7 @@ pub(super) fn running_here() -> &'static Runner {
 #[cold]
 #[inline(never)]
 fn first_running_here() -> &'static Runner {
+    super::foreign::in_c();
     let spare = SPARE_RUNNERS.lock().unwrap_or_else(|e| e.into_inner()).pop();
     let runner: &'static Runner = spare.unwrap_or_else(|| {
         Box::leak(Box::new(Runner {
@@ -207,14 +208,15 @@ fn ends_here() -> bool {
 pub(super) fn enters(runner: &'static Runner) {
     runner.running.store(Runner::IN, Ordering::SeqCst);
     if STOPPING.load(Ordering::SeqCst) {
-        enters_once_resumed(runner);
+        enters_once_resumed(runner, true);
     }
 }
 
-/// Apart, so that a function that C calls saves no registers for it.
+/// Apart, so that a function that C calls saves no registers for it. One that may not
+/// take a lock, unless it `waits`, asks at a pace instead.
 #[cold]
 #[inline(never)]
-fn enters_once_resumed(runner: &Runner) {
+fn enters_once_resumed(runner: &Runner, waits: bool) {
     if !stands() {
         return;
     }
@@ -227,13 +229,19 @@ fn enters_once_resumed(runner: &Runner) {
         }
         runner.stands_at(crate::trace::frame_pointer());
         runner.running.store(Runner::OUT, Ordering::SeqCst);
-        let mut resumed = RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut resumed = waits.then(|| RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
         while stands() {
             if over() && !ends_here() {
                 // What it runs for a tool never ends.
                 crate::diagnostics::none_comes();
             }
-            resumed = RESUMED.wait(resumed).unwrap_or_else(|e| e.into_inner());
+            resumed = match resumed {
+                Some(resumed) => Some(RESUMED.wait(resumed).unwrap_or_else(|e| e.into_inner())),
+                None => {
+                    std::thread::sleep(ASKS_AGAIN);
+                    None
+                }
+            };
         }
         drop(resumed);
         super::stalls::here(super::stalls::Point::Gate);
@@ -260,13 +268,30 @@ pub(super) struct Before {
     pub(super) frame: usize,
 }
 
+/// How often a thread that may take no lock asks whether the world goes on.
+const ASKS_AGAIN: Duration = Duration::from_millis(1);
+
 /// `enter_tondo` there: the pause ends, or whoever stops the world would take for
-/// standing what runs, until `back_to`.
+/// standing what runs, until `back_to`. A signal's handler may have come as this thread
+/// holds any lock. So it takes none, and stands only for a stop that found the thread
+/// standing: any other waits for it, as for whoever holds one.
 pub(super) fn enters_from_outside(runner: &'static Runner) -> Before {
     // Only this thread writes them.
     let running = runner.running.load(Ordering::SeqCst);
     let (task, frame) = (runner.task.load(Ordering::SeqCst), runner.frame.load(Ordering::SeqCst));
-    enters(runner);
+    runner.running.store(Runner::IN, Ordering::SeqCst);
+    match running {
+        Runner::IN => {}
+        Runner::SHORT => {
+            while FINDS_SHORT.load(Ordering::SeqCst) {
+                runner.running.store(Runner::SHORT, Ordering::SeqCst);
+                std::thread::sleep(ASKS_AGAIN);
+                runner.running.store(Runner::IN, Ordering::SeqCst);
+            }
+        }
+        _ if STOPPING.load(Ordering::SeqCst) => enters_once_resumed(runner, false),
+        _ => {}
+    }
     if runner.inside() {
         runner.task.store(std::ptr::null_mut(), Ordering::SeqCst);
     }

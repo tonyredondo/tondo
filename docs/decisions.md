@@ -24285,6 +24285,16 @@ returns, the thread is again as it was, in the pause that it was in. The thread 
 ends the program goes on past the stop for good, and stands, as any other does, for a
 collection or a dump.
 
+A signal finds its thread anywhere, as where it allocates or holds a lock. So on a
+thread that runs a task the runtime allocates nothing and takes no lock for such a
+call, unless the run is recorded or in an order that a seed gives, or the call comes
+inside of another such. A thread that runs none needs a task, which takes both. What it
+keeps of a
+thread's calls of C is made before the thread runs Tondo code, and not at the first
+call. A worker that stood in meanwhile goes at the monitor's next look, which the
+thread does not wait for. And a thread that was in Tondo code does not stand there for
+who stops the world, who waits for it as for any that runs.
+
 A handler that waits for what no task can give is a deadlock, which another thread may
 find now: it tells of it, runs what the runtime registered for the end, and ends the
 process with a panic's status, as the `exit` that was called first never goes on. The

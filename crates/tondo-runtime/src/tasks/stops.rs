@@ -44,6 +44,20 @@ impl Blocks {
         self.0.push(block);
     }
 
+    /// The same with a function that C called inside of them all, in `room`: no
+    /// allocation while they fit there.
+    pub(super) fn with_c(&self, mut room: Vec<Block>) -> Blocks {
+        room.extend_from_slice(&self.0);
+        room.push(Block::C);
+        Blocks(room)
+    }
+
+    /// The room of `with_c`, for the next.
+    pub(super) fn into_room(mut self) -> Vec<Block> {
+        self.0.clear();
+        self.0
+    }
+
     /// The innermost of its kind ends, which may leave one inside it: the panic
     /// that a `recover` stops waits in `paused` as the `recover` goes.
     #[inline]

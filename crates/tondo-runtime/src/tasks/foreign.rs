@@ -39,16 +39,31 @@ impl InC {
     /// and where in it, and when it started: there once such a call was made. A
     /// signal's handler may ask it.
     fn made(&self, at: usize) -> Option<(usize, usize, u64)> {
-        let (frame, from, started) = match self.frames.get(at) {
-            Some(frame) => (frame, &self.returns[at], &self.started[at]),
-            None => {
-                let (list, place) = InC::list(at)?;
-                let (frame, from, started) = self.more.get(list)?.get()?.get(place)?;
-                (frame, from, started)
-            }
-        };
+        let (frame, from, started) = self.kept(at)?;
         let relaxed = Ordering::Relaxed;
         Some((frame.load(relaxed), from.load(relaxed), started.load(relaxed)))
+    }
+
+    /// What keeps the call `at` deep, unless it is past the first ones and no call
+    /// went so deep yet.
+    fn kept(&self, at: usize) -> Option<(&AtomicUsize, &AtomicUsize, &AtomicU64)> {
+        if let Some(frame) = self.frames.get(at) {
+            return Some((frame, &self.returns[at], &self.started[at]));
+        }
+        let (list, place) = InC::list(at)?;
+        let (frame, from, started) = self.more.get(list)?.get()?.get(place)?;
+        Some((frame, from, started))
+    }
+
+    /// Keeps `call` as the one `at` deep, where that has its room, and gives what was
+    /// there: a signal may come as this thread writes it.
+    fn replaces(&self, at: usize, call: Option<(usize, usize, u64)>) -> Option<(usize, usize, u64)> {
+        let (before, (frame, from, started)) = (self.made(at)?, self.kept(at)?);
+        let call = call?;
+        frame.store(call.0, Ordering::Relaxed);
+        from.store(call.1, Ordering::Relaxed);
+        started.store(call.2, Ordering::Relaxed);
+        Some(before)
     }
 
     /// Keeps where the call `at` deep is made, and when it started.
@@ -109,7 +124,7 @@ impl InC {
     }
 }
 
-/// Every worker that has called C, which the monitor watches.
+/// Every thread that runs Tondo code, which the monitor watches in its calls of C.
 pub(super) static CALLERS: Mutex<Vec<&'static InC>> = Mutex::new(Vec::new());
 /// Those of threads that ended, for the next: a list of them taken before
 /// may still read one.
@@ -133,14 +148,17 @@ pub(crate) static EXPORTS: AtomicBool = AtomicBool::new(false);
 pub(super) fn known_to_c() -> bool {
     EXPORTS.load(Ordering::Relaxed)
         || ENDED_C_CALLS.load(Ordering::SeqCst) > 0
-        || !CALLERS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        || CALLERS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|state| state.calls.load(Ordering::SeqCst) > 0)
 }
 
-/// This worker's calls of C, if it made any.
+/// This thread's calls of C, once it ran Tondo code.
 pub(super) fn in_c_here() -> *const InC {
     worker(|w| w.in_c.get())
 }
 
+/// The same, made with its `Runner`, before it runs any: the handler of a signal that
+/// calls the program may come at any moment of it, also as it allocates or holds a
+/// lock (`called_from_outside`).
 pub(super) fn in_c() -> &'static InC {
     let here = in_c_here();
     if !here.is_null() {
@@ -151,23 +169,22 @@ pub(super) fn in_c() -> &'static InC {
     new.native.store(unsafe { current().as_ref() }.is_some_and(|task| task.native), Ordering::SeqCst);
     CALLERS.lock().unwrap_or_else(|e| e.into_inner()).push(new);
     worker(|w| w.in_c.set(new));
-    if let Some(next) = own_next() {
-        next.in_c.store(new as *const InC as *mut InC, Ordering::Release);
-    }
     kept().in_c.set(new);
     new
 }
 
-/// As a thread that called C ends: its calls leave the list and its count,
-/// and serve the next thread that calls C.
+/// As a thread that ran Tondo code ends: its calls leave the list and its count,
+/// and serve the next such thread.
 pub(super) fn in_c_ended(kept: &Kept) {
     let Some(state) = (unsafe { kept.in_c.replace(std::ptr::null()).as_ref() }) else { return };
     CALLERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|&other| !std::ptr::eq(other, state));
     // `calls` counts entries and exits, all made.
     ENDED_C_CALLS.fetch_add(state.calls.swap(0, Ordering::SeqCst) / 2, Ordering::SeqCst);
+    // C may end its thread inside a call of its own, whose stand-in stays for it.
+    if state.depth.swap(0, Ordering::SeqCst) == 0 {
+        out_of_c(state);
+    }
     state.replaced.store(false, Ordering::SeqCst);
-    // C may end its thread inside a call of its own.
-    state.depth.store(0, Ordering::SeqCst);
     SPARE_CALLERS.lock().unwrap_or_else(|e| e.into_inner()).push(state);
 }
 
@@ -295,11 +312,16 @@ pub extern "C" fn tondo_rt_foreign_leave() {
 fn out_of_c(state: &InC) {
     if state.replaced.load(Ordering::SeqCst) {
         super::stalls::here(super::stalls::Point::Leave);
-        let mut queue = queue();
-        if state.replaced.swap(false, Ordering::SeqCst) {
-            queue.surplus += 1;
-            wake_for_retirement(&mut queue);
-        }
+        gives_back(state);
+    }
+}
+
+/// The worker that stood in for one that is out of C goes, once, whoever says so.
+fn gives_back(state: &InC) {
+    let mut queue = queue();
+    if state.replaced.swap(false, Ordering::SeqCst) {
+        queue.surplus += 1;
+        wake_for_retirement(&mut queue);
     }
 }
 
@@ -423,6 +445,10 @@ pub(super) fn monitor() {
             let calls = state.calls.load(Ordering::SeqCst);
             if state.depth.load(Ordering::SeqCst) == 0 || state.native.load(Ordering::SeqCst) {
                 last.remove(&key);
+                // A call from outside takes no lock as it returns, and leaves this here.
+                if state.replaced.load(Ordering::SeqCst) {
+                    gives_back(state);
+                }
                 continue;
             }
             busy = true;
@@ -459,9 +485,11 @@ pub(super) fn monitor() {
         if !busy && !told && watched != Watched::Looking {
             MONITOR_ASLEEP.store(true, Ordering::SeqCst);
             let callers = CALLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let quiet = callers
-                .iter()
-                .all(|state| state.depth.load(Ordering::SeqCst) == 0 || state.native.load(Ordering::SeqCst));
+            let rests = |state: &InC| {
+                !state.replaced.load(Ordering::SeqCst) && state.depth.load(Ordering::SeqCst) == 0
+                    || state.native.load(Ordering::SeqCst)
+            };
+            let quiet = callers.iter().all(|state| rests(state));
             if quiet && !stopping() && !tell_of_output() && watch_held(&mut held) != Watched::Looking {
                 waits(None);
             }
@@ -892,6 +920,12 @@ pub unsafe extern "C" fn tondo_rt_callback(
 /// pause. It is a call of C for as long as it lasts, made where the pause was: the
 /// task stays on its thread, as C's frames are on its stack, and another worker
 /// runs what it waits for.
+///
+/// A signal comes at any moment of its thread, which may be allocating, or hold any of
+/// the runtime's locks. So this allocates nothing and takes no lock, but where one
+/// thread at a time runs the program: what it needs was made with the thread, and it
+/// tells the monitor only as it waits (`wait_pinned`). One inside of another may
+/// allocate, as the first has the thread's `room`.
 #[cold]
 #[inline(never)]
 unsafe fn called_from_outside(runner: &'static Runner, inner: crate::compiled::Run, frame: *mut u8) {
@@ -909,19 +943,21 @@ unsafe fn called_from_outside(runner: &'static Runner, inner: crate::compiled::R
         0 => (0, 0),
         fp => unsafe { (*(fp as *const usize), *((fp + 8) as *const usize)) },
     };
-    state.begins(state.depth.load(Ordering::Relaxed), (caller, address), || 0);
+    let depth = state.depth.load(Ordering::Relaxed);
+    let written = state.replaces(depth, Some((caller, address, 0)));
     state.depth.fetch_add(1, Ordering::SeqCst);
-    watch_busy();
+    // The task's own blocks may be as one is put among them.
+    let task = current();
     unsafe {
-        let task = &mut *current();
-        task.blocks.enter(Block::C);
+        let inside = (*task).blocks.with_c(kept().room.take());
+        let around = std::mem::replace(&mut (*task).blocks, inside);
         inner.call(frame);
-        task.blocks.leave(Block::C);
+        kept().room.set(std::mem::replace(&mut (*task).blocks, around).into_room());
     }
     state.calls.fetch_add(1, Ordering::SeqCst);
-    if state.depth.fetch_sub(1, Ordering::SeqCst) == 1 {
-        out_of_c(state);
-    }
+    // One that stood in for it goes at the monitor's next look.
+    state.depth.fetch_sub(1, Ordering::SeqCst);
+    state.replaces(depth, written);
     super::stop::back_to(runner, before);
     if comes {
         super::turn::goes_away();
@@ -950,13 +986,13 @@ unsafe fn run_here(inner: crate::compiled::Run, frame: *mut u8, kept: &Kept) {
     }
     // Counted on this thread, as the others' calls are on theirs.
     kept.calling.store(true, Ordering::Release);
+    if kept.runner.get().is_none() {
+        running_here().native.store(true, Ordering::SeqCst);
+        in_c().native.store(true, Ordering::SeqCst);
+    }
     worker(|w| w.current.set(task));
     let traced = tools::running(task);
-    let first = kept.runner.get().is_none();
     enter_tondo();
-    if first && let Some(runner) = kept.runner.get() {
-        runner.native.store(true, Ordering::SeqCst);
-    }
     unsafe { inner.call(frame) };
     leave_contexts(unsafe { &mut *task });
     // Before it leaves Tondo code, as any task that ends: what the tools keep
@@ -1036,6 +1072,125 @@ mod tests {
         if crate::passes_alone(path, None) {
             assert_eq!(run_main(called_back_from_outside), 0);
         }
+    }
+
+    unsafe extern "C" fn does_nothing(_: *mut u8) {}
+
+    extern "C" fn calls_the_program(_: libc::c_int) {
+        unsafe { tondo_rt_callback(crate::compiled::Run::new(does_nothing), std::ptr::null_mut(), None) };
+    }
+
+    /// The tasks that run at once, each on a worker of its own, and those of them that
+    /// had their signals: one after another.
+    static HERE_NOW: AtomicUsize = AtomicUsize::new(0);
+    static SIGNALLED: AtomicUsize = AtomicUsize::new(0);
+    /// What each thread asked of the allocator in its first signal and in the next.
+    static ASKED: [[AtomicUsize; 2]; 3] = [const { [const { AtomicUsize::new(0) }; 2] }; 3];
+
+    fn awaits(what: &str, comes: impl Fn() -> bool) {
+        let since = Instant::now();
+        while !comes() {
+            assert!(since.elapsed() < Duration::from_secs(60), "{what} never came");
+            std::thread::yield_now();
+        }
+    }
+
+    fn spawns(body: unsafe extern "C" fn(*mut u8)) -> *mut u8 {
+        let body = crate::tondo_rt_fn_new(body as *const u8, 0, None, None);
+        unsafe { tondo_rt_spawn(body.cast(), 0, 0, 8, None, None, -1, None) }.cast()
+    }
+
+    fn joins(join: *mut u8) {
+        unsafe {
+            tondo_rt_join_wait(join.cast(), std::ptr::null_mut());
+            tondo_rt_join_release(join.cast());
+        }
+    }
+
+    unsafe extern "C" fn has_its_signals(_: *mut u8) {
+        let turn = HERE_NOW.fetch_add(1, Ordering::SeqCst);
+        awaits("a task on each worker", || HERE_NOW.load(Ordering::SeqCst) == ASKED.len());
+        awaits("its turn", || SIGNALLED.load(Ordering::SeqCst) == turn);
+        // To this thread, which has it before the call returns.
+        let signal = || assert_eq!(unsafe { libc::raise(libc::SIGUSR1) }, 0);
+        for asked in &ASKED[turn] {
+            asked.store(crate::meta::asked::by(signal), Ordering::SeqCst);
+        }
+        if ASKED[turn].iter().all(|asked| asked.load(Ordering::SeqCst) == 0) {
+            // As it stops whoever holds each of these, for which it would wait.
+            MONITOR.while_held(|| {
+                let _queue = queue();
+                let _callers = CALLERS.lock().unwrap_or_else(|e| e.into_inner());
+                let _spare = SPARE_CALLERS.lock().unwrap_or_else(|e| e.into_inner());
+                signal();
+            });
+        }
+        SIGNALLED.fetch_add(1, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn signals_every_worker() -> i32 {
+        start_workers();
+        let others = [(); 2].map(|()| spawns(has_its_signals));
+        unsafe { has_its_signals(std::ptr::null_mut()) };
+        others.into_iter().for_each(joins);
+        let asked = ASKED.each_ref().map(|asked| asked.each_ref().map(|asked| asked.load(Ordering::SeqCst)));
+        eprintln!("asked of the allocator by each thread, in its first signal and the next: {asked:?}");
+        i32::from(asked != [[0; 2]; 3])
+    }
+
+    /// The handler of a signal may call the program wherever its thread is, as where that
+    /// allocates or holds a lock of the runtime's. On a thread that never called C the
+    /// first such call made what the runtime keeps of a thread's calls of C, and freed
+    /// memory was given twice.
+    #[test]
+    fn a_signal_on_a_thread_that_never_called_c_allocates_nothing_and_takes_no_lock() {
+        let path =
+            "tasks::foreign::tests::a_signal_on_a_thread_that_never_called_c_allocates_nothing_and_takes_no_lock";
+        if !crate::passes_alone(path, None) {
+            return;
+        }
+        // Read once, by the first that asks for it, which is below.
+        unsafe { std::env::set_var("TONDO_WORKERS", "3") };
+        let mut handler: libc::sigaction = unsafe { std::mem::zeroed() };
+        handler.sa_sigaction = calls_the_program as extern "C" fn(libc::c_int) as usize;
+        assert_eq!(unsafe { libc::sigaction(libc::SIGUSR1, &handler, std::ptr::null_mut()) }, 0);
+        assert_eq!(run_main(signals_every_worker), 0);
+    }
+
+    static RAN: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn runs(_: *mut u8) {
+        RAN.store(true, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn computes_until_it_ran(_: *mut u8) {
+        awaits("another worker for the task that waits", || RAN.load(Ordering::SeqCst));
+    }
+
+    unsafe extern "C" fn computes_in_a_call_from_outside() -> i32 {
+        let other = spawns(runs);
+        unsafe {
+            tondo_rt_callback(crate::compiled::Run::new(computes_until_it_ran), std::ptr::null_mut(), None);
+        }
+        assert!(in_c().replaced.load(Ordering::SeqCst) || queue().surplus > 0 || queue().workers == 1);
+        awaits("the end of the worker that stood in", || {
+            let queue = queue();
+            queue.workers == 1 && queue.surplus == 0 && standing_in() == 0
+        });
+        joins(other);
+        0
+    }
+
+    /// A function called from outside that keeps its worker has another in its place, as
+    /// a call of C has. It returns with no lock taken, and the monitor has that one go.
+    #[test]
+    fn who_stands_in_for_a_call_from_outside_goes_once_it_returns() {
+        let path = "tasks::foreign::tests::who_stands_in_for_a_call_from_outside_goes_once_it_returns";
+        if !crate::passes_alone(path, None) {
+            return;
+        }
+        unsafe { std::env::set_var("TONDO_WORKERS", "1") };
+        assert_eq!(run_main(computes_in_a_call_from_outside), 0);
     }
 
     /// Each call deep keeps its own place, past the first ones too, and one

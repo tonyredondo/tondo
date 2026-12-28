@@ -729,6 +729,13 @@ impl ThreadSlot {
         *woken = false;
     }
 
+    /// For a test: runs `work` with its lock held.
+    #[cfg(test)]
+    pub(crate) fn while_held(&self, work: impl FnOnce()) {
+        let _held = self.woken.lock().unwrap_or_else(|e| e.into_inner());
+        work();
+    }
+
     pub(crate) fn unpark(&self) {
         *self.woken.lock().unwrap_or_else(|e| e.into_inner()) = true;
         self.wake.notify_one();
@@ -755,6 +762,9 @@ pub(crate) struct Kept {
     pub(super) stacks: Cell<*mut Vec<Stack>>,
     /// Its spare blocks of spawned tasks (`spare_blocks`).
     pub(super) blocks: Cell<*mut Vec<*mut Spawned>>,
+    /// Room for the blocks of a task that C calls into from outside, as the handler of
+    /// a signal does, which may allocate nothing (`called_from_outside`).
+    pub(super) room: Cell<Vec<Block>>,
     /// What other parts of the runtime keep for it, each with what frees
     /// it (`keep_until_end`).
     ends: Cell<Vec<(Free, *mut u8)>>,
@@ -826,6 +836,7 @@ pub(crate) fn kept() -> &'static Kept {
             guarded: Cell::new(false),
             stacks: Cell::new(std::ptr::null_mut()),
             blocks: Cell::new(std::ptr::null_mut()),
+            room: Cell::new(Vec::with_capacity(32)),
             ends: Cell::new(Vec::new()),
             generation: Cell::new(0),
             own_stack: Cell::new((0, 0)),
@@ -1189,7 +1200,7 @@ mod tests {
     /// called C.
     #[test]
     fn a_list_refused_is_not_a_list_of_nobody() {
-        super::super::in_c();
+        super::super::in_c().calls.fetch_add(2, Ordering::SeqCst);
         assert!(super::may_call_back(|| Err(std::io::Error::from_raw_os_error(libc::EMFILE))));
     }
 
