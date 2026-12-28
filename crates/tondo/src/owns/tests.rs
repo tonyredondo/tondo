@@ -976,6 +976,29 @@ fn a_parameter_goes_outside_the_recovers_it_was_passed_into() {
     refused(VALUES, "inside a `recover` it was passed into", ways(true));
 }
 
+/// A panic that waited for new code is over where that is told, also with no
+/// `defer` run after it: the call that comes then, on that way alone, may give
+/// its value, which is let go of.
+#[test]
+fn a_panic_that_waited_for_new_code_is_over() {
+    let ways = |lets_go: bool| {
+        move |l: &Names| {
+            let called = |to: Local, callee| set(at(to), Rvalue::Call(callee, vec![]));
+            let asked = || set(at(l.flag), Rvalue::Unwinding(crate::mir::Hears::Own));
+            let last = if lets_go { vec![release(at(l.text))] } else { vec![] };
+            vec![
+                block(vec![called(l.n, Callee::Fn(FnId(9))), asked()], branch(l.flag, 1, 4)),
+                block(vec![called(l.b, Callee::Std(StdFn::PanicHeld))], branch(l.b, 2, 4)),
+                block(vec![called(l.text, Callee::Fn(FnId(9))), asked()], branch(l.flag, 4, 3)),
+                block(last, go(4)),
+                block(vec![release(at(l.values))], end()),
+            ]
+        }
+    };
+    right(VALUES, ways(true));
+    refused(VALUES, "still holding the `String`", ways(false));
+}
+
 /// What the check says of each function of a program, as an ordinary build and
 /// as a live one, that is not right in full.
 fn told_of(name: &str, source: &str) -> Vec<String> {

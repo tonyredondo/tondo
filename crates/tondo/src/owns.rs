@@ -185,6 +185,8 @@ enum Fact {
     Started(Id),
     /// Whether what a `recover` holds failed: if not, it is left there.
     Failed,
+    /// Whether the panic that unwinds waited for new code: then it is over.
+    Held,
 }
 
 /// What a check for a panic or a cancel asks of the statement before it.
@@ -1617,6 +1619,11 @@ impl Walk<'_> {
                     }
                     // A deadline is no panic that new code may mend.
                     Callee::Std(StdFn::PanicHeld) if state.ending == 4 => Node::Const(0),
+                    Callee::Std(StdFn::PanicHeld) => {
+                        let held = state.new_id();
+                        state.facts.insert(held, Fact::Held);
+                        Node::Plain(held)
+                    }
                     Callee::Std(StdFn::RecoverEnd) => {
                         let failed = state.new_id();
                         state.facts.insert(failed, Fact::Failed);
@@ -2100,6 +2107,10 @@ impl Walk<'_> {
             }
             Some(Fact::Failed) if !truth => {
                 state.inside = state.inside.saturating_sub(1);
+                Ok(vec![state])
+            }
+            Some(Fact::Held) if truth => {
+                state.ending = 0;
                 Ok(vec![state])
             }
             Some(Fact::Started(join)) if !truth => {
@@ -2852,6 +2863,7 @@ impl Key<'_> {
                 self.id(*of, true);
             }
             Some(Fact::Failed) => self.out.push(-88),
+            Some(Fact::Held) => self.out.push(-89),
             None => {}
         }
     }
