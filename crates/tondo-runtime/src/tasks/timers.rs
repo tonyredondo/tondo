@@ -230,13 +230,18 @@ mod tests {
         while !parks().exists() {
             std::thread::yield_now();
         }
-        std::thread::spawn(|| {
-            while queue().timers.is_empty() {
+        // How many were ever set, and not whether one is there: on a machine that stops the
+        // worker for as long as the timer lasts, it fires it itself at its next turn, which
+        // may come before a look at the queue.
+        let set = queue().sequence;
+        let lets_go = std::thread::spawn(move || {
+            while queue().sequence == set {
                 std::thread::yield_now();
             }
             std::fs::remove_file(parks()).unwrap();
         });
         tondo_rt_sleep(1_000_000);
+        lets_go.join().unwrap();
         0
     }
 
