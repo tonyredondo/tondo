@@ -23899,7 +23899,9 @@ its stack for as long as that lasted, no cancel or deadline ended the read, thou
   does, and a cancel or a deadline ends it there. To read all there is is one
   operation, and a few kilobytes that came already may make it of any size. What the
   decoder keeps counts as it is made: zstd may make a window of 100 MiB before it
-  gives the first byte.
+  gives the first byte. And each byte read counts for sixteen, as data may come for
+  ever that makes nothing, empty blocks, frames or members: counted by what came out
+  alone, a few connections that sent it held every worker.
 
 Writers of gzip and zstd, and `Tee`, are on threads still: what the stream under them
 did not take would have to be kept.

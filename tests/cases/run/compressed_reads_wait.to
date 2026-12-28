@@ -1,16 +1,20 @@
 // A read through gzip or zstd waits as the stream under it does: over a pipe
 // that says nothing a deadline ends it, and the next read goes on where the
 // data was, however it comes cut. Data that ends before its format does fails.
+// Data that makes nothing, all of it there already, does not keep a deadline
+// from ending the read.
 // expect-stdout: gzip of nothing: timed out after 20ms
 // expect-stdout: gzip of a part: timed out after 20ms
 // expect-stdout: gzip a byte at a time: true
 // expect-stdout: gzip of much: true
 // expect-stdout: gzip cut short: invalid data
+// expect-stdout: gzip that makes nothing: timed out after 20ms
 // expect-stdout: zstd of nothing: timed out after 20ms
 // expect-stdout: zstd of a part: timed out after 20ms
 // expect-stdout: zstd a byte at a time: true
 // expect-stdout: zstd of much: true
 // expect-stdout: zstd cut short: invalid data
+// expect-stdout: zstd that makes nothing: timed out after 20ms
 
 import std.console
 import std.gzip
@@ -47,6 +51,14 @@ fn main(): !io.IoError {
             ok(_) => console.println("{name} cut short: unexpected")
             err(error) => console.println("{name} cut short: {error}")
         }
+        var nothing = compressed([], zstandard)
+        for nothing.length() < 8_000_000 {
+            nothing.extend(nothing)
+        }
+        let (sink, drops) = io.pipe(capacity: nothing.length())
+        sink.writeBytes(nothing)?
+        sink.close()?
+        console.println("{name} that makes nothing: {waited(unpacked(drops, zstandard))}")
     }
 }
 

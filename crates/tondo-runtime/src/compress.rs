@@ -190,8 +190,8 @@ struct Source {
     /// Whether `inner` waits without a thread.
     ready: bool,
     blocked: Option<Ready>,
-    /// How much was decompressed of it since the reader last gave way
-    /// (`TURN`), what the decoder has not given yet too.
+    /// What was decompressed of it since others last had a turn (`TURN`), what
+    /// the decoder has not given yet too, and `TAKEN` for each byte read.
     made: usize,
 }
 
@@ -199,6 +199,11 @@ struct Source {
 /// lets others have the worker: a read of all there is is one operation,
 /// and a few kilobytes that came already may make it of any size.
 const TURN: usize = 1 << 20;
+
+/// What a byte read counts for in a turn. Data may make nothing for as long as
+/// it comes: three bytes are a whole block of zstd, and twenty a whole member
+/// of gzip, and either takes as long as some hundreds of bytes that come out.
+const TAKEN: usize = 16;
 
 impl Source {
     fn new(from: *mut StreamObject) -> Source {
@@ -213,7 +218,6 @@ impl Source {
 
     /// Fails as where the source would wait, for others to have their turn.
     fn turn(&mut self) -> std::io::Error {
-        self.made = 0;
         self.blocked = Some(Ready::Turn(false));
         self.failed = Some(ErrorKind::WouldBlock.into());
         ErrorKind::WouldBlock.into()
@@ -224,6 +228,9 @@ impl Source {
         // What failed before says nothing of this read: gzip's decoder reads as
         // it is made, and keeps to itself that it would have waited.
         self.failed = None;
+        if self.due() {
+            return Err(self.turn());
+        }
         let read = if self.ready {
             let (read, blocked) = attempt(self.inner.0, |s| s.read(max));
             self.blocked = blocked;
@@ -231,11 +238,17 @@ impl Source {
         } else {
             run(self.inner.0, move |s| s.read(max))
         };
-        read.map_err(|error| {
-            let kind = error.kind();
-            self.failed = Some(error);
-            kind.into()
-        })
+        match read {
+            Ok(data) => {
+                self.made += data.as_ref().map_or(0, Vec::len) * TAKEN;
+                Ok(data)
+            }
+            Err(error) => {
+                let kind = error.kind();
+                self.failed = Some(error);
+                Err(kind.into())
+            }
+        }
     }
 }
 
@@ -501,7 +514,12 @@ impl Host for Unpacking {
     }
 
     fn blocked(&mut self) -> Option<Ready> {
-        self.source()?.blocked.take()
+        let source = self.source()?;
+        let blocked = source.blocked.take();
+        if matches!(blocked, Some(Ready::Turn(_))) {
+            source.made = 0;
+        }
+        blocked
     }
 
     fn in_runtime(&self) -> bool {
@@ -708,7 +726,8 @@ mod tests {
 
     /// A read of all there is gives others a turn each time that it made
     /// `TURN` bytes, however few came: here some kilobytes, whole. So does a
-    /// read of one byte that has a whole window made before it. A reader whose
+    /// read of one byte that has a whole window made before it, and one of data
+    /// that makes nothing, which may come for ever. A reader whose
     /// source needs the runtime of HTTP says so, through another too.
     #[test]
     fn a_read_that_grows_gives_others_their_turns() {
@@ -738,6 +757,20 @@ mod tests {
         assert_eq!(turns, 8);
         let (rest, _) = all(reader);
         assert_eq!(rest.unwrap().len(), 80 * ZSTD_BLOCK - 1);
+        // What makes nothing: blocks, frames and members, all empty.
+        let block = |last| [last, 0, 0];
+        let frame = [&ZSTD_MAGIC[..], &[0, 7 << 3], &block(1)].concat();
+        let member = GzEncoder::new(Vec::new(), level(6)).finish().unwrap();
+        for (zstd, begins, one, ends) in [
+            (1, &frame[..6], &block(0)[..], &block(1)[..]),
+            (1, &[][..], &frame[..], &[][..]),
+            (0, &[][..], &member[..], &[][..]),
+        ] {
+            let data = [begins, &one.repeat(4 * TURN / TAKEN / one.len() + 1), ends].concat();
+            let (read, turns) = all(over(dripping(&data, usize::MAX, false, false), zstd));
+            assert_eq!(read.unwrap().len(), 0, "{one:?}");
+            assert!((3..=4).contains(&turns), "{turns} turns for {one:?}");
+        }
         for needs in [false, true] {
             let reader = over(over(dripping(&packed[0], usize::MAX, false, needs), 0), 1);
             assert_eq!(super::super::io::in_runtime(reader), needs);
