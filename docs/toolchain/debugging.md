@@ -370,6 +370,12 @@ the list of the errors nobody read, `unread` is empty and `unread_missing`
 says why. The counters of a lock that does not come are missing from
 `counters`, and `counters_missing` names the lock: the program's own, the
 processes it started, its sockets and files, or the memory kept for regions.
+
+The contexts of the tasks are missing from the dump of a fault, as showing them
+runs the program's code, and with `TONDO_DUMP_VALUES=off`: no task has the key
+`contexts`, and `contexts_missing` says why. A dump made from a system core has
+neither those nor the locks, with `contexts_missing` and `locks_missing`. An
+empty list says that a task has none.
 The results of the errors nobody read are shown by the copy that reads the
 values, so a dump without that copy lists them with no `result`.
 
