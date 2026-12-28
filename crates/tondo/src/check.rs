@@ -1543,8 +1543,8 @@ struct Owner {
     module: u32,
     public: bool,
     private_fields: Vec<bool>,
-    /// Its `pub` methods that reflection cannot call, and why (`derive`).
-    unreflected: Vec<(String, Span, String)>,
+    /// Its `pub` methods that reflection cannot call (`derive`).
+    unreflected: Vec<ast::Unreflected>,
 }
 
 /// A binding a closure captures: read from `source` in the enclosing

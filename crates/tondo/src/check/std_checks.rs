@@ -15,11 +15,39 @@ impl<'a> Checker<'a> {
         let Some(owner) = self.owner(served) else { return };
         let (name, unreflected) = (self.types.display(served), owner.unreflected.clone());
         for (method, span, why) in unreflected {
+            let Some(why) = why.or_else(|| self.unreflected_part(served, &method)) else { continue };
             let message = format!(
                 "`{name}.{method}` is `pub`, so `std.mcp` serves it as a tool, which it cannot be: {why}; make it private, or take and give values a tool can"
             );
             self.diags.error("E1912", span, message);
         }
+    }
+
+    /// Why a derived reflection of `ty` leaves out a method that takes or
+    /// gives a type which may have no `Reflect`, as `Box[String]` where the
+    /// program writes that of `Box[Int]` alone.
+    fn unreflected_part(&mut self, ty: Ty, method: &str) -> Option<String> {
+        let reflect = *self.trait_names.get("reflect.Reflect")?;
+        let key = self.owner_key(ty);
+        let id = *self.methods.get(&(key, method.to_string()))?;
+        if self.reflects_itself(ty) {
+            return None;
+        }
+        let Signature { generics, params, names, result, .. } = self.signatures[id.0 as usize].clone();
+        let mut map = HashMap::new();
+        self.types.matches(params[0], ty, &generics, &mut map);
+        for (name, &param) in names.iter().zip(&params).skip(1) {
+            let param = self.types.subst(param, &map);
+            if !self.satisfies(param, reflect, &[]) {
+                let given = self.types.display(param);
+                return Some(format!(
+                    "its parameter `{name}` is `{given}`, which reflection cannot build from a value: a type without `Reflect`, or one that holds such a part"
+                ));
+            }
+        }
+        let result = self.types.subst(result, &map);
+        (!self.satisfies(result, reflect, &[]))
+            .then(|| format!("its result is `{}`, which has no `Reflect`", self.types.display(result)))
     }
 
     pub(super) fn is_std_fn(&self, id: FnId, module: &str, name: &str) -> bool {

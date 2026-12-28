@@ -233,9 +233,8 @@ pub struct EnumDecl {
     /// root module is 0.
     pub module: u32,
     /// Its `pub` methods with a receiver that reflection cannot call, as
-    /// the derivation of `Reflect` found them: each one's name and where
-    /// it is, and why.
-    pub unreflected: Vec<(String, Span, String)>,
+    /// the derivation of `Reflect` found them.
+    pub unreflected: Vec<Unreflected>,
 }
 
 #[derive(Clone, Debug)]
@@ -337,6 +336,10 @@ pub enum ArmBody {
     Statement(Box<Stmt>),
 }
 
+/// A method that reflection cannot call: its name, where it is, and why; or
+/// with no reason, one that only the checker knows whether it can.
+pub type Unreflected = (String, Span, Option<String>);
+
 /// `type Name = { fields }` (record) or `type Name = T` (newtype); with
 /// `extern`, a C struct or, without a body, an opaque C type.
 #[derive(Clone, Debug)]
@@ -362,9 +365,8 @@ pub struct TypeDecl {
     /// root module is 0.
     pub module: u32,
     /// Its `pub` methods with a receiver that reflection cannot call, as
-    /// the derivation of `Reflect` found them: each one's name and where
-    /// it is, and why.
-    pub unreflected: Vec<(String, Span, String)>,
+    /// the derivation of `Reflect` found them.
+    pub unreflected: Vec<Unreflected>,
 }
 
 #[derive(Clone, Debug)]

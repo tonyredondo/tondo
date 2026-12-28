@@ -596,7 +596,7 @@ fn derive_kind(
 /// of its module: whose parameters it can build, `built`, and whose
 /// result it can show, `shown`; and those with a receiver it cannot, each
 /// with where it is and why. Of a type that is not `sure`, the checker says
-/// whether it has what this asks.
+/// whether it has what this asks: its method is in both, with no reason.
 fn callable(
     module: &ModuleSource,
     name: &str,
@@ -604,7 +604,7 @@ fn callable(
     shown: &dyn Fn(&ast::Module, &ast::TypeExpr) -> bool,
     sure: &dyn Fn(&ast::Module, &ast::TypeExpr) -> bool,
     sources: &SourceMap,
-) -> (Vec<Method>, Vec<(String, crate::source::Span, String)>) {
+) -> (Vec<Method>, Vec<ast::Unreflected>) {
     let (mut found, mut skipped) = (Vec::new(), Vec::new());
     for (file, _) in &module.files {
         for item in &file.items {
@@ -635,8 +635,11 @@ fn callable(
                     .filter(|r| !shown(file, r))
                     .map(|r| format!("its result is `{}`, which has no `Reflect`", text(r)))
             };
-            if let Some(why) = why {
-                skipped.push((f.name.name.clone(), f.name.span, why));
+            let known = params.iter().filter_map(|p| p.ty.as_ref()).chain(&f.result).all(|ty| sure(file, ty));
+            if why.is_some() || !known {
+                skipped.push((f.name.name.clone(), f.name.span, why.clone()));
+            }
+            if why.is_some() {
                 continue;
             }
             let mutating = receiver.mode == ast::Mode::Mut;

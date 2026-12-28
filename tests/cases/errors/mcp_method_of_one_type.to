@@ -1,0 +1,45 @@
+// A generic type may write its `Reflect` for one of the types given to it: a
+// `pub` method that takes or gives another is no tool of std.mcp, which is an
+// error rather than a tool left out of the list.
+import std.mcp
+import std.reflect
+
+pub type Box[T] = {
+    value: T
+}
+
+impl reflect.Reflect for Box[Int] {
+    fn reflectShow(self, _nested: Bool): String {
+        "Box of {self.value}"
+    }
+}
+
+pub type Shop = {}
+
+pub fn Shop.count(self, box: Box[Int]): Box[Int] {
+    box
+}
+
+pub fn Shop.open(self, box: Box[String]): Int {
+    box.value.length()
+}
+
+pub fn Shop.shut(self): Array[Box[String]] {
+    []
+}
+
+pub type Shelf[T] = {
+    box: Box[T]
+}
+
+pub fn Shelf[T].put(self, _box: Box[T]) {}
+
+fn main(): !mcp.McpError {
+    mcp.serve(Shop {}, name: "shop")?
+    mcp.serve(Shelf[Int] { box: Box { value: 1 } }, name: "right")?
+    mcp.serve(Shelf[String] { box: Box { value: "a" } }, name: "wrong")?
+}
+
+// expect-error: E1912 `Shop.open` is `pub`, so `std.mcp` serves it as a tool, which it cannot be: its parameter `box` is `Box[String]`, which reflection cannot build from a value: a type without `Reflect`, or one that holds such a part; make it private, or take and give values a tool can
+// expect-error: E1912 `Shop.shut` is `pub`, so `std.mcp` serves it as a tool, which it cannot be: its result is `Array[Box[String]]`, which has no `Reflect`; make it private, or take and give values a tool can
+// expect-error: E1912 `Shelf[String].put` is `pub`, so `std.mcp` serves it as a tool, which it cannot be: its parameter `_box` is `Box[String]`, which reflection cannot build from a value: a type without `Reflect`, or one that holds such a part; make it private, or take and give values a tool can
