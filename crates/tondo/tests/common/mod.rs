@@ -22,7 +22,9 @@ pub fn cache() -> PathBuf {
 /// (`the_tests_start_programs_only_through_common`). One that sets its own
 /// `XDG_CACHE_HOME` after this keeps doing so. None leaves a core: a program
 /// that faults on purpose does not end until the system has read its memory,
-/// which takes one that keeps cores half a minute under load.
+/// which takes one that keeps cores half a minute under load. And a tool that lost its
+/// connection to a program has all of `CAP` to tell whether it ended: `tondo`'s own
+/// limit there is one of time, which a slow machine passes.
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     static NO_CORES: std::sync::Once = std::sync::Once::new();
     // On this process, whose limits those it starts begin with. Linux still
@@ -37,7 +39,7 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
         }
     });
     let mut command = std::process::Command::new(program);
-    command.env("XDG_CACHE_HOME", cache());
+    command.env("XDG_CACHE_HOME", cache()).env("TONDO_TEST_LOST", CAP.as_secs().to_string());
     command
 }
 

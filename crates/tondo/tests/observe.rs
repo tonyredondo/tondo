@@ -13365,6 +13365,10 @@ done
         let _ = std::fs::remove_file(dir.join(format!("{name}.lost")));
         let mut tool = common::command(env!("CARGO_BIN_EXE_tondo"));
         tool.args(command).args(["--via", &format!("sh {name}.sh"), "7"]).current_dir(&dir);
+        if name == "hung" {
+            // Time is what is under test: how long a tool waits for one that says nothing.
+            tool.env_remove("TONDO_TEST_LOST");
+        }
         let tool = tool.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut tool = tool.spawn().unwrap();
         // A debugger asked nothing leaves the program. It may have ended by now.
@@ -13392,8 +13396,9 @@ done
     let said = ran("far", &["counters"]);
     assert!(said.contains(silent) && !said.contains("program 7 ended"), "{said}");
     // Nor does it outlive a tool that a Ctrl-C ends meanwhile.
+    // The first may have been ended before it said that it began.
     for file in ["hung.lost", "hung.again"] {
-        std::fs::remove_file(dir.join(file)).unwrap();
+        let _ = std::fs::remove_file(dir.join(file));
     }
     let mut tool = common::command(env!("CARGO_BIN_EXE_tondo"));
     tool.args(["counters", "--via", "sh hung.sh", "7"]).current_dir(&dir);

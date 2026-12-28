@@ -106,6 +106,14 @@ pub(crate) const MAY_GO_IN: &str = "the change may still go in";
 /// How long a program has to answer a request, but for a patch.
 const ANSWERS: Duration = Duration::from_secs(5);
 
+/// How long the look at whether a program ended has, once a connection to it did:
+/// `usual`, or the seconds of `TONDO_TEST_LOST`, which the tests set, as what they ask
+/// of its answer must not change with the speed of their machine.
+fn to_tell(usual: Duration) -> Duration {
+    let given = std::env::var("TONDO_TEST_LOST").ok().and_then(|seconds| seconds.parse().ok());
+    given.map_or(usual, Duration::from_secs)
+}
+
 impl Program {
     /// A connection to the program, which has `wait` to have room for it.
     fn connect(pid: u32, wait: Duration) -> std::io::Result<Program> {
@@ -219,7 +227,7 @@ pub(crate) fn why_lost(via: &Via) -> Option<&'static str> {
             _ => Some(LOST_SILENT),
         });
     });
-    let why = said.recv_timeout(ANSWERS).unwrap_or(Some(LOST_SILENT));
+    let why = said.recv_timeout(to_tell(ANSWERS)).unwrap_or(Some(LOST_SILENT));
     // It leads its group, whose number is its own until it is waited for.
     let group = -(child.id() as i32);
     unsafe { libc::kill(group, libc::SIGKILL) };
@@ -630,11 +638,12 @@ pub fn relay(name: &str) -> Result<(), String> {
     let program = connect(name).inspect_err(|_| {
         let Ok(pid) = name.parse::<u32>() else { return };
         // A process that ends closes its connections a moment before it is gone.
-        for _ in 0..20 {
+        const EACH: Duration = Duration::from_millis(50);
+        for _ in 0..to_tell(20 * EACH).as_millis() / EACH.as_millis() {
             if !alive(pid) {
                 return println!("{}", json!({ "gone": pid }));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(EACH);
         }
     })?;
     let mut stdout = std::io::stdout();
