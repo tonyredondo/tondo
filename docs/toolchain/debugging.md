@@ -696,10 +696,10 @@ and may call the program's functions, also those that wait. One that waits
 for good ends when its breakpoint is deleted, or the debugger leaves, and its
 task goes on as if it did not hold; one that computes for good, with no wait,
 does not end. While a run is
-recorded or replayed, a condition fails that waits, prints, takes the
-terminal, uses the network, or a file or a database that is open, or starts
-or signals a task or a process: its calls are not of the recording, and would
-leave the run another. `reload` compiles the condition for the new code,
+recorded or replayed, a condition fails that waits, prints, uses the
+terminal, asks for signals, uses the network, or a file or a database that is
+open, or starts or signals a task or a process: its calls are not of the
+recording, and would leave the run another. `reload` compiles the condition for the new code,
 which comes in with it, so that no task passes the breakpoint meanwhile; when
 one no longer compiles, `reload` says so, and that breakpoint does not stop in
 the new code.
