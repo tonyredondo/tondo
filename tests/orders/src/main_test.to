@@ -240,6 +240,19 @@ test poolRunsEveryJob {
     pool.shutdown()
 }
 
+fn shutsDown(after: sync.Atomic[Bool]) {
+    let pool = executor.pool(1, 0) ?? panic("no pool")
+    let _job = pool.submit[Unit](() { panic("the job's") }) ?? panic("not taken")
+    pool.shutdown()
+    after.store(true)
+}
+
+test aPoolThatShutsDownHearsAPanic {
+    let after = sync.Atomic(false)
+    assert(recover { shutsDown(after) }.isErr())
+    assert(not after.load())
+}
+
 test aReceiverHearsTheEnd {
     let (out, input) = channel[Int]()
     let job = spawn waits(input)

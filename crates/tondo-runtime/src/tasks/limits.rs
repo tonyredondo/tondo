@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::native::NativeObject;
+use crate::sync::PermitObject;
 
 /// A limit: how many places it has, and, under its lock, how many are
 /// taken and the tasks that wait for one.
@@ -69,8 +70,8 @@ impl Limit {
     }
 }
 
-/// Whether the program made a limit: until it does, a `spawn` and a
-/// task's end look at nothing else of limits, one load of this.
+/// Whether the program made a limit, or a task kept a permit: until then, a
+/// `spawn` and a task's end look at nothing else of limits, one load of this.
 pub(super) static USED: AtomicBool = AtomicBool::new(false);
 
 fn limit_of<'a>(object: *mut NativeObject) -> &'a Limit {
@@ -92,12 +93,32 @@ pub extern "C" fn tondo_rt_tasks_limit(places: i64) -> *mut NativeObject {
 
 /// What a task holds of limits: the `within tasks.limit(...)` blocks it
 /// runs, innermost last, each of whose places the tasks it starts take;
-/// and the places it holds, of the limits around the `spawn` that started
-/// it, which it gives back as it ends.
+/// and what it holds until it has ended: the places of the limits around the
+/// `spawn` that started it, and the permits it kept.
 #[derive(Default)]
 pub(crate) struct Limits {
     entered: Vec<*mut NativeObject>,
     held: Vec<*mut NativeObject>,
+    permits: Vec<*mut PermitObject>,
+}
+
+/// `keep(permit)` of `std.internal.tasks`: the running task holds `permit`,
+/// which it takes over, until it has ended. One that its body holds goes back
+/// as the body unwinds, before the panic it ends with has reached its
+/// `recover`: who took that permit would go on as if the task had ended well.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_permit_keep(permit: *mut PermitObject) {
+    let task = unsafe { current().as_mut() }.unwrap_or_else(|| runtime_fault("a permit that no task keeps"));
+    USED.store(true, Ordering::Relaxed);
+    limits_of(task).permits.push(permit);
+}
+
+/// The limits of the running task, made with the first thing they hold.
+fn limits_of(task: &mut Task) -> &mut Limits {
+    if task.limits.is_null() {
+        task.limits = Box::into_raw(Box::default());
+    }
+    unsafe { &mut *task.limits }
 }
 
 /// The start of `within limit { ... }` in the running task: the tasks the
@@ -106,10 +127,7 @@ pub(crate) struct Limits {
 pub unsafe extern "C" fn tondo_rt_tasks_limit_enter(limit: *mut NativeObject) {
     let Some(task) = (unsafe { current().as_mut() }) else { return };
     unsafe { crate::native::retain(limit) };
-    if task.limits.is_null() {
-        task.limits = Box::into_raw(Box::default());
-    }
-    unsafe { (*task.limits).entered.push(limit) };
+    limits_of(task).entered.push(limit);
 }
 
 /// The end of the innermost `within limit { ... }`, however it is left.
@@ -229,7 +247,7 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
         for &object in &limits {
             unsafe { crate::native::retain(object) };
         }
-        return Some(Box::new(Limits { entered: Vec::new(), held: limits }));
+        return Some(Box::new(Limits { held: limits, ..Limits::default() }));
     }
 }
 
@@ -257,9 +275,9 @@ fn refused(waited: bool) -> bool {
     task.told.is_some()
 }
 
-/// Gives back the places a task that ends holds, and lets go of the
-/// limits it ran within that unwinding left: nothing to look at in a
-/// program that made no limit.
+/// Gives back the places and the permits a task that ends holds, and lets go
+/// of the limits it ran within that unwinding left: nothing to look at in a
+/// program that made no limit and kept no permit.
 #[inline(always)]
 pub(super) fn give_places(task: &mut Task) {
     if USED.load(Ordering::Relaxed) && !task.limits.is_null() {
@@ -273,6 +291,9 @@ fn given(limits: Limits) {
     for object in limits.held {
         limit_of(object).give_back();
         unsafe { crate::native::tondo_rt_native_release(object) };
+    }
+    for permit in limits.permits {
+        unsafe { crate::sync::tondo_rt_permit_release(permit) };
     }
     for object in limits.entered {
         unsafe { crate::native::tondo_rt_native_release(object) };

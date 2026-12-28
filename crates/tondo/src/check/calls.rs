@@ -2783,6 +2783,13 @@ impl<'a> Checker<'a> {
                 let op = if *member == "offer" { hir::TaskOp::Offer } else { hir::TaskOp::TryOffer };
                 Self::mk(hir::ExprKind::TaskOp(op, vec![sender, value]), Ty::INT, span)
             }
+            ([_, "keep"], Some(ModuleName::Module(StdModule::InternalTasks))) => {
+                let [permit] = args else { return self.arity_error(span, 1, args.len()) };
+                let ty = self.types.handle(Handle::Permit, Ty::UNIT);
+                let permit = self.expr(cx, &permit.value, Some(ty));
+                let permit = self.coerce(permit, ty);
+                Self::mk(hir::ExprKind::TaskOp(hir::TaskOp::PermitKeep, vec![permit]), Ty::UNIT, span)
+            }
             (
                 [_, member],
                 Some(ModuleName::Module(

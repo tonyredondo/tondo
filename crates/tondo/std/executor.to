@@ -20,6 +20,7 @@
 // ```
 
 import std.internal.channel as __channel
+import std.internal.tasks as tasksNative
 import std.reflect as __reflect
 import std.sync as __sync
 
@@ -197,10 +198,16 @@ pub fn Pool.shutdown(self) {
     for _ in 0..self.size {
         held.push(self.admission.acquire())
     }
+    // A job that ended with a panic has told it by now, and a permit that was
+    // free was taken with no wait, which would have heard it.
+    tasksNative.checkpoint()
 }
 
-// A job holds its place in the pool, and then a worker, until it ends.
-fn run[T](workers: __sync.Semaphore, _admitted: __sync.Permit, job: fn(): T): T {
+// A job holds a worker while it runs, and its place in the pool until its task
+// has ended: `shutdown` waits for the places, and a job that panicked must not
+// give its own back before the panic has reached its `recover`.
+fn run[T](workers: __sync.Semaphore, admitted: __sync.Permit, job: fn(): T): T {
+    tasksNative.keep(admitted)
     let _worker = workers.acquire()
     job()
 }

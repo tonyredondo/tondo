@@ -60,7 +60,10 @@ const TOUCHES: &[(&str, &str)] = &[
 
 /// What touches nothing of what tasks share, with why.
 const NOTHING: &[(&str, &str)] = &[
-    ("It is the task's own list of the limits it is in.", "tasks_limit_enter tasks_limit_leave"),
+    (
+        "It is the task's own list of the limits it is in, and of the permits it holds.",
+        "permit_keep tasks_limit_enter tasks_limit_leave",
+    ),
     (
         "It works out a number.",
         "json_is_int math_acos math_asin math_atan math_ceil math_cos math_exp math_floor math_ln math_log10 \

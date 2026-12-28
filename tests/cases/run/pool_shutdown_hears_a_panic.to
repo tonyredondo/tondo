@@ -1,0 +1,76 @@
+// A pool's `shutdown` gives back once a job that panicked has given its panic
+// to its `recover`, so the block that shuts the pool down stops there. The job
+// gave its place back as it unwound, before that: here its context still holds
+// a task that takes a while to end, and the panic waits for it.
+
+import std.console
+import std.executor
+import std.sync
+import std.tasks
+
+context Kept = {
+    jobs: sync.Mutex[Array[Join[Unit]]] = sync.Mutex([])
+}
+
+// Ends once `shutdown` gave back, or after so many turns that it would have,
+// had it not waited for the job.
+fn lingers(began: sync.Atomic[Bool], after: sync.Atomic[Bool]) {
+    defer {
+        for _ in 0..20_000 {
+            if after.load() {
+                break
+            }
+            tasks.checkpoint()
+        }
+    }
+    began.store(true)
+    for {
+        tasks.checkpoint()
+    }
+}
+
+fn job(pool: executor.Pool, after: sync.Atomic[Bool]): Join[Unit] {
+    let began = sync.Atomic(false)
+    let long = spawn lingers(began, after)
+    for not began.load() {
+        tasks.checkpoint()
+    }
+    with Kept { jobs: sync.Mutex([long]) }
+    pool.submit(() => reads(1)) ?? panic("not taken")
+}
+
+fn reads(n: Int) {
+    let numbers: Array[Int] = []
+    _ = numbers[n]
+}
+
+fn turn(after: sync.Atomic[Bool]) {
+    let pool = executor.pool(1, 0) ?? panic("no pool")
+    let _job = job(pool, after)
+    pool.shutdown()
+    after.store(true)
+}
+
+// A job's place is free as soon as its `Join` says that it ended.
+fn places(): Int ! executor.ExecutorError {
+    let pool = executor.pool(1, 0)?
+    var taken = 0
+    for n in 0..1000 {
+        match pool.trySubmit(() => n) {
+            ok(given) => taken += if given.wait() == n { 1 } else { 0 }
+            err(_) => {}
+        }
+    }
+    pool.shutdown()
+    taken
+}
+
+fn main(): !executor.ExecutorError {
+    let after = sync.Atomic(false)
+    let ended = recover { turn(after) }
+    console.println("ended by the panic {ended.isErr()}, went on after the shutdown {after.load()}")
+    console.println("a place is free once its job was waited for: {places()?} of 1000")
+}
+
+// expect-stdout: ended by the panic true, went on after the shutdown false
+// expect-stdout: a place is free once its job was waited for: 1000 of 1000
