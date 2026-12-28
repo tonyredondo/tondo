@@ -27,6 +27,7 @@ pub(super) fn directory() -> PathBuf {
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(crate) fn start() {
     STARTED.get_or_init(Instant::now);
+    the_end_waits();
     // Linked in, for gdb and lldb to call.
     std::hint::black_box(tondo_rt_dump_to as *const ());
     std::hint::black_box(crate::debugger::tondo_rt_debug_to as *const ());
@@ -140,6 +141,7 @@ fn listen() -> Result<(), String> {
     extern "C" fn remove(_: *mut u8) {
         // The tools' business, which a replay does again.
         let _outside = crate::replay::Outside::enter();
+        answers_end();
         end_trace(&mut SESSION.lock().unwrap_or_else(|e| e.into_inner()), "exit");
         crate::debugger::exited();
         crate::tasks::stalls::here(crate::tasks::stalls::Point::Socket);
@@ -272,7 +274,7 @@ pub(super) fn answer(client: &mut UnixStream, pending: &mut Vec<u8>) -> bool {
         // The end of the program waits for the answer: what a reload put in is
         // in, also when it is what ends `main`. Once that end has begun nothing
         // is done for a tool, which finds the program gone.
-        let Some(_answering) = Writing::start() else { return true };
+        let Some(_answering) = Writing::answer() else { return true };
         let reply = match line.as_str() {
             _ if crate::debugger::is_client(client.as_raw_fd())
                 && let Some(reply) = crate::debugger::command(&line) =>

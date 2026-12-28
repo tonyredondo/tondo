@@ -15682,6 +15682,21 @@ not ended, and where one was. The exit status does not change.
 - A replay ends where its run did and does not say the line: the thread that says
   it is no part of the recording.
 
+The first dump of a program set where its end waits for dumps, after which none is
+taken: what runs at the end of the process is the last registered first. A program
+that wrote one as it ran closed first, so one asked for with `kill -QUIT` at its end
+was lost with no word, and the dump of the cleanups made that common. The place is
+fixed now, whoever writes first.
+
+- The end takes dumps until its last step: the runtime registers it as it starts,
+  before the rest of its end.
+- Before the tools hear that the program ended, no other request of theirs is taken,
+  and the answers and the dumps under way end: an editor gives a program that ended
+  two seconds and then kills it, and with it a dump half written. One asked for after
+  that may still be cut by the editor, and by nobody else.
+- One wait of 10 s serves the answers and the dumps under way, and one that it cuts
+  is not waited for again. Those that begin later have their own 10 s.
+
 With no thread to be had for the clock, the cleanups of the task that
 panicked run without one, and the end of the program asks again, as it did.
 

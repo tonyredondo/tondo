@@ -30,19 +30,35 @@ pub(super) fn contexts_json(described: Vec<crate::contexts::Described>) -> Strin
 /// just before the program ends, or written slowly, as under emulation, is not
 /// lost with the process, and a tool hears of what it did.
 static WRITING: std::sync::Mutex<Writings> =
-    std::sync::Mutex::new(Writings { now: Vec::new(), waited: false, ended: false });
+    std::sync::Mutex::new(Writings { now: Vec::new(), started: 0, no_answers: false, no_dumps: false });
 
 struct Writings {
-    /// The thread each started on (`tasks::this_thread`), or 0 for one that is
-    /// on a thread of its own (`Writing::elsewhere`), and whether it is of a
-    /// task, which gives none once the program's time is over.
-    now: Vec<(usize, bool)>,
-    /// Whether the end waits for them: `finished` is registered.
-    waited: bool,
-    /// The end has begun, and no dump nor answer starts: the process would cut
+    now: Vec<Written>,
+    /// How many started, which numbers them.
+    started: u64,
+    /// The end has begun, and no answer starts: a tool finds the program gone.
+    no_answers: bool,
+    /// The end is at its last step, and no dump starts: the process would cut
     /// it, and what it did meanwhile, as deleting the one before it, would stay.
-    ended: bool,
+    no_dumps: bool,
 }
+
+struct Written {
+    number: u64,
+    /// The thread it started on (`tasks::this_thread`), or 0 for one that is on a
+    /// thread of its own (`Writing::elsewhere`).
+    thread: usize,
+    what: What,
+}
+
+#[derive(PartialEq)]
+enum What {
+    Dump,
+    Answer,
+    /// By a task, which gives none once the program's time is over.
+    TaskAnswer,
+}
+
 /// Told when the last of them ends.
 static WRITTEN: std::sync::Condvar = std::sync::Condvar::new();
 
@@ -50,54 +66,64 @@ static WRITTEN: std::sync::Condvar = std::sync::Condvar::new();
 const FINISHING: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A dump being written, or an answer to a tool, from its start to its end,
-/// with the thread it started on.
-pub(crate) struct Writing(usize);
+/// by its number.
+pub(crate) struct Writing(u64);
 
 impl Writing {
-    /// None once the program ends.
+    /// A dump, or none at the last step of the end.
     pub(crate) fn start() -> Option<Writing> {
-        Writing::on(crate::tasks::this_thread(), false)
+        Writing::on(crate::tasks::this_thread(), What::Dump)
     }
 
-    /// `start`, for the answer that a task of the program gives.
+    /// An answer to a tool, or none once the program ends.
+    pub(super) fn answer() -> Option<Writing> {
+        Writing::on(crate::tasks::this_thread(), What::Answer)
+    }
+
+    /// `answer`, for the one that a task of the program gives.
     pub(crate) fn of_a_task() -> Option<Writing> {
-        Writing::on(crate::tasks::this_thread(), true)
+        Writing::on(crate::tasks::this_thread(), What::TaskAnswer)
     }
 
     /// `start`, for a thread that this one starts to write it: the end waits for
     /// it also where this one ends the program.
     fn elsewhere() -> Option<Writing> {
-        Writing::on(0, false)
+        Writing::on(0, What::Dump)
     }
 
-    fn on(thread: usize, task: bool) -> Option<Writing> {
+    fn on(thread: usize, what: What) -> Option<Writing> {
         let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        if writing.ended {
+        let ended = if what == What::Dump { writing.no_dumps } else { writing.no_answers };
+        if ended {
             return None;
         }
-        writing.now.push((thread, task));
-        let waited = std::mem::replace(&mut writing.waited, true);
-        drop(writing);
-        if !waited {
-            crate::at_exit(finished);
-        }
-        Some(Writing(thread))
+        writing.started += 1;
+        let number = writing.started;
+        writing.now.push(Written { number, thread, what });
+        Some(Writing(number))
     }
+}
+
+/// As the program starts, before what else the runtime does at its end, but for a
+/// recording's (`replay::start`), which closes after the dumps too: what runs then is
+/// the last registered first, so the end takes dumps until the rest of it is done,
+/// whoever wrote one before.
+pub(super) fn the_end_waits() {
+    crate::at_exit(finished);
 }
 
 /// A library that ended is called again: it dumps as before, and its next
 /// end waits for its dumps.
 pub(super) fn dump_again() {
     let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    (writing.waited, writing.ended) = (false, false);
+    (writing.no_answers, writing.no_dumps) = (false, false);
+    drop(writing);
+    the_end_waits();
 }
 
 impl Drop for Writing {
     fn drop(&mut self) {
-        let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(at) = writing.now.iter().position(|&(thread, _)| thread == self.0) {
-            writing.now.swap_remove(at);
-        }
+        WRITING.lock().unwrap_or_else(|e| e.into_inner()).now.retain(|one| one.number != self.0);
         WRITTEN.notify_all();
     }
 }
@@ -106,7 +132,7 @@ impl Drop for Writing {
 /// it was to write never comes, and the end does not wait for it.
 pub(crate) fn none_comes() {
     let here = crate::tasks::this_thread();
-    WRITING.lock().unwrap_or_else(|e| e.into_inner()).now.retain(|&(thread, _)| thread != here);
+    WRITING.lock().unwrap_or_else(|e| e.into_inner()).now.retain(|one| one.thread != here);
     WRITTEN.notify_all();
 }
 
@@ -123,26 +149,44 @@ pub(super) fn none_written() {
     WRITING.lock().unwrap_or_else(|e| e.into_inner()).now.clear();
 }
 
-/// At the end of the process, however it ends but by a crash: the dumps
-/// and the answers being written, until the last ends, and no other starts;
-/// `FINISHING` only bounds one that never would. The answer that ends the
-/// program itself, as with the `Display` of a value it shows or an expression
-/// that calls `env.exit`, is not waited for: it is of this thread.
+/// The last step of the end of the process, however it ends but by a crash: waits
+/// for the dumps that began after `answers_end`, and no other starts.
 extern "C" fn finished(_: *mut u8) {
-    // The wait reads the clock, and only a run that a tool asked something
-    // comes here: no call of the program's.
+    under_way(|writing| writing.no_dumps = true);
+}
+
+/// The end begins, for the tools: no answer starts, and those under way end before
+/// they hear that the program ended. So do the dumps, as an editor that hears it
+/// gives the program a moment and then kills it.
+pub(super) fn answers_end() {
+    under_way(|writing| writing.no_answers = true);
+}
+
+/// Waits until the last of the dumps and the answers under way ends, once `closes`
+/// kept others from starting; `FINISHING` only bounds those that never would, which
+/// nothing waits for again. The answer that ends the program itself, as with the
+/// `Display` of a value it shows or an expression that calls `env.exit`, is not
+/// waited for: it is of this thread.
+fn under_way(closes: impl FnOnce(&mut Writings)) {
+    // The wait reads the clock, which is no call of the program's.
     let _outside = crate::replay::Outside::enter();
     let here = crate::tasks::this_thread();
-    let others = |writing: &Writings| {
-        writing.now.iter().any(|&(thread, task)| thread != here && !(task && crate::tasks::over()))
-    };
     let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    writing.ended = true;
-    if others(&writing) {
-        crate::tasks::stalls::note_now("end-waits");
+    closes(&mut writing);
+    // Not one that starts meanwhile, or a schedule could keep the end.
+    let last = writing.started;
+    let waits = |one: &Written| {
+        one.number <= last && one.thread != here && !(one.what == What::TaskAnswer && crate::tasks::over())
+    };
+    if !writing.now.iter().any(waits) {
+        return;
     }
-    let waited = WRITTEN.wait_timeout_while(writing, FINISHING, |writing| others(writing));
-    if waited.is_ok_and(|(_, waited)| waited.timed_out()) {
+    crate::tasks::stalls::note_now("end-waits");
+    let waited = WRITTEN.wait_timeout_while(writing, FINISHING, |writing| writing.now.iter().any(waits));
+    let (mut writing, waited) = waited.unwrap_or_else(|e| e.into_inner());
+    if waited.timed_out() {
+        writing.now.retain(|one| !waits(one));
+        drop(writing);
         let bound = FINISHING.as_secs();
         let cut = format!("tondo runtime: a dump, or an answer to a tool, had not ended after {bound} s, and is cut\n");
         crate::console::tell_in_time(cut);
@@ -1477,11 +1521,12 @@ mod tests {
         extern "C" fn answers(_: *mut u8) {
             let (tells, comes) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let _answer = Writing::start();
+                let _both = (Writing::start(), Writing::answer());
                 let _ = tells.send(());
                 crate::tasks::leave(8, crate::tasks::Leaves::Ended)
             });
             let _ = comes.recv();
+            answers_end();
         }
         let read = |status: std::process::ExitStatus, _: &str, err: &str| {
             assert_eq!(status.code(), Some(7), "{err}");
@@ -1493,7 +1538,7 @@ mod tests {
         }
         // The last registered runs first: `answers`, the wait of `finished`, `says`.
         crate::at_exit(says);
-        drop(Writing::start());
+        the_end_waits();
         crate::at_exit(answers);
         crate::tasks::leave(7, crate::tasks::Leaves::Ended)
     }
@@ -1510,6 +1555,7 @@ mod tests {
         if !crate::alone_in_process(path, read) {
             return;
         }
+        the_end_waits();
         // The cap of a hang.
         let until = |comes: fn(&Writings) -> bool| {
             let since = Instant::now();
@@ -1523,7 +1569,7 @@ mod tests {
                 std::thread::spawn(tasks_to_stderr);
                 until(|writing| !writing.now.is_empty());
                 tells.send(()).unwrap();
-                until(|writing| writing.ended);
+                until(|writing| writing.no_dumps);
             });
         });
         begun.recv().unwrap();
@@ -1772,11 +1818,37 @@ mod tests {
         assert!(WRITING.lock().unwrap().now.is_empty());
         // What would start after it, the process would cut.
         assert!(Writing::start().is_none());
-        // But in a library that is called again, whose next end waits too.
+        // But in a library that is called again.
         dump_again();
-        let writing = Writing::start().unwrap();
-        assert!(WRITING.lock().unwrap().waited);
-        drop(writing);
+        drop(Writing::start().unwrap());
+    }
+
+    /// Each end of a library that is called again waits for its dumps: here for one
+    /// that began on another thread.
+    #[test]
+    fn each_end_of_a_library_waits_for_its_dumps() {
+        let read = |status: std::process::ExitStatus, _: &str, err: &str| assert!(status.success(), "{err}");
+        let path = "diagnostics::dumps::tests::each_end_of_a_library_waits_for_its_dumps";
+        if !crate::alone_in_process(path, read) {
+            return;
+        }
+        the_end_waits();
+        for _ in 0..3 {
+            let (starts, started) = std::sync::mpsc::channel();
+            let writes = std::thread::spawn(move || {
+                let writing = Writing::start();
+                starts.send(writing.is_some()).unwrap();
+                while !WRITING.lock().unwrap().no_dumps {
+                    std::thread::yield_now();
+                }
+                drop(writing);
+            });
+            assert!(started.recv().unwrap());
+            crate::run_at_exit();
+            assert!(WRITING.lock().unwrap().now.is_empty() && Writing::start().is_none());
+            writes.join().unwrap();
+            dump_again();
+        }
     }
 
     /// The dumps a schedule keeps go only once the next one is there: one

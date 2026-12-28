@@ -2614,11 +2614,12 @@ fn ends_built(dir: &Path) {
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
 }
 
-/// Asks `run` for a dump, which it writes in `here`. One that ends without it
-/// says how.
-fn quits_with_a_dump(run: &mut std::process::Child, here: &Path) {
+/// Asks `run` for its dump `number`, which it writes in `here`. One that ends
+/// without it says how.
+fn quits_with_a_dump(run: &mut std::process::Child, here: &Path, number: usize) {
     unsafe { libc::kill(run.id() as i32, libc::SIGQUIT) };
-    let dumped = |name: &std::ffi::OsStr| name.to_string_lossy().ends_with("-quit-1.dump.json.gz");
+    let file = format!("-quit-{number}.dump.json.gz");
+    let dumped = |name: &std::ffi::OsStr| name.to_string_lossy().ends_with(&file);
     common::until("the dump", || {
         // Before the look, as it may write the dump and end between the two.
         let ended = run.try_wait().unwrap();
@@ -2652,7 +2653,7 @@ fn no_cleanup_goes_on_once_its_time_is_over() {
         let mut run = command.spawn().unwrap();
         common::until("the end of the time", || held.exists().then_some(()));
         if dumps {
-            quits_with_a_dump(&mut run, &here);
+            quits_with_a_dump(&mut run, &here, 1);
         }
         // Time is what is under test: longer than any cleanup has left.
         std::thread::sleep(std::time::Duration::from_secs(4));
@@ -2670,6 +2671,73 @@ fn no_cleanup_goes_on_once_its_time_is_over() {
             scope.spawn(move || run(workers, dumps));
         }
     });
+}
+
+/// A program that runs until it has read a line, with its dumps in `dir`, new, and
+/// taken by the command `takes`, and its end held at the tools' socket, once they
+/// heard of it.
+fn reads_a_line(dir: &Path, takes: &str) -> common::Started {
+    use std::io::BufRead;
+    let _ = std::fs::remove_dir_all(dir);
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let source = "import std.console\n\nfn main() {\n    console.println(\"runs\")\n    _ = console.readLine()\n}\n";
+    std::fs::write(dir.join("reads.to"), source).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "reads.to", "--output", "reads"]).current_dir(dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut command = common::command(dir.join("reads"));
+    command.env("TONDO_CHECK_SCHEDULER", "1").env("TONDO_RT_STALLS_HOLD", "socket 1");
+    command
+        .env("TONDO_RT_STALLS_NOTE", &notes)
+        .env("TONDO_DUMP", dir)
+        .env("TONDO_DUMP_COMMAND", takes)
+        .current_dir(dir);
+    let piped = std::process::Stdio::piped;
+    let mut run = common::Started::new(command.stdin(piped()).stdout(piped()).stderr(piped()).spawn().unwrap());
+    let mut said = String::new();
+    std::io::BufReader::new(run.stdout.as_mut().unwrap()).read_line(&mut said).unwrap();
+    assert_eq!(said, "runs\n");
+    run
+}
+
+/// A dump asked for as the program ends, held here at the tools' socket, is
+/// written also where the program wrote another as it ran.
+#[test]
+fn a_dump_at_the_end_comes_after_one_in_the_run() {
+    use std::io::Write;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-dumps-twice");
+    let mut run = reads_a_line(&dir, ":");
+    quits_with_a_dump(&mut run, &dir, 1);
+    run.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    let held = dir.join("notes/socket");
+    common::until("the end of the program", || held.exists().then_some(()));
+    quits_with_a_dump(&mut run, &dir, 2);
+    std::fs::remove_file(&held).unwrap();
+    let run = common::ended(run.take(), "reads");
+    assert_eq!(run.status.code(), Some(0), "{}", String::from_utf8_lossy(&run.stderr));
+}
+
+/// The tools hear that the program ended once the dump under way is done with, here
+/// held by its command: an editor that hears it ends the program soon after.
+#[test]
+fn the_tools_hear_of_the_end_after_the_dump_under_way() {
+    use std::io::Write;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-dump-first");
+    let takes = ": > began; while [ ! -e go ]; do sleep 0.05; done; : > taken";
+    let mut run = reads_a_line(&dir, takes);
+    unsafe { libc::kill(run.id() as i32, libc::SIGQUIT) };
+    common::until("the dump", || dir.join("began").exists().then_some(()));
+    run.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+    let (waits, told) = (dir.join("notes/end-waits"), dir.join("notes/socket"));
+    common::until("the end's wait", || (waits.exists() || told.exists()).then_some(()));
+    assert!(!told.exists(), "the tools heard of the end before the dump was done with");
+    std::fs::write(dir.join("go"), "").unwrap();
+    common::until("the end told", || told.exists().then_some(()));
+    assert!(dir.join("taken").exists());
+    std::fs::remove_file(&told).unwrap();
+    assert_eq!(common::ended(run.take(), "reads").status.code(), Some(0));
 }
 
 /// A process that a task is starting as the program leaves ends with it, though
@@ -2719,7 +2787,7 @@ fn no_task_tells_of_the_children_that_the_end_ends() {
         let mut run = command.spawn().unwrap();
         common::until("the end of the children", || held.exists().then_some(()));
         if dumps {
-            quits_with_a_dump(&mut run, &here);
+            quits_with_a_dump(&mut run, &here, 1);
         }
         // Time is what is under test: longer than one that goes on takes to tell.
         std::thread::sleep(std::time::Duration::from_secs(2));
