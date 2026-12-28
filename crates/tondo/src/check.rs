@@ -179,6 +179,7 @@ fn check_with<'a>(
         checks_models: HashSet::new(),
         model_steps: Vec::new(),
         model_names: Vec::new(),
+        made_steps: HashSet::new(),
         interpolating: false,
         arrow_head: String::new(),
         script_bindings: Vec::new(),
@@ -313,6 +314,20 @@ enum TypeName {
     Alias(usize),
     /// A generic record or enum.
     Template(TemplateId),
+}
+
+/// A step's name given to `model.mark`, `model.weak` or `model.strong`.
+struct ModelName {
+    what: &'static str,
+    /// What is written of it, up to its first `{`, and whether that is all.
+    text: String,
+    whole: bool,
+    /// Whether it is of each step whose name goes on after it.
+    each: bool,
+    /// Where `each` is written `false`.
+    off: Option<Span>,
+    module: usize,
+    span: Span,
 }
 
 /// What the program's modules declare, by name (6.1). A module's names have
@@ -1005,7 +1020,9 @@ struct Checker<'a> {
     /// interpolation, whether that was all of it, and where: a name of the
     /// second kind that is no step's is a mistake (`W1020`).
     model_steps: Vec<(String, bool)>,
-    model_names: Vec<(&'static str, String, bool, Span)>,
+    model_names: Vec<ModelName>,
+    /// The modules with a step whose name is not written out.
+    made_steps: HashSet<usize>,
     types: Types,
     diags: &'a mut Diagnostics,
     sources: &'a SourceMap,

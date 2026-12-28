@@ -1,5 +1,6 @@
 // A step marked or made fair that no model has is a mistake: its name was
-// written wrong, or changed on one side only.
+// written wrong, or changed on one side only. So is one that only begins the
+// name of a step made in parts, unless it is for each of them.
 
 import std.console
 import std.model
@@ -8,11 +9,26 @@ fn steps(open: Bool): Array[model.Step[Bool]] {
     if open { [model.step("close", false)] } else { [model.step("open", true)] }
 }
 
+fn turns(turn: Int): Array[model.Step[Int]] {
+    let step = model.step("turn {turn}", (turn + 1) % 2)
+    if turn == 0 { [step] } else { [step with { name: "back" }] }
+}
+
 fn main() {
     model.mark("opne")
     let checked = model.expect(model.check(false, steps, fair: [model.weak("close")]))
     console.println("{checked.states} states")
+    let fair = [
+        model.weak("turn"),
+        model.weak("turn", each: true),
+        model.weak("turn 0"),
+        model.strong("back"),
+    ]
+    let turned = model.expect(model.check(0, turns, fair: fair))
+    console.println("{turned.states} states")
 }
 
 // expect-stdout: 2 states
-// expect-warning: W1020 `model.mark("opne")` names no step of a model of the program, whose steps are `close`, `open`; did you mean `open`?
+// expect-stdout: 2 states
+// expect-warning: W1020 `model.mark("opne")` names no step of a model of the program, whose steps are `back`, `close`, `open`, `turn ...`; did you mean `open`?
+// expect-warning: W1020 `model.weak("turn")` names no step of a model of the program, whose steps are `back`, `close`, `open`, `turn ...`; for each step whose name goes on after `turn`, write `model.weak("turn", each: true)`

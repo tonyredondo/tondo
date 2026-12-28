@@ -581,12 +581,24 @@ impl Links {
 
     /// Whether a module imports another, itself or through what it imports.
     fn uses(&self, module: usize, other: usize) -> bool {
+        self.reached(module).contains(&other)
+    }
+
+    /// A module, and what it imports itself or through what it imports.
+    fn reached(&self, module: usize) -> HashSet<usize> {
         let mut seen = HashSet::from([module]);
         let mut left = vec![module];
         while let Some(module) = left.pop() {
             left.extend(self.imports[module].iter().copied().filter(|&target| seen.insert(target)));
         }
-        seen.contains(&other)
+        seen
+    }
+
+    /// The modules whose values may meet those of one of `others`, as some
+    /// module imports both, or is one of the two.
+    pub fn meeting(&self, others: &HashSet<usize>) -> HashSet<usize> {
+        let reached = (0..self.imports.len()).map(|module| self.reached(module));
+        reached.filter(|reached| !reached.is_disjoint(others)).flatten().collect()
     }
 
     /// `whole`, a type, a bound or a pattern whose names say where they are

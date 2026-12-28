@@ -1,0 +1,25 @@
+// What a repair writes is what the compiler reads: a union that a function
+// gives keeps its parentheses, and an argument that is there is not given
+// twice.
+
+import std.model
+
+trait Uses {
+    fn use(self, f: fn(): (Int | String)): (fn(): Int)?
+}
+
+type Tool = {}
+
+impl Uses for Tool {}
+
+fn turns(turn: Int): Array[model.Step[Int]] {
+    [model.step("turn {turn}", (turn + 1) % 2)]
+}
+
+fn main() {
+    _ = model.check(0, turns, fair: [model.weak("turn", each: false), model.weak("turn")])
+    _ = Tool {}
+}
+
+// expect-error: E1114 `impl Uses for Tool` is missing `use`
+// expect-warning: W1020 `model.weak("turn")` names no step of a model of the program, whose steps are `turn ...`; for each step whose name goes on after `turn`, write `model.weak("turn", each: true)`

@@ -1,0 +1,24 @@
+// A step whose name is made as the program runs may have any, so nothing is
+// said of a name that no step written in the program has.
+
+import std.console
+import std.model
+
+fn label(turn: Int): String {
+    if turn == 0 { "turn" } else { "turn {turn}" }
+}
+
+fn turns(turn: Int): Array[model.Step[Int]] {
+    if turn == 2 {
+        [model.step("turn {turn}", 0)]
+    } else {
+        [model.step(label(turn), turn + 1)]
+    }
+}
+
+fn main() {
+    let checked = model.expect(model.check(0, turns, fair: [model.weak("turn")]))
+    console.println("{checked.states} states")
+}
+
+// expect-stdout: 3 states

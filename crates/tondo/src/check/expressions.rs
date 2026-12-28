@@ -841,6 +841,7 @@ impl<'a> Checker<'a> {
         let mut seen = vec![false; fields.len()];
         let mut values = Vec::new();
         for init in inits {
+            self.note_step_name(record, init);
             let index = fields.iter().position(|(name, _)| *name == init.name.name);
             let expected = match (index, inference.as_deref()) {
                 (Some(i), Some(inference)) => self.inferred(inference, fields[i].1),

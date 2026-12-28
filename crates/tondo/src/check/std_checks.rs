@@ -150,23 +150,59 @@ impl<'a> Checker<'a> {
         let what =
             ["step", "mark", "weak", "strong"].into_iter().find(|f| self.is_std_fn(id, "model", &format!("model.{f}")));
         let Some(what) = what else { return };
-        let Some(arg) = args.first().filter(|a| a.name.is_none()) else { return };
-        let ast::ExprKind::Str(segments) = &arg.value.kind else { return };
+        let given = |name: &str, at: usize| {
+            let named = args.iter().find(|a| a.name.as_ref().is_some_and(|n| n.name == name));
+            named.or(args.get(at).filter(|a| a.name.is_none())).map(|a| &a.value)
+        };
+        let Some(name) = given("name", 0) else { return };
+        let written = Self::text_written(name);
+        if what == "step" {
+            return self.note_step(written);
+        }
+        let Some((text, whole)) = written else { return };
+        // `each: true` is of every step whose name goes on after it.
+        let each = given("each", 1);
+        let off = each.filter(|value| matches!(value.kind, ast::ExprKind::Bool(false))).map(|value| value.span);
+        self.model_names.push(ModelName {
+            what,
+            text,
+            whole,
+            each: each.is_some() && off.is_none(),
+            off,
+            module: self.module as usize,
+            span: name.span,
+        });
+    }
+
+    /// The same of a step whose `name` a record of it, or a copy, gives.
+    pub(super) fn note_step_name(&mut self, record: Ty, init: &ast::FieldInit) {
+        if init.name.name == "name"
+            && self.index_type_name(record).as_deref() == Some("model.Step")
+            && self.module_paths[self.module as usize] != ["std", "model"]
+        {
+            self.note_step(init.value.as_ref().and_then(Self::text_written));
+        }
+    }
+
+    /// A step's name, or the module that gives one it does not write out.
+    fn note_step(&mut self, written: Option<(String, bool)>) {
+        match written {
+            Some(written) => self.model_steps.push(written),
+            None => _ = self.made_steps.insert(self.module as usize),
+        }
+    }
+
+    /// The text of a literal, up to its first `{`, and whether that is all.
+    fn text_written(value: &ast::Expr) -> Option<(String, bool)> {
+        let ast::ExprKind::Str(segments) = &value.kind else { return None };
         let mut text = String::new();
-        let mut whole = true;
         for segment in segments {
             match segment {
                 ast::StrSegment::Text(part) => text.push_str(part),
-                ast::StrSegment::Expr(..) => {
-                    whole = false;
-                    break;
-                }
+                ast::StrSegment::Expr(..) => return Some((text, false)),
             }
         }
-        match what {
-            "step" => self.model_steps.push((text, whole)),
-            _ => self.model_names.push((what, text, whole, arg.value.span)),
-        }
+        Some((text, true))
     }
 
     /// `W1020`: a step marked or made fair that no model of the program has,
@@ -175,15 +211,22 @@ impl<'a> Checker<'a> {
         if self.model_steps.is_empty() {
             return;
         }
-        for (what, name, whole, span) in std::mem::take(&mut self.model_names) {
+        // Where a step may have any name, as one is made as the program runs.
+        let unknown = match self.made_steps.is_empty() {
+            true => HashSet::new(),
+            false => self.links.meeting(&self.made_steps),
+        };
+        for ModelName { what, text: name, whole, each, off, module, span } in std::mem::take(&mut self.model_names) {
             // A step named in parts, as `"resume {t}"`, has every name that
-            // starts as it does.
-            let known = self.model_steps.iter().any(|(step, all)| match (all, whole) {
+            // starts as it does: not `"resume"`, which is shorter.
+            let begins = |step: &str| step.starts_with(&name);
+            let known = self.model_steps.iter().any(|(step, all)| match (all, whole && !each) {
                 (true, true) => *step == name,
-                (true, false) => step.starts_with(&name),
-                (false, _) => name.starts_with(step.as_str()) || step.starts_with(&name),
+                (true, false) => begins(step),
+                (false, true) => name.starts_with(step.as_str()),
+                (false, false) => name.starts_with(step.as_str()) || begins(step),
             });
-            if known {
+            if known || unknown.contains(&module) {
                 continue;
             }
             let mut steps: Vec<String> = self
@@ -193,7 +236,22 @@ impl<'a> Checker<'a> {
                 .collect();
             steps.sort();
             steps.dedup();
-            let near = closest(&name, self.model_steps.iter().map(|(step, _)| step.as_str()));
+            if what != "mark" && self.model_steps.iter().any(|(step, _)| step.starts_with(&format!("{name} "))) {
+                let written = format!("model.{what}(\"{name}\", each: true)");
+                let message = format!(
+                    "`model.{what}(\"{name}\")` names no step of a model of the program, whose steps are {}; for each step whose name goes on after `{name}`, write `{written}`",
+                    steps.join(", ")
+                );
+                self.diags.warning("W1020", span, message);
+                let edit = match off {
+                    Some(off) => (off, "true".into()),
+                    None => (Span::new(span.end, span.end), ", each: true".into()),
+                };
+                self.diags.fix(format!("write `{written}`"), false, vec![edit]);
+                continue;
+            }
+            let whole_steps = self.model_steps.iter().filter(|(_, all)| *all);
+            let near = closest(&name, whole_steps.map(|(step, _)| step.as_str()));
             let hint = near.map_or(String::new(), |near| format!("; did you mean `{near}`?"));
             let message = format!(
                 "`model.{what}(\"{name}\")` names no step of a model of the program, whose steps are {}{hint}",
