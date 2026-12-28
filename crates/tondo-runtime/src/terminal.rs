@@ -624,6 +624,11 @@ fn take_bytes(pending: &mut Vec<u8>) -> Option<(Arc<Keys>, bool)> {
     }
     super::tasks::stalls::here(super::tasks::stalls::Point::Typed);
     let input = stack.own.as_ref().map_or(0, AsRawFd::as_raw_fd);
+    // Asked before: where C handles the signal that the read sends, the system makes the
+    // read again by itself, for good, and with it this holds the lock.
+    if super::io::refused(input) {
+        return Some((keys, true));
+    }
     let start = pending.len();
     pending.resize(start + count, 0);
     let read = unsafe { libc::read(input, pending[start..].as_mut_ptr().cast(), count) };
@@ -669,8 +674,8 @@ async fn read_keys() {
         deliver(codes);
         if refused {
             // In the background, where the signal that would stop the program is
-            // ignored or no shell would bring it back: the keys stay there, and
-            // nothing says when the program may read them.
+            // ignored or handled by C, or no shell would bring it back: the keys stay
+            // there, and nothing says when the program may read them.
             _ = tokio::time::timeout(REFUSED_PACE, changed).await;
             continue;
         }

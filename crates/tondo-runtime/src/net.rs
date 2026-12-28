@@ -1148,6 +1148,10 @@ impl Turn {
                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                 .open(&beside);
             let Ok(file) = file else { return Some(Turn(None)) };
+            // A lock's file is an empty one: another is somebody's, and stays.
+            if !file.metadata().is_ok_and(|file| file.is_file() && file.len() == 0) {
+                return Some(Turn(None));
+            }
             match file.try_lock() {
                 Ok(()) => {}
                 Err(std::fs::TryLockError::WouldBlock) => return None,
@@ -2099,6 +2103,11 @@ mod tests {
         drop(turn);
         assert!(!std::fs::exists(Turn::beside(path)).unwrap());
         assert!(Turn::take(path).is_some());
+        // One that holds something is of somebody who chose the name, and stays.
+        std::fs::write(Turn::beside(path), "notes").unwrap();
+        assert!(Turn::take(path).unwrap().0.is_none());
+        assert_eq!(std::fs::read_to_string(Turn::beside(path)).unwrap(), "notes");
+        std::fs::remove_file(Turn::beside(path)).unwrap();
     }
 
     /// A listener with as many waiting as it takes is somebody, and says so at once.

@@ -26,6 +26,7 @@ import std.time
 fn main(): Unit ! (cli.TerminalError | fs.FsError | io.IoError) {
     match env.args().get(0) ?? "" {
         "keys" => pressing()?
+        "handled" => handled()?
         "screen" => drawing()?
         "elsewhere" => elsewhere()?
         "lost" => lost()?
@@ -300,6 +301,18 @@ fn behind() {
         _ = siginterrupt(21, 1)
     }
     console.println("read {console.readLine()}")
+}
+
+/// The same, with the read made again by the system, as `signal` alone has it.
+fn handled(): !cli.TerminalError {
+    let hangups = process.signals(process.Signal.Hangup)
+    _ = unsafe { signal(21, abs) }
+    let terminal = cli.Terminal()?
+    let key = spawn first(terminal.keys())
+    console.println("taken")
+    _ = hangups.receive()
+    terminal.release()
+    console.println("released, then {key.wait()}")
 }
 
 fn draws(sizes: Receiver[cli.Size]) {
@@ -619,6 +632,29 @@ fn ctrl_z_gives_the_terminal_back_until_fg() {
     assert_eq!(terminal.status(), 0);
 }
 
+/// The program that a shell of `terminal` runs in the background, which says `job` and
+/// its number, and which nothing else would end if the test fails.
+#[cfg(target_os = "linux")]
+struct Job(i32);
+
+#[cfg(target_os = "linux")]
+impl Job {
+    fn of(terminal: &Terminal) -> Job {
+        let text = terminal.text();
+        Job(text.split_once("job ").and_then(|(_, rest)| rest.split_once('.')).unwrap().0.parse().unwrap())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Job {
+    fn drop(&mut self) {
+        // One that ended has a number that may be another's.
+        if std::thread::panicking() {
+            unsafe { libc::kill(self.0, libc::SIGKILL) };
+        }
+    }
+}
+
 /// How many bytes are typed that a job of `terminal`'s shell did not read.
 #[cfg(target_os = "linux")]
 fn unread(terminal: &Terminal) -> i32 {
@@ -684,24 +720,56 @@ fn keys_refused_in_the_background_are_asked_for_now_and_then() {
     );
     terminal.expect("taken\n");
     terminal.expect_mode(false, false);
-    let text = terminal.text();
-    let job = text.split_once("job ").and_then(|(_, rest)| rest.split_once('.')).unwrap().0.to_string();
-    // The reads that it has made, those that failed too.
-    let reads = || {
-        let io = std::fs::read_to_string(format!("/proc/{job}/io")).unwrap();
-        io.lines().find_map(|line| line.strip_prefix("syscr: ")).unwrap().parse::<u64>().unwrap()
+    let job = Job::of(&terminal);
+    // What it has taken of the processor, in hundredths of a second.
+    let taken = || {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", job.0)).unwrap();
+        let after = stat.rsplit_once(')').unwrap().1.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        after[11..13].iter().map(|part| part.parse::<u64>().unwrap()).sum::<u64>()
     };
-    let before = reads();
     terminal.send("a");
-    common::until("the reads that are refused", || (reads() >= before + 3).then_some(()));
-    let (from, since) = (reads(), std::time::Instant::now());
-    // Time is what is under test: how often it asks. A slow machine asks less.
+    common::until("the key", || (unread(&terminal) == 1).then_some(()));
+    let (from, since) = (taken(), std::time::Instant::now());
+    // Time is what is under test: how often it asks, which without a pace is all the time. What
+    // the program does as it starts may be a fifth of it on a busy machine.
     std::thread::sleep(std::time::Duration::from_secs(1));
-    let (made, tenths) = (reads() - from, since.elapsed().as_millis() as u64 / 100);
-    assert!(made <= 10 * tenths, "{made} reads in {tenths} tenths of a second");
+    let (took, hundredths) = (taken() - from, since.elapsed().as_millis() as u64 / 10);
+    assert!(took * 3 <= hundredths, "{took} of {hundredths} hundredths of a second of processor");
     assert_eq!(unread(&terminal), 1);
     std::fs::write(&front, "").unwrap();
     terminal.expect("key Char(a)\n");
+}
+
+/// Where C handles that signal, the system makes the read again by itself for as long as
+/// the program is in the background: who gives the terminal back does not wait for it.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_key_in_the_background_with_its_signal_handled_leaves_the_terminal_free() {
+    let program = program();
+    let (front, notes) = (program.with_file_name("handled-front"), program.with_file_name("handled"));
+    let _ = std::fs::remove_file(&front);
+    let _ = std::fs::remove_dir_all(&notes);
+    std::fs::create_dir_all(&notes).unwrap();
+    let mut terminal = Terminal::start(
+        &format!(
+            "none; sh -c \"trap '' TTOU; TONDO_CHECK_SCHEDULER=1 TONDO_RT_STALLS_HOLD='typed 1' TONDO_RT_STALLS_NOTE='{}' exec '{}' handled\" \
+             & echo \"job $!.\"; until [ -e '{}' ]; do sleep 0.1; done",
+            notes.display(),
+            program.display(),
+            front.display()
+        ),
+        true,
+    );
+    terminal.expect("taken\n");
+    let job = Job::of(&terminal);
+    terminal.send("a");
+    let seen = notes.join("typed");
+    common::until("the look at the keys", || seen.exists().then_some(()));
+    std::fs::remove_file(&seen).unwrap();
+    assert_eq!(unsafe { libc::kill(job.0, libc::SIGHUP) }, 0);
+    terminal.expect("released, then none\n");
+    assert_eq!(unread(&terminal), 1);
+    std::fs::write(&front, "").unwrap();
 }
 
 #[test]

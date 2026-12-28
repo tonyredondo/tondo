@@ -997,7 +997,7 @@ fn read_input(chunk: &mut [u8]) -> std::io::Result<usize> {
 
 /// `terminal_refuses`, of which a recording keeps the answer: its replay may
 /// have the terminal where the run had not.
-fn refused(descriptor: i32) -> bool {
+pub(crate) fn refused(descriptor: i32) -> bool {
     super::replay::kept(|| vec![u8::from(terminal_refuses(descriptor))]) == [1]
 }
 

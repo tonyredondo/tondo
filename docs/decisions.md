@@ -23764,7 +23764,8 @@ program left does, and between the question and the removal another may have put
   the path is in use. The system says nothing of a lock's end but to a thread that
   waits in it, and here `--schedules` has one thread for all, which the one with the
   lock may need.
-- **Where no such file can be made or locked** it goes on without it, as before.
+- **Where no such file can be made or locked** it goes on without it, as before, and
+  where what has that name is no empty file: it is somebody's, and stays.
 
 Refused: to lock the directory, which others do for as long as they like, as who cleans
 `/tmp`; `<path>.lock`, a name that others hold for as long as they listen; and to listen
@@ -23785,10 +23786,12 @@ gives the terminal back first, waiting for that lock until the next key.
   there while a level that reads keys may be, and where the system does not let it be
   opened, as a terminal of another user, the read is of standard input, as before.
 - **A read that the system refuses is made again after a tenth of a second.** In the
-  background, with `SIGTTIN` ignored or no shell that would bring the program back, each
-  fails at once while the key stays there, and the task took a whole processor. Nothing
-  says when the terminal is the program's again, as whoever gives it back may send
-  nothing.
+  background, with `SIGTTIN` ignored or handled by the program's C, or no shell that
+  would bring the program back, each fails at once while the key stays there, and the
+  task took a whole processor. Nothing says when the terminal is the program's again, as
+  whoever gives it back may send nothing. Whether the system would refuse it is asked
+  before the read: with a handler of C's that `signal` put, the system makes the read
+  again by itself, and it would hold the lock until the program is in front.
 
 Refused: to have the terminal keep what was typed at a Ctrl-Z or a Ctrl-C, with its
 `NOFLSH`: what the program did not read would then be the shell's, which may run it. And
