@@ -203,13 +203,18 @@ pub(super) fn serve(listener: UnixListener) {
     // Until it waits for a request, no copy of the program is taken.
     let mut working = crate::debugger::Working::enter();
     loop {
+        // While a tool traces, what was recorded goes to it ten times a second, and
+        // the rest of a piece, or of what was taken, as soon as it has room for it.
+        let (writes, timeout) = match &*SESSION.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(tracer) if tracer.waits() => (Some(tracer.fd), 100),
+            Some(tracer) if tracer.has_more() => (None, 0),
+            Some(_) => (None, 100),
+            None => (None, -1),
+        };
         let descriptors = std::iter::once(listener.as_raw_fd()).chain(clients.iter().map(|(c, _)| c.as_raw_fd()));
+        let events = |fd| if writes == Some(fd) { libc::POLLIN | libc::POLLOUT } else { libc::POLLIN };
         let mut polled: Vec<libc::pollfd> =
-            descriptors.map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
-        // While a tool traces, what was recorded goes to it ten times a
-        // second.
-        let tracing = SESSION.lock().unwrap_or_else(|e| e.into_inner()).is_some();
-        let timeout = if tracing { 100 } else { -1 };
+            descriptors.map(|fd| libc::pollfd { fd, events: events(fd), revents: 0 }).collect();
         drop(working);
         let ready = unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, timeout) };
         working = crate::debugger::Working::enter();
@@ -220,14 +225,14 @@ pub(super) fn serve(listener: UnixListener) {
         if crate::tasks::stopping() {
             return;
         }
-        let mut ready = polled[1..].iter().map(|p| p.revents != 0);
+        let answering = Instant::now();
+        let mut ready = polled[1..].iter().map(|p| p.revents & !libc::POLLOUT != 0);
         clients.retain_mut(|(client, pending)| {
             let kept = !ready.next().unwrap_or(false) || answer(client, pending);
             if !kept {
                 let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
                 if session.as_ref().is_some_and(|s| s.fd == client.as_raw_fd()) {
-                    crate::recorder::stop();
-                    *session = None;
+                    give_up(&mut session);
                 }
                 if crate::debugger::is_client(client.as_raw_fd()) {
                     crate::debugger::detach();
@@ -239,7 +244,7 @@ pub(super) fn serve(listener: UnixListener) {
             kept
         });
         crate::recorder::sample_new_threads();
-        push(&mut SESSION.lock().unwrap_or_else(|e| e.into_inner()));
+        push(&mut SESSION.lock().unwrap_or_else(|e| e.into_inner()), answering.elapsed());
         if polled[0].revents != 0 {
             while let Ok((client, _)) = listener.accept() {
                 let _ = client.set_nonblocking(false);
@@ -333,7 +338,7 @@ pub(super) fn answer(client: &mut UnixStream, pending: &mut Vec<u8>) -> bool {
         // A logpoint answers by itself. The debugger's answers go between
         // the events the program tells it, never inside one.
         let sending = crate::debugger::is_client(client.as_raw_fd()).then(crate::debugger::sending);
-        if !reply.is_empty() && send(client, &reply).is_err() {
+        if !reply.is_empty() && !answered_after(client.as_raw_fd(), &reply) && send(client, &reply).is_err() {
             return false;
         }
         drop(sending);

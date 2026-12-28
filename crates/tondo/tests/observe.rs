@@ -13993,6 +13993,61 @@ fn a_program_that_let_its_trace_go_ends_when_it_was_to() {
     std::fs::remove_dir_all(&temporary).unwrap();
 }
 
+/// A program that starts tasks without pause is traced in pieces of a few thousand
+/// events, and answers another tool between two of them.
+#[test]
+fn a_busy_programs_trace_goes_in_pieces() {
+    use std::os::unix::net::UnixStream;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trace-pieces");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let starts = "import std.time\n\nfn one(n: Int): Int {\n    n + 1\n}\n\nfn main() {\n    \
+        let start = time.now()\n    var sum = 0\n    \
+        for start.elapsed() < time.seconds(60) {\n        let made = spawn one(sum)\n        \
+        sum = made.wait() % 1000\n    }\n}\n";
+    std::fs::write(dir.join("starts.to"), starts).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "starts.to", "--output", "starts"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut program = common::command(dir.join("starts"));
+    let program = Started::new(program.env("TONDO_DIAGNOSTICS", "1").spawn().unwrap());
+    let socket = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() }));
+    let socket = socket.join(program.id().to_string());
+    let connected = || until("the program's socket", || UnixStream::connect(&socket).ok());
+    let (tracer, mut other) = (connected(), connected());
+    let mut asks = tracer.try_clone().unwrap();
+    asks.write_all(b"trace\n").unwrap();
+    // The events of each piece, and whether the end came.
+    let read = std::thread::spawn(move || {
+        let mut pieces = Vec::new();
+        for line in BufReader::new(tracer).lines().skip(1) {
+            let piece: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if piece.get("end").is_some() {
+                return (pieces, true);
+            }
+            pieces.push(piece["events"].as_array().unwrap().len());
+        }
+        (pieces, false)
+    });
+    // Three times, so that it traces meanwhile.
+    for _ in 0..3 {
+        other.write_all(b"memory\n").unwrap();
+        let mut answer = String::new();
+        BufReader::new(&other).read_line(&mut answer).unwrap();
+        assert!(answer.starts_with("{\"memory\":"), "{answer:.200}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    asks.write_all(b"stop\n").unwrap();
+    let (pieces, whole) = read.join().unwrap();
+    assert!(whole && pieces.iter().all(|&events| events <= 4096) && pieces.iter().sum::<usize>() > 4096, "{pieces:?}");
+}
+
 /// What a trace says where nobody reads it does not end it: it would leave the
 /// program that it started, which here goes on at the hangup that the system
 /// sends to one that is stopped as its tool ends.

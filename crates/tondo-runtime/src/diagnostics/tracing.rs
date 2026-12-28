@@ -3,12 +3,96 @@
 
 use super::*;
 
-/// The tool that traces the program, and the addresses it knows the frames
-/// of.
+/// The tool that traces the program, the addresses it knows the frames of, and
+/// what it has not read yet.
 pub(super) struct Session {
-    pub(super) stream: UnixStream,
+    stream: UnixStream,
     pub(super) fd: i32,
-    pub(super) described: std::collections::BTreeSet<usize>,
+    described: std::collections::BTreeSet<usize>,
+    /// What was taken of the threads and is in no piece yet.
+    taken: crate::recorder::Taken,
+    /// The piece that is being written, and how much of it has gone.
+    piece: Vec<u8>,
+    gone: usize,
+    /// Since when the tool takes nothing of it.
+    unread: Option<Instant>,
+}
+
+/// The events of a piece of the trace, at most: about a megabyte.
+const PIECE: usize = 1 << 12;
+/// How long a tool may take nothing of a piece.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+
+impl Session {
+    fn new(client: &UnixStream) -> std::io::Result<Session> {
+        Ok(Session {
+            stream: client.try_clone()?,
+            fd: client.as_raw_fd(),
+            described: Default::default(),
+            taken: Default::default(),
+            piece: Vec::new(),
+            gone: 0,
+            unread: None,
+        })
+    }
+
+    /// Whether some of a piece waits for the tool to have room for it.
+    pub(super) fn waits(&self) -> bool {
+        self.gone < self.piece.len()
+    }
+
+    /// Whether more was taken than the pieces made have.
+    pub(super) fn has_more(&self) -> bool {
+        self.taken.events.len() > 0
+    }
+
+    fn add(&mut self, line: &str) {
+        self.piece.drain(..self.gone);
+        self.gone = 0;
+        self.piece.extend_from_slice(line.as_bytes());
+        self.piece.push(b'\n');
+    }
+
+    /// Makes the next piece: of what was taken, or else of what the threads
+    /// recorded since, so that no more than twice their bound is kept.
+    fn next(&mut self) {
+        if !self.has_more() {
+            self.taken = crate::recorder::take_events();
+        }
+        let line = recorded(self);
+        self.add(&line);
+    }
+
+    /// Writes what the tool has room for, without waiting: false when it is gone,
+    /// or took nothing for as long as `PATIENCE`.
+    fn write(&mut self) -> bool {
+        use std::io::{ErrorKind, Write};
+        let _ = self.stream.set_nonblocking(true);
+        let reads = loop {
+            if !self.waits() {
+                break true;
+            }
+            match self.stream.write(&self.piece[self.gone..]) {
+                Ok(0) => break false,
+                Ok(count) => (self.gone, self.unread) = (self.gone + count, None),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    break self.unread.get_or_insert_with(Instant::now).elapsed() < PATIENCE;
+                }
+                Err(_) => break false,
+            }
+        };
+        let _ = self.stream.set_nonblocking(false);
+        reads
+    }
+
+    /// Writes all of the piece, waiting for the tool: false when it is gone, or
+    /// takes nothing for as long as its connection waits to write, `PATIENCE`.
+    fn write_all(&mut self) -> bool {
+        let written = std::io::Write::write_all(&mut self.stream, &self.piece[self.gone..]).is_ok();
+        self.gone = self.piece.len();
+        written
+    }
 }
 
 pub(super) static SESSION: Mutex<Option<Session>> = Mutex::new(None);
@@ -22,7 +106,7 @@ pub(super) fn trace(client: &mut UnixStream) -> Result<(), String> {
     if session.is_some() {
         return Err("{\"error\":\"another tool traces this program\"}".into());
     }
-    let Ok(stream) = client.try_clone() else { return Err("{\"error\":\"cannot trace\"}".into()) };
+    let Ok(started) = Session::new(client) else { return Err("{\"error\":\"cannot trace\"}".into()) };
     // By instructions, where the system lets the program count them.
     let every = crate::recorder::INSTRUCTIONS_EVERY.load(std::sync::atomic::Ordering::Relaxed);
     if every > 0 && !crate::counters::sample_instructions(every) {
@@ -32,7 +116,7 @@ pub(super) fn trace(client: &mut UnixStream) -> Result<(), String> {
                 .into(),
         );
     }
-    *session = Some(Session { stream, fd: client.as_raw_fd(), described: Default::default() });
+    *session = Some(started);
     if !crate::recorder::on() {
         crate::recorder::start();
     }
@@ -50,26 +134,39 @@ pub(super) fn send(stream: &mut impl std::io::Write, line: &str) -> std::io::Res
     stream.write_all(whole.as_bytes())
 }
 
-/// Writes a line of the trace, or says that it cannot, as when nobody reads it
-/// for a second. The connection ends then, or the tool would wait for the rest
-/// of a line cut short, or for an end of the trace that nothing sends.
-fn deliver(tracer: &mut Session, line: &str) -> bool {
-    let sent = send(&mut tracer.stream, line).is_ok();
-    if !sent {
+/// Ends the trace of a tool that is gone, or does not read. Its connection ends
+/// too, or the tool would wait for the rest of a line cut short, or for an end of
+/// the trace that nothing sends.
+pub(super) fn give_up(session: &mut Option<Session>) {
+    crate::recorder::stop();
+    if let Some(tracer) = session.take() {
         let _ = tracer.stream.shutdown(std::net::Shutdown::Both);
     }
-    sent
+    let _ = crate::recorder::take_events();
 }
 
-/// Sends the tool what was recorded since the last time; a tool that is
-/// gone, or does not read, ends the trace.
-pub(super) fn push(session: &mut Option<Session>) {
+/// Sends the tool what it has room for of what was recorded, a piece at most, so
+/// that the other tools are answered between two of them. The time it took to
+/// answer them, `answering`, is none that this one did not read.
+pub(super) fn push(session: &mut Option<Session>, answering: std::time::Duration) {
     let Some(tracer) = session.as_mut() else { return };
-    let line = recorded(tracer);
-    if !deliver(tracer, &line) {
-        crate::recorder::stop();
-        *session = None;
+    if let Some(unread) = &mut tracer.unread {
+        *unread += answering;
     }
+    if !tracer.waits() {
+        tracer.next();
+    }
+    if !tracer.write() {
+        give_up(session);
+    }
+}
+
+/// Answers the tool that traces after the piece it has some of, inside of which no
+/// other line can come: false when `client` is not that one, or has all of it.
+pub(super) fn answered_after(client: i32, reply: &str) -> bool {
+    let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let tracer = session.as_mut().filter(|tracer| tracer.fd == client && tracer.waits());
+    tracer.map(|tracer| tracer.add(reply)).is_some()
 }
 
 /// In a copy of the program, whose parent a tool traces: nobody does here.
@@ -82,21 +179,30 @@ pub(crate) fn untraced() {
 /// as the program exits, with its memory, which is not there to ask for
 /// afterwards.
 pub(super) fn end_trace(session: &mut Option<Session>, why: &str) {
-    if session.is_none() {
-        return;
-    }
+    let Some(tracer) = session.as_mut() else { return };
     crate::recorder::stop();
-    push(session);
-    if let Some(mut tracer) = session.take() {
-        let mut frames = Frames { described: std::mem::take(&mut tracer.described), json: String::new() };
-        let memory = if why == "exit" { memory(&mut frames) } else { "null".into() };
-        // What the sampling did, which says why a profile took no sample.
-        let (rounds, heard, idle, taken) = crate::recorder::sampled_counts();
-        let sampled = format!("{{\"rounds\":{rounds},\"heard\":{heard},\"idle\":{idle},\"taken_ns\":{taken}}}");
-        let ended =
-            format!("{{\"end\":\"{why}\",\"memory\":{memory},\"sampled\":{sampled},\"frames\":{{{}}}}}", frames.json);
-        deliver(&mut tracer, &ended);
+    // What is being written, what was taken, and then what the threads have.
+    let mut last = false;
+    while tracer.write_all() {
+        if !tracer.has_more() && std::mem::replace(&mut last, true) {
+            let mut frames = Frames { described: std::mem::take(&mut tracer.described), json: String::new() };
+            let memory = if why == "exit" { memory(&mut frames) } else { "null".into() };
+            // What the sampling did, which says why a profile took no sample.
+            let (rounds, heard, idle, taken) = crate::recorder::sampled_counts();
+            let sampled = format!("{{\"rounds\":{rounds},\"heard\":{heard},\"idle\":{idle},\"taken_ns\":{taken}}}");
+            tracer.add(&format!(
+                "{{\"end\":\"{why}\",\"memory\":{memory},\"sampled\":{sampled},\"frames\":{{{}}}}}",
+                frames.json
+            ));
+            if !tracer.write_all() {
+                break;
+            }
+            *session = None;
+            return;
+        }
+        tracer.next();
     }
+    give_up(session);
 }
 
 /// The samples of the memory alive and what each stack allocated in all,
@@ -127,11 +233,14 @@ pub(super) fn memory(frames: &mut Frames) -> String {
     out
 }
 
-/// A line of JSON with the events and samples recorded since the last one,
-/// and the frames of the addresses they hold that the tool does not know.
-pub(super) fn recorded(session: &mut Session) -> String {
+/// A line of JSON with the next events of those taken and the samples since the
+/// last one, and the frames of the addresses they hold that the tool does not know.
+fn recorded(session: &mut Session) -> String {
     use crate::recorder::{Event, Stop};
-    let (events, dropped) = crate::recorder::take_events();
+    let events: Vec<_> = session.taken.events.by_ref().take(PIECE).collect();
+    // What was dropped came after all that was taken.
+    let cut = if session.has_more() { Vec::new() } else { std::mem::take(&mut session.taken.cut) };
+    let dropped = if session.has_more() { 0 } else { session.taken.dropped };
     let (samples, lost) = crate::recorder::take_samples();
     let mut frames = Frames { described: std::mem::take(&mut session.described), json: String::new() };
     let mut stack = |addresses: &[usize]| frames.list(addresses);
@@ -173,7 +282,7 @@ pub(super) fn recorded(session: &mut Session) -> String {
     session.described = std::mem::take(&mut frames.described);
     let _ = write!(
         out,
-        "],\"labels\":{{{}}},\"frames\":{{{}}},\"dropped\":{dropped},\"lost\":{lost}}}",
+        "],\"labels\":{{{}}},\"frames\":{{{}}},\"dropped\":{dropped},\"cut\":{cut:?},\"lost\":{lost}}}",
         labels.json, frames.json
     );
     out
@@ -301,13 +410,58 @@ mod tests {
         client.set_nonblocking(false).unwrap();
         // The time it takes to see that nobody reads.
         client.set_write_timeout(Some(std::time::Duration::from_millis(10))).unwrap();
-        let session =
-            Session { stream: client.try_clone().unwrap(), fd: client.as_raw_fd(), described: Default::default() };
-        end_trace(&mut Some(session), "stop");
+        end_trace(&mut Some(Session::new(&client).unwrap()), "stop");
         // The cap of a tool that would wait for good.
         tool.set_read_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
         let mut read = Vec::new();
         tool.read_to_end(&mut read).expect("the end of the connection");
         assert!(read.len() >= unread, "{} of {unread}", read.len());
+    }
+
+    /// What was recorded goes in pieces, with room for the answers of other tools
+    /// between them, and a tool that does not read holds up nobody: its trace waits,
+    /// but for the time in which nobody else was answered.
+    #[test]
+    fn a_trace_goes_in_pieces_that_wait_for_nobody() {
+        const PATH: &str = "diagnostics::tracing::tests::a_trace_goes_in_pieces_that_wait_for_nobody";
+        if !crate::alone_in_process(PATH, |status, _, said| assert!(status.success(), "{status}: {said}")) {
+            return;
+        }
+        let (client, tool) = UnixStream::pair().unwrap();
+        // Of pushes that would wait for one that never reads.
+        client.set_write_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
+        for _ in 0..3 * PIECE {
+            crate::recorder::record(crate::recorder::Event::Pause { took: 1 });
+        }
+        let none = std::time::Duration::ZERO;
+        let mut session = Some(Session::new(&client).unwrap());
+        push(&mut session, none);
+        push(&mut session, none);
+        assert!(session.as_ref().is_some_and(|tracer| tracer.waits() && tracer.has_more()));
+        // Two seconds unread, in which another tool was answered.
+        let two = std::time::Duration::from_secs(2);
+        session.as_mut().unwrap().unread = Some(Instant::now() - two);
+        push(&mut session, two);
+        assert!(session.is_some());
+        let read = std::thread::spawn(move || {
+            std::io::BufRead::lines(std::io::BufReader::new(tool)).map(Result::unwrap).collect::<Vec<_>>()
+        });
+        end_trace(&mut session, "stop");
+        drop(client);
+        let lines = read.join().unwrap();
+        let events: Vec<usize> = lines.iter().map(|line| line.matches("[\"pause\"").count()).collect();
+        assert_eq!(events, [PIECE, PIECE, PIECE, 0, 0], "{:.300}", lines.join("\n"));
+        assert!(lines[4].starts_with("{\"end\":\"stop\""), "{}", lines[4]);
+        // Two seconds unread, in which nobody was.
+        let (client, _tool) = UnixStream::pair().unwrap();
+        let mut session = Some(Session::new(&client).unwrap());
+        for _ in 0..3 * PIECE {
+            crate::recorder::record(crate::recorder::Event::Pause { took: 1 });
+        }
+        push(&mut session, none);
+        push(&mut session, none);
+        session.as_mut().unwrap().unread = Some(Instant::now() - two);
+        push(&mut session, none);
+        assert!(session.is_none());
     }
 }

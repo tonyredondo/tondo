@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, UnsafeCell};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Whether threads are sampled: while a tool traces the program, or while
 /// a test build profiles its tests.
@@ -100,15 +100,27 @@ pub(crate) enum Stop {
 /// A thread's events since the tool last took them.
 struct Buffer {
     thread: u32,
-    events: Mutex<Vec<(u64, Event)>>,
+    kept: Mutex<Kept>,
+}
+
+struct Kept {
+    events: Vec<(u64, Event)>,
+    /// How many it may keep: `SHARE`, and what it took of `FREE`.
+    room: usize,
+    /// How many it had no room for.
+    dropped: u64,
 }
 
 static BUFFERS: Mutex<Vec<&'static Buffer>> = Mutex::new(Vec::new());
 static THREADS: AtomicU32 = AtomicU32::new(0);
-/// Events a thread keeps between two reads of the tool; more are dropped,
-/// and counted.
-const KEPT: usize = 1 << 20;
-static DROPPED: AtomicU64 = AtomicU64::new(0);
+/// Events that a thread always has room for between two reads of the tool. One
+/// that makes more takes room for as many again from what is free for all, so
+/// that a thread that makes them all may have it all; with none free they are
+/// dropped, and counted.
+const SHARE: usize = 1 << 10;
+/// What is free for all when nothing is recorded.
+const COMMON: usize = 1 << 18;
+static FREE: AtomicUsize = AtomicUsize::new(COMMON);
 
 thread_local! {
     static BUFFER: Cell<Option<&'static Buffer>> = const { Cell::new(None) };
@@ -139,29 +151,55 @@ pub(crate) fn record(event: Event) {
         if let Some(buffer) = cell.get() {
             return buffer;
         }
-        let buffer: &'static Buffer = Box::leak(Box::new(Buffer { thread: thread(), events: Mutex::new(Vec::new()) }));
+        let kept = Mutex::new(Kept { events: Vec::new(), room: SHARE, dropped: 0 });
+        let buffer: &'static Buffer = Box::leak(Box::new(Buffer { thread: thread(), kept }));
         BUFFERS.lock().unwrap_or_else(|e| e.into_inner()).push(buffer);
         cell.set(Some(buffer));
         buffer
     });
-    let mut events = buffer.events.lock().unwrap_or_else(|e| e.into_inner());
-    if events.len() < KEPT {
-        events.push((at, event));
+    let mut kept = buffer.kept.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.events.len() < kept.room || more_room(&mut kept) {
+        kept.events.push((at, event));
     } else {
-        DROPPED.fetch_add(1, Ordering::Relaxed);
+        kept.dropped += 1;
     }
 }
 
-/// The events recorded since the last time, each with its time and
-/// thread, and how many were dropped.
-pub(crate) fn take_events() -> (Vec<(u64, u32, Event)>, u64) {
-    let mut out = Vec::new();
+/// Takes more room for a thread that has none, if there is some. One that dropped
+/// an event drops all until they are taken, so that nothing it has comes after.
+#[cold]
+fn more_room(kept: &mut Kept) -> bool {
+    let took = kept.dropped == 0
+        && FREE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |free| free.checked_sub(SHARE)).is_ok();
+    kept.room += if took { SHARE } else { 0 };
+    took
+}
+
+/// An event, with its time and thread.
+pub(crate) type Recorded = (u64, u32, Event);
+
+/// What the threads recorded since the last time.
+#[derive(Default)]
+pub(crate) struct Taken {
+    /// In the order of their times.
+    pub(crate) events: std::vec::IntoIter<Recorded>,
+    /// How many more there were, after them, and the threads they were of.
+    pub(crate) dropped: u64,
+    pub(crate) cut: Vec<u32>,
+}
+
+pub(crate) fn take_events() -> Taken {
+    let (mut events, mut dropped, mut cut) = (Vec::new(), 0, Vec::new());
     for buffer in BUFFERS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        let events = std::mem::take(&mut *buffer.events.lock().unwrap_or_else(|e| e.into_inner()));
-        out.extend(events.into_iter().map(|(at, event)| (at, buffer.thread, event)));
+        let empty = Kept { events: Vec::new(), room: SHARE, dropped: 0 };
+        let kept = std::mem::replace(&mut *buffer.kept.lock().unwrap_or_else(|e| e.into_inner()), empty);
+        FREE.fetch_add(kept.room - SHARE, Ordering::Relaxed);
+        dropped += kept.dropped;
+        cut.extend((kept.dropped > 0).then_some(buffer.thread));
+        events.extend(kept.events.into_iter().map(|(at, event)| (at, buffer.thread, event)));
     }
-    out.sort_by_key(|(at, ..)| *at);
-    (out, DROPPED.swap(0, Ordering::Relaxed))
+    events.sort_by_key(|(at, ..)| *at);
+    Taken { events: events.into_iter(), dropped, cut }
 }
 
 // ---------------------------------------------------------------------------
@@ -480,4 +518,26 @@ fn timer(micros: i64) {
     let every = libc::timeval { tv_sec: (micros / 1_000_000) as _, tv_usec: (micros % 1_000_000) as _ };
     let timer = libc::itimerval { it_interval: every, it_value: every };
     unsafe { libc::setitimer(libc::ITIMER_PROF, &timer, std::ptr::null_mut()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A thread that records it all has all the room there is, any other has some
+    /// still, and what finds none is counted, until the tool takes what they have.
+    #[test]
+    fn the_events_kept_are_bounded_over_the_threads() {
+        const PATH: &str = "recorder::tests::the_events_kept_are_bounded_over_the_threads";
+        if !crate::alone_in_process(PATH, |status, _, said| assert!(status.success(), "{status}: {said}")) {
+            return;
+        }
+        let records = |count| (0..count).for_each(|_| record(Event::Pause { took: 1 }));
+        let took = |taken: Taken| (taken.events.len(), taken.dropped, taken.cut.len());
+        records(COMMON + 2 * SHARE);
+        std::thread::spawn(move || records(SHARE)).join().unwrap();
+        assert_eq!(took(take_events()), (COMMON + 2 * SHARE, SHARE as u64, 1));
+        records(COMMON + SHARE);
+        assert_eq!(took(take_events()), (COMMON + SHARE, 0, 0));
+    }
 }

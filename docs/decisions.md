@@ -23978,3 +23978,29 @@ of the number: somebody has it, it came behind another, or the test failed with 
 
 Refused: to tell what is left in every way out of the process. `process.exit` and a
 deadlock pass where that could be done, and an overflow of the stack and a kill do not.
+
+## A trace goes in pieces that wait for nobody
+
+A program that starts tasks without pause records some millions of events a second.
+Each thread kept a million of them between two reads of the tool, and all went in one
+piece, of some 100 MB, which the thread that answers the tools made and then wrote,
+waiting for the tool to take it: until then it answered no other.
+
+- **The threads share the room for events**: 2^18 between two reads for all of them, that
+  a thread takes a thousand at a time as it needs them, so that one that makes them all
+  may have it all. A thousand more are each thread's own, whatever the others take. With
+  no room left an event is dropped and counted, and the tool is told of which threads, as
+  the runs of the others are whole. The path of an event asks nothing of the others but
+  once in a thousand.
+- **A piece has 4,096 events at most**, and what was taken of the threads goes whole before
+  more is taken: a tool that reads slowly loses events, and the program's memory does not
+  grow.
+- **A piece is written as the tool has room for it**, and the other tools are answered
+  meanwhile. One that takes nothing for a second ends its trace, as before, but the time
+  that others took to be answered does not count: `tondo profile --memory` asks for the
+  memory on another connection while it reads none of its trace.
+- **The end waits**, as the program's exit does: what is left goes whole, and then the
+  end. It is twice the room at most.
+
+Refused: a room of each thread's own, a part of the whole. It loses the events of a
+program with one busy thread while the rest is empty.
