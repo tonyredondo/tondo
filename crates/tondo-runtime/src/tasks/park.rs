@@ -17,7 +17,14 @@ pub(super) fn notify_with(task: *mut Task, run: impl FnOnce(*mut Task) -> Owed) 
     loop {
         let current = state.load(Ordering::Acquire);
         let next = if current == PARKED || current == PINNED { RUNNING } else { NOTIFIED };
-        if state.compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        let tells = || state.compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire).is_ok();
+        // One that waits on its thread goes on by itself once told, and may end
+        // before anything else is done here.
+        let told = match current {
+            PINNED => crate::clock::wakes(unsafe { (*task).clock }, tells),
+            _ => tells(),
+        };
+        if told {
             return match current {
                 PARKED => {
                     crate::clock::woke(task);
@@ -50,6 +57,8 @@ pub(super) fn park() {
                 state.swap(RUNNING, Ordering::AcqRel);
                 return;
             }
+            // Its clock may move on, and wake it.
+            crate::clock::stopped((*task).clock);
             wait_pinned(task);
             return;
         }

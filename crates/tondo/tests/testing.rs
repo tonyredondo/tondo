@@ -3837,6 +3837,100 @@ test nests {
     assert!(stdout.contains(clock), "{stdout}");
 }
 
+/// A task that waits in a function that C called stays on its thread, and its
+/// virtual clock moves on past it as past any other that waits: it sleeps an hour
+/// of it, `settle` ends beside it, and with nothing left to come the clock says so.
+/// It counted as one that runs, and the test ended with a deadlock of the program's.
+/// The same in an order given.
+#[test]
+fn a_wait_below_c_lets_the_virtual_clock_move() {
+    let tests = "\
+import std.ffi
+import std.testing
+import std.time
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+unsafe fn sleeps(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    time.sleep(time.hours(1))
+    0
+}
+
+unsafe fn stuck(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    let (sender, receiver) = channel[Int]()
+    _ = receiver.receive()
+    sender.close()
+    0
+}
+
+// C calls it once, to compare the two.
+fn throughC(called: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt) {
+    unsafe {
+        let values = ffi.allocate[Int](2)
+        qsort(values, 2u64, 8u64, called)
+        ffi.free(values)
+    }
+}
+
+test aJobSleepsBelowC {
+    testing.withVirtualTime((_) {
+        let started = time.now()
+        let job = spawn throughC(sleeps)
+        job.wait()
+        assert(started.elapsed() == time.hours(1), \"{started.elapsed()}\")
+    })
+}
+
+test theClosureSleepsBelowC {
+    testing.withVirtualTime((_) {
+        let started = time.now()
+        let job = spawn time.sleep(time.minutes(90))
+        throughC(sleeps)
+        assert(started.elapsed() == time.hours(1), \"{started.elapsed()}\")
+        job.wait()
+        assert(started.elapsed() == time.minutes(90), \"{started.elapsed()}\")
+    })
+}
+
+test theClockSettlesBesideIt {
+    testing.withVirtualTime((clock) {
+        let started = time.now()
+        let job = spawn throughC(sleeps)
+        clock.settle()
+        assert(started.elapsed() == time.seconds(0), \"{started.elapsed()}\")
+        clock.advance(time.minutes(59))
+        assert(started.elapsed() == time.minutes(59), \"{started.elapsed()}\")
+        job.wait()
+        assert(started.elapsed() == time.hours(1), \"{started.elapsed()}\")
+    })
+}
+
+test nothingIsLeftToCome {
+    testing.withVirtualTime((_) {
+        throughC(stuck)
+    })
+}
+";
+    let dir = project("testing-virtual-below-c", tests);
+    for order in [&[][..], &["--schedules", "3"]] {
+        let (stdout, stderr, status) = tondo(&dir, &[&["test", "--timeout", "60"], order].concat());
+        assert_eq!(status, 1, "{stdout}{stderr}");
+        for name in ["aJobSleepsBelowC", "theClosureSleepsBelowC", "theClockSettlesBesideIt"] {
+            assert!(
+                stdout.contains(&format!("test app::unit::app::{name} ... ok\n")),
+                "{name}, {order:?}: {stdout}{stderr}"
+            );
+        }
+        assert!(stdout.contains("panic[P2003]: test-virtual-time-deadlock"), "{order:?}: {stdout}{stderr}");
+        assert!(!stdout.contains("P0013"), "{order:?}: {stdout}{stderr}");
+    }
+}
+
 /// The deadlines of the tasks on a virtual clock are its own: the real time
 /// that a task computes for brings none nearer, and the virtual time that
 /// passes does, in a wait, across several and for a task started inside. A

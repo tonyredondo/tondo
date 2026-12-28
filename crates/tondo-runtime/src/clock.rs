@@ -118,6 +118,21 @@ pub(crate) fn woke(task: *mut Task) {
     with(unsafe { (*task).clock }, |d| d.active += 1);
 }
 
+/// `woke` for a task that waits on its thread, which `tells` tells to go on, unless
+/// another did: counted as it is told, or the domain might move on, or the task stop
+/// again, before.
+pub(crate) fn wakes(number: u32, tells: impl FnOnce() -> bool) -> bool {
+    if number == 0 {
+        return tells();
+    }
+    let mut domain = domain();
+    let told = tells();
+    if told && let Some(d) = domain.as_mut().filter(|d| d.number == number) {
+        d.active += 1;
+    }
+    told
+}
+
 /// A task of the domain with that number parked or ended: the domain may move
 /// on.
 pub(crate) fn stopped(number: u32) {
