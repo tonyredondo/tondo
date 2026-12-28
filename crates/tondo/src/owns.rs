@@ -184,6 +184,8 @@ struct Walk<'a> {
     at: (u32, u32),
     in_region: FastSet<(u32, u32)>,
     own_region: FastSet<(u32, u32)>,
+    /// The calls that are given one, for what they return and nothing else.
+    called_in: FastSet<(u32, u32)>,
     /// How it tells the states of a crowded block apart: 0 whole, 1 by pairs
     /// of their parts, 2 by parts.
     level: u8,
@@ -310,6 +312,7 @@ pub fn check(body: &Body, types: &Types, signatures: &Signatures, work: u64) -> 
             .chain(body.region_calls.iter().filter(|(_, region)| region.is_some()).map(|&(at, _)| at))
             .map(from_one)
             .collect(),
+        called_in: body.region_calls.iter().map(|&(at, _)| from_one(at)).collect(),
         level: 0,
         sparing: false,
         work,
@@ -657,8 +660,9 @@ impl Walk<'_> {
             }
         };
         // The copy goes in the region that the write is given, or else on the
-        // heap, wherever the other is.
-        let regional = self.in_region.contains(&self.at);
+        // heap, wherever the other is. A call writes what it is lent, and its
+        // region is for what it returns.
+        let regional = self.in_region.contains(&self.at) && !self.called_in.contains(&self.at);
         let own = regional && self.own_region.contains(&self.at);
         // One that was emptied may be there still, in the room it had.
         let region = own || info.data && info.region;

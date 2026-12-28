@@ -879,6 +879,28 @@ fn what_an_array_of_the_data_holds_is_of_the_data() {
     refused(NONE, "held once too often", body(false));
 }
 
+/// The region that a call is given is for what it returns: the copy of a shared
+/// array of a region, made to lend an element of it to the call, is of the heap.
+#[test]
+fn the_region_of_a_call_is_not_for_what_it_is_lent() {
+    let body = |let_go: bool| {
+        move |l: &Names| {
+            let mut operands = vec![Operand::Const(Const::Int(0, Ty::INT)); 9];
+            operands[3] = Operand::Copy(at(l.others).in_bounds(l.i));
+            let mut stmts = vec![
+                set(at(l.others), Rvalue::Array(vec![Operand::local(l.node)], vec![true])),
+                copy(at(l.parts), at(l.others)),
+                set(at(l.n), Rvalue::Call(Callee::Fn(FnId(0)), operands)),
+            ];
+            stmts.extend(let_go.then(|| release(at(l.others))));
+            vec![block(stmts, end())]
+        }
+    };
+    let given = Given { lent: true, region: &[(0, 0)], called: &[(0, 2)], ..Given::default() };
+    assert_eq!(said_with(given, body(true)), Ok(()));
+    told(said_with(given, body(false)), "still holding");
+}
+
 /// Nor is it forgotten that it is of a region, with many states: an array of
 /// one is put in a node of an array, and on one way of many a text in it is
 /// replaced. The new one is lost if the array is of a region, and only then.

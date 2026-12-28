@@ -6,7 +6,9 @@
 // frame's, and refused programs as these: arrays, deques and maps, stored over
 // one that was there, by a function and by `main`. And what a write copies
 // goes on the heap where the write is given no region, though the shared one
-// is of a region: what is stored in the copy is let go of with it.
+// is of a region: what is stored in the copy is let go of with it. The region
+// that a call is given is for what it returns, and the copy of what it is lent
+// goes on the heap too.
 import std.console
 
 fn listed(a: Int, b: Int): Array[Int] {
@@ -122,9 +124,25 @@ fn copies(n: Int): Int {
     all[1][1].length() + one.length() + other.length()
 }
 
+fn quiet() {}
+
+fn adds(all: var Array[String], n: Int): Array[String] {
+    defer quiet()
+    all.push(told(n))
+    [told(n), "a"]
+}
+
+fn lent(n: Int): Int {
+    var rows = [[told(n), told(n + 1)], ["a", told(n)]]
+    let was = rows
+    let one = adds(var rows[0], n)
+    let two = adds(var rows[1], n)
+    rows[0].length() + was[0].length() + one.length() + two[1].length()
+}
+
 var total = 0
 for n in 0..1000 {
-    total += stores(n) + emptied(n) + ordered(n) + takenOut(n) + copies(n)
+    total += stores(n) + emptied(n) + ordered(n) + takenOut(n) + copies(n) + lent(n)
 }
 console.println("{total}")
 
@@ -134,5 +152,5 @@ var queues = [queued(1, 89), queued(3, 61)]
 queues[1] = queued(5, 78)
 console.println("{lists} {queues}")
 
-// expect-stdout: 1635267
+// expect-stdout: 1643267
 // expect-stdout: [[1, 89], [5, 78]] [[1, 89], [5, 78]]
