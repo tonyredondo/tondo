@@ -15316,9 +15316,10 @@ order they came, and the next waits as a task. A task that is cancelled as it
 waits has its turn all the same, as it waits for the host's thread in a plain
 run. The orders of a test, and a test that is recorded, ask first what a stream
 is over, which took the same lock: a stream over others says it as it is made, as
-it does not change. And once a write of a child's output fails, as when a signal
-ends the program, no flush follows it: that was a new task, which began after the
-end had cancelled the others, so the end waited five seconds for it. Refused:
+it does not change. And once the end of the program cuts a write of a child's
+output, no flush follows it: that was a new task, which began after the end had
+cancelled the others, so the end waited five seconds for it. A flush does follow
+a write that failed by itself, as one of several streams may be sound. Refused:
 writers that are tried as a pipe is, whose last bytes would have to be written
 after they are let go of. `process_streams_over_another.to` runs them all.
 

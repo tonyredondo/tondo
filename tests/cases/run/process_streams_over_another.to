@@ -27,7 +27,7 @@ fn fills(out: io.Writer): Int ! process.ProcessError {
 
 fn main(): !(io.IoError | process.ProcessError) {
     let kinds = if env.args().isEmpty() {
-        ["reader", "writer", "both", "same", "shared", "left"]
+        ["reader", "writer", "both", "same", "shared", "one", "left"]
     } else {
         env.args()
     }
@@ -98,6 +98,20 @@ fn main(): !(io.IoError | process.ProcessError) {
         unpacks.stdin().close()?
         console.println("shared: {unpacks.stdout().readText()?.trim()}")
     }
+    // One of its two readers ended: the other has what was written until then.
+    if kinds.contains("one") {
+        let gone = process.command("true").stdin(process.Input.Pipe).start()?
+        let closed = gone.stdin()
+        _ = gone.wait()?
+        let kept = io.Buffer()
+        let packs = gzip.writer(kept.writer())
+        // Kept until the end of the block, as it flushes both when it is let go of.
+        let two = io.multiWriter(packs, closed)
+        let code = process.command("echo", "one").stdout(process.Output.Writer(two)).status()?.code
+        let header = 10
+        console.println("one: {code} {kept.length() > header}")
+        packs.close()?
+    }
     // Nobody closes the writer: it writes its end as it is let go.
     if kinds.contains("left") {
         let unpacks = counts("gunzip | wc -c")?
@@ -112,4 +126,5 @@ fn main(): !(io.IoError | process.ProcessError) {
 // expect-stdout: both: 0 1000000 1000000
 // expect-stdout: same: 0 2000000
 // expect-stdout: shared: 2000000
+// expect-stdout: one: 0 true
 // expect-stdout: left: 0 1000000
