@@ -299,7 +299,8 @@ impl<'a> Checker<'a> {
             )),
             "Min" | "Max" if integer => argument("value", 0).and_then(|argument| {
                 let fraction = crate::derive::written(&argument.value).is_some_and(|number| number.integer.is_none());
-                let bound = self.sources.slice(argument.value.span);
+                // A sign may have the parentheses after it, as `-(1.5)`.
+                let bound = self.sources.slice(argument.value.span).replace(['(', ')'], "");
                 fraction.then(|| {
                     format!(
                         "the bound of {shown} is an integer, and `{bound}` is not: write `@validate.{rule}({})`",

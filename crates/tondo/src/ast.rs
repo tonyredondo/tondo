@@ -621,7 +621,23 @@ pub enum ForHeader {
 #[derive(Clone, Debug)]
 pub struct Expr {
     pub kind: ExprKind,
+    /// With the parentheses around it, if it is written in them: a literal is
+    /// read from its kind, not from the text of its span.
     pub span: Span,
+}
+
+impl Expr {
+    /// The text of a string literal without interpolation.
+    pub fn literal_text(&self) -> Option<String> {
+        match &self.kind {
+            ExprKind::Str(segments) => match segments.as_slice() {
+                [] => Some(String::new()),
+                [StrSegment::Text(text)] => Some(text.clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

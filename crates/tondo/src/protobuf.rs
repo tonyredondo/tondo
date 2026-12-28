@@ -153,17 +153,28 @@ impl Generator<'_> {
         self.sources.slice(span).to_string()
     }
 
+    /// The text that an annotation gives.
+    fn literal_text(&self, value: &ast::Expr) -> String {
+        value.literal_text().unwrap_or_else(|| self.text(value.span))
+    }
+
     /// The number, encoding and packing an annotation gives.
     fn annotated(&self, uses: &[ast::AnnotationUse], name: &str) -> Option<Annotated> {
         let found = annotation(uses, self.alias, name)?;
         let mut annotated = Annotated { number: 0, encoding: "Default".into(), packed: true, name: None };
         for arg in &found.args {
-            let text = self.text(arg.value.span);
             match arg.name.as_ref().map(|n| n.name.as_str()) {
-                None | Some("number") => annotated.number = text.replace('_', "").parse().unwrap_or(-1),
-                Some("encoding") => annotated.encoding = text.rsplit('.').next().unwrap_or("").to_string(),
-                Some("packed") => annotated.packed = text != "false",
-                Some("name") => annotated.name = Some(text.trim_matches('"').to_string()),
+                None | Some("number") => {
+                    annotated.number = crate::derive::written(&arg.value).and_then(|n| n.int()).unwrap_or(-1)
+                }
+                Some("encoding") => {
+                    annotated.encoding = match &arg.value.kind {
+                        ast::ExprKind::Path(path) => path.last().unwrap().name.clone(),
+                        _ => self.text(arg.value.span),
+                    }
+                }
+                Some("packed") => annotated.packed = !matches!(arg.value.kind, ast::ExprKind::Bool(false)),
+                Some("name") => annotated.name = Some(self.literal_text(&arg.value)),
                 _ => {}
             }
         }
@@ -760,7 +771,7 @@ impl Generator<'_> {
             Some(field) => format!("__field_{field} = __input.keep(__field_{field})?"),
             None => "__input.skip()?".to_string(),
         };
-        let full = self.full_name(&t.uses, name);
+        let full = literal(&self.full_name(&t.uses, name));
         // A field's `.proto` name becomes its JSON name, which the arms match.
         let (renaming, matched) = if aliases.is_empty() {
             (String::new(), "__key")
@@ -782,7 +793,7 @@ impl Generator<'_> {
         }
         let _ = write!(
             out,
-            "    }}\n\n    fn readFrom(__input: {p}.Reader): {name} ! {p}.ProtobufError {{\n{locals}        for {{\n            match __input.next()? {{\n                0 => break\n{arms}                _ => {fallback}\n            }}\n        }}\n{checks}        {name} {{ {} }}\n    }}\n\n    fn protobufName(): String {{\n        {full:?}\n    }}\n\n    fn writeJson(self, __out: {p}.JsonWriter): !{p}.ProtobufError {{\n        __out.begin()\n{json_write}        __out.end()\n    }}\n\n    fn readJson(__input: {p}.JsonReader, __document: {p}.JsonValue): {name} ! {p}.ProtobufError {{\n{locals}        for (__key, __field) in __input.fields(__document, \"$\")? {{\n{renaming}            match {matched} {{\n{json_arms}                _ => __input.unknown(__key, \"$\")?\n            }}\n        }}\n{checks}        {name} {{ {} }}\n    }}\n}}\n\n",
+            "    }}\n\n    fn readFrom(__input: {p}.Reader): {name} ! {p}.ProtobufError {{\n{locals}        for {{\n            match __input.next()? {{\n                0 => break\n{arms}                _ => {fallback}\n            }}\n        }}\n{checks}        {name} {{ {} }}\n    }}\n\n    fn protobufName(): String {{\n        {full}\n    }}\n\n    fn writeJson(self, __out: {p}.JsonWriter): !{p}.ProtobufError {{\n        __out.begin()\n{json_write}        __out.end()\n    }}\n\n    fn readJson(__input: {p}.JsonReader, __document: {p}.JsonValue): {name} ! {p}.ProtobufError {{\n{locals}        for (__key, __field) in __input.fields(__document, \"$\")? {{\n{renaming}            match {matched} {{\n{json_arms}                _ => __input.unknown(__key, \"$\")?\n            }}\n        }}\n{checks}        {name} {{ {} }}\n    }}\n}}\n\n",
             parts.join(", "),
             parts.join(", ")
         );
@@ -840,7 +851,7 @@ impl Generator<'_> {
     fn full_name(&self, uses: &[ast::AnnotationUse], name: &str) -> String {
         annotation(uses, self.alias, "Name")
             .and_then(|found| found.args.first())
-            .map(|arg| self.text(arg.value.span).trim_matches('"').to_string())
+            .map(|arg| self.literal_text(&arg.value))
             .unwrap_or_else(|| name.to_string())
     }
 

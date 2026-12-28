@@ -10,18 +10,6 @@ use std::collections::BTreeMap;
 
 const VERBS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
 
-/// The text of a string literal without interpolation.
-fn literal(e: &ast::Expr) -> Option<String> {
-    match &e.kind {
-        ast::ExprKind::Str(segments) => match segments.as_slice() {
-            [] => Some(String::new()),
-            [ast::StrSegment::Text(text)] => Some(text.clone()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 fn json(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
@@ -153,7 +141,7 @@ impl Checker<'_> {
             && VERBS.contains(&method.name.as_str())
             && args.len() == 2
             && args.iter().all(|a| a.name.is_none() && !a.spread && a.mode == ast::Mode::Value)
-            && literal(&args[0].value).is_some()
+            && args[0].value.literal_text().is_some()
     }
 
     /// The names and types a handler takes when it is typed: a closure whose
@@ -192,7 +180,7 @@ impl Checker<'_> {
         expected: Option<Ty>,
         span: Span,
     ) -> hir::Expr {
-        let path = literal(&args[0].value).expect("a literal path");
+        let path = args[0].value.literal_text().expect("a literal path");
         let verb = method.name.to_uppercase();
         let handler = &args[1].value;
         let s = Syntax { span: handler.span };

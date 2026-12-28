@@ -282,6 +282,12 @@ impl Written {
     fn whole(&self) -> Option<String> {
         self.integer.map(|value| format!("{}{value}.0", if self.negative { "-" } else { "" }))
     }
+
+    /// The integer with its sign, if it is one that an `Int` holds.
+    pub fn int(&self) -> Option<i64> {
+        let value = i128::try_from(self.integer?).ok()?;
+        i64::try_from(if self.negative { -value } else { value }).ok()
+    }
 }
 
 /// The number that `value` is, unless it is a constant or any other code.

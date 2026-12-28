@@ -1,0 +1,31 @@
+// A number, a text or a `Bool` in parentheses is what it is without them,
+// in an annotation too, however the number and the text are written.
+import std.console
+import std.protobuf
+
+@protobuf.Name(("shop.Order"))
+pub type Order = {
+    @protobuf.Field((0x1))
+    id: Int = 0
+    @protobuf.Field(2, packed: (false))
+    items: Array[Int] = []
+    @protobuf.Field(3, name: ("other_name"))
+    other: String = ""
+    @protobuf.Field(4, encoding: (protobuf.Encoding.ZigZag))
+    change: Int = 0
+}
+
+pub enum Level {
+    @protobuf.Value((0))
+    Low
+    @protobuf.Value(-(1))
+    Below
+}
+
+let order = Order { id: 1, items: [1, 2], other: "a", change: -1 }
+console.println("{protobuf.encode(order)} {protobuf.toJson(order)?}")
+console.println("{protobuf.Message.protobufName[Order]()} {protobuf.Enum.number(Level.Below)}")
+
+// expect-stdout: [8, 1, 16, 1, 16, 2, 26, 1, 97, 32, 1] {"id":"1","items":["1","2"],"otherName":"a","change":"-1"}
+// expect-stdout: shop.Order -1
+// expect-no-twice: a script, with no `main`
