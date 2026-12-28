@@ -303,6 +303,13 @@ pub(crate) fn pair() -> std::io::Result<(UnixStream, UnixStream)> {
     Ok((one, other))
 }
 
+/// Closes `end` for the tests, whoever has a copy, as a child that another starts has
+/// until it runs its program: the other end would take a write until then.
+#[cfg(test)]
+pub(crate) fn close(end: UnixStream) {
+    end.shutdown(std::net::Shutdown::Both).unwrap();
+}
+
 /// Whether a process runs. One that ended and nobody collected still
 /// answers a signal, as an orphan does in a container with no init, which
 /// never collects it. One whose first thread ended has the state of such a

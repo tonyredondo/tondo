@@ -475,7 +475,7 @@ fn listed(values: &Value, path: &str) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Point, Said, Seen, Standing};
+    use super::{Point, Said, Seen, Standing, observe};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::io::Read;
@@ -546,7 +546,7 @@ mod tests {
         for (via, why) in [(Some("false"), "the program's connection ended"), (None, "the program ended")] {
             let (mut standing, _told, asked) = stopped_at_one();
             standing.via = via.map(String::from);
-            drop(asked);
+            observe::close(asked);
             assert_eq!(standing.answer("next", ""), json!({ "error": why }));
         }
     }

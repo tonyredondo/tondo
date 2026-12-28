@@ -2504,7 +2504,8 @@ mod tests {
         let lost = "the program's connection ended, and it has not answered since";
         for (via, why) in [(Some("false"), lost), (None, "the program ended")] {
             let (mut program, answer, socket) = peer();
-            drop((answer, socket));
+            drop(answer);
+            crate::observe::close(socket);
             program.pumped.via =
                 via.map(|command| crate::observe::Via { command: command.to_string(), pid: 7, here: true });
             assert_eq!(super::begin(&mut program, &json!({})), Err(why.to_string()));
