@@ -448,7 +448,9 @@ pub type BuildTests<'a> = &'a dyn Fn(&Path) -> Result<Option<(PathBuf, Vec<Strin
 /// What a frame of the runner inside a test build shows in the editor's
 /// console (testing 7): `\x1e<nonce> <sequence>` alone marks the output so
 /// far; a frame, its kind, node and the length of the payload that follows,
-/// which says how the test debugged, `tested`, ended, or what it logged.
+/// which says how the test debugged, `tested`, ended, or what it logged. That one
+/// is alone in its run, so another entry that fails is a suite around it, or the
+/// root, where no entry runs.
 pub(crate) fn test_frame(header: &str, stream: &mut impl BufRead, tested: Option<u32>) -> Option<String> {
     let words: Vec<&str> = header.split_whitespace().collect();
     let [_, _, kind, node, length] = words[..] else { return None };
@@ -464,7 +466,14 @@ pub(crate) fn test_frame(header: &str, stream: &mut impl BufRead, tested: Option
     let this = node.parse().ok() == tested;
     match kind {
         "suppressed" => Some(payload.concat()),
-        "error" | "panic" if this => Some(format!("the test failed: {}\n", payload.join(": ").trim_end())),
+        "error" | "panic" if tested.is_some() => {
+            let failed = match node {
+                _ if this => "the test",
+                "0" => "the program",
+                _ => "a suite around the test",
+            };
+            Some(format!("{failed} failed: {}\n", payload.join(": ").trim_end()))
+        }
         "end" if this => Some("the test passed\n".into()),
         "log" => Some(format!("{}\n", payload.join(" "))),
         _ => None,
@@ -2420,10 +2429,11 @@ mod tests {
     /// number and the data that come with it for `tondo test`.
     #[test]
     fn a_frame_shows_the_report_of_a_panic_alone() {
-        let shown = |kind: &str, payload: &str| {
-            let header = format!("nonce 1 {kind} 2 {}\n", payload.len());
+        let shown_of = |node: u32, kind: &str, payload: &str| {
+            let header = format!("nonce 1 {kind} {node} {}\n", payload.len());
             super::test_frame(&header, &mut payload.as_bytes(), Some(2))
         };
+        let shown = |kind: &str, payload: &str| shown_of(2, kind, payload);
         let failed = Some("the test failed: panic: a\0b\n".to_string());
         assert_eq!(shown("panic", "7\0{\"n\":1}\0panic: a\0b"), failed);
         assert_eq!(shown("panic", "\0\0panic: a\0b"), failed);
@@ -2431,6 +2441,12 @@ mod tests {
         assert_eq!(shown("panic", "panic: a"), Some("the test failed: panic: a\n".into()));
         assert_eq!(shown("suppressed", "7\0suppressed: a\0b\n"), Some("suppressed: a\0b\n".into()));
         assert_eq!([shown("held", "7\0\0panic: a"), shown("had", "7"), shown("cleaned", "")], [None, None, None]);
+        // Of a suite around the test, and of what runs outside every entry.
+        let suite = |kind: &str, payload: &str| shown_of(1, kind, payload);
+        assert_eq!(suite("panic", "7\0\0panic: a"), Some("a suite around the test failed: panic: a\n".into()));
+        assert_eq!(suite("error", "\0left 1 task\0"), Some("a suite around the test failed: left 1 task\n".into()));
+        assert_eq!(suite("end", ""), None);
+        assert_eq!(shown_of(0, "panic", "\0\0panic: a"), Some("the program failed: panic: a\n".into()));
     }
 
     /// What the editor is sent, kept.

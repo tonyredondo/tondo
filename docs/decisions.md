@@ -24033,3 +24033,12 @@ program records from its start, and a tool that comes late has all of it.
 
 The test that met it on a busy machine runs its program again when the program said
 that line, and only then: nothing was asked of what it tests. Any other failure stands.
+
+## A debugged test tells why its suite failed
+
+`tondo debug --test`, the editor and the replay of a test showed the panic of the test
+they debug and dropped that of a suite around it: the test never started, or passed, and
+the program ended with nothing said. Each runs one test, so any other entry that fails is
+a suite around it, and they say so, "a suite around the test failed", with the panic or
+the error; or "the program failed", for one outside every entry. The suite is not named:
+a replay knows its test by number alone, and the panic's trace names the suite.

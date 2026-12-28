@@ -1456,6 +1456,54 @@ suite whole {
     assert_eq!(told, 1, "{stdout}");
 }
 
+/// A test run alone under the debugger, or in the editor, whose suite fails says so with
+/// the panic, in the suite's setup, where the test never starts, and in its teardown.
+#[test]
+fn a_debugged_test_tells_the_panic_of_its_suite() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let tests = "\
+fn fails(where: String) {
+    panic(\"in the {where}\")
+}
+
+suite before {
+    fails(\"setup\")
+
+    test never {}
+}
+
+suite after {
+    defer fails(\"teardown\")
+
+    test passes {}
+}
+";
+    let dir = project("debugs-suite-panics", tests);
+    let debugged = |test: &str| {
+        let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["debug", "--test", test])
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It stops as the panic is raised.
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"continue\ncontinue\n").unwrap();
+        let run = child.wait_with_output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr))
+    };
+    let said = debugged("app::unit::app::before::never");
+    let failed = "a suite around the test failed: panic[P0008]: explicit-panic: in the";
+    assert_eq!(said.matches(&format!("{failed} setup")).count(), 1, "{said}");
+    assert!(!said.contains("the test passed") && !said.contains('\x1e'), "{said}");
+    let said = debugged("app::unit::app::after::passes");
+    assert_eq!(said.matches(&format!("{failed} teardown")).count(), 1, "{said}");
+    assert!(said.contains("the test passed") && !said.contains('\x1e'), "{said}");
+}
+
 /// The panic of a job of a suite, which ended in the suite's setup, ends the program in
 /// the test that runs as somebody waits for the job, and fails that one. Where a skip
 /// cancels who has it and nobody reads it, it fails the suite, whose setup was done.
