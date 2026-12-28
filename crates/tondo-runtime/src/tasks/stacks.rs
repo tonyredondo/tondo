@@ -145,24 +145,44 @@ pub(super) struct Stack {
 
 impl Stack {
     pub(super) fn new(size: usize) -> Stack {
+        let stack = std::cell::Cell::new(None);
+        crate::meta::room(size, || {
+            let made = Stack::guarded(size);
+            let base = made.as_ref().map_or(std::ptr::null_mut(), |made| made.base);
+            stack.set(made);
+            base
+        });
+        stack.into_inner().unwrap_or_else(|| runtime_fault("cannot map a task stack"))
+    }
+
+    /// A stack with its guard, or none: a guard takes maps of its own, which the
+    /// system may have no more of, and with none an overflow would write over
+    /// whatever lies below.
+    fn guarded(size: usize) -> Option<Stack> {
         unsafe {
-            let of_heap = std::cell::Cell::new(false);
-            let base = crate::meta::room(size, || {
-                let base = mmap(std::ptr::null_mut(), size, PROT_READ_WRITE, MAP_FLAGS, -1, 0);
-                of_heap.set(base as isize == -1);
-                if of_heap.get() { crate::meta::uncounted_alloc(Stack::block(size)) } else { base }
-            });
-            if base.is_null() {
-                runtime_fault("cannot map a task stack");
-            }
-            mprotect(base, GUARD, PROT_NONE);
-            // A task uses a few pages of its stack: a huge page for the top
-            // would hold 2 MiB. A block is as the heap has it.
-            #[cfg(target_os = "linux")]
-            if !of_heap.get() {
+            let guards = |base| mprotect(base, GUARD, PROT_NONE) == 0;
+            let base = mmap(std::ptr::null_mut(), size, PROT_READ_WRITE, MAP_FLAGS, -1, 0);
+            if base as isize != -1 {
+                if !guards(base) {
+                    munmap(base, size);
+                    return None;
+                }
+                // A task uses a few pages of its stack: a huge page for the top
+                // would hold 2 MiB.
+                #[cfg(target_os = "linux")]
                 libc::madvise(base.cast(), size, libc::MADV_NOHUGEPAGE);
+                return Some(Stack { base, size, of_heap: false });
             }
-            Stack { base, size, of_heap: of_heap.get() }
+            // As the heap has it, huge pages and all.
+            let base = crate::meta::uncounted_alloc(Stack::block(size));
+            if base.is_null() {
+                return None;
+            }
+            if !guards(base) {
+                crate::meta::uncounted_dealloc(base, Stack::block(size));
+                return None;
+            }
+            Some(Stack { base, size, of_heap: true })
         }
     }
 
@@ -270,6 +290,39 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// With no more maps for its guard a stack is none, rather than one whose overflow
+    /// writes over what lies below: it was given without.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stack_whose_guard_finds_no_map_is_none() {
+        let path = "tasks::stacks::tests::a_stack_whose_guard_finds_no_map_is_none";
+        if !crate::alone_in_process(path, |status, out, err| assert!(status.success(), "{out}\n{err}")) {
+            return;
+        }
+        let most: usize = std::fs::read_to_string("/proc/sys/vm/max_map_count").unwrap().trim().parse().unwrap();
+        // Some systems have it near 2^31, which no memory holds.
+        if most > 2_000_000 {
+            eprintln!("skipped: this system lets a process have {most} maps, too many to use up");
+            return;
+        }
+        unsafe {
+            // Each page that differs from those beside it is a map more, and leaves
+            // one more between it and the next.
+            let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+            let size = (most + 2) * page;
+            let pages = mmap(std::ptr::null_mut(), size, PROT_NONE, MAP_FLAGS, -1, 0);
+            assert!(pages as isize != -1);
+            let used =
+                (0..most).step_by(2).take_while(|&n| mprotect(pages.add((n + 1) * page), page, PROT_READ_WRITE) == 0);
+            let used = used.count();
+            let stack = Stack::guarded(TASK_STACK);
+            munmap(pages, size);
+            assert!(used < most / 2, "every map was there: {used} of {most}");
+            assert!(stack.is_none(), "a stack with no guard");
+            assert!(Stack::guarded(TASK_STACK).is_some(), "no stack with maps to have");
+        }
     }
 
     /// A thread that the sampler does not watch looks up no stack of its
