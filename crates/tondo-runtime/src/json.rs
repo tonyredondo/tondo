@@ -379,7 +379,7 @@ impl Reader {
             crate::io::shares(source.0);
             // A body of a known length says where it ends without another
             // read, and the texts of a short document take a short block.
-            let read = if crate::tasks::refused() {
+            let read = if crate::tasks::refused_if_told() {
                 Err(std::io::ErrorKind::Interrupted.into())
             } else {
                 run(source.0, |s| s.read_into(owned, CHUNK).map(|more| more && !s.ended()))
@@ -774,7 +774,7 @@ impl Reader {
     /// cut does: with an error, at which the library stops the task.
     #[inline]
     fn stops(&self) -> bool {
-        self.source.is_some() && crate::tasks::refused()
+        self.source.is_some() && crate::tasks::refused_if_told()
     }
 
     /// The same, asked for a piece of a value that a decoder reads. What it had read is

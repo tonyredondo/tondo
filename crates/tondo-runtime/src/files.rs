@@ -1134,7 +1134,8 @@ fn shown(roots: &[(String, PathBuf)], path: &Path) -> Option<String> {
 /// Stops a watch, which then gives no more batches.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_files_watch_stop(done: *mut NativeObject) {
-    if let Some(watch) = native::get::<Done>(done).and_then(|d| d.watch.as_ref()) {
+    let watch = native::get::<Done>(done).and_then(|d| d.watch.as_ref());
+    if let Some(watch) = watch.filter(|_| !crate::panics::alone_cannot("ends a watch")) {
         let mut watch = watch.lock().unwrap_or_else(|e| e.into_inner());
         watch.watcher = None;
         watch.changes = None;

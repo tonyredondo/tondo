@@ -722,6 +722,9 @@ fn begin(
     single: bool,
 ) -> Option<Call> {
     let channel = native::get::<Result<Arc<Channel>, String>>(channel)?;
+    if super::panics::alone_cannot("makes a call") {
+        return None;
+    }
     crate::diagnostics::GRPC_CLIENT_CALLS.add(1);
     let channel = match channel {
         Ok(channel) => channel.clone(),
@@ -873,7 +876,7 @@ pub unsafe extern "C" fn tondo_rt_grpc_send(object: *mut NativeObject, message: 
 /// Says the client sent all its messages.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_grpc_close_send(object: *mut NativeObject) {
-    if let Some(call) = call(object) {
+    if let Some(call) = call(object).filter(|_| !super::panics::alone_cannot("ends a call")) {
         lock(&call.outgoing).take();
     }
 }
@@ -1076,7 +1079,9 @@ pub extern "C" fn tondo_rt_grpc_ended(
 /// with the status they closed the slot with.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_grpc_take(object: *mut NativeObject) -> *mut NativeObject {
-    let Some(slot) = slot(object) else { return std::ptr::null_mut() };
+    let Some(slot) = slot(object).filter(|_| !super::panics::alone_cannot("waits")) else {
+        return std::ptr::null_mut();
+    };
     let taken = bring(async {
         loop {
             let notified = slot.notify.notified();
@@ -1106,7 +1111,7 @@ pub extern "C" fn tondo_rt_grpc_take(object: *mut NativeObject) -> *mut NativeOb
 /// `code` and `message`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_grpc_close(object: *mut NativeObject, code: i64, message: *const Str) {
-    if let Some(slot) = slot(object) {
+    if let Some(slot) = slot(object).filter(|_| !super::panics::alone_cannot("ends a call")) {
         slot.close(code, || text(message));
     }
 }

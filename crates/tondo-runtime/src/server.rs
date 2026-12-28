@@ -606,6 +606,9 @@ impl Request {
     }
 
     fn send(&self, response: hyper::Response<Body>) {
+        if crate::panics::alone_cannot("answers a request") {
+            return;
+        }
         // Answered otherwise than by `accept_websocket`, which took this, it
         // opens no WebSocket for the server to wait for, whoever keeps it.
         drop(lock(&self.upgrade).take());
@@ -1912,7 +1915,7 @@ pub extern "C" fn tondo_rt_http_server_stop(server: *mut NativeObject, grace: i6
 /// goes first, as in a stop: who takes the path from here on keeps it.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_server_close_port(server: *mut NativeObject) {
-    if let Some(server) = native::get::<Server>(server) {
+    if let Some(server) = native::get::<Server>(server).filter(|_| !crate::panics::alone_cannot("closes a socket")) {
         server.remove_socket();
         drop(lock(&server.listening).take());
     }
@@ -2182,6 +2185,9 @@ pub extern "C" fn tondo_rt_http_request_status(object: *mut NativeObject) -> i64
 /// The body as a stream of `std.io`; an empty one once taken.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_request_body(object: *mut NativeObject) -> *mut StreamObject {
+    if crate::panics::alone_cannot("uses an open file or connection") {
+        return crate::io::closed_stream();
+    }
     let r = request(object);
     let body = RequestBody { body: crate::io::Arriving::Alone(r.take_body()), chunk: Bytes::new(), waiting: false };
     crate::io::stream(Box::new(body), Mode::Ready, false)
@@ -3172,7 +3178,10 @@ pub unsafe extern "C" fn tondo_rt_http_request_form(
 ) -> *mut NativeObject {
     let r = request(object);
     let boundary = multer::parse_boundary(text(content_type));
-    let body = r.take_body();
+    let body = match crate::panics::alone_cannot("uses an open file or connection") {
+        true => None,
+        false => r.take_body(),
+    };
     match (boundary, body) {
         (Ok(boundary), Some(body)) => {
             let reader = form_reader(body, boundary);

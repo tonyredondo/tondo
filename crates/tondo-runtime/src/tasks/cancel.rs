@@ -92,9 +92,17 @@ pub(super) fn stops_here() -> bool {
 /// `stops`, before a call that brings something or takes a turn, as a read or
 /// a connect, by which it is not made (11.15): what it would bring stays for
 /// who reads next. The task then ends as one whose wait was cut, and the call
-/// gives back nothing.
+/// gives back nothing. So does one of a breakpoint's condition where the run is
+/// recorded or replayed, before it takes what the program had.
 #[inline]
 pub(crate) fn refused() -> bool {
+    attended() && (crate::panics::alone_cannot("waits") || refused_apart())
+}
+
+/// `refused`, for a call that may be of what is in memory, or that says itself what a
+/// condition cannot do.
+#[inline]
+pub(crate) fn refused_if_told() -> bool {
     attended() && refused_apart()
 }
 

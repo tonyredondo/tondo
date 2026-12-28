@@ -251,7 +251,7 @@ pub(crate) fn bring<T>(future: impl std::future::Future<Output = T>) -> Option<T
     // is there: a cancel that came as it was built would not be seen. Not for a
     // task that is to stop already.
     if super::http::running().is_none() && !current().is_null() {
-        if super::tasks::refused() || super::panics::alone_cannot("waits") {
+        if super::tasks::refused() {
             return None;
         }
         super::http::runtime();
@@ -2727,7 +2727,7 @@ pub unsafe extern "C" fn tondo_rt_io_read_line(
     out: *mut *mut Str,
     region: *mut crate::regions::Region,
 ) -> i64 {
-    if super::tasks::refused() {
+    if super::tasks::refused_if_told() {
         return refused_read(stream);
     }
     let (region, most) = (WaitingRegion(region), most.max(0) as usize);
@@ -2771,7 +2771,7 @@ pub unsafe extern "C" fn tondo_rt_io_read(
     out: *mut *mut ArrayHeader,
     region: *mut crate::regions::Region,
 ) -> i64 {
-    if super::tasks::refused() {
+    if super::tasks::refused_if_told() {
         return refused_read(stream);
     }
     let (max, me) = (max.max(0) as usize, super::tasks::current_id());
@@ -2788,7 +2788,7 @@ pub unsafe extern "C" fn tondo_rt_io_read_text(
     out: *mut *mut Str,
     region: *mut crate::regions::Region,
 ) -> i64 {
-    if super::tasks::refused() {
+    if super::tasks::refused_if_told() {
         return REFUSED;
     }
     let region = WaitingRegion(region);
@@ -2857,7 +2857,7 @@ pub unsafe extern "C" fn tondo_rt_io_read_bytes(
     out: *mut *mut ArrayHeader,
     region: *mut crate::regions::Region,
 ) -> i64 {
-    if super::tasks::refused() {
+    if super::tasks::refused_if_told() {
         return REFUSED;
     }
     let read = run(stream, |s| s.read_rest());
@@ -3118,7 +3118,7 @@ pub(crate) fn deliver_output() {
 /// the input.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_console_read_line(region: *mut crate::regions::Region) -> *mut Str {
-    if super::tasks::refused() {
+    if super::tasks::refused_if_told() {
         return std::ptr::null_mut();
     }
     let stream = console_stream(2);

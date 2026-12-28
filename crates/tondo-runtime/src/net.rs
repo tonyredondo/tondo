@@ -1264,7 +1264,7 @@ fn reads<R: Send + 'static>(
     timeout_ms: i64,
     op: impl FnMut(&mut crate::io::StreamState) -> std::io::Result<R> + Send,
 ) -> Result<R, Failure> {
-    if crate::tasks::refused() {
+    if crate::tasks::refused_if_told() {
         return cancelled();
     }
     on(&connection.reader, deadline(timeout_ms), op)

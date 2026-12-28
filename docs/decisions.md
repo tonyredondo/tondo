@@ -24630,8 +24630,8 @@ In a run that is recorded or replayed, a breakpoint's condition runs beside the 
 its calls are not the program's. It is refused what would leave the run another, and the
 first thing refused is told: to wait, to start a task or a process or to cancel or signal
 one, to open or close a socket, to read the system's certificates, which are read once for
-the whole program, to print, and to use a file, a pipe, the standard input or a connection
-that is open. A replay has none of the program's descriptors, only their numbers, which may
+the whole program, to print, and to use a file, a pipe, the standard input, a connection or
+a database that is open. A replay has none of the program's descriptors, only their numbers, which may
 be of something else there: a condition that wrote to a file of the program's wrote to
 whatever had its number.
 
@@ -24641,10 +24641,16 @@ whatever had its number.
 - It also takes nothing of the order of the run. It keeps its turn after a call, draws no
   number of the order's, and wakes nobody as it lets go of a lock: it found the lock free,
   so whoever had it last has woken one, who wakes the next.
+- It is refused before anything is taken: the body of a response or a request, a child's
+  exit, or a connection that goes on over TLS. The program has yet to use them, and would
+  find them gone. A call that takes before it waits already asks first whether its task was
+  told to stop, and such a condition is answered there as one that was. A call that takes
+  and does not wait, as the close of a database or a reply to a request, asks by itself.
 - A file that the condition itself opened is refused as the program's are: a stream does not
   know who opened it, and `fs.readText` reads one without a stream.
 - What stays in memory is the condition's to change, as it is in any run: a value, a channel
-  or a reader of a text.
+  or a reader of a text. So `Database.close` in a condition is refused as it reaches the
+  first connection, and the pool, which is a value of the program's, is closed all the same.
 - What a program does most with a file, a write that is gathered, asks nothing more for this:
   while such a condition runs, streams have no room to gather in, and every operation goes
   the long way, where the question is. A read of what was read ahead asks for that room once.

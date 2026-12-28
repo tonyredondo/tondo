@@ -1314,7 +1314,7 @@ fn plan_ref<'a>(plan: *mut PlanObject) -> &'a PlanObject {
 /// as code and success.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_process_run(plan: *mut PlanObject, quiet: u8, out: *mut i64) -> i64 {
-    if super::tasks::refused() {
+    if super::tasks::refused_if_told() {
         unsafe { std::ptr::write_bytes(out, 0, 2) };
         return 0;
     }
@@ -1352,7 +1352,7 @@ pub unsafe extern "C" fn tondo_rt_process_output(
 ) -> i64 {
     let layout = StatusLayout { size: size as usize, success: success_offset as usize };
     let run = check == 2;
-    if super::tasks::refused() {
+    if super::tasks::refused_if_told() {
         unsafe { std::ptr::write_bytes(out, 0, 6) };
         return 0;
     }
@@ -1535,6 +1535,10 @@ fn settle<R: Send + 'static>(
 /// `wait()` and `cancel()` (`cancel` 1): the overall status into `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_process_wait(process: *mut ProcessObject, cancel: u8, out: *mut i64) -> i64 {
+    if super::panics::alone_cannot("waits") {
+        unsafe { std::ptr::write_bytes(out, 0, 2) };
+        return 0;
+    }
     let (reaped, leaves) = (unsafe { &(*process).stop.reaped }, leaves_here());
     let Some(statuses) = told(settle(process, cancel != 0, false, finish), reaped, leaves) else {
         unsafe { std::ptr::write_bytes(out, 0, 2) };
@@ -1556,6 +1560,9 @@ pub unsafe extern "C" fn tondo_rt_process_collect(
 ) -> i64 {
     let layout = StatusLayout { size: size as usize, success: success_offset as usize };
     unsafe { std::ptr::write_bytes(out, 0, 6) };
+    if super::panics::alone_cannot("waits") {
+        return 0;
+    }
     let (reaped, leaves) = (unsafe { &(*process).stop.reaped }, leaves_here());
     let gave = settle(process, false, false, |running| ended(running, false));
     let Some((statuses, captured)) = told(gave, reaped, leaves) else { return 0 };
@@ -1566,6 +1573,9 @@ pub unsafe extern "C" fn tondo_rt_process_collect(
 /// `detach()`: the processes run on; a thread of their own reaps them.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_process_detach(process: *mut ProcessObject) {
+    if super::panics::alone_cannot("lets go of a process") {
+        return;
+    }
     let process = Process(process);
     let mut running = process.running();
     if running.statuses.is_some() {
@@ -1712,7 +1722,7 @@ pub unsafe extern "C" fn tondo_rt_process_text(
 /// the program goes on to its cleanups rather than to the command.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_process_exec(plan: *mut PlanObject, _out: *mut i64) -> i64 {
-    if super::tasks::refused() {
+    if super::panics::alone_cannot("starts a process") || super::tasks::refused() {
         return HOST;
     }
     let Some(stage) = plan_ref(plan).stages.first() else { return HOST };

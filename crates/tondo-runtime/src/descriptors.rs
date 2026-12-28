@@ -59,6 +59,9 @@ pub extern "C" fn tondo_rt_os_descriptor_number(object: *mut NativeObject) -> i6
 /// standard one is let go without being closed.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_os_descriptor_close(object: *mut NativeObject) -> i64 {
+    if crate::panics::alone_cannot("closes a descriptor") {
+        return 0;
+    }
     let Some(descriptor) = native::get::<Descriptor>(object) else { return 0 };
     let number = descriptor.number.swap(-1, Ordering::AcqRel);
     if number < 0 || !descriptor.owned {

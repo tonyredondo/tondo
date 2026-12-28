@@ -1036,6 +1036,9 @@ pub extern "C" fn tondo_rt_http_body_passed(stream: *mut StreamObject) -> u8 {
 /// it.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_body(object: *mut NativeObject, windows_1252: u8, most: i64) -> *mut StreamObject {
+    if super::panics::alone_cannot("uses an open file or connection") {
+        return crate::io::closed_stream();
+    }
     let response = response(object);
     let taken = response.body.lock().unwrap_or_else(|e| e.into_inner()).take();
     let body = taken.map(|body| body.bounded(most.max(0) as u64));

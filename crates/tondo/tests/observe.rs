@@ -6358,17 +6358,105 @@ const ALONE: [(&str, &str); 18] = [
     ("[_long.cancel()].length() == 1", "cancels a task"),
 ];
 
+const CONDITION_TAKES: &str = r#"import std.console
+import std.env
+import std.fs
+import std.http
+import std.net
+import std.process
+import std.sql
+import std.time
+
+fn whole(answer: http.Response, n: Int): Bool {
+    n >= 0 and answer.text().isOk()
+}
+
+fn part(answer: http.Response, n: Int): Bool {
+    n >= 0 and answer.body().readLine().isOk()
+}
+
+fn secures(conn: net.Stream, n: Int): Bool {
+    n >= 0 and conn.startTls("localhost").isErr()
+}
+
+fn counts(db: sql.Database, n: Int): Bool {
+    let found = db.queryOne[Int]("select count(*) from t")
+    n >= 0 and found.isOk()
+}
+
+fn answers(web: net.Listener): !net.NetError {
+    let conn = web.accept()?
+    for (conn.readLine()? ?? "").trim() != "" {}
+    conn.write("HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nthe body")?
+    conn.close()?
+}
+
+fn echoes(web: net.Listener): !net.NetError {
+    let conn = web.accept()?
+    for {
+        let line = conn.readLine()? ?? break
+        conn.write("{line}\n")?
+    }
+}
+
+/// Under a debugger attached to it, until the test wrote `name`.
+fn until(name: String) {
+    for fs.exists("attached") and not fs.exists(name) {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn main(): !(http.HttpError | net.NetError | process.ProcessError | sql.SqlError) {
+    if fs.exists("attached") {
+        console.println("{env.processId()}")
+    }
+    let web = net.listen("127.0.0.1", 0)?
+    let one = spawn answers(web)
+    let answer = http.get("http://127.0.0.1:{web.address().port}/")?
+    let two = spawn echoes(web)
+    let conn = net.connect("127.0.0.1", web.address().port)?
+    let db = sql.open("sqlite:held.db")?
+    _ = db.execute("create table if not exists t (n integer)")?
+    let child = process.command("sleep", "0.05").start()?
+    until("go")
+    for i in 0..3 {
+        conn.write("line {i}\n")?
+        console.println("{i} {conn.readLine()? ?? "none"} {time.utcNow()}")
+    }
+    until("told")
+    child.wait()?
+    _ = db.execute("insert into t values (1)")?
+    console.println("{answer.text()?} {db.queryOne[Int]("select min(n) from t")?}")
+    conn.close()?
+    one.wait()?
+    two.wait()?
+    if fs.exists("never") {
+        console.println("{whole(answer, 1)} {part(answer, 1)} {secures(conn, 1)} {counts(db, 1)}")
+    }
+}
+"#;
+
+/// The same of what the program has open and has yet to use: refused before anything of it
+/// is taken.
+const TAKES: [(&str, &str); 5] = [
+    ("whole(answer, i)", "waits"),
+    ("part(answer, i)", "uses an open file or connection"),
+    ("secures(conn, i)", "waits"),
+    ("counts(db, i)", "uses an open database"),
+    ("child.wait().isOk()", "waits"),
+];
+
 /// What the debugger logs of a condition that such a run refuses, once.
 fn refused(what: &str) -> String {
     format!("the condition of breakpoint 1 failed: it {what}, which it cannot in a run that is recorded or replayed")
 }
 
 /// A directory with the program of those conditions.
-fn alone_in(name: &str) -> PathBuf {
+fn alone_in(name: &str, program: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("again.to"), CONDITION_ALONE).unwrap();
+    std::fs::write(dir.join("again.to"), program).unwrap();
     dir
 }
 
@@ -6378,7 +6466,16 @@ fn alone_in(name: &str) -> PathBuf {
 /// did.
 #[test]
 fn a_condition_that_waits_leaves_a_replay_as_the_run_was() {
-    let dir = alone_in("debug-condition-replayed");
+    replays_as_it_ran("debug-condition-replayed", CONDITION_ALONE, &ALONE, 13);
+}
+
+#[test]
+fn a_condition_takes_nothing_open_in_a_replay() {
+    replays_as_it_ran("debug-condition-takes", CONDITION_TAKES, &TAKES, 4);
+}
+
+fn replays_as_it_ran(name: &str, program: &str, conditions: &[(&str, &str)], lines: usize) {
+    let dir = alone_in(name, program);
     let run = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["run", "--record", "rec", "again.to"])
         .current_dir(&dir)
@@ -6387,9 +6484,9 @@ fn a_condition_that_waits_leaves_a_replay_as_the_run_was() {
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     let run = String::from_utf8_lossy(&run.stdout);
     let recorded: Vec<&str> = run.lines().collect();
-    assert_eq!(recorded.len(), 13);
-    let line = line_of(CONDITION_ALONE, "{time.utcNow()}");
-    for (condition, what) in ALONE {
+    assert_eq!(recorded.len(), lines);
+    let line = line_of(program, "{time.utcNow()}");
+    for (condition, what) in conditions {
         let script = format!("break again.to:{line} if {condition}\ncontinue\n");
         let (told, printed) = debugged(&dir, &["--replay", "rec"], "1", &script);
         assert_eq!(printed, recorded, "{condition}: {told:?}");
@@ -6404,9 +6501,18 @@ fn a_condition_that_waits_leaves_a_replay_as_the_run_was() {
 /// recorded: it goes to its end, and its recording is a run without them.
 #[test]
 fn a_condition_ends_no_program_that_is_recorded() {
-    let line = line_of(CONDITION_ALONE, "{time.utcNow()}");
-    for (index, (condition, what)) in ALONE.into_iter().enumerate() {
-        let dir = alone_in(&format!("debug-condition-recorded-{index}"));
+    is_recorded_as_it_ran("debug-condition-recorded", CONDITION_ALONE, &ALONE, 13);
+}
+
+#[test]
+fn a_condition_takes_nothing_open_of_a_program_that_is_recorded() {
+    is_recorded_as_it_ran("debug-condition-took", CONDITION_TAKES, &TAKES, 4);
+}
+
+fn is_recorded_as_it_ran(name: &str, program: &str, conditions: &[(&str, &str)], lines: usize) {
+    let line = line_of(program, "{time.utcNow()}");
+    for (index, (condition, what)) in conditions.iter().enumerate() {
+        let dir = alone_in(&format!("{name}-{index}"), program);
         std::fs::write(dir.join("attached"), "").unwrap();
         let mut program = common::command(env!("CARGO_BIN_EXE_tondo"))
             .args(["run", "--record", "rec", "again.to"])
@@ -6442,7 +6548,7 @@ fn a_condition_ends_no_program_that_is_recorded() {
         debugger.wait().unwrap();
         let ended = program.wait_with_output().unwrap();
         assert!(ended.status.success(), "{condition}: {}", String::from_utf8_lossy(&ended.stderr));
-        assert_eq!(printed.lines().count(), 13, "{condition}: {printed}");
+        assert_eq!(printed.lines().count(), lines, "{condition}: {printed}");
         let line: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(line["logged"], refused(what), "{condition}: {line}");
         let (told, replayed) = debugged(&dir, &["--replay", "rec"], "1", "continue\n");

@@ -545,6 +545,9 @@ pub extern "C" fn tondo_rt_sqlite_more(
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_sqlite_rest(object: *mut NativeObject, read: i64) {
     let Some(Database::Open(connection, stop)) = native::get::<Database>(object) else { return };
+    if crate::panics::alone_cannot("uses an open database") {
+        return;
+    }
     let connection = lasting(connection);
     let close = move || {
         if let Some(connection) = connection.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
@@ -582,7 +585,7 @@ fn on_host(
         true => std::ptr::null_mut(),
         false => crate::arrays::byte_array_in(region, &failed(OTHER, "interrupted", "", "")),
     };
-    if !whole && crate::tasks::refused() {
+    if crate::panics::alone_cannot("uses an open database") || !whole && crate::tasks::refused() {
         return nothing();
     }
     let connection = lasting(connection);
@@ -660,6 +663,9 @@ pub extern "C" fn tondo_rt_sqlite_left(object: *mut NativeObject) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_sqlite_close(object: *mut NativeObject) {
     let Some(Database::Open(connection, stop)) = native::get::<Database>(object) else { return };
+    if crate::panics::alone_cannot("uses an open database") {
+        return;
+    }
     let connection = lasting(connection);
     let close = move || closed(connection.lock().unwrap_or_else(|e| e.into_inner()).take());
     match stop.runs.is_here() {
