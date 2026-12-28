@@ -1,0 +1,67 @@
+// Who takes the path of a Unix socket waits for its turn, a lock on a file beside it
+// that another process may hold, and the file goes with the turn. A deadline ends that
+// wait as any other: the statement after it does not run, and there is no socket. For
+// a listener, a socket of datagrams and a server (language 11.15).
+import std.console
+import std.fs
+import std.http
+import std.net
+import std.path
+import std.sync
+import std.time
+
+fn cut(name: String, socket: String, take: fn(String)) {
+    let after = sync.Atomic(0)
+    let outcome =
+        within time.milliseconds(50) {
+            take(socket)
+            after.store(1)
+        }
+    console.println(
+        "{name}: ended {outcome.isErr()}, went on {after.load() == 1}, a socket {fs.exists(socket)}",
+    )
+}
+
+fn main(): !(fs.FsError | net.NetError | http.HttpError) {
+    let directory = fs.createTemporaryDirectory()?
+    defer {
+        _ = fs.remove(directory, recursive: true)
+    }
+    let socket = path.join(directory, "app.socket")
+    let beside = "{socket}.tondo-lock"
+    var turn = fs.open(beside, fs.OpenMode.CreateNew)?
+    turn.lock()?
+    cut(
+        "listener",
+        socket,
+        (at) {
+            _ = net.listenUnix(at)
+        },
+    )
+    cut(
+        "datagrams",
+        socket,
+        (at) {
+            _ = net.bindUnix(at)
+        },
+    )
+    cut(
+        "server",
+        socket,
+        (at) {
+            _ = http.App().start(socket: at)
+        },
+    )
+
+    let waiting = spawn net.listenUnix(socket)
+    turn.close()?
+    let listener = waiting.wait()?
+    net.connectUnix(socket)?.close()?
+    listener.close()
+    console.println("left {fs.list(directory)?.length()}")
+}
+
+// expect-stdout: listener: ended true, went on false, a socket false
+// expect-stdout: datagrams: ended true, went on false, a socket false
+// expect-stdout: server: ended true, went on false, a socket false
+// expect-stdout: left 0

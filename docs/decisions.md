@@ -23682,3 +23682,27 @@ A task left that sleeps for ever, 1 ms at a time, is told after the 10 s of the 
 bound the looks, 8 to 13 s of the machine's, in an order that has time pass at every
 choice of it, where it took 0.2 s. Only an order written by hand was found to do that. To
 end the turns sooner would tell as left a task that ends after many of them.
+
+## Who takes the path of a Unix socket has a turn for it
+
+Two that listened at once on one path could both have it, and the file was that of
+neither, or of one: 5 times of 4,000 with two tasks, and in half of the orders of
+`--schedules`. Each asks whether somebody answers there, and removes the file of who
+does not; but a socket refuses from its `bind` to its `listen`, as one that a killed
+program left does, and between the question and the removal another may have put its own.
+
+- **A lock is held from the question to the `listen`**, on a file beside the path,
+  `<path>.tondo-lock`, which goes with it: so also between two processes, as when a
+  program starts again while the one before it goes on, and for `http` and the sockets
+  of datagrams. One that a killed program left is taken as any.
+- **Who finds it held asks again each millisecond**, for ten seconds, and then says that
+  the path is in use. The system says nothing of a lock's end but to a thread that
+  waits in it, and here `--schedules` has one thread for all, which the one with the
+  lock may need.
+- **Where no such file can be made or locked** it goes on without it, as before.
+
+Refused: to lock the directory, which others do for as long as they like, as who cleans
+`/tmp`; `<path>.lock`, a name that others hold for as long as they listen; and to listen
+under another name and then link it to the path. That has no moment of refusal, but the
+removal of what was left there still races with who has just come, clients see the other
+name as the address, and it has to fit in the 108 bytes that a path may take.

@@ -1765,17 +1765,20 @@ pub const STOP_AT_EACH_CALL: &[&str] = &[
     "tondo_rt_terminal_redraws",
 ];
 
-/// The natives that only give something out: a cancelled task goes on after
-/// them, but for one that had to wait and whose wait the cancel ended
-/// (`Stops::WhenCut`).
+/// The natives that only give something out, or take a path, which seldom waits: a
+/// cancelled task goes on after them, but for one that had to wait and whose wait the
+/// cancel ended (`Stops::WhenCut`).
 pub const STOP_WHEN_CUT: &[&str] = &[
     "tondo_rt_context_logged",
     "tondo_rt_grpc_send",
+    "tondo_rt_http_listen_unix",
     "tondo_rt_http_respond_below",
     "tondo_rt_http_respond_file",
     "tondo_rt_http_ws_close",
     "tondo_rt_http_ws_send",
+    "tondo_rt_net_bind_unix",
     "tondo_rt_net_close",
+    "tondo_rt_net_listen_unix",
     "tondo_rt_net_send_to",
     "tondo_rt_net_send_to_path",
     "tondo_rt_net_write",

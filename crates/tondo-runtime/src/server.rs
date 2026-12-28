@@ -899,10 +899,7 @@ pub unsafe extern "C" fn tondo_rt_http_listen_unix(
     reply_timeout_ms: i64,
 ) -> *mut NativeObject {
     let (path, limits) = (text(path), Limits::of(body, head, [head_timeout_ms, body_timeout_ms, reply_timeout_ms]));
-    if let Err(problem) = super::net::make_room(&path, false) {
-        return failed(problem.to_string());
-    }
-    match super::net::unix_listener(&path).and_then(Registered::new) {
+    match super::net::unix_listener(&path) {
         Ok(listener) => started(Listening::Unix(listener), None, path.clone(), Some(path), limits),
         Err(error) => failed(error.to_string()),
     }

@@ -1084,21 +1084,111 @@ pub unsafe extern "C" fn tondo_rt_net_connect_unix(path: *const Str, timeout_ms:
     native::new(Net::from(connected.map(Net::Connection)))
 }
 
-/// Makes room for a Unix socket at `path`: a socket nobody answers on any
-/// more, which a program that ended left, goes; another file is in use.
-pub(crate) fn make_room(path: &str, datagram: bool) -> Result<(), Failure> {
+/// Makes a Unix socket at `path` with `make`, where there is none or one that nobody
+/// answers on any more, which a program that ended left: that one goes, and another
+/// file is in use. One at a time, whoever asks: a socket refuses until it listens, so
+/// that of who is about to looks like one left.
+fn at_path<T>(path: &str, kind: socket2::Type, make: impl FnOnce() -> std::io::Result<T>) -> Result<T, Failure> {
+    let _turn = match Turn::take(path) {
+        Some(turn) => turn,
+        // Not `waited`: a task that is to stop takes the path all the same, but where
+        // it would have to wait.
+        None => wait_for(async {
+            let since = Instant::now();
+            while since.elapsed() < TURN_CAP {
+                // Nothing says that another process let it go.
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                if let Some(turn) = Turn::take(path) {
+                    return Ok(turn);
+                }
+            }
+            Err(failure(IN_USE, format!("another holds `{}`", Turn::beside(path))))
+        })
+        .unwrap_or_else(cancelled)?,
+    };
+    make_room(path, kind)?;
+    Ok(make()?)
+}
+
+/// How long who takes a path waits for another that is taking it, which does so in
+/// microseconds: only one that was stopped meanwhile holds it for this long.
+const TURN_CAP: Duration = Duration::from_secs(10);
+
+/// The turn to take the path of a Unix socket, among all processes: a lock on a file
+/// beside it, which goes with it. None is held where that file cannot be made or
+/// locked, as on a file system with no locks.
+struct Turn(Option<(std::fs::File, String)>);
+
+impl Turn {
+    /// The file of the lock: a name of our own, as others use `<path>.lock` for theirs
+    /// and hold it for as long as they listen.
+    fn beside(path: &str) -> String {
+        format!("{path}.tondo-lock")
+    }
+
+    /// The turn, unless another has it.
+    fn take(path: &str) -> Option<Turn> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        // One without a file: Linux's abstract names, or one that the system gives.
+        if path.is_empty() || path.starts_with('\0') {
+            return Some(Turn(None));
+        }
+        let beside = Turn::beside(path);
+        let which = |file: std::fs::Metadata| (file.dev(), file.ino());
+        // Far more often than others take it away as this opens it, and not for ever
+        // where a file system gives an open file another number.
+        for _ in 0..100 {
+            // Not through a link, nor waiting for who reads a pipe, which another user
+            // may have put there.
+            let file = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&beside);
+            let Ok(file) = file else { return Some(Turn(None)) };
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => return None,
+                Err(std::fs::TryLockError::Error(_)) => return Some(Turn(None)),
+            }
+            // Removed by who had it as this opened it, it is gone, or another's.
+            if file.metadata().ok().map(which) == std::fs::symlink_metadata(&beside).ok().map(which) {
+                return Some(Turn(Some((file, beside))));
+            }
+        }
+        Some(Turn(None))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Some((file, beside)) = &self.0 {
+            let _ = std::fs::remove_file(beside);
+            // Not left to its close: a process that is being started has a copy.
+            let _ = file.unlock();
+        }
+    }
+}
+
+/// Makes room for a Unix socket at `path`, for who has the turn to take it.
+fn make_room(path: &str, kind: socket2::Type) -> Result<(), Failure> {
     use std::os::unix::fs::FileTypeExt;
     let Ok(metadata) = std::fs::symlink_metadata(path) else { return Ok(()) };
     if !metadata.file_type().is_socket() {
         return Err(failure(IN_USE, format!("`{path}` is a file that is not a socket")));
     }
-    let answers = match datagram {
-        true => std::os::unix::net::UnixDatagram::unbound().and_then(|socket| socket.connect(path)).is_ok(),
-        false => std::os::unix::net::UnixStream::connect(path).is_ok(),
+    let answers = match kind {
+        socket2::Type::DGRAM => {
+            std::os::unix::net::UnixDatagram::unbound().and_then(|socket| socket.connect(path)).is_ok()
+        }
+        _ => std::os::unix::net::UnixStream::connect(path).is_ok(),
     };
     if answers {
         return Err(failure(IN_USE, path));
     }
+    crate::tasks::window();
     std::fs::remove_file(path)?;
     Ok(())
 }
@@ -1388,13 +1478,15 @@ pub(crate) fn tcp_listener(address: SocketAddr, backlog: i32) -> std::io::Result
 /// A listener on the Unix socket at `path`, bound and then listening.
 /// Between the two its file is there and a connection to it refused: a
 /// window of `--schedules` (testing 8.10).
-pub(crate) fn unix_listener(path: &str) -> std::io::Result<mio::net::UnixListener> {
-    let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
-    socket.set_nonblocking(true)?;
-    socket.bind(&socket2::SockAddr::unix(path)?)?;
-    crate::tasks::window();
-    socket.listen(1024)?;
-    Ok(mio::net::UnixListener::from_std(socket.into()))
+pub(crate) fn unix_listener(path: &str) -> Result<Registered<mio::net::UnixListener>, Failure> {
+    at_path(path, socket2::Type::STREAM, || {
+        let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+        socket.set_nonblocking(true)?;
+        socket.bind(&socket2::SockAddr::unix(path)?)?;
+        crate::tasks::window();
+        socket.listen(1024)?;
+        Registered::new(mio::net::UnixListener::from_std(socket.into()))
+    })
 }
 
 /// `listen`: a listener on `host:port`, `0` for any free port, over TLS
@@ -1448,11 +1540,10 @@ pub unsafe extern "C" fn tondo_rt_net_listen(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_net_listen_unix(path: *const Str) -> *mut NativeObject {
     let path = text(path);
-    let listening = make_room(&path, false).and_then(|()| {
-        let listener = Registered::new(unix_listener(&path)?)?;
+    let listening = unix_listener(&path).map(|listener| {
         let closed = Arc::new(tokio::sync::watch::channel(false).0);
         let listener = Mutex::new(Some(Acceptor::Unix(Arc::new(listener))));
-        Ok(Net::Listener(Listener { listener, tls: None, local: Endpoint::Path(path), closed }))
+        Net::Listener(Listener { listener, tls: None, local: Endpoint::Path(path), closed })
     });
     native::new(Net::from(listening))
 }
@@ -1607,8 +1698,7 @@ pub unsafe extern "C" fn tondo_rt_net_bind_unix(path: *const Str, named: u8) -> 
         let socket = if path.is_empty() {
             mio::net::UnixDatagram::unbound()?
         } else {
-            make_room(&path, true)?;
-            mio::net::UnixDatagram::bind(&path)?
+            at_path(&path, socket2::Type::DGRAM, || mio::net::UnixDatagram::bind(&path))?
         };
         room(socket2::SockRef::from(&socket));
         let closed = Arc::new(tokio::sync::watch::channel(false).0);
@@ -1986,5 +2076,20 @@ mod tests {
             go.send(()).unwrap();
             assert!(!early, "the second came back before the first had closed it");
         });
+    }
+
+    /// The turn to take a path is one's at a time, and its file goes with it, one that
+    /// a program killed meanwhile left too.
+    #[test]
+    fn a_turn_to_take_a_path_ends_with_its_file() {
+        let path = std::env::temp_dir().join(format!("tondo-turn-{}", std::process::id()));
+        let path = path.to_str().unwrap();
+        std::fs::write(Turn::beside(path), "").unwrap();
+        let turn = Turn::take(path).unwrap();
+        assert!(turn.0.is_some());
+        assert!(Turn::take(path).is_none());
+        drop(turn);
+        assert!(!std::fs::exists(Turn::beside(path)).unwrap());
+        assert!(Turn::take(path).is_some());
     }
 }

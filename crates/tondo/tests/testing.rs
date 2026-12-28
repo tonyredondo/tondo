@@ -6636,6 +6636,90 @@ test two_listens_at_once {
     assert_eq!(status, 0, "{stdout}{stderr}");
 }
 
+/// Of those that take the path of a Unix socket at once one has it, and its file is
+/// there: a socket refuses until it listens, as one that a program left does, and who
+/// asked then removed the file of who was about to. With one left there too, which both
+/// ask, and for each of the kinds that take a path.
+#[test]
+fn one_of_two_takes_the_path_of_a_unix_socket() {
+    let tests = "import std.fs
+import std.http
+import std.net
+
+// A path, or one with a socket that nobody answers on any more.
+fn place(left: Bool): String ! (fs.FsError | net.NetError) {
+    let path = \"{fs.createTemporaryDirectory()?}/app.socket\"
+    if left {
+        let socket = net.bindUnix(path)?
+        fs.rename(path, \"{path}.kept\")?
+        socket.close()
+        fs.rename(\"{path}.kept\", path)?
+    }
+    path
+}
+
+fn listens(path: String): net.Listener ! net.NetError {
+    net.listenUnix(path)
+}
+
+fn receives(path: String): net.Socket ! net.NetError {
+    net.bindUnix(path)
+}
+
+fn serves(path: String): http.Server ! http.HttpError {
+    http.App().start(socket: path)
+}
+
+// Who has the path, while another was told that it is in use.
+fn one[T](first: T ! net.NetError, second: T ! net.NetError): T {
+    match (first, second) {
+        (ok(taken), err(net.NetError.AddressInUse)) => taken
+        (err(net.NetError.AddressInUse), ok(taken)) => taken
+        _ => panic(\"both have it, or none\")
+    }
+}
+
+fn listening(left: Bool): !(fs.FsError | net.NetError) {
+    let path = place(left)?
+    let (first, second) = (spawn listens(path), spawn listens(path))
+    let listener = one(first.wait(), second.wait())
+    net.connectUnix(path)?.close()?
+    listener.close()
+}
+
+test listeners {
+    listening(false)?
+}
+
+test listeners_where_one_was_left {
+    listening(true)?
+}
+
+test sockets_of_datagrams {
+    let path = place(true)?
+    let (first, second) = (spawn receives(path), spawn receives(path))
+    let socket = one(first.wait(), second.wait())
+    net.bindUnix()?.sendTo(\"x\".bytes(), net.unixAddress(path))?
+    socket.close()
+}
+
+test servers {
+    let path = place(true)?
+    let (first, second) = (spawn serves(path), spawn serves(path))
+    let server = match (first.wait().ok(), second.wait().ok()) {
+        (some(taken), none) => taken
+        (none, some(taken)) => taken
+        _ => panic(\"both have it, or none\")
+    }
+    net.connectUnix(path)?.close()?
+    server.stop()
+}
+";
+    let dir = project("one-path", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "100", "--seed", "1"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+}
+
 /// `--schedules all` tries every order of a test, and one that fails is
 /// repeated by its choices, every time.
 #[test]
