@@ -841,7 +841,9 @@ cancelled, cleaned up: true
   waits for a task it cancelled, as in
   `within time.seconds(30) { job.cancel() }`. When it ends, what is left of
   the cleanups has five seconds more. With several at once, the one that
-  ends last counts.
+  ends last counts. If the time runs out, a line on stderr says how many tasks
+  had not ended and where one of them was, as in `the cleanups ran out of time
+  with 2 tasks not ended`; the exit status does not change.
 - The panic of a task of a `recover` does the same in any `defer` inside
   that block, also one that runs as a function returns: the `defer` ends
   first, and then the panic goes on.
