@@ -24006,8 +24006,10 @@ waiting for the tool to take it: until then it answered no other.
 - **The tool keeps no event**: each goes to the timeline's file as it comes, and the file
   takes the first 2^20, which for tasks that only start and end is some 80 MB. The rest is
   counted as lost, and the tool says when the timeline ends. The samples are of all the
-  trace, each stack kept once, so the profile is whole. A task spawned before the trace
-  is named by the function where it first waits, and by its number until then.
+  trace, each stack kept once, so the profile is whole.
+- **A run waits for the name of its task**, up to 65,536 of them: the events of one thread
+  are taken after another's, so a task may start in a later piece than it ends in, and one
+  spawned before the trace is named by the function where it first waits.
 - **A run whose stop may be lost is not drawn**: it would cover all that its thread did
   since.
 

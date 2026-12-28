@@ -1431,7 +1431,12 @@ struct Timeline {
     /// the trace, the outermost function where it waits.
     labels: std::collections::HashMap<u64, std::rc::Rc<str>>,
     /// The task that each thread runs, and since when.
-    running: std::collections::HashMap<u64, (u64, f64)>,
+    running: std::collections::BTreeMap<u64, (u64, f64)>,
+    /// The runs of each task with no name yet, which wait for it; the task of each
+    /// run that waited, in their order; and how many may.
+    nameless: std::collections::HashMap<u64, Vec<Run>>,
+    waited: std::collections::VecDeque<u64>,
+    holds: usize,
     threads: std::collections::BTreeSet<u64>,
     /// The last time heard of.
     end: f64,
@@ -1441,6 +1446,21 @@ struct Timeline {
     /// How many came once it took no more.
     past: u64,
 }
+
+/// A task that ran on a thread, for a time from `start`, and what it did then.
+struct Run {
+    task: u64,
+    thread: u64,
+    start: f64,
+    took: f64,
+    then: String,
+    ended: bool,
+}
+
+/// How many runs wait for the name of their task. The program takes the events of
+/// one thread after another's, so the start of a task may come some pieces after
+/// its end; and one spawned before the trace has a name once it waits.
+const HOLDS: usize = 1 << 16;
 
 /// The events a timeline takes, the first of a trace: some 80 MB of tasks that
 /// only start and end.
@@ -1457,6 +1477,9 @@ impl Timeline {
             clock: clock.as_u64().unwrap_or(0),
             labels: std::collections::HashMap::from([(1, "main".into())]),
             running: Default::default(),
+            nameless: Default::default(),
+            waited: Default::default(),
+            holds: HOLDS,
             threads: Default::default(),
             end: 0.0,
             events: 0,
@@ -1508,8 +1531,9 @@ impl Timeline {
         self.past += past.len() as u64;
         // Of a thread that recorded more than there was room for, the stop of what
         // it runs may be among what was lost. A program that does not say which
-        // were cut has it of all.
-        if piece.get("dropped").and_then(Value::as_u64).is_some_and(|dropped| dropped > 0) {
+        // were cut has it of all. What is lost after the timeline's last
+        // event is of no run in it.
+        if self.past == 0 && piece.get("dropped").and_then(Value::as_u64).is_some_and(|dropped| dropped > 0) {
             match piece.get("cut").and_then(Value::as_array) {
                 Some(cut) => cut.iter().filter_map(Value::as_u64).for_each(|thread| {
                     self.running.remove(&thread);
@@ -1528,16 +1552,9 @@ impl Timeline {
                 Some("stop") if event[4] == "waits" && !self.labels.contains_key(&task) => &event[5],
                 _ => continue,
             };
-            // At each address the outermost function, the one its code was
-            // inlined in.
-            let outermost =
-                stack.as_array().into_iter().flatten().rev().filter_map(Value::as_str).find_map(|address| {
-                    let frame = frames.get(address)?;
-                    let calls = frame["inlined"].as_array().and_then(|calls| calls.last());
-                    calls.and_then(|call| call["function"].as_str()).or_else(|| frame["function"].as_str())
-                });
-            if let Some(function) = outermost {
-                self.labels.insert(task, function.strip_prefix("spawn ").unwrap_or(function).into());
+            if let Some(function) = begins(frames, stack) {
+                self.labels.insert(task, function.into());
+                self.named(task);
             }
         }
     }
@@ -1558,18 +1575,27 @@ impl Timeline {
                     "yields" => "let others run".to_string(),
                     _ => format!("waits at {}", place(frames, &event[5])),
                 };
+                let ended = event[4] == "done";
                 if let Some((_, start)) = ran {
-                    self.put(
-                        json!({ "ph": "X", "name": self.label(task), "tid": tid, "ts": start, "dur": round(ts - start),
-                        "args": { "task": task, "then": then } }),
-                    );
-                }
-                if event[4] == "done" {
+                    let run = Run { task, thread: tid, start, took: round(ts - start), then, ended };
+                    if self.labels.contains_key(&task) {
+                        self.ran(run);
+                    } else {
+                        self.nameless.entry(task).or_default().push(run);
+                        self.waited.push_back(task);
+                    }
+                    if self.waited.len() > self.holds
+                        && let Some(first) = self.waited.pop_front()
+                    {
+                        self.named(first);
+                    }
+                } else if ended {
                     self.labels.remove(&task);
                 }
             }
             "spawn" => {
-                self.put(json!({ "ph": "i", "s": "t", "name": format!("spawns {}", self.label(task)), "tid": tid,
+                let function = begins(frames, &event[5]).map_or_else(|| self.label(task), String::from);
+                self.put(json!({ "ph": "i", "s": "t", "name": format!("spawns {function}"), "tid": tid,
                     "ts": ts, "args": { "task": task, "at": place(frames, &event[6]) } }));
             }
             "pause" => {
@@ -1589,15 +1615,33 @@ impl Timeline {
         }
     }
 
+    /// Draws the runs of a task that waited for its name.
+    fn named(&mut self, task: u64) {
+        self.nameless.remove(&task).into_iter().flatten().for_each(|run| self.ran(run));
+    }
+
+    /// Draws a run, with the name of its task if it came; none is needed after its
+    /// end.
+    fn ran(&mut self, run: Run) {
+        let Run { task, thread, start, took, then, ended } = run;
+        self.put(json!({ "ph": "X", "name": self.label(task), "tid": thread, "ts": start, "dur": took,
+            "args": { "task": task, "then": then } }));
+        if ended {
+            self.labels.remove(&task);
+        }
+    }
+
     /// Ends the file: how many events it has, and when more came than it takes,
     /// how many, and the time in microseconds of its last.
     fn finish(mut self) -> Result<(u64, Option<(u64, f64)>), String> {
+        while let Some(task) = self.waited.pop_front() {
+            self.named(task);
+        }
         // A task that runs when the trace ends, or whose stop its thread
         // had not recorded as the program ended, runs to the end.
-        for (tid, (task, start)) in std::mem::take(&mut self.running) {
-            let dur = round(self.end - start);
-            self.put(json!({ "ph": "X", "name": self.label(task), "tid": tid, "ts": start, "dur": dur,
-                "args": { "task": task, "then": "ran as the trace ended" } }));
+        for (thread, (task, start)) in std::mem::take(&mut self.running) {
+            let (took, then) = (round(self.end - start), "ran as the trace ended".to_string());
+            self.ran(Run { task, thread, start, took, then, ended: false });
         }
         for tid in std::mem::take(&mut self.threads) {
             let name = if tid == 1 { "main thread".to_string() } else { format!("thread {tid}") };
@@ -1609,6 +1653,17 @@ impl Timeline {
             None => Ok((self.events, (self.past > 0).then_some((self.past, self.end)))),
         }
     }
+}
+
+/// What a task runs, from the stack where it starts or waits: its outermost
+/// function, and at each address the one its code was inlined in.
+fn begins<'a>(frames: &'a serde_json::Map<String, Value>, stack: &Value) -> Option<&'a str> {
+    let function = stack.as_array().into_iter().flatten().rev().filter_map(Value::as_str).find_map(|address| {
+        let frame = frames.get(address)?;
+        let calls = frame["inlined"].as_array().and_then(|calls| calls.last());
+        calls.and_then(|call| call["function"].as_str()).or_else(|| frame["function"].as_str())
+    })?;
+    Some(function.strip_prefix("spawn ").unwrap_or(function))
 }
 
 /// Where the innermost frame of the program in a stack is: its function,
@@ -5099,8 +5154,46 @@ mod tests {
         let before = |cut: Value| json!({ "events": [run(1, 1, 5), run(2, 2, 6)], "dropped": 3, "cut": cut });
         let after = json!({ "events": [stop(8, 1, 5), stop(9, 2, 6)] });
         assert_eq!(drawn(9, &[before(json!([1])), after.clone()]), (json!([[6, 2.0, 7.0]]), (4, None)));
+        // Lost once the timeline took no more: the run was going on when it ended.
+        let past = json!({ "events": [stop(8, 1, 5)], "dropped": 3, "cut": [1] });
+        let long = json!({ "events": [run(1, 1, 5), run(2, 2, 6)] });
+        assert_eq!(drawn(2, &[long, past]), (json!([[5, 1.0, 1.0], [6, 2.0, 0.0]]), (2, Some((1, 2.0)))));
         // A program that does not say which.
         assert_eq!(drawn(9, &[before(Value::Null), after]), (json!([]), (4, None)));
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    /// A task whose start comes after its end, as the threads' events are taken one
+    /// after another's, has its name still, unless too many came between.
+    #[test]
+    fn a_timeline_names_a_task_whose_start_comes_late() {
+        use super::*;
+        let file = std::env::temp_dir().join(format!("tondo-late-{}.json", std::process::id()));
+        let names = |holds: usize| {
+            let mut timeline = Timeline::new(file.clone(), &json!({ "program": "app" }), 7, &json!(0)).unwrap();
+            timeline.holds = holds;
+            let mut recording = Recording { timeline: Some(timeline), ..Recording::default() };
+            let ran = |task: u64, then: &str| [json!(["run", 1, 2, task]), json!(["stop", 5, 2, task, then])];
+            let starts = |task: u64| vec![json!(["spawn", 0, 1, task, 1, ["a"], []])];
+            let first = [ran(5, "done"), ran(6, "yields")].concat();
+            recording.add(json!({ "events": first }));
+            let later = [starts(5), starts(6), ran(6, "done").to_vec()].concat();
+            recording.add(json!({ "events": later, "frames": { "a": { "function": "spawn leaf" } } }));
+            let timeline = recording.timeline.take().unwrap();
+            let kept = timeline.labels.len();
+            timeline.finish().unwrap();
+            let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let events = written["traceEvents"].as_array().unwrap();
+            assert_eq!(events.iter().filter(|event| event["name"] == "spawns leaf").count(), 2);
+            let runs = events.iter().filter(|event| event["ph"] == "X");
+            let mut names: Vec<_> = runs.map(|run| run["name"].as_str().unwrap().to_string()).collect();
+            names.sort();
+            (names, kept)
+        };
+        // The names of the tasks alive are kept, as `main`'s, and those that came
+        // too late for a run.
+        assert_eq!(names(2), (["leaf", "leaf", "leaf"].map(String::from).to_vec(), 1));
+        assert_eq!(names(1), (["leaf", "leaf", "task 5"].map(String::from).to_vec(), 2));
         std::fs::remove_file(&file).unwrap();
     }
 
