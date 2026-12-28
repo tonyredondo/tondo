@@ -106,7 +106,14 @@ task 2 at napped.to:8 in napper (in a call of C)
 ```
 
 A task that has not got there after a second, as on a busy machine, is
-listed as `on its way to a stop`: ask again.
+listed as `on its way to a stop`: ask again. The tasks a stop holds keep their
+workers, so when the program has more tasks than workers, some may not have
+begun, and none does while the program stands. Such a task is listed with where
+it was spawned, and starts once the program goes on:
+
+```text
+task 3 spawned at way.to:14 in main (not begun: it waits for a worker)
+```
 
 A logpoint needs no stop and no rebuild. `tondo logpoint <name>
 src/main.to:11 "{word}: {counts.length()}"` writes a line each time a

@@ -2233,10 +2233,19 @@ fn main() {
 /// A task that has not got to its stop when the debugger is asked, as one that
 /// a busy machine does not run, is told as one on its way there, by `tasks` and
 /// by `stack`, and not left out: with the others in their places, the list read
-/// as if the program had no other. Once there, it is as any.
+/// as if the program had no other. Once there, it is as any. The one it then
+/// starts gets there too where a worker is left for it. With one worker, which the
+/// stop holds, and the one put beside it, held too, it is told as not begun, with
+/// where it was spawned, and begins once the program goes on.
 #[test]
 fn a_task_on_its_way_to_a_stop_is_listed() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-on-its-way");
+    for workers in ["1", "4"] {
+        on_its_way(workers);
+    }
+}
+
+fn on_its_way(workers: &str) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("debug-on-its-way-{workers}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("notes")).unwrap();
     std::fs::write(dir.join("held.to"), ON_ITS_WAY).unwrap();
@@ -2244,7 +2253,7 @@ fn a_task_on_its_way_to_a_stop_is_listed() {
     let mut child = common::command(env!("CARGO_BIN_EXE_tondo"));
     child.args(["debug", "--json", "held.to", "--"]).arg(&held).current_dir(&dir);
     child.env("TONDO_CHECK_SCHEDULER", "1").env("TONDO_RT_STALLS_HOLD", "place 1");
-    child.env("TONDO_RT_STALLS_NOTE", dir.join("notes"));
+    child.env("TONDO_RT_STALLS_NOTE", dir.join("notes")).env("TONDO_WORKERS", workers);
     let mut debugger = common::Group::debugger(child.stdin(Stdio::piped()).stdout(Stdio::piped()));
     let mut lines = BufReader::new(debugger.child.stdout.take().unwrap()).lines();
     let mut input = debugger.child.stdin.take().unwrap();
@@ -2269,8 +2278,49 @@ fn a_task_on_its_way_to_a_stop_is_listed() {
     assert_eq!(stack, json!(format!("task {task} is still on its way to a stop: ask again")));
     std::fs::remove_file(&held).unwrap();
     until("the task's stop", || told("stack", &format!("stack {task}")).is_array().then_some(()));
-    let tasks = told("tasks", "tasks");
-    assert!(tasks.as_array().unwrap().iter().all(|task| task["at"] != ""), "{tasks}");
+    let settled = until("the stop of them all", || {
+        let tasks = told("tasks", "tasks");
+        let moving = |task: &Value| task["why"] == "on its way to a stop";
+        (tasks.as_array().unwrap().len() == 3 && !tasks.as_array().unwrap().iter().any(moving)).then_some(tasks)
+    });
+    let nowhere: Vec<&Value> = settled.as_array().unwrap().iter().filter(|task| task["at"] == "").collect();
+    if workers == "1" {
+        assert!(nowhere.len() == 1 && nowhere[0]["why"] == "not begun: it waits for a worker", "{settled}");
+        let (task, spawned) = (&nowhere[0]["task"], nowhere[0]["spawned"][0].as_str().unwrap());
+        assert!(spawned.starts_with("held.to:10 in "), "{settled}");
+        let why = format!(
+            "task {task} has not begun: it waits for a worker, which it gets once the program goes on; it was spawned at {spawned}"
+        );
+        assert_eq!(told("stack", &format!("stack {task}")), json!(why));
+        assert_eq!(told("selected", &format!("select {task} 0")), json!(why));
+    } else {
+        assert!(nowhere.is_empty(), "{settled}");
+    }
+    assert_eq!(told("exited", "continue"), true);
+}
+
+/// A replay runs one task at a time, so that one that was spawned may not have
+/// begun where it stops: `diff` compares the others' frames, and says that this
+/// one started, instead of ending at the stack that it has not.
+#[test]
+fn a_diff_goes_over_a_task_that_has_not_begun() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-diff-not-begun");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "fn nothing() {}\n\nfn main() {\n    var n = 1\n    n += 1\n    let job = spawn nothing()\n    n += 1\n    job.wait()\n    _ = n\n}\n";
+    std::fs::write(dir.join("begun.to"), program).unwrap();
+    let mut run = common::command(env!("CARGO_BIN_EXE_tondo"));
+    // An order in which it begins after line 7.
+    run.args(["run", "--record", "run", "begun.to"]).env("TONDO_RT_SCHEDULE", "7");
+    let recorded = run.current_dir(&dir).output().unwrap();
+    assert!(recorded.status.success(), "{}", String::from_utf8_lossy(&recorded.stderr));
+    let script = "break begun.to:7\ncontinue\ntasks\ndiff 2\nquit\n";
+    let (lines, _) = debugged(&dir, &["--replay", "run"], "1", script);
+    let tasks = lines.iter().find_map(|line| line.get("tasks")).unwrap_or_else(|| panic!("{lines:?}"));
+    assert_eq!(tasks[1]["why"], "not begun: it waits for a worker", "{lines:?}");
+    let diff = lines.iter().find_map(|line| line.get("diff")).unwrap_or_else(|| panic!("{lines:?}"));
+    assert_eq!(diff["started"][0]["task"], tasks[1]["task"], "{diff}");
+    assert!(diff["bindings"].as_array().unwrap().iter().any(|binding| binding["name"] == "n"), "{diff}");
 }
 
 const CLOSED: &str = r#"fn total(items: Array[Int]): Array[Int] {

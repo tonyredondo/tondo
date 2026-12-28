@@ -82,6 +82,21 @@ pub(crate) fn unmoved_looks() -> Vec<(usize, u64)> {
     counted.into_iter().map(|(task, _, looks)| (task, looks)).collect()
 }
 
+/// The tasks in a queue that never ran, by number, and whether no worker takes
+/// one while a debugger holds those that run (`Look::none_comes`).
+pub(crate) fn unbegun() -> (std::collections::BTreeSet<u64>, bool) {
+    let look = looked();
+    let ready: std::collections::BTreeSet<usize> = look.ready.iter().map(|&(task, _)| task).collect();
+    // While the set is locked no task in it is freed.
+    let alive = tasks();
+    let queued = alive.iter().filter(|&task| ready.contains(task));
+    // One that ran keeps the stack it began on.
+    let never_ran = queued.map(|&task| unsafe { &*(task as *const Task) }).filter(|task| task.stack.is_none());
+    // In an order of the tasks, the one held keeps the turn (`turn`).
+    let none_comes = exploring().is_some() || look.none_comes(2 * crate::config::workers());
+    (never_ran.map(|task| task.id).collect(), none_comes)
+}
+
 /// The scheduler as a dump shows it, while the world stands: each ready
 /// task's place by its number, with the times its slot keeps when `timed`
 /// and the looks of `unmoved`, or of the checker at its panic; and the

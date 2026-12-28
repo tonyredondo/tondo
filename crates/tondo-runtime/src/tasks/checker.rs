@@ -689,6 +689,20 @@ fn named(task: usize) -> String {
     unsafe { if (*task).main { format!("task {} (main)", (*task).id) } else { format!("task {}", (*task).id) } }
 }
 
+impl Look {
+    /// Whether no worker takes a task before one of those they run ends or
+    /// waits: each runs one, and no other is put beside it (`foreign::
+    /// puts_beside`), as one was or it is that one, or as they are `most`.
+    pub(super) fn none_comes(&self, most: usize) -> bool {
+        let full = self.workers.saturating_sub(self.standing_in) >= most;
+        let done = |slot: &Slot| full || slot.held || slot.beside || slot.replaced;
+        self.idle == 0
+            && !self.polling
+            && self.unstarted == 0
+            && self.slots.iter().filter(|slot| slot.alive).all(|slot| !slot.free && !slot.between && done(slot))
+    }
+}
+
 /// One look at the scheduler, taking each lock on its own.
 pub(super) fn looked() -> Look {
     let mut look = Look::default();
@@ -933,6 +947,26 @@ mod tests {
 
     fn busy(turns: u64) -> Slot {
         Slot { alive: true, turns, ..Slot::default() }
+    }
+
+    /// A debugger stops waiting for a task in a queue only when no worker comes
+    /// for it, as when they are all that there may be.
+    #[test]
+    fn no_worker_comes_once_each_runs_a_task_and_has_one_beside_it() {
+        let slots = |more: &[Slot]| Look { slots: more.to_vec(), workers: more.len(), ..Look::default() };
+        let (held, beside) = (Slot { held: true, ..busy(1) }, Slot { beside: true, ..busy(2) });
+        assert!(slots(&[held, beside]).none_comes(4));
+        // The monitor has yet to put one beside it.
+        assert!(!slots(&[busy(1)]).none_comes(2));
+        assert!(slots(&[busy(1), busy(1)]).none_comes(2));
+        // One in the place of another is not one of those.
+        assert!(!Look { standing_in: 1, ..slots(&[busy(1), busy(1)]) }.none_comes(2));
+        // It is on its way, or one rests, or looks for its next task.
+        assert!(!Look { unstarted: 1, ..slots(&[held]) }.none_comes(2));
+        assert!(!Look { idle: 1, ..slots(&[held, beside]) }.none_comes(2));
+        assert!(!Look { polling: true, ..slots(&[held, beside]) }.none_comes(2));
+        assert!(!slots(&[held, Slot { between: true, ..beside }]).none_comes(2));
+        assert!(!slots(&[held, Slot { free: true, ..beside }]).none_comes(2));
     }
 
     /// Today's first path: a task woken beside a worker that computes, a

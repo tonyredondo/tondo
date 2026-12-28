@@ -1944,7 +1944,8 @@ fn moment(here: Asking) -> Result<Value, String> {
     let snapshot = here("snapshot")?;
     let tasks = snapshot["snapshot"]["tasks"].as_array().cloned().unwrap_or_default();
     let mut frames = serde_json::Map::new();
-    for task in tasks.iter().filter_map(|t| t["task"].as_u64()) {
+    // One that has not got to a stop, or not begun, has no frames.
+    for task in tasks.iter().filter(|t| t["at"] != "").filter_map(|t| t["task"].as_u64()) {
         let stack = here(&format!("stack {task}"))?;
         let places = stack["stack"].as_array().cloned().unwrap_or_default();
         for (index, place) in places.iter().enumerate() {
@@ -2888,8 +2889,11 @@ impl Session {
             for task in tasks {
                 let why = task["why"].as_str().unwrap_or_default();
                 match task["at"].as_str().unwrap_or_default() {
-                    // One still on its way to a stop.
-                    "" => println!("task {} ({why})", task["task"]),
+                    // One still on its way to a stop, or that no worker began.
+                    "" => match task["spawned"][0].as_str() {
+                        Some(at) => println!("task {} spawned at {at} ({why})", task["task"]),
+                        None => println!("task {} ({why})", task["task"]),
+                    },
                     at => println!("task {} at {at} ({why})", task["task"]),
                 }
             }

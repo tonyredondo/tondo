@@ -858,9 +858,14 @@ pub(crate) fn command(line: &str) -> Option<String> {
                     waiting.push(format!("{{\"task\":{task},\"at\":{at},\"why\":{why}{waits}{serving}{ready}}}"));
                 }
                 // The others, unless they got there meanwhile: nowhere yet.
-                for task in moving.into_iter().filter(|&task| stop_of(&state, task).is_none()) {
-                    let (why, serving) = (quoted(MOVING), request_field(task));
-                    waiting.push(format!("{{\"task\":{task},\"at\":\"\",\"why\":{why}{serving}}}"));
+                for (task, why) in moving.into_iter().filter(|&(task, _)| stop_of(&state, task).is_none()) {
+                    let mut more = request_field(task);
+                    if why == UNBEGUN {
+                        let spawned: Vec<String> = spawned(task).iter().map(|s| quoted(s)).collect();
+                        more.push_str(&format!(",\"spawned\":[{}]", spawned.join(",")));
+                        more.extend(ready.get(&task).map(|at| format!(",\"ready\":{}", at.json())));
+                    }
+                    waiting.push(format!("{{\"task\":{task},\"at\":\"\",\"why\":{}{more}}}", quoted(why)));
                 }
             }
             let listed: Vec<String> = held.into_iter().chain(waiting).collect();
@@ -1319,9 +1324,11 @@ pub(super) unsafe fn write(ty: &str, address: usize, value: &expression::Value) 
 /// is not yet where `tasks` and `stack` would show it. One inside a call
 /// of C stands as still, as it runs no line until the call returns, when it
 /// stops at its next. The tasks still on their way after a second, as one a
-/// busy machine does not run, are given back: the answer says that they are,
-/// and whoever asks again finds them there.
-fn settle() -> Vec<u64> {
+/// busy machine does not run, are given back with why, `MOVING`: the answer
+/// says that they are, and whoever asks again finds them there. One that no
+/// worker began is given back as that, `UNBEGUN`, and is not waited for once
+/// the stop holds every worker.
+fn settle() -> Vec<(u64, &'static str)> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
         let mut still: std::collections::BTreeSet<u64> = {
@@ -1334,8 +1341,13 @@ fn settle() -> Vec<u64> {
         still.extend(crate::tasks::waiting().into_iter().map(|(id, ..)| id));
         still.extend(crate::tasks::staying().into_iter().map(|(id, ..)| id));
         let moving: Vec<u64> = crate::tasks::alive_ids().into_iter().filter(|id| !still.contains(id)).collect();
-        if moving.is_empty() || std::time::Instant::now() >= deadline {
-            return moving;
+        if moving.is_empty() {
+            return Vec::new();
+        }
+        let (unbegun, none_comes) = crate::tasks::views::unbegun();
+        if none_comes && moving.iter().all(|id| unbegun.contains(id)) || std::time::Instant::now() >= deadline {
+            let why = |id: &u64| if unbegun.contains(id) { UNBEGUN } else { MOVING };
+            return moving.into_iter().map(|id| (id, why(&id))).collect();
         }
         std::thread::sleep(std::time::Duration::from_micros(200));
     }
@@ -1343,16 +1355,21 @@ fn settle() -> Vec<u64> {
 
 /// Why `task` has no stack to show, as an answer: it runs or is none, or it is
 /// of those that `settle` gave back.
-fn no_stop(task: u64, moving: &[u64]) -> String {
-    let why = match moving.contains(&task) {
-        true => format!("task {task} is still {MOVING}: ask again"),
-        false => format!("task {task} is not stopped"),
+fn no_stop(task: u64, moving: &[(u64, &str)]) -> String {
+    let why = match moving.iter().find(|(id, _)| *id == task) {
+        Some(&(_, UNBEGUN)) => {
+            let spawned = spawned(task).first().map_or(String::new(), |at| format!("; it was spawned at {at}"));
+            format!("task {task} has {UNBEGUN}, which it gets once the program goes on{spawned}")
+        }
+        Some(_) => format!("task {task} is still {MOVING}: ask again"),
+        None => format!("task {task} is not stopped"),
     };
     format!("{{\"error\":{}}}", quoted(&why))
 }
 
 /// Why a task that `settle` gave back is where it is.
 const MOVING: &str = "on its way to a stop";
+const UNBEGUN: &str = "not begun: it waits for a worker";
 
 pub(super) fn stop_of(state: &State, task: u64) -> Option<Stop> {
     if let Some(held) = state.held.iter().chain(&state.stopped).find(|h| h.task == task) {

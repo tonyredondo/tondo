@@ -2032,8 +2032,12 @@ fn handle(
                         false => String::new(),
                     };
                     match t["why"].as_str() {
-                        Some(why @ ("waits" | "ready" | "on its way to a stop")) => {
+                        Some(why @ ("waits" | "ready")) => {
                             json!({ "id": t["task"], "name": format!("task {} ({why}{place}){serves}", t["task"]) })
+                        }
+                        // Not at a stop: on its way to one, or not begun.
+                        Some(why) if t["at"] == "" => {
+                            json!({ "id": t["task"], "name": format!("task {} ({why}){serves}", t["task"]) })
                         }
                         _ => json!({ "id": t["task"], "name": format!("task {}{serves}", t["task"]) }),
                     }
