@@ -4895,7 +4895,14 @@ mod tests {
         assert!(!super::serves(pid));
         // SAFETY: the socket is this test's own, and the address lives through the call.
         let socket = unsafe {
+            // Closed in the programs that the tests beside this one start, which
+            // would keep it listening.
+            #[cfg(target_os = "linux")]
+            let socket = OwnedFd::from_raw_fd(libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0));
+            #[cfg(not(target_os = "linux"))]
             let socket = OwnedFd::from_raw_fd(libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0));
+            #[cfg(not(target_os = "linux"))]
+            assert_eq!(libc::fcntl(socket.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC), 0);
             let mut address: libc::sockaddr_un = std::mem::zeroed();
             address.sun_family = libc::AF_UNIX as libc::sa_family_t;
             for (to, from) in address.sun_path.iter_mut().zip(path.to_str().unwrap().bytes()) {
@@ -4909,7 +4916,13 @@ mod tests {
         assert_eq!(unsafe { libc::listen(socket.as_raw_fd(), 8) }, 0);
         assert!(super::serves(pid));
         drop(socket);
-        assert!(path.exists() && !super::serves(pid));
+        // A child has its copy until it runs its program: the cap is of a hang.
+        let cap = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while super::serves(pid) {
+            assert!(std::time::Instant::now() < cap, "it is still served");
+            std::thread::yield_now();
+        }
+        assert!(path.exists());
         std::fs::remove_file(&path).unwrap();
     }
 

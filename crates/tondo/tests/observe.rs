@@ -2590,16 +2590,19 @@ fn a_closed_pipe_ends_no_server() {
     let lsp = framed(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
     let mcp = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n".to_string();
     for (command, request) in [("dap", dap), ("lsp", lsp), ("mcp", mcp)] {
+        // The peer reads no more. A child that another test starts has its copy of
+        // that end until it runs its program, so a write says when it is closed.
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        drop(reader);
+        common::until("the pipe's last reader", || writer.write(b" ").is_err().then_some(()));
         let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
             .arg(command)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(writer)
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         let mut input = child.stdin.take().unwrap();
-        // The peer reads no more.
-        drop(child.stdout.take());
         for _ in 0..3 {
             let _ = input.write_all(request.as_bytes());
         }
@@ -5253,6 +5256,7 @@ fn asks(): Bool {
 }
 
 fn turns(done: sync.Atomic[Bool]) {
+    let _ = fs.writeText("turning", "")
     for not done.load() {
         let _ = fs.exists("passed")
     }
@@ -5273,7 +5277,7 @@ fn main() {
 fn the_debugger_answers_while_a_condition_waits() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-condition-held");
     std::fs::create_dir_all(&dir).unwrap();
-    for left in ["asked", "answer", "passed"] {
+    for left in ["asked", "turning", "answer", "passed"] {
         let _ = std::fs::remove_file(dir.join(left));
     }
     let path = dir.join("held.to");
@@ -5281,11 +5285,13 @@ fn the_debugger_answers_while_a_condition_waits() {
     let mut adapter = Adapter::start();
     adapter.ask("initialize", json!({ "adapterID": "tondo" }));
     adapter.ask("launch", json!({ "program": "held.to", "cwd": dir, "live": true }));
-    let wanted = json!([{ "line": 22, "condition": "asks()" }]);
+    let wanted = json!([{ "line": 23, "condition": "asks()" }]);
     let set = adapter.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": wanted }));
     assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
     adapter.ask("configurationDone", json!({}));
     common::until("the condition's start", || dir.join("asked").exists().then_some(()));
+    // The other task may start after the condition does.
+    common::until("the other task's turns", || dir.join("turning").exists().then_some(()));
     adapter.ask("pause", json!({ "threadId": 1 }));
     let stop = adapter.until("stopped");
     assert_eq!(stop["reason"], "pause", "{stop}");
