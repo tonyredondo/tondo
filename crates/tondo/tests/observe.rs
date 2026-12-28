@@ -8917,15 +8917,16 @@ fn a_signal_ends_a_recorded_run_whose_writer_is_stuck() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // The first child reads nothing, and holds its pipe until the program is gone, which
-    // kills the shell and not what it started. The other says so once more was read of it
-    // than its own pipe holds, and goes on until the program reads no more.
+    // kills the shell and not what it started. The other says so once the program took of
+    // it more than that pipe holds, and goes on until it takes no more. A pipe may be
+    // full with less than its 64 KiB, so it asks for no more than it needs.
     let program = "import std.gzip
 import std.process
 
 fn main(): !process.ProcessError {
     let holds = \"(while kill -0 $PPID; do sleep 1; done) 2> /dev/null; true\"
     let reads = process.command(\"sh\", \"-c\", holds).stdin(process.Input.Pipe).stdout(process.Output.Pipe).start()?
-    let writes = \"head -c 200000 /dev/zero; echo ready >&2; exec cat /dev/zero\"
+    let writes = \"head -c 150000 /dev/zero; echo ready >&2; exec cat /dev/zero\"
     _ =
         process
             .command(\"sh\", \"-c\", writes)
