@@ -3434,7 +3434,12 @@ impl Builder<'_> {
                 self.ends_at(tail.span);
                 self.restart_point(tail.span, "tail");
                 self.start(tail.span);
-                let value = self.expr(tail);
+                let mut value = self.expr(tail);
+                // Read before its statement is left, which is the one that waits
+                // for a fix and starts again if the index is out of bounds.
+                if self.restart.is_some() && matches!(&value, Operand::Copy(place) if indexed(place)) {
+                    value = self.read_out(value, block.ty);
+                }
                 self.leave_statement(outer);
                 value
             }
@@ -3448,13 +3453,7 @@ impl Builder<'_> {
             && !(place.path.is_empty() && self.owned(place.local))
             && !self.scopes.last().unwrap().is_empty()
         {
-            let copy = self.new_local(block.ty);
-            self.assign(Place::local(copy), Rvalue::Use(value), Span::default());
-            if self.needs_drop(block.ty) {
-                self.retain(Place::local(copy));
-                self.hold(copy);
-            }
-            value = Operand::local(copy);
+            value = self.read_out(value, block.ty);
         }
         let giving = std::mem::replace(&mut self.giving, block.ty != Ty::UNIT);
         self.leave_scope();
@@ -3465,6 +3464,17 @@ impl Builder<'_> {
             self.ending = ending;
         }
         value
+    }
+
+    /// A copy of what a place holds, in a temporary of the frame.
+    fn read_out(&mut self, value: Operand, ty: Ty) -> Operand {
+        let copy = self.new_local(ty);
+        self.assign(Place::local(copy), Rvalue::Use(value), Span::default());
+        if self.needs_drop(ty) {
+            self.retain(Place::local(copy));
+            self.hold(copy);
+        }
+        Operand::local(copy)
     }
 
     /// What is let go of from here on, at the end of a statement at `span` or

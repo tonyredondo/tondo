@@ -4631,6 +4631,65 @@ fn a_restarted_frame_stops_at_its_first_line_past_its_defers() {
     assert!(lines.iter().any(|l| l == "done 1"), "{lines:#?}");
 }
 
+const TAILS: &str = r#"import std.console
+
+fn text(n: Int): String {
+    "a text of {n} that is long enough for the heap"
+}
+
+fn at(kept: Array[String], index: Int): String {
+    console.println("at {index}")
+    kept[index]
+}
+
+fn main() {
+    let kept = [text(1), text(2)]
+    console.println("got {at(kept, kept.length() + 1)}")
+}
+"#;
+
+/// An index out of bounds that is a function's last expression is a panic of
+/// that function: the debugger stops in it, and it is the one that starts
+/// again when its fix is there, with nothing leaked.
+#[test]
+fn an_index_that_a_function_ends_with_panics_in_it() {
+    let commands = [
+        ("continue", "\"why\":\"panic["),
+        ("stack", "\"stack\""),
+        ("edit     kept[index]", "    kept[index - 2]"),
+        ("reload", "reloaded"),
+        ("continue", "exited"),
+    ];
+    let lines = answers("live_tail_index", TAILS, &commands);
+    let of = |text: &str| lines.iter().filter(|line| line.contains(text)).count();
+    assert_eq!(of("\"stopped\":{\"at\":\"work.to:9 in at\""), 1, "{lines:#?}");
+    assert_eq!(of("{\"stack\":[\"work.to:9 in at\",\"work.to:14 in main\"]}"), 1, "{lines:#?}");
+    assert_eq!((of("at 3"), of("got a text of 2")), (2, 1), "{lines:#?}");
+
+    let dir = dir("live_tail_index_watched");
+    let file = dir.join("work.to");
+    std::fs::write(&file, TAILS).unwrap();
+    let checks = [("TONDO_HEAP_CHECK", "1"), ("TONDO_RT_CHECK_LEAKS", "1")];
+    let server = Running::with(&dir, &["run", "work.to", "--watch"], &checks);
+    let mut told = Vec::new();
+    for until in ["waits here", "the program ended"] {
+        loop {
+            let line = server.errors.recv_timeout(BUILDING);
+            told.push(line.unwrap_or_else(|_| panic!("it never said {until}: {told:?}")));
+            if told.last().unwrap().contains(until) {
+                break;
+            }
+        }
+        if until == "waits here" {
+            edit(&file, "    kept[index]", "    kept[index - 2]");
+        }
+    }
+    for line in ["at 3", "at 3", "got a text of 2 that is long enough for the heap"] {
+        assert_eq!(server.lines.recv_timeout(BUILDING).expect("a line"), line, "{told:?}");
+    }
+    assert!(!told.iter().any(|line| line.contains("leaked")), "{told:?}");
+}
+
 const RAISES: &str = r#"import std.console
 
 enum Broken {
