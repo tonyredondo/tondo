@@ -149,12 +149,14 @@ pub enum Tree[T] { Leaf, Node(T) }
 pub fn safe(): Safe { Safe { name: \"a\", open: true } }
 enum Secret { A, B }
 pub fn secret(): Secret { Secret.A }
+pub fn maybe(): Option[Secret] | Int { 1 }
+pub fn boxed(): Box[Secret] | Int { 1 }
 ";
 
 /// Types, what is matched, the arms there are and how many repairs are
 /// offered: one for the case that is missing, two when it is one of several,
 /// and none where the arm could not be written.
-const ARMS: [(&str, &str, &str, usize); 38] = [
+const ARMS: [(&str, &str, &str, usize); 47] = [
     // The braces of a pattern are text in what its arm says.
     ("enum Kind { A, B { flag: Bool } }", "Kind", "Kind.A => 1", 1),
     ("enum Kind { A, B { x: Bool, y: Bool } }", "Kind", "Kind.A => 1\nKind.B { x: true, y: true } => 2", 2),
@@ -169,9 +171,20 @@ const ARMS: [(&str, &str, &str, usize); 38] = [
     ("", "time.Duration?", "none => 1", 1),
     ("", "time.Duration | Int", "Int(n) => n", 1),
     ("", "time.TimeError", "", 2),
+    // Those that the library declares in a module of its own have one.
+    ("", "(Bool, fs.Metadata)", "(true, _) => 1", 1),
+    ("", "io.IoLimits", "io.IoLimits { maxLineBytes: 1, .. } => 1", 1),
+    ("", "io.IoLimits | Int", "Int(n) => n\nio.IoLimits { maxLineBytes: 1, .. } => 1", 1),
+    ("", "(Bool, time.ZonedDateTime)", "(true, _) => 1", 1),
     // What another module keeps for itself.
     ("", "shapes.Safe", "shapes.Safe { name: \"a\", .. } => 1", 1),
     ("", "shapes.Secret", "", 1),
+    ("", "Option[shapes.Secret] | Int", "Int(n) => n", 1),
+    ("", "shapes.Box[shapes.Secret] | Int", "Int(n) => n", 1),
+    // A function has no path to test it by.
+    ("", "fn(Int): Int | String", "String(_) => 1", 1),
+    ("", "fn(Int): Int | String", "", 2),
+    ("", "(Bool, fn(Int): Int | String)", "(true, _) => 1", 2),
     // The members of a union, whose types a pattern writes as paths.
     ("", "String? | Int", "Int(n) => n", 1),
     ("", "String? | Int", "Int(n) => n\nnone => 1", 1),
@@ -257,13 +270,22 @@ fn every_arm_that_a_repair_adds_compiles() {
     let mut wrong = Vec::new();
     for (index, (types, value, written, offered)) in ARMS.into_iter().enumerate() {
         let mut main = String::new();
-        for (name, import) in [("serialization", "std.serialization"), ("shapes", "app.shapes"), ("time", "std.time")] {
+        for (name, import) in [
+            ("fs", "std.fs"),
+            ("io", "std.io"),
+            ("serialization", "std.serialization"),
+            ("shapes", "app.shapes"),
+            ("time", "std.time"),
+        ] {
             if [value, written].iter().any(|text| text.contains(&format!("{name}."))) {
                 main += &format!("import {import}\n");
             }
         }
         let (parameter, matched) = match value {
+            // A signature cannot name the private type: a call gives it.
             "shapes.Secret" => ("", "shapes.secret()"),
+            "Option[shapes.Secret] | Int" => ("", "shapes.maybe()"),
+            "shapes.Box[shapes.Secret] | Int" => ("", "shapes.boxed()"),
             _ => (&*format!("value: {value}"), "value"),
         };
         let written: String = written.lines().map(|arm| format!("        {arm}\n")).collect();

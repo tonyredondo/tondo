@@ -1,0 +1,27 @@
+// A record that the library declares is taken apart as any other (14.3), also
+// where a module gives it from another of its own, as `io.IoLimits`.
+
+import std.console
+import std.io
+
+fn longest(limits: io.IoLimits): Int {
+    let io.IoLimits { maxLineBytes, .. } = limits
+    maxLineBytes
+}
+
+fn kind(value: io.IoLimits | Int): String {
+    match value {
+        io.IoLimits { maxLineBytes: 10, .. } => "ten"
+        io.IoLimits { .. } => "limits"
+        Int(n) => "{n}"
+    }
+}
+
+fn main() {
+    let limits = io.IoLimits.Default with { maxLineBytes: 10 }
+    console.println("{longest(limits)}")
+    console.println("{kind(limits)} {kind(io.IoLimits.Default)} {kind(3)}")
+}
+
+// expect-stdout: 10
+// expect-stdout: ten limits 3

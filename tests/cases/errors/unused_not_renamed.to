@@ -1,0 +1,22 @@
+// The warning of an unused name says only what can be written: `_x` not where
+// the file has one, and no other name for what something assigns or a call
+// names.
+
+fn size(width: Int, height: Int): Int {
+    height
+}
+
+fn main() {
+    var total = 0
+    total = 5
+    var parts = [1, 2]
+    parts[0] = 5
+    let _x = 1
+    let x = 2
+    assert(_x == size(width: 2, height: 1))
+}
+
+// expect-warning: W1003 the parameter `width` is never used, and a call names a parameter so: use it, or take it out of both
+// expect-warning: W1002 `total` is assigned and never read: read it, or take it out with what assigns it
+// expect-warning: W1002 `parts` is assigned and never read: read it, or take it out with what assigns it
+// expect-warning: W1002 `x` is never used: write `_` instead

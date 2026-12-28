@@ -114,9 +114,10 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if params.contains(&local) {
-                let message = format!(
-                    "the parameter `{name}` is never used: write `_` instead, or `_{name}` to hold its value until the function ends"
-                );
+                let mut message = format!("the parameter `{name}` is never used: write `_` instead");
+                if !self.renamed_taken(name, *span) {
+                    message += &format!(", or `_{name}` to hold its value until the function ends");
+                }
                 self.diags.warning("W1003", *span, message);
                 self.rename_unused(cx, local);
             } else if let TyKind::Handle(Handle::Join, _) = self.types.kind(ty) {
@@ -125,26 +126,37 @@ impl<'a> Checker<'a> {
                     "`{name}` is never used, so its task is waited for when the block ends: wait for it where it should end, as `{name}.wait()`, or write `_{name}` to wait at the block's end"
                 );
                 self.diags.warning("W1002", *span, message);
+            } else if cx.assigned.contains(&local) {
+                // Another name would leave what assigns it without one.
+                let message =
+                    format!("`{name}` is assigned and never read: read it, or take it out with what assigns it");
+                self.diags.warning("W1002", *span, message);
             } else {
                 // The name of a field stays, and what it binds goes after it.
                 let field = if cx.shorthand.contains_key(&local) { format!("{name}: ") } else { String::new() };
-                let message = format!(
-                    "`{name}` is never used: write `{field}_` instead, or `{field}_{name}` to hold its value until the block ends"
-                );
+                let mut message = format!("`{name}` is never used: write `{field}_` instead");
+                if !self.renamed_taken(name, *span) {
+                    message += &format!(", or `{field}_{name}` to hold its value until the block ends");
+                }
                 self.diags.warning("W1002", *span, message);
                 self.rename_unused(cx, local);
             }
         }
     }
 
-    /// Offers `_name` for a binding that nothing reads, where the program
-    /// compiles with it: not if it is assigned, or something else has the name.
+    /// Whether the file of `at` has a `_name` already.
+    fn renamed_taken(&self, name: &str, at: Span) -> bool {
+        self.links.taken(self.sources.file_of(at.start), &format!("_{name}"))
+    }
+
+    /// Offers `_name` for a binding that nothing reads nor assigns, unless
+    /// something else has the name.
     fn rename_unused(&mut self, cx: &FnCx, local: LocalId) {
         let hir::Local { name, span, .. } = &cx.locals[local.0 as usize];
-        let renamed = format!("_{name}");
-        if cx.assigned.contains(&local) || self.links.taken(self.sources.file_of(span.start), &renamed) {
+        if self.renamed_taken(name, *span) {
             return;
         }
+        let renamed = format!("_{name}");
         let edit = match cx.shorthand.get(&local) {
             // `ref x` is `x: ref _x`.
             Some(&field) => {
@@ -157,11 +169,19 @@ impl<'a> Checker<'a> {
     }
 
     /// Takes away the renames of the parameters that some call names, which
-    /// is known once all are checked.
+    /// is known once all are checked, and says why. It sees the calls of what
+    /// is checked: not those of the tests when only the program is, nor those
+    /// of another package, so the repair is not a safe one.
     pub(super) fn keep_named_arguments(&mut self) {
         for unused in self.diags.list.iter_mut().filter(|d| d.code == Some("W1003")) {
-            let named = |text: &str| text.strip_prefix('_').is_some_and(|name| self.named_arguments.contains(name));
-            unused.fixes.retain(|fix| !fix.edits.iter().any(|(_, text)| named(text)));
+            let Some(name) = unused.message.split('`').nth(1).filter(|name| self.named_arguments.contains(*name))
+            else {
+                continue;
+            };
+            unused.message = format!(
+                "the parameter `{name}` is never used, and a call names a parameter so: use it, or take it out of both"
+            );
+            unused.fixes.clear();
         }
     }
 
@@ -1936,7 +1956,12 @@ impl<'a> Checker<'a> {
 
     /// A type that `ty` mentions and that is private to its module.
     pub(super) fn private_in(&self, ty: Ty) -> Option<Ty> {
-        if self.owner(ty).is_some_and(|o| !o.public) {
+        self.mentions(ty, &|owner| !owner.public)
+    }
+
+    /// The first type that `ty` mentions, itself included, whose owner is so.
+    pub(super) fn mentions(&self, ty: Ty, so: &dyn Fn(&Owner) -> bool) -> Option<Ty> {
+        if self.owner(ty).is_some_and(so) {
             return Some(ty);
         }
         let parts: Vec<Ty> = match self.types.kind(ty) {
@@ -1946,7 +1971,7 @@ impl<'a> Checker<'a> {
             TyKind::Fn(params, result, ..) => params.iter().copied().chain([*result]).collect(),
             _ => self.types.instance_of(ty).map_or(Vec::new(), |(_, args)| args.to_vec()),
         };
-        parts.into_iter().find_map(|t| self.private_in(t))
+        parts.into_iter().find_map(|t| self.mentions(t, so))
     }
 
     /// A `pub` function or operation exposes only `pub` types (7.9).

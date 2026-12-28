@@ -968,8 +968,8 @@ struct Checker<'a> {
     /// Where a pattern names a variant alone (14.3), which the linker took
     /// for a binding whose name it found wrong.
     bare_variants: Vec<Span>,
-    /// The parameters that some call names, `size(width: 2)`: another name
-    /// of one would break it.
+    /// The parameters that some call of what is checked names, `size(width:
+    /// 2)`: another name of one would break it.
     named_arguments: HashSet<String>,
     /// For an editor: the type of each expression of the program's own files.
     index_exprs: Vec<(Span, Ty)>,

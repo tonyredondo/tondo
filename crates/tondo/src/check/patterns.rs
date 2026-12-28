@@ -272,7 +272,7 @@ impl<'a> Checker<'a> {
             .collect();
         if scrutinee.ty != Ty::ERROR && !checked.iter().any(|(p, _)| p.ty == Ty::ERROR) {
             let private = crate::exhaust::Private {
-                named: &|ty| self.owner(ty).is_some_and(|owner| !owner.public && owner.module != self.module),
+                named: &|ty| self.mentions(ty, &|owner| !owner.public && owner.module != self.module).is_some(),
                 fields: &|ty| self.hidden_fields(ty),
             };
             let report = crate::exhaust::check_match(&self.types, scrutinee.ty, &checked, &private);
@@ -776,11 +776,10 @@ impl<'a> Checker<'a> {
                         return self.pattern_error(span, message);
                     };
                     (ty, fields.into_iter().map(|f| (f.name, f.ty)).collect(), Some(variant))
-                } else if let [name] = path.as_slice()
-                    && let Some(record) = self.type_named(&name.name)
-                {
+                } else if let Some(record) = self.record_named(path) {
                     let record = if self.same_nominal(record, ty) { ty } else { record };
-                    let Some(fields) = self.record_fields(record, name.span) else { return Self::wild(ty, span) };
+                    let at = path.last().unwrap().span;
+                    let Some(fields) = self.record_fields(record, at) else { return Self::wild(ty, span) };
                     if let Some(hidden) = self.hidden_fields(record).map(<[bool]>::to_vec) {
                         let ast::PatternKind::Record { fields: written, .. } = &p.kind else { unreachable!() };
                         let named = written.iter().find(|w| {
@@ -952,8 +951,7 @@ impl<'a> Checker<'a> {
         match &p.kind {
             ast::PatternKind::Record { path, .. } | ast::PatternKind::Path(path) => match self.variant_path(path) {
                 Some(resolved) => Some(resolved.map_or(Ty::ERROR, |(enum_ty, _)| enum_ty)),
-                None if path.len() == 1 => self.type_named(&path[0].name),
-                None => None,
+                None => self.record_named(path),
             },
             ast::PatternKind::Constructor { path, .. } => match path.as_slice() {
                 [name] if matches!(name.name.as_str(), "some") => only(self, |k| matches!(k, TyKind::Option(_))),
@@ -986,6 +984,21 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Bool(_) => Ty::BOOL,
             _ => return None,
         })
+    }
+
+    /// The type that a record's pattern names: `Point`, or one that a module
+    /// of the library declares in another, as `io.IoLimits`. Those that the
+    /// compiler makes, as `time.Duration`, have no pattern.
+    fn record_named(&mut self, path: &[ast::Ident]) -> Option<Ty> {
+        match path {
+            [name] => self.type_named(&name.name),
+            [module, name] if !self.type_names.contains_key(&module.name) => {
+                let ty = self.module_type(&module.name, &name.name)?;
+                let declared = |id: AdtId| self.types.adt(id).module.is_some();
+                matches!(*self.types.kind(ty), TyKind::Adt(id) if declared(id)).then_some(ty)
+            }
+            _ => None,
+        }
     }
 
     /// The type a single name denotes, without reporting unknown names.

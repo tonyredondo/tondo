@@ -224,7 +224,7 @@ pub struct MatchReport {
 
 /// What the module that matches cannot name of a type of another.
 pub struct Private<'a> {
-    /// Whether it cannot name the type.
+    /// Whether it cannot name the type, or one of those that it mentions.
     pub named: &'a dyn Fn(Ty) -> bool,
     /// Which fields of a record it does not see, when there are some.
     pub fields: &'a dyn Fn(Ty) -> Option<&'a [bool]>,
@@ -267,7 +267,11 @@ fn as_written(types: &Types, ty: Ty, pat: &Pat, private: &Private) -> Pat {
     let whole = match (ctor, types.kind(ty)) {
         (Ctor::Value(_) | Ctor::LenAtLeast(0), _) => true,
         (_, TyKind::Adt(id)) => made(id) || (private.named)(ty),
-        (Ctor::Variant(v), TyKind::Union(members)) => (private.named)(members[*v as usize]),
+        // A function's type is no path, as a member's is in a pattern (9.6).
+        (Ctor::Variant(v), TyKind::Union(members)) => {
+            let member = members[*v as usize];
+            matches!(types.kind(member), TyKind::Fn(..) | TyKind::CFn(..)) || (private.named)(member)
+        }
         _ => false,
     };
     if whole {
