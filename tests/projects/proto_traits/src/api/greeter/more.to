@@ -1,0 +1,9 @@
+pub trait Display {
+    fn show(self): String
+}
+
+impl Display for Tone {
+    fn show(self): String {
+        "the tone {self}"
+    }
+}

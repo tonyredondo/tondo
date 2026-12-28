@@ -1,0 +1,13 @@
+// A module made from a `.proto` file may declare a trait by the name of one of
+// the prelude's: the code written for the file names the prelude's.
+
+import proto_traits.api.greeter
+import std.console
+
+fn main() {
+    console.println("{greeter.Tone.Loud}")
+    console.println(greeter.Tone.Loud.show())
+}
+
+// expect-stdout: TONE_LOUD
+// expect-stdout: the tone TONE_LOUD

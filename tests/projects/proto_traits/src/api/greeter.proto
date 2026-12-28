@@ -1,0 +1,7 @@
+syntax = "proto3";
+package greeter;
+
+enum Tone {
+  TONE_UNSPECIFIED = 0;
+  TONE_LOUD = 1;
+}

@@ -1300,7 +1300,7 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
                     let name = format!("{}.proto.to", module.join("."));
                     let id = sources.add(Path::new(&name), text);
                     sources.set_identity(id, format!("<proto>/{name}"), module.join("."));
-                    let parsed = parser::parse_file(sources.file(id), &mut diags);
+                    let parsed = parser::parse_written(sources.file(id), &mut diags);
                     match modules.iter_mut().find(|m| m.package == package_index && m.path == module) {
                         Some(found) => found.files.push((parsed, false)),
                         None => modules.push(modules::ModuleSource {
@@ -1691,7 +1691,9 @@ pub fn proto_tondo(path: &Path) -> Option<String> {
         let relative = from_root.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
         read.push(crate::proto::ProtoSource { module: file.module.clone(), source: id, relative });
     }
-    crate::proto::translate(&read, &sources, &mut diags).into_iter().find(|(m, _)| *m == module).map(|(_, text)| text)
+    let made = crate::proto::translate(&read, &sources, &mut diags).into_iter().find(|(made, _)| *made == module);
+    // The prelude's trait as a program writes it.
+    made.map(|(_, text)| text.replace("impl __prelude.Display for ", "impl Display for "))
 }
 
 fn load(path: &Path, sources: &mut SourceMap, diags: &mut Diagnostics) -> Result<Option<usize>, String> {

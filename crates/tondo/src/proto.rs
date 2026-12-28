@@ -1368,7 +1368,7 @@ impl Translator<'_> {
         }
         let mut text = format!("pub enum {name} {{\n");
         let mut shown = format!(
-            "/// The name of the value in the `.proto` file.\nimpl Display for {name} {{\n    fn display(self): String {{\n        match self {{\n"
+            "/// The name of the value in the `.proto` file.\nimpl __prelude.Display for {name} {{\n    fn display(self): String {{\n        match self {{\n"
         );
         let mut seen: Vec<String> = Vec::new();
         for (value, number, _) in &e.values {
