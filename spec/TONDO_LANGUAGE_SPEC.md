@@ -3745,7 +3745,10 @@ Donde se espera una función opcional, `(fn(...): R)?`, un cierre es esa
 función, que pasa como `some`: `retry(work, when: error => error == Busy)`.
 
 Sin firma esperada, cada parámetro declara su tipo. El retorno puede inferirse
-desde el cuerpo o escribirse después de `:`.
+desde el cuerpo o escribirse después de `:`. Inferido, es el del primer `return`,
+`Unit` si no lleva valor, sin contar los de tipo `Never`; si no hay ninguno, el
+del cuerpo (13.1). Los demás `return` y el final del cuerpo se comprueban como en
+una función que declara ese resultado.
 
 Sin firma esperada ni retorno escrito, el cierre también infiere el error con
 que falla: la unión cerrada de los errores de sus `fail` y sus `?`, como `main`

@@ -24656,3 +24656,14 @@ wrote to a file of the program's wrote to whatever had its number.
 - What a program does most with a file, a write that is gathered, asks nothing more for this:
   while such a condition runs, streams have no room to gather in, and every operation goes
   the long way, where the question is. A read of what was read ahead asks for that room once.
+
+## The first `return` of a closure says its result
+
+Decision 575. A closure that states no result takes it from its first `return`, `Unit` when
+that has no value, and from its body when it has none (language 11.8). A `return` of type
+`Never`, as `return panic("...")`, does not count. The other `return`s and the end of the body
+are checked as in a function that states that result: a last value converts to it, or is
+E1102, and after a `return` with no value that of a last call is dropped.
+
+The compiler took the first half and never held the end of the body to it: a last `"text"`
+after `return 1` was read as an `Int`, and `() { return }` as a closure that never returns.
