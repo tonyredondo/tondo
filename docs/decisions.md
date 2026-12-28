@@ -9961,6 +9961,21 @@ SIGPIPE on its thread and takes back the one it raised, unless one was
 pending before. The standard output keeps the default, so a program whose
 output goes to `head` still ends quietly.
 
+What the runtime itself writes keeps to the same rule (`quiet`): the text,
+the bytes or the stream that it feeds a process, which may end before it
+reads it all, as `head` does, and has its own status then, as with Go's
+`cmd.Stdin`; a FIFO, through an open file, `fs.appendText` or `fs.copy`; and
+what it says by itself on the errors, as where the dump is that `kill -QUIT`
+asked for: the program goes on, or ends with its own status, as the 101 of a
+panic or of a deadlock. It says it after the error that another thread
+writes, for as long as that takes (`tell`); a crash, a dump and what the end
+of the program waits for wait a moment alone (`tell_if_read`). What the program writes on its errors, the error that
+`main` gives and the report of a fault keep the default. macOS has the flag for a FIFO too, and for whatever the
+errors are, but other descriptors and other processes share those: each write
+sets the flag and puts it back. The tools' connections raise nothing on
+either: Rust writes to a socket with `MSG_NOSIGNAL` on Linux, and on macOS a
+connection taken has the flag of the socket that listens, which Rust sets.
+
 ## A gRPC call's messages are bounded one by one, not its whole body
 
 A client stream was cut at 10 MiB in all, whatever its messages: the

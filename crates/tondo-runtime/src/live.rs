@@ -104,7 +104,7 @@ fn until_the_tool_goes(wait: Arc<super::tasks::Wait>) {
     while holds() {
         if unsafe { libc::getppid() } != PARENT.load(Ordering::Relaxed) {
             let said = "tondo: the tool that held the panic is gone: the panic ends the program\n";
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), said.as_bytes());
+            super::console::tell(said.as_bytes());
             super::tasks::Wait::fire(wait, 1);
             return;
         }
@@ -1647,12 +1647,10 @@ fn stays(site: i64, name: &str) {
     }
     told.push(name.to_string());
     let place = super::debugger::place(site as usize);
-    let _ = std::io::Write::write_fmt(
-        &mut std::io::stderr(),
-        format_args!(
-            "tondo runtime: a frame at {place} stays on the old code: one of its `{name}` values does not convert: it is of a variant the new code does not have or whose payload does not convert, or a number that does not fit\n"
-        ),
+    let said = format!(
+        "tondo runtime: a frame at {place} stays on the old code: one of its `{name}` values does not convert: it is of a variant the new code does not have or whose payload does not convert, or a number that does not fit\n"
     );
+    super::console::tell(said.as_bytes());
 }
 
 /// Releases a state once the new code took it.

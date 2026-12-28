@@ -1,0 +1,20 @@
+// A process that reads the output of another, which goes on writing, and ends
+// before it: it has its own status, and the program goes on, as in
+// `process_input_not_read`.
+import std.console
+import std.process
+
+fn main(): !process.ProcessError {
+    let endless =
+        process
+            .command("sh", "-c", "while echo again; do :; done")
+            .stdout(process.Output.Pipe)
+            .start()?
+    let input = process.Input.Reader(endless.stdout())
+    let first = process.command("head", "-n", "1").stdin(input).output()?
+    console.println("{first.statuses[0].code} {first.text()?}".trim())
+    _ = endless.cancel()
+}
+
+// expect-stdout: 0 again
+// expect-no-replay: a recorded run waits for good for the output of a process given to another (docs/pending.md)

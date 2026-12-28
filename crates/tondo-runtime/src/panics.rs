@@ -404,14 +404,15 @@ impl Record {
         }
     }
 
-    /// Writes the report to standard error, as text or as JSON.
+    /// Writes the report to standard error, as text or as JSON. The program may go
+    /// on, as after one suppressed.
     fn print(&self, recovered: bool, suppressed: bool) {
         crate::console::flush_before_errors();
         let text = match json_reports() {
             true => self.panic.json(&self.frames, recovered, suppressed),
             false => self.text(suppressed),
         };
-        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{text}\n"));
+        crate::console::tell(format!("{text}\n").as_bytes());
     }
 }
 
@@ -776,7 +777,7 @@ pub extern "C" fn tondo_rt_panic_held() -> u8 {
         // One write, so that a reader of the stream, as `run_output`, never
         // finds half of it: `eprintln!` writes each piece of its format.
         let said = format!("tondo: task {} waits here: save a fix, and this function starts again\n", task.id);
-        let _ = std::io::Write::write_all(&mut std::io::stderr(), said.as_bytes());
+        crate::console::tell(said.as_bytes());
         // A debugger stops here first, and a fix may come while it does.
         let patches = crate::live::patches();
         crate::debugger::panicked(&text, Some(patches));
@@ -1916,15 +1917,11 @@ pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: 
     // A test build reports it to `tondo test` instead, with its data.
     testing::panic_data(&panic);
     if !testing::terminal(&report) {
-        match panics::json_reports() {
-            true => {
-                let frames = frames.unwrap_or_else(trace::report_json);
-                let _ = writeln!(std::io::stderr(), "{}", panic.json(&frames, false, suppressed));
-            }
-            false => {
-                let _ = writeln!(std::io::stderr(), "{report}");
-            }
-        }
+        let said = match panics::json_reports() {
+            true => panic.json(&frames.unwrap_or_else(trace::report_json), false, suppressed),
+            false => report,
+        };
+        console::tell(format!("{said}\n").as_bytes());
         if !suppressed {
             // Where the walk of the stack starts, before the frames of the
             // dump, which may lose it.

@@ -4,6 +4,7 @@
 
 use super::io::{Mode, Ready, StreamObject, host_cancellable, replaced_console, retain, run, stream};
 use super::poll::{Direction, Registered};
+use super::quiet::quietly;
 use super::tasks::Wait;
 use super::{ArrayHeader, LIVE_OBJECTS, Str, element, str_bytes, tondo_rt_array_new};
 use crate::array_items;
@@ -523,7 +524,8 @@ fn forward(mut pipe: std::io::PipeReader, target: Held) -> Worker {
     }))
 }
 
-/// Feeds a child's input from bytes or a stream of `std.io`.
+/// Feeds a child's input from bytes or a stream of `std.io`, until the child has
+/// it all or is gone: one may end before it reads it, and its status is its own.
 fn feed(mut pipe: std::io::PipeWriter, input: Input) -> Worker {
     if let Some(runtime) = recorded() {
         let sender = {
@@ -550,12 +552,12 @@ fn feed(mut pipe: std::io::PipeWriter, input: Input) -> Worker {
     }
     Worker::Thread(super::tasks::spawn_thread(None, move || match input {
         Input::Bytes(bytes) => {
-            let _ = pipe.write_all(&bytes);
+            let _ = quietly(pipe.as_raw_fd(), || pipe.write_all(&bytes));
         }
         Input::Reader(source) => {
             let source = source;
             while let Ok(Some(chunk)) = run(source.0, |s| s.read(64 * 1024)) {
-                if pipe.write_all(&chunk).is_err() {
+                if quietly(pipe.as_raw_fd(), || pipe.write_all(&chunk)).is_err() {
                     break;
                 }
             }
@@ -1724,7 +1726,8 @@ pub unsafe extern "C" fn tondo_rt_process_exec(plan: *mut PlanObject, _out: *mut
         let Err((what, why)) = before.put_back() else { return error };
         // Changed as it is, the program is not told that all that happened is
         // that the command is not there; and `Host` says nothing of either.
-        let _ = writeln!(std::io::stderr(), "error: exec: {error}; the program's {what} could not be put back: {why}");
+        let said = format!("error: exec: {error}; the program's {what} could not be put back: {why}\n");
+        super::console::tell(said.as_bytes());
         ErrorKind::Other.into()
     }))
 }
@@ -1883,7 +1886,6 @@ fn writing_end(writer: std::io::PipeWriter) -> std::io::Result<*mut StreamObject
     }
     let pipe = mio::unix::pipe::Sender::from(OwnedFd::from(writer));
     pipe.set_nonblocking(true)?;
-    quiet(&pipe)?;
     let pipe = Registered::with(pipe, mio::Interest::WRITABLE)?;
     let outgoing = Arc::new(Outgoing { pipe, unsent: Mutex::new(Unsent::default()) });
     let weak = Arc::downgrade(&outgoing);
@@ -1945,7 +1947,8 @@ impl Outgoing {
     fn send(&self, data: &[u8]) -> std::io::Result<usize> {
         let mut sent = 0;
         while sent < data.len() {
-            match self.pipe.attempt(Direction::Write, |pipe| quietly(pipe, &data[sent..])) {
+            let left = &data[sent..];
+            match self.pipe.attempt(Direction::Write, |pipe| quietly(pipe.as_raw_fd(), || (&*pipe).write(left))) {
                 Ok(count) => sent += count,
                 Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                 Err(error) => return Err(error),
@@ -2025,52 +2028,6 @@ impl Drop for PipeOut {
         if !unsent.bytes.is_empty() && unsent.failed.is_none() {
             unsent.keep = Some(self.outgoing.clone());
         }
-    }
-}
-
-/// A write to a pipe whose child may be gone fails with `BrokenPipe` and
-/// raises no `SIGPIPE`, which would end the program, as Go's writes to any
-/// file but the standard output and error do. macOS lets a pipe say so
-/// once; Linux has no such flag for a pipe, so the thread blocks the signal
-/// for the write and takes back the one the write raised.
-#[cfg(target_os = "macos")]
-fn quiet(pipe: &mio::unix::pipe::Sender) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
-    match unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETNOSIGPIPE, 1) } {
-        -1 => Err(std::io::Error::last_os_error()),
-        _ => Ok(()),
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn quiet(_pipe: &mio::unix::pipe::Sender) -> std::io::Result<()> {
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn quietly(pipe: &mio::unix::pipe::Sender, data: &[u8]) -> std::io::Result<usize> {
-    (&*pipe).write(data)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn quietly(pipe: &mio::unix::pipe::Sender, data: &[u8]) -> std::io::Result<usize> {
-    unsafe {
-        let mut only: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut only);
-        libc::sigaddset(&mut only, libc::SIGPIPE);
-        // One already pending is the program's, and stays.
-        let mut pending: libc::sigset_t = std::mem::zeroed();
-        libc::sigpending(&mut pending);
-        let was_pending = libc::sigismember(&pending, libc::SIGPIPE) == 1;
-        let mut before: libc::sigset_t = std::mem::zeroed();
-        libc::pthread_sigmask(libc::SIG_BLOCK, &only, &mut before);
-        let written = (&*pipe).write(data);
-        if !was_pending && written.as_ref().is_err_and(|error| error.kind() == ErrorKind::BrokenPipe) {
-            let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            libc::sigtimedwait(&only, std::ptr::null_mut(), &now);
-        }
-        libc::pthread_sigmask(libc::SIG_SETMASK, &before, std::ptr::null_mut());
-        written
     }
 }
 

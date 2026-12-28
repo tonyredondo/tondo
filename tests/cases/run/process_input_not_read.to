@@ -1,0 +1,66 @@
+// A process that ends before it reads all of its input ends as it ends:
+// with its own status and output, and the program goes on. What is left to
+// feed it goes nowhere, be it a text, bytes or a stream, also when the process
+// is cancelled or a panic lets go of it. The runtime's write to the pipe that
+// nobody read any more raised SIGPIPE, which ended the program with 141.
+import std.console
+import std.io
+import std.process
+import std.time
+
+fn ended(name: String, plan: Command, input: process.Input) {
+    match plan.stdin(input).output() {
+        ok(output) => {
+            let status = output.statuses[0]
+            console.println("{name}: {status.code} {output.text() ?? "no text"}".trim())
+        }
+        err(error) => console.println("{name}: {error}")
+    }
+}
+
+fn drops(input: process.Input) {
+    match process.command("sleep", "3600").stdin(input).start() {
+        ok(_running) => {
+            // It has the pipe full by then, or feeds nobody: both end alike.
+            time.sleep(time.milliseconds(50))
+            panic("on purpose")
+        }
+        err(error) => console.println("{error}")
+    }
+}
+
+fn main(): !process.ProcessError {
+    // More than a pipe holds.
+    let text = "a line of some length\n".repeat(20_000)
+    let bytes = text.bytes()
+    let first = process.command("head", "-n", "1")
+    let three = process.command("sh", "-c", "exit 3")
+    ended("true, a text", process.command("true"), process.Input.Text(text))
+    ended("exit 3, a text", three, process.Input.Text(text))
+    ended("head, a text", first, process.Input.Text(text))
+    ended("true, bytes", process.command("true"), process.Input.Bytes(bytes))
+    ended("exit 3, a stream", three, process.Input.Reader(io.reader(text)))
+    ended("head, a stream", first, process.Input.Reader(io.reader(text)))
+    let stages =
+        (process.command("true") | process.command("cat")).stdin(process.Input.Text(text)).status()?
+    console.println("a pipeline: {stages.code}")
+    let running = process.command("sleep", "3600").stdin(process.Input.Text(text)).start()?
+    time.sleep(time.milliseconds(50))
+    _ = running.cancel()
+    console.println("cancelled")
+    for input in [process.Input.Text(text), process.Input.Reader(io.reader(text))] {
+        let caught = recover { drops(input) }
+        console.println("let go of by a panic: {caught.isErr()}")
+    }
+}
+
+// expect-stdout: true, a text: 0
+// expect-stdout: exit 3, a text: 3
+// expect-stdout: head, a text: 0 a line of some length
+// expect-stdout: true, bytes: 0
+// expect-stdout: exit 3, a stream: 3
+// expect-stdout: head, a stream: 0 a line of some length
+// expect-stdout: a pipeline: 0
+// expect-stdout: cancelled
+// expect-stdout: let go of by a panic: true
+// expect-stdout: let go of by a panic: true

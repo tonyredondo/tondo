@@ -85,7 +85,8 @@ pub(crate) fn start() {
         // Asked for and missing, which nothing else would tell: as in a
         // container with no directory to write in.
         if on(&config.diagnostics) || debugged {
-            let _ = writeln!(std::io::stderr(), "tondo runtime: the tools cannot reach this program: {why}");
+            let said = format!("tondo runtime: the tools cannot reach this program: {why}\n");
+            crate::console::tell(said.as_bytes());
         }
         return;
     }

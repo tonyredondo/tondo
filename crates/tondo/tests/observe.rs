@@ -11283,6 +11283,107 @@ fn a_recording_is_its_users_in_any_directory() {
     assert_eq!(replayed_alone(&dir, "open").0, Some(0));
 }
 
+/// `kill -QUIT` with `TONDO_DUMP` leaves its dump and lets the program go on also
+/// where nobody reads its errors any more: saying there where the dump is, or that
+/// the command that takes it failed, raised `SIGPIPE`, which ended the program. So did the report of a panic that comes in
+/// the unwinding of another, which a `recover` takes. The program reads no input,
+/// as `console.readLine` has the signal ignored from then on.
+#[test]
+fn a_dump_asked_for_ends_no_program_whose_errors_nobody_reads() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("quit-errors-unread");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console\nimport std.fs\nimport std.time\n\nfn main() {\n    console.println(\"ready\")\n    \
+        _ = console.flush()\n    for not fs.exists(\"dumped\") {\n        time.sleep(time.milliseconds(5))\n    }\n    \
+        console.println(\"went on\")\n    _ = console.flush()\n    \
+        let caught = recover {\n        defer { panic(\"the second\") }\n        panic(\"the first\")\n    }\n    \
+        console.println(\"caught {caught.isErr()}\")\n}\n";
+    std::fs::write(dir.join("asked.to"), source).unwrap();
+    let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let built = build.args(["build", "asked.to", "--debug", "--output", "asked"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let dumps = dir.join("dumps");
+    std::fs::create_dir_all(&dumps).unwrap();
+    let (errors, writer) = std::io::pipe().unwrap();
+    let mut command = common::command(dir.join("asked"));
+    command.current_dir(&dir).env("TONDO_DUMP", &dumps).env("TONDO_DUMP_COMMAND", "exit 3");
+    command.stdout(Stdio::piped()).stderr(writer);
+    let mut program = Started::new(command.spawn().unwrap());
+    // It holds the pipe's other end until here.
+    drop(command);
+    let mut output = BufReader::new(program.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    drop(errors);
+    // The second dump comes after the first said where it is, or nearly.
+    for number in 1..=2 {
+        assert_eq!(unsafe { libc::kill(program.id() as i32, libc::SIGQUIT) }, 0);
+        until(&format!("the dump {number}"), || {
+            let ended = program.try_wait().unwrap();
+            assert!(ended.is_none(), "it ended before the dump {number}: {ended:?}");
+            let named = |dump: &PathBuf| dump.to_string_lossy().contains(&format!("-quit-{number}.dump.json.gz"));
+            dumps_in(&dumps).iter().any(named).then_some(())
+        });
+    }
+    std::fs::write(dir.join("dumped"), "").unwrap();
+    let ended = common::ended(program.take(), "the program");
+    let mut said = String::new();
+    output.read_to_string(&mut said).unwrap();
+    assert_eq!((ended.status.code(), said.as_str()), (Some(0), "went on\ncaught true\n"));
+}
+
+/// The report of a panic comes after the line that another task is writing on the
+/// errors, and not in the middle of it, however long its reader takes.
+#[test]
+fn a_panic_is_told_after_the_error_that_another_task_writes() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("told-after");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console\nimport std.fs\nimport std.time\n\nfn main() {\n    \
+        let writes = spawn console.eprintln(\"a\".repeat(300_000))\n    \
+        for not fs.exists(\"full\") {\n        time.sleep(time.milliseconds(5))\n    }\n    \
+        let caught = recover {\n        defer { panic(\"the second\") }\n        panic(\"the first\")\n    }\n    \
+        writes.wait()\n    console.println(\"caught {caught.isErr()}\")\n}\n";
+    std::fs::write(dir.join("told.to"), source).unwrap();
+    let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let built = build.args(["build", "told.to", "--debug", "--output", "told"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let (mut errors, writer) = std::io::pipe().unwrap();
+    let mut command = common::command(dir.join("told"));
+    command.current_dir(&dir).stdout(Stdio::piped()).stderr(writer);
+    let program = Started::new(command.spawn().unwrap());
+    // It holds the pipe's other end until here.
+    drop(command);
+    let held = || {
+        let mut held = 0;
+        unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&errors), libc::FIONREAD, &mut held) };
+        held
+    };
+    soon("a full pipe of errors", || {
+        let before = held();
+        // Time is what is under test: nothing more goes in meanwhile.
+        std::thread::sleep(Duration::from_millis(50));
+        before > 0 && held() == before
+    });
+    std::fs::write(dir.join("full"), "").unwrap();
+    // Longer than the moment that a crash's report waits.
+    std::thread::sleep(Duration::from_millis(500));
+    let mut said = String::new();
+    errors.read_to_string(&mut said).unwrap();
+    let ended = common::ended(program.take(), "the program");
+    assert_eq!((ended.status.code(), &*String::from_utf8_lossy(&ended.stdout)), (Some(0), "caught true\n"));
+    let rest = said.strip_prefix(&format!("{}\n", "a".repeat(300_000)));
+    assert!(
+        rest.is_some_and(|rest| rest.contains("the second")),
+        "the line is cut: {}",
+        said.replace(&"a".repeat(1000), "_")
+    );
+}
+
 /// `kill -QUIT` ends a program whose output nobody reads, recorded or not:
 /// what it left to print is waited for no longer than its report is.
 #[test]

@@ -708,7 +708,7 @@ pub(crate) fn to_log() -> bool {
 
 /// A dump written to the error output whole, in one write.
 pub(super) fn logged(text: &str) {
-    let _ = std::io::stderr().write_all(for_a_log(text).as_bytes());
+    crate::console::tell(for_a_log(text).as_bytes());
 }
 
 /// A dump as a log holds it: compressed, in base64, between marks `tondo
@@ -865,8 +865,8 @@ pub(crate) fn crash_dump(reason: &str, message: &str, here: Vec<usize>, stop: bo
         said.into_bytes()
     });
     match reason {
-        "fault" => crate::console::tell_at_crash(&said),
-        _ => _ = std::io::stderr().write_all(&said),
+        "fault" => crate::console::tell_if_read(&said),
+        _ => crate::console::tell(&said),
     }
     let Some((path, cache)) = left else { return };
     let _outside = crate::replay::Outside::enter();
@@ -973,7 +973,7 @@ pub(super) const COMMAND_TIME: std::time::Duration = std::time::Duration::from_s
 pub(super) fn dumped(path: &std::path::Path) {
     let Some(command) = &config().dump_command else { return };
     let _outside = crate::replay::Outside::enter();
-    let say = |what: &str| crate::console::tell_at_crash(format!("tondo runtime: {what}\n").as_bytes());
+    let say = |what: &str| crate::console::tell_if_read(format!("tondo runtime: {what}\n").as_bytes());
     // At a fault, the command's own time is the report's too.
     crate::trace::watch_longer(COMMAND_TIME);
     let started = std::process::Command::new("/bin/sh")
@@ -1278,7 +1278,7 @@ pub(super) fn schedule_dumps() {
     let schedule = match Schedule::parse(&when) {
         Ok(schedule) => schedule,
         Err(message) => {
-            let _ = writeln!(std::io::stderr(), "tondo runtime: {message}");
+            crate::console::tell(format!("tondo runtime: {message}\n").as_bytes());
             return;
         }
     };

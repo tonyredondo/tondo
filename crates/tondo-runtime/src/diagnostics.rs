@@ -8,7 +8,7 @@ use super::Str;
 use super::config::config;
 use std::cell::Cell;
 use std::fmt::Write as _;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;

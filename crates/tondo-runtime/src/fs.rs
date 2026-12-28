@@ -284,8 +284,8 @@ pub unsafe extern "C" fn tondo_rt_fs_write_bytes(path_text: *const Str, contents
 pub unsafe extern "C" fn tondo_rt_fs_append_text(path_text: *const Str, contents: *const Str) -> i64 {
     let (path, data) = unsafe { (path(path_text), str_bytes(&contents)) };
     let appended = host(move || {
-        let mut file = io(std::fs::OpenOptions::new().append(true).create(true).open(path?))?;
-        io(file.write_all(data))
+        let file = io(std::fs::OpenOptions::new().append(true).create(true).open(path?))?;
+        io(crate::io::Host::write(&mut crate::io::OpenFile::of(file), data))
     });
     finish(appended, |_| ())
 }
@@ -342,6 +342,7 @@ pub unsafe extern "C" fn tondo_rt_fs_rename(from: *const Str, to: *const Str) ->
 /// all it had. Here it is cut once the two opened files are seen to be two, which no
 /// rename meanwhile changes.
 fn copied(from: String, to: String) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let mut from = std::fs::File::open(from)?;
     let read = from.metadata()?;
@@ -368,7 +369,8 @@ fn copied(from: String, to: String) -> std::io::Result<()> {
         to.set_len(0)?;
         to.set_permissions(read.permissions())?;
     }
-    contents(&mut from, &mut to, written.is_file())
+    // The reader of a FIFO may be gone.
+    crate::quiet::quietly(to.as_raw_fd(), || contents(&mut from, &mut to, written.is_file()))
 }
 
 /// Copies what `from` holds, in the kernel where it can.
@@ -447,7 +449,9 @@ pub unsafe extern "C" fn tondo_rt_fs_open(
         };
         io(options.open(path?))
     });
-    finish(opened, |file| unsafe { *out = crate::io::stream_in(region, Box::new(file), Mode::Host, true) })
+    finish(opened, |file| unsafe {
+        *out = crate::io::stream_in(region, Box::new(crate::io::OpenFile::of(file)), Mode::Host, true)
+    })
 }
 
 #[unsafe(no_mangle)]

@@ -593,7 +593,6 @@ unsafe fn reset_slowly(r: &mut Region, counting: bool) {
 /// the report of the fault says so, rather than read what another region
 /// wrote there since.
 pub(crate) mod checked {
-    use std::io::Write;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// The area, its end and where its next chunk goes; none while off.
@@ -635,9 +634,8 @@ pub(crate) mod checked {
                 return;
             }
         }
-        let _ = writeln!(
-            std::io::stderr(),
-            "tondo: TONDO_CHECK_LIFETIMES: the system set no address space apart; regions go unchecked"
+        crate::console::tell(
+            b"tondo: TONDO_CHECK_LIFETIMES: the system set no address space apart; regions go unchecked\n",
         );
     }
 
@@ -671,9 +669,8 @@ pub(crate) mod checked {
             }
             Err(_) => {
                 if !USED_UP.swap(true, Ordering::Relaxed) {
-                    let _ = writeln!(
-                        std::io::stderr(),
-                        "tondo: TONDO_CHECK_LIFETIMES: the area of regions is used up; regions from now on go unchecked"
+                    crate::console::tell(
+                        b"tondo: TONDO_CHECK_LIFETIMES: the area of regions is used up; regions from now on go unchecked\n",
                     );
                 }
                 None

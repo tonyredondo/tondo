@@ -1060,7 +1060,7 @@ pub(super) fn deadlock() -> ! {
     for panic in tasks().iter().flat_map(|&t| crate::panics::untaken(unsafe { &*(t as *const Task) })) {
         report.push_str(&format!("\na panic waits for its recover: {panic}"));
     }
-    let _ = writeln!(std::io::stderr(), "{report}");
+    crate::console::tell(format!("{report}\n").as_bytes());
     crate::diagnostics::crash_dump(
         "deadlock",
         "every task waits and none of them can wake the others",

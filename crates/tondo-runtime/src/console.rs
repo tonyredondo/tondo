@@ -643,6 +643,14 @@ pub(crate) fn write_error(data: &[u8]) -> std::io::Result<()> {
     std::io::stderr().write_all(data)
 }
 
+/// Writes to the error output what the runtime says by itself where the program's own
+/// code runs: after the error that another thread writes, for as long as that takes,
+/// and with no `SIGPIPE` where the reader is gone.
+pub(crate) fn tell(text: &[u8]) {
+    let _held = ERRORS.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = super::quiet::quietly(libc::STDERR_FILENO, || std::io::stderr().write_all(text));
+}
+
 /// Writes what the report of a crash says to the error output, for its signal's
 /// handler: after the error that another thread writes, unless that takes more
 /// than a moment, as when the crash is of the thread that writes it.
@@ -652,11 +660,15 @@ pub(crate) fn tell_at_crash(text: &[u8]) {
 }
 
 /// `tell_at_crash`, for a program that goes on or ends with a status of its own:
-/// not to a reader that is gone, whose `SIGPIPE` would end it with another.
+/// a reader that is gone, also as this writes, raises no `SIGPIPE`, which would
+/// end it with another.
 pub(crate) fn tell_if_read(text: &[u8]) {
-    if polled(libc::STDERR_FILENO) & (libc::POLLERR | libc::POLLHUP) == 0 {
-        tell_at_crash(text);
-    }
+    let _held = super::tasks::soon(&ERRORS);
+    let fd = libc::STDERR_FILENO;
+    let _ = super::quiet::quietly(fd, || match super::trace::write_all(fd, text) == text.len() {
+        true => Ok(()),
+        false => Err(std::io::Error::last_os_error()),
+    });
 }
 
 /// `tell_if_read`, for a thread that the end of the program waits for, or that
@@ -666,7 +678,7 @@ pub(crate) fn tell_in_time(text: String) {
     let says = text.clone();
     let told = super::tasks::while_it_goes(|| 0, move || tell_if_read(says.as_bytes()));
     if !told && polled(libc::STDERR_FILENO) == libc::POLLOUT {
-        tell_at_crash(text.as_bytes());
+        tell_if_read(text.as_bytes());
     }
 }
 

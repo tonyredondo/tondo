@@ -810,14 +810,13 @@ pub(crate) fn reported_first() {
 
 /// Ends the program with `P0020`: the rule, the state under it, the dump.
 fn report(broken: &Broken, look: &Look) -> ! {
-    use std::io::Write;
     REPORTER.store(this_thread(), Ordering::SeqCst);
     REPORTS.store(std::process::id(), Ordering::SeqCst);
     #[cfg(test)]
     tests::until_the_program_ends();
     crate::console::flush_before_errors();
     crate::terminal::give_back();
-    let _ = writeln!(std::io::stderr(), "{}", report_text(broken, look, &named));
+    crate::console::tell(format!("{}\n", report_text(broken, look, &named)).as_bytes());
     crate::diagnostics::crash_dump("scheduler-rule", &broken.headline, Vec::new(), true);
     leave(crate::PANIC_EXIT_CODE, Leaves::Ended)
 }

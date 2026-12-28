@@ -83,7 +83,6 @@ pub(crate) fn taking(
         }
     }
     let text = found?;
-    use std::io::Write;
     let fails = MODE.load(Ordering::Relaxed) == FAILS;
     // Under `tondo test`, a warning of the test that closes the cycle.
     if !fails && super::testing::ACTIVE.load(Ordering::Relaxed) {
@@ -91,7 +90,7 @@ pub(crate) fn taking(
         return None;
     }
     if super::replay::shows() {
-        let _ = writeln!(std::io::stderr(), "tondo runtime: {text}");
+        super::console::tell(format!("tondo runtime: {text}\n").as_bytes());
     }
     fails.then_some(text)
 }

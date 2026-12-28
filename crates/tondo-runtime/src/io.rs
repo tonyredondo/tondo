@@ -824,55 +824,76 @@ impl<P: Pieces> std::task::Wake for Waited<P> {
     }
 }
 
-impl Host for std::fs::File {
+/// A file that the program opened, and whether it is one of a disk, which it stays
+/// while it is open and so is asked once: a write to another, as a FIFO, may wait
+/// for its reader or find it gone.
+pub(crate) struct OpenFile {
+    file: std::fs::File,
+    on_disk: bool,
+}
+
+impl OpenFile {
+    pub(crate) fn of(file: std::fs::File) -> OpenFile {
+        let on_disk = file.metadata().is_ok_and(|about| about.is_file());
+        OpenFile { file, on_disk }
+    }
+
+    fn is_fifo(&self) -> bool {
+        !self.on_disk && self.file.metadata().is_ok_and(|about| about.file_type().is_fifo())
+    }
+}
+
+impl Host for OpenFile {
     fn closing_may_wait(&self) -> bool {
-        self.metadata().is_ok_and(|file| !file.is_file())
+        !self.on_disk
     }
     fn room(&self) -> usize {
-        let Some(kind) = self.metadata().ok().map(|file| file.file_type()).filter(|kind| !kind.is_file()) else {
+        if self.on_disk {
             return usize::MAX;
-        };
-        let mut asked = libc::pollfd { fd: self.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+        }
+        let mut asked = libc::pollfd { fd: self.descriptor(), events: libc::POLLOUT, revents: 0 };
         // An error is the write's to give.
         if unsafe { libc::poll(&mut asked, 1, 0) } <= 0 {
             return 0;
         }
         // A pipe with room takes as many whole. A terminal says that it has
         // some, not how much.
-        if kind.is_fifo() { libc::PIPE_BUF } else { 1 }
+        if self.is_fifo() { libc::PIPE_BUF } else { 1 }
     }
     /// A pipe has no room until a whole page of it is free, and a reader may take
     /// less. macOS counts what its writing end has to read, which is nothing.
     fn untaken(&self) -> usize {
         let mut count: libc::c_int = 0;
-        let fifo = self.metadata().is_ok_and(|file| file.file_type().is_fifo());
-        match fifo && unsafe { libc::ioctl(self.as_raw_fd(), libc::FIONREAD, &mut count) } == 0 {
+        match self.is_fifo() && unsafe { libc::ioctl(self.descriptor(), libc::FIONREAD, &mut count) } == 0 {
             true => count as usize,
             false => 0,
         }
     }
     fn descriptor(&self) -> i32 {
-        self.as_raw_fd()
+        self.file.as_raw_fd()
     }
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        Read::read(self, buffer)
+        self.file.read(buffer)
     }
     fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
-        self.write_all(data)
+        match self.on_disk {
+            true => self.file.write_all(data),
+            false => super::quiet::quietly(self.descriptor(), || self.file.write_all(data)),
+        }
     }
     fn flush(&mut self) -> std::io::Result<()> {
-        Write::flush(self)
+        self.file.flush()
     }
     fn back(&mut self, count: usize) -> std::io::Result<()> {
-        self.seek(SeekFrom::Current(-(count as i64))).map(|_| ())
+        self.file.seek(SeekFrom::Current(-(count as i64))).map(|_| ())
     }
     fn lock(&mut self, shared: bool, wait: bool) -> std::io::Result<bool> {
         use std::fs::TryLockError;
         let tried = match (shared, wait) {
-            (false, true) => return std::fs::File::lock(self).map(|_| true),
-            (true, true) => return self.lock_shared().map(|_| true),
-            (false, false) => self.try_lock(),
-            (true, false) => self.try_lock_shared(),
+            (false, true) => return self.file.lock().map(|_| true),
+            (true, true) => return self.file.lock_shared().map(|_| true),
+            (false, false) => self.file.try_lock(),
+            (true, false) => self.file.try_lock_shared(),
         };
         match tried {
             Ok(()) => Ok(true),
@@ -1070,7 +1091,7 @@ impl Host for std::io::PipeReader {
 
 impl Host for std::io::PipeWriter {
     fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
-        self.write_all(data)
+        super::quiet::quietly(self.as_raw_fd(), || self.write_all(data))
     }
 }
 
@@ -3028,7 +3049,11 @@ mod tests {
     /// stream over it.
     fn on_a_disk(name: &str) -> (std::path::PathBuf, &'static super::StreamObject) {
         let path = std::env::temp_dir().join(format!("tondo-{name}-{}", std::process::id()));
-        let stream = super::stream(Box::new(std::fs::File::create(&path).unwrap()), super::Mode::Host, true);
+        let stream = super::stream(
+            Box::new(super::OpenFile::of(std::fs::File::create(&path).unwrap())),
+            super::Mode::Host,
+            true,
+        );
         (path, unsafe { &*stream })
     }
 
@@ -3097,13 +3122,13 @@ mod tests {
     /// what makes room for more is seen.
     #[test]
     fn a_reader_of_a_few_bytes_is_taking() {
-        use std::io::{Read, Write};
+        use std::io::Read;
         use std::os::fd::OwnedFd;
         let (mut read, write) = std::io::pipe().unwrap();
-        let mut full = std::fs::File::from(OwnedFd::from(write));
+        let mut full = super::OpenFile::of(std::fs::File::from(OwnedFd::from(write)));
         // As much as a pipe holds, which has no room then.
         while super::Host::room(&full) > 0 {
-            full.write_all(&[b'.'; 512]).unwrap();
+            super::Host::write(&mut full, &[b'.'; 512]).unwrap();
         }
         let stream = super::stream(Box::new(full), super::Mode::Host, true);
         let mut state = unsafe { (*stream).state.lock().unwrap() };

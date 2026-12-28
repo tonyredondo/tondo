@@ -1,0 +1,40 @@
+// A write to a FIFO whose reader left fails, as one to a process that is
+// gone, and the program goes on: it raised SIGPIPE, which ended the program
+// with 141. In one call, by a copy and through an open file.
+import std.console
+import std.fs
+import std.path
+import std.process
+
+/// A reader of the FIFO `name` that leaves at its first byte.
+fn leaving(name: String): process.Process {
+    let reader = process.command("head", "-c", "1", name).stdout(process.Output.Null)
+    reader.start() ?? panic("no reader")
+}
+
+fn main(): !fs.FsError {
+    let dir = fs.createTemporaryDirectory()?
+    let name = path.join(dir, "fifo")
+    _ = process.command("mkfifo", name).status()
+    let first = leaving(name)
+    // More than a pipe holds, so that it goes on after the reader left.
+    console.eprintln("in one call: {fs.appendText(name, "x".repeat(300_000)).isErr()}")
+    _ = first.wait()
+    let big = path.join(dir, "big")
+    fs.writeText(big, "x".repeat(300_000))?
+    let copies = leaving(name)
+    console.eprintln("a copy: {fs.copy(big, name).isErr()}")
+    _ = copies.wait()
+    let second = leaving(name)
+    var file = fs.open(name, fs.OpenMode.Write)?
+    file.write("some")?
+    file.flush()?
+    _ = second.wait()
+    file.write("more")?
+    console.eprintln("a file: {file.flush().isErr()}")
+    fs.remove(dir, recursive: true)?
+}
+
+// expect-stderr: in one call: true
+// expect-stderr: a copy: true
+// expect-stderr: a file: true

@@ -71,6 +71,7 @@ mod pprof;
 mod process;
 mod profiling;
 mod protobuf;
+mod quiet;
 mod race;
 mod recorder;
 mod references;
