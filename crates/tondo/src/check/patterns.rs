@@ -329,7 +329,8 @@ impl<'a> Checker<'a> {
             }
         }
         let all_diverge = out.iter().all(|a| a.body.ty == Ty::NEVER);
-        let ty = if all_diverge { Ty::NEVER } else { result.unwrap_or(Ty::UNIT) };
+        // With no type and an end, each arm that has one was refused.
+        let ty = if all_diverge { Ty::NEVER } else { result.unwrap_or(Ty::ERROR) };
         Self::mk(hir::ExprKind::Match(Box::new(scrutinee), out), ty, span)
     }
 
@@ -472,7 +473,7 @@ impl<'a> Checker<'a> {
             return Self::error_expr(span);
         }
         let all_diverge = out.iter().map(|a| &a.body).chain(otherwise.as_ref()).all(|b| b.ty == Ty::NEVER);
-        let ty = if all_diverge { Ty::NEVER } else { result.unwrap_or(Ty::UNIT) };
+        let ty = if all_diverge { Ty::NEVER } else { result.unwrap_or(Ty::ERROR) };
         Self::mk(hir::ExprKind::Select(out, otherwise.map(Box::new)), ty, span)
     }
 

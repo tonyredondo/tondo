@@ -1,0 +1,20 @@
+// A `match` whose arms leave or are refused has no type, not `Unit`: the error
+// of the arm is the only one.
+import std.console
+
+fn main() {
+    let listed = (x: Int) {
+        match x {
+            1 => return [x]
+            _ => []
+        }
+    }
+    let number: Int = match listed(1).length() {
+        1 => return
+        _ => missing
+    }
+    console.println("{number}")
+}
+
+// expect-error: E1101 an empty array literal needs an expected `Array[T]` type
+// expect-error: E1001 unknown name `missing`
