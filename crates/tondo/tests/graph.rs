@@ -204,3 +204,40 @@ flowchart LR
 "
     );
 }
+
+/// Each way that a call of `std.embed` may be written: its file is one that
+/// the build reads, or the program would go on with what it had once it
+/// changes.
+#[test]
+fn a_file_embedded_in_any_form_is_an_input() {
+    let app = Path::new(env!("CARGO_TARGET_TMPDIR")).join("graph-embed-forms");
+    let _ = std::fs::remove_dir_all(&app);
+    std::fs::create_dir_all(&app).unwrap();
+    write(app.join("tondo.toml"), "[package]\nname = \"app\"\n");
+    let forms = [
+        r#"let _ = embed.text("0.txt")"#,
+        r#"let _ = embed.text(("1.txt"))"#,
+        r#"let _ = embed.bytes(path: "2.txt")"#,
+        r#"let _ = "a {"b {embed.text("3.txt")}"}""#,
+        r#"let _ = $(printf {embed.text("4.txt")} "{embed.text("5.txt")}")"#,
+        r#"let _ = $(printf {...[embed.text("6.txt")]})"#,
+        r#"let _ = template.text[Int](source: embed.text(path: ("7.txt")))"#,
+        r#"let _ = "{template.text[Int](embed.text("8.txt")).render(1)}""#,
+        r#"let _ = "{template.html[Int](source: r"9").render(1)}""#,
+        r#"let _ = embed.text("{{10}}.txt")"#,
+    ];
+    let files = ["0.txt", "1.txt", "2.txt", "3.txt", "4.txt", "5.txt", "6.txt", "7.txt", "8.txt", "{10}.txt"];
+    for file in files {
+        write(app.join("src").join(file), "x");
+    }
+    let program = format!(
+        "import std.embed // The files.\nimport std.template\n\nfn main() {{\n    {}\n}}\n",
+        forms.join("\n    ")
+    );
+    write(app.join("src/main.to"), &program);
+    let (_, stderr, status) = tondo(&app, &["check", "."]);
+    assert_eq!(status, 0, "{stderr}");
+    let (stdout, _, _) = tondo(&app, &["graph", "--module", "app"]);
+    let expected = files.map(|file| format!("src/{file}")).join(" ");
+    assert!(stdout.contains(&format!("\n  embeds {expected}\n")), "{stdout}");
+}

@@ -13,7 +13,7 @@ use crate::ast::{
 };
 use crate::deps::PackageFile;
 use crate::diag::Diagnostics;
-use crate::lexer::{StrPart, Tok};
+use crate::lexer::{Tok, Token, past_name, whole_text};
 use crate::modules::ModuleSource;
 use crate::source::{SourceMap, Span};
 use crate::template_syntax::{self as syntax, Node};
@@ -80,8 +80,11 @@ enum Source {
 /// The calls of the file with the offset `offset` whose text is a string or
 /// `embed.text("...")`.
 fn calls(sources: &SourceMap, offset: u32, alias: &str, embed: Option<&str>) -> Vec<Call> {
-    let file = sources.file_of(offset);
-    let tokens = crate::lexer::lex(file, None, &mut Diagnostics::default());
+    let all = crate::lexer::lex_within(sources.file_of(offset));
+    all.iter().flat_map(|tokens| calls_in(sources, tokens, alias, embed)).collect()
+}
+
+fn calls_in(sources: &SourceMap, tokens: &[Token], alias: &str, embed: Option<&str>) -> Vec<Call> {
     let tok = |at: usize| tokens.get(at).map(|t| &t.tok);
     let mut found = Vec::new();
     for start in 0..tokens.len() {
@@ -109,17 +112,8 @@ fn calls(sources: &SourceMap, offset: u32, alias: &str, embed: Option<&str>) -> 
         if tok(at) != Some(&Tok::LParen) {
             continue;
         }
-        at += 1;
+        let at = past_name(tokens, at + 1);
         let html = kind == "html";
-        let text = |parts: &[StrPart]| -> Option<String> {
-            parts
-                .iter()
-                .map(|p| match p {
-                    StrPart::Text(text) => Some(text.as_str()),
-                    StrPart::Expr(..) => None,
-                })
-                .collect()
-        };
         // Where the parentheses around a value open, and what is after them.
         let opened = |mut at: usize| {
             let mut opens = Vec::new();
@@ -141,18 +135,19 @@ fn calls(sources: &SourceMap, offset: u32, alias: &str, embed: Option<&str>) -> 
         let (source, span, end) = match (tok(at), tok(at + 1), tok(at + 2), tok(at + 3)) {
             (Some(Tok::Str(parts)), ..) => {
                 let span = tokens[at].span;
-                (Source::Literal(text(parts), sources.slice(span).starts_with('r')), span, at + 1)
+                (Source::Literal(whole_text(parts), sources.slice(span).starts_with('r')), span, at + 1)
             }
             (Some(Tok::Ident(module)), Some(Tok::Dot), Some(Tok::Ident(name)), Some(Tok::LParen))
                 if Some(module.as_str()) == embed && name == "text" =>
             {
-                // Its own parentheses first, and those of its path.
-                let (own, path) = opened(at + 3);
+                // Those of its path, which may have its parameter's name.
+                let (own, path) = opened(past_name(tokens, at + 4));
                 let Some(Tok::Str(parts)) = tok(path) else { continue };
-                let within = own.len() - 1;
-                let Some(close) = closed(path + 1 + within) else { continue };
+                let Some(close) = closed(path + 1 + own.len()) else { continue };
                 let end = close + 1;
-                let (Some(written), true) = (text(parts), closing(path + 1, within) == within) else { continue };
+                let (Some(written), true) = (whole_text(parts), closing(path + 1, own.len()) == own.len()) else {
+                    continue;
+                };
                 (Source::File(written), tokens[at].span.to(tokens[end - 1].span), end)
             }
             _ => continue,

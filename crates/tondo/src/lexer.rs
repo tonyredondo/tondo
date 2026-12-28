@@ -313,6 +313,57 @@ pub fn lex(file: &SourceFile, range: Option<Span>, diags: &mut Diagnostics) -> V
     lex_with_comments(file, range, diags).0
 }
 
+/// The tokens of a file, and those of each expression that its texts and its
+/// commands have in braces, apart.
+pub fn lex_within(file: &SourceFile) -> Vec<Vec<Token>> {
+    fn codes(parts: &[StrPart]) -> impl Iterator<Item = Span> {
+        parts.iter().filter_map(|part| match part {
+            StrPart::Expr(code, _) => Some(*code),
+            StrPart::Text(_) => None,
+        })
+    }
+    let mut all = vec![lex(file, None, &mut Diagnostics::default())];
+    let mut read = 0;
+    while let Some(tokens) = all.get(read) {
+        let mut inside = Vec::new();
+        for token in tokens {
+            match &token.tok {
+                Tok::Str(parts) => inside.extend(codes(parts)),
+                Tok::Command(pieces) => {
+                    for piece in pieces {
+                        if let CommandPiece::Word(parts, spread, _) = piece {
+                            inside.extend(codes(parts).chain(*spread));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        all.extend(inside.into_iter().map(|code| lex(file, Some(code), &mut Diagnostics::default())));
+        read += 1;
+    }
+    all
+}
+
+/// Where the value of a call's first argument starts, whose parenthesis opens
+/// before `at`: past its name, if it is written with one.
+pub fn past_name(tokens: &[Token], at: usize) -> usize {
+    let named = matches!(tokens.get(at..at + 2), Some([name, colon])
+        if matches!(name.tok, Tok::Ident(_)) && colon.tok == Tok::Colon);
+    if named { at + 2 } else { at }
+}
+
+/// The text of a literal, if it interpolates nothing.
+pub fn whole_text(parts: &[StrPart]) -> Option<String> {
+    parts
+        .iter()
+        .map(|part| match part {
+            StrPart::Text(text) => Some(text.as_str()),
+            StrPart::Expr(..) => None,
+        })
+        .collect()
+}
+
 /// Whether `span` is inside a literal, as code that a text interpolates.
 pub fn in_literal(file: &SourceFile, span: Span) -> bool {
     let tokens = lex(file, None, &mut Diagnostics::default());

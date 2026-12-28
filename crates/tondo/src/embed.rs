@@ -5,8 +5,7 @@
 
 use crate::confined::Root;
 use crate::deps::PackageFile;
-use crate::diag::Diagnostics;
-use crate::lexer::{StrPart, Tok};
+use crate::lexer::{Kw, Tok, Token};
 use crate::source::SourceMap;
 use cap_std::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -250,38 +249,47 @@ fn walk(top: &PackageFile) -> Result<Vec<(String, PackageFile)>, String> {
 /// The calls of `std.embed` in a source file whose path is a literal: what
 /// each reads, its path as written and its line, from one.
 pub fn calls(path: &Path, text: &str) -> Vec<(Kind, String, usize)> {
-    // The names the file imports `std.embed` under.
-    let aliases: Vec<&str> = text
-        .lines()
-        .filter_map(|line| {
-            let rest = line.trim().strip_prefix("import std.embed")?;
-            match rest.trim() {
-                "" => Some("embed"),
-                rest => rest.strip_prefix("as ").map(str::trim),
-            }
-        })
-        .collect();
-    if aliases.is_empty() {
+    // Most files embed nothing, and this reads every file of a build.
+    if !text.contains("embed") {
         return Vec::new();
     }
     let mut sources = SourceMap::default();
     let file = sources.add(path, text.to_string());
     let file = sources.file(file);
-    let tokens = crate::lexer::lex(file, None, &mut Diagnostics::default());
-    let mut found = Vec::new();
-    for window in tokens.windows(5) {
-        let [module, dot, name, open, literal] = window else { continue };
-        let (Tok::Ident(module), Tok::Dot, Tok::Ident(name), Tok::LParen, Tok::Str(parts)) =
-            (&module.tok, &dot.tok, &name.tok, &open.tok, &literal.tok)
-        else {
-            continue;
+    let all = crate::lexer::lex_within(file);
+    // The names the file imports `std.embed` under.
+    let mut aliases = Vec::new();
+    for (at, _) in all[0].iter().enumerate().filter(|(_, one)| one.tok == Tok::Kw(Kw::Import)) {
+        let ident = |at: usize| match all[0].get(at).map(|token| &token.tok) {
+            Some(Tok::Ident(name)) => Some(name.as_str()),
+            _ => None,
         };
-        let (Some(kind), [StrPart::Text(written)]) = (Kind::of(name), parts.as_slice()) else { continue };
-        if aliases.contains(&module.as_str()) {
-            found.push((kind, written.clone(), file.line_col(literal.span.start).0));
+        if ident(at + 1) == Some("std") && ident(at + 3) == Some("embed") {
+            let renamed = all[0].get(at + 4).is_some_and(|token| token.tok == Tok::Kw(Kw::As));
+            aliases.extend(if renamed { ident(at + 5) } else { Some("embed") });
         }
     }
-    found
+    let mut found = Vec::new();
+    for tokens in &all {
+        for (at, window) in tokens.windows(4).enumerate() {
+            let [Tok::Ident(module), Tok::Dot, Tok::Ident(name), Tok::LParen] = [0, 1, 2, 3].map(|n| &window[n].tok)
+            else {
+                continue;
+            };
+            let Some(kind) = Kind::of(name).filter(|_| aliases.contains(&module.as_str())) else { continue };
+            // The path may have its parameter's name and be in parentheses.
+            let value = crate::lexer::past_name(tokens, at + 4);
+            let path = tokens[value..].iter().find(|token| token.tok != Tok::LParen);
+            if let Some(Token { tok: Tok::Str(parts), span }) = path
+                && let Some(written) = crate::lexer::whole_text(parts)
+            {
+                found.push((span.start, kind, written));
+            }
+        }
+    }
+    // As they are written, those within a text among the others.
+    found.sort_by_key(|&(at, ..)| at);
+    found.into_iter().map(|(at, kind, written)| (kind, written, file.line_col(at).0)).collect()
 }
 
 /// The files a source file embeds, that a build reads: each it names, and
