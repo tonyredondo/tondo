@@ -297,16 +297,22 @@ examples	tests/grpc.to	test changingTheShelvesNeedsTheKey	part	whole
 projects	<derived>	decode[json.Reader]	part	part
 projects	<derived>	readFrom	none	none
 projects	<derived>	readJson	none	none
+projects	<derived>	reflectFields	part	part
 projects	<derived>	writeJson	part	whole
 projects	<std>/cli.to	cli.members	none	none
 projects	<std>/cli.to	cli.recordHelp	part	part
 projects	<std>/environment.to	environment.build	part	part
+projects	<std>/graphql.to	graphql.tokens	part	part
 projects	<std>/grpc/server.to	grpc.serve	part	part
+projects	<std>/mcp.to	mcp.matched	part	part
+projects	<std>/mcp.to	mcp.served[Desk]	part	part
 projects	<std>/prelude.to	prelude.mergeSort[(Bool, (Bool, Int))]	part	part
 projects	<std>/prelude.to	prelude.mergeSort[(Int32, (Int32, String))]	none	none
 projects	<std>/prelude.to	prelude.mergeSort[(String, (String, Int32))]	none	none
 projects	<std>/prelude.to	prelude.mergeSort[(String, (String, api.every.Inner))]	none	none
 projects	<std>/prelude.to	prelude.mergeSort[String]	none	none
+projects	<std>/reflect.to	reflect.dispatch[Kept]	part	part
+projects	<std>/shapes.to	shapes.fromJson	part	part
 projects	<std>/template.to	template.Run.evaluate	part	part
 projects	<std>/template.to	template.Run.shown	part	part
 projects	<std>/template.to	template.formatOf	part	part
