@@ -1,0 +1,126 @@
+// `validate.check` asks the rules of a generic type that writes its own
+// `Reflect` for some of its types also of the others, whose values reflection
+// carries as they are: those it has of its own and those of its fields, as
+// `json.decode` asks them. What a type says by its own `Reflect` stays its own.
+import std.console
+import std.json
+import std.reflect
+import std.validate
+
+pub type Box[T] = {
+    value: T
+    @validate.Length(max: 3)
+    name: String = ""
+    @validate.Min(1)
+    priv count: Int = 1
+}
+
+impl validate.Rules for Box[(Int, Int)] {
+    fn violations(self): Array[validate.Violation] {
+        if self.value.0 > self.value.1 {
+            [validate.Violation { path: "value", message: "must be in order" }]
+        } else {
+            []
+        }
+    }
+}
+
+impl[T: reflect.Reflect] reflect.Reflect for Box[T] {
+    fn reflectShow(self, _nested: Bool): String {
+        "Box({self.value.reflectShow(true)})"
+    }
+
+    fn reflectRules(self): Array[(String, String)] {
+        [("name", "says its own")]
+    }
+}
+
+/// What the compiler writes to ask them takes no name from the program.
+pub trait Unreflected {
+    fn broken(self): String
+}
+
+impl[T] Unreflected for Box[T] {
+    fn broken(self): String {
+        "the program's own"
+    }
+}
+
+/// Its rules are of every type, those with no `Reflect` too.
+pub enum Either[T] {
+    Left(T)
+    Named {
+        value: T
+        @validate.Length(min: 2)
+        name: String
+    }
+}
+
+impl[T] validate.Rules for Either[T] {
+    fn violations(self): Array[validate.Violation] {
+        [validate.Violation { path: "", message: "is never right" }]
+    }
+}
+
+impl[T: reflect.Reflect] reflect.Reflect for Either[T] {
+    fn reflectShow(self, _nested: Bool): String {
+        "Either"
+    }
+
+    fn reflectRules(self): Array[(String, String)] {
+        []
+    }
+}
+
+pub type Holder = {
+    number: Box[Int]? = none
+    pair: Box[(Int, Int)]? = none
+    text: Box[(String, Int)]? = none
+    many: Array[Box[(Int, Int)]] = []
+    act: Box[fn(): Int]? = none
+    left: Either[(Int, Int)]? = none
+    named: Either[(Int, Int)]? = none
+    int: Either[Int]? = none
+}
+
+fn told(what: String, value: Holder) {
+    match validate.check(value) {
+        ok(_) => console.println("{what}: valid")
+        err(invalid) => console.println("{what}: {invalid}")
+    }
+}
+
+fn main() {
+    told("none", Holder {})
+    told("good", Holder { pair: Box { value: (1, 2) }, text: Box { value: ("a", 1) } })
+    told("own", Holder { number: Box { value: 1, name: "long" } })
+    told("pair", Holder { pair: Box { value: (2, 1), name: "long", count: 0 } })
+    told("text", Holder { text: Box { value: ("a", 1), name: "long" } })
+    told("many", Holder { many: [Box { value: (1, 2) }, Box { value: (2, 1) }] })
+    told("function", Holder { act: Box { value: () => 1, name: "long" } })
+    told("left", Holder { left: Either.Left((1, 2)) })
+    told("named", Holder { named: Either.Named { value: (1, 2), name: "b" } })
+    told("one that has it", Holder { int: Either.Left(1) })
+
+    console.println(Box { value: (1, 2) }.broken())
+    let read: Box[(Int, Int)] ! json.JsonError = json.decode(
+        r"""{"value": [2, 1], "name": "long", "count": 0}""",
+    )
+    match read {
+        ok(_) => console.println("read: valid")
+        err(error) => console.println("read: {error.violations}")
+    }
+}
+
+// expect-stdout: none: valid
+// expect-stdout: good: valid
+// expect-stdout: own: number.name: says its own
+// expect-stdout: pair: pair.name: must have at most 3 characters; pair.count: must be at least 1; pair.value: must be in order
+// expect-stdout: text: text.name: must have at most 3 characters
+// expect-stdout: many: many[1].value: must be in order
+// expect-stdout: function: act.name: must have at most 3 characters
+// expect-stdout: left: left: is never right
+// expect-stdout: named: named.name: must have at least 2 characters; named: is never right
+// expect-stdout: one that has it: valid
+// expect-stdout: the program's own
+// expect-stdout: read: [name: must have at most 3 characters, count: must be at least 1, value: must be in order]

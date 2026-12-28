@@ -506,6 +506,9 @@ fn derive_kind(
                 };
                 for &name in kind.traits() {
                     if implemented(&format!("std.{module_name}.{name}")) {
+                        if kind == Kind::Reflect {
+                            text.push_str(&generator.left_unreflected(item));
+                        }
                         continue;
                     }
                     text.push_str(&match name {
@@ -1264,8 +1267,15 @@ impl Generator<'_> {
     /// The checks of the rules of `std.validate` on the fields of a record or
     /// of a variant, each read as `place` and its name, one element of an array
     /// each, for `__rules.found`; the checker says which rules do not go with
-    /// their field (`E1908`), and those are left out here.
-    fn rules<'f>(&self, fields: impl IntoIterator<Item = &'f ast::FieldDecl>, place: &str, indent: &str) -> String {
+    /// their field (`E1908`), and those are left out here. Of a type that may
+    /// not be `decoded`, so are the bounds that only `Decode` would refuse.
+    fn rules<'f>(
+        &self,
+        fields: impl IntoIterator<Item = &'f ast::FieldDecl>,
+        place: &str,
+        indent: &str,
+        decoded: bool,
+    ) -> String {
         let Some(validate) = &self.validate else { return String::new() };
         let mut out = String::new();
         for field in fields {
@@ -1290,6 +1300,17 @@ impl Generator<'_> {
                 };
                 let source = |arg: &ast::Arg| self.sources.slice(arg.value.span).to_string();
                 let check = match name.name.as_str() {
+                    "Min" | "Max" if !decoded => {
+                        let held = held.unwrap_or(ty);
+                        let Some(check) = self.compared(held, rule, &path, &value) else { continue };
+                        if self.has_order(held) {
+                            check
+                        } else {
+                            let ty = self.text(held);
+                            let held = |code: &str| format!("__callable[{ty}](__rules.bounded, {code})");
+                            format!("(match true {{ _ if {} => {}, _ => none }})", held("true"), held(&check))
+                        }
+                    }
                     "Length" if counted => {
                         let min = argument("min", 0).map_or("0".to_string(), source);
                         let max = argument("max", 1).map_or("none".to_string(), |a| format!("some({})", source(a)));
@@ -1333,54 +1354,71 @@ impl Generator<'_> {
     /// which is not each integer. As it was where the type has no order, or
     /// the bound is no value of it: `validate.check` compares as `Float` there.
     fn bounded(&self, field: &ast::FieldDecl, described: String) -> String {
-        let Some(validate) = &self.validate else { return described };
         let ty = self.meant(&field.ty);
         let held = optional(ty).unwrap_or(ty);
-        let named = single(self.meant(held)).unwrap_or_default();
-        let integer =
-            if named == "Byte" { Some(crate::types::IntTy::U8) } else { crate::types::IntTy::from_name(named) };
-        let float = matches!(named, "Float" | "Float32" | "Float64");
-        // The type of a constant's, as that of the annotation's bound.
-        let constant = matches!(named, "Float" | "Float64");
-        let none = matches!(named, "String" | "Bool" | "Array" | "Map" | "Set");
-        if none || (self.opaque)(held) {
+        if (self.opaque)(held) {
             return described;
         }
-        let mut checks = Vec::new();
-        for rule in &field.uses {
-            let [module, name] = &rule.path[..] else { continue };
-            let which = match name.name.as_str() {
-                "Min" => "atLeast",
-                "Max" => "atMost",
-                _ => continue,
-            };
-            let ([argument], true) = (&rule.args[..], module.name == *validate) else { continue };
-            let mut bound = self.sources.slice(argument.value.span).to_string();
-            match (written(&argument.value), integer) {
-                (Some(Written { integer: Some(value), negative }), Some(int)) => {
-                    let least = int.min().unsigned_abs();
-                    if value > if negative { least } else { int.max() } {
-                        return described;
-                    }
-                }
-                (Some(number), None) if float => bound = number.whole().unwrap_or(bound),
-                (Some(Written { integer: Some(value), .. }), None) if value <= i64::MAX as u128 => {}
-                (Some(Written { integer: None, .. }), None) => {}
-                (None, None) if constant => {}
-                _ => return described,
-            }
-            checks.push(format!("__rules.{which}(\"\", __v, {bound})"));
-        }
-        if checks.is_empty() {
-            return described;
-        }
+        let bounds = field.uses.iter().filter(|rule| self.bound(rule).is_some());
+        let checks: Option<Vec<String>> = bounds.map(|rule| self.compared(held, rule, "\"\"", "__v")).collect();
+        let Some(checks) = checks.filter(|checks| !checks.is_empty()) else { return described };
         let ty = self.text(held);
         let with = |field: &str| format!("__rules.bounded[{ty}]({field}, __v => [{}])", checks.join(", "));
-        if integer.is_some() || float {
+        if self.has_order(held) {
             return with(&described);
         }
         let held = |code: &str| format!("__callable[{ty}](__rules.bounded, {code})");
         format!("(match {described} {{ __info if {} => {}, __info => __info }})", held("true"), held(&with("__info")))
+    }
+
+    /// The function of `std.rules` that compares by a rule and its bound, if
+    /// the rule is `@validate.Min` or `@validate.Max`.
+    fn bound<'r>(&self, rule: &'r ast::AnnotationUse) -> Option<(&'static str, &'r ast::Expr)> {
+        let ([module, name], [argument]) = (&rule.path[..], &rule.args[..]) else { return None };
+        let which = match name.name.as_str() {
+            "Min" => "atLeast",
+            "Max" => "atMost",
+            _ => return None,
+        };
+        (Some(&module.name) == self.validate.as_ref()).then_some((which, &argument.value))
+    }
+
+    /// Whether `held` is a number of the language, which has an order.
+    fn has_order(&self, held: &ast::TypeExpr) -> bool {
+        let named = single(self.meant(held)).unwrap_or_default();
+        matches!(named, "Byte" | "Float" | "Float32" | "Float64") || crate::types::IntTy::from_name(named).is_some()
+    }
+
+    /// `value`, of the type `held`, compared with a bound in that type, for a
+    /// type that may not be decoded. None where the bound is no value of it,
+    /// which the code for `Decode` refuses. What has no order in the language
+    /// goes in `__callable[held](__rules.bounded, …)`.
+    fn compared(&self, held: &ast::TypeExpr, rule: &ast::AnnotationUse, path: &str, value: &str) -> Option<String> {
+        let (which, argument) = self.bound(rule)?;
+        let meant = self.meant(held);
+        let named = single(meant).unwrap_or_default();
+        // Another number may hold no fraction, as `math.BigInt`.
+        let decimal = matches!(&meant.kind, ast::TypeKind::Path { segments, .. }
+            if segments.last().is_some_and(|last| last.name == "Decimal"));
+        let integer =
+            if named == "Byte" { Some(crate::types::IntTy::U8) } else { crate::types::IntTy::from_name(named) };
+        let mut bound = self.sources.slice(argument.span).to_string();
+        match (written(argument), integer, named) {
+            (_, _, "String" | "Bool" | "Array" | "Map" | "Set") => return None,
+            (Some(Written { integer: Some(value), negative }), Some(int), _) => {
+                let least = int.min().unsigned_abs();
+                if value > if negative { least } else { int.max() } {
+                    return None;
+                }
+            }
+            (Some(number), None, "Float" | "Float32" | "Float64") => bound = number.whole().unwrap_or(bound),
+            (Some(Written { integer: Some(value), .. }), None, _) if value <= i64::MAX as u128 => {}
+            (Some(Written { integer: None, .. }), None, _) if decimal => {}
+            // The type of a constant's, as that of the annotation's bound.
+            (None, None, "Float" | "Float64") => {}
+            _ => return None,
+        }
+        Some(format!("__rules.{which}({path}, {value}, {bound})"))
     }
 
     fn decode(&self, item: &ast::Item) -> String {
@@ -1396,7 +1434,7 @@ impl Generator<'_> {
                 ast::TypeBody::Record(fields) => {
                     out.push_str(&format!("        __input.beginMap(__first, {name:?})?\n"));
                     out.push_str(&self.read_fields(fields, "        "));
-                    let checks = self.rules(fields, "__value.", "            ");
+                    let checks = self.rules(fields, "__value.", "            ", true);
                     if checks.is_empty() && !self.ruled {
                         out.push_str(&format!(
                             "        {name} {{\n{}        }}\n",
@@ -1512,7 +1550,7 @@ impl Generator<'_> {
                             ));
                             let indent = "                        ";
                             out.push_str(&self.read_fields(fields, indent));
-                            let checks = self.rules(fields, "__part_", "                            ");
+                            let checks = self.rules(fields, "__part_", "                            ", true);
                             let parts = if checks.is_empty() {
                                 self.fields(fields, "                            ")
                             } else {
@@ -1631,7 +1669,7 @@ impl Generator<'_> {
         // and the type's own.
         let mut broken = Vec::new();
         if let ast::Item::Type(ast::TypeDecl { body: ast::TypeBody::Record(fields), .. }) = item {
-            let hidden = self.rules(fields.iter().filter(|f| f.private), "self.", "            ");
+            let hidden = self.rules(fields.iter().filter(|f| f.private), "self.", "            ", true);
             if !hidden.is_empty() {
                 broken.push(format!("__rules.found([\n{hidden}        ])"));
             }
@@ -1657,9 +1695,56 @@ impl Generator<'_> {
         if self.declared.generics.is_empty() {
             return None;
         }
-        let asked = match item {
+        let asked = self.rules_of_fields(item, &|f| !f.private, true)?;
+        // The arm goes with its guard, but the checker reads it as any other
+        // code.
+        Some(format!(
+            "(match true {{ _ if __uncallable[{}]({}.valueOf, true) => {asked}, _ => __rules.found([]) }})",
+            self.target(),
+            self.alias
+        ))
+    }
+
+    /// The rules of a generic type whose `Reflect` the program writes, which
+    /// may be for some of its types alone: `validate.check` asks a value of
+    /// another by this, as nothing is derived for the type (`std.rules`).
+    fn left_unreflected(&self, item: &ast::Item) -> String {
+        if self.declared.generics.is_empty() {
+            return String::new();
+        }
+        // In parentheses, as a `match` that begins a line ends it.
+        let mut broken: Vec<String> =
+            self.rules_of_fields(item, &|_| true, false).map(|asked| format!("({asked})")).into_iter().collect();
+        if self.ruled {
+            broken.push(self.own_rules("self"));
+        }
+        let Some((first, rest)) = broken.split_first() else { return String::new() };
+        let rest: String = rest.iter().map(|more| format!(".concat({more})")).collect();
+        let d = self.declared;
+        let binders: Vec<String> = d
+            .generics
+            .iter()
+            .zip(&d.bounds)
+            .map(|(name, bounds)| if bounds.is_empty() { name.clone() } else { format!("{name}: {bounds}") })
+            .collect();
+        format!(
+            "impl[{}] __rules.Unreflected for {} {{\n    fn __broken(self): Array[(String, String)] {{\n        {first}{rest}.map((__v) {{ (__v.path, __v.message) }})\n    }}\n}}\n\n",
+            binders.join(", "),
+            self.target()
+        )
+    }
+
+    /// The rules of the fields of a value, `self`, those of a record that
+    /// `asked` takes and those of a variant; none where no field has one.
+    fn rules_of_fields(
+        &self,
+        item: &ast::Item,
+        asked: &dyn Fn(&ast::FieldDecl) -> bool,
+        decoded: bool,
+    ) -> Option<String> {
+        Some(match item {
             ast::Item::Type(ast::TypeDecl { body: ast::TypeBody::Record(fields), .. }) => {
-                let checks = self.rules(fields.iter().filter(|f| !f.private), "self.", "            ");
+                let checks = self.rules(fields.iter().filter(|f| asked(f)), "self.", "            ", decoded);
                 (!checks.is_empty()).then(|| format!("__rules.found([\n{checks}        ])"))?
             }
             ast::Item::Enum(e) => {
@@ -1668,7 +1753,7 @@ impl Generator<'_> {
                 let mut arms = Vec::new();
                 for variant in &e.variants {
                     let ast::VariantPayload::Record(fields) = &variant.payload else { continue };
-                    let checks = self.rules(fields, "__field_", "                ");
+                    let checks = self.rules(fields, "__field_", "                ", decoded);
                     if !checks.is_empty() {
                         let bound: Vec<String> =
                             fields.iter().map(|f| format!("{0}: {lent}__field_{0}", f.name.name)).collect();
@@ -1689,14 +1774,7 @@ impl Generator<'_> {
                 format!("match self {{\n{}        }}", arms.concat())
             }
             _ => return None,
-        };
-        // The arm goes with its guard, but the checker reads it as any other
-        // code.
-        Some(format!(
-            "(match true {{ _ if __uncallable[{}]({}.valueOf, true) => {asked}, _ => __rules.found([]) }})",
-            self.target(),
-            self.alias
-        ))
+        })
     }
 
     /// The value `made` from `__value` by reflection, which keeps the type's

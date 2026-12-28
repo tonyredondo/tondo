@@ -1093,7 +1093,9 @@ impl<'a> Mono<'a> {
     fn broken(&mut self, value: Expr, ty: Ty, result: Ty) -> Expr {
         let span = value.span;
         let at = self.traits[self.reflect().0 as usize].methods.iter().position(|m| m == RULES).expect("a method");
-        let asked = self.unreflected(ty).and_then(|(found, map)| {
+        let derived = self.unreflected(ty).map(|found| (found, at));
+        let asked = derived.or_else(|| self.left_unreflected(ty).map(|found| (found, 0)));
+        let asked = asked.and_then(|((found, map), at)| {
             let types: Vec<Ty> = found.generics.iter().map(|g| map[g]).collect();
             found.methods[at].map(|id| (id, types))
         });
@@ -1111,6 +1113,20 @@ impl<'a> Mono<'a> {
         let lacks =
             matches!(self.types.kind(ty), TyKind::Adt(_)) && !self.implements(reflect, ty, &[], &mut HashSet::new());
         self.implementation(reflect, ty, &[]).filter(|(found, _)| lacks && found.derived)
+    }
+
+    /// What the compiler wrote for the rules of a generic type whose `Reflect`
+    /// is the program's, where `ty` lacks it for the types given to it. The
+    /// program may have a trait of that name.
+    fn left_unreflected(&mut self, ty: Ty) -> Option<(&'a ImplInfo, HashMap<Ty, Ty>)> {
+        let reflect = self.reflect();
+        if self.implements(reflect, ty, &[], &mut HashSet::new()) {
+            return None;
+        }
+        let named = |at: &usize| self.traits[*at].name == "rules.Unreflected";
+        let traits: Vec<usize> = (0..self.traits.len()).filter(named).collect();
+        let mut found = traits.into_iter().filter_map(|at| self.implementation(TraitId(at as u32), ty, &[]));
+        found.find(|(found, _)| found.derived)
     }
 
     fn reflect(&self) -> TraitId {

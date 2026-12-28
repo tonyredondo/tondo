@@ -77,6 +77,14 @@ pub fn email(path: String, text: String): __serialization.Violation? {
     }
 }
 
+/// The rules that a value breaks of a generic type whose `Reflect` the program
+/// writes, perhaps for some of its types alone: the compiler implements it for
+/// every one, and `validate.check` asks the others by it. A program's type has
+/// the method, so its name is none that a program's own trait would have.
+pub trait Unreflected {
+    fn __broken(self): Array[(String, String)]
+}
+
 /// Refuses a value made from `given` that breaks the rules of its type's own,
 /// when `given` was read from outside: a shape of `std.shapes` that says where.
 /// Only here is there a value of the type to ask.

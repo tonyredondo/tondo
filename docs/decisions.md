@@ -22512,6 +22512,13 @@ refused, `E1908`, with the method to write, which `tondo fix` writes too:
 - Where the rules are of some of a generic type alone and its `Reflect` is for more, the
   error names the method and gives no body, as none that is written once for every type
   asks those of some.
+- A generic type may write its `Reflect` for some of its types, as with a bound, and
+  have rules of others: those of `Box[(Int, Int)]` were asked by `Decode` and not by
+  `validate.check`, which said nothing. The compiler now writes for each such type what
+  asks its rules and those of its fields, in a trait of the library's own, and
+  `validate.check` asks a value by it where the type has no `Reflect`. A bound that is
+  compared as `Float` elsewhere is not asked there, as before. To refuse the
+  `impl` of the rules was the other way, and would refuse what `Decode` asks well.
 
 ## A held panic ends with the process that started the program
 
@@ -24132,5 +24139,11 @@ with the same code that `Decode` has, and `validate.check` asks that.
 - To compare the texts digit by digit was not taken: it needs the bound as it was
   written, which the annotation does not keep, and says nothing of a number of the
   program's own.
-- A `Number` with no `Ordered`, and a field that a program describes by hand, are judged
-  as `Float` as before: there is nothing to compare them by.
+- A `Number` with no `Ordered`, a bound that is no value of the field's type, as a
+  constant on an `Int` or a fraction on a number that is not known to take one, and a
+  field that a program describes by hand are judged as `Float` as before: there is
+  nothing to compare them by, and in a type that is not decoded they are no error.
+- What it costs is in the description: `fields()` of a record of four fields with bounds
+  does 62 % more instructions, one function for each. `validate.check` of it does 1.7 %
+  fewer, and of a record with a `Length` alone 35 % fewer, as a field no more makes the
+  text of its value for the rules that it has not.

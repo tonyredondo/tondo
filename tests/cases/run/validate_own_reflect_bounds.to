@@ -1,0 +1,146 @@
+// A type that need not be decoded may have a bound that `json.decode` would
+// refuse: a constant on what is no `Float`, a fraction on a whole number, or
+// any on a number with no order. It compiles in a generic type that writes its
+// own `Reflect` too, where a value with none is not asked such a bound, and is
+// asked the others. Where the type has a `Reflect`, the bound is compared as a
+// `Float`.
+
+import std.console
+import std.math
+import std.reflect
+import std.validate
+
+const Most: Float = 2.5
+
+/// A number with no order.
+pub type Half = {
+    halves: Int
+}
+
+impl Display for Half {
+    fn display(self): String {
+        "{self.halves}"
+    }
+}
+
+impl Additive for Half {
+    fn zero(): Self {
+        Half { halves: 0 }
+    }
+
+    fn plus(self, other: Self): Self {
+        Half { halves: self.halves + other.halves }
+    }
+
+    fn minus(self, other: Self): Self {
+        Half { halves: self.halves - other.halves }
+    }
+}
+
+impl Number for Half {
+    fn one(): Self {
+        Half { halves: 2 }
+    }
+
+    fn fromInt(value: Int): Self {
+        Half { halves: value * 2 }
+    }
+
+    fn times(self, other: Self): Self {
+        Half { halves: self.halves * other.halves / 2 }
+    }
+
+    fn dividedBy(self, other: Self): Self {
+        Half { halves: self.halves * 2 / other.halves }
+    }
+}
+
+pub type Bounded[T] = {
+    value: T
+    /// Is not decoded, so neither is what holds it.
+    set: Set[Int]
+    @validate.Max(Most)
+    single: Float32 = 3.0
+    @validate.Max(Most)
+    int: Int = 3
+    @validate.Max(Most)
+    decimal: math.Decimal
+    @validate.Max(0.5)
+    big: math.BigInt
+    @validate.Max(3)
+    half: Half
+    @validate.Max(0.1)
+    exact: math.Decimal
+    @validate.Max(9007199254740993)
+    @validate.Min(1)
+    asked: Int? = none
+}
+
+impl[T: reflect.Reflect] reflect.Reflect for Bounded[T] {
+    fn reflectShow(self, _nested: Bool): String {
+        "Bounded"
+    }
+}
+
+/// The bound is of the type given to it.
+pub type Of[T: Number] = {
+    set: Set[Int]
+    @validate.Max(3)
+    number: T
+}
+
+impl[T: Number + reflect.Reflect] reflect.Reflect for Of[T] {
+    fn reflectShow(self, _nested: Bool): String {
+        "Of"
+    }
+}
+
+/// The same bounds, in a type whose `Reflect` is derived.
+pub type Plain = {
+    set: Set[Int]
+    @validate.Max(Most)
+    single: Float32
+    @validate.Max(Most)
+    int: Int
+    @validate.Max(0.5)
+    big: math.BigInt
+    @validate.Max(3)
+    half: Half
+}
+
+pub type Holder = {
+    pair: Bounded[(Int, Int)]? = none
+    of: Of[Int]? = none
+    plain: Plain? = none
+}
+
+fn told(what: String, value: Holder) {
+    match validate.check(value) {
+        ok(_) => console.println("{what}: valid")
+        err(invalid) => console.println("{what}: {invalid}")
+    }
+}
+
+fn main() {
+    let set = [1].toSet()
+    let (big, decimal) = (
+        math.BigInt.parse("4").expect("a number"),
+        math.Decimal.parse("0.1").expect("a number"),
+    )
+    let half = Half { halves: 4 }
+    let pair = Bounded { value: (1, 2), set, decimal, big, half, exact: decimal }
+    told("bounds", Holder { pair })
+    told(
+        "past those asked",
+        Holder { pair: pair with { exact: decimal + decimal, asked: 9007199254740994 } },
+    )
+    told("under", Holder { pair: pair with { asked: 0 } })
+    told("of a number", Holder { of: Of { set, number: 4 } })
+    told("plain", Holder { plain: Plain { set, single: 3.0, int: 3, big, half } })
+}
+
+// expect-stdout: bounds: valid
+// expect-stdout: past those asked: pair.exact: must be at most 0.1; pair.asked: must be at most 9007199254740993
+// expect-stdout: under: pair.asked: must be at least 1
+// expect-stdout: of a number: valid
+// expect-stdout: plain: plain.single: must be at most 2.5; plain.int: must be at most 2.5; plain.big: must be at most 0.5; plain.half: must be at most 3
