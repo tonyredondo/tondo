@@ -6331,6 +6331,14 @@ fn draws(n: Int): Bool {
     n >= 0
 }
 
+fn hears(n: Int): Bool {
+    n >= 0 and not process.signals(process.Signal.Hangup).isClosed()
+}
+
+fn follows(n: Int): Bool {
+    n >= 0 and not cli.redraws().isClosed()
+}
+
 fn prints(n: Int): Bool {
     console.println("from a condition")
     n >= 0
@@ -6369,14 +6377,14 @@ fn main(): !(fs.FsError | io.IoError | net.NetError) {
     if fs.exists("never") {
         console.println("{waits(1)} {starts(1)} {detaches(1)} {gathers(1)} {catches(1)} {runs(1)}")
         console.println("{connects(1)} {fetches(1)} {listens(1)} {binds(1)}")
-        console.println("{draws(1)} {prints(1)} {writes(kept, 1)} {adds(kept, 1)} {takes(text, 1)} {says(conn, 1)} {leaves(conn, 1)} {stops(listener, 1)}")
+        console.println("{draws(1)} {hears(1)} {follows(1)} {prints(1)} {writes(kept, 1)} {adds(kept, 1)} {takes(text, 1)} {says(conn, 1)} {leaves(conn, 1)} {stops(listener, 1)}")
     }
 }
 "#;
 
 /// Conditions that hold at each line if they come to their end, and what of
 /// them a run that is recorded or replayed refuses.
-const ALONE: [(&str, &str); 19] = [
+const ALONE: [(&str, &str); 21] = [
     ("waits(i)", "waits"),
     ("starts(i)", "starts a task"),
     ("detaches(i)", "starts a task"),
@@ -6388,6 +6396,8 @@ const ALONE: [(&str, &str); 19] = [
     ("listens(i)", "opens a socket"),
     ("binds(i)", "opens a socket"),
     ("draws(i)", "takes the terminal"),
+    ("hears(i)", "asks for signals"),
+    ("follows(i)", "listens to the terminal"),
     ("prints(i)", "prints"),
     ("writes(_kept, i)", "uses an open file or connection"),
     ("adds(_kept, i)", "uses an open file or connection"),

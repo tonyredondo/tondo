@@ -483,7 +483,7 @@ unsafe impl Send for Sender {}
 pub extern "C" fn tondo_rt_terminal_redraws() -> *mut ChannelObject {
     let channel = unsafe { tondo_rt_channel_new(1, 1, 16, 8, None, None, std::ptr::null(), 0) };
     let sender = unsafe { tondo_rt_sender_new(channel) };
-    if super::io::tondo_rt_console_terminal(0) == 0 {
+    if crate::panics::alone_cannot("listens to the terminal") || super::io::tondo_rt_console_terminal(0) == 0 {
         unsafe { tondo_rt_sender_release(sender) };
         return channel;
     }
@@ -542,7 +542,8 @@ struct KeysOf(Arc<Keys>);
 /// `terminalKeys`: what reads the keys of the level, from now on.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_terminal_keys(object: *mut NativeObject) -> *mut NativeObject {
-    let keys = native::get::<Taken>(object).map_or_else(
+    let taken = native::get::<Taken>(object).filter(|_| !crate::panics::alone_cannot("reads the terminal's keys"));
+    let keys = taken.map_or_else(
         || {
             let keys = Arc::new(Keys::default());
             keys.end();

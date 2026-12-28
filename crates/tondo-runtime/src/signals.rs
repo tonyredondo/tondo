@@ -691,6 +691,12 @@ pub unsafe extern "C" fn tondo_rt_process_signals(
     size: i64,
     align: i64,
 ) -> *mut ChannelObject {
+    if crate::panics::alone_cannot("asks for signals") {
+        let channel =
+            unsafe { tondo_rt_channel_new(16, 1, size as usize, align as usize, None, None, std::ptr::null(), 0) };
+        unsafe { tondo_rt_sender_release(tondo_rt_sender_new(channel)) };
+        return channel;
+    }
     start();
     let count = if wanted.is_null() { 0 } else { unsafe { (*wanted).len } };
     let mut mask = 0u32;

@@ -24632,9 +24632,9 @@ In a run that is recorded or replayed, a breakpoint's condition runs beside the 
 its calls are not the program's. It is refused what would leave the run another, and the
 first thing refused is told: to wait, to start a task or a process or to cancel or signal
 one, to open or close a socket, to read the system's certificates, which are read once for
-the whole program, to print, to take the terminal, and to use a file, a pipe, the standard
-input, a connection or a database that is open. A replay has none of the program's
-descriptors, only their numbers, which may be of something else there: a condition that
+the whole program, to print, to take the terminal or listen to it, to ask for signals, and to
+use a file, a pipe, the standard input, a connection or a database that is open. A replay has
+none of the program's descriptors, only their numbers, which may be of something else there: a condition that
 wrote to a file of the program's wrote to whatever had its number.
 
 - A write that a file only gathers, and a read of what was read ahead, make no call and are
