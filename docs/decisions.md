@@ -23823,13 +23823,12 @@ for as long as its client liked, with its descriptor. The server times those its
 - **A request that crosses the GOAWAY is answered whole.** A client that asks every 30
   seconds meets the limit each time. The time to close ends as the request comes, and
   begins again once its reply left. Its client has answered the PING by then, so the
-  answer says nothing of that reply: the connection shuts its side, and closes once the
-  client's machine has all of it, within the same time. Closed before, the system drops
-  what it still holds as the client gives room for more, and the client reads a reply cut
-  short with no error. Nothing says when the bytes got there, so the server asks: after a
-  millisecond, and each time after twice as long, up to 100. When the server stops, a
-  connection closes as it did, and so does one of HTTP/1.1, whose client says nothing
-  as it reads: nothing would bound the wait for one that never does.
+  answer says nothing of that reply: the connection shuts its side, and closes once its
+  client closed its own, within the same time. Closed before, the system drops what it
+  still holds as the client gives room for more, and the client reads a reply cut short;
+  or it has all of it in its machine, and fails as the room it gives finds nobody. When
+  the server stops, a connection closes as it did, and so does one of HTTP/1.1, whose
+  client says nothing as it reads: nothing would bound the wait for one that never does.
 - **A stream is in progress while it is open**, however long nothing is said on it:
   events, a late reply and the streams of gRPC stay.
 - **One timer serves a connection**, however many requests come. It sleeps for the
@@ -23843,5 +23842,5 @@ Refused:
 - **To follow where a reply's last byte lies in the kernel's queue**, for a connection at
   rest. The answer to the PING already says that the client has it, and the time bounds
   who does not answer.
-- **To go on reading after the close.** Once its machine has the bytes, a client reads
-  them also after a reset, on Linux, where it was tried.
+- **To close once the client's machine has all of it**, which the system says. It holds a
+  connection for less, but a client whose writes fail may leave what it had yet to read.

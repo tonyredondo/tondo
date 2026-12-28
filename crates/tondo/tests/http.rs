@@ -2850,6 +2850,41 @@ fn main(): !http.HttpError {
                 });
                 assert!(closed, "over TLS {secure}: held for a client that reads nothing");
             });
+            for endless in [false, true] {
+                scope.spawn(move || {
+                    let mut stream = connect(secure);
+                    stream.write_all(&[PREFACE, SETTINGS].concat()).unwrap();
+                    stream.flush().unwrap();
+                    // A client that answers the PING, and once the server shut its
+                    // side never closes its own: it says nothing, or never stops.
+                    let (mut said, mut some, mut seen) = (Vec::new(), [0; 1024], 0);
+                    while let Ok(count) = stream.read(&mut some)
+                        && count > 0
+                    {
+                        said.extend_from_slice(&some[..count]);
+                        while let Some(ping) = said.get(seen..seen + 17) {
+                            if ping[3] == 6 {
+                                _ = stream.write_all(&[&[0, 0, 8, 6, 1, 0, 0, 0, 0], &ping[9..]].concat());
+                                _ = stream.flush();
+                            }
+                            seen += 9 + ping[2] as usize;
+                        }
+                    }
+                    assert!(goes_away(&said), "over TLS {secure}: {said:?}");
+                    let pings = PING.repeat(1024);
+                    let from = std::time::Instant::now();
+                    while from.elapsed() < Duration::from_secs(60) {
+                        if !endless {
+                            // Time is what is under test: twice what it has to close.
+                            std::thread::sleep(Duration::from_secs(4));
+                        }
+                        if stream.write_all(&pings).and_then(|()| stream.flush()).is_err() {
+                            return;
+                        }
+                    }
+                    panic!("over TLS {secure}, without end {endless}: still held");
+                });
+            }
             let whole = head(1, "/whole", true);
             scope.spawn(move || {
                 let mut stream = connect(secure);
@@ -2939,6 +2974,59 @@ fn main(): !http.HttpError {
         assert!(goes_away(&said), "over TLS {secure}: {said:?}");
     }
     drop(input);
+    let said: Vec<String> = lines.iter().collect();
+    assert!(child.wait().unwrap().success(), "{}", said.join("\n"));
+}
+
+/// A reply whose request crossed the GOAWAY of a connection at rest is whole for a
+/// client that reads it late, giving room as it goes, and leaves the rest where it
+/// cannot give it: the connection waits until its client closes.
+#[test]
+fn a_reply_after_the_goaway_waits_for_a_client_that_reads_it_late() {
+    let program = r#"
+import std.console
+import std.http
+import std.time
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.get("/late", _ => http.Reply.text("x".repeat(48_000)))
+    let limits = http.ServerLimits.Default with { headTimeout: time.seconds(1), replyTimeout: time.seconds(20) }
+    let server = app.start(limits: limits)?
+    console.eprintln(server.address())
+    _ = console.readLine()
+    server.stop()
+}
+"#;
+    let (mut child, lines) = started("http_reply_read_late", program);
+    let mut stream = TcpStream::connect(lines.recv_timeout(Duration::from_secs(180)).unwrap()).unwrap();
+    // Only a server that says nothing more waits for this.
+    stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    stream.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0").unwrap();
+    let (mut said, mut some) = (Vec::new(), [0; 2048]);
+    let ping = loop {
+        let count = stream.read(&mut some).unwrap();
+        assert_ne!(count, 0, "closed without a PING");
+        said.extend_from_slice(&some[..count]);
+        if let Some(frame) = frames(&said).iter().find(|frame| (frame.0, frame.1, frame.3.len()) == (6, 0, 8)) {
+            break frame.3.to_vec();
+        }
+    };
+    let asked = b"\0\0\x20\x01\x05\0\0\0\x01\x82\x86\0\x0a:authority\x04here\0\x05:path\x05/late";
+    stream.write_all(&[&asked[..], &[0, 0, 8, 6, 1, 0, 0, 0, 0], &ping].concat()).unwrap();
+    // Time is what is under test: its system has all of the reply by then.
+    std::thread::sleep(Duration::from_secs(2));
+    loop {
+        let count = stream.read(&mut some).unwrap();
+        said.extend_from_slice(&some[..count]);
+        if count == 0 || stream.write_all(&[0, 0, 4, 8, 0, 0, 0, 0, 0, 0, 0, 8, 0]).is_err() {
+            break;
+        }
+    }
+    let taken: usize =
+        frames(&said).iter().filter(|frame| (frame.0, frame.2) == (0, 1)).map(|frame| frame.3.len()).sum();
+    assert_eq!(taken, 48_000);
+    drop((stream, child.stdin.take()));
     let said: Vec<String> = lines.iter().collect();
     assert!(child.wait().unwrap().success(), "{}", said.join("\n"));
 }

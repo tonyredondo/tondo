@@ -169,15 +169,6 @@ fn undelivered(socket: std::os::fd::RawFd) -> u64 {
     if asked == 0 { count.max(0) as u64 } else { 0 }
 }
 
-/// Whether a socket failed, as when the other side reset it: Linux goes on
-/// counting what such a one will never deliver.
-fn broken(socket: std::os::fd::RawFd) -> bool {
-    let (mut error, mut size) = (0 as libc::c_int, std::mem::size_of::<libc::c_int>() as libc::socklen_t);
-    let asked =
-        unsafe { libc::getsockopt(socket, libc::SOL_SOCKET, libc::SO_ERROR, (&raw mut error).cast(), &mut size) };
-    asked != 0 || error != 0
-}
-
 /// What a server allows each client (`http.ServerLimits`): the bytes of a
 /// request's body and of its head, the time to send a head, which also
 /// ends a connection kept open without a request, and the longest a body
@@ -368,20 +359,19 @@ impl bytes::Buf for Piece {
 /// for `idle` (`http.ServerLimits.replyTimeout`): hyper then closes it, and the
 /// handler's task is cancelled as for a client gone.
 ///
-/// One that closes as it rested first waits until its client's machine has all
-/// that was sent: a client may ask as the GOAWAY comes, and the room it gives for
-/// that reply, were the socket closed by then, would have the system drop the end
-/// of it. `unanswered` says for how long, which it does not over HTTP/1.1: a client
-/// says nothing there as it reads, and that closes at once.
+/// One that closes as it rested shuts its side, and then waits until its client
+/// closes its own, as a client may ask as the GOAWAY comes: the room it gives as it
+/// reads that reply, were the socket closed by then, would have the system drop the
+/// end of it, and a client whose writes fail may leave what it had yet to read.
+/// `unanswered` says for how long, which it does not over HTTP/1.1: a client says
+/// nothing there as it reads, and that closes at once.
 struct Unhurried<S> {
     inner: S,
     idle: std::time::Duration,
     sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
     exchange: std::sync::Weak<Exchange>,
-    socket: std::os::fd::RawFd,
-    /// The last wait for the client's machine, once its side is shut: nothing
-    /// says when the bytes got there, so it asks, each time after twice as long.
-    pace: Option<std::time::Duration>,
+    /// Whether its side is shut, and it waits for its client's.
+    shut: bool,
 }
 
 impl<S> Unhurried<S> {
@@ -422,7 +412,7 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Unhurried<S> {
     }
 }
 
-impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Unhurried<S> {
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Unhurried<S> {
     fn poll_write(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
@@ -444,28 +434,27 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Unhurried<S> {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        use std::future::Future;
         use std::sync::atomic::Ordering::Relaxed;
-        use std::time::Duration;
-        if self.pace.is_none() {
+        if !self.shut {
             std::task::ready!(std::pin::Pin::new(&mut self.inner).poll_shutdown(cx))?;
             let waits = |exchange: Arc<Exchange>| exchange.rests.load(Relaxed) && !exchange.timed.load(Relaxed);
             if !self.exchange.upgrade().is_some_and(waits) {
                 return Poll::Ready(Ok(()));
             }
-            self.sleep = None;
+            self.shut = true;
         }
-        loop {
-            if let Some(sleep) = &mut self.sleep {
-                std::task::ready!(sleep.as_mut().poll(cx));
-            }
-            if undelivered(self.socket) == 0 || broken(self.socket) {
+        // What it still says is for nobody. A client that never stops leaves its
+        // turn to the others.
+        for _ in 0..16 {
+            let mut some = [0; 1024];
+            let mut said = tokio::io::ReadBuf::new(&mut some);
+            let read = std::task::ready!(std::pin::Pin::new(&mut self.inner).poll_read(cx, &mut said));
+            if read.is_err() || said.filled().is_empty() {
                 return Poll::Ready(Ok(()));
             }
-            let pace = self.pace.map_or(Duration::from_millis(1), |pace| (pace * 2).min(Duration::from_millis(100)));
-            self.pace = Some(pace);
-            self.sleep = Some(Box::pin(tokio::time::sleep(pace)));
         }
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 
     fn poll_write_vectored(
@@ -1720,14 +1709,8 @@ async fn serving(
     let mut builder = hyper_util::server::conn::auto::Builder::new(streams);
     builder.http1().timer(TokioTimer::new()).header_read_timeout(limits.head_timeout).max_buf_size(limits.head);
     builder.http2().max_header_list_size(limits.head.min(u32::MAX as usize) as u32);
-    let stream = Unhurried {
-        inner: stream,
-        idle: limits.reply_timeout,
-        sleep: None,
-        exchange: kept.clone(),
-        socket,
-        pace: None,
-    };
+    let stream =
+        Unhurried { inner: stream, idle: limits.reply_timeout, sleep: None, exchange: kept.clone(), shut: false };
     let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), serve);
     tokio::pin!(connection);
     // When the server stops, a connection kept open takes no more
