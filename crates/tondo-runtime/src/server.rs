@@ -359,12 +359,11 @@ impl bytes::Buf for Piece {
 /// for `idle` (`http.ServerLimits.replyTimeout`): hyper then closes it, and the
 /// handler's task is cancelled as for a client gone.
 ///
-/// One that closes as it rested shuts its side, and then waits until its client
-/// closes its own, as a client may ask as the GOAWAY comes: the room it gives as it
-/// reads that reply, were the socket closed by then, would have the system drop the
-/// end of it, and a client whose writes fail may leave what it had yet to read.
-/// `unanswered` says for how long, which it does not over HTTP/1.1: a client says
-/// nothing there as it reads, and that closes at once.
+/// One of HTTP/2 that replied since it was told to close shuts its side, and then
+/// waits until its client closes its own: the room that the client gives as it reads
+/// that reply, were the socket closed by then, would have the system drop the end of
+/// it, and a client whose writes fail may leave what it had yet to read. `unanswered`
+/// says for how long. What was sent before, its client has, as it answered the PING.
 struct Unhurried<S> {
     inner: S,
     idle: std::time::Duration,
@@ -434,11 +433,9 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWr
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        use std::sync::atomic::Ordering::Relaxed;
         if !self.shut {
             std::task::ready!(std::pin::Pin::new(&mut self.inner).poll_shutdown(cx))?;
-            let waits = |exchange: Arc<Exchange>| exchange.rests.load(Relaxed) && !exchange.timed.load(Relaxed);
-            if !self.exchange.upgrade().is_some_and(waits) {
+            if !self.exchange.upgrade().is_some_and(|exchange| exchange.replied()) {
                 return Poll::Ready(Ok(()));
             }
             self.shut = true;
@@ -1405,8 +1402,9 @@ struct Exchange {
     /// for each head.
     timed: std::sync::atomic::AtomicBool,
     rested: Arc<Rested>,
-    /// Whether it was told to close as it had no request in progress.
-    rests: std::sync::atomic::AtomicBool,
+    /// When it was told to close, as it had no request in progress or as the server
+    /// stops.
+    told: std::sync::OnceLock<tokio::time::Instant>,
 }
 
 impl Exchange {
@@ -1420,7 +1418,7 @@ impl Exchange {
             streams: Mutex::default(),
             timed: Default::default(),
             rested: Arc::new(Rested { began: tokio::time::Instant::now(), at: Default::default() }),
-            rests: Default::default(),
+            told: Default::default(),
         })
     }
 
@@ -1438,6 +1436,16 @@ impl Exchange {
         std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
         let since = std::time::Duration::from_millis(self.rested.at.load(SeqCst));
         (!busy).then(|| self.rested.began.elapsed().saturating_sub(since))
+    }
+
+    /// Whether it was told to close, and a request over HTTP/2 was in progress by
+    /// then or came later. HTTP/1.1 has none to wait for: its client says nothing as
+    /// it reads.
+    fn replied(&self) -> bool {
+        let Some(told) = self.told.get() else { return false };
+        // When it went to rest is known by the millisecond.
+        let since = |rested| rested <= told.elapsed() + std::time::Duration::from_millis(1);
+        !self.timed.load(std::sync::atomic::Ordering::Relaxed) && self.resting().is_none_or(since)
     }
 
     fn start(self: &Arc<Self>, serving: impl std::future::Future<Output = ()> + Send + 'static) {
@@ -1718,21 +1726,21 @@ async fn serving(
     // HTTP/2, so that its client connects again; once the server's
     // grace passes, it closes as it is. So does one with no request in
     // progress for as long as a head may take.
-    let idle = tokio::select! {
+    tokio::select! {
         // First, as what came while this machine stood still came in time.
         biased;
         _ = connection.as_mut() => return,
-        _ = async { _ = stopping.wait_for(|phase| *phase != Phase::Serving).await } => false,
-        _ = unasked(kept.clone(), limits.head_timeout) => true,
-    };
-    if let Some(exchange) = kept.upgrade().filter(|_| idle) {
-        exchange.rests.store(true, std::sync::atomic::Ordering::Relaxed);
+        _ = async { _ = stopping.wait_for(|phase| *phase != Phase::Serving).await } => {}
+        _ = unasked(kept.clone(), limits.head_timeout) => {}
+    }
+    if let Some(exchange) = kept.upgrade() {
+        _ = exchange.told.set(tokio::time::Instant::now());
     }
     connection.as_mut().graceful_shutdown();
     tokio::select! {
         biased;
         _ = connection.as_mut() => {}
-        _ = unanswered(kept, socket, limits.reply_timeout), if idle => {}
+        _ = unanswered(kept, socket, limits.reply_timeout) => {}
         _ = async {
             if stopping.wait_for(|phase| *phase == Phase::Closed).await.is_err() {
                 std::future::pending::<()>().await;

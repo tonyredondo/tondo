@@ -3003,19 +3003,37 @@ fn main(): !http.HttpError {
     // Only a server that says nothing more waits for this.
     stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     stream.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0").unwrap();
+    let (mut said, answer) = pinged(&mut stream);
+    let asked = b"\0\0\x20\x01\x05\0\0\0\x01\x82\x86\0\x0a:authority\x04here\0\x05:path\x05/late";
+    stream.write_all(&[&asked[..], &answer].concat()).unwrap();
+    assert_eq!(read_late(&mut stream, &mut said), 48_000);
+    drop((stream, child.stdin.take()));
+    let said: Vec<String> = lines.iter().collect();
+    assert!(child.wait().unwrap().success(), "{}", said.join("\n"));
+}
+
+/// What a client of HTTP/2 reads up to the PING of its server's GOAWAY, and its
+/// answer.
+fn pinged(stream: &mut TcpStream) -> (Vec<u8>, Vec<u8>) {
     let (mut said, mut some) = (Vec::new(), [0; 2048]);
-    let ping = loop {
+    loop {
         let count = stream.read(&mut some).unwrap();
         assert_ne!(count, 0, "closed without a PING");
         said.extend_from_slice(&some[..count]);
-        if let Some(frame) = frames(&said).iter().find(|frame| (frame.0, frame.1, frame.3.len()) == (6, 0, 8)) {
-            break frame.3.to_vec();
+        if let Some(ping) = frames(&said).iter().find(|frame| (frame.0, frame.1, frame.3.len()) == (6, 0, 8)) {
+            let answer = [&[0, 0, 8, 6, 1, 0, 0, 0, 0], ping.3].concat();
+            return (said, answer);
         }
-    };
-    let asked = b"\0\0\x20\x01\x05\0\0\0\x01\x82\x86\0\x0a:authority\x04here\0\x05:path\x05/late";
-    stream.write_all(&[&asked[..], &[0, 0, 8, 6, 1, 0, 0, 0, 0], &ping].concat()).unwrap();
+    }
+}
+
+/// The bytes of its reply that a client has after what it `said`, which reads them
+/// once its system has all of it, gives room as it goes, and leaves the rest where
+/// it cannot.
+fn read_late(stream: &mut TcpStream, said: &mut Vec<u8>) -> usize {
     // Time is what is under test: its system has all of the reply by then.
-    std::thread::sleep(Duration::from_secs(2));
+    std::thread::sleep(Duration::from_secs(3));
+    let mut some = [0; 2048];
     loop {
         let count = stream.read(&mut some).unwrap();
         said.extend_from_slice(&some[..count]);
@@ -3023,10 +3041,83 @@ fn main(): !http.HttpError {
             break;
         }
     }
-    let taken: usize =
-        frames(&said).iter().filter(|frame| (frame.0, frame.2) == (0, 1)).map(|frame| frame.3.len()).sum();
-    assert_eq!(taken, 48_000);
-    drop((stream, child.stdin.take()));
+    frames(said).iter().filter(|frame| (frame.0, frame.2) == (0, 1)).map(|frame| frame.3.len()).sum()
+}
+
+/// A server that stops waits, within its grace, until a client has the reply that
+/// was in progress. One that has all it asked for does not hold it, though it never
+/// closes, nor for long one that reads nothing.
+#[test]
+fn a_server_that_stops_waits_for_its_last_reply_to_arrive() {
+    let program = r#"
+import std.console
+import std.http
+import std.time
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.get("/late", (_) {
+        time.sleep(time.seconds(1))
+        http.Reply.text("x".repeat(48_000))
+    })
+    app.get("/held", _ => http.Reply.text("x".repeat(48_000)))
+    app.get("/tiny", _ => http.Reply.text("x"))
+    let late = app.start()?
+    let rests = app.start(limits: http.ServerLimits.Default with { replyTimeout: time.minutes(10) })?
+    let held = app.start(limits: http.ServerLimits.Default with { replyTimeout: time.seconds(1) })?
+    for server in [late, rests, held] {
+        console.eprintln(server.address())
+    }
+    for server in [late, rests, held] {
+        _ = console.readLine()
+        server.stop(grace: time.minutes(10))
+        console.eprintln("stopped")
+    }
+}
+"#;
+    let (mut child, lines) = started("http_stop_beside_a_reply", program);
+    let ports: Vec<String> = (0..3).map(|_| lines.recv_timeout(Duration::from_secs(180)).unwrap()).collect();
+    let asks = |port: usize, path: &[u8; 5]| {
+        let mut stream = TcpStream::connect(&ports[port]).unwrap();
+        // Only a server that says nothing more waits for this.
+        stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        let begins = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
+        let asked = b"\0\0\x20\x01\x05\0\0\0\x01\x82\x86\0\x0a:authority\x04here\0\x05:path\x05";
+        stream.write_all(&[&begins[..], asked, path].concat()).unwrap();
+        // Its first bytes say that the server took the connection.
+        stream.peek(&mut [0]).unwrap();
+        stream
+    };
+    let mut stdin = child.stdin.take().unwrap();
+    // Each `stop` has ten minutes.
+    let stopped = |how: &str| {
+        let said = lines.recv_timeout(Duration::from_secs(60));
+        assert_eq!(said.as_deref(), Ok("stopped"), "beside a client that {how}");
+    };
+    // Its reply left long before its server stops.
+    let (mut rests, mut some) = (asks(1, b"/tiny"), [0; 2048]);
+    loop {
+        let count = rests.peek(&mut some).unwrap();
+        if frames(&some[..count]).iter().any(|frame| (frame.0, frame.1) == (0, 1)) {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    let mut late = asks(0, b"/late");
+    stdin.write_all(b"stop\n").unwrap();
+    let (mut said, answer) = pinged(&mut late);
+    late.write_all(&answer).unwrap();
+    assert_eq!(read_late(&mut late, &mut said), 48_000);
+    drop(late);
+    stopped("reads its reply late");
+    stdin.write_all(b"stop\n").unwrap();
+    let (_, answer) = pinged(&mut rests);
+    rests.write_all(&answer).unwrap();
+    stopped("rests, and never closes");
+    let held = asks(2, b"/held");
+    stdin.write_all(b"stop\n").unwrap();
+    stopped("reads nothing");
+    drop((rests, held));
     let said: Vec<String> = lines.iter().collect();
     assert!(child.wait().unwrap().success(), "{}", said.join("\n"));
 }
