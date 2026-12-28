@@ -20204,30 +20204,25 @@ One that was never sent can still fail. At the server's limit of streams, the
 next request waits in hyper's task, which drops it as the connection ends and
 does not say whether it had left. It may have, so it does not go again.
 
-Nor does one that failed with a `GOAWAY`. A server that stops with grace may send
-two of them, as RFC 9113 (6.8) advises and Tondo's does: the first takes every
-stream, and the second, once the client has read it, says which was the last.
-hyper looks at the connection once more after it opens a request's stream. If the
-first `GOAWAY` came in between, it fails the request with it, though its head
-goes out and the server begins it. With no body the server has it all: of 48,924
-such posts to servers replaced one after another, 21 were served twice while a
-`GOAWAY` was taken for a refusal. The same error comes for a request whose stream
-never opened and for one that a `GOAWAY` leaves out, and h2 does not give the
-last stream it names, so none of them goes again.
+One that failed with a `GOAWAY` goes again too, as one refused does. A server
+that stops with grace may send two of them, as RFC 9113 (6.8) advises and Tondo's
+does: the first takes every stream, and the second, once the client has read it,
+says which was the last. A request whose stream comes after that one fails with
+the `GOAWAY`, which is the server's word that it did not process it. But hyper
+looks at the connection once more after it opens a request's stream, and if the
+first `GOAWAY` came in between, it fails the request with the same error, though
+its head goes out and the server begins it. With no body the server has it all:
+of 48,924 such posts to servers replaced one after another, 21 were served twice
+while that `GOAWAY` was taken for a refusal. So what opens the streams of a
+connection and what reads it take turns, in `http.Client` and in gRPC's channel,
+and none is read in between.
 
-gRPC's channel does take a `GOAWAY` for a refusal, as there it is one. The task
-that opens the streams of a connection and the one that reads it take turns, so
-that none is read between the opening of a stream and hyper's look after it. A
-call whose stream is open then fails with a `GOAWAY` only when that leaves its
-stream out, which is the server's word that it did not process it, and one whose
-stream did not open comes back unsent, but for the one call of a connection that
-waits for a place at its server's limit of streams, which is lost and not made
-again: docs/pending.md. Without the turns, a call that the server had begun was
-made again: never done twice, as hyper dropped the message of the first, but what
-runs before the message ran twice, and the first lost its answer. It takes no
-copy of hyper, which would have to be kept, nor a client over h2. One task for
-both would do too, and cost 3% more instructions for each message of a call that
-sends and receives by turns.
+A request whose stream did not open comes back unsent, but for the one of a
+connection that waits for a place at its server's limit of streams, which is lost
+and not made again: docs/pending.md. The turns take no copy of hyper, which would
+have to be kept, nor a client over h2. In gRPC's channel one task for both would
+do too, and cost 3% more instructions for each message of a call that sends and
+receives by turns.
 
 Go does the same, but goes on for as long as it meets kept connections, and
 repeats a stream only when the program gives a way to read it again. Its HTTP/2

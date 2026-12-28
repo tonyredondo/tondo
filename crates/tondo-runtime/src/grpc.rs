@@ -5,6 +5,7 @@
 //! headers and status, which its task waits for without holding a worker.
 
 use crate::array_items;
+use crate::client::{Turn, in_turn, stream_refused};
 use crate::io::{bring, wait_for};
 use crate::native::{self, NativeObject};
 use crate::{ArrayHeader, Str, str_bytes};
@@ -15,7 +16,7 @@ use hyper::body::Frame;
 use hyper::client::conn::http2::SendRequest;
 use hyper_util::rt::TokioIo;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -181,29 +182,6 @@ async fn connect(
     }
 }
 
-/// The turn that the task that opens the streams of a connection and the one
-/// that reads it take to be polled. hyper looks at the connection again once
-/// it has opened a call's stream: a `GOAWAY` read in between failed a call that
-/// the server had taken as if it had refused it. The lock is held for one poll,
-/// which waits for nothing of the other task: what it wakes is queued, and no
-/// waker takes the lock.
-#[derive(Default)]
-struct Turn {
-    lock: Mutex<()>,
-    /// Set once hyper has given the task that reads, the first it does.
-    reads: OnceLock<()>,
-}
-
-/// `future`, which has the turn while it is polled.
-async fn in_turn(turn: Arc<Turn>, future: impl Future<Output = ()>) {
-    let mut future = std::pin::pin!(future);
-    std::future::poll_fn(|cx| {
-        let _turn = lock(&turn.lock);
-        future.as_mut().poll(cx)
-    })
-    .await
-}
-
 /// Runs what hyper has to run for a connection. What it gives after the task
 /// that reads is of the calls, and waits for no turn.
 #[derive(Clone, Default)]
@@ -211,9 +189,9 @@ struct Runs(Arc<Turn>);
 
 impl<F: Future<Output = ()> + Send + 'static> hyper::rt::Executor<F> for Runs {
     fn execute(&self, future: F) {
-        match self.0.reads.set(()) {
-            Ok(()) => drop(tokio::spawn(in_turn(self.0.clone(), future))),
-            Err(()) => drop(tokio::spawn(future)),
+        match self.0.reads() {
+            true => drop(tokio::spawn(in_turn(self.0.clone(), future))),
+            false => drop(tokio::spawn(future)),
         }
     }
 }
@@ -610,16 +588,6 @@ impl Prepared {
     }
 }
 
-/// Whether the server refused a request before it began: `REFUSED_STREAM`,
-/// or a stream after the last its GOAWAY takes.
-fn refused(error: &hyper::Error) -> bool {
-    let source = std::error::Error::source(error).and_then(|e| e.downcast_ref::<h2::Error>());
-    source.is_some_and(|e| {
-        e.reason() == Some(h2::Reason::REFUSED_STREAM)
-            || (e.is_go_away() && e.is_remote() && e.reason() == Some(h2::Reason::NO_ERROR))
-    })
-}
-
 /// Runs a call: sends its request, then gives what comes back as events.
 /// A request no server began, as one a connection that closed never sent
 /// or one a server going away refused, goes again, as gRPC's transparent
@@ -672,7 +640,7 @@ async fn exchange(channel: Arc<Channel>, mut prepared: Prepared, events: Events)
             Ok(response) => break response,
             Err(mut failure) => {
                 let unsent = failure.take_message();
-                if tries < 3 && (unsent.is_some() || (prepared.one.is_some() && refused(failure.error()))) {
+                if tries < 3 && (unsent.is_some() || (prepared.one.is_some() && stream_refused(failure.error()))) {
                     if let Some(request) = unsent.filter(|_| prepared.one.is_none()) {
                         prepared.stream = Some(request.into_body());
                     }

@@ -252,13 +252,16 @@ impl Sender {
 }
 
 /// Whether an HTTP/2 server says that it did not begin a request: it reset its
-/// stream with `REFUSED_STREAM`. A GOAWAY says nothing of it. The first of a
-/// server that stops takes every stream, and hyper fails with it a request
-/// whose stream it has just opened, which the server begins, as it does one
-/// whose stream did not open; and h2 does not say which stream was the last.
-fn stream_refused(error: &hyper::Error) -> bool {
+/// stream with `REFUSED_STREAM`, or its GOAWAY takes only streams before it. A
+/// request fails with a GOAWAY for nothing else, as none is read while its
+/// stream opens (`Turn`).
+pub(crate) fn stream_refused(error: &hyper::Error) -> bool {
     let source = std::error::Error::source(error).and_then(|e| e.downcast_ref::<h2::Error>());
-    source.is_some_and(|e| e.is_reset() && e.is_remote() && e.reason() == Some(h2::Reason::REFUSED_STREAM))
+    source.is_some_and(|e| match e.reason() {
+        Some(h2::Reason::REFUSED_STREAM) => e.is_reset() && e.is_remote(),
+        Some(h2::Reason::NO_ERROR) => e.is_go_away() && e.is_remote(),
+        _ => false,
+    })
 }
 
 /// Polls `future`, and polls in place the connection it waits on first:
@@ -341,14 +344,48 @@ impl Client {
     }
 }
 
+/// The turn that what opens the streams of a connection of HTTP/2 and what
+/// reads it take to be polled. hyper looks at the connection again once it has
+/// opened a request's stream: a `GOAWAY` read in between failed a request that
+/// the server had taken as if it had refused it. The lock is held for one poll,
+/// which waits for nothing of the other: what it wakes is queued, and no waker
+/// takes the lock.
+#[derive(Default)]
+pub(crate) struct Turn {
+    lock: Mutex<()>,
+    /// Set once hyper has given what reads, the first it does.
+    reads: std::sync::OnceLock<()>,
+}
+
+impl Turn {
+    /// Whether what hyper gives to run now is what reads, which takes the turn;
+    /// what it gives after is of the requests, and waits for none.
+    pub(crate) fn reads(&self) -> bool {
+        self.reads.set(()).is_ok()
+    }
+}
+
+/// `future`, which has the turn while it is polled.
+pub(crate) async fn in_turn(turn: Arc<Turn>, future: impl std::future::Future<Output = ()>) {
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|context| {
+        let _turn = turn.lock.lock().unwrap_or_else(|e| e.into_inner());
+        future.as_mut().poll(context)
+    })
+    .await
+}
+
 /// Runs the futures of hyper's connections at the workers' turns, each until
 /// its connection ends.
-#[derive(Clone)]
-struct Detached;
+#[derive(Clone, Default)]
+struct Detached(Arc<Turn>);
 
 impl<F: std::future::Future<Output = ()> + Send + 'static> hyper::rt::Executor<F> for Detached {
     fn execute(&self, future: F) {
-        let _ = crate::server::detach(future);
+        let _ = match self.0.reads() {
+            true => crate::server::detach(in_turn(self.0.clone(), future)),
+            false => crate::server::detach(future),
+        };
     }
 }
 
@@ -524,12 +561,13 @@ async fn one(io: Box<dyn Duplex>) -> Result<Sender, Failure> {
 }
 
 async fn two(io: Box<dyn Duplex>) -> Result<Sender, Failure> {
-    let (sender, connection) = hyper::client::conn::http2::handshake(Detached, hyper_util::rt::TokioIo::new(io))
+    let runs = Detached::default();
+    let (sender, connection) = hyper::client::conn::http2::handshake(runs.clone(), hyper_util::rt::TokioIo::new(io))
         .await
         .map_err(|error| failed("connect", with_causes(&error)))?;
-    let connection = crate::server::detach(async move {
+    let connection = crate::server::detach(in_turn(runs.0, async move {
         let _ = connection.await;
-    });
+    }));
     Ok(Sender { half: Half::Two(sender), connection })
 }
 
@@ -1241,6 +1279,10 @@ mod tests {
         }
     }
 
+    const SETTINGS: [u8; 9] = [0, 0, 0, 4, 0, 0, 0, 0, 0];
+    const GOAWAY: [u8; 17] = [0, 0, 8, 7, 0, 0, 0, 0, 0, 0x7f, 0xff, 0xff, 0xff, 0, 0, 0, 0];
+    const PING: [u8; 17] = [0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+
     /// A request's body, asked whether it ended between hyper's look at the
     /// connection and its opening of the stream: there it says so, and waits.
     struct Held {
@@ -1262,61 +1304,68 @@ mod tests {
         fn is_end_stream(&self) -> bool {
             if let Some(opening) = self.opening.take() {
                 opening.send(()).expect("the server waits");
-                self.left.recv_timeout(std::time::Duration::from_secs(120)).expect("the client reads the GOAWAY");
+                // Time is what is under test: nothing reads the GOAWAY meanwhile.
+                _ = self.left.recv_timeout(std::time::Duration::from_secs(1));
             }
             true
         }
     }
 
-    /// A GOAWAY that comes as a request goes, the first of a server that
-    /// stops, which takes every stream, fails the request though the server
-    /// may have begun it: hyper looks at the connection after it opens the
-    /// stream too, and the error is the same. So it is not a refusal.
+    /// A GOAWAY that takes every stream, the first of a server that stops, may
+    /// come as a request opens its own: the request has its answer, and is not
+    /// taken for one that the server refused. Two threads turn what the workers
+    /// would, one of which waits in `Held`, in a process of its own.
     #[test]
-    fn a_goaway_that_takes_every_stream_refuses_none() {
+    fn a_goaway_that_comes_as_a_request_opens_its_stream_does_not_fail_it() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        const SETTINGS: [u8; 9] = [0, 0, 0, 4, 0, 0, 0, 0, 0];
-        const GOAWAY: [u8; 17] = [0, 0, 8, 7, 0, 0, 0, 0, 0, 0x7f, 0xff, 0xff, 0xff, 0, 0, 0, 0];
-        const PING: [u8; 17] = [0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
-        let runtime = crate::http::runtime();
-        let mut failure = runtime.block_on(async {
+        if !crate::passes_alone(
+            "client::tests::a_goaway_that_comes_as_a_request_opens_its_stream_does_not_fail_it",
+            None,
+        ) {
+            return;
+        }
+        for _ in 0..2 {
+            std::thread::spawn(|| {
+                loop {
+                    crate::tasks::turn_host();
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            });
+        }
+        let answer = crate::http::runtime().block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
             let address = listener.local_addr().expect("an address");
             let (opening, opens) = tokio::sync::oneshot::channel();
-            let (leaves, left) = std::sync::mpsc::channel();
+            let (reads, left) = std::sync::mpsc::channel();
             tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.expect("a client");
                 socket.write_all(&SETTINGS).await.expect("the client reads");
                 socket.read_exact(&mut [0; 24]).await.expect("the preface");
                 opens.await.expect("a request opens its stream");
                 socket.write_all(&[&GOAWAY[..], &PING].concat()).await.expect("the client reads");
-                // It has read the GOAWAY when it answers the PING, or leaves.
-                loop {
-                    let mut head = [0; 9];
-                    socket.read_exact(&mut head).await.expect("a frame");
+                let mut head = [0; 9];
+                while socket.read_exact(&mut head).await.is_ok() {
                     let size = u32::from_be_bytes([0, head[0], head[1], head[2]]);
                     socket.read_exact(&mut vec![0; size as usize]).await.expect("a frame");
-                    if head[3] == 7 || (head[3], head[4]) == (6, 1) {
-                        break;
+                    match (head[3], head[4]) {
+                        // It has read the GOAWAY when it answers the PING.
+                        (6, 1) => drop(reads.send(())),
+                        // `:status: 200`, whole, which ends the first stream.
+                        (1, _) => {
+                            socket.write_all(&[0, 0, 1, 1, 5, 0, 0, 0, 1, 0x88]).await.expect("the client reads");
+                        }
+                        _ => {}
                     }
                 }
-                leaves.send(()).expect("the request waits");
-                while socket.read(&mut [0; 64]).await.is_ok_and(|n| n > 0) {}
             });
             let socket = tokio::net::TcpStream::connect(address).await.expect("a server");
-            let io = hyper_util::rt::TokioIo::new(socket);
-            let executor = hyper_util::rt::TokioExecutor::new();
-            let (mut sender, requests) = hyper::client::conn::http2::handshake(executor, io).await.expect("HTTP/2");
-            // What sends the requests has a thread of its own, as it waits in
-            // `Held`; what reads the connection is a task of the runtime.
-            std::thread::spawn(move || runtime.block_on(requests));
-            let body = Held { opening: std::cell::Cell::new(Some(opening)), left };
+            let mut sender = super::two(Box::new(socket)).await.expect("HTTP/2");
+            let held = Held { opening: std::cell::Cell::new(Some(opening)), left };
+            let body = Outgoing::Stream(held.map_err(|never| match never {}).boxed_unsync());
             let request = hyper::Request::post(format!("http://{address}/")).body(body).expect("a request");
-            sender.try_send_request(request).await.expect_err("the connection takes no more")
+            let super::Half::Two(two) = &mut sender.half else { panic!("not HTTP/2") };
+            two.try_send_request(request).await.map(|answer| answer.status())
         });
-        assert!(failure.take_message().is_none(), "hyper does not say that it was not sent");
-        let source = std::error::Error::source(failure.error()).and_then(|e| e.downcast_ref::<h2::Error>());
-        assert!(source.is_some_and(|e| e.is_go_away() && e.is_remote()), "{:?}", failure.error());
-        assert!(!stream_refused(failure.error()));
+        assert_eq!(answer.map_err(|failure| failure.into_error()).expect("the answer"), 200);
     }
 }

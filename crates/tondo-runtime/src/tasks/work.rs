@@ -1058,7 +1058,7 @@ pub(super) fn host_waits_since() -> u64 {
 /// They are read without the lock, so a worker about to sleep may pass the
 /// wake by, and with none idle it wakes nobody, not even the worker in the
 /// network's wait: the monitor is told besides, as by `poll_soon`.
-pub(super) fn turn_host() {
+pub(crate) fn turn_host() {
     if !host_waits() {
         return;
     }

@@ -1074,12 +1074,11 @@ fn main(): !http.HttpError {
 
 /// A request that an HTTP/2 server did not begin goes again, once and on
 /// another connection: one that was never sent, as its connection was going
-/// away, with any body, and one the server refused, with a body of bytes, also
-/// on a new connection, unless its task was cancelled or its time is over. One
-/// the server may have taken does not, whether a server that stops answers it
-/// or closes first; nor does one that a GOAWAY leaves out, as the client
-/// cannot tell the two apart. The server, in the program, counts the streams
-/// that each connection opens.
+/// away, with any body, and one the server refused, or left out of what its
+/// GOAWAY takes, with a body of bytes, also on a new connection, unless its task
+/// was cancelled or its time is over. One the server may have taken does not,
+/// whether a server that stops answers it or closes first. The server, in the
+/// program, counts the streams that each connection opens.
 #[test]
 fn a_request_no_http2_server_began_goes_again() {
     use rcgen::{CertificateParams, KeyPair};
@@ -1386,12 +1385,11 @@ fn main(): !(http.HttpError | net.NetError | fs.FsError) {
     certificates.set(certificate, key)?
     certificates.setForProtocol("h2", "localhost", certificate, key)?
     let text = http.Body.text("body")
-    for does in [Does.Leaves, Does.Refuses, Does.Answers, Does.Closes] {
+    for does in [Does.Leaves, Does.Refuses, Does.LeavesItOut, Does.Answers, Does.Closes] {
         tried(certificates, does, none)?
         tried(certificates, does, text)?
         tried(certificates, does, http.Body.stream(io.reader("body")))?
     }
-    tried(certificates, Does.LeavesItOut, text)?
     tried(certificates, Does.AlwaysRefuses, text)?
     fresh(certificates, Does.RefusesNew, text)?
     fresh(certificates, Does.RefusesNew, http.Body.stream(io.reader("body")))?
@@ -1411,13 +1409,15 @@ fn main(): !(http.HttpError | net.NetError | fs.FsError) {
         "Refuses: HTTP/2.0 200, 200, 1/1 1/3 2/1",
         "Refuses: HTTP/2.0 200, 200, 1/1 1/3 2/1",
         "Refuses: HTTP/2.0 200, failed, 1/1 1/3",
-        "Answers: HTTP/2.0 200, 200, 1/1 1/3",
-        "Answers: HTTP/2.0 200, 200, 1/1 1/3",
-        "Answers: HTTP/2.0 200, 200, 1/1 1/3",
-        "Closes: HTTP/2.0 200, failed, 1/1 1/3",
-        "Closes: HTTP/2.0 200, failed, 1/1 1/3",
-        "Closes: HTTP/2.0 200, failed, 1/1 1/3",
+        "LeavesItOut: HTTP/2.0 200, 200, 1/1 1/3 2/1",
+        "LeavesItOut: HTTP/2.0 200, 200, 1/1 1/3 2/1",
         "LeavesItOut: HTTP/2.0 200, failed, 1/1 1/3",
+        "Answers: HTTP/2.0 200, 200, 1/1 1/3",
+        "Answers: HTTP/2.0 200, 200, 1/1 1/3",
+        "Answers: HTTP/2.0 200, 200, 1/1 1/3",
+        "Closes: HTTP/2.0 200, failed, 1/1 1/3",
+        "Closes: HTTP/2.0 200, failed, 1/1 1/3",
+        "Closes: HTTP/2.0 200, failed, 1/1 1/3",
         "AlwaysRefuses: HTTP/2.0 200, failed, 1/1 1/3 2/1",
         "RefusesNew: 200, 1/1 2/1",
         "RefusesNew: failed, 1/1",

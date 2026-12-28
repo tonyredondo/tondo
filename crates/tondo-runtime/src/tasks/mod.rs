@@ -30,6 +30,8 @@ mod workers;
 pub(crate) use workers::*;
 
 mod work;
+#[cfg(test)]
+pub(crate) use work::turn_host;
 use work::*;
 pub(crate) use work::{Gate, Inside, Turned, poll_soon, stand_still};
 
