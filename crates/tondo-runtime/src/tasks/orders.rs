@@ -59,6 +59,20 @@ pub(super) struct Script {
 }
 
 impl Script {
+    /// The choice among `count` things: the task to run next, where it is one.
+    fn among(&mut self, count: usize, name: Option<&dyn Fn(usize) -> u64>) -> usize {
+        let given = self.given.get(self.made);
+        // They start at a choice: before it, a task that can run alone ran.
+        let wanted = given.is_none() && (count > 1 || self.following);
+        let wanted = self.next.front().copied().filter(|_| wanted).zip(name);
+        let next = wanted.and_then(|(task, name)| (0..count).position(|at| name(at) == task));
+        if next.is_some() {
+            self.next.pop_front();
+            self.following = true;
+        }
+        if count < 2 { 0 } else { self.choose(count, next, 'd', name) }
+    }
+
     /// The choice given, or `next`, or by itself the first, unless that one has
     /// gone too long; `kind` is what the runner knows it by.
     fn choose(&mut self, count: usize, next: Option<usize>, kind: char, name: Option<&dyn Fn(usize) -> u64>) -> usize {
@@ -546,18 +560,7 @@ pub(super) fn clock_wakes() -> impl FnOnce(*mut Task) {
 /// tasks, `name` gives each one's. Only what is asked for is named, as a run
 /// with thousands that can run makes a choice among them at each step.
 pub(super) fn scripted(count: usize, name: Option<&dyn Fn(usize) -> u64>) -> Option<usize> {
-    let mut script = script()?.lock().unwrap_or_else(|e| e.into_inner());
-    let script = &mut *script;
-    let given = script.given.get(script.made);
-    // They start at a choice: before it, a task that can run alone ran.
-    let wanted = given.is_none() && (count > 1 || script.following);
-    let wanted = script.next.front().copied().filter(|_| wanted).zip(name);
-    let next = wanted.and_then(|(task, name)| (0..count).position(|at| name(at) == task));
-    if next.is_some() {
-        script.next.pop_front();
-        script.following = true;
-    }
-    Some(if count < 2 { 0 } else { script.choose(count, next, 'd', name) })
+    Some(script()?.lock().unwrap_or_else(|e| e.into_inner()).among(count, name))
 }
 
 /// After a task reads a cell of `std.sync`, while exploring orders: by the
@@ -627,16 +630,9 @@ pub(super) fn prioritized(seed: &AtomicU64, queue: &mut Queue) -> usize {
     if script().is_some() {
         let name = |at: usize| unsafe { (*runnable[at]).name };
         let mut behind = BEHIND.lock().unwrap_or_else(|e| e.into_inner());
-        let last = behind.as_ref().and_then(|&(last, _)| (0..runnable.len()).find(|&at| name(at) == last));
-        let Some((last, (_, turns))) = last.zip(behind.as_mut()) else {
-            return scripted(runnable.len(), Some(&name)).unwrap_or(0);
-        };
-        if runnable.len() == 1 || *turns == 0 {
-            return last;
-        }
-        *turns -= 1;
-        let other = |at: usize| at + usize::from(at >= last);
-        return other(scripted(runnable.len() - 1, Some(&|at| name(other(at)))).unwrap_or(0));
+        return after_others(&mut behind, runnable.len(), &name, |count, name| {
+            scripted(count, Some(name)).unwrap_or(0)
+        });
     }
     let chosen = by_priority(seed, runnable);
     queue.fairness.fair(runnable.len(), chosen, |at| unsafe { ((*runnable[at]).name, (*runnable[at]).priority) })
@@ -746,6 +742,26 @@ pub(crate) fn others_first() {
     *BEHIND.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// Which of `count` tasks goes, `behind` after the others: `choose` takes one of
+/// those it is given. It is asked for a task that goes alone too, as that is a
+/// step of the order, which says who goes at each.
+fn after_others(
+    behind: &mut Option<(u64, usize)>,
+    count: usize,
+    name: &dyn Fn(usize) -> u64,
+    choose: impl FnOnce(usize, &dyn Fn(usize) -> u64) -> usize,
+) -> usize {
+    let last = behind.as_ref().and_then(|&(last, _)| (0..count).find(|&at| name(at) == last));
+    let Some((last, (_, turns))) = last.zip(behind.as_mut()) else { return choose(count, name) };
+    if count == 1 || *turns == 0 {
+        choose(1, &|_| name(last));
+        return last;
+    }
+    *turns -= 1;
+    let other = |at: usize| at + usize::from(at >= last);
+    other(choose(count - 1, &|at| name(other(at))))
+}
+
 /// Puts the running task back among those that can run, and lets the
 /// worker choose again; not with C frames on its stack, which stay on
 /// their thread.
@@ -767,7 +783,7 @@ pub(super) fn give_way() {
 
 #[cfg(test)]
 mod tests {
-    use super::{FAIR, Fairness, Trace, identity};
+    use super::{FAIR, Fairness, Script, Trace, identity};
     use std::collections::VecDeque;
     use std::sync::atomic::AtomicU64;
 
@@ -838,6 +854,31 @@ mod tests {
         assert!(of(&ours, &name).is_none(), "it was taken twice");
         std::fs::remove_file(&path).unwrap();
         assert!(of(&ours, &name).is_none());
+    }
+
+    /// The tasks to run next are followed also where one goes after the others:
+    /// its own turn, alone or once theirs are over, is a step of the order like
+    /// any, and those after it are not a step behind.
+    #[test]
+    fn an_order_is_followed_past_the_task_that_goes_last() {
+        for (turns, ready) in [(1, [1, 2]), (5, [2, 1])] {
+            // Past its first choice, from which they are followed.
+            let next = VecDeque::from([2, 1, 4, 3]);
+            let mut script =
+                Script { given: vec![0], made: 1, next, following: true, out: None, last: None, streak: 0 };
+            let mut goes = |behind: &mut Option<(u64, usize)>, ready: &[u64]| {
+                let at = super::after_others(behind, ready.len(), &|at| ready[at], |count, name| {
+                    script.among(count, Some(name))
+                });
+                ready[at]
+            };
+            let mut behind = Some((1, turns));
+            assert_eq!(goes(&mut behind, &ready), 2);
+            // Alone, or its turns over with another that can run.
+            assert_eq!(goes(&mut behind, if turns == 1 { &[2, 1] } else { &[1] }), 1);
+            assert_eq!(goes(&mut None, &[3, 4]), 4, "{turns} turns");
+            assert_eq!(goes(&mut None, &[1, 3]), 3, "{turns} turns");
+        }
     }
 
     /// Two tasks take turns in front of three others. Each pick moves

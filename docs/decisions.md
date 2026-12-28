@@ -23667,6 +23667,7 @@ the compiler was faster and more of them fitted.
 
 - **At each look the others that can run go first**, up to 100 turns, and the order
   chooses among them. The test's task goes on when none can run or those turns are over.
+  That turn of its own is a step of the order too, as those of a task that goes alone.
 - **Nothing changes before a test's end**: a test that leaves nothing returns at its first
   look, so its orders, their numbers and how many there are stay as they were.
   One that leaves some, as the connections of a server it stops, may have others: its
@@ -23676,3 +23677,8 @@ the compiler was faster and more of them fitted.
 
 Refused: to give the turns only when the looks are over. A task left asleep has its timer
 fired by the look of a worker, and a wait of 20 ms was told as left before its turn came.
+
+A task left that sleeps for ever, 1 ms at a time, is told after the 10 s of the clock that
+bound the looks, 8 to 13 s of the machine's, in an order that has time pass at every
+choice of it, where it took 0.2 s. Only an order written by hand was found to do that. To
+end the turns sooner would tell as left a task that ends after many of them.
